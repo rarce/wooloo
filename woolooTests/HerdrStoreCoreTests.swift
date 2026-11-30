@@ -44,6 +44,18 @@ final class HerdrStoreCoreTests: XCTestCase {
         XCTAssertEqual(HerdrWindowConnection(store).backendKind, .core)
     }
 
+    func testNamedCoreSessionKeepsItsIdentityWhenTheSavedMachineChangesLabelAndDefaultSession() {
+        let old = HerdrMachineProfile(id: "dev", label: "Old", target: "host", session: "default", enabled: true)
+        let updated = HerdrMachineProfile(id: "dev", label: "New", target: "host", session: "other", enabled: true)
+        store.connect(toCore: "named", machine: old, startImmediately: false)
+        let context = store.contextID
+        store.updateProfile(updated)
+        XCTAssertEqual(store.machine, updated)
+        XCTAssertEqual(store.contextID, context)
+        XCTAssertEqual(store.backendKind, .core)
+        XCTAssertEqual(store.sessionName, "named")
+    }
+
     func testNewTabsAreNewTerminalsAndChangesArrive() async throws {
         store.connect(toCore: "wooloo-ui-test")
         await waitUntil("connected") { store.isConnected }

@@ -382,6 +382,25 @@ final class CoreConnectionTests: XCTestCase {
                        "The other window's document already says it all, so nothing is written")
     }
 
+    func testWorktreeAdoptsAPlainSpaceThatAppearsWhileStartingItsShell() throws {
+        let core = FakeCore()
+        let backend = backend(core)
+        let checkout = "/src/feature"
+        let other = CoreStructure(spaces: [.init(id: "existing", name: "Feature", folder: checkout,
+                                                 tabs: [.init(id: "tab", name: nil, root: .terminal("t1"))])])
+        core.update { core in
+            core.overrides["terminal.run"] = { [unowned core] _ in
+                core.terminals = [CoreTerminal(address: "t1", cwd: checkout), CoreTerminal(address: "t2", cwd: checkout)]
+                core.documents[CoreStructure.documentName] = (other.encoded(over: nil), 1)
+                return ["address": "t2", "cwd": checkout, "state": "live"]
+            }
+        }
+        XCTAssertEqual(try backend.create(.worktreeSpace(checkout: checkout, repository: "/src/main")), "existing")
+        XCTAssertEqual(structure(core)?.spaces, other.spaces)
+        XCTAssertEqual(structure(core)?.worktrees, ["existing": checkout])
+        XCTAssertEqual(core.callsTo("terminal.kill").first?.params["terminal"] as? String, "t2")
+    }
+
     func testAWorktreeSpacesOnlyTabTakesTheCheckoutToANewSpace() throws {
         let core = FakeCore()
         let backend = backend(core)
@@ -601,6 +620,160 @@ final class CoreConnectionTests: XCTestCase {
     }
 
     // MARK: Live
+
+    func testDockerCodexUpdatesSpaceAndExplorer() throws {
+        let fixture = try DockerCoreFixture()
+        defer { fixture.restoreSSH() }
+        let session = fixture.machine.session
+        let backend = try fixture.backend()
+        defer { backend.disconnect() }
+        let space = try backend.create(.space(sourceSpaceID: nil, cwd: "/tmp", label: nil))
+        defer { try? backend.perform(.closeSpace(spaceID: space)) }
+        let initial = try backend.snapshot()
+        let pane = try XCTUnwrap(initial.panes.first { $0.workspaceID == space }?.paneID)
+        let project = "/tmp/wooloo-codex-project"
+        XCTAssertEqual(initial.workspaces.first { $0.workspaceID == space }?.label, "tmp")
+        XCTAssertEqual(WorkspaceFiles.location(snapshot: initial, workspaceID: space,
+                                              session: session, machine: fixture.machine)?.root, "/tmp")
+
+        let watching = expectation(description: "Received initial Space")
+        let updated = expectation(description: "Directory change reached Space and Explorer")
+        watching.assertForOverFulfill = false
+        updated.assertForOverFulfill = false
+        let watcher = CoreSessionWatcher(backend: backend)
+        let stopped = DispatchGroup()
+        stopped.enter()
+        Thread {
+            defer { stopped.leave() }
+            do {
+                try watcher.run { snapshot in
+                    watching.fulfill()
+                    let location = WorkspaceFiles.location(snapshot: snapshot, workspaceID: space,
+                                                           session: session, machine: fixture.machine)
+                    if location?.root == project, location?.workspaceLabel == "wooloo-codex-project" {
+                        updated.fulfill()
+                    }
+                }
+            } catch { XCTFail("Core event stream failed: \(error)") }
+        }.start()
+        defer {
+            watcher.cancel()
+            XCTAssertEqual(stopped.wait(timeout: .now() + 8), .success)
+        }
+        wait(for: [watching], timeout: 10)
+        try backend.sendInput(to: pane, text: "cd /tmp/wooloo-codex-project && codex\r", keys: [])
+        wait(for: [updated], timeout: 20)
+        struct Terminals: Decodable {
+            struct Terminal: Decodable {
+                struct Foreground: Decodable { let name: String; let cwd: String }
+                let address: String
+                let foreground: Foreground?
+            }
+            let terminals: [Terminal]
+        }
+        let deadline = Date().addingTimeInterval(15)
+        var screen = ""
+        while Date() < deadline {
+            let list = try backend.connection().call("terminal.list", [:], as: Terminals.self)
+            let process = list.terminals.first { $0.address == pane }?.foreground
+            screen = try backend.paneText(pane)
+            if process?.name == "codex", process?.cwd == project, !screen.isEmpty { return }
+            Thread.sleep(forTimeInterval: 0.2)
+        }
+        XCTFail("Codex did not remain in the foreground in the project. Screen: \(screen)")
+    }
+
+    @MainActor
+    func testDockerMoveTabAndOpenRemotePreview() async throws {
+        let fixture = try DockerCoreFixture()
+        defer { fixture.restoreSSH() }
+        let backend = try fixture.backend()
+        defer { backend.disconnect() }
+        let source = try backend.create(.space(sourceSpaceID: nil, cwd: "/tmp", label: "Source"))
+        defer { try? backend.perform(.closeSpace(spaceID: source)) }
+        let destination = try backend.create(.space(sourceSpaceID: nil, cwd: "/tmp/wooloo-codex-project", label: "Project"))
+        defer { try? backend.perform(.closeSpace(spaceID: destination)) }
+        let tab = try backend.create(.tab(spaceID: source, cwd: "/tmp"))
+        let before = try backend.snapshot()
+        let pane = try XCTUnwrap(before.panes.first { $0.tabID == tab && $0.workspaceID == source })
+        try backend.perform(.renameTab(tabID: tab, label: "Moved shell"))
+        try backend.sendInput(to: pane.paneID, text: "export WOOLOO_MOVED_TAB=retained\r", keys: [])
+        _ = try backend.moveTab(tab, toSpace: destination, lastTabWasChecked: false) {}
+        backend.disconnect()
+        let after = try backend.snapshot()
+        XCTAssertEqual(after.tabs.filter { $0.workspaceID == source }.count, 1)
+        XCTAssertEqual(after.tabs.filter { $0.workspaceID == destination }.count, 2)
+        XCTAssertEqual(after.tabs.first { $0.tabID == tab }?.label, "Moved shell")
+        XCTAssertEqual(after.panes.first { $0.paneID == pane.paneID }?.workspaceID, destination)
+        try backend.sendInput(to: pane.paneID, text: "echo moved-$WOOLOO_MOVED_TAB-shell\r", keys: [])
+        let marker = "moved-retained-shell"
+        let promptDeadline = Date().addingTimeInterval(10)
+        while try !backend.paneText(pane.paneID).contains(marker), Date() < promptDeadline {
+            try await Task.sleep(nanoseconds: 50_000_000)
+        }
+        XCTAssertTrue(try backend.paneText(pane.paneID).contains(marker))
+        let location = try XCTUnwrap(WorkspaceFiles.location(snapshot: after, workspaceID: destination,
+                                                             session: fixture.machine.session, machine: fixture.machine))
+        XCTAssertEqual(location.root, "/tmp/wooloo-codex-project")
+        let store = WorkspaceDocumentStore(persistence: nil)
+        store.showSpace(destination)
+        store.open(.file, path: "preview.md", at: location, preview: true)
+        let deadline = Date().addingTimeInterval(15)
+        while store.visibleDocuments.contains(where: { $0.isLoading }), Date() < deadline {
+            try await Task.sleep(nanoseconds: 50_000_000)
+        }
+        let document = try XCTUnwrap(store.visibleDocuments.first)
+        XCTAssertEqual(document.text, "Remote Wooloo Preview\n")
+        XCTAssertTrue(document.isPreview)
+        XCTAssertTrue(document.supportsPreview)
+        XCTAssertEqual(document.markdownMode, .preview)
+        XCTAssertEqual(store.activeID, document.id)
+        store.showSpace(source)
+        XCTAssertTrue(store.visibleDocuments.isEmpty)
+        store.showSpace(destination)
+        XCTAssertEqual(store.activeID, document.id)
+    }
+
+    func testDockerReopeningGitWorktreeKeepsItsSpaceAndTerminal() throws {
+        let fixture = try DockerCoreFixture()
+        defer { fixture.restoreSSH() }
+        let checkout = "/tmp/wooloo-checkout"
+        let item = SessionCreation.worktreeSpace(checkout: checkout, repository: "/tmp/wooloo-repository")
+        let backend = try fixture.backend()
+        defer { backend.disconnect() }
+        let space = try backend.create(item)
+        let pane = try XCTUnwrap(backend.snapshot().panes.first { $0.workspaceID == space }?.paneID)
+        backend.disconnect()
+        let reopened = try fixture.backend()
+        defer { reopened.disconnect() }
+        defer { try? reopened.perform(.closeSpace(spaceID: space)) }
+        XCTAssertEqual(try reopened.create(item), space)
+        let snapshot = try reopened.snapshot()
+        XCTAssertEqual(snapshot.workspaces.filter { $0.worktree?.checkoutPath == checkout }.map(\.workspaceID), [space])
+        XCTAssertEqual(snapshot.panes.filter { $0.workspaceID == space }.map(\.paneID), [pane])
+        let location = try XCTUnwrap(WorkspaceFiles.location(snapshot: snapshot, workspaceID: space,
+                                                             session: fixture.machine.session, machine: fixture.machine))
+        XCTAssertEqual(location.root, checkout)
+    }
+
+    private struct DockerCoreFixture {
+        let machine = HerdrMachineProfile(id: "docker", label: "Docker", target: "wooloo-docker",
+                                          session: "wooloo-ui-test", enabled: true)
+        let originalSSH = WorkspaceFiles.sshExecutable
+
+        init() throws {
+            guard let ssh = ProcessInfo.processInfo.environment["WOOLOO_DOCKER_SSH"] else {
+                throw XCTSkip("Run scripts/core-docker-codex.sh")
+            }
+            WorkspaceFiles.sshExecutable = ssh
+        }
+
+        func restoreSSH() { WorkspaceFiles.sshExecutable = originalSSH }
+
+        func backend() throws -> CoreSessionBackend {
+            CoreSessionBackend(target: try HerdrCoreSupport.target(session: machine.session, machine: machine))
+        }
+    }
 
     func testLiveCore() throws {
         guard let hc = ProcessInfo.processInfo.environment["WOOLOO_CORE_LIVE_HC"] else {

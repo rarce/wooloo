@@ -12,6 +12,16 @@ It is written for an agent or a person driving the development build. Record eac
 >
 > Open the test app only as section 1 does, after its `defaults write`, and never after Cleanup. Launched without those preferences, it saves its window on the `default` session, and a later launch may reopen that window there.
 
+## Automated Docker check for Codex, tabs and Preview
+
+Run `scripts/core-docker-codex.sh` on macOS with Xcode, Docker and network access for the Linux packages. The script starts a disposable Ubuntu arm64 container and passes a temporary SSH configuration to the Wooloo tests. The SSH port is bound to loopback. Each test connects to the container's `wooloo-ui-test` Core session.
+
+1. Create an automatically named Space in `/tmp`. Start Codex from a different directory in its root terminal. Wait for the Core event stream to update the Space name and Explorer root, then check the foreground process and working directory. This exercises CLI startup without an account.
+2. Create two Spaces and a second terminal tab in the source. Rename the tab, move it and verify its pane identity, label and both Spaces' tab counts after reconnecting. Send a command to the moved shell and verify its environment survived. Open the destination's remote Markdown file as a preview, check its text and display mode, then switch Spaces and verify the active preview is restored.
+3. Open a real linked Git checkout as a Space. Reconnect to the same Core, open the checkout again and verify its Space ID, terminal ID and Explorer root.
+
+The tests exercise the app's backend and document store. The drag gesture and rendered window are covered by the interactive checks below.
+
 ## 0. Requirements
 
 - macOS 14 or later with Xcode 26.
@@ -301,6 +311,12 @@ Tested application code at `bd96a05` against a Debian arm64 container with herdr
 | 9.1–9.2 | Not run | A second Mac was unavailable for this run. |
 
 Local logs: `/private/tmp/wooloo-ssh-probe.log`, `/private/tmp/wooloo-ssh-terminal.log` and `/private/tmp/wooloo-ssh-recovery2.log`.
+
+### Space drops and worktree selection (2026-11-30)
+
+Case 6.1 remains partial. The drop target now covers the full sidebar row, including its padding. The window accepted the drag start and published the terminal-tab pasteboard type. During the automated attempt AppKit reported no pressed mouse button and a stationary system pointer outside the window. The destination received no drag-enter or drop callback. Moving the tab over SSH and typing into its original shell after reconnecting passed separately. A physical drop onto the row still needs confirmation.
+
+Case 6.6 passed in the isolated macOS Core session. From the source Space, opening the linked `feature` checkout in the Git bar selected a Space whose Explorer showed the checkout and its untracked file. After returning to the source, the same menu offered **Go to Space → feature**. Choosing it selected the existing Space and showed the same file. The Docker test also checked the Space and terminal IDs after reconnecting.
 
 ## Cleanup
 

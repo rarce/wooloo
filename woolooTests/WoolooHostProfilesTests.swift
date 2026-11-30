@@ -12,6 +12,20 @@ final class WoolooHostProfilesTests: XCTestCase {
 
     override func tearDown() { try? FileManager.default.removeItem(at: directory) }
 
+    func testEnabledProfileAcceptsRenamesAndRejectsUnsafeDestinations() {
+        func profile(_ label: String, id: String = "build", target: String = "ssh-host",
+                     enabled: Bool = true) -> HerdrMachineProfile {
+            HerdrMachineProfile(id: id, label: label, target: target, session: "default", enabled: enabled)
+        }
+        let saved = profile("Old label")
+        let renamed = profile("New label")
+        XCTAssertEqual(saved.enabledProfile(in: [renamed]), renamed)
+        XCTAssertNil(saved.enabledProfile(in: []))
+        XCTAssertNil(saved.enabledProfile(in: [profile("Disabled", enabled: false)]))
+        XCTAssertNil(saved.enabledProfile(in: [profile("Moved", target: "other-host")]))
+        XCTAssertNil(saved.enabledProfile(in: [profile("Replacement", id: "new-id")]))
+    }
+
     func testHostsAreSavedPrivatelyAndDeduplicated() throws {
         let url = directory.appendingPathComponent("hosts.json")
         let host = try WoolooHostProfiles.add(target: "ssh://dev@box.example:2222", label: nil, session: "agents", at: url)

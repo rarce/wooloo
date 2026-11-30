@@ -17,7 +17,7 @@ Use the [manual test runbook](herdr-core-manual-tests.md) and record results the
 
 - Clean install on a macOS account without Core (case 7.5). The protocol probe on an existing install did not exercise the setup wizard or launchd installation.
 - Claude Code and Codex in a live terminal, including the physical Control-C behavior and OSC 7501 status in the Agents list (2.4), plus a real system notification (6.3).
-- Visual scrollback indicator and edge autoscroll (3.11), physical tab drop between Spaces (6.1), worktree Space reuse (6.6), and terminal behavior over SSH (8.2). PR #202 verified compact thumb geometry with an automated regression test. The automated tab drag started the operation, but the tab stayed in its source Space.
+- Visual scrollback indicator and edge autoscroll (3.11), physical tab drop between Spaces (6.1), and terminal behavior over SSH (8.2). PR #202 verified compact thumb geometry with an automated regression test. The automated tab drag started the operation, but the tab stayed in its source Space. Git bar worktree reuse (6.6) passed in the isolated macOS session and a real checkout was reopened over SSH in Docker.
 - Two Macs on the same Core, including concurrent layout changes (§9).
 
 #### Window attachment gaps

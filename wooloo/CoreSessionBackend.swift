@@ -183,7 +183,11 @@ final class CoreSessionBackend: SessionBackend, @unchecked Sendable {
         var workspaces: [HerdrWorkspace] = [], tabs: [HerdrTab] = [], panes: [HerdrPane] = []
         var agents: [HerdrAgent] = [], layouts: [HerdrLayout] = []
         for space in structure.spaces {
-            workspaces.append(HerdrWorkspace(workspaceID: space.id, label: space.name, agentStatus: nil,
+            let directory = space.tabs.first?.root.terminals.first.flatMap { byAddress[$0]?.currentDirectory }
+            let label = space.automaticName && structure.worktrees[space.id] == nil
+                ? directory.flatMap { $0.hasPrefix("/") ? ($0 as NSString).lastPathComponent : nil } ?? space.name
+                : space.name
+            workspaces.append(HerdrWorkspace(workspaceID: space.id, label: label, agentStatus: nil,
                                              activeTabID: space.tabs.first?.id,
                                              worktree: structure.worktrees[space.id].map { HerdrWorktree(checkoutPath: $0) }))
             for tab in space.tabs {
@@ -203,7 +207,7 @@ final class CoreSessionBackend: SessionBackend, @unchecked Sendable {
                     let terminal = byAddress[address]
                     let state = terminal.flatMap(agentState)
                     panes.append(HerdrPane(paneID: address, workspaceID: space.id, tabID: tab.id,
-                                           cwd: terminal?.cwd, agentStatus: state))
+                                           cwd: terminal?.currentDirectory, agentStatus: state))
                     if let terminal, let status = terminal.status {
                         agents.append(HerdrAgent(paneID: address, workspaceID: space.id, tabID: tab.id,
                                                  agent: status.app, name: terminal.name, title: status.msg ?? terminal.title,
@@ -271,7 +275,7 @@ final class CoreSessionBackend: SessionBackend, @unchecked Sendable {
 
     func paneDirectory(_ paneID: String) throws -> String? {
         let list = try connection().call("terminal.list", [:], as: CoreListResult.self)
-        return list.terminals.first { $0.address == paneID }?.cwd
+        return list.terminals.first { $0.address == paneID }?.currentDirectory
     }
 
     func paneText(_ paneID: String) throws -> String {
@@ -319,7 +323,7 @@ final class CoreSessionBackend: SessionBackend, @unchecked Sendable {
         guard let found = current.structure.spaces.first(where: { $0.id == space }) else { return nil }
         if let folder = found.folder { return folder }
         let first = found.tabs.first?.root.terminals.first
-        return current.terminals.first { $0.address == first }?.cwd
+        return current.terminals.first { $0.address == first }?.currentDirectory
     }
 
     func perform(_ command: SessionCommand) throws {
@@ -344,12 +348,15 @@ final class CoreSessionBackend: SessionBackend, @unchecked Sendable {
             }
         case let .renameSpace(id, label):
             try mutate { structure, _ in
-                if let index = structure.spaces.firstIndex(where: { $0.id == id }) { structure.spaces[index].name = label }
+                if let index = structure.spaces.firstIndex(where: { $0.id == id }) {
+                    structure.spaces[index].name = label
+                    structure.spaces[index].automaticName = false
+                }
             }
         case let .renameAgent(paneID, name):
             _ = try connection().callRaw("terminal.label", ["terminal": paneID, "labels": ["wooloo.name": name ?? ""]])
         case let .splitPane(spaceID, paneID, direction):
-            let cwd = try arrangement(on: try connection()).terminals.first { $0.address == paneID }?.cwd
+            let cwd = try arrangement(on: try connection()).terminals.first { $0.address == paneID }?.currentDirectory
             let new = try run(in: spaceID, cwd: cwd)
             let tab = try mutate { structure, _ -> String? in
                 // Reconciliation files the new terminal as a loose tab until this write places it.
@@ -393,14 +400,9 @@ final class CoreSessionBackend: SessionBackend, @unchecked Sendable {
             let structure = try arrangement(on: connection()).structure
             if let open = Self.worktreeSpace(of: checkout, in: structure) { return open }
             if structure.spaces.contains(where: { Self.adoptable($0, checkout: checkout, in: structure) }) {
-                let adopted = try mutate { structure, _ -> String? in
-                    if let open = Self.worktreeSpace(of: checkout, in: structure) { return open }
-                    guard let space = structure.spaces.first(where: { Self.adoptable($0, checkout: checkout, in: structure) })
-                    else { return nil }
-                    structure.worktrees[space.id] = checkout
-                    return space.id
+                if let existing = try mutate({ structure, _ in Self.claimWorktree(checkout, in: &structure) }) {
+                    return existing
                 }
-                if let adopted { return adopted }
             }
             return try newSpace(folder: checkout, name: (checkout as NSString).lastPathComponent, worktree: true)
         case let .tab(spaceID, cwd):
@@ -428,6 +430,16 @@ final class CoreSessionBackend: SessionBackend, @unchecked Sendable {
             && !structure.foreignWorktrees.contains(space.id) && space.id != CoreStructure.unfiledID && !space.id.hasPrefix(HerdrAppStructure.idPrefix)
     }
 
+    /// Check again inside every document write. A different window can open a plain Space
+    /// on the checkout while terminal.run is starting our shell or while doc.set is retrying.
+    private static func claimWorktree(_ checkout: String, in structure: inout CoreStructure) -> String? {
+        if let open = worktreeSpace(of: checkout, in: structure) { return open }
+        guard let space = structure.spaces.first(where: { adoptable($0, checkout: checkout, in: structure) })
+        else { return nil }
+        structure.worktrees[space.id] = checkout
+        return space.id
+    }
+
     /// Starts a Space with one shell. For a worktree, a Space another window recorded for the
     /// checkout while this shell started wins, also on a retried write, and the shell is closed.
     private func newSpace(folder: String?, name: String?, worktree: Bool = false) throws -> String {
@@ -437,8 +449,8 @@ final class CoreSessionBackend: SessionBackend, @unchecked Sendable {
         let placed = try mutate { structure, _ -> String in
             for index in structure.spaces.indices { structure.spaces[index].tabs.removeAll { $0.root.terminals == [address] } }
             structure.spaces.removeAll { $0.tabs.isEmpty }
-            if worktree, let folder, let open = Self.worktreeSpace(of: folder, in: structure) { return open }
-            structure.spaces.append(.init(id: spaceID, name: name ?? fallback, folder: folder,
+            if worktree, let folder, let open = Self.claimWorktree(folder, in: &structure) { return open }
+            structure.spaces.append(.init(id: spaceID, name: name ?? fallback, folder: folder, automaticName: name == nil,
                                           tabs: [.init(id: CoreStructure.newID(), name: nil, root: .terminal(address))]))
             if worktree, let folder { structure.worktrees[spaceID] = folder }
             return spaceID
@@ -492,7 +504,7 @@ final class CoreSessionBackend: SessionBackend, @unchecked Sendable {
             structure.spaces.removeAll { $0.tabs.isEmpty }
             let pane = tab.root.terminals.first ?? ""
             return WoolooPane(id: pane, spaceID: destination, tabID: tab.id,
-                              cwd: terminals.first { $0.address == pane }?.cwd, state: nil)
+                              cwd: terminals.first { $0.address == pane }?.currentDirectory, state: nil)
         }
     }
 

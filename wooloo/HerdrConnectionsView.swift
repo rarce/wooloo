@@ -13,7 +13,13 @@ struct HerdrConnectionsView: View {
     @State private var operation = false
     @State private var error: String?
     @State private var adding = false
-    @State private var isSSH = false
+    @State private var machinesTab = false
+    @State private var machineSelection: String?
+    @State private var sessionHostID: String?
+    @AppStorage(HerdrCoreSupport.settingKey) private var coreEnabled = false
+
+    private var machines: [HerdrMachineProfile] { catalog.machines + coreHosts }
+    private var sessionHost: HerdrMachineProfile? { machines.first { $0.id == sessionHostID } }
     @State private var session = "default"
     @State private var target = ""
     @State private var label = ""
@@ -27,6 +33,7 @@ struct HerdrConnectionsView: View {
     /// The herdr-core host waiting for the user to confirm an install, and the last result.
     @State private var installHost: HerdrMachineProfile?
     @State private var installNotice: String?
+    @State private var noticeHostID: String?
 
     private struct ProfileAction: Identifiable {
         let profile: HerdrMachineProfile
@@ -71,7 +78,10 @@ struct HerdrConnectionsView: View {
     }
     private func status(_ connection: HerdrWindowConnection) -> String {
         if let store = opened(connection), store.isConnected { return "Connected" }
-        if connection.backendKind == .core { return opened(connection)?.errorMessage ?? "herdr-core · not open" }
+        if connection.backendKind == .core {
+            guard let store = opened(connection) else { return "herdr-core · not open" }
+            return store.errorMessage ?? "Connecting…"
+        }
         if let profile = connection.machine {
             if !catalog.machinesLoaded { return "Checking saved profile…" }
             if !catalog.machines.contains(where: { $0 == profile }) { return "Profile changed or removed" }
@@ -85,36 +95,61 @@ struct HerdrConnectionsView: View {
             HStack {
                 VStack(alignment: .leading, spacing: 3) {
                     Text("Connections").font(.title2.bold())
-                    Text("Computers and Herdr sessions").foregroundStyle(.secondary)
+                    Text("Herdr TUI and herdr-core").foregroundStyle(.secondary)
                 }
                 Spacer()
-                Button("Add…", systemImage: "plus") { adding = true }
+                Button(machinesTab ? "Add Machine…" : "Add Session…", systemImage: "plus") {
+                    session = "default"
+                    target = ""
+                    label = ""
+                    sessionHostID = nil
+                    usesCore = false
+                    error = nil
+                    adding = true
+                }
                 Button("Done") { dismiss() }.keyboardShortcut(.cancelAction)
             }
+            Picker("Manage", selection: $machinesTab) {
+                Text("Sessions").tag(false)
+                Text("Machines").tag(true)
+            }.pickerStyle(.segmented).labelsHidden()
             HSplitView {
-                List(selection: $selection) {
-                    ForEach(connections) { connection in
-                        VStack(alignment: .leading, spacing: 4) {
-                            Label(connection.label, systemImage: connection.machine == nil ? "desktopcomputer" : "network")
-                                .fontWeight(.medium)
-                            Text(status(connection)).font(.caption).foregroundStyle(.secondary)
-                            Text(opened(connection) == nil ? "Not open in this window" : "Open in this window")
-                                .font(.caption)
+                if machinesTab {
+                    List(machines, selection: $machineSelection) { host in
+                        VStack(alignment: .leading) {
+                            Label(host.label, systemImage: "network")
+                            Text(host.target).font(.caption).foregroundStyle(.secondary)
+                        }.tag(host.id)
+                    }.frame(minWidth: 245, idealWidth: 280)
+                } else {
+                    List(selection: $selection) {
+                        ForEach(connections) { connection in
+                            VStack(alignment: .leading, spacing: 4) {
+                                Label(connection.label, systemImage: connection.machine == nil ? "desktopcomputer" : "network")
+                                    .fontWeight(.medium)
+                                Text(status(connection)).font(.caption).foregroundStyle(.secondary)
+                                Text(opened(connection) == nil ? "Not open in this window" : "Open in this window")
+                                    .font(.caption)
+                            }
+                            .padding(.vertical, 4)
+                            .tag(connection.id)
                         }
-                        .padding(.vertical, 4)
-                        .tag(connection.id)
                     }
+                    .frame(minWidth: 245, idealWidth: 280)
                 }
-                .frame(minWidth: 245, idealWidth: 280)
                 Group {
-                    if let selected { detail(selected) }
+                    if machinesTab {
+                        if let host = machines.first(where: { $0.id == machineSelection }) {
+                            machineDetail(host)
+                        } else { ContentUnavailableView("Choose an SSH machine", systemImage: "network") }
+                    } else if let selected { detail(selected) }
                     else { ContentUnavailableView("Choose a connection", systemImage: "network") }
                 }
                 .frame(minWidth: 300, maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                 .padding(.leading, 18)
             }
             .frame(minHeight: 280, idealHeight: 350)
-            if !drafts.isEmpty {
+            if !machinesTab && !drafts.isEmpty {
                 DisclosureGroup("Preserved drafts (\(drafts.count))") {
                     ScrollView {
                         VStack(alignment: .leading, spacing: 8) {
@@ -134,7 +169,7 @@ struct HerdrConnectionsView: View {
                 }
             }
             HStack {
-                Button("Refresh", systemImage: "arrow.clockwise") { catalog.refresh() }
+                Button("Refresh", systemImage: "arrow.clockwise") { coreHosts = WoolooHostProfiles.load(); catalog.refresh() }
                 if catalog.busy || operation { ProgressView().controlSize(.small) }
                 Spacer()
                 Text("Herdr: \(HerdrRuntimePaths.configRoot.path)").font(.caption).foregroundStyle(.secondary)
@@ -199,24 +234,12 @@ struct HerdrConnectionsView: View {
                     Button("Start and Connect") { open(connection, start: true) }
                 }
             } else if connection.backendKind == .core {
+                let current = connection.machine?.enabledProfile(in: machines)
                 Button("Open in This Window") {
-                    destinations.openCore(session: connection.session, machine: connection.machine)
-                    dismiss()
+                    guard connection.machine == nil || current != nil else { return }
+                    openCore(session: connection.session, machine: current)
                 }.buttonStyle(.borderedProminent)
-                if let host = connection.machine {
-                    Button("Install herdr-core \(HerdrCoreInstall.version) on This Host…") { installHost = host }
-                        .disabled(operation)
-                        .alert("Install herdr-core on \(host.label)?", isPresented: Binding(
-                            get: { installHost == host }, set: { if !$0 { installHost = nil } })) {
-                            Button("Install") { install(on: host) }
-                            Button("Cancel", role: .cancel) { installHost = nil }
-                        } message: {
-                            Text("wooloo downloads herdr-core \(HerdrCoreInstall.version) from releases.herdr.dev, checks it against the checksum built into wooloo, and installs it in ~/.local/bin on the host. On a Mac host it also checks Herdr's code signature and installs Herdr Core.app in ~/.local/share/herdr-core, with links in ~/.local/bin, as herdr.dev/core's installer does. A herdr-core that is already there is kept.")
-                        }
-                    if let installNotice {
-                        Text(installNotice).font(.caption).foregroundStyle(.secondary)
-                    }
-                }
+                .disabled(connection.machine != nil && current == nil)
             } else if let profile = connection.machine {
                 if catalog.machines.contains(profile) {
                     Button("Open in This Window") { openRemote(profile) }
@@ -233,27 +256,40 @@ struct HerdrConnectionsView: View {
             } else {
                 Button("Check State") { catalog.refresh() }
             }
-            if let host = connection.machine, WoolooHostProfiles.isOwned(host), opened(connection) == nil {
+            Spacer(minLength: 0)
+        }
+    }
+
+    private func machineDetail(_ host: HerdrMachineProfile) -> some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text(host.label).font(.title3.weight(.semibold))
+            Text(WoolooHostProfiles.isOwned(host) ? "herdr-core · Default session: \(host.session)" : "Herdr SSH profile · \(host.enabled ? "Enabled" : "Disabled") · \(host.session)")
+                .font(.caption).foregroundStyle(.secondary)
+            Text(host.target).foregroundStyle(.secondary).textSelection(.enabled)
+            if coreEnabled {
+                Button("Install herdr-core \(HerdrCoreInstall.version) on This Host…") { installHost = host }
+                    .disabled(operation || !host.enabled)
+                    .alert("Install herdr-core on \(host.label)?", isPresented: Binding(
+                        get: { installHost == host }, set: { if !$0 { installHost = nil } })) {
+                        Button("Install") { install(on: host) }
+                        Button("Cancel", role: .cancel) { installHost = nil }
+                    } message: {
+                        Text("wooloo downloads herdr-core \(HerdrCoreInstall.version) from releases.herdr.dev, checks it against the checksum built into wooloo, and installs it in ~/.local/bin on the host. On a Mac host it also checks Herdr's code signature and installs Herdr Core.app in ~/.local/share/herdr-core, with links in ~/.local/bin, as herdr.dev/core's installer does. A herdr-core that is already there is kept.")
+                    }
+                if let installNotice, noticeHostID == host.id {
+                    Text(installNotice).font(.caption).foregroundStyle(.secondary)
+                }
+            }
+            if WoolooHostProfiles.isOwned(host) {
                 Button("Remove Saved Host", role: .destructive) {
                     do {
                         try WoolooHostProfiles.remove(id: host.id)
                         coreHosts = WoolooHostProfiles.load()
-                        selection = nil
+                        machineSelection = nil
                     } catch { self.error = error.localizedDescription }
-                }
-                Text("wooloo keeps this herdr-core host itself; removing it leaves the host and its terminals alone.")
-                    .font(.caption).foregroundStyle(.secondary)
+                }.disabled(destinations.stores.contains { $0.machine?.id == host.id })
             }
-            if HerdrCoreSupport.isEnabled, let profile = connection.machine, connection.backendKind == .tui,
-               catalog.machines.contains(profile), opened(connection) == nil {
-                Button("Open herdr-core Session on This Host") {
-                    destinations.openCore(session: profile.session, machine: profile)
-                    dismiss()
-                }
-                Text("Preview: connects to herdr-core (hc) on the host over SSH, in the same session name.")
-                    .font(.caption).foregroundStyle(.secondary)
-            }
-            if let profile = connection.machine, catalog.machines.contains(profile) {
+            if let profile = catalog.machines.first(where: { $0.id == host.id }) {
                 Divider()
                 Text("Saved SSH profile").fontWeight(.medium)
                 Text("Changes affect clients that use this Herdr catalog.").font(.caption).foregroundStyle(.secondary)
@@ -273,34 +309,51 @@ struct HerdrConnectionsView: View {
 
     private var addForm: some View {
         VStack(alignment: .leading, spacing: 14) {
-            Text("Add Connection").font(.title2.bold())
-            Picker("Type", selection: $isSSH) {
-                Text("Local session").tag(false)
-                Text("SSH profile").tag(true)
-            }.pickerStyle(.segmented)
-            TextField("Herdr session", text: $session)
-            if HerdrCoreSupport.isEnabled {
-                Toggle("herdr-core session (preview)", isOn: $usesCore)
-                Text(isSSH ? "Connects over SSH to the herdr-core (hc) installed on that host. wooloo saves the host itself; Herdr's profiles are not changed."
-                           : "Connects to the herdr-core (hc) installed on this Mac. Terminals show as text until live terminals arrive.")
-                    .font(.caption).foregroundStyle(.secondary)
+            Text(machinesTab ? "Add SSH Machine" : "Add Session").font(.title2.bold())
+            Toggle("Offer herdr-core sessions (preview)", isOn: $coreEnabled)
+                .onChange(of: coreEnabled) { _, enabled in
+                    if !enabled {
+                        usesCore = false
+                        sessionHostID = nil
+                    }
+                }
+            if coreEnabled {
+                Picker("Backend", selection: $usesCore) {
+                    Text("Herdr (TUI)").tag(false)
+                    Text("herdr-core").tag(true)
+                }.pickerStyle(.segmented)
+                .onChange(of: usesCore) { _, core in
+                    if !core, let sessionHost {
+                        if WoolooHostProfiles.isOwned(sessionHost) { sessionHostID = nil }
+                        else { session = sessionHost.session }
+                    }
+                }
             }
-            if isSSH {
+            if machinesTab {
                 TextField("SSH alias, user@host, or ssh://user@host:port", text: $target)
                 TextField("Label (optional)", text: $label)
-                Text("Herdr prepares the server before saving. SSH aliases, keys and host trust use OpenSSH. Complete any authentication in Terminal first.")
-                    .font(.caption).foregroundStyle(.secondary)
             } else {
-                Text("Creates or starts the named local Herdr server and opens it in this window.")
+                Picker("Machine", selection: $sessionHostID) {
+                    Text("This Mac").tag(nil as String?)
+                    ForEach(machines.filter { $0.enabled && (usesCore || !WoolooHostProfiles.isOwned($0)) }) { host in
+                        Text(host.label).tag(Optional(host.id))
+                    }
+                }.onChange(of: sessionHostID) { _, _ in
+                    if let sessionHost { session = sessionHost.session }
+                }
+            }
+            TextField(machinesTab ? "Default session" : "Session name", text: $session)
+                .disabled(!machinesTab && sessionHost != nil && !usesCore)
+            if !machinesTab && !usesCore && sessionHost != nil {
+                Text("Herdr opens the remote session configured in this SSH profile.")
                     .font(.caption).foregroundStyle(.secondary)
             }
             HStack {
                 Button("Cancel") { adding = false }.keyboardShortcut(.cancelAction)
                 Spacer()
-                Button(usesCore && HerdrCoreSupport.isEnabled ? (isSSH ? "Save and Open" : "Open") : isSSH ? "Prepare, Save and Open" : "Create/Start and Open") { add() }
+                Button(machinesTab ? (usesCore ? "Save Machine" : "Prepare and Save Machine") : "Open Session") { add() }
                     .buttonStyle(.borderedProminent)
-                    .disabled(!HerdrSessionName.isValid(session.trimmingCharacters(in: .whitespacesAndNewlines))
-                              || (isSSH && (target.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || target.hasPrefix("-"))))
+                    .disabled(!validForm)
             }
         }.padding(20).frame(width: 500).disabled(operation).interactiveDismissDisabled(operation)
     }
@@ -333,12 +386,14 @@ struct HerdrConnectionsView: View {
 
     private func install(on host: HerdrMachineProfile) {
         installHost = nil
+        noticeHostID = host.id
         operation = true
         installNotice = "Installing herdr-core on \(host.label)…"
         Task {
             defer { operation = false }
             do {
-                switch try await WorkspaceFiles.blocking(on: host, { try HerdrCoreInstall.install(on: host) }) {
+                let current = try await verifiedCoreHost(host)
+                switch try await WorkspaceFiles.blocking(on: current, { try HerdrCoreInstall.install(on: current) }) {
                 case .present(let path): installNotice = "herdr-core is already installed on this host (\(path)); nothing was changed."
                 case .installed(let path): installNotice = "Installed herdr-core \(HerdrCoreInstall.version) at \(path)."
                 }
@@ -347,6 +402,34 @@ struct HerdrConnectionsView: View {
                 self.error = error.localizedDescription
             }
         }
+    }
+
+    private func openCore(session: String, machine: HerdrMachineProfile?) {
+        operation = true
+        Task {
+            defer { operation = false }
+            do {
+                var current: HerdrMachineProfile?
+                if let machine { current = try await verifiedCoreHost(machine) }
+                guard destinations.isRunning else { return }
+                destinations.openCore(session: session, machine: current)
+                selection = HerdrWindowConnection(session: session, machine: current, backend: .core).id
+            } catch { self.error = error.localizedDescription }
+        }
+    }
+
+    private func verifiedCoreHost(_ expected: HerdrMachineProfile) async throws -> HerdrMachineProfile {
+        let profiles: [HerdrMachineProfile]
+        if WoolooHostProfiles.isOwned(expected) {
+            coreHosts = WoolooHostProfiles.load()
+            profiles = coreHosts
+        } else {
+            profiles = await catalog.freshMachines() ?? []
+        }
+        guard let current = expected.enabledProfile(in: profiles) else {
+            throw WorkspaceFileError.message("The saved machine changed or is unavailable. Refresh and choose it again.")
+        }
+        return current
     }
 
     private func openRemote(_ profile: HerdrMachineProfile) {
@@ -359,28 +442,39 @@ struct HerdrConnectionsView: View {
             }
             destinations.refresh(profiles)
             destinations.openMachine(profile)
+            selection = profile.contextID(session: profile.session)
         }
+    }
+
+    private var validForm: Bool {
+        let name = session.trimmingCharacters(in: .whitespacesAndNewlines)
+        let ssh = target.trimmingCharacters(in: .whitespacesAndNewlines)
+        return (usesCore ? name.range(of: "^[A-Za-z0-9_-]{1,64}$", options: .regularExpression) != nil : HerdrSessionName.isValid(name))
+            && (!machinesTab || (!ssh.isEmpty && !ssh.hasPrefix("-")))
+            && (machinesTab || sessionHostID == nil || sessionHost?.enabled == true)
     }
 
     private func add() {
         let name = session.trimmingCharacters(in: .whitespacesAndNewlines)
-        if usesCore, HerdrCoreSupport.isEnabled {
+        if usesCore, coreEnabled {
             adding = false
-            guard isSSH else {
-                destinations.openCore(session: name)
-                selection = HerdrWindowConnection(session: name, backend: .core).id
-                return
+            if machinesTab {
+                do {
+                    let host = try WoolooHostProfiles.add(target: target, label: label, session: name)
+                    coreHosts = WoolooHostProfiles.load()
+                    machineSelection = host.id
+                } catch { self.error = error.localizedDescription }
+            } else {
+                openCore(session: name, machine: sessionHost)
             }
-            do {
-                let host = try WoolooHostProfiles.add(target: target, label: label, session: name)
-                coreHosts = WoolooHostProfiles.load()
-                destinations.openCore(session: name, machine: host)
-                selection = HerdrWindowConnection(session: name, machine: host, backend: .core).id
-            } catch { self.error = error.localizedDescription }
             return
         }
-        if !isSSH {
+        if !machinesTab {
             adding = false
+            if let sessionHost {
+                openRemote(sessionHost)
+                return
+            }
             // The session might have changed since the catalog was read. Do not turn an
             // authentication/permission error into an attempted server start.
             if let known = catalog.sessions.first(where: { $0.name == name }), known.connectionError != nil {
@@ -401,8 +495,7 @@ struct HerdrConnectionsView: View {
                 try await catalog.manage(arguments)
                 destinations.refresh(catalog.machines)
                 if let profile = catalog.machines.first(where: { !oldIDs.contains($0.id) && $0.target == ssh && $0.session == name }) {
-                    destinations.openMachine(profile)
-                    selection = profile.contextID(session: name)
+                    machineSelection = profile.id
                 }
                 adding = false
             } catch { self.error = error.localizedDescription; adding = false }
