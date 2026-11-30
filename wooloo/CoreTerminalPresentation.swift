@@ -913,6 +913,18 @@ final class CoreTerminalPresentation: TerminalPresentation, @unchecked Sendable 
                             focusedPaneID: focused, paneScrollback: paneScrollback)
     }
 
+    /// Single-pane surface composition for `CoreTerminalBenchmarks`, using the exact `compose`
+    /// path without exposing `Attachment`.
+    static func composeForBenchmark(terminal: String, emulator: VTTerminal, grid: [[HerdrCell]],
+                                    cursor: TerminalCursor?, area: HerdrRect,
+                                    bootID: String, revision: UInt64) -> HerdrSurface {
+        let attachment = Attachment(id: 1, terminal: terminal, channel: 1, emulator: emulator,
+                                    rect: area, grid: grid, cursor: cursor)
+        return compose(panes: [(terminal, area)], all: [terminal], splits: [],
+                       attachments: [terminal: attachment], mouseReporting: [], focused: terminal,
+                       area: area, bootID: bootID, revision: revision, border: 0)
+    }
+
     /// What a mouse event in a pane does. A program that asked for mouse reports gets them,
     /// clicks, drags and the wheel alike, encoded for its mode. Otherwise the window keeps
     /// clicks for selecting text, and the wheel moves the scrollback; on the alternate screen,

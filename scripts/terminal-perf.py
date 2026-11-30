@@ -190,6 +190,32 @@ def bench_report(path, baseline_path):
            "frame p50 µs", "p95", "burst fps"], rows)
 
 
+def core_bench_report(path, baseline_path):
+    config, results = read_bench(path)
+    old_config, base = read_bench(baseline_path) if baseline_path else ({}, {})
+    if baseline_path:
+        compatible(config, old_config, ("cols", "rows", "frames", "font"), results, base)
+    if not results:
+        raise ValueError("empty core terminal benchmark results")
+    print(f"Core benchmark {path}  config: {json.dumps(config)}")
+    if baseline_path:
+        print(f"Baseline       {baseline_path}  (n× = speedup vs baseline)")
+    scenarios = sorted({s for s, _ in results})
+    rows = []
+    for scenario in scenarios:
+        row = [scenario]
+        for stage in ("emulate", "layout", "layout-cold", "layout-seen", "draw", "burst"):
+            record = results.get((scenario, stage), {})
+            old = base.get((scenario, stage), {})
+            row.append(fmt(record.get("p50_us"), 1) + change(record.get("p50_us"), old.get("p50_us")))
+            row.append(fmt(record.get("p95_us"), 1))
+        burst = results.get((scenario, "burst"), {})
+        row.append(fmt(burst.get("fps"), 0) + change(burst.get("fps"), base.get((scenario, "burst"), {}).get("fps"), False))
+        rows.append(row)
+    table(["scenario", "emulate p50 µs", "p95", "layout p50 µs", "p95", "cold layout p50 µs", "p95", "seen layout p50 µs", "p95", "draw p50 µs", "p95",
+           "frame p50 µs", "p95", "burst fps"], rows)
+
+
 # Workspace ------------------------------------------------------------------------------
 
 def read_files(path):
@@ -564,6 +590,9 @@ def main():
     bench = commands.add_parser("bench")
     bench.add_argument("results")
     bench.add_argument("--baseline")
+    core_bench = commands.add_parser("core-bench")
+    core_bench.add_argument("results")
+    core_bench.add_argument("--baseline")
     files = commands.add_parser("files")
     files.add_argument("results")
     files.add_argument("--baseline")
@@ -581,6 +610,8 @@ def main():
         files_report(args.results, args.baseline)
     elif args.command == "bench":
         bench_report(args.results, args.baseline)
+    elif args.command == "core-bench":
+        core_bench_report(args.results, args.baseline)
     else:
         e2e_report(args.metrics, args.phases, args.baseline, args.json)
 

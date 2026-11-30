@@ -382,4 +382,109 @@ final class TerminalRenderingTests: XCTestCase {
             }
         }
     }
+
+    func testScrollbackIndicatorGeometry() {
+        let paneRect = NSRect(x: 10, y: 9, width: 320, height: 192)
+        let atBottom = HerdrPaneScrollback(generation: 1, topRow: 100, minRow: 0, totalRows: 112,
+                                           cols: 40, viewportRows: 12, isAlternateScreen: false)
+        XCTAssertNil(HerdrTerminalTextView.scrollbackIndicatorRect(for: atBottom, in: paneRect))
+
+        let altScreen = HerdrPaneScrollback(generation: 1, topRow: 20, minRow: 0, totalRows: 112,
+                                            cols: 40, viewportRows: 12, isAlternateScreen: true)
+        XCTAssertNil(HerdrTerminalTextView.scrollbackIndicatorRect(for: altScreen, in: paneRect))
+
+        let noHistory = HerdrPaneScrollback(generation: 1, topRow: 0, minRow: 0, totalRows: 12,
+                                            cols: 40, viewportRows: 12, isAlternateScreen: false)
+        XCTAssertNil(HerdrTerminalTextView.scrollbackIndicatorRect(for: noHistory, in: paneRect))
+
+        let tinyPane = HerdrPaneScrollback(generation: 1, topRow: 0, minRow: 0, totalRows: 112,
+                                           cols: 40, viewportRows: 12, isAlternateScreen: false)
+        XCTAssertNil(HerdrTerminalTextView.scrollbackIndicatorRect(for: tinyPane, in: NSRect(x: 0, y: 0, width: 6, height: 100)))
+        XCTAssertNil(HerdrTerminalTextView.scrollbackIndicatorRect(for: tinyPane, in: NSRect(x: 0, y: 0, width: 100, height: 0)))
+
+        let atTop = HerdrPaneScrollback(generation: 1, topRow: 50, minRow: 50, totalRows: 150,
+                                        cols: 40, viewportRows: 12, isAlternateScreen: false)
+        let topRect = HerdrTerminalTextView.scrollbackIndicatorRect(for: atTop, in: paneRect)
+        XCTAssertNotNil(topRect)
+        XCTAssertEqual(topRect!.maxX, paneRect.maxX - 3, accuracy: 0.01)
+        XCTAssertEqual(topRect!.minY, paneRect.minY + 3, accuracy: 0.01)
+
+        let middle = HerdrPaneScrollback(generation: 1, topRow: 119, minRow: 50, totalRows: 150,
+                                         cols: 40, viewportRows: 12, isAlternateScreen: false)
+        let midRect = HerdrTerminalTextView.scrollbackIndicatorRect(for: middle, in: paneRect)
+        XCTAssertNotNil(midRect)
+        XCTAssertGreaterThan(midRect!.minY, topRect!.minY)
+        XCTAssertLessThan(midRect!.maxY, paneRect.maxY - 3)
+
+        let hugeHistory = HerdrPaneScrollback(generation: 1, topRow: 0, minRow: 0, totalRows: 10_000,
+                                              cols: 40, viewportRows: 12, isAlternateScreen: false)
+        let hugeRect = HerdrTerminalTextView.scrollbackIndicatorRect(for: hugeHistory, in: paneRect)
+        XCTAssertNotNil(hugeRect)
+        XCTAssertGreaterThanOrEqual(hugeRect!.height, 20)
+    }
+
+    func testScrollbackIndicatorMovesInCompactPanes() throws {
+        let atTop = HerdrPaneScrollback(generation: 1, topRow: 0, minRow: 0, totalRows: 101,
+                                        cols: 40, viewportRows: 1, isAlternateScreen: false)
+        let middle = HerdrPaneScrollback(generation: 1, topRow: 50, minRow: 0, totalRows: 101,
+                                         cols: 40, viewportRows: 1, isAlternateScreen: false)
+        for height in [CGFloat(15), 26] {
+            let pane = NSRect(x: 10, y: 9, width: 320, height: height)
+            let topThumb = try XCTUnwrap(HerdrTerminalTextView.scrollbackIndicatorRect(for: atTop, in: pane))
+            let middleThumb = try XCTUnwrap(HerdrTerminalTextView.scrollbackIndicatorRect(for: middle, in: pane))
+            XCTAssertGreaterThan(topThumb.minY, pane.minY)
+            XCTAssertGreaterThan(middleThumb.minY, topThumb.minY)
+            XCTAssertLessThan(middleThumb.maxY, pane.maxY)
+        }
+    }
+
+    func testScrollbackIndicatorRendersOnlyWhenScrolledBack() throws {
+        var model = SurfaceModel(width: 40, height: 12)
+        model.cursor = nil
+        let tuiSurface = model.surface
+
+        let atBottomScroll = HerdrPaneScrollback(generation: 1, topRow: 100, minRow: 0, totalRows: 112,
+                                                 cols: 40, viewportRows: 12, isAlternateScreen: false)
+        let coreAtBottom = HerdrSurface(
+            bootID: tuiSurface.bootID, projectionRevision: tuiSurface.projectionRevision, revision: 2,
+            width: tuiSurface.width, height: tuiSurface.height, cells: tuiSurface.cells, cursor: nil,
+            paneIDs: tuiSurface.paneIDs, paneRects: tuiSurface.paneRects, paneInnerRects: tuiSurface.paneInnerRects,
+            mouseReportingPaneIDs: [], splits: [], graphics: [], hyperlinks: [],
+            focusedPaneID: tuiSurface.focusedPaneID, paneScrollback: [model.paneID: atBottomScroll]
+        )
+
+        let scrolledScroll = HerdrPaneScrollback(generation: 1, topRow: 20, minRow: 0, totalRows: 112,
+                                                 cols: 40, viewportRows: 12, isAlternateScreen: false)
+        let coreScrolled = HerdrSurface(
+            bootID: tuiSurface.bootID, projectionRevision: tuiSurface.projectionRevision, revision: 3,
+            width: tuiSurface.width, height: tuiSurface.height, cells: tuiSurface.cells, cursor: nil,
+            paneIDs: tuiSurface.paneIDs, paneRects: tuiSurface.paneRects, paneInnerRects: tuiSurface.paneInnerRects,
+            mouseReportingPaneIDs: [], splits: [], graphics: [], hyperlinks: [],
+            focusedPaneID: tuiSurface.focusedPaneID, paneScrollback: [model.paneID: scrolledScroll]
+        )
+
+        let tuiPixels = try XCTUnwrap(TerminalRenderHarness.pixels(of: TerminalRenderHarness.render(tuiSurface)))
+        let bottomPixels = try XCTUnwrap(TerminalRenderHarness.pixels(of: TerminalRenderHarness.render(coreAtBottom)))
+        let scrolledPixels = try XCTUnwrap(TerminalRenderHarness.pixels(of: TerminalRenderHarness.render(coreScrolled)))
+
+        XCTAssertEqual(tuiPixels.bytes, bottomPixels.bytes)
+        XCTAssertNotEqual(bottomPixels.bytes, scrolledPixels.bytes)
+
+        // Check pixel-by-pixel inside the left half vs the right edge.
+        let width = bottomPixels.width
+        let height = bottomPixels.height
+        var leftHalfDiffers = false
+        var rightEdgeDiffers = false
+        for y in 0..<height {
+            for x in 0..<width {
+                let offset = (y * width + x) * 4
+                let differs = bottomPixels.bytes[offset..<(offset + 4)] != scrolledPixels.bytes[offset..<(offset + 4)]
+                if differs {
+                    if x < width / 2 { leftHalfDiffers = true } else { rightEdgeDiffers = true }
+                }
+            }
+        }
+        XCTAssertFalse(leftHalfDiffers)
+        XCTAssertTrue(rightEdgeDiffers)
+    }
 }
