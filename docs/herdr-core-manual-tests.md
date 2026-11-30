@@ -12,6 +12,16 @@ It is written for an agent or a person driving the development build. Record eac
 >
 > Open the test app only as section 1 does, after its `defaults write`, and never after Cleanup. Launched without those preferences, it saves its window on the `default` session, and a later launch may reopen that window there.
 
+## Automated Docker check for Codex, tabs and Preview
+
+Run `scripts/core-docker-codex.sh` on macOS with Xcode, Docker and network access for the Linux packages. The script starts a disposable Ubuntu arm64 container and passes a temporary SSH configuration to the Wooloo tests. The SSH port is bound to loopback. Each test connects to the container's `wooloo-ui-test` Core session.
+
+1. Create an automatically named Space in `/tmp`. Start Codex from a different directory in its root terminal. Wait for the Core event stream to update the Space name and Explorer root, then check the foreground process and working directory. This exercises CLI startup without an account.
+2. Create two Spaces and a second terminal tab in the source. Rename the tab, move it and verify its pane identity, label and both Spaces' tab counts after reconnecting. Send a command to the moved shell and verify its environment survived. Open the destination's remote Markdown file as a preview, check its text and display mode, then switch Spaces and verify the active preview is restored.
+3. Open a real linked Git checkout as a Space. Reconnect to the same Core, open the checkout again and verify its Space ID, terminal ID and Explorer root.
+
+The tests exercise the app's backend and document store. The drag gesture and rendered window are covered by the interactive checks below.
+
 ## 0. Requirements
 
 - macOS 14 or later with Xcode 26.

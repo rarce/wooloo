@@ -400,14 +400,9 @@ final class CoreSessionBackend: SessionBackend, @unchecked Sendable {
             let structure = try arrangement(on: connection()).structure
             if let open = Self.worktreeSpace(of: checkout, in: structure) { return open }
             if structure.spaces.contains(where: { Self.adoptable($0, checkout: checkout, in: structure) }) {
-                let adopted = try mutate { structure, _ -> String? in
-                    if let open = Self.worktreeSpace(of: checkout, in: structure) { return open }
-                    guard let space = structure.spaces.first(where: { Self.adoptable($0, checkout: checkout, in: structure) })
-                    else { return nil }
-                    structure.worktrees[space.id] = checkout
-                    return space.id
+                if let existing = try mutate({ structure, _ in Self.claimWorktree(checkout, in: &structure) }) {
+                    return existing
                 }
-                if let adopted { return adopted }
             }
             return try newSpace(folder: checkout, name: (checkout as NSString).lastPathComponent, worktree: true)
         case let .tab(spaceID, cwd):
@@ -435,6 +430,16 @@ final class CoreSessionBackend: SessionBackend, @unchecked Sendable {
             && !structure.foreignWorktrees.contains(space.id) && space.id != CoreStructure.unfiledID && !space.id.hasPrefix(HerdrAppStructure.idPrefix)
     }
 
+    /// Check again inside every document write. A different window can open a plain Space
+    /// on the checkout while terminal.run is starting our shell or while doc.set is retrying.
+    private static func claimWorktree(_ checkout: String, in structure: inout CoreStructure) -> String? {
+        if let open = worktreeSpace(of: checkout, in: structure) { return open }
+        guard let space = structure.spaces.first(where: { adoptable($0, checkout: checkout, in: structure) })
+        else { return nil }
+        structure.worktrees[space.id] = checkout
+        return space.id
+    }
+
     /// Starts a Space with one shell. For a worktree, a Space another window recorded for the
     /// checkout while this shell started wins, also on a retried write, and the shell is closed.
     private func newSpace(folder: String?, name: String?, worktree: Bool = false) throws -> String {
@@ -444,7 +449,7 @@ final class CoreSessionBackend: SessionBackend, @unchecked Sendable {
         let placed = try mutate { structure, _ -> String in
             for index in structure.spaces.indices { structure.spaces[index].tabs.removeAll { $0.root.terminals == [address] } }
             structure.spaces.removeAll { $0.tabs.isEmpty }
-            if worktree, let folder, let open = Self.worktreeSpace(of: folder, in: structure) { return open }
+            if worktree, let folder, let open = Self.claimWorktree(folder, in: &structure) { return open }
             structure.spaces.append(.init(id: spaceID, name: name ?? fallback, folder: folder, automaticName: name == nil,
                                           tabs: [.init(id: CoreStructure.newID(), name: nil, root: .terminal(address))]))
             if worktree, let folder { structure.worktrees[spaceID] = folder }
