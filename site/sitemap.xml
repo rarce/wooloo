@@ -2,6 +2,7 @@
 <urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
   <url><loc>https://wooloo.dev/</loc></url>
   <url><loc>https://wooloo.dev/blog/</loc></url>
+  <url><loc>https://wooloo.dev/blog/herdr-core-vs-herdr-tui/</loc><lastmod>2026-11-30</lastmod></url>
   <url><loc>https://wooloo.dev/blog/ade-vs-ide-agentic-development/</loc><lastmod>2026-11-06</lastmod></url>
   <url><loc>https://wooloo.dev/mobile/</loc></url>
   <url><loc>https://wooloo.dev/mobile/privacy/</loc></url>

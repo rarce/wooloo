@@ -1,0 +1,265 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<script async src="https://www.googletagmanager.com/gtag/js?id=G-1Z0JSL8DYB"></script>
+<script>
+  window.dataLayer = window.dataLayer || [];
+  function gtag(){dataLayer.push(arguments);}
+  gtag('js', new Date());
+  gtag('config', 'G-1Z0JSL8DYB');
+</script>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>herdr-core vs Herdr TUI: two backends, two roadmaps | wooloo</title>
+<meta name="description" content="Compare herdr-core and Herdr TUI, see where both projects stand today, and explore what the backend shift means for open-source clients built on Herdr.">
+<meta name="author" content="Roberto Arce">
+<link rel="icon" type="image/png" href="../../icon.png">
+<link rel="apple-touch-icon" href="../../icon.png">
+<link rel="canonical" href="https://wooloo.dev/blog/herdr-core-vs-herdr-tui/">
+<meta property="og:type" content="article">
+<meta property="og:url" content="https://wooloo.dev/blog/herdr-core-vs-herdr-tui/">
+<meta property="og:title" content="herdr-core vs Herdr TUI: two backends, two roadmaps">
+<meta property="og:description" content="How herdr-core and Herdr TUI compare, where both projects stand today, and what the shift means for open-source clients.">
+<meta property="og:image" content="https://wooloo.dev/blog/assets/herdr-split-hacker-social.jpg">
+<meta property="og:image:alt" content="Terminal-style diagram showing herdr 0.9 splitting into a stalled tui rail and an active herdr-core rail feeding herdr-app, separated by an inequality sign">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="675">
+<meta property="article:published_time" content="2026-11-30T12:00:00Z">
+<meta property="article:author" content="https://github.com/rarce">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="stylesheet" href="../../style.css">
+<link rel="stylesheet" href="../blog.css">
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@graph": [
+    {
+      "@type": "BlogPosting",
+      "@id": "https://wooloo.dev/blog/herdr-core-vs-herdr-tui/#article",
+      "mainEntityOfPage": "https://wooloo.dev/blog/herdr-core-vs-herdr-tui/",
+      "headline": "herdr-core vs Herdr TUI: two backends, two roadmaps",
+      "description": "Compare herdr-core and Herdr TUI, see where both projects stand today, and explore what the backend shift means for open-source clients built on Herdr.",
+      "datePublished": "2026-11-30T12:00:00Z",
+      "inLanguage": "en",
+      "author": {"@type": "Person", "name": "Roberto Arce", "url": "https://github.com/rarce", "sameAs": ["https://github.com/rarce"]},
+      "publisher": {"@type": "Organization", "name": "wooloo", "url": "https://wooloo.dev/"},
+      "isPartOf": {"@type": "Blog", "@id": "https://wooloo.dev/blog/#blog", "name": "wooloo blog", "url": "https://wooloo.dev/blog/"},
+      "image": ["https://wooloo.dev/blog/assets/herdr-split-hacker-social.jpg"],
+      "articleSection": "Development tools"
+    },
+    {
+      "@type": "BreadcrumbList",
+      "itemListElement": [
+        {"@type": "ListItem", "position": 1, "name": "wooloo", "item": "https://wooloo.dev/"},
+        {"@type": "ListItem", "position": 2, "name": "Blog", "item": "https://wooloo.dev/blog/"},
+        {"@type": "ListItem", "position": 3, "name": "herdr-core vs Herdr TUI", "item": "https://wooloo.dev/blog/herdr-core-vs-herdr-tui/"}
+      ]
+    }
+  ]
+}
+</script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="wrap top">
+  <a class="brand" href="../../"><img src="../../icon.png" alt="">wooloo</a>
+  <nav aria-label="Main navigation">
+    <a class="nav-start" href="../../#start">Get started</a>
+    <a href="../">Blog</a>
+    <a href="https://github.com/rarce/wooloo">GitHub</a>
+  </nav>
+</header>
+<main id="main" class="wrap" tabindex="-1">
+  <nav class="breadcrumb" aria-label="Breadcrumb">
+    <ol><li><a href="../../">wooloo</a></li><li><a href="../">Blog</a></li><li aria-current="page">herdr-core vs Herdr TUI</li></ol>
+  </nav>
+  <article>
+    <header class="post-header">
+      <span class="eyebrow">Development tools · 02</span>
+      <h1>herdr-core vs Herdr TUI: two backends, two roadmaps</h1>
+      <p class="lede">Herdr now ships a new desktop app and runtime alongside its original TUI server. Here is how herdr-core and Herdr TUI compare, where both projects stand today, and what the shift means for open-source clients.</p>
+      <div class="post-meta"><span>By <a href="https://github.com/rarce" rel="author">Roberto Arce</a></span><time datetime="2026-11-30">November 30, 2026</time></div>
+      <aside class="post-summary" aria-labelledby="tldr">
+        <h2 id="tldr">TL;DR</h2>
+        <ul>
+          <li><strong>herdr-core is a separate backend, not a TUI upgrade:</strong> it shares no sessions, agents, layout trees or wire protocols with Herdr TUI 0.9.x.</li>
+          <li><strong>Upstream engineering moved to Core and the desktop app:</strong> Herdr TUI has had no release since 0.9.5 on October 14, 2026, while upstream maintains that it still works without stating a migration or deprecation plan.</li>
+          <li><strong>The public roadmap shifted soon after the seed round:</strong> after shipping Herdr 0.9 and announcing $6M in funding in September 2026, upstream moved its focus to <code>herdr-app</code>, <code>herdr-core</code> and Core-only mobile apps without announcing a TUI migration plan.</li>
+          <li><strong>Downstream open-source tools absorb the integration cost:</strong> clients built on Herdr TUI must build a second backend, reverse-engineer undocumented app state, maintain forks, or cede users to an upstream company that now builds competing clients.</li>
+        </ul>
+      </aside>
+    </header>
+    <figure class="post-cover">
+      <img src="../assets/herdr-split-hacker.webp" srcset="../assets/herdr-split-hacker-768.webp 768w, ../assets/herdr-split-hacker.webp 1672w" sizes="(min-width: 1120px) 1056px, calc(100vw - 32px)" width="1672" height="941" alt="Terminal-style diagram showing herdr 0.9 splitting into a stalling dashed tui rail and an active herdr-core rail branching into herdr-app, separated by an inequality symbol" fetchpriority="high">
+    </figure>
+    <div class="post-layout">
+      <nav class="toc" aria-label="In this article">
+        <p>In this article</p>
+        <ol>
+          <li><a href="#architectures">What changes between Herdr TUI and herdr-core?</a></li>
+          <li><a href="#current-state">Where both projects stand today</a></li>
+          <li><a href="#official-stance">The roadmap shift and official stance</a></li>
+          <li><a href="#ecosystem-impact">How the split affects open-source clients</a></li>
+          <li><a href="#open-questions">What remains unresolved?</a></li>
+          <li><a href="#questions">Common questions</a></li>
+        </ol>
+      </nav>
+      <div class="prose">
+        <p>When wooloo started, relying on <a href="https://github.com/herdrdev/herdr">Herdr TUI</a> meant inheriting persistent terminal sessions, agent detection and split layouts without rewriting a multiplexer from scratch. When Herdr later introduced <a href="https://github.com/herdrdev/herdr-core"><code>herdr-core</code></a> and <a href="https://github.com/herdrdev/herdr-app"><code>herdr-app</code></a> as an incompatible stack, wooloo had to build support for a second backend from the ground up.</p>
+        <p>That direct integration work reveals both sides of the change. <code>herdr-core</code> addresses real protocol weaknesses in the older TUI server, yet the way the split was introduced and documented has created avoidable friction across the open-source ecosystem around Herdr.</p>
+        <p class="takeaway"><strong>The practical distinction:</strong> Herdr TUI is a self-contained multiplexer server that renders cell surfaces and owns workspace structure. <code>herdr-core</code> is a headless PTY runtime that pushes terminal emulation, input encoding and layout storage onto every client.</p>
+
+        <section id="architectures">
+          <h2>What changes between Herdr TUI and herdr-core?</h2>
+          <p>To a casual visitor on <a href="https://herdr.dev/">herdr.dev</a>, <code>herdr-core</code> (<code>hc</code>) can look like the shared foundation beneath every Herdr tool. In practice, Herdr operates two incompatible servers that do not share running terminals, detected agents or workspace layouts.</p>
+          <p><strong>Herdr TUI (<code>herdr</code> 0.9.5)</strong> bundles a terminal multiplexer with its own background server. It owns Spaces, tabs, split trees, zoom state, key bindings in <code>config.toml</code>, Git worktree commands (<code>worktree.*</code>), plugins and popups. It recognizes coding agents through screen detection and per-agent integrations, exposing JSON RPC on <code>herdr.sock</code> (protocol 22, 128 method and event names) alongside rendered cell grids (<code>shell.surface.v1</code>) on <code>herdr-client.sock</code>.</p>
+          <p><strong><code>herdr-core</code> (<code>hc</code> 0.1.22)</strong> follows a narrower design: <em>"Core draws nothing."</em> Its 32-method <a href="https://github.com/herdrdev/herdr-core/blob/master/schema/hc.openrpc.json">OpenRPC schema</a> (protocol generation 1) omits workspaces, tabs, splits, cell surfaces, input encoding, screen-based agent detection, plugins and worktree RPCs. Instead, it manages persistent raw PTYs over a framed connection and leaves emulation, compositing and workspace structure to each client.</p>
+          <figure class="post-figure">
+            <div class="diagram architecture">
+              <p class="diagram-label">Two incompatible Herdr stacks</p>
+              <div class="split-compare">
+                <div class="stack">
+                  <p class="stack-title">Original stack (TUI 0.9.5)</p>
+                  <div class="layer muted"><strong>TUI + third-party clients</strong><span>wooloo · Sheprd (Herdr 1) · Heeler · Ovis</span></div>
+                  <div class="connector">↕ herdr.sock + shell.surface.v1 ↕</div>
+                  <div class="layer muted"><strong>Herdr TUI server (<code>herdr</code>)</strong><span>Workspaces · tabs · splits · cell compositor · agent detection · config.toml</span></div>
+                </div>
+                <div class="stack">
+                  <p class="stack-title">New stack (<code>herdr-core</code> 0.1.22)</p>
+                  <div class="layer native"><strong>Herdr App + official mobile</strong><span>GPUI + libghostty · QuickJS mods · private <code>herdr-app</code> doc</span></div>
+                  <div class="connector">↕ JSON-RPC + framed PTY streams (<code>hc</code>) ↕</div>
+                  <div class="layer"><strong><code>herdr-core</code> daemon</strong><span>Raw PTYs · OSC 7501 status · labels · opaque 1 MiB <code>doc.*</code> · machines</span></div>
+                </div>
+              </div>
+            </div>
+            <figcaption>Neither protocol is a superset of the other. An agent started in Herdr TUI never appears in <code>herdr-core</code> or the official Herdr app, and no official bridge connects them.</figcaption>
+          </figure>
+          <p>On purely technical grounds, <code>herdr-core</code> improves several weak spots in the TUI protocol:</p>
+          <ul>
+            <li><strong>Multiplexed transport with flow control:</strong> One framed stream carries JSON-RPC on channel 0 alongside terminal channels with per-stream <code>CREDIT</code> accounting (a 256 KiB window, switching to a fresh repaint if a viewer falls more than 4 MiB behind). Under the TUI protocol, a lagging client had frames dropped silently.</li>
+            <li><strong>Event recovery and sequence numbers:</strong> Core attaches sequence numbers to events, sends 15-second heartbeats when idle, and emits a <code>missed</code> snapshot when a subscriber falls behind. On the TUI, wooloo had to re-fetch <code>session.snapshot</code> after each event because there was no loss signal.</li>
+            <li><strong>Explicit status reporting and SSH transport:</strong> Programs emit status in-band through <strong>OSC 7501</strong> (<code>working</code>, <code>blocked</code>, <code>done</code>, <code>error</code>) instead of relying on screen scraping, and <code>hc connect</code> runs the protocol over SSH stdin/stdout without a separate <code>remote-api-bridge</code>.</li>
+            <li><strong>Schema compatibility checks:</strong> CI compares changes against <code>released.openrpc.json</code> and negotiates capabilities during <code>hello</code>.</li>
+          </ul>
+          <p>The tradeoff is that Core achieves this simplicity by moving the hardest parts of a terminal multiplexer into every client. Where a TUI client could draw server-composited cells directly, a Core client must embed its own VT emulator, encode keyboard and mouse modes (including Kitty keyboard and <code>win32-input-mode</code>), reply to forwarded terminal queries via <code>AUTOMATIC_INPUT</code>, decode inline graphics, manage client-side scrollback and search, lay out split trees, and store workspace structure in an opaque JSON document.</p>
+          <div class="table-scroll" tabindex="0" role="region" aria-label="Technical comparison between Herdr TUI and herdr-core; scroll horizontally on small screens">
+            <table>
+              <caption>Technical comparison: Herdr TUI 0.9.5 vs herdr-core 0.1.22</caption>
+              <thead><tr><th scope="col">Layer</th><th scope="col">Herdr TUI (<code>herdr</code> 0.9.5)</th><th scope="col"><code>herdr-core</code> (<code>hc</code> 0.1.22)</th></tr></thead>
+              <tbody>
+                <tr><th scope="row">Wire protocol</th><td>Two Unix sockets (<code>herdr.sock</code> JSON + <code>herdr-client.sock</code> surfaces); 128 methods/events; no flow control or sequence numbers.</td><td>One framed connection (channel 0 JSON-RPC + credited streams); OpenRPC schema (32 methods); sequence numbers and <code>missed</code> recovery.</td></tr>
+                <tr><th scope="row">Rendering and input</th><td>Server runs VT emulation, composites split panes and sends <code>shell.surface.v1</code> cells plus semantic input.</td><td>Streams raw PTY output (<code>terminal.attach</code>). Client runs VT emulation, key/mouse encoding, scrollback and split layout.</td></tr>
+                <tr><th scope="row">Spaces, tabs and splits</th><td>Owned by the server and synchronized across attached clients.</td><td>Omitted from Core. Clients store opaque JSON up to 1 MiB via <code>doc.get</code>/<code>doc.set</code>; <code>herdr-app</code> keeps its own private format.</td></tr>
+                <tr><th scope="row">Agent status</th><td>Screen detection plus per-agent integrations (<code>integration.install</code>). Works for unmodified CLIs.</td><td>Explicit OSC 7501 reports, <code>turn</code> counter and shared <code>herdr.seen</code>/<code>herdr.pinned</code> labels. Unreported programs have no state.</td></tr>
+                <tr><th scope="row">Reboot resume</th><td>Restores layouts and resumes supported agent conversations.</td><td><code>--keep</code> restarts a bare shell; <a href="https://github.com/herdrdev/herdr-core/pull/429">PR #429</a> (OSC 7577) merged on <code>master</code> Nov 26, still unreleased in <code>0.1.22</code> and not yet emitted by Claude Code or Codex.</td></tr>
+                <tr><th scope="row">Remote hosts</th><td>CLI <code>herdr --remote</code> and <code>remote-api-bridge</code>; single-server socket API.</td><td>First-class <code>machine.*</code>, <code>file.*</code>, <code>machine.exec</code> and <code>hc connect</code> over SSH stdio; machine-qualified IDs (<code>box/t7</code>).</td></tr>
+                <tr><th scope="row">Customization and Git</th><td><code>config.toml</code>, TUI plugins, popups and <code>worktree.*</code> RPCs.</td><td>Minimal <code>herdr-core/config.toml</code>; no plugins, popups or Git worktree API. Customization moved to <code>herdr-app</code> QuickJS mods.</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </section>
+
+        <section id="current-state">
+          <h2>Where both projects stand today</h2>
+          <p>Repository history shows where active engineering sits more clearly than product pages. As of November 30, 2026, Herdr maintains three repositories with diverging release cadences.</p>
+          <div class="table-scroll" tabindex="0" role="region" aria-label="Development status of Herdr repositories as of November 30, 2026; scroll horizontally on small screens">
+            <table>
+              <caption>Project state as of November 30, 2026</caption>
+              <thead><tr><th scope="col">Metric</th><th scope="col">Herdr TUI (<code>herdr</code>)</th><th scope="col"><code>herdr-core</code> (<code>hc</code>)</th><th scope="col">Herdr App (<code>herdr-app</code>)</th></tr></thead>
+              <tbody>
+                <tr><th scope="row">Latest release</th><td><code>0.9.5</code> (October 14, 2026)</td><td><code>0.1.22</code> (November 22, 2026)</td><td><code>0.1.16</code>+ (daily fixes since Nov 2026)</td></tr>
+                <tr><th scope="row">Recent activity</th><td><code>master</code> paused after Oct 29 (aside from a single Nov 19 commit); monthly stale-issue workflow added Oct 28.</td><td>High cadence: 83 commits between <code>0.1.18</code> and mid-Nov; PR #429 merged Nov 26.</td><td>Rapid desktop iteration in Rust/GPUI with vendored <code>libghostty</code> and QuickJS mods.</td></tr>
+                <tr><th scope="row">Distribution</th><td>GitHub Releases, Homebrew <code>herdr</code>, <code>herdr.dev/install.sh</code>.</td><td><code>releases.herdr.dev/core</code> with SHA-256 manifest; self-updating <code>hc update</code>.</td><td><code>releases.herdr.dev/app</code>, Homebrew cask <code>herdr-app</code>; prebuilt macOS binaries target Apple Silicon only.</td></tr>
+                <tr><th scope="row">Official mobile support</th><td>Explicitly unsupported ("Herdr TUI isn't supported").</td><td>Supported over SSH by official iOS, iPadOS and Android apps.</td><td>Shares <code>herdr-app</code> document and labels with mobile apps.</td></tr>
+              </tbody>
+            </table>
+          </div>
+          <p>Upstream has not declared an end to Herdr TUI development, and a quiet period is not a formal archive notice. Even so, six weeks without a release after a rapid 0.9 cycle, combined with a stale-issue automation added on October 28, leave existing TUI <code>0.9.5</code> limits unaddressed: scrolled patches with inline graphics, the ~43 fps frame cap, popup title cells and the TUI-only plugin system remain as they were in October.</p>
+          <p>At the same time, <code>herdr-core</code> and <code>herdr-app</code> remain early <code>0.x</code> software with meaningful gaps for users considering a switch today:</p>
+          <ul>
+            <li><strong>Unsettled client contracts:</strong> <a href="https://github.com/herdrdev/herdr-core/issues/33">Core #33</a> (what CLI JSON and behavioral defaults Core promises) and <a href="https://github.com/herdrdev/herdr-core/issues/115">Core #115</a> (the canonical integration API and migration path) remain open without replies. <a href="https://github.com/herdrdev/herdr-app/issues/43">App #43</a>, asking whether third-party clients may read or write the <code>herdr-app</code> layout document, has gone unanswered since November 2.</li>
+            <li><strong>Reboot resume regression:</strong> Users moving from TUI <code>0.9.5</code> lose conversation resume after reboots (<a href="https://github.com/herdrdev/herdr-core/issues/15">Core #15</a>). <a href="https://github.com/herdrdev/herdr-core/pull/429">PR #429</a> (OSC 7577) merged to <code>master</code> on November 26, but it is not yet in <code>0.1.22</code> and major CLIs such as Claude Code and Codex do not emit OSC 7577 yet.</li>
+            <li><strong>Operational rough edges:</strong> When testing <code>0.1.21</code>, running <code>hc server status</code> started a Core daemon despite a changelog entry claiming status checks no longer start one. Meanwhile, <code>herdr-app</code> ships telemetry on by default and does not publish Intel macOS binaries (<a href="https://github.com/herdrdev/herdr-app/issues/140">App #140</a>).</li>
+          </ul>
+        </section>
+
+        <section id="official-stance">
+          <h2>The roadmap shift and official stance</h2>
+          <p>The public timeline illustrates how abruptly the direction changed. In August 2026 (<a href="https://herdr.dev/blog/herdr-is-joining-y-combinator/"><em>Herdr is joining Y Combinator</em></a>), Herdr joined YC and moved its runtime to Apache-2.0. In early September 2026 (<a href="https://herdr.dev/blog/connecting-the-machines/"><em>Connecting the machines</em></a> and <a href="https://herdr.dev/blog/herdr-raised-a-seed/"><em>Herdr raised a $6M seed</em></a>), it shipped Herdr 0.9 with multi-machine SSH support inside the TUI, outlined plans for an encrypted Herdr Cloud relay, and announced a $6M seed round led by Bessemer Venture Partners.</p>
+          <p>Six weeks later, following TUI <code>0.9.5</code> (October 14), <code>herdr.dev</code> became app-first around <code>herdr-app</code>, <code>herdr-core</code> (also Apache-2.0) and official Core-only mobile apps, moving the TUI to a secondary link at <code>herdr.dev/tui</code> with no separate blog post announcing the change in direction.</p>
+          <p>The <a href="https://herdr.dev/">herdr.dev</a> FAQ describes Herdr TUI as <em>"the original Herdr: a terminal app with its own server"</em> and states that <em>"Herdr TUI keeps working,"</em> while noting that the two programs <em>"don't share agents, so what runs in one doesn't show up in the other."</em> When users asked in <a href="https://github.com/herdrdev/herdr-app/issues/63">App #63</a> whether the desktop app could share agents with the TUI, the maintainer closed the issue on October 29 with the explanation that the backends are separate by design and <em>"whether the tui moves onto herdr-core later is still open."</em></p>
+          <p>Users trying to move existing setups in <a href="https://github.com/herdrdev/herdr/discussions/5732">Discussion #5732</a> are left without an official migration tool, relying on manual <code>herdr api snapshot</code> scripts or running the TUI nested inside a terminal pane of the new app.</p>
+          <p class="takeaway"><strong>Why the ambiguity hurts:</strong> Saying a tool "keeps working" while shifting homepage positioning, mobile apps and active engineering onto an incompatible replacement acts like an unannounced deprecation. Downstream maintainers cannot tell whether to invest in Core workarounds or wait for a convergence plan that may never arrive.</p>
+          <p>Staying on TUI <code>0.9.5</code> risks building on a stagnant server. Migrating to <code>herdr-core</code> means accepting <code>0.x</code> contracts where behavioral defaults (<a href="https://github.com/herdrdev/herdr-core/issues/33">#33</a>), shared layout documents (<a href="https://github.com/herdrdev/herdr-app/issues/43">#43</a>) and an official Core TUI (<a href="https://github.com/herdrdev/herdr-core/issues/25">#25</a>) remain open questions.</p>
+        </section>
+
+        <section id="ecosystem-impact">
+          <h2>How the split affects open-source clients</h2>
+          <p>Because Herdr TUI exposed a practical socket API early in 2026, a diverse group of open-source desktop apps, mobile clients, web relays and TUI extensions grew around it. Each part of that ecosystem now absorbs the split differently.</p>
+          <div class="table-scroll" tabindex="0" role="region" aria-label="Impact on open-source projects in the Herdr ecosystem; scroll horizontally on small screens">
+            <table>
+              <caption>How open-source projects are responding to the split</caption>
+              <thead><tr><th scope="col">Project</th><th scope="col">Original anchor</th><th scope="col">Effect of the split</th></tr></thead>
+              <tbody>
+                <tr><th scope="row"><a href="https://github.com/sheprd-labs/sheprd">Sheprd</a></th><td>Native Rust/GPUI desktop client for Herdr TUI (formerly <code>herdr-gpui</code>).</td><td>Added a second "Herdr 2" backend using <code>alacritty_terminal</code> and local <code>browser-tabs.json</code>; TUI and Core tabs remain separate.</td></tr>
+                <tr><th scope="row"><a href="https://github.com/rarce/wooloo">wooloo</a></th><td>Native macOS client built around TUI <code>shell.surface.v1</code> and <code>herdr.sock</code>.</td><td>Added Core as a second, opt-in backend with its own terminal emulator and workspace layout store, while keeping TUI 0.9.5 as the default.</td></tr>
+                <tr><th scope="row"><a href="https://github.com/ZingerLittleBee/Heeler">Heeler</a> and <a href="https://github.com/0cv/herdr-mobile-relay">herdr-mobile-relay</a></th><td>iOS/iPadOS SSH client and mobile web relay for Herdr TUI.</td><td>Added Core support while now competing alongside Herdr's free official Core-only iOS and Android apps.</td></tr>
+                <tr><th scope="row"><a href="https://github.com/devswha/ovis">Ovis</a></th><td>Browser and phone client for Herdr TUI 0.9.0+.</td><td>TUI-only Herdr support faces slower upstream traction; desktop build leans on its own terminals.</td></tr>
+                <tr><th scope="row"><a href="https://github.com/followcat/hc-tui">hc-tui</a>, <a href="https://github.com/lukeed/rodeo">rodeo</a> and <a href="https://github.com/xxb/herdr-tui">hct</a></th><td>Community TUIs built after Core launched (<a href="https://github.com/herdrdev/herdr-core/issues/25">Core #25</a>).</td><td>Rebuilding workspaces, tabs and splits over <code>hc</code>, mostly by reading or writing <code>herdr-app</code>'s undocumented layout document (#43).</td></tr>
+                <tr><th scope="row"><a href="https://github.com/hdosys/herdr-ext">Herdr Extended</a>, <a href="https://github.com/wkentaro/lawn">lawn</a> and <a href="https://github.com/Rivaldito/shepherd">shepherd</a></th><td>Forks of Herdr TUI 0.9.5.</td><td>Maintaining crash fixes, shutdown preservation and custom protocol extensions (<code>pane_presentation_v1</code>) independently of upstream.</td></tr>
+              </tbody>
+            </table>
+          </div>
+          <h3>Rebuilding for a second backend</h3>
+          <p>No compatibility bridge serves the TUI socket API on top of Core. Desktop clients therefore had to choose between staying on <code>0.9.5</code> or building a second terminal stack. <a href="https://github.com/sheprd-labs/sheprd">Sheprd</a> took the dual-backend path early, pairing its TUI client ("Herdr 1") with an <code>alacritty_terminal</code> renderer for Core ("Herdr 2") and storing workspaces locally in <code>browser-tabs.json</code>.</p>
+          <p>In <a href="https://github.com/rarce/wooloo/blob/main/docs/proposals/herdr-core-backend.md">wooloo</a>, supporting Core meant adding a separate terminal emulator (<code>libghostty-vt</code>), client-side scrollback and search, its own workspace layout document inside Core, and read-only parsing of <code>herdr-app</code>'s Spaces so sessions from the official app remain visible. Even after that work, Core remains an opt-in preview in wooloo because mobile access, agent views and reboot-resume parity are still incomplete.</p>
+
+          <h3>Overlapping with a funded upstream</h3>
+          <p>Before late October 2026, Herdr maintained the terminal server and TUI while community projects built native desktop, browser and mobile clients around it. With <code>herdr-app</code> and official iOS and Android apps, Herdr now competes directly in those client categories.</p>
+          <p>Open-source competition is normal, but the contract asymmetry matters. Herdr's official desktop and phone apps coordinate through the <code>herdr-app</code> document in Core, whereas <a href="https://github.com/herdrdev/herdr-app/issues/43">App #43</a> leaves third-party developers unsure whether relying on that schema is supported. Community mobile tools such as Heeler, <code>herdr-mobile-relay</code> and wooloo's unpublished Android companion also have to compete with free official apps backed by a funded engineering team.</p>
+
+          <h3>Fragmenting TUIs and forks</h3>
+          <p>Terminal-first users who relied on <code>herdr --remote</code> lost their sidebar and workspace workflow on Core because Core draws nothing (<a href="https://github.com/herdrdev/herdr-core/issues/25">Core #25</a>). Multiple separate community TUIs, including <a href="https://github.com/followcat/hc-tui"><code>hc-tui</code></a>, <a href="https://github.com/lukeed/rodeo"><code>rodeo</code></a>, <a href="https://github.com/xxb/herdr-tui"><code>hct</code></a>, <a href="https://github.com/MohammedRashad/herdr-tui-support"><code>herdr-tui-support</code></a> and <a href="https://github.com/SuTang-vain/herdr-core-tui"><code>herdr-core-tui</code></a>, now duplicate effort rebuilding tabs and splits over <code>hc</code>, often depending on <code>herdr-app</code>'s private document.</p>
+          <p>Meanwhile, projects anchored on the TUI protocol are diverging into forks. <a href="https://github.com/hdosys/herdr-ext">Herdr Extended</a> maintains an upstream-first patch queue on <code>0.9.5</code> for terminal crashes and shutdown preservation, while <a href="https://github.com/wkentaro/lawn"><code>lawn</code></a> (<code>pane_presentation_v1</code>), <a href="https://github.com/Rivaldito/shepherd"><code>shepherd</code></a> and <a href="https://github.com/jerryfane/herdr"><code>jerryfane/herdr</code></a> add custom server features. Without an active upstream TUI steward, protocol drift across forks becomes harder for clients to support.</p>
+
+          <h3>Stranded plugins and configuration</h3>
+          <p>Plugins written for the TUI <code>herdr-plugin</code> marketplace, TUI popups and <code>config.toml</code> automation do not carry over to <code>herdr-core</code>. Extensibility in the new stack lives in <code>herdr-app</code>'s QuickJS mods, tied to the official desktop client.</p>
+          <p class="small">Sources checked November 30, 2026. Repository releases, issue states and client architectures change frequently; follow the linked primary sources when evaluating a tool.</p>
+        </section>
+
+        <section id="open-questions">
+          <h2>What remains unresolved for upstream and downstream?</h2>
+          <p>If <code>herdr-core</code> is meant to serve as a shared open runtime rather than an internal backend for <code>herdr-app</code>, three upstream decisions are still overdue: answering <a href="https://github.com/herdrdev/herdr-app/issues/63">App #63</a> and <a href="https://github.com/herdrdev/herdr-core/issues/115">Core #115</a> with a clear TUI maintenance or migration plan, documenting shared layout and behavioral guarantees in <a href="https://github.com/herdrdev/herdr-app/issues/43">App #43</a> and <a href="https://github.com/herdrdev/herdr-core/issues/33">Core #33</a>, and shipping reboot resume (<a href="https://github.com/herdrdev/herdr-core/pull/429">PR #429</a>) in a tagged release with broader agent support.</p>
+          <p>Until those answers arrive, downstream projects have to protect themselves structurally. In wooloo, that means keeping the UI behind a backend-neutral session boundary, treating shared Core documents and labels as untrusted input, probing capabilities rather than assuming fixed versions, and focusing on areas a runtime vendor is less likely to prioritize: native macOS ergonomics, universal Intel and Apple Silicon builds, zero telemetry, and deep review workflows across Markdown proposals, Jupyter notebooks and Git diffs.</p>
+        </section>
+
+        <section id="questions">
+          <h2>Common questions about herdr-core and Herdr TUI</h2>
+          <h3>Can Herdr TUI and herdr-core share running agents?</h3>
+          <p>No. They run as separate background servers with incompatible protocols. Sessions started in Herdr TUI <code>0.9.5</code> do not appear in <code>herdr-core</code>, <code>herdr-app</code> or the official mobile apps, and vice versa.</p>
+          <h3>Is Herdr TUI officially deprecated?</h3>
+          <p>No official deprecation notice has been published, and <code>herdr.dev</code> states that Herdr TUI keeps working. In practice, upstream releases, mobile support and daily commits have shifted to <code>herdr-core</code> and <code>herdr-app</code> since late October 2026.</p>
+          <h3>Which backend does wooloo use today?</h3>
+          <p>wooloo keeps Herdr TUI <code>0.9.5</code> as its default backend and includes <code>herdr-core</code> (<code>0.1.21+</code>) as an opt-in preview. Supporting both lets existing TUI workflows keep running while Core compatibility matures.</p>
+        </section>
+
+        <div class="author-card">
+          <p><strong>Written by <a href="https://github.com/rarce" rel="author">Roberto Arce</a></strong></p>
+          <p class="small">This article presents my perspective as the author of wooloo, an independent client affected by Herdr's backend split. All release dates, issue states and protocol details cite the primary repositories, blog posts and wooloo's <a href="https://github.com/rarce/wooloo/blob/main/docs/herdr-app-and-core.md">upstream protocol notes</a> linked in the text.</p>
+        </div>
+        <aside class="post-cta" aria-label="Try wooloo">
+          <p><strong>Try a backend-neutral macOS workspace.</strong> wooloo is a free, open-source preview for macOS 14 and later, supporting Herdr TUI sessions today alongside an opt-in <code>herdr-core</code> preview, with no telemetry.</p>
+          <a class="button primary" href="../../#start">Get started with wooloo</a>
+          <a class="button" href="https://github.com/rarce/wooloo">Explore the source</a>
+        </aside>
+      </div>
+    </div>
+  </article>
+</main>
+<footer><div class="wrap">
+  <span><a href="../">All posts</a> · <a href="../../">wooloo</a> · <a href="https://github.com/rarce/wooloo">GitHub</a></span>
+  <span>wooloo is independent, not affiliated with or endorsed by Herdr, Anthropic or OpenAI.</span>
+  <span>This site uses Google Analytics to count visits. The wooloo app has no analytics or telemetry.</span>
+</div></footer>
+</body>
+</html>
