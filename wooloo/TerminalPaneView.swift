@@ -242,6 +242,8 @@ struct TerminalPaneView: NSViewRepresentable {
     var fileLinks: TerminalFileLinks? = nil
     /// Opens a path Command-clicked in a pane.
     var openFileLink: ((TerminalFileReference, String, WorkspaceTerminalPath) -> Void)? = nil
+    /// Reads plain text from a pane's client scrollback (start inclusive, end column exclusive).
+    var readSelectedText: ((String, UInt64, Int, Int, Int, Int) -> String?)? = nil
 
     func makeNSView(context: Context) -> NSScrollView {
         let scrollView = NSScrollView()
@@ -272,6 +274,7 @@ struct TerminalPaneView: NSViewRepresentable {
         view.tabDrop = tabDrop
         view.fileLinks = fileLinks
         view.openFileLink = openFileLink
+        view.readSelectedText = readSelectedText
         view.onPresentSurface = onPresentSurface
         view.sendPopupInput = sendPopupInput
         view.closePopup = closePopup
@@ -325,6 +328,7 @@ struct TerminalPaneView: NSViewRepresentable {
         view.tabDrop = tabDrop
         view.fileLinks = fileLinks
         view.openFileLink = openFileLink
+        view.readSelectedText = readSelectedText
         view.onPresentSurface = onPresentSurface
         view.sendPopupInput = sendPopupInput
         view.closePopup = closePopup
@@ -1215,6 +1219,7 @@ final class HerdrTerminalTextView: NSTextView {
     var tabDrop: TerminalTabDropHandler?
     var fileLinks: TerminalFileLinks?
     var openFileLink: ((TerminalFileReference, String, WorkspaceTerminalPath) -> Void)?
+    var readSelectedText: ((String, UInt64, Int, Int, Int, Int) -> String?)?
     weak var dropOverlay: TerminalDropOverlayView?
     private var heldMouse: (paneID: String, button: UInt64)?
     private var scroll = TerminalScrollAccumulator()
@@ -1225,12 +1230,18 @@ final class HerdrTerminalTextView: NSTextView {
     private var selectedSnapshot: String?
     private var selectionAtSnapshot: NSRange?
     /// The live selection lives in cell coordinates, so screen updates never move it.
+    /// When `selectionScrollGeneration` is non-nil, these are pane-local absolute history
+    /// coordinates `(row: absRow, column: 0...inner.width)`.
     private var selectionAnchor: GridPoint?
     private var selectionHead: GridPoint?
+    /// Non-nil when the live selection tracks client-side scrollback (`herdr-core`).
+    private var selectionScrollGeneration: UInt64?
     /// The pane a selection began in; it stays inside that pane's content, as with split panes in
     /// Ghostty or iTerm2. Nil without panes, or while a popup holds the selection.
     private var selectionPaneID: String?
     private var isSelectingCells = false
+    private nonisolated(unsafe) var dragAutoscrollTimer: Timer?
+    private var lastDragLocationInWindow: NSPoint?
     /// The link under the pointer while Command is held, underlined until either changes.
     private var hoveredLink: TerminalLink?
     private var linkTrackingArea: NSTrackingArea?
@@ -1243,6 +1254,10 @@ final class HerdrTerminalTextView: NSTextView {
 
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
+        if window == nil {
+            stopDragAutoscroll()
+            lastDragLocationInWindow = nil
+        }
         vsyncRecorder.follow(window == nil ? nil : self)
         if let keyWindowObserver { NotificationCenter.default.removeObserver(keyWindowObserver) }
         keyWindowObserver = window.map { window in
@@ -1258,6 +1273,7 @@ final class HerdrTerminalTextView: NSTextView {
     }
 
     deinit {
+        dragAutoscrollTimer?.invalidate()
         if let keyWindowObserver { NotificationCenter.default.removeObserver(keyWindowObserver) }
     }
 
@@ -1388,12 +1404,13 @@ final class HerdrTerminalTextView: NSTextView {
                 context.fill(fill.rect.offsetBy(dx: origin.x, dy: top))
             }
         }
-        let selection = orderedSelection(in: grid)
-        let selectionLimits = selection == nil ? nil : selectionBounds
+        let selection = visibleSelection(in: grid)
+        let selectionLimits = selection?.bounds
         if let selection {
             context.setFillColor(grid.selectionFill)
             for row in selection.start.row...selection.end.row {
-                let columns = selectedColumns(row: row, selection: selection, width: grid.width, bounds: selectionLimits)
+                let columns = selectedColumns(row: row, selection: (selection.start, selection.end),
+                                              width: grid.width, bounds: selectionLimits)
                 guard !columns.isEmpty else { continue }
                 context.fill(CGRect(x: origin.x + CGFloat(columns.lowerBound) * cellWidth,
                                     y: origin.y + CGFloat(row) * cellHeight,
@@ -1404,7 +1421,9 @@ final class HerdrTerminalTextView: NSTextView {
         context.setAllowsFontSubpixelPositioning(true)
         for row in visibleRows {
             let top = origin.y + CGFloat(row) * cellHeight
-            let selected = selection.map { selectedColumns(row: row, selection: $0, width: grid.width, bounds: selectionLimits) } ?? 0..<0
+            let selected = selection.map {
+                selectedColumns(row: row, selection: ($0.start, $0.end), width: grid.width, bounds: selectionLimits)
+            } ?? 0..<0
             context.saveGState()
             context.translateBy(x: origin.x, y: top + TerminalPaneView.baseline)
             context.scaleBy(x: 1, y: -1)
@@ -1495,10 +1514,14 @@ final class HerdrTerminalTextView: NSTextView {
     }
 
     func clearTerminalSelection() {
+        stopDragAutoscroll()
+        lastDragLocationInWindow = nil
+        isSelectingCells = false
         selectedSnapshot = nil
         selectionAtSnapshot = nil
         selectionAnchor = nil
         selectionHead = nil
+        selectionScrollGeneration = nil
         selectionPaneID = nil
         setSelectedRange(NSRange(location: 0, length: 0))
         needsDisplay = true
@@ -1519,6 +1542,7 @@ final class HerdrTerminalTextView: NSTextView {
         let start = TerminalPipelineMetrics.now()
         let splitsChanged = self.surface?.splits != surface.splits
         let popupChanged = self.surface?.popup?.terminalID != surface.popup?.terminalID
+        let previousScrollback = self.surface?.paneScrollback
         if let selectionPaneID, surface.paneInnerRects[selectionPaneID] != self.surface?.paneInnerRects[selectionPaneID] {
             // The pane closed or moved, so the selection no longer covers the text it was made on.
             clearTerminalSelection()
@@ -1531,6 +1555,20 @@ final class HerdrTerminalTextView: NSTextView {
             scroll = TerminalScrollAccumulator()
             showTabDrop(nil)
             claimKeyboardFocusIfIdle()
+        }
+        var selectionViewportMoved = false
+        if let selectionPaneID, let generation = selectionScrollGeneration {
+            let newScroll = surface.paneScrollback[selectionPaneID]
+            if newScroll == nil || newScroll?.generation != generation {
+                clearTerminalSelection()
+            } else if let anchor = selectionAnchor, let head = selectionHead, let newScroll {
+                let tail = max(anchor, head)
+                if tail.row < newScroll.minRow || (anchor != head && tail.row == newScroll.minRow && tail.column == 0) {
+                    clearTerminalSelection()
+                } else {
+                    selectionViewportMoved = previousScrollback?[selectionPaneID]?.topRow != newScroll.topRow
+                }
+            }
         }
         self.surface = surface
         displaySurface = surface.displayingPopup(theme: theme)
@@ -1553,6 +1591,12 @@ final class HerdrTerminalTextView: NSTextView {
         }
         let layoutNanos = TerminalPipelineMetrics.now() - layoutStart
         applySurfaceGrid(grid)
+        if selectionViewportMoved {
+            if isSelectingCells, let location = lastDragLocationInWindow {
+                selectionHead = selectionPoint(at: location, in: grid)
+            }
+            needsDisplay = true
+        }
         if popupChanged { needsDisplay = true }
         if hoveredLink != nil { updateHoveredLink() }
         TerminalPipelineMetrics.shared?.updated(revision: surface.revision, start: start, layoutNanos: layoutNanos)
@@ -1577,6 +1621,7 @@ final class HerdrTerminalTextView: NSTextView {
 
     private var hasCellSelection: Bool {
         guard let terminalGrid else { return false }
+        if selectionScrollGeneration != nil { return orderedHistorySelection() != nil }
         return orderedSelection(in: terminalGrid) != nil
     }
 
@@ -1589,6 +1634,76 @@ final class HerdrTerminalTextView: NSTextView {
         let start = clamped(min(selectionAnchor, selectionHead))
         let end = clamped(max(selectionAnchor, selectionHead))
         return start < end ? (start, end) : nil
+    }
+
+    private func orderedHistorySelection() -> (paneID: String, generation: UInt64, start: GridPoint,
+                                                end: GridPoint, bounds: HerdrRect, scrollback: HerdrPaneScrollback)? {
+        guard let pane = selectionPaneID,
+              let generation = selectionScrollGeneration,
+              let bounds = selectionBounds,
+              let scrollback = surface?.paneScrollback[pane],
+              scrollback.generation == generation,
+              scrollback.totalRows > 0,
+              let selectionAnchor, let selectionHead,
+              selectionAnchor != selectionHead else { return nil }
+        let rawStart = min(selectionAnchor, selectionHead)
+        let rawEnd = max(selectionAnchor, selectionHead)
+        let minRow = scrollback.minRow
+        let maxRow = scrollback.minRow + scrollback.totalRows - 1
+        let maxColumn = max(bounds.width, scrollback.cols)
+        guard rawEnd.row >= minRow, rawStart.row <= maxRow else { return nil }
+        let start = rawStart.row < minRow
+            ? GridPoint(row: minRow, column: 0)
+            : GridPoint(row: rawStart.row, column: min(max(0, rawStart.column), maxColumn))
+        let end = rawEnd.row > maxRow
+            ? GridPoint(row: maxRow, column: maxColumn)
+            : GridPoint(row: rawEnd.row, column: min(max(0, rawEnd.column), maxColumn))
+        guard start < end else { return nil }
+        return (pane, generation, start, end, bounds, scrollback)
+    }
+
+    private func visibleSelection(in grid: TerminalGrid) -> (start: GridPoint, end: GridPoint, bounds: HerdrRect?)? {
+        if selectionScrollGeneration != nil {
+            guard let history = orderedHistorySelection() else { return nil }
+            let inner = history.bounds
+            let topAbs = history.scrollback.topRow
+            let bottomAbs = topAbs + inner.height - 1
+            guard history.end.row >= topAbs, history.start.row <= bottomAbs else { return nil }
+            let visStartRow: Int
+            let visStartCol: Int
+            if history.start.row < topAbs {
+                visStartRow = inner.y
+                visStartCol = inner.x
+            } else {
+                visStartRow = inner.y + (history.start.row - topAbs)
+                visStartCol = inner.x + min(max(0, history.start.column), inner.width)
+            }
+            let visEndRow: Int
+            let visEndCol: Int
+            if history.end.row > bottomAbs {
+                visEndRow = inner.y + inner.height - 1
+                visEndCol = inner.x + inner.width
+            } else {
+                visEndRow = inner.y + (history.end.row - topAbs)
+                visEndCol = inner.x + min(max(0, history.end.column), inner.width)
+            }
+            let start = GridPoint(row: visStartRow, column: visStartCol)
+            let end = GridPoint(row: visEndRow, column: visEndCol)
+            guard start < end else { return nil }
+            return (start, end, inner)
+        }
+        guard let selection = orderedSelection(in: grid) else { return nil }
+        return (selection.start, selection.end, selectionBounds)
+    }
+
+    /// Highlighted surface rows and columns currently visible in `grid`, used by tests.
+    func visibleSelectedRanges() -> [(row: Int, columns: Range<Int>)] {
+        guard let grid = terminalGrid, let selection = visibleSelection(in: grid) else { return [] }
+        return (selection.start.row...selection.end.row).compactMap { row in
+            let columns = selectedColumns(row: row, selection: (selection.start, selection.end),
+                                          width: grid.width, bounds: selection.bounds)
+            return columns.isEmpty ? nil : (row, columns)
+        }
     }
 
     /// The cells a selection stays inside: the popup's content, or that of the pane it began in,
@@ -1617,18 +1732,32 @@ final class HerdrTerminalTextView: NSTextView {
         return lower < upper ? lower..<upper : 0..<0
     }
 
-    /// The text of the cells selected in the live grid.
+    /// The text of the cells selected in the live grid or client scrollback.
     func selectedCellText() -> String? {
-        guard let grid = terminalGrid, let selection = orderedSelection(in: grid) else { return nil }
+        guard let grid = terminalGrid else { return nil }
+        if selectionScrollGeneration != nil {
+            guard let history = orderedHistorySelection() else { return nil }
+            if let readSelectedText {
+                return readSelectedText(history.paneID, history.generation,
+                                        history.start.row, history.start.column,
+                                        history.end.row, history.end.column)
+            }
+            guard let visible = visibleSelection(in: grid) else { return nil }
+            return (visible.start.row...visible.end.row).map { row in
+                grid.rows[row].symbols[selectedColumns(row: row, selection: (visible.start, visible.end),
+                                                        width: grid.width, bounds: visible.bounds)].joined()
+            }.joined(separator: "\n")
+        }
+        guard let selection = orderedSelection(in: grid) else { return nil }
         let bounds = selectionBounds
         return (selection.start.row...selection.end.row).map { row in
             grid.rows[row].symbols[selectedColumns(row: row, selection: selection, width: grid.width, bounds: bounds)].joined()
         }.joined(separator: "\n")
     }
 
-    /// The caret position nearest to the pointer, clamped to the grid.
-    private func gridPoint(_ event: NSEvent, in grid: TerminalGrid) -> GridPoint {
-        let point = convert(event.locationInWindow, from: nil)
+    /// The caret position nearest to the pointer, clamped to `selectionBounds` and `grid`.
+    private func gridPoint(at locationInWindow: NSPoint, in grid: TerminalGrid) -> GridPoint {
+        let point = convert(locationInWindow, from: nil)
         var row = Int(floor((point.y - textContainerInset.height) / TerminalPaneView.cellHeight))
         var column = Int(((point.x - textContainerInset.width) / TerminalPaneView.cellWidth).rounded())
         if let inner = selectionBounds {
@@ -1636,6 +1765,24 @@ final class HerdrTerminalTextView: NSTextView {
             column = min(max(inner.x, column), inner.x + inner.width)
         }
         return GridPoint(row: min(max(0, row), grid.height - 1), column: min(max(0, column), grid.width))
+    }
+
+    /// Caret position in the active selection's coordinate space (surface cells for TUI/popups,
+    /// pane-local absolute history rows when `selectionScrollGeneration` is set).
+    private func selectionPoint(at locationInWindow: NSPoint, in grid: TerminalGrid) -> GridPoint {
+        let surfacePos = gridPoint(at: locationInWindow, in: grid)
+        return toSelectionCoordinate(surfacePos)
+    }
+
+    private func toSelectionCoordinate(_ surfacePos: GridPoint) -> GridPoint {
+        if selectionScrollGeneration != nil,
+           let inner = selectionBounds,
+           let pane = selectionPaneID,
+           let scrollback = surface?.paneScrollback[pane] {
+            return GridPoint(row: scrollback.topRow + (surfacePos.row - inner.y),
+                             column: surfacePos.column - inner.x)
+        }
+        return surfacePos
     }
 
     private func beginCellSelection(with event: NSEvent, in grid: TerminalGrid) {
@@ -1647,39 +1794,57 @@ final class HerdrTerminalTextView: NSTextView {
             surface.popup != nil ? nil : TerminalPointer.paneID(atColumn: x, row: y, in: surface)
                 ?? (surface.paneInnerRects[paneID] != nil ? paneID : nil)
         }
+        let scrollback = surface?.popup == nil ? pane.flatMap { surface?.paneScrollback[$0] } : nil
         // Shift extends a selection in the same pane; in a program that takes the mouse, Shift
         // is what selects at all, so it starts a new selection there.
         let extending = event.modifierFlags.contains(.shift) && selectionAnchor != nil
-            && pane == selectionPaneID && !reportsMouse(at: event)
+            && pane == selectionPaneID && selectionScrollGeneration == scrollback?.generation
+            && !reportsMouse(at: event)
         selectionPaneID = pane
+        selectionScrollGeneration = scrollback?.generation
         selectedSnapshot = nil
         let bounds = selectionBounds
         if pane != nil && bounds == nil {
             // A pane without content cells has nothing to select.
             selectionAnchor = nil
             selectionHead = nil
+            selectionScrollGeneration = nil
             needsDisplay = true
             return
         }
-        let point = gridPoint(event, in: grid)
+        let surfacePos = gridPoint(at: event.locationInWindow, in: grid)
+        let point = toSelectionCoordinate(surfacePos)
         let line = bounds.map { $0.x..<($0.x + $0.width) } ?? 0..<grid.width
         // Double- and triple-click act on the content under the pointer, not on a border or title.
         let onContent = bounds?.contains(column: x, row: y) ?? true
         let cell = min(max(0, x), grid.width - 1)
-        let word = onContent ? TerminalPointer.wordRange(in: grid.rows[point.row].symbols, at: cell) : nil
+        let word = onContent ? TerminalPointer.wordRange(in: grid.rows[surfacePos.row].symbols, at: cell)
+            .map { max($0.lowerBound, line.lowerBound)..<min($0.upperBound, line.upperBound) }
+            .flatMap { $0.isEmpty ? nil : $0 } : nil
         switch event.clickCount {
         case 2 where word != nil:
-            selectionAnchor = GridPoint(row: point.row, column: word!.lowerBound)
-            selectionHead = GridPoint(row: point.row, column: word!.upperBound)
+            if let inner = bounds, selectionScrollGeneration != nil {
+                selectionAnchor = GridPoint(row: point.row, column: word!.lowerBound - inner.x)
+                selectionHead = GridPoint(row: point.row, column: word!.upperBound - inner.x)
+            } else {
+                selectionAnchor = GridPoint(row: surfacePos.row, column: word!.lowerBound)
+                selectionHead = GridPoint(row: surfacePos.row, column: word!.upperBound)
+            }
         case 3... where onContent:
-            selectionAnchor = GridPoint(row: point.row, column: line.lowerBound)
-            selectionHead = GridPoint(row: point.row, column: line.upperBound)
+            if let inner = bounds, selectionScrollGeneration != nil {
+                selectionAnchor = GridPoint(row: point.row, column: 0)
+                selectionHead = GridPoint(row: point.row, column: inner.width)
+            } else {
+                selectionAnchor = GridPoint(row: surfacePos.row, column: line.lowerBound)
+                selectionHead = GridPoint(row: surfacePos.row, column: line.upperBound)
+            }
         default:
             if !extending { selectionAnchor = point }
             selectionHead = point
         }
         isSelectingCells = event.clickCount < 2
-        selectedSnapshot = selectedCellText()
+        lastDragLocationInWindow = isSelectingCells ? event.locationInWindow : nil
+        selectedSnapshot = isSelectingCells ? nil : selectedCellText()
         needsDisplay = true
     }
 
@@ -1734,8 +1899,25 @@ final class HerdrTerminalTextView: NSTextView {
 
     override func selectAll(_ sender: Any?) {
         if let grid = terminalGrid {
+            stopDragAutoscroll()
+            lastDragLocationInWindow = nil
+            isSelectingCells = false
             // The popup's content, or the focused pane's when the tab is split.
             selectionPaneID = surface?.popup == nil && surface?.paneInnerRects[paneID] != nil ? paneID : nil
+            if let inner = selectionBounds,
+               surface?.popup == nil,
+               let pane = selectionPaneID,
+               let scrollback = surface?.paneScrollback[pane],
+               scrollback.totalRows > 0 {
+                selectionScrollGeneration = scrollback.generation
+                selectionAnchor = GridPoint(row: scrollback.minRow, column: 0)
+                selectionHead = GridPoint(row: scrollback.minRow + scrollback.totalRows - 1,
+                                          column: max(inner.width, scrollback.cols))
+                selectedSnapshot = nil
+                needsDisplay = true
+                return
+            }
+            selectionScrollGeneration = nil
             if let inner = selectionBounds {
                 selectionAnchor = GridPoint(row: inner.y, column: inner.x)
                 selectionHead = GridPoint(row: inner.y + inner.height - 1, column: inner.x + inner.width)
@@ -1975,8 +2157,13 @@ final class HerdrTerminalTextView: NSTextView {
         }
         if releaseMouse(button: 0, event: event) { return }
         if terminalGrid != nil {
+            let wasSelecting = isSelectingCells
+            stopDragAutoscroll()
+            lastDragLocationInWindow = nil
             isSelectingCells = false
-            selectedSnapshot = selectedCellText()
+            if wasSelecting {
+                selectedSnapshot = hasCellSelection ? selectedCellText() : nil
+            }
             return
         }
         super.mouseUp(with: event)
@@ -1994,12 +2181,88 @@ final class HerdrTerminalTextView: NSTextView {
         if dragMouse(button: 0, event: event) { return }
         if let terminalGrid {
             guard isSelectingCells else { return }
-            selectionHead = gridPoint(event, in: terminalGrid)
+            lastDragLocationInWindow = event.locationInWindow
+            selectionHead = selectionPoint(at: event.locationInWindow, in: terminalGrid)
+            updateDragAutoscroll(for: event.locationInWindow)
             needsDisplay = true
             return
         }
         super.mouseDragged(with: event)
         captureSelectionIfChanged()
+    }
+
+    private func updateDragAutoscroll(for locationInWindow: NSPoint) {
+        guard isSelectingCells,
+              let pane = selectionPaneID,
+              selectionScrollGeneration != nil,
+              let surface,
+              let inner = selectionBounds,
+              let scrollback = surface.paneScrollback[pane],
+              !scrollback.isAlternateScreen,
+              !reportsMouse(pane, in: surface) else {
+            stopDragAutoscroll()
+            return
+        }
+        let point = convert(locationInWindow, from: nil)
+        let paneTop = textContainerInset.height + CGFloat(inner.y) * TerminalPaneView.cellHeight
+        let paneBottom = textContainerInset.height + CGFloat(inner.y + inner.height) * TerminalPaneView.cellHeight
+        guard point.y < paneTop || point.y > paneBottom else {
+            stopDragAutoscroll()
+            return
+        }
+        guard dragAutoscrollTimer == nil else { return }
+        let timer = Timer(timeInterval: 0.05, repeats: true) { [weak self] timer in
+            MainActor.assumeIsolated {
+                guard let self else { timer.invalidate(); return }
+                self.performDragAutoscroll()
+            }
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        dragAutoscrollTimer = timer
+    }
+
+    private func stopDragAutoscroll() {
+        dragAutoscrollTimer?.invalidate()
+        dragAutoscrollTimer = nil
+    }
+
+    func performDragAutoscroll() {
+        guard isSelectingCells,
+              let location = lastDragLocationInWindow,
+              let pane = selectionPaneID,
+              selectionScrollGeneration != nil,
+              let surface,
+              let inner = selectionBounds,
+              let scrollback = surface.paneScrollback[pane],
+              !scrollback.isAlternateScreen,
+              !reportsMouse(pane, in: surface) else {
+            stopDragAutoscroll()
+            return
+        }
+        let point = convert(location, from: nil)
+        let cellHeight = TerminalPaneView.cellHeight
+        let paneTop = textContainerInset.height + CGFloat(inner.y) * cellHeight
+        let paneBottom = textContainerInset.height + CGFloat(inner.y + inner.height) * cellHeight
+        let kind: HerdrMouseEvent.Kind
+        let overshoot: CGFloat
+        if point.y < paneTop {
+            guard scrollback.topRow > scrollback.minRow else { return }
+            kind = .scrollUp
+            overshoot = paneTop - point.y
+        } else if point.y > paneBottom {
+            guard scrollback.topRow + scrollback.viewportRows < scrollback.minRow + scrollback.totalRows else { return }
+            kind = .scrollDown
+            overshoot = point.y - paneBottom
+        } else {
+            stopDragAutoscroll()
+            return
+        }
+        let lines = UInt16(min(max(Int(ceil(overshoot / cellHeight)), 1), 5))
+        let row = UInt16(clamping: min(max(0, Int(floor((point.y - textContainerInset.height) / cellHeight)) - inner.y),
+                                       max(inner.height - 1, 0)))
+        let column = UInt16(clamping: min(max(0, Int(floor((point.x - textContainerInset.width) / TerminalPaneView.cellWidth)) - inner.x),
+                                          max(inner.width - 1, 0)))
+        emitMouse(HerdrMouseEvent(kind: kind, column: column, row: row, modifiers: 0, lines: lines), id: pane)
     }
 
     private func surfacePoint(_ event: NSEvent) -> (Int, Int) {

@@ -246,6 +246,96 @@ final class CoreTerminalInputTests: XCTestCase {
         XCTAssertEqual(CoreTerminalPresentation.highlighted(reversed).modifier, 64 | 1 | 8,
                        "Text that is already reversed stays reversed, bold and underlined")
     }
+
+    // MARK: Scrollback selection
+
+    func testScrollbackStateTracksViewportAndBumpsGeneration() throws {
+        let vt = try terminal((1...100).map { "line \($0)" }.joined(separator: "\r\n"))
+        let initial = vt.scrollbackState
+        XCTAssertEqual(initial.minRow, 0)
+        XCTAssertEqual(initial.totalRows, 100)
+        XCTAssertEqual(initial.topRow, 76)
+        XCTAssertFalse(initial.isAlternateScreen)
+
+        vt.scroll(by: -20)
+        let scrolled = vt.scrollbackState
+        XCTAssertEqual(scrolled.generation, initial.generation)
+        XCTAssertEqual(scrolled.topRow, 56)
+
+        vt.write(Data("\r\nline 101".utf8))
+        XCTAssertEqual(vt.scrollbackState.generation, initial.generation,
+                       "Appending output while scrolled back keeps the generation")
+
+        // Changing cell pixel size at the same cols/rows must not invalidate a selection.
+        try vt.resize(cols: 80, rows: 24, cellWidth: 10, cellHeight: 20)
+        XCTAssertEqual(vt.scrollbackState.generation, initial.generation)
+
+        try vt.resize(cols: 70, rows: 24, cellWidth: 10, cellHeight: 20)
+        let resized = vt.scrollbackState
+        XCTAssertNotEqual(resized.generation, initial.generation)
+
+        vt.write(Data("\u{1b}[?1049h".utf8))
+        let alt = vt.scrollbackState
+        XCTAssertTrue(alt.isAlternateScreen)
+        XCTAssertNotEqual(alt.generation, resized.generation)
+
+        vt.write(Data("\u{1b}[?1049l".utf8))
+        let back = vt.scrollbackState
+        XCTAssertFalse(back.isAlternateScreen)
+        XCTAssertNotEqual(back.generation, alt.generation)
+
+        vt.write(Data("\u{1b}[3J".utf8))
+        XCTAssertNotEqual(vt.scrollbackState.generation, back.generation, "CSI 3 J clears scrollback")
+    }
+
+    func testTextReadsOffscreenScrollbackAndUnwrapsAndWideChars() throws {
+        let vt = try terminal((1...100).map { "line \($0)" }.joined(separator: "\r\n"))
+        let state = vt.scrollbackState
+        XCTAssertEqual(vt.text(fromRow: 0, column: 2, toRow: 0, column: 6, generation: state.generation), "ne 1")
+        XCTAssertEqual(vt.text(fromRow: 1, column: 0, toRow: 3, column: 6, generation: state.generation),
+                       "line 2\nline 3\nline 4")
+        XCTAssertEqual(vt.text(fromRow: 0, column: 0, toRow: 1, column: 0, generation: state.generation), "line 1\n")
+        XCTAssertEqual(vt.text(fromRow: 0, column: 80, toRow: 1, column: 6, generation: state.generation), "\nline 2")
+        XCTAssertNil(vt.text(fromRow: 0, column: 0, toRow: 0, column: 4, generation: state.generation + 1))
+
+        // Soft-wrapped long line with wide CJK characters around the 10-column wrap boundary.
+        let wrapped = try VTTerminal(cols: 10, rows: 6)
+        try wrapped.resize(cols: 10, rows: 6, cellWidth: 8, cellHeight: 16)
+        wrapped.write(Data("123456789界ab".utf8))
+        let wState = wrapped.scrollbackState
+        XCTAssertEqual(wrapped.text(fromRow: 0, column: 0, toRow: 1, column: 4, generation: wState.generation),
+                       "123456789界ab")
+
+        // Boundaries at startColumn == cols / endColumn == 0 on soft-wrapped rows do not insert newlines.
+        let wrappedNarrow = try VTTerminal(cols: 10, rows: 6)
+        try wrappedNarrow.resize(cols: 10, rows: 6, cellWidth: 8, cellHeight: 16)
+        wrappedNarrow.write(Data("1234567890ab".utf8))
+        let wnState = wrappedNarrow.scrollbackState
+        XCTAssertEqual(wrappedNarrow.text(fromRow: 0, column: 0, toRow: 1, column: 0, generation: wnState.generation),
+                       "1234567890")
+        XCTAssertEqual(wrappedNarrow.text(fromRow: 0, column: 10, toRow: 1, column: 2, generation: wnState.generation),
+                       "ab")
+    }
+
+    func testScrollbackClearPlusOutputInOneWriteAdvancesMinRowCleanly() throws {
+        let vt = try terminal((1...60).map { "old \($0)" }.joined(separator: "\r\n"))
+        vt.scroll(by: -15)
+        let before = vt.scrollbackState
+        XCTAssertEqual(before.minRow, 0)
+
+        // Combined CSI 3 J (erase scrollback) + 30 new lines in one write chunk.
+        let fresh = (1...30).map { "new \($0)" }.joined(separator: "\r\n")
+        vt.write(Data(("\u{1b}[3J\r\n" + fresh).utf8))
+        let after = vt.scrollbackState
+        XCTAssertGreaterThan(after.minRow, before.minRow)
+
+        // Rows in the surviving active area keep pointing at their exact text after pruning.
+        let survivingRow = after.minRow
+        let rowText = vt.text(fromRow: survivingRow, column: 0, toRow: survivingRow, column: 6, generation: after.generation)
+        XCTAssertEqual(rowText, "old 37")
+        // Erased rows below minRow return nil instead of drifting onto new lines.
+        XCTAssertNil(vt.text(fromRow: 0, column: 0, toRow: 0, column: 5, generation: after.generation))
+    }
 }
 
 /// Opening the terminal find bar takes the keyboard from the terminal at once: SwiftUI focuses

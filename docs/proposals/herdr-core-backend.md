@@ -430,7 +430,7 @@ Still open:
   - The protocol's `find`/`endFind` default to nothing, so the TUI presentation is unchanged.
   - `TerminalFindBar` sits over the terminal; searches run off the main thread.
   - **Find in Terminal** (Pane menu and palette, ⌘F) is available only when the selected pane is a herdr-core terminal and no document is focused, so ⌘F stays with the editor and with TUI terminals. No other view uses ⌘F, so it does not need to track which view has the keyboard.
-- **Still open:** selecting lines that scrolled off screen. The view keeps a selection in screen cells on both backends, so it does not follow the scrollback; this needs selections in absolute rows in `TerminalPaneView`.
+- **Scrollback selection (implemented):** Core panes publish per-pane scrollback coordinates (`HerdrPaneScrollback`), and `TerminalPaneView` tracks herdr-core selections in pane-local absolute history rows (`VTTerminal.scrollbackState` and `VTTerminal.text(fromRow:column:toRow:column:generation:)`), so the highlight shifts and clips with scrolling/output, `Copy` and `Select All` read off-screen lines, and dragging past a pane's top or bottom edge autoscrolls through scrollback. Selections clear on resize, alternate-screen switches, re-attach, or scrollback eviction. TUI surfaces keep the existing viewport selection unchanged.
 
 ## Phase 5 progress (2026-11-16)
 

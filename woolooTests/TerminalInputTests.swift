@@ -550,6 +550,211 @@ final class TerminalMouseTests: XCTestCase {
         XCTAssertEqual(pastes, ["w1:p2 echo hi\nls"])
         XCTAssertTrue(mouse.isEmpty)
     }
+
+    // MARK: Scrollback selection (herdr-core)
+
+    private func historySurface(revision: UInt64 = 1, leftTop: Int, rightTop: Int = 0,
+                                generation: UInt64 = 1, minRow: Int = 0, totalRows: Int = 50,
+                                cols: Int = 10, viewportRows: Int = 4,
+                                leftAlt: Bool = false, mouseReporting: Set<String> = []) -> HerdrSurface {
+        var surface = splitTextSurface(mouseReporting: mouseReporting)
+        surface.revision = revision
+        surface.paneScrollback = [
+            "w1:p1": HerdrPaneScrollback(generation: generation, topRow: leftTop, minRow: minRow,
+                                         totalRows: totalRows, cols: cols, viewportRows: viewportRows,
+                                         isAlternateScreen: leftAlt),
+            "w1:p2": HerdrPaneScrollback(generation: generation, topRow: rightTop, minRow: 0,
+                                         totalRows: totalRows, cols: 9, viewportRows: 4,
+                                         isAlternateScreen: false),
+        ]
+        return surface
+    }
+
+    func testHistorySelectionFollowsScrollbackAndCopiesOffscreen() {
+        var reads: [(String, UInt64, Int, Int, Int, Int)] = []
+        show(historySurface(revision: 1, leftTop: 10))
+        view.readSelectedText = { pane, gen, r0, c0, r1, c1 in
+            reads.append((pane, gen, r0, c0, r1, c1))
+            return "offscreen line"
+        }
+        drag(from: (0, 2), to: (6, 2))
+        XCTAssertEqual(view.visibleSelectedRanges().map(\.row), [2])
+        XCTAssertEqual(view.visibleSelectedRanges().first?.columns, 0..<6)
+        XCTAssertEqual(reads.last?.2, 12)
+        XCTAssertEqual(reads.last?.4, 12)
+
+        // Scrolling down 1 row shifts the highlight up to row 1.
+        TerminalRenderHarness.show(historySurface(revision: 2, leftTop: 11), in: view)
+        XCTAssertEqual(view.visibleSelectedRanges().map(\.row), [1])
+        XCTAssertEqual(view.visibleSelectedRanges().first?.columns, 0..<6)
+
+        // Scrolling past the selection hides the highlight while Copy stays enabled and reads offscreen.
+        TerminalRenderHarness.show(historySurface(revision: 3, leftTop: 13), in: view)
+        XCTAssertTrue(view.visibleSelectedRanges().isEmpty)
+        let copyItem = NSMenuItem(title: "Copy", action: #selector(NSText.copy(_:)), keyEquivalent: "c")
+        XCTAssertTrue(view.validateUserInterfaceItem(copyItem))
+        XCTAssertEqual(copied(), "offscreen line")
+
+        // Multi-line selection partially scrolled off the top clips cleanly to row 0.
+        TerminalRenderHarness.show(historySurface(revision: 4, leftTop: 10), in: view)
+        drag(from: (2, 0), to: (5, 3))
+        TerminalRenderHarness.show(historySurface(revision: 5, leftTop: 12), in: view)
+        XCTAssertEqual(view.visibleSelectedRanges().map(\.row), [0, 1])
+        XCTAssertEqual(view.visibleSelectedRanges().map(\.columns), [0..<10, 0..<5])
+    }
+
+    func testHistoryShiftClickExtendsAcrossScrollback() {
+        var reads: [(Int, Int, Int, Int)] = []
+        show(historySurface(revision: 1, leftTop: 10))
+        view.readSelectedText = { _, _, r0, c0, r1, c1 in
+            reads.append((r0, c0, r1, c1))
+            return "extended"
+        }
+        click(1, 1)
+        TerminalRenderHarness.show(historySurface(revision: 2, leftTop: 20), in: view)
+        click(6, 2, flags: .shift)
+        XCTAssertEqual(reads.last?.0, 11)
+        XCTAssertEqual(reads.last?.1, 1)
+        XCTAssertEqual(reads.last?.2, 22)
+        XCTAssertEqual(reads.last?.3, 6)
+        XCTAssertEqual(copied(), "extended")
+    }
+
+    func testHistorySelectionIsPerPaneAndClearsOnGenerationOrEviction() {
+        show(historySurface(revision: 1, leftTop: 10, rightTop: 5))
+        drag(from: (0, 2), to: (6, 2))
+        // Scrolling the right pane leaves the left pane's highlight untouched.
+        TerminalRenderHarness.show(historySurface(revision: 2, leftTop: 10, rightTop: 15), in: view)
+        XCTAssertEqual(view.visibleSelectedRanges().map(\.row), [2])
+
+        // Eviction past the selection clears it.
+        TerminalRenderHarness.show(historySurface(revision: 3, leftTop: 20, minRow: 13), in: view)
+        XCTAssertTrue(view.visibleSelectedRanges().isEmpty)
+
+        // Exact boundary: selection ending at (row: 12, column: 0) is also cleared when minRow reaches 12.
+        TerminalRenderHarness.show(historySurface(revision: 4, leftTop: 10, minRow: 0), in: view)
+        drag(from: (0, 1), to: (0, 2))
+        XCTAssertFalse(view.visibleSelectedRanges().isEmpty)
+        TerminalRenderHarness.show(historySurface(revision: 5, leftTop: 15, minRow: 12), in: view)
+        let copyItem = NSMenuItem(title: "Copy", action: #selector(NSText.copy(_:)), keyEquivalent: "c")
+        XCTAssertFalse(view.validateUserInterfaceItem(copyItem))
+        XCTAssertTrue(view.visibleSelectedRanges().isEmpty)
+
+        // Generation change (resize / alt screen) clears selection.
+        TerminalRenderHarness.show(historySurface(revision: 6, leftTop: 10, generation: 1), in: view)
+        drag(from: (0, 1), to: (4, 1))
+        XCTAssertFalse(view.visibleSelectedRanges().isEmpty)
+        TerminalRenderHarness.show(historySurface(revision: 7, leftTop: 10, generation: 2), in: view)
+        XCTAssertTrue(view.visibleSelectedRanges().isEmpty)
+    }
+
+    func testDoubleClickReadsSelectedTextOnce() {
+        var readCount = 0
+        show(historySurface(revision: 1, leftTop: 10))
+        view.readSelectedText = { _, _, _, _, _, _ in
+            readCount += 1
+            return "left"
+        }
+        click(1, 0, clicks: 2)
+        XCTAssertEqual(readCount, 1)
+        XCTAssertEqual(copied(), "left")
+        XCTAssertEqual(readCount, 1)
+    }
+
+    func testClippedObserverPaneSelectAllAndBottomAutoscroll() {
+        var readCalls: [(Int, Int, Int, Int)] = []
+        // Emulator is 80x24 while this observer pane is 10x4, currently at the bottom (topRow 26 + 24 == 50).
+        show(historySurface(revision: 1, leftTop: 26, totalRows: 50, cols: 80, viewportRows: 24))
+        view.readSelectedText = { _, _, r0, c0, r1, c1 in
+            readCalls.append((r0, c0, r1, c1))
+            return "wide-all"
+        }
+        view.mouseDown(with: event(.leftMouseDown, 2, 1))
+        view.mouseDragged(with: event(.leftMouseDragged, 2, 6))
+        view.performDragAutoscroll()
+        view.mouseUp(with: event(.leftMouseUp, 2, 6))
+        XCTAssertTrue(mouse.isEmpty, "Already at emulator bottom even though viewport is shorter")
+
+        view.selectAll(nil)
+        XCTAssertEqual(copied(), "wide-all")
+        XCTAssertEqual(readCalls.last?.0, 0)
+        XCTAssertEqual(readCalls.last?.1, 0)
+        XCTAssertEqual(readCalls.last?.2, 49)
+        XCTAssertEqual(readCalls.last?.3, 80)
+    }
+
+    func testHistorySelectAllSpansScrollbackLazily() {
+        var readCalls: [(String, UInt64, Int, Int, Int, Int)] = []
+        show(historySurface(revision: 1, leftTop: 20, generation: 7, minRow: 5, totalRows: 80))
+        view.readSelectedText = { pane, gen, r0, c0, r1, c1 in
+            readCalls.append((pane, gen, r0, c0, r1, c1))
+            return "all"
+        }
+        view.selectAll(nil)
+        XCTAssertTrue(readCalls.isEmpty, "Select All must not copy the whole scrollback before Copy")
+        XCTAssertEqual(copied(), "all")
+        XCTAssertEqual(readCalls.count, 1)
+        XCTAssertEqual(readCalls.first?.0, "w1:p1")
+        XCTAssertEqual(readCalls.first?.1, 7)
+        XCTAssertEqual(readCalls.first?.2, 5)
+        XCTAssertEqual(readCalls.first?.3, 0)
+        XCTAssertEqual(readCalls.first?.4, 84)
+        XCTAssertEqual(readCalls.first?.5, 10)
+    }
+
+    func testDragAutoscrollEmitsWheelOnlyForScrollbackPanes() {
+        var reads: [(Int, Int, Int, Int)] = []
+        show(historySurface(revision: 1, leftTop: 10, totalRows: 50))
+        view.readSelectedText = { _, _, r0, c0, r1, c1 in
+            reads.append((r0, c0, r1, c1))
+            return "auto"
+        }
+        view.mouseDown(with: event(.leftMouseDown, 2, 2))
+        // Drag above the pane's top edge.
+        view.mouseDragged(with: event(.leftMouseDragged, 2, -2))
+        view.performDragAutoscroll()
+        XCTAssertTrue(mouse.contains { $0.hasPrefix("w1:p1 scrollUp") })
+
+        // New surface after scrolling up extends selectionHead to the top visible row.
+        TerminalRenderHarness.show(historySurface(revision: 2, leftTop: 8, totalRows: 50), in: view)
+        view.mouseUp(with: event(.leftMouseUp, 2, -2))
+        XCTAssertEqual(reads.last?.0, 8)
+        XCTAssertEqual(reads.last?.2, 12)
+
+        // Drag below the pane's bottom edge.
+        mouse = []
+        view.mouseDown(with: event(.leftMouseDown, 2, 1))
+        view.mouseDragged(with: event(.leftMouseDragged, 2, 6))
+        view.performDragAutoscroll()
+        XCTAssertTrue(mouse.contains { $0.hasPrefix("w1:p1 scrollDown") })
+        TerminalRenderHarness.show(historySurface(revision: 3, leftTop: 12, totalRows: 50), in: view)
+        view.mouseUp(with: event(.leftMouseUp, 2, 6))
+        XCTAssertEqual(reads.last?.0, 9)
+        XCTAssertEqual(reads.last?.2, 15)
+
+        // Alternate screen, mouse-reporting panes, and TUI surfaces (no paneScrollback) never autoscroll.
+        mouse = []
+        show(historySurface(revision: 3, leftTop: 0, totalRows: 4, leftAlt: true))
+        view.mouseDown(with: event(.leftMouseDown, 2, 2))
+        view.mouseDragged(with: event(.leftMouseDragged, 2, -2))
+        view.performDragAutoscroll()
+        view.mouseUp(with: event(.leftMouseUp, 2, -2))
+        XCTAssertTrue(mouse.isEmpty)
+
+        show(historySurface(revision: 4, leftTop: 10, mouseReporting: ["w1:p1"]))
+        view.mouseDown(with: event(.leftMouseDown, 2, 2, flags: .shift))
+        view.mouseDragged(with: event(.leftMouseDragged, 2, -2, flags: .shift))
+        view.performDragAutoscroll()
+        view.mouseUp(with: event(.leftMouseUp, 2, -2, flags: .shift))
+        XCTAssertTrue(mouse.isEmpty)
+
+        show(splitTextSurface())
+        view.mouseDown(with: event(.leftMouseDown, 2, 2))
+        view.mouseDragged(with: event(.leftMouseDragged, 2, -2))
+        view.performDragAutoscroll()
+        view.mouseUp(with: event(.leftMouseUp, 2, -2))
+        XCTAssertTrue(mouse.isEmpty)
+    }
 }
 
 /// Native NSEvents travel through keyDown, the pane/popup route and an independent decoder.

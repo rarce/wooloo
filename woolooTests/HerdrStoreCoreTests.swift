@@ -733,4 +733,39 @@ final class HerdrStoreCoreTests: XCTestCase {
         XCTAssertEqual(store.contextID, "agents")
         XCTAssertNotNil(store.presentationProvider)
     }
+
+    func testScrollbackTextWorksAcrossScrollAndReattach() async throws {
+        store.updateTerminalHost(theme: WoolooTheme.named(WoolooTheme.fallbackID)!, focused: false)
+        store.connect(toCore: "wooloo-ui-test")
+        store.setPresentationActive(true)
+        await waitUntil("connected") { store.isConnected }
+        store.select(workspaceID: CoreStructure.unfiledID, tabID: "tab-t1", paneID: "t1")
+        await waitUntil("attached") { attachedServer() != nil }
+        let (server, channel) = try XCTUnwrap(attachedServer())
+        let lines = (1...60).map { "hist \($0)" }.joined(separator: "\r\n")
+        server.send(Data(lines.utf8), on: channel)
+        await waitUntil("60 rows") { store.surface?.paneScrollback["t1"]?.totalRows == 60 }
+        let atBottom = try XCTUnwrap(store.surface?.paneScrollback["t1"])
+        XCTAssertGreaterThan(atBottom.topRow, 0)
+
+        store.sendMouse(HerdrMouseEvent(kind: .scrollUp, column: 0, row: 0, modifiers: 0, lines: 15), to: "t1")
+        await waitUntil("scrolled up") {
+            (self.store.surface?.paneScrollback["t1"]?.topRow ?? atBottom.topRow) <= atBottom.topRow - 15
+        }
+        let scrolled = try XCTUnwrap(store.surface?.paneScrollback["t1"])
+        XCTAssertEqual(scrolled.generation, atBottom.generation)
+        let copied = store.selectedTerminalText(in: "t1", generation: scrolled.generation,
+                                                fromRow: 1, column: 0, toRow: 2, column: 6)
+        XCTAssertEqual(copied, "hist 2\nhist 3")
+
+        // Focusing promotes the observer to an active attach, which bumps generation and rejects stale reads.
+        store.updateTerminalHost(theme: WoolooTheme.named(WoolooTheme.fallbackID)!, focused: true)
+        await waitUntil("active attach") { core.callsTo("terminal.attach").count == 2 }
+        await waitUntil("generation bumped") {
+            let next = self.store.surface?.paneScrollback["t1"]?.generation
+            return next != nil && next != atBottom.generation
+        }
+        XCTAssertNil(store.selectedTerminalText(in: "t1", generation: scrolled.generation,
+                                                fromRow: 1, column: 0, toRow: 2, column: 6))
+    }
 }
