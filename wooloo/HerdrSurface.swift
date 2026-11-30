@@ -226,6 +226,16 @@ private struct HerdrGraphicPlacement {
     }
 }
 
+/// Scrollback coordinates of a client-emulated pane (herdr-core), in absolute rows within
+/// `generation`. Empty on server-rendered TUI surfaces.
+struct HerdrPaneScrollback: Equatable, Sendable {
+    let generation: UInt64
+    let topRow: Int
+    let minRow: Int
+    let totalRows: Int
+    let isAlternateScreen: Bool
+}
+
 struct HerdrSurface: Equatable {
     let bootID: String
     let projectionRevision: UInt64
@@ -248,6 +258,8 @@ struct HerdrSurface: Equatable {
     var popup: HerdrPopup? = nil
     /// The pane Herdr focuses in this tab, as the panes' `focused` flags say.
     var focusedPaneID: String? = nil
+    /// Per-pane scrollback coordinates for client-emulated panes (`herdr-core`), empty on TUI.
+    var paneScrollback: [String: HerdrPaneScrollback] = [:]
 
     /// The raw surface stays intact for patches and trace verification. Only the view
     /// composes popup chrome and cells into the grid it draws.
@@ -306,11 +318,13 @@ extension HerdrSurface {
     init(bootID: String, projectionRevision: UInt64, revision: UInt64, width: Int, height: Int,
          cells: [HerdrCell], cursor: HerdrCursor?, paneIDs: [String], paneRects: [String: HerdrRect],
          paneInnerRects: [String: HerdrRect], mouseReportingPaneIDs: Set<String>, splits: [HerdrSplit],
-         graphics: [HerdrGraphic], hyperlinks: [String] = [], popup: HerdrPopup? = nil, focusedPaneID: String? = nil) {
+         graphics: [HerdrGraphic], hyperlinks: [String] = [], popup: HerdrPopup? = nil, focusedPaneID: String? = nil,
+         paneScrollback: [String: HerdrPaneScrollback] = [:]) {
         self.init(bootID: bootID, projectionRevision: projectionRevision, revision: revision, width: width,
                   height: height, cells: HerdrCellRows(cells, width: width), cursor: cursor, paneIDs: paneIDs,
                   paneRects: paneRects, paneInnerRects: paneInnerRects, mouseReportingPaneIDs: mouseReportingPaneIDs,
-                  splits: splits, graphics: graphics, hyperlinks: hyperlinks, popup: popup, focusedPaneID: focusedPaneID)
+                  splits: splits, graphics: graphics, hyperlinks: hyperlinks, popup: popup, focusedPaneID: focusedPaneID,
+                  paneScrollback: paneScrollback)
     }
 }
 

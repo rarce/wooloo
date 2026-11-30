@@ -30,6 +30,12 @@ protocol TerminalSurfaceConnection: AnyObject, Sendable {
     func find(_ query: String, in paneID: String, older: Bool, request: UInt64) -> TerminalFindResult?
     /// Ends a search and removes its highlight.
     func endFind()
+    /// Reads the text of a pane's selection in absolute scrollback coordinates (start inclusive,
+    /// end column exclusive), or nil when the presentation has no client scrollback or the
+    /// selection's generation no longer matches.
+    func selectedText(in paneID: String, generation: UInt64,
+                      fromRow startRow: Int, column startColumn: Int,
+                      toRow endRow: Int, column endColumn: Int) -> String?
 }
 
 /// Where a terminal search stands: the shown match's place among all of them, 1 the newest.
@@ -44,6 +50,9 @@ extension TerminalSurfaceConnection {
     @available(*, noasync, message: "Blocks its thread: call it inside BlockingWork.run")
     func find(_ query: String, in paneID: String, older: Bool, request: UInt64) -> TerminalFindResult? { nil }
     func endFind() {}
+    func selectedText(in paneID: String, generation: UInt64,
+                      fromRow startRow: Int, column startColumn: Int,
+                      toRow endRow: Int, column endColumn: Int) -> String? { nil }
 }
 
 extension HerdrSurfaceStream: TerminalSurfaceConnection {}

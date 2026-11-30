@@ -246,6 +246,66 @@ final class CoreTerminalInputTests: XCTestCase {
         XCTAssertEqual(CoreTerminalPresentation.highlighted(reversed).modifier, 64 | 1 | 8,
                        "Text that is already reversed stays reversed, bold and underlined")
     }
+
+    // MARK: Scrollback selection
+
+    func testScrollbackStateTracksViewportAndBumpsGeneration() throws {
+        let vt = try terminal((1...100).map { "line \($0)" }.joined(separator: "\r\n"))
+        let initial = vt.scrollbackState
+        XCTAssertEqual(initial.minRow, 0)
+        XCTAssertEqual(initial.totalRows, 100)
+        XCTAssertEqual(initial.topRow, 76)
+        XCTAssertFalse(initial.isAlternateScreen)
+
+        vt.scroll(by: -20)
+        let scrolled = vt.scrollbackState
+        XCTAssertEqual(scrolled.generation, initial.generation)
+        XCTAssertEqual(scrolled.topRow, 56)
+
+        vt.write(Data("\r\nline 101".utf8))
+        XCTAssertEqual(vt.scrollbackState.generation, initial.generation,
+                       "Appending output while scrolled back keeps the generation")
+
+        // Changing cell pixel size at the same cols/rows must not invalidate a selection.
+        try vt.resize(cols: 80, rows: 24, cellWidth: 10, cellHeight: 20)
+        XCTAssertEqual(vt.scrollbackState.generation, initial.generation)
+
+        try vt.resize(cols: 70, rows: 24, cellWidth: 10, cellHeight: 20)
+        let resized = vt.scrollbackState
+        XCTAssertNotEqual(resized.generation, initial.generation)
+
+        vt.write(Data("\u{1b}[?1049h".utf8))
+        let alt = vt.scrollbackState
+        XCTAssertTrue(alt.isAlternateScreen)
+        XCTAssertNotEqual(alt.generation, resized.generation)
+
+        vt.write(Data("\u{1b}[?1049l".utf8))
+        let back = vt.scrollbackState
+        XCTAssertFalse(back.isAlternateScreen)
+        XCTAssertNotEqual(back.generation, alt.generation)
+
+        vt.write(Data("\u{1b}[3J".utf8))
+        XCTAssertNotEqual(vt.scrollbackState.generation, back.generation, "CSI 3 J clears scrollback")
+    }
+
+    func testTextReadsOffscreenScrollbackAndUnwrapsAndWideChars() throws {
+        let vt = try terminal((1...100).map { "line \($0)" }.joined(separator: "\r\n"))
+        let state = vt.scrollbackState
+        XCTAssertEqual(vt.text(fromRow: 0, column: 2, toRow: 0, column: 6, generation: state.generation), "ne 1")
+        XCTAssertEqual(vt.text(fromRow: 1, column: 0, toRow: 3, column: 6, generation: state.generation),
+                       "line 2\nline 3\nline 4")
+        XCTAssertEqual(vt.text(fromRow: 0, column: 0, toRow: 1, column: 0, generation: state.generation), "line 1\n")
+        XCTAssertEqual(vt.text(fromRow: 0, column: 80, toRow: 1, column: 6, generation: state.generation), "\nline 2")
+        XCTAssertNil(vt.text(fromRow: 0, column: 0, toRow: 0, column: 4, generation: state.generation + 1))
+
+        // Soft-wrapped long line with wide CJK characters around the 80-column wrap boundary.
+        let wrapped = try VTTerminal(cols: 10, rows: 6)
+        try wrapped.resize(cols: 10, rows: 6, cellWidth: 8, cellHeight: 16)
+        wrapped.write(Data("123456789界ab".utf8))
+        let wState = wrapped.scrollbackState
+        XCTAssertEqual(wrapped.text(fromRow: 0, column: 0, toRow: 1, column: 4, generation: wState.generation),
+                       "123456789界ab")
+    }
 }
 
 /// Opening the terminal find bar takes the keyboard from the terminal at once: SwiftUI focuses

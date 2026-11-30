@@ -832,7 +832,12 @@ private struct DestinationContentView: View {
                     setSplitRatio: { path, ratio in herdr.setSplitRatio(path: path, ratio: ratio) },
                     tabDrop: terminalTabDrop,
                     fileLinks: herdr.terminalFileLinks,
-                    openFileLink: { file, paneID, resolved in commands.openTerminalFile(file, paneID: paneID, resolved: resolved) }
+                    openFileLink: { file, paneID, resolved in commands.openTerminalFile(file, paneID: paneID, resolved: resolved) },
+                    readSelectedText: { paneID, generation, startRow, startColumn, endRow, endColumn in
+                        herdr.selectedTerminalText(in: paneID, generation: generation,
+                                                   fromRow: startRow, column: startColumn,
+                                                   toRow: endRow, column: endColumn)
+                    }
                 )
                 .onAppear { resizeSurface(to: geometry.size) }
                 .onChange(of: geometry.size) { _, size in resizeSurface(to: size) }

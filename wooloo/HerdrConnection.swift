@@ -1768,6 +1768,14 @@ final class HerdrStore: ObservableObject {
         surfaceStream?.endFind()
     }
 
+    func selectedTerminalText(in paneID: String, generation: UInt64,
+                              fromRow startRow: Int, column startColumn: Int,
+                              toRow endRow: Int, column endColumn: Int) -> String? {
+        surfaceStream?.selectedText(in: paneID, generation: generation,
+                                    fromRow: startRow, column: startColumn,
+                                    toRow: endRow, column: endColumn)
+    }
+
     func setSplitRatio(path: [Bool], ratio: Double) {
         guard let tabID = selectedTabID, ratio.isFinite else { return }
         // Called up to 30 times a second while a split is dragged, so an unchanged error is not published again.

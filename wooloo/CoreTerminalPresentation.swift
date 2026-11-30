@@ -84,6 +84,9 @@ final class CoreTerminalPresentation: TerminalPresentation, @unchecked Sendable 
     private var findGeneration: UInt64 = 0
     /// The newest find request begun: an older one that begins later does nothing.
     private var newestFindRequest: UInt64 = 0
+    /// Monotonic identifier for each installed `Attachment` so selection generations never collide
+    /// across re-attaches even when a core reuses a stream channel number.
+    private var nextAttachmentID: UInt64 = 0
     /// Keys typed into an observed terminal after the window became active, sent once the
     /// active attach replaces the observer.
     private enum HeldInput {
@@ -93,6 +96,7 @@ final class CoreTerminalPresentation: TerminalPresentation, @unchecked Sendable 
     private var heldInput: [String: [HeldInput]] = [:]
 
     private struct Attachment {
+        let id: UInt64
         let terminal: String
         let channel: UInt32
         let emulator: VTTerminal
@@ -124,6 +128,13 @@ final class CoreTerminalPresentation: TerminalPresentation, @unchecked Sendable 
         /// The search match shown, in viewport cells (both ends included).
         var highlight: (start: (column: Int, row: Int), end: (column: Int, row: Int))?
         var inbox = Data()
+
+        func scrollback() -> HerdrPaneScrollback {
+            let state = emulator.scrollbackState
+            let generation = (id << 32) | (state.generation & 0xffff_ffff)
+            return HerdrPaneScrollback(generation: generation, topRow: state.topRow, minRow: state.minRow,
+                                       totalRows: state.totalRows, isAlternateScreen: state.isAlternateScreen)
+        }
     }
 
     init(backend: CoreSessionBackend) { self.backend = backend }
@@ -411,6 +422,18 @@ final class CoreTerminalPresentation: TerminalPresentation, @unchecked Sendable 
         wake.signal()
     }
 
+    func selectedText(in paneID: String, generation: UInt64,
+                      fromRow startRow: Int, column startColumn: Int,
+                      toRow endRow: Int, column endColumn: Int) -> String? {
+        lock.withLock {
+            guard let attachment = attachments[paneID],
+                  attachment.id == (generation >> 32) else { return nil }
+            return attachment.emulator.text(fromRow: startRow, column: startColumn,
+                                            toRow: endRow, column: endColumn,
+                                            generation: generation & 0xffff_ffff)
+        }
+    }
+
     func sendPopupInput(_ event: HerdrInputEvent, terminalID: String) -> Bool { false }
     func closePopup() -> Bool { false }
 
@@ -673,8 +696,10 @@ final class CoreTerminalPresentation: TerminalPresentation, @unchecked Sendable 
                     emulator.write(Data("\u{1b}[?\(mode)h".utf8))
                 }
             }
-            attachments[terminal] = Attachment(terminal: terminal, channel: channel, emulator: emulator, rect: rect,
-                                               observing: observe, followsSizeEvents: followsSizeEvents, swallowsClick: swallowsClick,
+            nextAttachmentID &+= 1
+            attachments[terminal] = Attachment(id: nextAttachmentID, terminal: terminal, channel: channel,
+                                               emulator: emulator, rect: rect, observing: observe,
+                                               followsSizeEvents: followsSizeEvents, swallowsClick: swallowsClick,
                                                grid: Self.blankGrid(cols: cols, rows: rows))
             if !observe {
                 attachments[terminal]?.recordSent(rect)
@@ -876,11 +901,15 @@ final class CoreTerminalPresentation: TerminalPresentation, @unchecked Sendable 
                   at.x < rect.width, at.y < rect.height else { return nil }
             return HerdrCursor(x: rect.x + at.x, y: rect.y + at.y, visible: at.visible, shape: 0)
         }
+        let paneScrollback = Dictionary(uniqueKeysWithValues: panes.compactMap { terminal, _ in
+            attachments[terminal].map { (terminal, $0.scrollback()) }
+        })
         return HerdrSurface(bootID: bootID, projectionRevision: 0, revision: revision,
                             width: area.width, height: area.height,
                             cells: HerdrCellRows(rows: grid, width: area.width), cursor: cursor,
                             paneIDs: all, paneRects: rects, paneInnerRects: rects,
-                            mouseReportingPaneIDs: mouseReporting, splits: records, graphics: graphics, focusedPaneID: focused)
+                            mouseReportingPaneIDs: mouseReporting, splits: records, graphics: graphics,
+                            focusedPaneID: focused, paneScrollback: paneScrollback)
     }
 
     /// What a mouse event in a pane does. A program that asked for mouse reports gets them,

@@ -84,6 +84,22 @@ public struct TerminalFrame: Sendable {
     public let background: TerminalRGB
 }
 
+public struct TerminalScrollbackState: Equatable, Sendable {
+    public let generation: UInt64
+    public let topRow: Int
+    public let minRow: Int
+    public let totalRows: Int
+    public let isAlternateScreen: Bool
+
+    public init(generation: UInt64, topRow: Int, minRow: Int, totalRows: Int, isAlternateScreen: Bool) {
+        self.generation = generation
+        self.topRow = topRow
+        self.minRow = minRow
+        self.totalRows = totalRows
+        self.isAlternateScreen = isAlternateScreen
+    }
+}
+
 public enum VTTerminalError: Error, Equatable {
     case failed(String, Int32)
 }
@@ -115,6 +131,8 @@ public final class VTTerminal {
 
     public private(set) var cols: Int
     public private(set) var rows: Int
+    public private(set) var historyGeneration: UInt64 = 0
+    public private(set) var prunedRows: Int = 0
 
     public init(cols: Int, rows: Int) throws {
         _ = VTSystem.installed
@@ -171,20 +189,48 @@ public final class VTTerminal {
     /// Feeds the program's output.
     public func write(_ data: Data) {
         guard !data.isEmpty else { return }
+        let oldAlt = isAlternateScreen
+        let oldBar = scrollPosition
+        let wasAtBottom = oldBar.offset + oldBar.length >= oldBar.total
         data.withUnsafeBytes { buffer in
             guard let base = buffer.bindMemory(to: UInt8.self).baseAddress else { return }
             ghostty_terminal_vt_write(terminal, base, buffer.count)
         }
+        let newAlt = isAlternateScreen
+        let newBar = scrollPosition
+        if newAlt != oldAlt {
+            historyGeneration &+= 1
+            prunedRows = 0
+        } else if !newAlt {
+            if !wasAtBottom && newBar.offset < oldBar.offset {
+                if newBar.total <= newBar.length && oldBar.total > oldBar.length {
+                    historyGeneration &+= 1
+                    prunedRows = 0
+                } else {
+                    prunedRows += oldBar.offset - newBar.offset
+                }
+            } else if newBar.total < oldBar.total {
+                historyGeneration &+= 1
+                prunedRows = 0
+            }
+        }
     }
 
     public func resize(cols: Int, rows: Int, cellWidth: Int, cellHeight: Int) throws {
-        self.cols = max(cols, 1)
-        self.rows = max(rows, 1)
+        let newCols = max(cols, 1)
+        let newRows = max(rows, 1)
+        let resized = newCols != self.cols || newRows != self.rows
+        self.cols = newCols
+        self.rows = newRows
         self.cellWidth = max(cellWidth, 1)
         self.cellHeight = max(cellHeight, 1)
         try check(ghostty_terminal_resize(terminal, UInt16(clamping: self.cols), UInt16(clamping: self.rows),
                                           UInt32(clamping: max(cellWidth, 1)), UInt32(clamping: max(cellHeight, 1))),
                   "terminal_resize")
+        if resized {
+            historyGeneration &+= 1
+            prunedRows = 0
+        }
     }
 
     /// The window's colours, which the terminal uses for its defaults and colour queries.
@@ -272,6 +318,108 @@ public final class VTTerminal {
         behavior.tag = GHOSTTY_TERMINAL_SCROLL_VIEWPORT_DELTA
         behavior.value.delta = lines
         _ = ghostty_terminal_scroll_viewport(terminal, behavior)
+    }
+
+    /// Current viewport and history coordinates for absolute-row selection.
+    public var scrollbackState: TerminalScrollbackState {
+        let bar = scrollPosition
+        return TerminalScrollbackState(generation: historyGeneration, topRow: prunedRows + bar.offset,
+                                       minRow: prunedRows, totalRows: bar.total, isAlternateScreen: isAlternateScreen)
+    }
+
+    /// Formats the plain text of a range in absolute history rows (start inclusive, end column
+    /// exclusive), returning nil if `generation` is stale or the range no longer overlaps history.
+    public func text(fromRow startRow: Int, column startColumn: Int,
+                     toRow endRow: Int, column endColumn: Int,
+                     generation: UInt64) -> String? {
+        guard generation == historyGeneration,
+              (startRow, startColumn) < (endRow, endColumn) else { return nil }
+        let bar = scrollPosition
+        let first = startRow - prunedRows
+        let last = endRow - prunedRows
+        guard bar.total > 0, last >= 0, first < bar.total else { return nil }
+
+        let clampedStartRow = first < 0 ? 0 : first
+        let clampedStartCol = first < 0 ? 0 : min(max(0, startColumn), cols)
+        let clampedEndRow = last >= bar.total ? bar.total - 1 : last
+        let clampedEndCol = last >= bar.total ? cols : min(max(0, endColumn), cols)
+        guard (clampedStartRow, clampedStartCol) < (clampedEndRow, clampedEndCol) else { return nil }
+
+        var prefix = ""
+        var suffix = ""
+        var effStartRow = clampedStartRow
+        var effStartCol = clampedStartCol
+        var effEndRow = clampedEndRow
+        var effEndCol = clampedEndCol
+
+        if effStartCol >= cols {
+            guard effStartRow < effEndRow else { return nil }
+            prefix = "\n"
+            effStartRow += 1
+            effStartCol = 0
+        }
+        if effEndCol <= 0 {
+            if effStartRow >= effEndRow {
+                return prefix.isEmpty ? nil : prefix
+            }
+            suffix = "\n"
+            effEndRow -= 1
+            effEndCol = cols - 1
+        } else {
+            effEndCol -= 1
+        }
+        guard (effStartRow, effStartCol) <= (effEndRow, effEndCol) else {
+            let combined = prefix + suffix
+            return combined.isEmpty ? nil : combined
+        }
+
+        let startPoint = GhosttyPoint(
+            tag: GHOSTTY_POINT_TAG_SCREEN,
+            value: GhosttyPointValue(coordinate: GhosttyPointCoordinate(x: UInt16(clamping: effStartCol),
+                                                                        y: UInt32(clamping: effStartRow)))
+        )
+        let endPoint = GhosttyPoint(
+            tag: GHOSTTY_POINT_TAG_SCREEN,
+            value: GhosttyPointValue(coordinate: GhosttyPointCoordinate(x: UInt16(clamping: effEndCol),
+                                                                        y: UInt32(clamping: effEndRow)))
+        )
+        var startRef = GhosttyGridRef()
+        var endRef = GhosttyGridRef()
+        guard ghostty_terminal_grid_ref(terminal, startPoint, &startRef) == GHOSTTY_SUCCESS,
+              ghostty_terminal_grid_ref(terminal, endPoint, &endRef) == GHOSTTY_SUCCESS else {
+            return nil
+        }
+
+        var selection = GhosttySelection(start: startRef, end: endRef, rectangle: false)
+        var formatter: GhosttyFormatter?
+        guard ghostty_formatter_terminal_new(nil, &formatter, terminal) == GHOSTTY_SUCCESS,
+              let formatter else { return nil }
+        defer { ghostty_formatter_free(formatter) }
+
+        var emit = GHOSTTY_FORMATTER_FORMAT_PLAIN
+        var unwrap = true
+        var trim = false
+        guard ghostty_formatter_set(formatter, GHOSTTY_FORMATTER_OPT_EMIT, &emit) == GHOSTTY_SUCCESS,
+              ghostty_formatter_set(formatter, GHOSTTY_FORMATTER_OPT_UNWRAP, &unwrap) == GHOSTTY_SUCCESS,
+              ghostty_formatter_set(formatter, GHOSTTY_FORMATTER_OPT_TRIM, &trim) == GHOSTTY_SUCCESS,
+              ghostty_formatter_set(formatter, GHOSTTY_FORMATTER_OPT_SELECTION, &selection) == GHOSTTY_SUCCESS else {
+            return nil
+        }
+
+        var outPtr: UnsafeMutablePointer<UInt8>?
+        var outLen = 0
+        guard ghostty_formatter_format_alloc(formatter, nil, &outPtr, &outLen) == GHOSTTY_SUCCESS else {
+            return nil
+        }
+        defer { ghostty_free(nil, outPtr, outLen) }
+
+        let body: String
+        if let outPtr, outLen > 0 {
+            body = String(decoding: UnsafeBufferPointer(start: outPtr, count: outLen), as: UTF8.self)
+        } else {
+            body = ""
+        }
+        return prefix + body + suffix
     }
 
     /// Returns the viewport to the live screen.
