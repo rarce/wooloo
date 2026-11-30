@@ -1,5 +1,7 @@
 # herdr-core as a second backend
 
+This proposal records the design decisions and implementation history. The [migration status](../herdr-core.md#migration-status) tracks current readiness and remaining work.
+
 Status: proposal, 2026-11-16. Revised the same day after an adversarial review (see [Review history](#review-history)). Decisions D1–D5 are taken and the protocol part of Phase 0 is measured (see [Decisions](#decisions) and [Phase 0 findings](#phase-0-findings-2026-11-16)). The first Phase 1 gate is in place: golden tests for persisted keys (`woolooTests/PersistedKeyGoldenTests.swift`). No backend code is implemented yet.
 
 ## Goal
@@ -7,7 +9,7 @@ Status: proposal, 2026-11-16. Revised the same day after an adversarial review (
 wooloo should work with herdr-core (`hc`) as well as the Herdr TUI server, on this Mac and over SSH. The TUI backend keeps working exactly as it does today, and stays the default until Core reaches parity. Later the TUI can be deprecated without another rewrite. Core sessions stay usable by other Core clients: the official Herdr app, the phone apps and `hc`.
 
 Background:
-- [herdr-core protocol review](../herdr-core.md)
+- [herdr-core protocol review](../herdr-core.md#historical-protocol-review)
 - [Herdr app and herdr-core](../herdr-app-and-core.md): what Core adds and lacks, and the ecosystem
 - [Herdr connection](../herdr-connection.md): today's TUI backend
 
@@ -503,7 +505,7 @@ Still open:
   - the first-run wizard offers **Use herdr-core (preview)**, with the detected `hc`, or a link to the official installer and **Check Again**;
   - **Settings → Appearance** has the off-by-default **herdr-core (preview)** switch. It sits among the app-only settings so a Core-only Mac without `config.toml` can turn it on.
 - **Docs:**
-  - [herdr-core sessions](../herdr-core-preview.md) is the user guide and the published parity matrix;
+  - the user guide and parity matrix now live in [herdr-core setup and supported features](../herdr-core.md#turning-it-on);
   - the README links it from Features and Design notes.
 - **Still open:**
   - the release that ships the beta, with the setting off by default;
@@ -512,7 +514,7 @@ Still open:
 
 ## Phase 7 readiness (2026-11-28)
 
-Not ready to make Core the default. The preview is usable on one Mac, locally and over SSH, for people who accept the gaps below.
+The assessment on 2026-11-28 was to keep Core in preview. The [migration status](../herdr-core.md#migration-status) has the current readiness criteria.
 
 **Changed since Phase 6:**
 - **Worktrees.** `BackendCapabilities.opensWorktrees` was read nowhere, and Core Spaces had no checkout, so each open of a worktree from the repository panel made a new Space.
@@ -552,14 +554,6 @@ Not ready to make Core the default. The preview is usable on one Mac, locally an
   - Added a right-edge overlay scrollback thumb on `HerdrTerminalTextView` for scrolled-back Core panes (driven by `HerdrPaneScrollback`, leaving TUI bitmaps identical) alongside absolute-row scrollback selection, off-screen `Copy` / lazy `Select All`, and edge drag autoscroll.
   - Added `scripts/core-terminal-bench.sh` (`woolooTests/CoreTerminalBenchmarks`) measuring `emulate`, `layout`, `layout-cold`, `layout-seen`, `draw`, and `burst` at 200×60 (Release, Mac16,5): `ascii-scroll` 592 fps (`517.5 µs` emulate), `color-scroll` 371 fps (`564.0 µs`), `unicode-scroll` 644 fps (`501.2 µs`), `typing` 641 fps (`128.0 µs`), `tab-switch-2k` `3.96 ms` cold (`249 fps`), `tab-switch-10k` `4.79 ms` cold (`206 fps`).
   - Ran `scripts/core_protocol_probe.py` on macOS against `hc 0.1.22` (`Herdr Core.app`, Team `2W9652Q7QR`) in an isolated `$HOME` (`HC_SESSION=wooloo-ui-test`): socket path is `$HOME/.local/state/herdr-core/<session>/<session>.sock` (subject to macOS's 103-byte `sun_path` limit, rejecting a 112-byte test path cleanly), `hc --version` creates nothing, `hc server status` starts the core (`up 0s`), `hello` matches Linux 0.1.22 (adding `login_session` and `put_chunks`), and the query table, doc compare-and-set conflicts, OSC 7501 status/turn events, and `hc server stop` all match.
-
-**Still blocking a Core default:**
-- manual case 7.5 (first-run local `Herdr Core.app` / launchd install on a clean macOS account);
-- mobile companion and Remote Access are TUI only (D4);
-- resume: no release has OSC 7577 yet, and the main agents do not report it;
-- agent views, popups and `config.toml` reload are not offered;
-- the manual cases still open in a GUI session / second Mac: 2.4 with real agents and the Agents list, 3.11 (visual check of scrollback indicator & autoscroll), 6.1's physical drop, 6.3's notification, 6.6, 8.2, and section 9 (two Macs);
-- the multi-window items in `TODO.md`.
 
 ## Phases
 
@@ -694,7 +688,7 @@ View snapshots and `terminal-e2e` stay local, as CI skips them, and their result
   - SSH argument code shared with `HerdrRemoteBridge`, `ServerAliveInterval` added, the stream kept from becoming the ControlMaster, and a session budget.
   - Host profiles, settings and the no-TUI-binary path moved to Phase 3.
   - Golden-file and trace-replay CI gates; new files in the concurrency audit from their first commit.
-  - Phase 0 recast as the proof of concept that [herdr-core.md](../herdr-core.md) asks for before a migration plan.
+  - Phase 0 recast as the proof of concept that the [0.1.18 protocol review](../herdr-core.md#historical-protocol-review) asks for before a migration plan.
 - **Security and docs:**
   - A Security section treating shared data as untrusted.
   - Install integrity relies on wooloo's pinned hash.

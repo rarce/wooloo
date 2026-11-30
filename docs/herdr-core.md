@@ -1,8 +1,110 @@
-# herdr-core 0.1.18: protocol and integration review
+# herdr-core in wooloo and Herdroid
 
-Reviewed on 2026-11-05. This is a source-based reference for a possible future wooloo backend. At the time of this review, wooloo bundled Herdr TUI 0.9.5 and had no herdr-core support. wooloo now offers herdr-core sessions as a preview: see [herdr-core sessions](herdr-core-preview.md) and the [backend plan](proposals/herdr-core-backend.md). See the [current connection design](herdr-connection.md). For Core changes after this review, the Herdr app, and their impact on wooloo, see [Herdr app and herdr-core](herdr-app-and-core.md) (2026-11-16).
+## Migration status
 
-## Version baseline and verification
+Last checked on 2026-11-30 against wooloo through [PR #202](https://github.com/rarce/wooloo/pull/202), [Herdroid `main` at `2f3a093`](https://github.com/rarce/wooloo-android/tree/2f3a093acce55cc09b4f973ae0f9bafa09283063), and the [official Core release manifest](https://releases.herdr.dev/core/latest.json).
+
+- **wooloo on macOS.** Core is available as an opt-in preview for local and SSH sessions, including on a Mac without the TUI binary. The TUI is still the default. Core's minimum supported version is **0.1.21**. The installer pins **0.1.22**, which is also the current upstream release. The protocol probe has run against 0.1.22 on Linux and macOS.
+- **Herdroid (wooloo mobile).** Direct SSH, Cloudflare, QR import, SSH reuse across pane switches, and watch-only viewing are already in place. The API still gets `session.snapshot` and events through `remote-api-bridge`, and the terminal still uses `herdr terminal session control/observe`. Herdroid cannot connect to a host that runs only `hc` yet. [Herdroid transport](https://github.com/rarce/wooloo-android/blob/2f3a093acce55cc09b4f973ae0f9bafa09283063/README.md#how-it-talks-to-herdr)
+- **Agent recovery.** Core merged [OSC 7577](https://github.com/herdrdev/herdr-core/pull/429) after the 0.1.22 release. wooloo already starts kept terminals. Resuming the original agent after a reboot still requires a release containing the change and an agent that reports how to resume. Without that report, a kept terminal recovers a shell.
+- **Existing sessions.** The TUI and Core run separate servers. Switching a connection to Core does not transfer running TUI terminals or their layout. Agent views, popups, and editing and reloading the TUI's `config.toml` remain TUI features in wooloo.
+
+**Readiness.** Core can already run new desktop sessions. Before making it the default for new desktop connections, finish the [desktop validation](#desktop-validation) and decide which gaps warrant keeping the TUI as a fallback. Retiring the TUI also requires a path for existing sessions and a decision on Herdroid, wooloo Remote Access, agent recovery, and TUI-only features.
+
+### Desktop validation
+
+Use the [manual test runbook](herdr-core-manual-tests.md) and record results there.
+
+- Clean install on a macOS account without Core (case 7.5). The protocol probe on an existing install did not exercise the setup wizard or launchd installation.
+- Claude Code and Codex in a live terminal, including the physical Control-C behavior and OSC 7501 status in the Agents list (2.4), plus a real system notification (6.3).
+- Visual scrollback indicator and edge autoscroll (3.11), physical tab drop between Spaces (6.1), worktree Space reuse (6.6), and terminal behavior over SSH (8.2). PR #202 verified compact thumb geometry with an automated regression test. The automated tab drag started the operation, but the tab stayed in its source Space.
+- Two Macs on the same Core, including concurrent layout changes (§9).
+
+#### Window attachment gaps
+
+- A background wooloo window can take the terminal size from a viewer in another process if it resizes before Core reports a different size. When another window in the same wooloo process already shows that terminal in front, the background window switches to observing before resizing.
+- Background windows attach new panes as observers. A pane with no active viewer keeps its current size until its window comes to the front. Both cases need Core to expose whether another viewer is attached.
+- Changing focus reattaches each pane, replays its attach history and loses its scrollback position and Find highlight. Preserving these needs an in-place switch between active and observing.
+- Without `resize_notifications`, observers can receive a size event after the corresponding output and briefly wrap at the previous width. Cores that send RESIZE frames deliver size and output in order.
+
+### Mobile migration
+
+1. Add a Core backend in Herdroid over the existing SSH transport. First prove that a host running only `hc` can list terminals, open one in watch-only mode and take control for input. The new backend needs to handle Core framing, events and the live VT stream.
+2. Read the `wooloo` document and reconcile it with live terminals so Herdroid can show the same Spaces, tabs and splits as desktop.
+3. Add the backend to saved hosts and the `herdroid://add-host` QR contract on both sides. Existing profiles and links should continue to select TUI. Verify the complete flow over direct SSH and Cloudflare.
+
+Herdr's [official mobile app](https://herdr.dev/mobile/) already connects directly to Core over SSH. It is a separate client, and its published Spaces support refers to layouts from the official Herdr desktop app.
+
+## Turning it on
+
+1. Install herdr-core on this Mac with its [official installer](https://herdr.dev/core), or let the first-run wizard do it (**Install herdr-core 0.1.22…**, step 3). Either way, Core's own updater keeps it current; wooloo does not bundle a core.
+2. In **Settings → Appearance**, turn on **herdr-core (preview)**.
+3. Open a session:
+   - **First run:** choose **Use herdr-core (preview)**.
+   - **Later:** in **Manage Connections**, add a connection with **herdr-core session (preview)** turned on. It can be on this Mac or on an SSH host.
+
+**On an SSH host,** wooloo runs `hc connect` over its own SSH connection. If the host has no herdr-core:
+- The host's entry in **Manage Connections** offers **Install herdr-core 0.1.22 on This Host…**. It asks first.
+- It downloads the build for the host's platform from `releases.herdr.dev`.
+- It checks the download against a SHA-256 built into wooloo.
+- It installs it in `~/.local/bin`. On a Mac, it installs the archive's `Herdr Core.app` as the official installer does, after checking that Herdr signed it.
+- It never replaces a herdr-core that is already there.
+
+**On this Mac,** the first-run wizard's herdr-core option offers the same install when no `hc` is found. It asks first.
+
+## How a herdr-core session looks
+
+herdr-core keeps terminals, not layout. wooloo keeps its own Spaces, tabs and splits in a `wooloo` document inside the core, so every Mac that connects to that core sees the same arrangement. A change to the arrangement is only written if no one else changed it since it was read; when they did, wooloo reads it again and applies the change on top.
+
+- **Terminals no wooloo tab holds,** such as ones started from the official app, a phone or `hc run`, appear:
+  - where the official app's own document places them, in its Spaces;
+  - otherwise in the Space their labels name;
+  - otherwise in an **Unfiled** Space.
+- **The app's Spaces are read only.** wooloo never writes the app's document; its format is not a published contract yet ([herdr-app #43](https://github.com/herdrdev/herdr-app/issues/43)). When you change one of the app's Spaces in wooloo (rename, split, move), wooloo keeps it in its own document from then on.
+- **Unread and pinned agents** use the labels every Herdr client shares, so marking an agent read, unread or pinned shows in the official app too.
+- **Zoom** belongs to each window.
+
+## What works
+
+| Feature | Herdr TUI | herdr-core (preview) |
+| --- | --- | --- |
+| Spaces, tabs, splits, zoom, moves | Yes | Yes. Zoom is per window. Moving a tab or pane to another session or machine is not supported. |
+| Live terminals | Herdr's cell surfaces | Drawn by wooloo with [libghostty-vt](https://github.com/ghostty-org/ghostty): colours, text attributes, cursor, wide characters |
+| Typing, paste, key chords | Yes | Yes, encoded for each program's keyboard modes |
+| Mouse reporting to programs | Yes | Yes: clicks, drags and the wheel, encoded for the program's mouse mode |
+| Scrollback | Yes | Yes. The wheel scrolls back through the terminal's last 2,000 lines when you connect, plus everything since, and a right-edge indicator shows your position while viewing history. Dragging selects across scrollback with edge autoscroll, **Copy** reads off-screen lines, and **Select All** copies the full buffer lazily. Typing returns to the live screen. In full-screen programs that ask for it (mode 1007), the wheel sends arrow keys. |
+| Find in terminal | Not in wooloo (the TUI has its own) | **Pane → Find in Terminal** (⌘F while no document has the keyboard) searches the screen and scrollback, scrolls to each match and highlights it. Return goes to older matches, Shift-Return to newer ones. |
+| Inline images | Herdr's images | Kitty graphics protocol images, including PNG, drawn above or below the text as the program asks and cut to their pane |
+| Agent status | Herdr's detection and integrations | Reports from programs that emit OSC 7501. See [desktop validation](#desktop-validation). |
+| Unread and pinned agents | Unread in wooloo | Shared with every Herdr client (`herdr.seen`, `herdr.pinned`) |
+| Notifications | Herdr's sounds, toasts and system notifications | The same, from agent states |
+| Resume agents after a reboot | Supported agents | Pending a Core release with OSC 7577 and support in the agent. See [migration status](#migration-status). |
+| Worktrees from the Git bar and repository panel | Yes | Yes. Opening a worktree from the Git bar selects the checkout's Space, or a Space of wooloo's already open on that folder, or opens one there. **Open as Space** in the repository panel opens a plain Space on the folder |
+| Agent views and popups | Yes | Not offered |
+| Herdr's `config.toml` settings and reload | Yes | Settings that wooloo keeps itself; no config reload |
+| SSH hosts | Herdr's saved profiles and `remote-api-bridge` | Hosts saved in wooloo, with `hc connect` over SSH |
+| Files, editor and Git | Yes | Yes, on the connection's machine |
+| Herdroid and wooloo Remote Access | Yes | Pending. Herdr's official mobile app connects to Core over SSH. |
+| Terminals on a core's own machines (`machine/t7`) | — | Hidden. wooloo reaches each host directly, so they would show twice. |
+
+## Known limits
+
+- On SSH, each wooloo window holds three connections to the core for commands, events and live terminals. Each counts against the host's SSH session limit.
+- A window that is not active when it connects watches its terminals. It follows the size set by the active viewer and takes control when brought to the front.
+- When two windows or Macs reach the same Core, their layout comes from the same document. Each window keeps its own zoom and selection.
+
+## Technical references and test evidence
+
+- [Backend design and implementation history](proposals/herdr-core-backend.md) records protocol decisions, the migration phases and the Linux and macOS probes.
+- [Manual test runbook and results](herdr-core-manual-tests.md) records reproducible GUI, SSH and multi-Mac checks.
+- [Herdr ecosystem research, 2026-11-16](herdr-app-and-core.md) records the upstream landscape that informed the design.
+- [Terminal benchmarks](perf/README.md#core-stage-benchmarks-scriptscore-terminal-benchsh) describes the Core workload and baseline checks.
+
+## Historical protocol review
+
+Reviewed on 2026-11-05 against Core 0.1.18, before wooloo implemented its Core backend. Version claims, open issues and recommendations below refer to that review.
+
+### Version baseline and verification
 
 The baseline is herdr-core **0.1.18**, recorded by the upstream [release commit `3965a46c`](https://github.com/herdrdev/herdr-core/commit/3965a46caae095a3ead01de237fa13955e52b8c6) on 2026-11-04. Its [OpenRPC schema](https://github.com/herdrdev/herdr-core/blob/3965a46caae095a3ead01de237fa13955e52b8c6/schema/hc.openrpc.json) also identifies version 0.1.18. The [README](https://github.com/herdrdev/herdr-core/blob/3965a46caae095a3ead01de237fa13955e52b8c6/README.md) and [protocol documentation](https://github.com/herdrdev/herdr-core/blob/3965a46caae095a3ead01de237fa13955e52b8c6/schema/README.md) at that commit are the sources for the behavior below.
 
@@ -10,7 +112,7 @@ The reviewed `master` tip was [`c6b316f8`](https://github.com/herdrdev/herdr-cor
 
 Core and App distribute through `releases.herdr.dev`; their GitHub release collections were empty at review time. The Core `latest.json` distribution manifest returned HTTP 403, and the App manifest could not be retrieved through the web tool, so this review verifies source release versions rather than downloadable artifacts. No Core installation, server session, runtime compatibility test, or migration was performed. The existing local `herdr --version` reported 0.9.5; that executable is Herdr TUI, not Core.
 
-## Relationship to Herdr TUI and App
+### Relationship to Herdr TUI and App
 
 | Component | Responsibility | Reviewed baseline |
 | --- | --- | --- |
@@ -22,7 +124,7 @@ The author [confirmed on 2026-10-29](https://github.com/herdrdev/herdr-app/issue
 
 As a separate compatibility check, TUI `src/protocol/endpoint.rs`, `wire.rs`, and `surface_scroll.rs` had identical contents at `v0.9.5` and [the reviewed TUI tip `ee5bfb50`](https://github.com/herdrdev/herdr/tree/ee5bfb5041bb3e4a49d591c72308aae3c81ecdde/src/protocol). There was no new surface codec to adopt in that comparison. This does not establish runtime compatibility with every server change.
 
-## Control API and transport
+### Control API and transport
 
 Core's API is **preview, protocol generation 1, version 0.x**. Its generation number is independent of the TUI endpoint's generation 1; the two protocols are incompatible.
 
@@ -49,7 +151,7 @@ The 0.1.18 schema groups its methods as follows:
 | Remote machines | `machine.add`, `machine.list`, `machine.connect`, `machine.rename`, `machine.rm`, `machine.exec` |
 | Files and documents | `file.read`, `file.write`, `file.edit`, `doc.get`, `doc.set` |
 
-## Terminal streams and rendering
+### Terminal streams and rendering
 
 `hello` with `{"framed":true}` switches to framed mode after the reply. Attach requires this mode. Each frame has a little-endian channel number (`u32`), kind (`u8`), payload length (`u32`), and payload, capped at 16 MiB. Channel 0 carries JSON-RPC; other channels carry terminal streams.
 
@@ -71,7 +173,7 @@ The last active viewer owns the terminal size; attaching, typing, resizing, or g
 
 Streams start with 256 KiB of credit. The viewer acknowledges consumed bytes with CREDIT. A stream more than 4 MiB behind receives a fresh repaint instead of the accumulated backlog. A stalled stream does not block channel 0 or other streams. Reconnection must establish new streams and reconcile authoritative state.
 
-## Events, status, and persistence
+### Events, status, and persistence
 
 `events.subscribe` returns a terminal snapshot and sequence number. Framed connections receive an event channel; a plain connection becomes notification-only. Events include terminal creation, loss, restart, finish, removal, keep changes, status, turn, title, labels, size, foreground process, and document changes. Remote terminals join the same stream with machine-qualified addresses such as `box/t7`.
 
@@ -83,7 +185,7 @@ Closing a viewer leaves programs running. Planned Core updates can preserve runn
 
 Conversation resume references through OSC 7501 are still being discussed in [Core #15](https://github.com/herdrdev/herdr-core/issues/15). They are not a supported resume contract in 0.1.18.
 
-## Spaces, files, and remote operations
+### Spaces, files, and remote operations
 
 Core stores opaque versioned JSON with `doc.get` and `doc.set`. Writes use the expected version and fail with `conflict` on stale updates. Each document is capped at 1 MiB and persists across restart and handover. Core does not interpret its contents.
 
@@ -93,7 +195,7 @@ The app stores its spaces, tabs, and splits in a `herdr-app` document. Terminal 
 
 These methods could simplify wooloo's separate SSH file/Git transport, but their semantics require review before replacing it. For example, `file.write` follows symlinks, while wooloo currently validates workspace-relative paths and rejects escapes. The schema does not expose a dedicated Git worktree API. [Core #120](https://github.com/herdrdev/herdr-core/issues/120), requesting Git facts in terminal records, was still a proposal.
 
-## Development direction and pending work
+### Development direction and pending work
 
 The visible direction is a terminal runtime usable by multiple clients, explicit status reporting, remote machines, and agent-to-agent coordination, with a customizable desktop app above it. This is an interpretation of the shipped architecture and repository activity, not a commitment to retire or migrate the TUI.
 
@@ -109,7 +211,7 @@ The following items were open at review time and must not be described as 0.1.18
 | [Core #25](https://github.com/herdrdev/herdr-core/issues/25) | A Core-native TUI and shared structure across terminal and desktop clients |
 | [Core #115](https://github.com/herdrdev/herdr-core/issues/115) | Canonical integration API, backend convergence, and migration guarantees; no response yet |
 
-## Recommendation for wooloo
+### Recommendation for wooloo
 
 Keep Herdr TUI 0.9.5 as the current production backend. Evaluate Core in a separate proof of concept before planning a migration. The useful experiment is to discover the schema, subscribe and recover from missed events, attach and render a terminal, verify semantic input and resize behavior, and read/write files on a disposable remote workspace.
 

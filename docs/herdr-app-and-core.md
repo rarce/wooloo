@@ -1,6 +1,6 @@
 # Herdr app and herdr-core: what they mean for wooloo
 
-Reviewed on 2026-11-16 from upstream sources (GitHub repositories, release notes, issues) and herdr.dev. Nothing was installed or run. This follows the [herdr-core 0.1.18 protocol review](herdr-core.md) of 2026-11-05, which remains the reference for Core's protocol; this note covers what changed since then, the desktop app, and the consequences for wooloo's development. The current wooloo backend is described in [Herdr connection](herdr-connection.md).
+This research records the ecosystem as of 2026-11-16, based on upstream sources and herdr.dev. See the [migration status](herdr-core.md#migration-status) for what wooloo and Herdroid support today. The [herdr-core 0.1.18 protocol review](herdr-core.md#historical-protocol-review) covers the earlier protocol baseline.
 
 ## Summary
 
@@ -11,7 +11,7 @@ Reviewed on 2026-11-16 from upstream sources (GitHub repositories, release notes
 - The app overlaps with most of wooloo's scope, and the official phone apps work only with Core. wooloo's distinct position is a native macOS client for TUI sessions, with deeper Git and editor features. That position depends on the TUI staying alive.
 - Core is not a superset of the TUI protocol. It adds feature negotiation, multiplexed streams with flow control, event recovery, program-reported status, labels, shared documents, agent hierarchy, and machines/files in the API. It drops workspaces, tabs, cell surfaces and detection.
 - The community is filling the gap. Several open-source TUIs run on Core and share the app's `herdr-app` document. Sheprd, a native GPUI client, already speaks both backends. Forks such as Herdr Extended keep the TUI protocol alive.
-- Recommendation: keep the TUI backend, stop counting on upstream TUI changes, and turn the Core proof of concept from [herdr-core.md](herdr-core.md) into planned work with explicit decision triggers (below).
+- Recommendation: keep the TUI backend, stop counting on upstream TUI changes, and turn the Core proof of concept from the [0.1.18 protocol review](herdr-core.md#historical-protocol-review) into planned work with explicit decision triggers (below).
 
 ## State of the three projects
 
@@ -191,7 +191,7 @@ Supporting Core is a second backend, not an upgrade. The terminal path is the la
 2. **Stop planning on upstream TUI changes.** Keep the drafted TUI issues in `TODO.md` as optional. Avoid new features that work only with a new TUI release (for example, the popup title proposal), and prefer wooloo-side workarounds.
 3. **Use TUI vocabulary in user-visible text.** Say "Herdr TUI" where the README, setup and errors mean the TUI server, so users with the app installed are not confused.
 4. **Prepare a backend seam before writing a Core client.** The UI should depend on wooloo's own model (Spaces, tabs, panes, agents, surfaces) rather than on TUI method names, so a second backend can plug in. This is a design step, not a commitment to Core.
-5. **Run the Core proof of concept** described in [herdr-core.md](herdr-core.md), with these additions:
+5. **Run the Core proof of concept** described in the [0.1.18 protocol review](herdr-core.md#historical-protocol-review), with these additions:
    - Choose a terminal emulator for `terminal.attach` and measure it against `scripts/terminal-bench.sh` baselines.
    - Implement the `herdr.seen`/`herdr.pinned` label contract for the agents list.
    - Subscribe with `docs` to follow `herdr-app` read-only, and document the dependency on its shape until #43 is answered.

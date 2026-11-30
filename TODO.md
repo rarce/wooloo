@@ -25,13 +25,7 @@ Measure every change with `scripts/terminal-bench.sh` and `scripts/terminal-e2e.
 
 ## herdr-core terminals
 
-Left from the review of PR #159.
-
-- [ ] With a viewer outside this wooloo process, a background window can take the terminal's size if it resizes before Core reports a different size. For two wooloo windows connected to the same endpoint, a background window switches to observing before it resizes if the focused window already shows that terminal. Other clients need Core to expose whether another viewer is attached.
-- [ ] With a core that lacks `resize_notifications`, an observer applies the size from the events channel, whose `size` event can arrive after output Core already laid out at that size on the stream, so a few lines may wrap at the old width until the program redraws. Today's core sends RESIZE frames, which arrive in order.
-- [ ] A window that is not key attaches new panes (a split or tab another client adds) as observers, so when it is the terminal's only viewer nothing sizes the terminal until the window comes to the front. Attaching them actively, like the streams already open, would take the size from a window in front that shows the same tab; needs the core to say whether another viewer is attached.
-- [ ] Each change of window focus attaches afresh (active ↔ observing), replaying `attachHistory` lines per pane and losing that pane's scrollback position and find highlight. Needs a core call that switches an attachment's mode in place.
-- [ ] Verify the physical tab drop between Spaces in manual case 6.1. The automated drag initiated the operation but the source Space kept the tab.
+The [herdr-core migration status](docs/herdr-core.md#migration-status) tracks desktop validation, window attachment gaps and the Herdroid migration.
 
 ## Testing
 
