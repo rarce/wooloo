@@ -1459,6 +1459,7 @@ final class HerdrTerminalTextView: NSTextView {
             }
         }
         drawGraphics(in: dirtyRect, behindText: false)
+        drawScrollbackIndicators(in: context, dirtyRect: dirtyRect)
         if let surface, let popup = surface.popup, let geometry = popup.geometry(cols: surface.width, rows: surface.height) {
             context.saveGState()
             context.addRect(bounds)
@@ -1513,6 +1514,56 @@ final class HerdrTerminalTextView: NSTextView {
         }
     }
 
+    /// Overlay thumb rectangle along the right edge of `paneRect` when a Core pane is scrolled back
+    /// into its history. Returns `nil` at the live bottom, on the alternate screen, or when there is
+    /// no scrollback beyond the viewport.
+    static func scrollbackIndicatorRect(for scrollback: HerdrPaneScrollback,
+                                        in paneRect: NSRect) -> NSRect? {
+        guard !scrollback.isAlternateScreen,
+              scrollback.viewportRows > 0,
+              scrollback.totalRows > scrollback.viewportRows,
+              paneRect.width >= 8,
+              paneRect.height >= 16 else { return nil }
+        let maxOffset = scrollback.totalRows - scrollback.viewportRows
+        let offsetFromTop = min(max(0, scrollback.topRow - scrollback.minRow), maxOffset)
+        guard offsetFromTop < maxOffset else { return nil }
+        let margin: CGFloat = 3
+        let width: CGFloat = 4
+        let trackHeight = paneRect.height - margin * 2
+        guard trackHeight > 0 else { return nil }
+        let rawThumbHeight = trackHeight * (CGFloat(scrollback.viewportRows) / CGFloat(scrollback.totalRows))
+        let thumbHeight = min(trackHeight, max(20, rawThumbHeight))
+        let travel = trackHeight - thumbHeight
+        let fraction = CGFloat(offsetFromTop) / CGFloat(maxOffset)
+        return NSRect(x: paneRect.maxX - width - margin,
+                      y: paneRect.minY + margin + travel * fraction,
+                      width: width,
+                      height: thumbHeight)
+    }
+
+    private func scrollbackIndicatorRects(for surface: HerdrSurface?) -> [String: NSRect] {
+        guard let surface, !surface.paneScrollback.isEmpty else { return [:] }
+        var rects: [String: NSRect] = [:]
+        for (paneID, scrollback) in surface.paneScrollback {
+            guard let cellRect = surface.paneInnerRects[paneID],
+                  cellRect.width > 0, cellRect.height > 0,
+                  let thumbRect = Self.scrollbackIndicatorRect(for: scrollback, in: pixelRect(cellRect)) else { continue }
+            rects[paneID] = thumbRect
+        }
+        return rects
+    }
+
+    private func drawScrollbackIndicators(in context: CGContext, dirtyRect: NSRect) {
+        let indicators = scrollbackIndicatorRects(for: surface)
+        guard !indicators.isEmpty else { return }
+        context.setFillColor(theme.terminalForeground.withAlphaComponent(0.35).cgColor)
+        for thumbRect in indicators.values where thumbRect.intersects(dirtyRect) {
+            let radius = thumbRect.width / 2
+            context.addPath(CGPath(roundedRect: thumbRect, cornerWidth: radius, cornerHeight: radius, transform: nil))
+            context.fillPath()
+        }
+    }
+
     func clearTerminalSelection() {
         stopDragAutoscroll()
         lastDragLocationInWindow = nil
@@ -1543,6 +1594,7 @@ final class HerdrTerminalTextView: NSTextView {
         let splitsChanged = self.surface?.splits != surface.splits
         let popupChanged = self.surface?.popup?.terminalID != surface.popup?.terminalID
         let previousScrollback = self.surface?.paneScrollback
+        let previousIndicators = scrollbackIndicatorRects(for: self.surface)
         if let selectionPaneID, surface.paneInnerRects[selectionPaneID] != self.surface?.paneInnerRects[selectionPaneID] {
             // The pane closed or moved, so the selection no longer covers the text it was made on.
             clearTerminalSelection()
@@ -1591,6 +1643,18 @@ final class HerdrTerminalTextView: NSTextView {
         }
         let layoutNanos = TerminalPipelineMetrics.now() - layoutStart
         applySurfaceGrid(grid)
+        let currentIndicators = scrollbackIndicatorRects(for: surface)
+        if previousIndicators != currentIndicators {
+            for paneID in Set(previousIndicators.keys).union(currentIndicators.keys)
+            where previousIndicators[paneID] != currentIndicators[paneID] {
+                if let oldRect = previousIndicators[paneID] {
+                    setNeedsDisplay(oldRect.insetBy(dx: -2, dy: -2))
+                }
+                if let newRect = currentIndicators[paneID] {
+                    setNeedsDisplay(newRect.insetBy(dx: -2, dy: -2))
+                }
+            }
+        }
         if selectionViewportMoved {
             if isSelectingCells, let location = lastDragLocationInWindow {
                 selectionHead = selectionPoint(at: location, in: grid)

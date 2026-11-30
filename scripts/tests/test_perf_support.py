@@ -43,7 +43,7 @@ class ComparisonTests(unittest.TestCase):
 
     def test_scripts_reject_saving_without_a_reference_before_running_workloads(self):
         root = Path(__file__).resolve().parents[1]
-        for suite in ['terminal', 'workspace', 'markdown', 'notebook', 'editor']:
+        for suite in ['terminal', 'core-terminal', 'workspace', 'markdown', 'notebook', 'editor']:
             with self.subTest(suite=suite):
                 result = subprocess.run([str(root / (suite + '-bench.sh')), '--save-baseline', '--no-baseline'],
                                         text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)

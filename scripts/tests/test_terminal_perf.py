@@ -45,9 +45,30 @@ class TerminalMetricsTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / 'empty.jsonl'
             path.write_text('{}\n')
-            for report in [t.bench_report, t.files_report]:
+            for report in [t.bench_report, t.core_bench_report, t.files_report]:
                 with self.subTest(report=report.__name__), self.assertRaisesRegex(ValueError, 'empty'):
                     report(path, None)
+
+    def test_core_bench_report_formats_emulate_stage(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'core.jsonl'
+            path.write_text('\n'.join(map(json.dumps, [
+                dict(config=dict(cols=200, rows=60, frames=240, font='FiraCode')),
+                dict(scenario='ascii-scroll', stage='emulate', p50_us=120.5, p95_us=180.0),
+                dict(scenario='ascii-scroll', stage='layout', p50_us=300.0, p95_us=420.0),
+                dict(scenario='ascii-scroll', stage='layout-cold', p50_us=900.0, p95_us=1100.0),
+                dict(scenario='ascii-scroll', stage='layout-seen', p50_us=150.0, p95_us=200.0),
+                dict(scenario='ascii-scroll', stage='draw', p50_us=250.0, p95_us=310.0),
+                dict(scenario='ascii-scroll', stage='burst', p50_us=800.0, p95_us=950.0, fps=1150.0),
+            ])))
+            output = io.StringIO()
+            with patch('sys.stdout', output):
+                t.core_bench_report(path, None)
+            text = output.getvalue()
+            self.assertIn('emulate p50 µs', text)
+            self.assertIn('ascii-scroll', text)
+            self.assertIn('120.5', text)
+            self.assertIn('1150', text)
 
 
 if __name__ == '__main__':

@@ -430,7 +430,7 @@ Still open:
   - The protocol's `find`/`endFind` default to nothing, so the TUI presentation is unchanged.
   - `TerminalFindBar` sits over the terminal; searches run off the main thread.
   - **Find in Terminal** (Pane menu and palette, ⌘F) is available only when the selected pane is a herdr-core terminal and no document is focused, so ⌘F stays with the editor and with TUI terminals. No other view uses ⌘F, so it does not need to track which view has the keyboard.
-- **Scrollback selection (implemented):** Core panes publish per-pane scrollback coordinates (`HerdrPaneScrollback`), and `TerminalPaneView` tracks herdr-core selections in pane-local absolute history rows (`VTTerminal.scrollbackState` and `VTTerminal.text(fromRow:column:toRow:column:generation:)`), so the highlight shifts and clips with scrolling/output, `Copy` and `Select All` read off-screen lines, and dragging past a pane's top or bottom edge autoscrolls through scrollback. Selections clear on resize, alternate-screen switches, re-attach, or scrollback eviction. TUI surfaces keep the existing viewport selection unchanged.
+- **Scrollback selection and indicator (implemented):** Core panes publish per-pane scrollback coordinates (`HerdrPaneScrollback`), and `TerminalPaneView` tracks herdr-core selections in pane-local absolute history rows (`VTTerminal.scrollbackState` and `VTTerminal.text(fromRow:column:toRow:column:generation:)`), so the highlight shifts and clips with scrolling/output, `Copy` and `Select All` read off-screen lines, dragging past a pane's top or bottom edge autoscrolls through scrollback, and a right-edge scrollback indicator shows viewport position while scrolled back (hidden at the live bottom and on alternate screens). Selections clear on resize, alternate-screen switches, re-attach, or scrollback eviction. TUI surfaces keep the existing viewport selection and pixel snapshots unchanged.
 
 ## Phase 5 progress (2026-11-16)
 
@@ -508,7 +508,7 @@ Still open:
 - **Still open:**
   - the release that ships the beta, with the setting off by default;
   - the manual checks left in phases 3 to 5 (programs, two windows and two Macs on one core, SSH), listed in [herdr-core manual tests](../herdr-core-manual-tests.md).
-- **Deferred:** the Core terminal benchmark (Phase 4 exit criteria). libghostty-vt is adopted as the engine for now, so there is no alternative to compare it with yet.
+- **Core terminal benchmark:** `woolooTests/CoreTerminalBenchmarks` and `scripts/core-terminal-bench.sh` measure `VTTerminal` + `CoreTerminalPresentation` emulation/composition alongside `layout` and `draw` (200×60 Release build on Mac16,5). See [perf/README.md](../perf/README.md#core-stage-benchmarks-scriptscore-terminal-benchsh).
 
 ## Phase 7 readiness (2026-11-28)
 
@@ -548,14 +548,17 @@ Not ready to make Core the default. The preview is usable on one Mac, locally an
 **Since then (same day):**
 - **A local core from the wizard.** When no `hc` is found, the first-run wizard offers **Install herdr-core 0.1.22…**: the same pinned, checked install as on SSH hosts, after confirmation (D3, revised). It is checked on Linux in an isolated home: the first run installs `hc 0.1.22`, the second finds it and changes nothing. The macOS path (`Herdr Core.app`) is manual case 7.5.
 - **Resume needs nothing from wooloo.** Core restarts a kept terminal's program from its OSC 7577 report, and wooloo already starts its terminals with `keep`. What is missing is a release with #429, and agents that report it (it names pi; Claude Code and Codex do not yet).
+- **Scrollback selection, indicator, and Core benchmark (2026-11-30):**
+  - Added a right-edge overlay scrollback thumb on `HerdrTerminalTextView` for scrolled-back Core panes (driven by `HerdrPaneScrollback`, leaving TUI bitmaps identical) alongside absolute-row scrollback selection, off-screen `Copy` / lazy `Select All`, and edge drag autoscroll.
+  - Added `scripts/core-terminal-bench.sh` (`woolooTests/CoreTerminalBenchmarks`) measuring `emulate`, `layout`, `layout-cold`, `layout-seen`, `draw`, and `burst` at 200×60 (Release, Mac16,5): `ascii-scroll` 614 fps (`517.5 µs` emulate), `color-scroll` 379 fps (`545.7 µs`), `unicode-scroll` 652 fps (`498.0 µs`), `typing` 1470 fps (`121.2 µs`), `tab-switch-2k` `1.71 ms` cold (`548 fps`), `tab-switch-10k` `2.45 ms` cold (`389 fps`).
+  - Ran `scripts/core_protocol_probe.py` on macOS against `hc 0.1.22` (`Herdr Core.app`, Team `2W9652Q7QR`) in an isolated `$HOME` (`HC_SESSION=wooloo-ui-test`): socket path is `$HOME/.local/state/herdr-core/<session>/<session>.sock` (subject to macOS's 103-byte `sun_path` limit, rejecting a 112-byte test path cleanly), `hc --version` creates nothing, `hc server status` starts the core (`up 0s`), `hello` matches Linux 0.1.22 (adding `login_session` and `put_chunks`), and the query table, doc compare-and-set conflicts, OSC 7501 status/turn events, and `hc server stop` all match.
 
 **Still blocking a Core default:**
-- the macOS Phase 0 checks (socket path, launchd "Herdr Core"), and manual case 7.5 for the local install;
+- manual case 7.5 (first-run local `Herdr Core.app` / launchd install on a clean macOS account);
 - mobile companion and Remote Access are TUI only (D4);
 - resume: no release has OSC 7577 yet, and the main agents do not report it;
 - agent views, popups and `config.toml` reload are not offered;
-- the manual cases still open on a Mac: 2.4 with real agents and the Agents list, 6.1's physical drop, 6.3's notification, 6.6, 8.2, and section 9 (two Macs);
-- the Core terminal benchmark;
+- the manual cases still open in a GUI session / second Mac: 2.4 with real agents and the Agents list, 3.11 (visual check of scrollback indicator & autoscroll), 6.1's physical drop, 6.3's notification, 6.6, 8.2, and section 9 (two Macs);
 - the multi-window items in `TODO.md`.
 
 ## Phases
@@ -617,12 +620,12 @@ Decided by the maintainer on 2026-11-16.
 
 Measured against herdr-core 0.1.21 (`linux-x86_64` release, SHA-256 checked against `releases.herdr.dev/core/latest.json`). The core ran in a temporary isolated environment: its own `HOME`, `XDG_RUNTIME_DIR`, `XDG_STATE_HOME` and `XDG_CONFIG_HOME`, and `HC_SESSION=wooloo-ui-test`. With its own runtime directory, Core used neither systemd nor lingering (`platform/systemd.rs`, `manager()`). The core was stopped and its files removed afterwards. [`scripts/core_protocol_probe.py`](../../scripts/core_protocol_probe.py) reproduces the protocol part on any machine, including a Mac.
 
-The macOS-specific checks are still open: the socket on a Mac, the launchd-started "Herdr Core" app, and the libghostty build.
+The macOS socket path and `hc 0.1.22` protocol behavior were verified on 2026-11-30 in an isolated `HOME` (`HC_SESSION=wooloo-ui-test`); launchd clean-account install (`Herdr Core.app`) remains manual case 7.5.
 
 - **Q1, socket path and side effects.**
   - On Linux, the socket was `$XDG_RUNTIME_DIR/herdr-core/<session>.sock`.
-  - Source (`platform/unix.rs`, `endpoints`): without `XDG_RUNTIME_DIR` and without `/run/user/<uid>` (macOS), the socket goes in the session's state directory, `~/.local/state/herdr-core/<session>/`. Not yet checked on a Mac; the plan does not depend on it, because it uses `hc connect`.
-  - Side effects: `hc --version` started nothing. **`hc server status` started a core** (see §7). Other commands were not checked separately, because a core was already running when they ran.
+  - On macOS (`hc 0.1.22`), verified socket path is `$HOME/.local/state/herdr-core/<session>/<session>.sock`; macOS's 103-byte `sun_path` limit applies to the holder socket path (`<session>.holder.<hash>.sock`).
+  - Side effects: `hc --version` started nothing on Linux or macOS. **`hc server status` started a core** on both Linux (0.1.21) and macOS (0.1.22; `up 0s` on a cold `$HOME`). Other commands were not checked separately, because a core was already running when they ran.
 - **Q2, version and features.**
   - `hello` (plain and framed) reported version 0.1.21, generation 1, and features `framed`, `attach`, `events`, `status`, `shell`, `resize_notifications`, `automatic_input` and `restart_environment`, plus `methods`.
   - `core` was `{id, name}`, with the host name as `name`. `id` is the identity used for D5.
@@ -641,7 +644,7 @@ The macOS-specific checks are still open: the socket on a Mac, the launchd-start
 
 ## Open questions
 
-- **Q1–Q3** are answered in [Phase 0 findings](#phase-0-findings-2026-11-16), except the socket path on a Mac, which is still to be verified there.
+- **Q1–Q3** are answered in [Phase 0 findings](#phase-0-findings-2026-11-16) and verified on Linux (0.1.21, 0.1.22) and macOS (0.1.22).
 - **Q4.** How wooloo and the official app coexist on one core until D2 is settled. wooloo would see the app's terminals as Unfiled or adoptable, and the app would see wooloo's terminals without wooloo's structure.
 - **Q5.** Whether the binary name is stable. The installers provide both `hc` and `herdr-core`.
 

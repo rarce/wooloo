@@ -101,6 +101,7 @@ Fill the scrollback first (section 1).
 | 3.8 | Split the pane. Find `marker` in the first pane, select the second and find there | Only the second pane is highlighted; the first pane's highlight is gone |
 | 3.9 | Find a match that is plain reverse video: `printf '\e[7mreversed\e[0m\n'`, then find `reversed` | The match is still visibly marked (bold and underlined) |
 | 3.10 | `hc send $T 'seq 1 200000'`, then find `199999` | The app stays responsive while it searches, and finds it |
+| 3.11 | Scroll up through the 200,000-line buffer, drag past the top edge to select upward, release and press **⌘C**, then **⌘A** + **⌘C**, and scroll back to the bottom | A right-edge scrollback indicator appears while scrolled back, moves with scroll position, and disappears at the bottom; dragging past the edge autoscrolls the buffer; **⌘C** copies the full multi-page selection including off-screen rows, and **⌘A** + **⌘C** copies all rows in scrollback |
 
 ## 4. Kitty images
 

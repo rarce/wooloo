@@ -21,6 +21,21 @@ Run them with `xcodebuild test` and the scheme `wooloo`, using the build flags f
 
 This script times decode, layout and draw per frame over the synthetic workloads (200×60, 240 frames) in a Release build. `scroll-shift` is ASCII output sent as scrolled patches. The `burst` stage pushes every frame through all three stages, with no frames coalesced. `layout` reuses rows from the previous sampled state, as the view does. `layout-cold` lays out every row from text never shaped before, and `layout-seen` lays out every row from text shaped before, as a tab switched back to. Every stage except `layout-seen` starts with an empty shape cache. Results go to `build/perf/`, and the script compares them with `bench-baseline.jsonl`. Pass `--save-baseline` to replace the baseline.
 
+## Core stage benchmarks: `scripts/core-terminal-bench.sh`
+
+Measures the `herdr-core` client terminal pipeline (`woolooTests/CoreTerminalBenchmarks`: `VTTerminal.write` + `frame` + `CoreTerminalPresentation` composition, `layout`, `layout-cold`, `layout-seen`, `draw` and end-to-end `burst`) over synthetic raw VT streams (`ascii-scroll`, `color-scroll`, `unicode-scroll`, `typing`) plus cold tab-switch replay (`tab-switch-2k` for `CoreTerminalPresentation.attachHistory`, and `tab-switch-10k` for 10,000 lines of mixed scrollback). Reports are formatted by `scripts/terminal-perf.py core-bench` and compared against `docs/perf/core-bench-baseline.jsonl` when present.
+
+Core stage benchmarks, 200×60 grid, per frame, 2026-11-30, Mac16,5, macOS 26.6.2, FiraCodeNFM-Reg, Release (`scripts/core-terminal-bench.sh --no-baseline`):
+
+| scenario | emulate p50 / p95 | layout p50 | cold layout p50 | draw p50 | burst frame p50 (fps) |
+|---|---|---|---|---|---|
+| ascii-scroll | 517.5 / 727.0 µs | 212.0 µs | 2334.8 µs | 988.6 µs | 1600.0 µs (614 fps) |
+| color-scroll | 545.7 / 571.3 µs | 299.6 µs | 3653.7 µs | 1933.0 µs | 2605.7 µs (379 fps) |
+| unicode-scroll | 498.0 / 509.8 µs | 286.0 µs | 3571.6 µs | 877.2 µs | 1510.7 µs (652 fps) |
+| typing (1 cell) | 121.2 / 128.2 µs | 92.8 µs | 973.5 µs | 367.2 µs | 635.4 µs (1470 fps) |
+| tab-switch-2k | 729.8 / 783.8 µs | 2199.6 µs | 2199.6 µs | 865.9 µs | 1705.9 µs (548 fps) |
+| tab-switch-10k | 1475.5 / 1489.0 µs | 2258.0 µs | 2258.0 µs | 858.2 µs | 2453.5 µs (389 fps) |
+
 ## End to end: `scripts/terminal-e2e.sh`
 
 This script starts a dedicated `wooloo-perf` Herdr session and opens a Release build on it with `WOOLOO_METRICS_FILE` and `WOOLOO_SURFACE_TRACE` set. On exit, including a failed workload or interrupt, it closes the app and removes the Space created by that run. Existing Spaces are preserved, and the server is stopped only if the script started it. Cleanup failures make the run fail instead of silently leaving test Spaces behind.
