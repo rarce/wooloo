@@ -28,3 +28,16 @@ Composition: wide landscape 16:9, three distinct flat rectangular panes aligned 
 Exact labels (monospaced, legible, verbatim): "plan.md" above the left pane, "analysis.ipynb" above the middle pane, "git diff" above the right pane, "review" at the convergence node. No other words, letters or numbers. Abstract code lines may be made from short horizontal strokes rather than fake code.
 Visual priorities: the drawing should feel made by an engineer with taste: purposeful topology, aligned baselines, generous negative space, sharp terminal-like borders, simple ASCII control marks. It should feel related to the other cover, without repeating the same composition.
 Constraints: conceptual illustration, not a screenshot of wooloo; no company logos, no real product UI, no architecture buildings, hands, people, pastel paper, glass panels, 3D rendering, robots, dramatic neon, Matrix rain or watermark. Opaque background.
+
+
+Editorial illustration for "herdr-core vs Herdr TUI: the cost of a silent split"
+Generated with the built-in imagegen tool on November 30, 2026.
+
+PORTADA: herdr-split-hacker.webp, herdr-split-hacker-768.webp,
+herdr-split-hacker-social.jpg
+Use case: illustration-story.
+Asset type: editorial cover for wooloo.dev, a critical technical post titled "herdr-core vs Herdr TUI: the cost of a silent split".
+Primary request: a crisp flat hacker/Unix technical editorial plate showing a single terminal trunk ("herdr 0.9") fracturing into two parallel, incompatible rails: a dimmed/stalling dashed upper rail ("tui") and an active phosphor-green/ice-blue lower rail ("herdr-core" branching into "herdr-app"), separated by "≠", while three downstream terminal frames ("clients") try to bridge both rails with strained dashed connectors.
+Art direction: deep almost-black ink background (#11111b), fine warm gray monospaced strokes, faint character-cell grid, subtle screenprint grain, restrained amber and phosphor-green/ice-blue highlights. Opaque background, wide 16:9 landscape.
+Exact short labels only: "herdr 0.9", "tui", "herdr-core", "herdr-app", "clients", "≠".
+Constraints: no product screenshots, no real UI chrome, no vendor logos, no hands or people, no robots, no 3D glass panels, no glossy gradients, no pastel paper, no cyberpunk neon city, no Matrix rain, no watermark.
