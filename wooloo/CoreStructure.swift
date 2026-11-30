@@ -89,6 +89,7 @@ struct CoreStructure: Equatable, Sendable {
         var id: String
         var name: String
         var folder: String?
+        var automaticName = false
         var tabs: [Tab]
     }
 
@@ -188,7 +189,11 @@ struct CoreStructure: Equatable, Sendable {
                       let root = node(tab["root"], depth: 0) else { return nil }
                 return Tab(id: id, name: (tab["name"] as? String).flatMap { $0.count <= 512 ? $0 : nil }, root: root)
             }
-            result.spaces.append(Space(id: id, name: name, folder: folder, tabs: decodedTabs))
+            let legacyDefault = folder.map { ($0 as NSString).lastPathComponent } ?? "Space"
+            let legacyAutomatic = id != Self.unfiledID && !id.hasPrefix(HerdrAppStructure.idPrefix)
+                && name == legacyDefault
+            let automatic = space["automaticName"] as? Bool ?? legacyAutomatic
+            result.spaces.append(Space(id: id, name: name, folder: folder, automaticName: automatic, tabs: decodedTabs))
         }
         // Only entries of decoded Spaces count, so there are at most as many as Spaces.
         let ids = Set(result.spaces.map(\.id))
@@ -221,6 +226,7 @@ struct CoreStructure: Equatable, Sendable {
                                             if let name = tab.name { value["name"] = name }
                                             return value
                                         }]
+            value["automaticName"] = space.automaticName
             if let folder = space.folder { value["folder"] = folder }
             return value
         }
@@ -328,8 +334,9 @@ enum HerdrAppStructure {
             guard !mapped.isEmpty else { continue }
             let folder = (space["folder"] as? String).flatMap { $0.hasPrefix("/") && $0.count <= 4096 ? $0 : nil }
             let name = (space["name"] as? String).flatMap { $0.isEmpty || $0.count > 512 ? nil : $0 }
-                ?? folder.map { ($0 as NSString).lastPathComponent } ?? "Herdr"
-            result.append(CoreStructure.Space(id: id, name: name, folder: folder, tabs: mapped))
+            let fallback = folder.map { ($0 as NSString).lastPathComponent } ?? "Herdr"
+            result.append(CoreStructure.Space(id: id, name: name ?? fallback, folder: folder,
+                                              automaticName: name == nil, tabs: mapped))
         }
         return result
     }

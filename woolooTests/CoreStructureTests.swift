@@ -18,6 +18,21 @@ final class CoreStructureTests: XCTestCase {
         .init(id: "s2", name: "docs", folder: nil, tabs: [.init(id: "c", name: nil, root: .terminal("t4"))]),
     ])
 
+    func testRootTerminalForegroundDirectoryUpdatesAutomaticSpaceNameAndExplorer() throws {
+        let data = Data(#"{"address":"t1","cwd":"/start","foreground":{"cwd":"/src/project"}}"#.utf8)
+        let root = try JSONDecoder().decode(CoreTerminal.self, from: data)
+        var structure = arranged
+        structure.spaces[0].automaticName = true
+        func snapshot() -> HerdrSnapshot {
+            CoreSessionBackend.snapshot(of: structure, terminals: [root, terminal("t2")], core: nil)
+        }
+        XCTAssertEqual(snapshot().workspaces.first?.label, "project")
+        XCTAssertEqual(WorkspaceFiles.location(snapshot: snapshot(), workspaceID: "s1",
+                                              session: "test", machine: nil)?.root, "/src/project")
+        structure.spaces[0].automaticName = false
+        XCTAssertEqual(snapshot().workspaces.first?.label, "api")
+    }
+
     func testTheDocumentRoundTripsAndKeepsUnknownFields() throws {
         let previous: [String: Any] = ["schema": 1, "spaces": [], "future": ["keep": true]]
         let encoded = arranged.encoded(over: previous)

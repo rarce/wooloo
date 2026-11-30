@@ -162,7 +162,16 @@ struct CoreTerminal: Codable, Equatable, Sendable {
     let argv: [String]
     let cols: Int
     let rows: Int
+    struct Foreground: Codable, Equatable, Sendable {
+        let cwd: String?
+    }
+
     let cwd: String
+    var foreground: Foreground? = nil
+    var currentDirectory: String {
+        guard let path = foreground?.cwd, path.hasPrefix("/") else { return cwd }
+        return path
+    }
     let labels: [String: String]
     let name: String?
     let state: String
@@ -171,7 +180,7 @@ struct CoreTerminal: Codable, Equatable, Sendable {
     let turn: UInt64?
 
     enum CodingKeys: String, CodingKey {
-        case address, argv, cols, rows, cwd, labels, name, state, status, title, turn
+        case address, argv, cols, rows, cwd, foreground, labels, name, state, status, title, turn
     }
 
     init(address: String, argv: [String] = [], cols: Int = 80, rows: Int = 24, cwd: String = "/",
@@ -198,6 +207,7 @@ struct CoreTerminal: Codable, Equatable, Sendable {
         cols = try values.decodeIfPresent(Int.self, forKey: .cols) ?? 0
         rows = try values.decodeIfPresent(Int.self, forKey: .rows) ?? 0
         cwd = try values.decodeIfPresent(String.self, forKey: .cwd) ?? ""
+        foreground = try values.decodeIfPresent(Foreground.self, forKey: .foreground)
         labels = try values.decodeIfPresent([String: String].self, forKey: .labels) ?? [:]
         name = try values.decodeIfPresent(String.self, forKey: .name)
         state = try values.decodeIfPresent(String.self, forKey: .state) ?? "live"
