@@ -68,6 +68,10 @@ final class CoreTerminalBenchmarks: XCTestCase {
 
     func testCorePipelineStages() throws {
         guard environment["WOOLOO_BENCH"] == "1" else { throw XCTSkip("Set WOOLOO_BENCH=1 to run benchmarks") }
+        guard frameCount > 0 else {
+            XCTFail("WOOLOO_BENCH_FRAMES must be positive")
+            return
+        }
         report(#"{"config":{"cols":\#(columns),"rows":\#(rows),"frames":\#(frameCount),"repeat":\#(repetitions),"font":"\#(TerminalPaneView.terminalFont.fontName)"}}"#)
         for workload in [asciiScroll(width: columns, height: rows, frames: frameCount),
                          colorScroll(width: columns, height: rows, frames: frameCount),
@@ -75,8 +79,8 @@ final class CoreTerminalBenchmarks: XCTestCase {
                          typing(width: columns, height: rows, frames: frameCount)] {
             try measureStream(workload)
         }
-        for lines in [CoreTerminalPresentation.attachHistory, 10_000] {
-            let label = lines == 2000 ? "tab-switch-2k" : "tab-switch-\(lines / 1000)k"
+        let attachLines = CoreTerminalPresentation.attachHistory
+        for (label, lines) in [("tab-switch-attach-\(attachLines)", attachLines), ("tab-switch-10000", 10_000)] {
             try measureTabSwitch(TabSwitchWorkload(name: label, width: columns, height: rows,
                                                    payload: mixedHistoryPayload(lines: lines, seed: UInt64(lines))))
         }

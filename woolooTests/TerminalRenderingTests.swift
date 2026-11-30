@@ -400,7 +400,7 @@ final class TerminalRenderingTests: XCTestCase {
         let tinyPane = HerdrPaneScrollback(generation: 1, topRow: 0, minRow: 0, totalRows: 112,
                                            cols: 40, viewportRows: 12, isAlternateScreen: false)
         XCTAssertNil(HerdrTerminalTextView.scrollbackIndicatorRect(for: tinyPane, in: NSRect(x: 0, y: 0, width: 6, height: 100)))
-        XCTAssertNil(HerdrTerminalTextView.scrollbackIndicatorRect(for: tinyPane, in: NSRect(x: 0, y: 0, width: 100, height: 12)))
+        XCTAssertNil(HerdrTerminalTextView.scrollbackIndicatorRect(for: tinyPane, in: NSRect(x: 0, y: 0, width: 100, height: 0)))
 
         let atTop = HerdrPaneScrollback(generation: 1, topRow: 50, minRow: 50, totalRows: 150,
                                         cols: 40, viewportRows: 12, isAlternateScreen: false)
@@ -421,6 +421,21 @@ final class TerminalRenderingTests: XCTestCase {
         let hugeRect = HerdrTerminalTextView.scrollbackIndicatorRect(for: hugeHistory, in: paneRect)
         XCTAssertNotNil(hugeRect)
         XCTAssertGreaterThanOrEqual(hugeRect!.height, 20)
+    }
+
+    func testScrollbackIndicatorMovesInCompactPanes() throws {
+        let atTop = HerdrPaneScrollback(generation: 1, topRow: 0, minRow: 0, totalRows: 101,
+                                        cols: 40, viewportRows: 1, isAlternateScreen: false)
+        let middle = HerdrPaneScrollback(generation: 1, topRow: 50, minRow: 0, totalRows: 101,
+                                         cols: 40, viewportRows: 1, isAlternateScreen: false)
+        for height in [CGFloat(15), 26] {
+            let pane = NSRect(x: 10, y: 9, width: 320, height: height)
+            let topThumb = try XCTUnwrap(HerdrTerminalTextView.scrollbackIndicatorRect(for: atTop, in: pane))
+            let middleThumb = try XCTUnwrap(HerdrTerminalTextView.scrollbackIndicatorRect(for: middle, in: pane))
+            XCTAssertGreaterThan(topThumb.minY, pane.minY)
+            XCTAssertGreaterThan(middleThumb.minY, topThumb.minY)
+            XCTAssertLessThan(middleThumb.maxY, pane.maxY)
+        }
     }
 
     func testScrollbackIndicatorRendersOnlyWhenScrolledBack() throws {

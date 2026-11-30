@@ -23,7 +23,7 @@ This script times decode, layout and draw per frame over the synthetic workloads
 
 ## Core stage benchmarks: `scripts/core-terminal-bench.sh`
 
-Measures the `herdr-core` client terminal pipeline (`woolooTests/CoreTerminalBenchmarks`: `VTTerminal.write` + `frame` + `CoreTerminalPresentation` composition, `layout`, `layout-cold`, `layout-seen`, `draw` and end-to-end `burst`) over synthetic raw VT streams (`ascii-scroll`, `color-scroll`, `unicode-scroll`, `typing`) plus cold tab-switch replay (`tab-switch-2k` for `CoreTerminalPresentation.attachHistory`, and `tab-switch-10k` for 10,000 lines of mixed scrollback). Reports are formatted by `scripts/terminal-perf.py core-bench` and compared against `docs/perf/core-bench-baseline.jsonl` when present.
+Measures the `herdr-core` client terminal pipeline (`woolooTests/CoreTerminalBenchmarks`: `VTTerminal.write` + `frame` + `CoreTerminalPresentation` composition, `layout`, `layout-cold`, `layout-seen`, `draw` and end-to-end `burst`) over synthetic raw VT streams (`ascii-scroll`, `color-scroll`, `unicode-scroll`, `typing`) plus cold tab-switch replay (`tab-switch-attach-2000` for the current `CoreTerminalPresentation.attachHistory` of 2,000 lines, and `tab-switch-10000` for 10,000 lines of mixed scrollback). Reports are formatted by `scripts/terminal-perf.py core-bench` and compared against `docs/perf/core-bench-baseline.jsonl` when present.
 
 Core stage benchmarks, 200×60 grid, per frame, 2026-11-30, Mac16,5, macOS 26.6.2, FiraCodeNFM-Reg, Release (`scripts/core-terminal-bench.sh --no-baseline`):
 

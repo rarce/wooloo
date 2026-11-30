@@ -1523,20 +1523,21 @@ final class HerdrTerminalTextView: NSTextView {
               scrollback.viewportRows > 0,
               scrollback.totalRows > scrollback.viewportRows,
               paneRect.width >= 8,
-              paneRect.height >= 16 else { return nil }
+              paneRect.height > 0 else { return nil }
         let maxOffset = scrollback.totalRows - scrollback.viewportRows
         let offsetFromTop = min(max(0, scrollback.topRow - scrollback.minRow), maxOffset)
         guard offsetFromTop < maxOffset else { return nil }
-        let margin: CGFloat = 3
+        let horizontalMargin: CGFloat = 3
+        let verticalMargin = min(3, paneRect.height / 8)
         let width: CGFloat = 4
-        let trackHeight = paneRect.height - margin * 2
-        guard trackHeight > 0 else { return nil }
+        let trackHeight = paneRect.height - verticalMargin * 2
         let rawThumbHeight = trackHeight * (CGFloat(scrollback.viewportRows) / CGFloat(scrollback.totalRows))
-        let thumbHeight = min(trackHeight, max(20, rawThumbHeight))
+        let minimumThumbHeight = min(20, trackHeight / 2)
+        let thumbHeight = max(minimumThumbHeight, rawThumbHeight)
         let travel = trackHeight - thumbHeight
         let fraction = CGFloat(offsetFromTop) / CGFloat(maxOffset)
-        return NSRect(x: paneRect.maxX - width - margin,
-                      y: paneRect.minY + margin + travel * fraction,
+        return NSRect(x: paneRect.maxX - width - horizontalMargin,
+                      y: paneRect.minY + verticalMargin + travel * fraction,
                       width: width,
                       height: thumbHeight)
     }
