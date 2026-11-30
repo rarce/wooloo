@@ -84,7 +84,7 @@ final class CoreTerminalBenchmarks: XCTestCase {
 
     // MARK: Measurement
 
-    private func makeEmulator(width: Int, height: Int, preamble: Data = Data()) throws -> VTTerminal {
+    private func makeEmulator(width: Int, height: Int, preamble: Data = Data()) throws -> (emulator: VTTerminal, grid: [[HerdrCell]]) {
         let emulator = try VTTerminal(cols: width, rows: height)
         let theme = TerminalRenderHarness.theme
         func rgb(_ color: UInt32) -> TerminalRGB {
@@ -93,11 +93,19 @@ final class CoreTerminalBenchmarks: XCTestCase {
         emulator.setColors(foreground: rgb(theme.foreground), background: rgb(theme.background),
                            cursor: rgb(theme.cursor))
         emulator.setPalette(theme.ansi.map(rgb))
+        var grid = CoreTerminalPresentation.blankGrid(cols: width, rows: height)
         if !preamble.isEmpty {
             emulator.write(preamble)
-            _ = emulator.frame()
+            if let frame = emulator.frame() {
+                if grid.count != frame.rowCount || grid.first?.count != frame.cols {
+                    grid = CoreTerminalPresentation.blankGrid(cols: frame.cols, rows: frame.rowCount)
+                }
+                for (y, cells) in frame.rows where y < grid.count {
+                    grid[y] = CoreTerminalPresentation.row(cells, width: frame.cols)
+                }
+            }
         }
-        return emulator
+        return (emulator, grid)
     }
 
     private func emulateStep(_ chunk: Data, emulator: VTTerminal, grid: inout [[HerdrCell]],
@@ -127,8 +135,7 @@ final class CoreTerminalBenchmarks: XCTestCase {
         var states: [HerdrSurface] = []
         let stride = max(1, workload.frames.count / 60)
         for repetition in 0..<repetitions {
-            let emulator = try makeEmulator(width: workload.width, height: workload.height, preamble: workload.preamble)
-            var grid = CoreTerminalPresentation.blankGrid(cols: workload.width, rows: workload.height)
+            var (emulator, grid) = try makeEmulator(width: workload.width, height: workload.height, preamble: workload.preamble)
             var revision: UInt64 = 0
             for (index, chunk) in workload.frames.enumerated() {
                 let surface = emulate.time { emulateStep(chunk, emulator: emulator, grid: &grid, area: area, revision: &revision) }
@@ -179,9 +186,9 @@ final class CoreTerminalBenchmarks: XCTestCase {
         var burst = Samples()
         var frame = Samples()
         for _ in 0..<repetitions {
-            let emulator = try makeEmulator(width: workload.width, height: workload.height, preamble: workload.preamble)
-            var grid = CoreTerminalPresentation.blankGrid(cols: workload.width, rows: workload.height)
+            var (emulator, grid) = try makeEmulator(width: workload.width, height: workload.height, preamble: workload.preamble)
             var revision: UInt64 = 0
+            view.show(nil)
             TerminalShapeCache.shared.removeAll()
             burst.time {
                 for chunk in workload.frames {
@@ -208,8 +215,7 @@ final class CoreTerminalBenchmarks: XCTestCase {
         var states: [HerdrSurface] = []
         for repetition in 0..<switches {
             let surface = try emulate.time { () -> HerdrSurface in
-                let emulator = try makeEmulator(width: workload.width, height: workload.height)
-                var grid = CoreTerminalPresentation.blankGrid(cols: workload.width, rows: workload.height)
+                var (emulator, grid) = try makeEmulator(width: workload.width, height: workload.height)
                 var revision = UInt64(repetition)
                 return emulateStep(workload.payload, emulator: emulator, grid: &grid, area: area, revision: &revision)
             }
@@ -251,10 +257,10 @@ final class CoreTerminalBenchmarks: XCTestCase {
         var frame = Samples()
         var revision: UInt64 = 100
         for _ in 0..<switches {
+            view.show(nil)
             TerminalShapeCache.shared.removeAll()
             try frame.time {
-                let emulator = try makeEmulator(width: workload.width, height: workload.height)
-                var scratch = CoreTerminalPresentation.blankGrid(cols: workload.width, rows: workload.height)
+                var (emulator, scratch) = try makeEmulator(width: workload.width, height: workload.height)
                 let surface = emulateStep(workload.payload, emulator: emulator, grid: &scratch, area: area, revision: &revision)
                 TerminalRenderHarness.show(surface, in: view)
                 TerminalRenderHarness.draw(view, into: bitmap)
@@ -350,18 +356,19 @@ final class CoreTerminalBenchmarks: XCTestCase {
 
     private func typing(width: Int, height: Int, frames: Int) -> StreamWorkload {
         var random = SplitMix64(seed: 4)
+        let prompt = "\u{1b}[1;33m~/project $ \u{1b}[0m"
         var preamble = Data()
-        for y in 0..<(height - 1) {
-            preamble.append(Data(("~ \(y) ready\r\n").utf8))
+        for _ in 0..<(height - 1) {
+            preamble.append(Data((prompt + random.sentence(maxLength: width - 20) + "\r\n").utf8))
         }
-        preamble.append(Data("user@host:~/wooloo % ".utf8))
+        preamble.append(Data(prompt.utf8))
         let letters = Array("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789 _-.")
         let wrap = max(20, width - 25)
         var chunks: [Data] = []
         var col = 0
         for _ in 0..<frames {
             if col >= wrap {
-                chunks.append(Data("\r\nuser@host:~/wooloo % ".utf8))
+                chunks.append(Data(("\r\n" + prompt).utf8))
                 col = 0
             } else {
                 chunks.append(Data([letters[random.next(letters.count)].asciiValue!]))

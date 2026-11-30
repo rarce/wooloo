@@ -33,7 +33,7 @@ log=$out_dir/core-bench-$stamp.log
 results=$out_dir/core-bench-$stamp.jsonl
 
 # The load average marks runs that shared the machine with builds or other heavy work.
-python3 $root/scripts/perf_support.py $root woolooTests/CoreTerminalBenchmarks.swift woolooTests/TerminalRenderHarness.swift > $results
+python3 $root/scripts/perf_support.py $root woolooTests/SurfaceFixtures.swift woolooTests/CoreTerminalBenchmarks.swift woolooTests/TerminalRenderHarness.swift > $results
 export TEST_RUNNER_WOOLOO_BENCH=1 TEST_RUNNER_WOOLOO_BENCH_OUT=$results
 for name in COLS ROWS FRAMES REPEAT; do
     value=${(P)${:-WOOLOO_BENCH_$name}:-}
@@ -53,7 +53,7 @@ fi
 
 echo "{\"load_after\":\"$(sysctl -n vm.loadavg | tr -d '{}' | awk '{print $1}')\"}" >> $results
 
-python3 $root/scripts/perf_support.py $root woolooTests/CoreTerminalBenchmarks.swift woolooTests/TerminalRenderHarness.swift --verify $results
+python3 $root/scripts/perf_support.py $root woolooTests/SurfaceFixtures.swift woolooTests/CoreTerminalBenchmarks.swift woolooTests/TerminalRenderHarness.swift --verify $results
 
 if [[ $save_baseline == 1 ]]; then
     mkdir -p ${baseline:h}

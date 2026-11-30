@@ -29,12 +29,12 @@ Core stage benchmarks, 200×60 grid, per frame, 2026-11-30, Mac16,5, macOS 26.6.
 
 | scenario | emulate p50 / p95 | layout p50 | cold layout p50 | draw p50 | burst frame p50 (fps) |
 |---|---|---|---|---|---|
-| ascii-scroll | 517.5 / 727.0 µs | 212.0 µs | 2334.8 µs | 988.6 µs | 1600.0 µs (614 fps) |
-| color-scroll | 545.7 / 571.3 µs | 299.6 µs | 3653.7 µs | 1933.0 µs | 2605.7 µs (379 fps) |
-| unicode-scroll | 498.0 / 509.8 µs | 286.0 µs | 3571.6 µs | 877.2 µs | 1510.7 µs (652 fps) |
-| typing (1 cell) | 121.2 / 128.2 µs | 92.8 µs | 973.5 µs | 367.2 µs | 635.4 µs (1470 fps) |
-| tab-switch-2k | 729.8 / 783.8 µs | 2199.6 µs | 2199.6 µs | 865.9 µs | 1705.9 µs (548 fps) |
-| tab-switch-10k | 1475.5 / 1489.0 µs | 2258.0 µs | 2258.0 µs | 858.2 µs | 2453.5 µs (389 fps) |
+| ascii-scroll | 517.5 / 736.0 µs | 221.8 µs | 2577.0 µs | 1081.5 µs | 1660.6 µs (592 fps) |
+| color-scroll | 564.0 / 590.9 µs | 310.1 µs | 3878.5 µs | 1959.9 µs | 2656.5 µs (371 fps) |
+| unicode-scroll | 501.2 / 524.3 µs | 312.5 µs | 3762.4 µs | 871.9 µs | 1527.5 µs (644 fps) |
+| typing (1 cell) | 128.0 / 136.2 µs | 104.6 µs | 3477.1 µs | 1257.3 µs | 1539.6 µs (641 fps) |
+| tab-switch-2k | 732.6 / 750.3 µs | 2271.5 µs | 2271.5 µs | 886.8 µs | 3961.6 µs (249 fps) |
+| tab-switch-10k | 1465.7 / 1485.8 µs | 2289.8 µs | 2289.8 µs | 885.2 µs | 4792.2 µs (206 fps) |
 
 ## End to end: `scripts/terminal-e2e.sh`
 
