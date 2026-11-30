@@ -312,6 +312,12 @@ Tested application code at `bd96a05` against a Debian arm64 container with herdr
 
 Local logs: `/private/tmp/wooloo-ssh-probe.log`, `/private/tmp/wooloo-ssh-terminal.log` and `/private/tmp/wooloo-ssh-recovery2.log`.
 
+### Space drops and worktree selection (2026-11-30)
+
+Case 6.1 remains partial. The drop target now covers the full sidebar row, including its padding. The window accepted the drag start and published the terminal-tab pasteboard type. During the automated attempt AppKit reported no pressed mouse button and a stationary system pointer outside the window. The destination received no drag-enter or drop callback. Moving the tab over SSH and typing into its original shell after reconnecting passed separately. A physical drop onto the row still needs confirmation.
+
+Case 6.6 passed in the isolated macOS Core session. From the source Space, opening the linked `feature` checkout in the Git bar selected a Space whose Explorer showed the checkout and its untracked file. After returning to the source, the same menu offered **Go to Space → feature**. Choosing it selected the existing Space and showed the same file. The Docker test also checked the Space and terminal IDs after reconnecting.
+
 ## Cleanup
 
 ```sh
