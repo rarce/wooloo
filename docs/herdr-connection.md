@@ -1,6 +1,6 @@
 # Herdr server connection plan
 
-For the separate herdr-core backend, see the [0.1.18 protocol and integration review](herdr-core.md), dated 2026-11-05. The connection described here uses Herdr TUI.
+For the separate herdr-core backend, see the [migration status](herdr-core.md#migration-status) and [backend design](proposals/herdr-core-backend.md). The connection described here uses Herdr TUI.
 
 ## Scope
 

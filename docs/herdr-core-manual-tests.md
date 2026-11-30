@@ -2,6 +2,8 @@
 
 What the unit tests cannot check about herdr-core sessions: real programs, real windows and real hosts. It covers the exit criteria left in the [backend plan](proposals/herdr-core-backend.md#phases) for phases 3 to 6, and what changed after the last manual pass (PR #159 at `6fb310f`), including the review fixes that came after it.
 
+See [desktop validation](herdr-core.md#desktop-validation) for the current list of open checks.
+
 It is written for an agent or a person driving the development build. Record each result in [Results](#results) with a screenshot, and report failures with the steps, what happened, and the app's log.
 
 > Never use the `default` Herdr or herdr-core session, nor your main one, and never the installed wooloo (`dev.wooloo.app`). Everything here uses the `wooloo-ui-test` session and a test build with its own bundle identifier, `dev.wooloo.core-review`.
