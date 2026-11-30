@@ -673,7 +673,6 @@ struct HerdrDestinationSection: View {
                         }
                         .buttonStyle(.plain)
                         .onDrag { spaceDrag.begin(space.id, store: store) }
-                        .modifier(SpaceDropModifier(store: store, spaces: spaceDrag, tabs: tabDrag, workspaceID: space.id))
                         .help(tabDrag.draggedTerminalTab.flatMap { store.tabSpaceMoveRefusal($0, to: space.id) }
                               ?? "Drag to reorder Spaces, or drop a terminal tab to move it here")
                         .contextMenu {
@@ -716,6 +715,7 @@ struct HerdrDestinationSection: View {
                     }
                     .font(.system(size: typography.emphasis, weight: .medium))
                     .sidebarRow(selected: active && store.selectedWorkspaceID == space.id)
+                    .modifier(SpaceDropModifier(store: store, spaces: spaceDrag, tabs: tabDrag, workspaceID: space.id))
                     .opacity(store.isConnected ? 1 : 0.5)
                 }
                 if tabDrag.isDraggingTerminalTab,
