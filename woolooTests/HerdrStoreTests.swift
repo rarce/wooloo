@@ -1911,6 +1911,27 @@ final class HerdrStoreTests: XCTestCase {
         XCTAssertTrue(destinations.active === removed)
     }
 
+    func testNamedCoreSessionAndTUISessionShareAnSSHMachine() {
+        let originalSSH = WorkspaceFiles.sshExecutable
+        WorkspaceFiles.sshExecutable = "/usr/bin/false"
+        defer { WorkspaceFiles.sshExecutable = originalSSH }
+        let notifier = HerdrNotifier()
+        let destinations = HerdrDestinations(store: store, notifier: notifier)
+        destinations.start()
+        defer { destinations.stop(); notifier.reset() }
+        let host = HerdrMachineProfile(id: "host", label: "Dev", target: "host", session: "default", enabled: true)
+        destinations.refresh([host])
+        destinations.openCore(session: "work", machine: host)
+        let core = destinations.active
+        destinations.refresh([host])
+        XCTAssertTrue(destinations.stores.contains { $0 === core })
+        destinations.openMachine(host)
+        XCTAssertEqual(destinations.active.backendKind, .tui)
+        XCTAssertEqual(destinations.active.sessionName, "default")
+        destinations.openCore(session: "work", machine: host)
+        XCTAssertTrue(destinations.active === core)
+    }
+
     func testRestoredRemoteIsPassiveUntilItsExactProfileIsVerified() throws {
         let suite = "connections-\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))

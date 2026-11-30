@@ -330,7 +330,7 @@ final class HerdrDestinations: ObservableObject {
         // Hosts wooloo keeps itself are not in Herdr's catalog.
         for store in stores where store.machine.map({ !WoolooHostProfiles.isOwned($0) }) ?? false {
             guard let profile = enabled.first(where: { $0.id == store.machine?.id }),
-                  profile.target == store.machine?.target, profile.session == store.sessionName else {
+                  profile.target == store.machine?.target, profile.session == store.machine?.session else {
                 remove(store)
                 continue
             }
@@ -374,7 +374,7 @@ final class HerdrDestinations: ObservableObject {
     func openMachine(_ profile: HerdrMachineProfile) {
         guard isRunning, let current = savedMachines.first(where: { $0.id == profile.id }),
               current == profile, current.enabled else { return }
-        if let store = stores.first(where: { $0.machine?.id == profile.id }) { select(store); return }
+        if let store = stores.first(where: { $0.backendKind == .tui && $0.machine?.id == profile.id }) { select(store); return }
         open(HerdrWindowConnection(session: profile.session, machine: profile))
     }
 
