@@ -89,13 +89,18 @@ public struct TerminalScrollbackState: Equatable, Sendable {
     public let topRow: Int
     public let minRow: Int
     public let totalRows: Int
+    public let cols: Int
+    public let viewportRows: Int
     public let isAlternateScreen: Bool
 
-    public init(generation: UInt64, topRow: Int, minRow: Int, totalRows: Int, isAlternateScreen: Bool) {
+    public init(generation: UInt64, topRow: Int, minRow: Int, totalRows: Int,
+                cols: Int, viewportRows: Int, isAlternateScreen: Bool) {
         self.generation = generation
         self.topRow = topRow
         self.minRow = minRow
         self.totalRows = totalRows
+        self.cols = cols
+        self.viewportRows = viewportRows
         self.isAlternateScreen = isAlternateScreen
     }
 }
@@ -133,6 +138,7 @@ public final class VTTerminal {
     public private(set) var rows: Int
     public private(set) var historyGeneration: UInt64 = 0
     public private(set) var prunedRows: Int = 0
+    private var historyAnchor: GhosttyTrackedGridRef?
 
     public init(cols: Int, rows: Int) throws {
         _ = VTSystem.installed
@@ -168,6 +174,7 @@ public final class VTTerminal {
     }
 
     deinit {
+        ghostty_tracked_grid_ref_free(historyAnchor)
         ghostty_search_free(search)
         ghostty_render_state_image_iterator_free(imageIterator)
         ghostty_mouse_event_free(mouseEvent)
@@ -191,7 +198,23 @@ public final class VTTerminal {
         guard !data.isEmpty else { return }
         let oldAlt = isAlternateScreen
         let oldBar = scrollPosition
-        let wasAtBottom = oldBar.offset + oldBar.length >= oldBar.total
+        let oldAnchorY = max(0, oldBar.total - oldBar.length)
+        var anchored = false
+        if !oldAlt, oldBar.total > 0 {
+            let point = GhosttyPoint(
+                tag: GHOSTTY_POINT_TAG_SCREEN,
+                value: GhosttyPointValue(coordinate: GhosttyPointCoordinate(x: 0, y: UInt32(clamping: oldAnchorY)))
+            )
+            if let historyAnchor {
+                anchored = ghostty_tracked_grid_ref_set(historyAnchor, terminal, point) == GHOSTTY_SUCCESS
+            } else {
+                var tracked: GhosttyTrackedGridRef?
+                if ghostty_terminal_grid_ref_track(terminal, point, &tracked) == GHOSTTY_SUCCESS, let tracked {
+                    historyAnchor = tracked
+                    anchored = true
+                }
+            }
+        }
         data.withUnsafeBytes { buffer in
             guard let base = buffer.bindMemory(to: UInt8.self).baseAddress else { return }
             ghostty_terminal_vt_write(terminal, base, buffer.count)
@@ -202,12 +225,17 @@ public final class VTTerminal {
             historyGeneration &+= 1
             prunedRows = 0
         } else if !newAlt {
-            if !wasAtBottom && newBar.offset < oldBar.offset {
-                if newBar.total <= newBar.length && oldBar.total > oldBar.length {
+            if oldBar.total > oldBar.length && newBar.total <= newBar.length {
+                historyGeneration &+= 1
+                prunedRows = 0
+            } else if anchored, let historyAnchor {
+                var coord = GhosttyPointCoordinate()
+                let resolved = ghostty_tracked_grid_ref_point(historyAnchor, GHOSTTY_POINT_TAG_SCREEN, &coord)
+                if resolved != GHOSTTY_SUCCESS || Int(coord.y) > oldAnchorY {
                     historyGeneration &+= 1
                     prunedRows = 0
-                } else {
-                    prunedRows += oldBar.offset - newBar.offset
+                } else if Int(coord.y) < oldAnchorY {
+                    prunedRows += oldAnchorY - Int(coord.y)
                 }
             } else if newBar.total < oldBar.total {
                 historyGeneration &+= 1
@@ -324,7 +352,22 @@ public final class VTTerminal {
     public var scrollbackState: TerminalScrollbackState {
         let bar = scrollPosition
         return TerminalScrollbackState(generation: historyGeneration, topRow: prunedRows + bar.offset,
-                                       minRow: prunedRows, totalRows: bar.total, isAlternateScreen: isAlternateScreen)
+                                       minRow: prunedRows, totalRows: bar.total,
+                                       cols: cols, viewportRows: bar.length, isAlternateScreen: isAlternateScreen)
+    }
+
+    private func isRowSoftWrapped(_ screenRow: Int) -> Bool {
+        let point = GhosttyPoint(
+            tag: GHOSTTY_POINT_TAG_SCREEN,
+            value: GhosttyPointValue(coordinate: GhosttyPointCoordinate(x: 0, y: UInt32(clamping: screenRow)))
+        )
+        var ref = GhosttyGridRef()
+        guard ghostty_terminal_grid_ref(terminal, point, &ref) == GHOSTTY_SUCCESS else { return false }
+        var row: GhosttyRow = 0
+        guard ghostty_grid_ref_row(&ref, &row) == GHOSTTY_SUCCESS else { return false }
+        var wrapped = false
+        guard ghostty_row_get(row, GHOSTTY_ROW_DATA_WRAP, &wrapped) == GHOSTTY_SUCCESS else { return false }
+        return wrapped
     }
 
     /// Formats the plain text of a range in absolute history rows (start inclusive, end column
@@ -354,7 +397,7 @@ public final class VTTerminal {
 
         if effStartCol >= cols {
             guard effStartRow < effEndRow else { return nil }
-            prefix = "\n"
+            prefix = isRowSoftWrapped(effStartRow) ? "" : "\n"
             effStartRow += 1
             effStartCol = 0
         }
@@ -362,7 +405,7 @@ public final class VTTerminal {
             if effStartRow >= effEndRow {
                 return prefix.isEmpty ? nil : prefix
             }
-            suffix = "\n"
+            suffix = isRowSoftWrapped(effEndRow - 1) ? "" : "\n"
             effEndRow -= 1
             effEndCol = cols - 1
         } else {

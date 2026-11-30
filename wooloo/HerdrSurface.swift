@@ -233,6 +233,8 @@ struct HerdrPaneScrollback: Equatable, Sendable {
     let topRow: Int
     let minRow: Int
     let totalRows: Int
+    let cols: Int
+    let viewportRows: Int
     let isAlternateScreen: Bool
 }
 

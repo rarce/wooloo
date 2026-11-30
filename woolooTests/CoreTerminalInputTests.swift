@@ -298,13 +298,43 @@ final class CoreTerminalInputTests: XCTestCase {
         XCTAssertEqual(vt.text(fromRow: 0, column: 80, toRow: 1, column: 6, generation: state.generation), "\nline 2")
         XCTAssertNil(vt.text(fromRow: 0, column: 0, toRow: 0, column: 4, generation: state.generation + 1))
 
-        // Soft-wrapped long line with wide CJK characters around the 80-column wrap boundary.
+        // Soft-wrapped long line with wide CJK characters around the 10-column wrap boundary.
         let wrapped = try VTTerminal(cols: 10, rows: 6)
         try wrapped.resize(cols: 10, rows: 6, cellWidth: 8, cellHeight: 16)
         wrapped.write(Data("123456789界ab".utf8))
         let wState = wrapped.scrollbackState
         XCTAssertEqual(wrapped.text(fromRow: 0, column: 0, toRow: 1, column: 4, generation: wState.generation),
                        "123456789界ab")
+
+        // Boundaries at startColumn == cols / endColumn == 0 on soft-wrapped rows do not insert newlines.
+        let wrappedNarrow = try VTTerminal(cols: 10, rows: 6)
+        try wrappedNarrow.resize(cols: 10, rows: 6, cellWidth: 8, cellHeight: 16)
+        wrappedNarrow.write(Data("1234567890ab".utf8))
+        let wnState = wrappedNarrow.scrollbackState
+        XCTAssertEqual(wrappedNarrow.text(fromRow: 0, column: 0, toRow: 1, column: 0, generation: wnState.generation),
+                       "1234567890")
+        XCTAssertEqual(wrappedNarrow.text(fromRow: 0, column: 10, toRow: 1, column: 2, generation: wnState.generation),
+                       "ab")
+    }
+
+    func testScrollbackClearPlusOutputInOneWriteAdvancesMinRowCleanly() throws {
+        let vt = try terminal((1...60).map { "old \($0)" }.joined(separator: "\r\n"))
+        vt.scroll(by: -15)
+        let before = vt.scrollbackState
+        XCTAssertEqual(before.minRow, 0)
+
+        // Combined CSI 3 J (erase scrollback) + 30 new lines in one write chunk.
+        let fresh = (1...30).map { "new \($0)" }.joined(separator: "\r\n")
+        vt.write(Data(("\u{1b}[3J\r\n" + fresh).utf8))
+        let after = vt.scrollbackState
+        XCTAssertGreaterThan(after.minRow, before.minRow)
+
+        // Rows in the surviving active area keep pointing at their exact text after pruning.
+        let survivingRow = after.minRow
+        let rowText = vt.text(fromRow: survivingRow, column: 0, toRow: survivingRow, column: 6, generation: after.generation)
+        XCTAssertEqual(rowText, "old 37")
+        // Erased rows below minRow return nil instead of drifting onto new lines.
+        XCTAssertNil(vt.text(fromRow: 0, column: 0, toRow: 0, column: 5, generation: after.generation))
     }
 }
 

@@ -133,7 +133,8 @@ final class CoreTerminalPresentation: TerminalPresentation, @unchecked Sendable 
             let state = emulator.scrollbackState
             let generation = (id << 32) | (state.generation & 0xffff_ffff)
             return HerdrPaneScrollback(generation: generation, topRow: state.topRow, minRow: state.minRow,
-                                       totalRows: state.totalRows, isAlternateScreen: state.isAlternateScreen)
+                                       totalRows: state.totalRows, cols: state.cols,
+                                       viewportRows: state.viewportRows, isAlternateScreen: state.isAlternateScreen)
         }
     }
 

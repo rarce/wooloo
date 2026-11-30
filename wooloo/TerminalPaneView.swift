@@ -1561,11 +1561,13 @@ final class HerdrTerminalTextView: NSTextView {
             let newScroll = surface.paneScrollback[selectionPaneID]
             if newScroll == nil || newScroll?.generation != generation {
                 clearTerminalSelection()
-            } else if let anchor = selectionAnchor, let head = selectionHead,
-                      let newScroll, max(anchor.row, head.row) < newScroll.minRow {
-                clearTerminalSelection()
-            } else if let newScroll {
-                selectionViewportMoved = previousScrollback?[selectionPaneID]?.topRow != newScroll.topRow
+            } else if let anchor = selectionAnchor, let head = selectionHead, let newScroll {
+                let tail = max(anchor, head)
+                if tail.row < newScroll.minRow || (anchor != head && tail.row == newScroll.minRow && tail.column == 0) {
+                    clearTerminalSelection()
+                } else {
+                    selectionViewportMoved = previousScrollback?[selectionPaneID]?.topRow != newScroll.topRow
+                }
             }
         }
         self.surface = surface
@@ -1648,13 +1650,14 @@ final class HerdrTerminalTextView: NSTextView {
         let rawEnd = max(selectionAnchor, selectionHead)
         let minRow = scrollback.minRow
         let maxRow = scrollback.minRow + scrollback.totalRows - 1
+        let maxColumn = max(bounds.width, scrollback.cols)
         guard rawEnd.row >= minRow, rawStart.row <= maxRow else { return nil }
         let start = rawStart.row < minRow
             ? GridPoint(row: minRow, column: 0)
-            : GridPoint(row: rawStart.row, column: min(max(0, rawStart.column), bounds.width))
+            : GridPoint(row: rawStart.row, column: min(max(0, rawStart.column), maxColumn))
         let end = rawEnd.row > maxRow
-            ? GridPoint(row: maxRow, column: bounds.width)
-            : GridPoint(row: rawEnd.row, column: min(max(0, rawEnd.column), bounds.width))
+            ? GridPoint(row: maxRow, column: maxColumn)
+            : GridPoint(row: rawEnd.row, column: min(max(0, rawEnd.column), maxColumn))
         guard start < end else { return nil }
         return (pane, generation, start, end, bounds, scrollback)
     }
@@ -1908,7 +1911,8 @@ final class HerdrTerminalTextView: NSTextView {
                scrollback.totalRows > 0 {
                 selectionScrollGeneration = scrollback.generation
                 selectionAnchor = GridPoint(row: scrollback.minRow, column: 0)
-                selectionHead = GridPoint(row: scrollback.minRow + scrollback.totalRows - 1, column: inner.width)
+                selectionHead = GridPoint(row: scrollback.minRow + scrollback.totalRows - 1,
+                                          column: max(inner.width, scrollback.cols))
                 selectedSnapshot = nil
                 needsDisplay = true
                 return
@@ -2153,10 +2157,13 @@ final class HerdrTerminalTextView: NSTextView {
         }
         if releaseMouse(button: 0, event: event) { return }
         if terminalGrid != nil {
+            let wasSelecting = isSelectingCells
             stopDragAutoscroll()
             lastDragLocationInWindow = nil
             isSelectingCells = false
-            selectedSnapshot = hasCellSelection ? selectedCellText() : nil
+            if wasSelecting {
+                selectedSnapshot = hasCellSelection ? selectedCellText() : nil
+            }
             return
         }
         super.mouseUp(with: event)
@@ -2243,7 +2250,7 @@ final class HerdrTerminalTextView: NSTextView {
             kind = .scrollUp
             overshoot = paneTop - point.y
         } else if point.y > paneBottom {
-            guard scrollback.topRow + inner.height < scrollback.minRow + scrollback.totalRows else { return }
+            guard scrollback.topRow + scrollback.viewportRows < scrollback.minRow + scrollback.totalRows else { return }
             kind = .scrollDown
             overshoot = point.y - paneBottom
         } else {

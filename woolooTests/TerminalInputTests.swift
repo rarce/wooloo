@@ -555,14 +555,17 @@ final class TerminalMouseTests: XCTestCase {
 
     private func historySurface(revision: UInt64 = 1, leftTop: Int, rightTop: Int = 0,
                                 generation: UInt64 = 1, minRow: Int = 0, totalRows: Int = 50,
+                                cols: Int = 10, viewportRows: Int = 4,
                                 leftAlt: Bool = false, mouseReporting: Set<String> = []) -> HerdrSurface {
         var surface = splitTextSurface(mouseReporting: mouseReporting)
         surface.revision = revision
         surface.paneScrollback = [
             "w1:p1": HerdrPaneScrollback(generation: generation, topRow: leftTop, minRow: minRow,
-                                         totalRows: totalRows, isAlternateScreen: leftAlt),
+                                         totalRows: totalRows, cols: cols, viewportRows: viewportRows,
+                                         isAlternateScreen: leftAlt),
             "w1:p2": HerdrPaneScrollback(generation: generation, topRow: rightTop, minRow: 0,
-                                         totalRows: totalRows, isAlternateScreen: false),
+                                         totalRows: totalRows, cols: 9, viewportRows: 4,
+                                         isAlternateScreen: false),
         ]
         return surface
     }
@@ -628,12 +631,56 @@ final class TerminalMouseTests: XCTestCase {
         TerminalRenderHarness.show(historySurface(revision: 3, leftTop: 20, minRow: 13), in: view)
         XCTAssertTrue(view.visibleSelectedRanges().isEmpty)
 
+        // Exact boundary: selection ending at (row: 12, column: 0) is also cleared when minRow reaches 12.
+        TerminalRenderHarness.show(historySurface(revision: 4, leftTop: 10, minRow: 0), in: view)
+        drag(from: (0, 1), to: (0, 2))
+        XCTAssertFalse(view.visibleSelectedRanges().isEmpty)
+        TerminalRenderHarness.show(historySurface(revision: 5, leftTop: 15, minRow: 12), in: view)
+        let copyItem = NSMenuItem(title: "Copy", action: #selector(NSText.copy(_:)), keyEquivalent: "c")
+        XCTAssertFalse(view.validateUserInterfaceItem(copyItem))
+        XCTAssertTrue(view.visibleSelectedRanges().isEmpty)
+
         // Generation change (resize / alt screen) clears selection.
-        TerminalRenderHarness.show(historySurface(revision: 4, leftTop: 10, generation: 1), in: view)
+        TerminalRenderHarness.show(historySurface(revision: 6, leftTop: 10, generation: 1), in: view)
         drag(from: (0, 1), to: (4, 1))
         XCTAssertFalse(view.visibleSelectedRanges().isEmpty)
-        TerminalRenderHarness.show(historySurface(revision: 5, leftTop: 10, generation: 2), in: view)
+        TerminalRenderHarness.show(historySurface(revision: 7, leftTop: 10, generation: 2), in: view)
         XCTAssertTrue(view.visibleSelectedRanges().isEmpty)
+    }
+
+    func testDoubleClickReadsSelectedTextOnce() {
+        var readCount = 0
+        show(historySurface(revision: 1, leftTop: 10))
+        view.readSelectedText = { _, _, _, _, _, _ in
+            readCount += 1
+            return "left"
+        }
+        click(1, 0, clicks: 2)
+        XCTAssertEqual(readCount, 1)
+        XCTAssertEqual(copied(), "left")
+        XCTAssertEqual(readCount, 1)
+    }
+
+    func testClippedObserverPaneSelectAllAndBottomAutoscroll() {
+        var readCalls: [(Int, Int, Int, Int)] = []
+        // Emulator is 80x24 while this observer pane is 10x4, currently at the bottom (topRow 26 + 24 == 50).
+        show(historySurface(revision: 1, leftTop: 26, totalRows: 50, cols: 80, viewportRows: 24))
+        view.readSelectedText = { _, _, r0, c0, r1, c1 in
+            readCalls.append((r0, c0, r1, c1))
+            return "wide-all"
+        }
+        view.mouseDown(with: event(.leftMouseDown, 2, 1))
+        view.mouseDragged(with: event(.leftMouseDragged, 2, 6))
+        view.performDragAutoscroll()
+        view.mouseUp(with: event(.leftMouseUp, 2, 6))
+        XCTAssertTrue(mouse.isEmpty, "Already at emulator bottom even though viewport is shorter")
+
+        view.selectAll(nil)
+        XCTAssertEqual(copied(), "wide-all")
+        XCTAssertEqual(readCalls.last?.0, 0)
+        XCTAssertEqual(readCalls.last?.1, 0)
+        XCTAssertEqual(readCalls.last?.2, 49)
+        XCTAssertEqual(readCalls.last?.3, 80)
     }
 
     func testHistorySelectAllSpansScrollbackLazily() {
