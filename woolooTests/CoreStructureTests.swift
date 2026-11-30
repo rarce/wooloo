@@ -33,6 +33,17 @@ final class CoreStructureTests: XCTestCase {
         XCTAssertEqual(snapshot().workspaces.first?.label, "api")
     }
 
+    func testLegacyNameMatchingTheFolderSurvivesADirectoryChange() throws {
+        var saved = arranged.encoded(over: nil)
+        var spaces = try XCTUnwrap(saved["spaces"] as? [[String: Any]])
+        spaces[0].removeValue(forKey: "automaticName")
+        saved["spaces"] = spaces
+        let decoded = try XCTUnwrap(CoreStructure.decode(saved))
+        let terminal = CoreTerminal(address: "t1", cwd: "/src/other")
+        let snapshot = CoreSessionBackend.snapshot(of: decoded, terminals: [terminal], core: nil)
+        XCTAssertEqual(snapshot.workspaces.first?.label, "api")
+    }
+
     func testTheDocumentRoundTripsAndKeepsUnknownFields() throws {
         let previous: [String: Any] = ["schema": 1, "spaces": [], "future": ["keep": true]]
         let encoded = arranged.encoded(over: previous)

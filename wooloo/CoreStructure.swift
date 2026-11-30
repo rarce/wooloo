@@ -189,10 +189,8 @@ struct CoreStructure: Equatable, Sendable {
                       let root = node(tab["root"], depth: 0) else { return nil }
                 return Tab(id: id, name: (tab["name"] as? String).flatMap { $0.count <= 512 ? $0 : nil }, root: root)
             }
-            let legacyDefault = folder.map { ($0 as NSString).lastPathComponent } ?? "Space"
-            let legacyAutomatic = id != Self.unfiledID && !id.hasPrefix(HerdrAppStructure.idPrefix)
-                && name == legacyDefault
-            let automatic = space["automaticName"] as? Bool ?? legacyAutomatic
+            // Older documents stored generated names and user labels in the same field.
+            let automatic = space["automaticName"] as? Bool ?? false
             result.spaces.append(Space(id: id, name: name, folder: folder, automaticName: automatic, tabs: decodedTabs))
         }
         // Only entries of decoded Spaces count, so there are at most as many as Spaces.

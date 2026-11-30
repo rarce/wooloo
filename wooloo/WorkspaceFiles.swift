@@ -10,6 +10,10 @@ struct HerdrMachineProfile: Codable, Hashable, Identifiable {
     let session: String
     let enabled: Bool
 
+    func enabledProfile(in profiles: [Self]) -> Self? {
+        profiles.first { $0.id == id && $0.target == target && $0.enabled }
+    }
+
     /// Shared by navigation and file operations; renaming a profile preserves its identity.
     func contextID(session: String) -> String {
         let targetHash = SHA256.hash(data: Data(target.utf8)).prefix(16)

@@ -330,7 +330,8 @@ final class HerdrDestinations: ObservableObject {
         // Hosts wooloo keeps itself are not in Herdr's catalog.
         for store in stores where store.machine.map({ !WoolooHostProfiles.isOwned($0) }) ?? false {
             guard let profile = enabled.first(where: { $0.id == store.machine?.id }),
-                  profile.target == store.machine?.target, profile.session == store.machine?.session else {
+                  profile.target == store.machine?.target,
+                  store.backendKind == .core || profile.session == store.machine?.session else {
                 remove(store)
                 continue
             }

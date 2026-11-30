@@ -757,7 +757,7 @@ final class HerdrStore: ObservableObject {
 
     func updateProfile(_ profile: HerdrMachineProfile) {
         guard let old = machine, old.id == profile.id else { return }
-        if old.target == profile.target && old.session == profile.session {
+        if old.target == profile.target && (backendKind == .core || old.session == profile.session) {
             machine = profile
         } else {
             switchConnection(to: profile.session, machine: profile)

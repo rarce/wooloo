@@ -234,10 +234,12 @@ struct HerdrConnectionsView: View {
                     Button("Start and Connect") { open(connection, start: true) }
                 }
             } else if connection.backendKind == .core {
+                let current = connection.machine?.enabledProfile(in: machines)
                 Button("Open in This Window") {
-                    openCore(session: connection.session, machine: connection.machine)
+                    guard connection.machine == nil || current != nil else { return }
+                    openCore(session: connection.session, machine: current)
                 }.buttonStyle(.borderedProminent)
-                .disabled(connection.machine.map { !machines.contains($0) || !$0.enabled } ?? false)
+                .disabled(connection.machine != nil && current == nil)
             } else if let profile = connection.machine {
                 if catalog.machines.contains(profile) {
                     Button("Open in This Window") { openRemote(profile) }
@@ -266,7 +268,7 @@ struct HerdrConnectionsView: View {
             Text(host.target).foregroundStyle(.secondary).textSelection(.enabled)
             if coreEnabled {
                 Button("Install herdr-core \(HerdrCoreInstall.version) on This Host…") { installHost = host }
-                    .disabled(operation)
+                    .disabled(operation || !host.enabled)
                     .alert("Install herdr-core on \(host.label)?", isPresented: Binding(
                         get: { installHost == host }, set: { if !$0 { installHost = nil } })) {
                         Button("Install") { install(on: host) }
@@ -390,7 +392,8 @@ struct HerdrConnectionsView: View {
         Task {
             defer { operation = false }
             do {
-                switch try await WorkspaceFiles.blocking(on: host, { try HerdrCoreInstall.install(on: host) }) {
+                let current = try await verifiedCoreHost(host)
+                switch try await WorkspaceFiles.blocking(on: current, { try HerdrCoreInstall.install(on: current) }) {
                 case .present(let path): installNotice = "herdr-core is already installed on this host (\(path)); nothing was changed."
                 case .installed(let path): installNotice = "Installed herdr-core \(HerdrCoreInstall.version) at \(path)."
                 }
@@ -405,23 +408,28 @@ struct HerdrConnectionsView: View {
         operation = true
         Task {
             defer { operation = false }
-            if let machine {
-                let profiles: [HerdrMachineProfile]
-                if WoolooHostProfiles.isOwned(machine) {
-                    coreHosts = WoolooHostProfiles.load()
-                    profiles = coreHosts
-                } else {
-                    profiles = await catalog.freshMachines() ?? []
-                }
-                guard machine.enabled, profiles.contains(machine) else {
-                    error = "The saved machine changed or is unavailable. Refresh and choose it again."
-                    return
-                }
-            }
-            guard destinations.isRunning else { return }
-            destinations.openCore(session: session, machine: machine)
-            selection = HerdrWindowConnection(session: session, machine: machine, backend: .core).id
+            do {
+                var current: HerdrMachineProfile?
+                if let machine { current = try await verifiedCoreHost(machine) }
+                guard destinations.isRunning else { return }
+                destinations.openCore(session: session, machine: current)
+                selection = HerdrWindowConnection(session: session, machine: current, backend: .core).id
+            } catch { self.error = error.localizedDescription }
         }
+    }
+
+    private func verifiedCoreHost(_ expected: HerdrMachineProfile) async throws -> HerdrMachineProfile {
+        let profiles: [HerdrMachineProfile]
+        if WoolooHostProfiles.isOwned(expected) {
+            coreHosts = WoolooHostProfiles.load()
+            profiles = coreHosts
+        } else {
+            profiles = await catalog.freshMachines() ?? []
+        }
+        guard let current = expected.enabledProfile(in: profiles) else {
+            throw WorkspaceFileError.message("The saved machine changed or is unavailable. Refresh and choose it again.")
+        }
+        return current
     }
 
     private func openRemote(_ profile: HerdrMachineProfile) {
