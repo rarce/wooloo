@@ -801,7 +801,9 @@ final class CoreConnectionTests: XCTestCase {
             throw XCTSkip("Set WOOLOO_CORE_LIVE_HC to an hc executable to run against a real core")
         }
         let session = ProcessInfo.processInfo.environment["HC_SESSION"] ?? "wooloo-ui-test"
-        XCTAssertNotEqual(session, "default")
+        guard session != "default" else {
+            throw XCTSkip("Live Core tests require an isolated session. Set HC_SESSION to a test session.")
+        }
         return CoreSessionBackend(target: .local(hc: hc, session: session))
     }
 
