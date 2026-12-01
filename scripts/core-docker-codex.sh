@@ -60,6 +60,7 @@ chmod +x "$fixture/bridge"
 "$fixture/bridge" -o BatchMode=yes wooloo-docker hc --version
 TEST_RUNNER_WOOLOO_DOCKER_SSH="$fixture/bridge" xcodebuild \
     -project wooloo.xcodeproj -scheme wooloo -configuration Debug -destination 'platform=macOS' \
+    -only-testing:woolooTests/CoreConnectionTests/testDockerNewTabStartsInExplorerDirectory \
     -only-testing:woolooTests/CoreConnectionTests/testDockerCodexUpdatesSpaceAndExplorer \
     -only-testing:woolooTests/CoreConnectionTests/testDockerReopeningGitWorktreeKeepsItsSpaceAndTerminal \
     -only-testing:woolooTests/CoreConnectionTests/testDockerMoveTabAndOpenRemotePreview "$@" test

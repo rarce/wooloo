@@ -328,6 +328,27 @@ final class CoreConnectionTests: XCTestCase {
         XCTAssertEqual(try XCTUnwrap(structure(core)).spaces.first?.tabs.count, 1)
     }
 
+    func testNewTabFollowsRootTerminalAfterChangingDirectory() throws {
+        let core = FakeCore()
+        let backend = backend(core)
+        let space = try backend.create(.space(sourceSpaceID: nil, cwd: "/home/user", label: nil))
+        _ = try backend.create(.tab(spaceID: space, cwd: "/other"))
+        core.update { $0.terminals[0].foreground = .init(cwd: "/home/user/project") }
+        _ = try backend.create(.tab(spaceID: space, cwd: nil))
+        XCTAssertEqual(core.callsTo("terminal.run").last?.params["cwd"] as? String, "/home/user/project")
+    }
+
+    func testNewWorktreeTabsUseCheckoutUnlessDirectoryIsExplicit() throws {
+        let core = FakeCore()
+        let backend = backend(core)
+        let space = try backend.create(.worktreeSpace(checkout: "/src/feature", repository: "/src/main"))
+        core.update { $0.terminals[0].foreground = .init(cwd: "/src/feature/subdir") }
+        _ = try backend.create(.tab(spaceID: space, cwd: nil))
+        XCTAssertEqual(core.callsTo("terminal.run").last?.params["cwd"] as? String, "/src/feature")
+        _ = try backend.create(.tab(spaceID: space, cwd: "/other"))
+        XCTAssertEqual(core.callsTo("terminal.run").last?.params["cwd"] as? String, "/other")
+    }
+
     func testAWorktreeCheckoutHasOneSpace() throws {
         let core = FakeCore()
         let backend = backend(core)
@@ -775,13 +796,52 @@ final class CoreConnectionTests: XCTestCase {
         }
     }
 
-    func testLiveCore() throws {
+    private func localLiveBackend() throws -> CoreSessionBackend {
         guard let hc = ProcessInfo.processInfo.environment["WOOLOO_CORE_LIVE_HC"] else {
             throw XCTSkip("Set WOOLOO_CORE_LIVE_HC to an hc executable to run against a real core")
         }
         let session = ProcessInfo.processInfo.environment["HC_SESSION"] ?? "wooloo-ui-test"
         XCTAssertNotEqual(session, "default")
-        let backend = CoreSessionBackend(target: .local(hc: hc, session: session))
+        return CoreSessionBackend(target: .local(hc: hc, session: session))
+    }
+
+    func testLocalNewTabStartsInExplorerDirectory() throws {
+        try checkNewTabDirectory(on: localLiveBackend(), directory: "/private/tmp")
+    }
+
+    func testDockerNewTabStartsInExplorerDirectory() throws {
+        let fixture = try DockerCoreFixture()
+        defer { fixture.restoreSSH() }
+        try checkNewTabDirectory(on: fixture.backend(), directory: "/tmp/wooloo-codex-project")
+    }
+
+    private func checkNewTabDirectory(on backend: CoreSessionBackend, directory: String) throws {
+        defer { backend.disconnect() }
+        let space = try backend.create(.space(sourceSpaceID: nil, cwd: "/", label: nil))
+        defer { try? backend.perform(.closeSpace(spaceID: space)) }
+        let root = try XCTUnwrap(backend.snapshot().panes.first { $0.workspaceID == space })
+        try backend.sendInput(to: root.paneID, text: "cd \(directory)\r", keys: [])
+        func explorerRoot() throws -> String? {
+            WorkspaceFiles.location(snapshot: try backend.snapshot(), workspaceID: space,
+                                    session: "wooloo-ui-test", machine: nil)?.root
+        }
+        let deadline = Date().addingTimeInterval(10)
+        while try explorerRoot() != directory, Date() < deadline { Thread.sleep(forTimeInterval: 0.1) }
+        XCTAssertEqual(try explorerRoot(), directory)
+
+        let tab = try backend.create(.tab(spaceID: space, cwd: nil))
+        let child = try XCTUnwrap(backend.snapshot().panes.first { $0.tabID == tab })
+        try backend.sendInput(to: child.paneID, text: "echo START=$(pwd -P)=END\r", keys: [])
+        let expected = "START=\(directory)=END"
+        let outputDeadline = Date().addingTimeInterval(10)
+        while try !backend.paneText(child.paneID).contains(expected), Date() < outputDeadline {
+            Thread.sleep(forTimeInterval: 0.1)
+        }
+        XCTAssertTrue(try backend.paneText(child.paneID).contains(expected), expected)
+    }
+
+    func testLiveCore() throws {
+        let backend = try localLiveBackend()
         defer { backend.disconnect() }
         let space = try backend.create(.space(sourceSpaceID: nil, cwd: NSTemporaryDirectory(), label: "wooloo live check"))
         defer { try? backend.perform(.closeSpace(spaceID: space)) }

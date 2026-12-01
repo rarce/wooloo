@@ -318,12 +318,14 @@ final class CoreSessionBackend: SessionBackend, @unchecked Sendable {
         for terminal in terminals { _ = try connection.callRaw("terminal.kill", ["terminal": terminal]) }
     }
 
-    private func folder(of space: String) throws -> String? {
+    private func folder(of space: String, forNewTab: Bool = false) throws -> String? {
         let current = try arrangement(on: try connection())
         guard let found = current.structure.spaces.first(where: { $0.id == space }) else { return nil }
-        if let folder = found.folder { return folder }
+        // The Explorer stays on a worktree checkout and follows the first tab's root otherwise.
+        let preferredFolder = forNewTab ? current.structure.worktrees[space] : found.folder
+        if let preferredFolder { return preferredFolder }
         let first = found.tabs.first?.root.terminals.first
-        return current.terminals.first { $0.address == first }?.currentDirectory
+        return current.terminals.first { $0.address == first }?.currentDirectory ?? found.folder
     }
 
     func perform(_ command: SessionCommand) throws {
@@ -406,7 +408,7 @@ final class CoreSessionBackend: SessionBackend, @unchecked Sendable {
             }
             return try newSpace(folder: checkout, name: (checkout as NSString).lastPathComponent, worktree: true)
         case let .tab(spaceID, cwd):
-            let address = try run(in: spaceID, cwd: try cwd ?? self.folder(of: spaceID))
+            let address = try run(in: spaceID, cwd: try cwd ?? self.folder(of: spaceID, forNewTab: true))
             let tabID = CoreStructure.newID()
             try mutate { structure, _ in
                 if let index = structure.spaces.firstIndex(where: { $0.id == spaceID }) {
