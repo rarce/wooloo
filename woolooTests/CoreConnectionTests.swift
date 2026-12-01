@@ -349,6 +349,64 @@ final class CoreConnectionTests: XCTestCase {
         XCTAssertEqual(core.callsTo("terminal.run").last?.params["cwd"] as? String, "/other")
     }
 
+    func testNewTabInClosedSpaceDoesNotStartAShell() throws {
+        let core = FakeCore()
+        let backend = backend(core)
+        XCTAssertThrowsError(try backend.create(.tab(spaceID: "gone", cwd: "/tmp")))
+        XCTAssertTrue(core.callsTo("terminal.run").isEmpty)
+    }
+
+    func testClosingUnfiledWhileANewTabStartsCleansUpItsShell() throws {
+        let core = FakeCore()
+        core.terminals = [CoreTerminal(address: "t1")]
+        let backend = backend(core)
+        core.overrides["terminal.run"] = { [unowned core] _ in
+            core.terminals = [CoreTerminal(address: "t2")]
+            return ["address": "t2", "state": "live"]
+        }
+        XCTAssertThrowsError(try backend.create(.tab(spaceID: CoreStructure.unfiledID, cwd: nil)))
+        XCTAssertEqual(core.callsTo("terminal.kill").map { $0.params["terminal"] as? String }, ["t2"])
+        XCTAssertTrue(try backend.snapshot().panes.isEmpty)
+    }
+
+    func testConcurrentNewTabsCannotKeepClosedUnfiledAlive() throws {
+        let core = FakeCore()
+        core.terminals = [CoreTerminal(address: "t1")]
+        core.heldReplies = ["terminal.run"]
+        var servers: [FakeCoreServer] = []
+        var finished: [XCTestExpectation] = []
+        for count in 1...2 {
+            let window = backend(core)
+            let done = expectation(description: "Window \(count) detects the closed Space")
+            finished.append(done)
+            Thread {
+                defer { done.fulfill() }
+                do {
+                    _ = try window.create(.tab(spaceID: CoreStructure.unfiledID, cwd: nil))
+                    XCTFail("A pending tab kept Unfiled alive")
+                } catch {
+                    XCTAssertEqual(error as? WorkspaceFileError,
+                                   .message("The Space was closed before the tab could be opened."))
+                }
+            }.start()
+            let deadline = Date().addingTimeInterval(3)
+            while core.callsTo("terminal.run").count < count, Date() < deadline { usleep(1_000) }
+            XCTAssertEqual(core.callsTo("terminal.run").count, count)
+            servers.append(try XCTUnwrap(core.lock.withLock { core.connections.last }))
+        }
+
+        // The second window saw the first shell before starting its own. Let it attempt
+        // placement first, while the first window's shell still appears in Unfiled.
+        try backend(core).perform(.closePane(paneID: "t1"))
+        for index in [1, 0] {
+            servers[index].releaseReplies()
+            wait(for: [finished[index]], timeout: 3)
+        }
+        XCTAssertEqual(core.callsTo("terminal.kill").compactMap { $0.params["terminal"] as? String },
+                       ["t1", "t3", "t2"])
+        XCTAssertTrue(try backend(core).snapshot().panes.isEmpty)
+    }
+
     func testAWorktreeCheckoutHasOneSpace() throws {
         let core = FakeCore()
         let backend = backend(core)
@@ -560,6 +618,37 @@ final class CoreConnectionTests: XCTestCase {
         XCTAssertEqual(agents.first { $0.paneID == "t2" }?.displayName, "reviewer", "A renamed agent shows its name")
         try backend.setPinned("t1", false)
         XCTAssertEqual(try backend.snapshot().agents.first { $0.paneID == "t1" }?.pinned, false)
+    }
+
+    func testTerminalLabelOperationsReportCoreRejections() throws {
+        let core = FakeCore()
+        core.terminals = [CoreTerminal(address: "t1", turn: 2)]
+        core.overrides["terminal.label"] = { _ in nil }
+        let backend = backend(core)
+        let actions: [() throws -> Void] = [
+            { try backend.markSeen("t1") }, { try backend.markUnread("t1") },
+            { try backend.setPinned("t1", true) },
+            { try backend.perform(.renameAgent(paneID: "t1", name: "build")) },
+        ]
+        for action in actions {
+            XCTAssertThrowsError(try action()) {
+                XCTAssertEqual($0 as? CoreProtocolError, .remote(kind: "refused", message: "refused terminal.label"))
+            }
+        }
+    }
+
+    func testCloseAcceptsMissingTerminalsAndReportsOtherRejections() throws {
+        let core = FakeCore()
+        let backend = backend(core)
+        try backend.perform(.closePane(paneID: "missing"))
+        let space = try backend.create(.space(sourceSpaceID: nil, cwd: "/tmp", label: nil))
+        _ = try backend.create(.tab(spaceID: space, cwd: nil))
+        core.overrides["terminal.kill"] = { _ in nil }
+        XCTAssertThrowsError(try backend.perform(.closeSpace(spaceID: space))) {
+            XCTAssertEqual($0 as? CoreProtocolError, .remote(kind: "refused", message: "refused terminal.kill"))
+        }
+        XCTAssertEqual(core.callsTo("terminal.kill").compactMap { $0.params["terminal"] as? String },
+                       ["missing", "t1", "t2"])
     }
 
     func testCommandsAndCreationUseTerminalCalls() throws {
