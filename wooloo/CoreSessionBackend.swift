@@ -335,17 +335,11 @@ final class CoreSessionBackend: SessionBackend, @unchecked Sendable {
         .message("The Space was closed before the tab could be opened.")
     }
 
-    private func folder(of space: String, forNewTab: Bool = false) throws -> String? {
-        let current = try arrangement(on: try connection())
-        guard let found = current.structure.spaces.first(where: { $0.id == space }) else {
-            if forNewTab { throw Self.closedTabDestination }
-            return nil
-        }
-        // The Explorer stays on a worktree checkout and follows the first tab's root otherwise.
-        let preferredFolder = forNewTab ? current.structure.worktrees[space] : found.folder
-        if let preferredFolder { return preferredFolder }
+    private func folder(of space: String) throws -> String? {
+        let current = try arrangement(on: connection())
+        guard let found = current.structure.spaces.first(where: { $0.id == space }) else { return nil }
         let first = found.tabs.first?.root.terminals.first
-        return current.terminals.first { $0.address == first }?.currentDirectory ?? found.folder
+        return found.folder ?? current.terminals.first { $0.address == first }?.currentDirectory
     }
 
     func perform(_ command: SessionCommand) throws {
@@ -428,13 +422,32 @@ final class CoreSessionBackend: SessionBackend, @unchecked Sendable {
             }
             return try newSpace(folder: checkout, name: (checkout as NSString).lastPathComponent, worktree: true)
         case let .tab(spaceID, cwd):
-            let defaultFolder = try folder(of: spaceID, forNewTab: true)
+            let before = try arrangement(on: connection())
+            guard let destination = before.structure.spaces.first(where: { $0.id == spaceID }) else {
+                throw Self.closedTabDestination
+            }
+            let first = destination.tabs.first?.root.terminals.first
+            let defaultFolder = before.structure.worktrees[spaceID]
+                ?? before.terminals.first { $0.address == first }?.currentDirectory ?? destination.folder
+            // Unfiled has a reusable ID. A loose tab that Core reconciliation made for
+            // another window's unplaced shell cannot establish continuity of this Space.
+            var originalMembers = Set(destination.tabs.flatMap(\.root.terminals))
+            if spaceID == CoreStructure.unfiledID {
+                let looseIDs = Set(destination.tabs.map(\.id))
+                for terminal in before.terminals where terminal.labels[CoreStructure.spaceLabel] == spaceID
+                    && looseIDs.contains("tab-\(terminal.address)") {
+                    originalMembers.remove(terminal.address)
+                }
+                guard !originalMembers.isEmpty else { throw Self.closedTabDestination }
+            }
             let address = try run(in: spaceID, cwd: cwd ?? defaultFolder)
             let tabID = CoreStructure.newID()
             try mutate { structure, _ in
-                // Reconciliation may have created Unfiled solely for the new terminal.
+                // Recheck the original membership on every document-write retry.
                 guard let index = structure.spaces.firstIndex(where: { $0.id == spaceID }),
-                      structure.spaces[index].tabs.contains(where: { $0.root.terminals != [address] }) else {
+                      spaceID != CoreStructure.unfiledID || structure.spaces[index].tabs.contains(where: {
+                          !originalMembers.isDisjoint(with: $0.root.terminals)
+                      }) else {
                     try kill([address])
                     throw Self.closedTabDestination
                 }

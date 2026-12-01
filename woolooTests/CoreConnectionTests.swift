@@ -369,6 +369,44 @@ final class CoreConnectionTests: XCTestCase {
         XCTAssertTrue(try backend.snapshot().panes.isEmpty)
     }
 
+    func testConcurrentNewTabsCannotKeepClosedUnfiledAlive() throws {
+        let core = FakeCore()
+        core.terminals = [CoreTerminal(address: "t1")]
+        core.heldReplies = ["terminal.run"]
+        var servers: [FakeCoreServer] = []
+        var finished: [XCTestExpectation] = []
+        for count in 1...2 {
+            let window = backend(core)
+            let done = expectation(description: "Window \(count) detects the closed Space")
+            finished.append(done)
+            Thread {
+                defer { done.fulfill() }
+                do {
+                    _ = try window.create(.tab(spaceID: CoreStructure.unfiledID, cwd: nil))
+                    XCTFail("A pending tab kept Unfiled alive")
+                } catch {
+                    XCTAssertEqual(error as? WorkspaceFileError,
+                                   .message("The Space was closed before the tab could be opened."))
+                }
+            }.start()
+            let deadline = Date().addingTimeInterval(3)
+            while core.callsTo("terminal.run").count < count, Date() < deadline { usleep(1_000) }
+            XCTAssertEqual(core.callsTo("terminal.run").count, count)
+            servers.append(try XCTUnwrap(core.lock.withLock { core.connections.last }))
+        }
+
+        // The second window saw the first shell before starting its own. Let it attempt
+        // placement first, while the first window's shell still appears in Unfiled.
+        try backend(core).perform(.closePane(paneID: "t1"))
+        for index in [1, 0] {
+            servers[index].releaseReplies()
+            wait(for: [finished[index]], timeout: 3)
+        }
+        XCTAssertEqual(core.callsTo("terminal.kill").compactMap { $0.params["terminal"] as? String },
+                       ["t1", "t3", "t2"])
+        XCTAssertTrue(try backend(core).snapshot().panes.isEmpty)
+    }
+
     func testAWorktreeCheckoutHasOneSpace() throws {
         let core = FakeCore()
         let backend = backend(core)
