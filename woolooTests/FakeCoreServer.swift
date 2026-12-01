@@ -168,6 +168,7 @@ final class FakeCoreServer: CoreTransport, @unchecked Sendable {
         let method = request["method"] as? String ?? ""
         let params = request["params"] as? [String: Any] ?? [:]
         core.calls.append(FakeCore.Call(method: method, params: params))
+        var errorKind = "refused"
         let result: Any?
         if let override = core.overrides[method] {
             result = override(params)
@@ -187,8 +188,13 @@ final class FakeCoreServer: CoreTransport, @unchecked Sendable {
                 core.terminals.append(terminal)
                 result = try encoded(terminal)
             case "terminal.kill":
-                core.terminals.removeAll { $0.address == params["terminal"] as? String }
-                result = ["address": params["terminal"] ?? ""]
+                if let index = core.terminals.firstIndex(where: { $0.address == params["terminal"] as? String }) {
+                    core.terminals.remove(at: index)
+                    result = ["address": params["terminal"] ?? ""]
+                } else {
+                    errorKind = "not_found"
+                    result = nil
+                }
             case "terminal.attach":
                 let channel = nextChannel
                 nextChannel += 1
@@ -232,7 +238,7 @@ final class FakeCoreServer: CoreTransport, @unchecked Sendable {
         }
         let reply: [String: Any] = result.map { ["jsonrpc": "2.0", "id": request["id"] ?? 0, "result": $0] }
             ?? ["jsonrpc": "2.0", "id": request["id"] ?? 0,
-                "error": ["code": -32000, "message": "refused \(method)", "data": ["kind": "refused"]]]
+                "error": ["code": -32000, "message": "refused \(method)", "data": ["kind": errorKind]]]
         let frame = CoreFrame(channel: 0, kind: .data, payload: try JSONSerialization.data(withJSONObject: reply)).encoded()
         if core.heldReplies.contains(method) { withheld.append(frame) } else { enqueue(frame) }
     }

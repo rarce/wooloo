@@ -582,6 +582,37 @@ final class CoreConnectionTests: XCTestCase {
         XCTAssertEqual(try backend.snapshot().agents.first { $0.paneID == "t1" }?.pinned, false)
     }
 
+    func testTerminalLabelOperationsReportCoreRejections() throws {
+        let core = FakeCore()
+        core.terminals = [CoreTerminal(address: "t1", turn: 2)]
+        core.overrides["terminal.label"] = { _ in nil }
+        let backend = backend(core)
+        let actions: [() throws -> Void] = [
+            { try backend.markSeen("t1") }, { try backend.markUnread("t1") },
+            { try backend.setPinned("t1", true) },
+            { try backend.perform(.renameAgent(paneID: "t1", name: "build")) },
+        ]
+        for action in actions {
+            XCTAssertThrowsError(try action()) {
+                XCTAssertEqual($0 as? CoreProtocolError, .remote(kind: "refused", message: "refused terminal.label"))
+            }
+        }
+    }
+
+    func testCloseAcceptsMissingTerminalsAndReportsOtherRejections() throws {
+        let core = FakeCore()
+        let backend = backend(core)
+        try backend.perform(.closePane(paneID: "missing"))
+        let space = try backend.create(.space(sourceSpaceID: nil, cwd: "/tmp", label: nil))
+        _ = try backend.create(.tab(spaceID: space, cwd: nil))
+        core.overrides["terminal.kill"] = { _ in nil }
+        XCTAssertThrowsError(try backend.perform(.closeSpace(spaceID: space))) {
+            XCTAssertEqual($0 as? CoreProtocolError, .remote(kind: "refused", message: "refused terminal.kill"))
+        }
+        XCTAssertEqual(core.callsTo("terminal.kill").compactMap { $0.params["terminal"] as? String },
+                       ["missing", "t1", "t2"])
+    }
+
     func testCommandsAndCreationUseTerminalCalls() throws {
         let core = FakeCore()
         core.terminals = [CoreTerminal(address: "t1", cols: 100, rows: 30)]

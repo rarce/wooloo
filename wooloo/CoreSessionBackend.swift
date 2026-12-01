@@ -92,6 +92,8 @@ final class CoreSessionBackend: SessionBackend, @unchecked Sendable {
         return (value is NSNull ? nil : value, result?["version"] as? Int ?? 0)
     }
 
+    private struct TerminalCommandReply: Decodable {}
+
     private struct DocVersion: Decodable { let version: Int }
 
     /// Changes the arrangement with compare-and-set on the document's version: a write that
@@ -245,7 +247,7 @@ final class CoreSessionBackend: SessionBackend, @unchecked Sendable {
         let list = try connection.call("terminal.list", [:], as: CoreListResult.self)
         guard let record = list.terminals.first(where: { $0.address == terminal }), let turn = record.turn else { return }
         if let seen = record.labels["herdr.seen"].flatMap(UInt64.init), seen >= turn { return }
-        _ = try connection.callRaw("terminal.label", ["terminal": terminal, "labels": ["herdr.seen": String(turn)]])
+        _ = try connection.call("terminal.label", ["terminal": terminal, "labels": ["herdr.seen": String(turn)]], as: TerminalCommandReply.self)
     }
 
     /// Shows a terminal's last finished turn as unread again, for every client: labels.md's
@@ -254,12 +256,12 @@ final class CoreSessionBackend: SessionBackend, @unchecked Sendable {
         let connection = try connection()
         let list = try connection.call("terminal.list", [:], as: CoreListResult.self)
         guard let turn = list.terminals.first(where: { $0.address == terminal })?.turn, turn > 0 else { return }
-        _ = try connection.callRaw("terminal.label", ["terminal": terminal, "labels": ["herdr.seen": String(turn - 1)]])
+        _ = try connection.call("terminal.label", ["terminal": terminal, "labels": ["herdr.seen": String(turn - 1)]], as: TerminalCommandReply.self)
     }
 
     /// Pins or unpins an agent with labels.md's `herdr.pinned=1`; an empty value removes a label.
     func setPinned(_ terminal: String, _ pinned: Bool) throws {
-        _ = try connection().callRaw("terminal.label", ["terminal": terminal, "labels": ["herdr.pinned": pinned ? "1" : ""]])
+        _ = try connection().call("terminal.label", ["terminal": terminal, "labels": ["herdr.pinned": pinned ? "1" : ""]], as: TerminalCommandReply.self)
     }
 
     /// A tab's name: one wooloo gave it, the terminal's name, or its program.
@@ -315,7 +317,18 @@ final class CoreSessionBackend: SessionBackend, @unchecked Sendable {
 
     private func kill(_ terminals: [String]) throws {
         let connection = try connection()
-        for terminal in terminals { _ = try connection.callRaw("terminal.kill", ["terminal": terminal]) }
+        var firstRefusal: CoreProtocolError?
+        for terminal in terminals {
+            do {
+                _ = try connection.call("terminal.kill", ["terminal": terminal], as: TerminalCommandReply.self)
+            } catch CoreProtocolError.remote(kind: "not_found", _) {
+                continue // Another client already removed this terminal.
+            } catch let error as CoreProtocolError {
+                guard case .remote = error else { throw error }
+                if firstRefusal == nil { firstRefusal = error }
+            }
+        }
+        if let firstRefusal { throw firstRefusal }
     }
 
     private static var closedTabDestination: WorkspaceFileError {
@@ -363,7 +376,7 @@ final class CoreSessionBackend: SessionBackend, @unchecked Sendable {
                 }
             }
         case let .renameAgent(paneID, name):
-            _ = try connection().callRaw("terminal.label", ["terminal": paneID, "labels": ["wooloo.name": name ?? ""]])
+            _ = try connection().call("terminal.label", ["terminal": paneID, "labels": ["wooloo.name": name ?? ""]], as: TerminalCommandReply.self)
         case let .splitPane(spaceID, paneID, direction):
             let cwd = try arrangement(on: try connection()).terminals.first { $0.address == paneID }?.currentDirectory
             let new = try run(in: spaceID, cwd: cwd)
