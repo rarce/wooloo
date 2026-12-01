@@ -349,6 +349,26 @@ final class CoreConnectionTests: XCTestCase {
         XCTAssertEqual(core.callsTo("terminal.run").last?.params["cwd"] as? String, "/other")
     }
 
+    func testNewTabInClosedSpaceDoesNotStartAShell() throws {
+        let core = FakeCore()
+        let backend = backend(core)
+        XCTAssertThrowsError(try backend.create(.tab(spaceID: "gone", cwd: "/tmp")))
+        XCTAssertTrue(core.callsTo("terminal.run").isEmpty)
+    }
+
+    func testClosingUnfiledWhileANewTabStartsCleansUpItsShell() throws {
+        let core = FakeCore()
+        core.terminals = [CoreTerminal(address: "t1")]
+        let backend = backend(core)
+        core.overrides["terminal.run"] = { [unowned core] _ in
+            core.terminals = [CoreTerminal(address: "t2")]
+            return ["address": "t2", "state": "live"]
+        }
+        XCTAssertThrowsError(try backend.create(.tab(spaceID: CoreStructure.unfiledID, cwd: nil)))
+        XCTAssertEqual(core.callsTo("terminal.kill").map { $0.params["terminal"] as? String }, ["t2"])
+        XCTAssertTrue(try backend.snapshot().panes.isEmpty)
+    }
+
     func testAWorktreeCheckoutHasOneSpace() throws {
         let core = FakeCore()
         let backend = backend(core)

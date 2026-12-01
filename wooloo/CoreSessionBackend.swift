@@ -318,9 +318,16 @@ final class CoreSessionBackend: SessionBackend, @unchecked Sendable {
         for terminal in terminals { _ = try connection.callRaw("terminal.kill", ["terminal": terminal]) }
     }
 
+    private static var closedTabDestination: WorkspaceFileError {
+        .message("The Space was closed before the tab could be opened.")
+    }
+
     private func folder(of space: String, forNewTab: Bool = false) throws -> String? {
         let current = try arrangement(on: try connection())
-        guard let found = current.structure.spaces.first(where: { $0.id == space }) else { return nil }
+        guard let found = current.structure.spaces.first(where: { $0.id == space }) else {
+            if forNewTab { throw Self.closedTabDestination }
+            return nil
+        }
         // The Explorer stays on a worktree checkout and follows the first tab's root otherwise.
         let preferredFolder = forNewTab ? current.structure.worktrees[space] : found.folder
         if let preferredFolder { return preferredFolder }
@@ -408,13 +415,18 @@ final class CoreSessionBackend: SessionBackend, @unchecked Sendable {
             }
             return try newSpace(folder: checkout, name: (checkout as NSString).lastPathComponent, worktree: true)
         case let .tab(spaceID, cwd):
-            let address = try run(in: spaceID, cwd: try cwd ?? self.folder(of: spaceID, forNewTab: true))
+            let defaultFolder = try folder(of: spaceID, forNewTab: true)
+            let address = try run(in: spaceID, cwd: cwd ?? defaultFolder)
             let tabID = CoreStructure.newID()
             try mutate { structure, _ in
-                if let index = structure.spaces.firstIndex(where: { $0.id == spaceID }) {
-                    structure.spaces[index].tabs.removeAll { $0.root.terminals == [address] }
-                    structure.spaces[index].tabs.append(.init(id: tabID, name: nil, root: .terminal(address)))
+                // Reconciliation may have created Unfiled solely for the new terminal.
+                guard let index = structure.spaces.firstIndex(where: { $0.id == spaceID }),
+                      structure.spaces[index].tabs.contains(where: { $0.root.terminals != [address] }) else {
+                    try kill([address])
+                    throw Self.closedTabDestination
                 }
+                structure.spaces[index].tabs.removeAll { $0.root.terminals == [address] }
+                structure.spaces[index].tabs.append(.init(id: tabID, name: nil, root: .terminal(address)))
             }
             return tabID
         }
