@@ -104,13 +104,20 @@ pub fn render(root: &Path, old: Option<&str>, draft: &Draft) -> Result<(Config, 
         .map(String::as_str)
         .eq(draft.roles.iter().filter_map(|r| r.original.as_deref()))
         || draft.roles.iter().any(|r| r.original.is_none());
+    let inherits_claude = doc.get("kind").and_then(Item::as_str).unwrap_or("claude") == "claude";
     let mut roles = ArrayOfTables::new();
     for role in &draft.roles {
         let mut t = match &role.original {
             Some(name) => originals
                 .remove(name)
                 .ok_or("Role changed or referenced twice. Reload the manifest.")?,
-            None => Table::new(),
+            None => {
+                let mut table = Table::new();
+                if !inherits_claude {
+                    set_text(&mut table, "kind", "claude");
+                }
+                table
+            }
         };
         set_text(&mut t, "name", &role.name);
         set_text(&mut t, "prompt", &role.prompt);
@@ -140,19 +147,32 @@ pub fn validate_transition(old: &Config, new: &Config, state: &HerdrState) -> Re
     };
     let roster_changed = names(old) != names(new);
     let writer_changed = old.board.writer != new.board.writer;
+    let check = |label: &str, session: &str| {
+        if let Some(role) = old.session_role(label)
+            && (roster_changed
+                || writer_changed
+                || new.role(&role.name).is_none_or(|r| r.prompt != role.prompt))
+        {
+            return Err(format!(
+                "Close the terminal for {label} in session {session} before changing its instructions, peers or board writer."
+            ));
+        }
+        Ok(())
+    };
+    let selected = std::env::var("HC_SESSION").map_err(|e| e.to_string())?;
     if let Some(ws) = &state.workspace {
         for tab in &ws.tabs {
-            if let Some(role) = old.session_role(&tab.label)
-                && (roster_changed
-                    || writer_changed
-                    || new.role(&role.name).is_none_or(|r| r.prompt != role.prompt))
-            {
-                return Err(format!(
-                    "Close the terminal for {} before changing its instructions, peers or board writer.",
-                    tab.label
-                ));
-            }
+            check(&tab.label, &selected)?;
         }
+    }
+    if roster_changed
+        || writer_changed
+        || old
+            .roles
+            .iter()
+            .any(|r| new.role(&r.name).is_none_or(|n| n.prompt != r.prompt))
+    {
+        check_other_sessions(&hc::space_id(&old.root), &selected, check)?;
     }
     if roster_changed || writer_changed {
         let path = files::validate(&new.root, &new.board_path(), files::Kind::File)?;
@@ -162,6 +182,50 @@ pub fn validate_transition(old: &Config, new: &Config, state: &HerdrState) -> Re
             }
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
             Err(e) => return Err(e.to_string()),
+        }
+    }
+    Ok(())
+}
+
+// Read core recovery records so checking another session never starts its daemon.
+// Kept terminals parked by a stopped core can resume the same role.
+fn check_other_sessions(
+    space: &str,
+    selected: &str,
+    check: impl Fn(&str, &str) -> Result<(), String>,
+) -> Result<(), String> {
+    let state = std::env::var_os("XDG_STATE_HOME")
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".local/state")))
+        .ok_or("Cannot locate local core sessions")?
+        .join("herdr-core");
+    for entry in std::fs::read_dir(&state)
+        .map_err(|e| format!("Cannot inspect local sessions at {}: {e}", state.display()))?
+    {
+        let entry = entry.map_err(|e| e.to_string())?;
+        let session = entry.file_name();
+        if session == selected || !entry.file_type().map_err(|e| e.to_string())?.is_dir() {
+            continue;
+        }
+        let path = entry.path().join("terminals.json");
+        let bytes = match std::fs::read(&path) {
+            Ok(bytes) => bytes,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(e) => return Err(format!("Cannot inspect {}: {e}", path.display())),
+        };
+        let saved: Value = serde_json::from_slice(&bytes)
+            .map_err(|e| format!("Cannot inspect {}: {e}", path.display()))?;
+        let terminals = saved["terminals"]
+            .as_object()
+            .ok_or_else(|| format!("Unrecognized terminal records at {}", path.display()))?;
+        for t in terminals.values() {
+            if t["state"] == "live"
+                && t["labels"]["herdr.space"] == space
+                && let Some(label) = t["labels"]["crew.tab"].as_str()
+            {
+                check(label, &session.to_string_lossy())?;
+            }
         }
     }
     Ok(())

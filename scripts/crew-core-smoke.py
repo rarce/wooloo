@@ -22,10 +22,10 @@ def verify_session(hc, helper, repo, shell, owner):
 
     run([hc, "server", "start"])
     try:
-        def call(operation, *, project=repo, fail=None, **fields):
+        def call(operation, *, project=repo, fail=None, environment=env, **fields):
             payload = dict(version=1, operation=operation, root=str(project), space=owner, terminals=[], **fields)
             completed = subprocess.run([helper, "wooloo-v1"], input=json.dumps(payload), text=True,
-                                       capture_output=True, env=env, timeout=30)
+                                       capture_output=True, env=environment, timeout=30)
             if fail:
                 assert completed.returncode and fail in completed.stderr, completed
                 return
@@ -59,6 +59,9 @@ def verify_session(hc, helper, repo, shell, owner):
             board.unlink()
             call("save", revision=revised["revision"], draft=draft)
             supported = path.read_text()
+            path.write_text("kind='codex'\n" + supported.replace("[[roles]]", "[[roles]]\nkind='claude'"))
+            extended = call("save", revision=call("inspect")["revision"], draft=dict(writer="lead", roles=[lead, reviewer]))
+            assert extended["supported"] and all(role["agent"] == "claude" for role in extended["roles"])
             for manifest in ("kind='codex'\n" + supported, "codex_tree=true\nkind='codex'\n" + supported,
                              supported + "\n[memory]\nmode='wiki'\n"):
                 path.write_text(manifest)
@@ -93,6 +96,14 @@ def verify_session(hc, helper, repo, shell, owner):
         call("save", revision=call("inspect")["revision"], draft=dict(writer="lead", roles=[
             dict(name="lead", original="lead", prompt="Changed instructions")]), fail="Close the terminal")
         assert original == path.read_bytes()
+        other = dict(env, HC_SESSION=f"empty-{uuid4().hex[:8]}")
+        run([hc, "server", "start"], environment=other)
+        try:
+            call("save", environment=other, revision=call("inspect")["revision"], draft=dict(writer="lead", roles=[
+                dict(name="lead", original="lead", prompt="Changed from another core")]), fail="Close the terminal for lead in session wc-")
+            assert original == path.read_bytes()
+        finally:
+            run([hc, "server", "stop"], environment=other)
         return seen
     finally:
         run([hc, "server", "stop"])

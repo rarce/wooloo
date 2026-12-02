@@ -2,7 +2,7 @@
 
 Build the helper with `scripts/build-crew.sh /path/to/output`. Add `--test` as a second argument to run the Rust suite against the patched sources. The script fetches the exact upstream revision, applies the local core adapter changes and compiles with its Cargo.lock. For an offline checkout set `CREW_SOURCE_REPOSITORY` to a local clone containing that commit.
 
-The local changes live on the Wooloo feature branch so that integration can be tested before the combined release. Xcode builds the helper for the local architecture and includes it in Contents/Helpers. Building requires Cargo. Release packaging and skill installation are tracked in #215 and #214 respectively.
+The local changes live on the Wooloo feature branch so that integration can be tested before the combined release. Xcode builds the helper for the architectures selected by Xcode and includes it in Contents/Helpers. Building requires Cargo. Release packaging and skill installation are tracked in #215 and #214 respectively.
 
 ## Protocol
 
