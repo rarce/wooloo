@@ -72,6 +72,27 @@ final class ViewSnapshotTests: XCTestCase {
         return previous
     }
 
+    func testCrewManagementStates() throws {
+        let root = "/workspace/example"
+        let space = CrewSpace(id: "example", label: "Example project", root: root, context: "local",
+                              backend: CoreSessionBackend(target: .local(hc: "/unused", session: "snapshot")))
+        for state in ["create", "roles", "inspect"] {
+            let roles = state == "create" ? [] : [["name": "lead", "agent": state == "inspect" ? "codex" : "claude",
+                                                    "prompt": "Coordinate the project and keep the board current.", "checkout": root]]
+            let payload: [String: Any] = ["version": 1, "root": root, "crew": "example", "writer": "lead",
+                                          "roles": roles, "supported": state != "inspect", "exists": state != "create",
+                                          "instances": [], "actions": [], "warnings": []]
+            let reply = try JSONDecoder().decode(CrewReply.self, from: JSONSerialization.data(withJSONObject: payload))
+            var loaded = false
+            let view = CrewSpaceView(space: space, request: { _, _, _, _ in loaded = true; return reply }, focus: { _ in false })
+            let bitmap = render(view, size: NSSize(width: 700, height: 480), settle: 2, ready: { loaded })
+            let attachment = XCTAttachment(data: try XCTUnwrap(bitmap.representation(using: .png, properties: [:])), uniformTypeIdentifier: "public.png")
+            attachment.name = "crew-" + state + ".png"
+            attachment.lifetime = .keepAlways
+            add(attachment)
+        }
+    }
+
     /// Gives every scroll view the always shown scrollers the snapshots were recorded with. With
     /// "Show scroll bars: Automatic", macOS picks overlay or legacy scrollers by the pointing
     /// devices connected, and a legacy scroller takes a column from the content.

@@ -1,11 +1,13 @@
 import Foundation
 
-enum CrewOperation: String, Sendable { case inspect, plan, start }
+enum CrewOperation: String, Sendable { case inspect, save, plan, start }
 
 struct CrewReply: Decodable, Sendable {
     struct Role: Decodable, Sendable {
         let name: String
         let agent: String
+        let prompt: String?
+        let checkout: String?
     }
     struct Action: Decodable, Sendable {
         let role: String
@@ -17,18 +19,52 @@ struct CrewReply: Decodable, Sendable {
         let session: String?
     }
     let instances: [Instance]
+    let exists: Bool?
+    let revision: String?
+    let preview: String?
+    let writer: String?
     let version: Int
     let root: String
     let crew: String
     let supported: Bool
     let roles: [Role]
+    let steps: [String]?
     let actions: [Action]
     let warnings: [String]
 }
 
+struct CrewDraft: Equatable, Sendable {
+    struct Role: Identifiable, Equatable, Sendable {
+        let id = UUID()
+        var original: String?
+        var name: String
+        var prompt: String
+    }
+    var roles: [Role]
+    var writer: UUID?
+
+    init(reply: CrewReply) {
+        roles = reply.roles.map { Role(original: $0.name, name: $0.name, prompt: $0.prompt ?? "") }
+        if reply.exists == false {
+            roles = [Role(name: "lead", prompt: "Coordinate the crew, assign tasks, and keep the shared board current.")]
+        }
+        writer = roles.first(where: { $0.name == reply.writer })?.id ?? roles.first?.id
+    }
+
+    var payload: [String: Any] {
+        ["writer": roles.first(where: { $0.id == writer })?.name ?? "",
+         "roles": roles.map { role -> [String: String] in
+            var value = ["name": role.name, "prompt": role.prompt]
+            value["original"] = role.original
+            return value
+         }]
+    }
+}
+
 extension CoreSessionBackend {
     /// Phase 1 entry point for the Space controls. The caller supplies the pinned helper.
-    func crew(_ operation: CrewOperation, root: String, space: String, helper: URL) async throws -> CrewReply {
+    func crew(_ operation: CrewOperation, root: String, space: String, helper: URL, draft: CrewDraft? = nil,
+              revision: String? = nil, preview: String? = nil) async throws -> CrewReply {
         try await BlockingWork.run {
             guard self.target.banner == nil, self.target.arguments.count == 3,
                   self.target.arguments.prefix(2) == ["connect", "--session"] else {
@@ -37,9 +73,13 @@ extension CoreSessionBackend {
             let session = self.target.arguments[2]
             let environment = ["CREW_HC_BIN": self.target.executable, "HC_SESSION": session]
             func request(_ operation: CrewOperation, project: String? = nil, terminals: [Any] = []) throws -> CrewReply {
-                let input = try JSONSerialization.data(withJSONObject: [
+                var payload: [String: Any] = [
                     "version": 1, "operation": operation.rawValue, "root": project ?? root, "space": space, "terminals": terminals
-                ])
+                ]
+                payload["revision"] = revision
+                payload["preview"] = preview
+                payload["draft"] = draft?.payload
+                let input = try JSONSerialization.data(withJSONObject: payload)
                 let data = try WorkspaceFiles.run(helper.path, ["wooloo-v1"], environment: environment,
                                                   input: input, limit: 4 << 20, timeout: operation == .start ? 900 : 30)
                 let result = try JSONDecoder().decode(CrewReply.self, from: data)
@@ -48,12 +88,23 @@ extension CoreSessionBackend {
             }
             if operation == .inspect { return try request(.inspect) }
             let connection = try self.connectedCrewSession()
+            if operation == .save { return try request(.save) }
             let manifest = try request(.inspect)
             if operation == .plan {
-                let data = try connection.callRaw("terminal.list", ["labels": ["herdr.space": manifest.crew]])
-                let rpc = try JSONSerialization.jsonObject(with: data) as? [String: Any]
-                guard let result = rpc?["result"] as? [String: Any], let terminals = result["terminals"] as? [Any] else {
-                    throw WorkspaceFileError.message("The core did not return its terminals.")
+                let list = try connection.call("terminal.list", ["labels": ["herdr.space": manifest.crew]], as: CoreListResult.self)
+                var terminals: [[String: Any]] = []
+                for terminal in list.terminals where !terminal.address.contains("/") {
+                    let data = try connection.callRaw("terminal.get", ["terminal": terminal.address])
+                    let rpc = try JSONSerialization.jsonObject(with: data) as? [String: Any]
+                    if let error = rpc?["error"] as? [String: Any] {
+                        let kind = (error["data"] as? [String: Any])?["kind"] as? String
+                        if kind == "not_found" { continue }
+                        throw CoreProtocolError.remote(kind: kind, message: error["message"] as? String ?? "Could not inspect the terminal.")
+                    }
+                    guard let facts = rpc?["result"] as? [String: Any] else {
+                        throw WorkspaceFileError.message("The core did not return terminal details.")
+                    }
+                    terminals.append(facts)
                 }
                 return try request(.plan, project: manifest.root, terminals: terminals)
             }
