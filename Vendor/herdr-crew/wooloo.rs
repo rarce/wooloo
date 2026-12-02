@@ -1,5 +1,7 @@
 //! One JSON request/reply per process. Inspection and preview use the caller's already-open
 //! core connection. Invoking hc even for a read can start an absent daemon.
+#[path = "wooloo_edit.rs"]
+pub(crate) mod edit;
 use super::*;
 use serde::Deserialize;
 use serde_json::json;
@@ -8,6 +10,7 @@ use serde_json::json;
 #[serde(rename_all = "lowercase")]
 enum Operation {
     Inspect,
+    Save,
     Plan,
     Start,
 }
@@ -20,6 +23,9 @@ struct Request {
     root: PathBuf,
     space: String,
     terminals: Vec<Value>,
+    revision: Option<String>,
+    preview: Option<String>,
+    draft: Option<edit::Draft>,
 }
 
 pub fn run() -> Result<(), Fail> {
@@ -28,7 +34,7 @@ pub fn run() -> Result<(), Fail> {
     if req.version != 1 || req.space.is_empty() || !req.root.is_absolute() {
         return Err(Fail::run("invalid Wooloo Crew v1 request"));
     }
-    if req.operation == Operation::Start
+    if matches!(req.operation, Operation::Start | Operation::Save)
         && (std::env::var("HC_SESSION").unwrap_or_default().is_empty()
             || !std::env::var_os("CREW_HC_BIN").is_some_and(|bin| Path::new(&bin).is_absolute()))
     {
@@ -40,22 +46,74 @@ pub fn run() -> Result<(), Fail> {
     let space = hc::space_id(&root);
     let mut host = hc::Hc::from_env();
     host.wooloo_space = Some(req.space);
-    let mut c = load_config(&root)?;
-    let _lock = if req.operation == Operation::Start {
-        let lock = lock_project(&c, &host)?;
-        c = load_config(&root)?;
-        Some(lock)
-    } else {
-        None
+    let _lock = matches!(req.operation, Operation::Start | Operation::Save)
+        .then(|| edit::lock(&root))
+        .transpose()
+        .map_err(Fail::run)?;
+    let mut source = edit::source(&root).map_err(Fail::run)?;
+    let mut revision = source.as_deref().map(edit::revision);
+    let supports = |c: &Config| {
+        !c.is_tree()
+            && !c.uses_wiki_memory()
+            && c.roles.iter().all(|r| r.kind == agent::Kind::Claude)
     };
-    let supported = !c.uses_wiki_memory() && c.roles.iter().all(|r| r.kind == agent::Kind::Claude);
+    if req.operation == Operation::Save {
+        if revision != req.revision {
+            return Err(Fail::run("The manifest changed. Reload before saving."));
+        }
+        let old = source.as_ref().map(|_| load_config(&root)).transpose()?;
+        if old.as_ref().is_some_and(|c| !supports(c)) {
+            return Err(Fail::run("This crew can only be inspected."));
+        }
+        let (new, updated) = edit::render(
+            &root,
+            source.as_deref(),
+            req.draft
+                .as_ref()
+                .ok_or_else(|| Fail::run("Missing role definitions"))?,
+        )
+        .map_err(Fail::run)?;
+        if let Some(old) = old {
+            let state = host
+                .load(&old, Load::Read)
+                .map_err(|e| Fail::run(e.to_string()))?;
+            edit::validate_transition(&old, &new, &state).map_err(Fail::run)?;
+        }
+        edit::compare_write(&root, source.as_deref(), &updated).map_err(Fail::run)?;
+        revision = Some(edit::revision(&updated));
+        source = Some(updated);
+    }
+    if source.is_none() && req.operation == Operation::Inspect {
+        println!(
+            "{}",
+            json!({"version":1,"root":root,"crew":space,"exists":false,"supported":true,"roles":[],"actions":[],"warnings":[],"instances":[]})
+        );
+        return Ok(());
+    }
+    let c = Config::parse(
+        source
+            .as_deref()
+            .ok_or_else(|| Fail::run("No crew manifest"))?,
+        &root,
+    )
+    .map_err(|errors| {
+        Fail::run(
+            errors
+                .iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>()
+                .join("\n"),
+        )
+    })?;
+    files::validate_config(&c).map_err(Fail::run)?;
+    let supported = supports(&c);
     let roles: Vec<_> = c
         .roles
         .iter()
-        .map(|r| json!({"name":r.name,"agent":r.kind.as_str()}))
+        .map(|r| json!({"name":r.name,"agent":r.kind.as_str(),"prompt":r.prompt,"checkout":if r.worktree { c.worktree_path(&r.name) } else { Some(root.clone()) }}))
         .collect();
-    let mut reply = json!({"version":1,"root":root,"crew":space,"supported":supported,"roles":roles,"actions":[],"warnings":[],"instances":[]});
-    if req.operation != Operation::Inspect {
+    let mut reply = json!({"version":1,"root":root,"crew":space,"exists":true,"revision":revision,"writer":c.board.writer,"supported":supported,"roles":roles,"actions":[],"warnings":[],"instances":[]});
+    if matches!(req.operation, Operation::Plan | Operation::Start) {
         if !supported {
             return Err(Fail::run(
                 "Wooloo start requires Claude roles and JSON memory",
@@ -101,7 +159,38 @@ pub fn run() -> Result<(), Fail> {
                 )
                 .collect::<Vec<_>>()
         );
+        reply["steps"] = json!(
+            plan.actions()
+                .filter(|step| matches!(step, plan::Step::CreateWorktree { .. }))
+                .map(ToString::to_string)
+                .collect::<Vec<_>>()
+        );
         reply["warnings"] = json!(plan.warnings().collect::<Vec<_>>());
+        let signature = json!([
+            revision,
+            reply["actions"],
+            reply["warnings"],
+            plan.actions().map(ToString::to_string).collect::<Vec<_>>(),
+            state.workspace.as_ref().map(|w| w
+                .panes
+                .iter()
+                .map(|p| (&p.id, &p.agent_session))
+                .collect::<std::collections::BTreeMap<_, _>>())
+        ]);
+        let token = edit::revision(&signature.to_string());
+        if req.operation == Operation::Start
+            && req
+                .preview
+                .as_ref()
+                .is_some_and(|expected| expected != &token)
+        {
+            return Err(Fail::run(
+                "The crew plan changed. Preview again before starting.",
+            ));
+        }
+        if req.operation == Operation::Plan {
+            reply["preview"] = json!(token);
+        }
         let observed = if req.operation == Operation::Start {
             let mut output = Output {
                 diagnostics_only: true,

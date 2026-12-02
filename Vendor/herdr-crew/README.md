@@ -2,7 +2,7 @@
 
 Build the helper with `scripts/build-crew.sh /path/to/output`. Add `--test` as a second argument to run the Rust suite against the patched sources. The script fetches the exact upstream revision, applies the local core adapter changes and compiles with its Cargo.lock. For an offline checkout set `CREW_SOURCE_REPOSITORY` to a local clone containing that commit.
 
-The local changes live on the Wooloo feature branch so that integration can be tested before the combined release. The app bundle and skill installation are tracked in #215 and #214 respectively.
+The local changes live on the Wooloo feature branch so that integration can be tested before the combined release. Xcode builds the helper for the local architecture and includes it in Contents/Helpers. Building requires Cargo. Release packaging and skill installation are tracked in #215 and #214 respectively.
 
 ## Protocol
 
@@ -11,3 +11,5 @@ The Space controller calls `CoreSessionBackend.crew(_:root:space:helper:)`. The 
 Inspection reads the manifest. A preview receives terminal records from the already-open connection, so an unavailable endpoint fails in Swift without invoking hc. Start takes the project lock, reads the current configuration and live core state, and reuses the Rust planner. The core document records the crew-to-Space association before the first terminal is launched. The layout gives an explicit user move precedence over automatic placement.
 
 The client supports local core connections and the engine starts Claude roles with JSON memory. Smoke-test using a disposable Git repository and unique HC_SESSION per server.
+
+In a local core Space, open **Manage Crew…** from the Space menu. Create a manifest or select a role to edit its name, instructions, order or board-writer assignment. Save, then preview the startup plan before starting or recovering terminals. Linked worktrees share the main checkout’s manifest. Tree, wiki and Codex crews open for inspection.

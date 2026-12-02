@@ -142,6 +142,18 @@ index b54ad14..0086034 100644
          herdr.notify(msg);
      }
  }
+diff --git a/src/init.rs b/src/init.rs
+index 0d88d29..31942fe 100644
+--- a/src/init.rs
++++ b/src/init.rs
+@@ -1585,6 +1585,7 @@ pub(crate) fn create(
+     purpose: Purpose,
+     output: &mut impl Write,
+ ) -> Result<(), Fail> {
++    let _lock = crate::wooloo::edit::lock(root).map_err(Fail::run)?;
+     ensure_new_config(root)?;
+     fs::create_dir_all(root.join(".herdr")).map_err(io_fail)?;
+     let path = root.join(config::CONFIG_FILE);
 diff --git a/src/main.rs b/src/main.rs
 index 1ba0032..4f2662d 100644
 --- a/src/main.rs
@@ -244,6 +256,21 @@ index ef93878..088ff2e 100644
      let command = board_command(c, e);
      match board_tab {
          None if s.restored => {
+diff --git a/src/tui/editor.rs b/src/tui/editor.rs
+index e08dfa1..90bc52b 100644
+--- a/src/tui/editor.rs
++++ b/src/tui/editor.rs
+@@ -403,7 +403,9 @@ impl Editor {
+     fn save(&mut self) {
+         let path = self.root.join(config::CONFIG_FILE);
+         let text = self.text();
+-        match crate::files::write(&self.root, &path, &text) {
++        match crate::wooloo::edit::lock(&self.root).and_then(|_lock| {
++            crate::wooloo::edit::compare_write(&self.root, Some(&self.saved), &text)
++        }) {
+             Ok(()) => {
+                 self.saved = text;
+                 self.status = Some((format!("saved {}", path.display()), false));
 diff --git a/tests/hc.rs b/tests/hc.rs
 index 98ee2b2..c5fe01c 100644
 --- a/tests/hc.rs

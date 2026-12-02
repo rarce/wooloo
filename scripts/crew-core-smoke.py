@@ -22,10 +22,62 @@ def verify_session(hc, helper, repo, shell, owner):
 
     run([hc, "server", "start"])
     try:
-        request = json.dumps(dict(version=1, operation="start", root=str(repo),
-                                  space=owner, terminals=[])).encode()
+        def call(operation, *, project=repo, fail=None, **fields):
+            payload = dict(version=1, operation=operation, root=str(project), space=owner, terminals=[], **fields)
+            completed = subprocess.run([helper, "wooloo-v1"], input=json.dumps(payload), text=True,
+                                       capture_output=True, env=env, timeout=30)
+            if fail:
+                assert completed.returncode and fail in completed.stderr, completed
+                return
+            assert completed.returncode == 0, completed.stderr
+            return json.loads(completed.stdout)
+
+        path = repo / ".herdr/crew.toml"
+        lead = dict(name="lead", prompt="Test recovery.")
+        draft = dict(writer="lead", roles=[lead])
+        if not path.exists():
+            linked = repo.parent / "linked"
+            assert call("inspect", project=linked)["exists"] is False
+            created = call("save", project=linked, draft=draft)
+            assert Path(created["root"]) == repo
+            path.write_text(path.read_text() + "\n# retained option\n[roles.codex]\nmodel='saved-model'\n")
+            call("save", revision=created["revision"], draft=draft, fail="manifest changed")
+            lead["original"] = "lead"
+            reviewer = dict(name="reviewer", prompt="Review work.")
+            revised = call("save", project=linked, revision=call("inspect")["revision"],
+                           draft=dict(writer="lead", roles=[reviewer, lead]))
+            assert [r["name"] for r in revised["roles"]] == ["reviewer", "lead"]
+            assert "# retained option" in path.read_text() and "saved-model" in path.read_text()
+            board = repo / ".herdr/status.json"
+            board.write_text(json.dumps(dict(version=1, updatedBy="lead", updatedAt="2026-01-01",
+                                             sessions=[dict(role="lead", state="idle", now="Waiting", next=[])],
+                                             owner=dict(urgent=[], beforeMain=[], optional=[]))))
+            original = path.read_bytes()
+            call("save", revision=revised["revision"], draft=dict(writer="reviewer", roles=[
+                dict(reviewer, original="reviewer"), lead]), fail="current board")
+            assert original == path.read_bytes()
+            board.unlink()
+            call("save", revision=revised["revision"], draft=draft)
+            supported = path.read_text()
+            for manifest in ("kind='codex'\n" + supported, "codex_tree=true\nkind='codex'\n" + supported,
+                             supported + "\n[memory]\nmode='wiki'\n"):
+                path.write_text(manifest)
+                inspected = call("inspect", project=linked)
+                assert not inspected["supported"]
+                call("save", revision=inspected["revision"], draft=draft, fail="only be inspected")
+                assert path.read_text() == manifest
+            path.write_text(supported)
+            token = call("plan")["preview"]
+            path.write_text(path.read_text() + "# external edit\n")
+            call("start", preview=token, fail="plan changed")
+            assert not json.loads(run([hc, "--json", "ls"]))["terminals"]
         seen = None
         for action in ("create", "running"):
+            listed = json.loads(run([hc, "--json", "ls"]))["terminals"]
+            snapshot = dict(version=1, operation="plan", root=str(repo), space=owner,
+                            terminals=[json.loads(run([hc, "--json", "get", t["address"]])) for t in listed])
+            plan = json.loads(run([helper, "wooloo-v1"], json.dumps(snapshot).encode()))
+            request = json.dumps(dict(snapshot, operation="start", preview=plan["preview"])).encode()
             reply = json.loads(run([helper, "wooloo-v1"], request, dict(env, HC_SOCKET=str(repo / "wrong.sock"))))
             assert reply["actions"] == [{"action": action, "role": "lead"}], reply
             instance, = reply["instances"]
@@ -37,6 +89,10 @@ def verify_session(hc, helper, repo, shell, owner):
             identity = (t["address"], t["labels"]["crew.core"])
             assert seen is None or seen == identity
             seen = identity
+        original = path.read_bytes()
+        call("save", revision=call("inspect")["revision"], draft=dict(writer="lead", roles=[
+            dict(name="lead", original="lead", prompt="Changed instructions")]), fail="Close the terminal")
+        assert original == path.read_bytes()
         return seen
     finally:
         run([hc, "server", "stop"])
@@ -51,10 +107,9 @@ def main():
         base = Path(temp).resolve()
         repo = base / "repo"
         subprocess.run(["git", "init", "-q", str(repo)], check=True)
-        (repo / ".herdr").mkdir()
-        (repo / ".herdr/crew.toml").write_text(
-            'version=1\n[workspace]\nlabel="smoke"\n[board]\ntab="status"\nwriter="lead"\n'
-            '[[roles]]\nname="lead"\nprompt="Test recovery."\n')
+        subprocess.run(["git", "-C", repo, "-c", "user.name=Test", "-c", "user.email=test@example.org",
+                        "commit", "-q", "--allow-empty", "-m", "Fixture"], check=True)
+        subprocess.run(["git", "-C", repo, "worktree", "add", "-q", "--detach", base / "linked"], check=True)
         claude = base / "claude"
         claude.write_text("#!/bin/sh\nprintf '\\033]7501;state=idle:app=claude-code\\033\\\\'\nexec /bin/sleep 120\n")
         claude.chmod(0o755)

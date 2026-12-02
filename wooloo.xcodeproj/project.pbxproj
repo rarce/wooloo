@@ -55,6 +55,7 @@
 		C3000000000000000000E307 /* HerdrCoreSupport.swift in Sources */ = {isa = PBXBuildFile; fileRef = C3000000000000000000E308 /* HerdrCoreSupport.swift */; };
 		C3000000000000000000E305 /* CoreSessionBackend.swift in Sources */ = {isa = PBXBuildFile; fileRef = C3000000000000000000E306 /* CoreSessionBackend.swift */; };
 		A12000000000000000000210 /* WoolooCrew.swift in Sources */ = {isa = PBXBuildFile; fileRef = A12000000000000000000211 /* WoolooCrew.swift */; };
+		A12000000000000000000212 /* CrewSpaceView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A12000000000000000000213 /* CrewSpaceView.swift */; };
 		C3000000000000000000E303 /* CoreConnection.swift in Sources */ = {isa = PBXBuildFile; fileRef = C3000000000000000000E304 /* CoreConnection.swift */; };
 		C3000000000000000000E301 /* CoreProtocol.swift in Sources */ = {isa = PBXBuildFile; fileRef = C3000000000000000000E302 /* CoreProtocol.swift */; };
 		C3000000000000000000E209 /* TerminalSurfaceConnection.swift in Sources */ = {isa = PBXBuildFile; fileRef = C3000000000000000000E20A /* TerminalSurfaceConnection.swift */; };
@@ -261,6 +262,7 @@
 		C3000000000000000000E308 /* HerdrCoreSupport.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HerdrCoreSupport.swift; sourceTree = "<group>"; };
 		C3000000000000000000E306 /* CoreSessionBackend.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CoreSessionBackend.swift; sourceTree = "<group>"; };
 		A12000000000000000000211 /* WoolooCrew.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WoolooCrew.swift; sourceTree = "<group>"; };
+		A12000000000000000000213 /* CrewSpaceView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CrewSpaceView.swift; sourceTree = "<group>"; };
 		C3000000000000000000E304 /* CoreConnection.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CoreConnection.swift; sourceTree = "<group>"; };
 		C3000000000000000000E302 /* CoreProtocol.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CoreProtocol.swift; sourceTree = "<group>"; };
 		C3000000000000000000E20A /* TerminalSurfaceConnection.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TerminalSurfaceConnection.swift; sourceTree = "<group>"; };
@@ -438,6 +440,7 @@
 				C3000000000000000000E308 /* HerdrCoreSupport.swift */,
 				C3000000000000000000E306 /* CoreSessionBackend.swift */,
 				A12000000000000000000211 /* WoolooCrew.swift */,
+				A12000000000000000000213 /* CrewSpaceView.swift */,
 				C3000000000000000000E304 /* CoreConnection.swift */,
 				C3000000000000000000E302 /* CoreProtocol.swift */,
 				C3000000000000000000E20A /* TerminalSurfaceConnection.swift */,
@@ -637,6 +640,7 @@
 				A1000000000000000000000B /* Frameworks */,
 				A1000000000000000000000C /* Resources */,
 				A1000000000000000000B105 /* Bundle Herdr */,
+				A1000000000000000000B211 /* Build Crew */,
 			);
 			buildRules = (
 			);
@@ -752,6 +756,17 @@
 			shellPath = /bin/sh;
 			shellScript = "sh \"$SRCROOT/scripts/bundle-herdr.sh\"";
 		};
+		A1000000000000000000B211 /* Build Crew */ = {
+			isa = PBXShellScriptBuildPhase;
+			buildActionMask = 2147483647;
+			files = ();
+			inputPaths = ("$(SRCROOT)/scripts/build-crew.sh", "$(SRCROOT)/Vendor/herdr-crew/wooloo-v1.patch", "$(SRCROOT)/Vendor/herdr-crew/wooloo.rs", "$(SRCROOT)/Vendor/herdr-crew/wooloo_edit.rs");
+			name = "Build Crew";
+			outputPaths = ("$(TARGET_BUILD_DIR)/$(CONTENTS_FOLDER_PATH)/Helpers/herdr-crew");
+			runOnlyForDeploymentPostprocessing = 0;
+			shellPath = /bin/sh;
+			shellScript = "export PATH=\"$HOME/.cargo/bin:/opt/homebrew/bin:/usr/local/bin:$PATH\"\n\"$SRCROOT/scripts/build-crew.sh\" \"$TARGET_BUILD_DIR/$CONTENTS_FOLDER_PATH/Helpers\"";
+		};
 /* End PBXShellScriptBuildPhase section */
 
 /* Begin PBXSourcesBuildPhase section */
@@ -777,6 +792,7 @@
 				C3000000000000000000E307 /* HerdrCoreSupport.swift in Sources */,
 				C3000000000000000000E305 /* CoreSessionBackend.swift in Sources */,
 				A12000000000000000000210 /* WoolooCrew.swift in Sources */,
+				A12000000000000000000212 /* CrewSpaceView.swift in Sources */,
 				C3000000000000000000E303 /* CoreConnection.swift in Sources */,
 				C3000000000000000000E301 /* CoreProtocol.swift in Sources */,
 				C3000000000000000000E209 /* TerminalSurfaceConnection.swift in Sources */,
