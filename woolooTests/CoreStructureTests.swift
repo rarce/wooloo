@@ -86,6 +86,36 @@ final class CoreStructureTests: XCTestCase {
         XCTAssertEqual(CoreStructure.decode(core.documents["wooloo"]?.value)?.crewSpaces["crew-project"], "s1")
     }
 
+    func testCrewPreviewUsesTheSelectedConnectionAndPinnedHelper() async throws {
+        let core = FakeCore()
+        let backend = CoreSessionBackend(target: .local(hc: "/selected/hc", session: "second"),
+                                         makeTransport: { _ in core.connect() })
+        _ = try backend.connection()
+        defer { backend.disconnect() }
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let helper = folder.appendingPathComponent("crew helper")
+        let script = """
+        #!/bin/sh
+        [ "$1" = wooloo-v1 ] && [ "$HC_SESSION" = second ] && [ "$CREW_HC_BIN" = /selected/hc ] || exit 2
+        cat > "$0.request"
+        echo '{"version":1,"root":"/main","crew":"crew-test","supported":true,"roles":[],"actions":[],"warnings":[],"instances":[]}'
+        """
+        try script.write(to: helper, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: helper.path)
+        let result = try await backend.crew(.plan, root: "/linked/worktree", space: "s2", helper: helper)
+        XCTAssertEqual(result.crew, "crew-test")
+        let data = try Data(contentsOf: URL(fileURLWithPath: helper.path + ".request"))
+        let input = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        XCTAssertEqual(input["operation"] as? String, "plan")
+        XCTAssertEqual(input["space"] as? String, "s2")
+        XCTAssertEqual(input["root"] as? String, "/main")
+        XCTAssertEqual(core.callsTo("terminal.list").last?.params["labels"] as? [String: String],
+                       ["herdr.space": "crew-test"])
+        XCTAssertTrue(core.callsTo("doc.set").isEmpty)
+    }
+
     func testDisconnectedCrewPreviewCannotStartCore() async {
         let backend = CoreSessionBackend(target: .local(hc: "/unused", session: "isolated"), makeTransport: { _ in
             XCTFail("Preview opened a transport")

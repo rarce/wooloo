@@ -1,5 +1,5 @@
 diff --git a/src/hc.rs b/src/hc.rs
-index 33f9d8f..6a6ad3d 100644
+index 33f9d8f..b667d0b 100644
 --- a/src/hc.rs
 +++ b/src/hc.rs
 @@ -52,6 +52,7 @@ const READY_WAIT: Duration = Duration::from_secs(60);
@@ -72,6 +72,20 @@ index 33f9d8f..6a6ad3d 100644
      let mut tabs: Vec<Tab> = Vec::new();
      let mut panes = Vec::new();
      let mut agents = Vec::new();
+@@ -573,7 +595,12 @@ impl Hc {
+         let mut seen = false;
+         loop {
+             let t = self.terminal(s.pane).map_err(fail)?;
+-            if let Some(state) = fresh_status(&t, &before) {
++            // OSC status may arrive before core refreshes the foreground sample. An
++            // immediate embedded retry would then try to resume an already running agent.
++            let foreground_confirmed = t["foreground"]["pid"].is_u64() && !shell_in_front(&t);
++            if let Some(state) = fresh_status(&t, &before)
++                && (self.wooloo_space.is_none() || foreground_confirmed)
++            {
+                 return Ok(Launch::Reported(!matches!(
+                     state,
+                     "idle" | "done" | "working"
 diff --git a/src/herdr.rs b/src/herdr.rs
 index b54ad14..0086034 100644
 --- a/src/herdr.rs
@@ -207,10 +221,10 @@ index ef93878..088ff2e 100644
      match board_tab {
          None if s.restored => {
 diff --git a/tests/hc.rs b/tests/hc.rs
-index 98ee2b2..9dd6437 100644
+index 98ee2b2..02bd4ed 100644
 --- a/tests/hc.rs
 +++ b/tests/hc.rs
-@@ -787,3 +787,63 @@ fn agy_roles_get_their_prompt_and_resume_their_conversation() {
+@@ -787,3 +787,64 @@ fn agy_roles_get_their_prompt_and_resume_their_conversation() {
      assert!(!resume.contains("--prompt-interactive"), "{resume}");
      assert!(ok(&f.run(&["up"])).contains("nothing to do"));
  }
@@ -224,6 +238,7 @@ index 98ee2b2..9dd6437 100644
 +        let mut child = f
 +            .crew(&["wooloo-v1"])
 +            .env("HC_SESSION", "isolated")
++            .env("CREW_TEST_HC_STALE_SHELL_READS", "4")
 +            .stdin(Stdio::piped())
 +            .stdout(Stdio::piped())
 +            .stderr(Stdio::piped())
@@ -274,3 +289,27 @@ index 98ee2b2..9dd6437 100644
 +    }
 +    assert!(f.repo.join(".herdr/status.json").exists());
 +}
+diff --git a/tests/support/hc.py b/tests/support/hc.py
+index 372c3ab..a2b1611 100644
+--- a/tests/support/hc.py
++++ b/tests/support/hc.py
+@@ -137,6 +137,11 @@ def main():
+         print(json.dumps({"terminals": [{"address": t["address"], "state": t["state"]} for t in live]}))
+     elif cmd == "get":
+         t = find(state, rest[0])
++        if t.get("stale_shell_reads", 0):
++            t["stale_shell_reads"] -= 1
++            save(state)
++            print(json.dumps(dict(t, foreground={"pid": t["pid"]})))
++            return
+         print(json.dumps(t))
+         if t["foreground"].pop("exits", False):
+             t["foreground"] = {"pid": t["pid"], "argv": t["argv"], "name": os.path.basename(t["argv"][0])}
+@@ -175,6 +180,7 @@ def main():
+                 state["clock"] = state.get("clock", 0) + 1
+                 t["status"] = {"app": app, "state": os.environ.get("CREW_TEST_HC_READY", "idle")}
+                 t["status_ms"] = state["clock"]
++                t["stale_shell_reads"] = int(os.environ.get("CREW_TEST_HC_STALE_SHELL_READS", "0"))
+         save(state)
+         print(json.dumps({"started": True}))
+     elif cmd == "wait":

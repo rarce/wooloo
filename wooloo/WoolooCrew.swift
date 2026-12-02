@@ -48,15 +48,15 @@ extension CoreSessionBackend {
             }
             if operation == .inspect { return try request(.inspect) }
             let connection = try self.connectedCrewSession()
+            let manifest = try request(.inspect)
             if operation == .plan {
-                let data = try connection.callRaw("terminal.list")
+                let data = try connection.callRaw("terminal.list", ["labels": ["herdr.space": manifest.crew]])
                 let rpc = try JSONSerialization.jsonObject(with: data) as? [String: Any]
                 guard let result = rpc?["result"] as? [String: Any], let terminals = result["terminals"] as? [Any] else {
                     throw WorkspaceFileError.message("The core did not return its terminals.")
                 }
-                return try request(.plan, terminals: terminals)
+                return try request(.plan, project: manifest.root, terminals: terminals)
             }
-            let manifest = try request(.inspect)
             guard manifest.supported else { throw WorkspaceFileError.message("Crew requires Claude roles and JSON memory.") }
             try self.mutate { structure, terminals in
                 try structure.claimCrew(manifest.crew, in: space, terminals: terminals)
