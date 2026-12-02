@@ -23,3 +23,11 @@ Wooloo launches each Claude conversation with a native name formed from the role
 When the native channel is confirmed unavailable before submission, pass the message on stdin to the same helper with `--root /absolute/project wooloo-send ROLE TOKEN`. A missing tool can also be a permission restriction. Stop on a refusal, held request, ambiguous identity or unresolved permission. The helper reports `submitted` with a message ID when core accepts the frame. On `uncertain`, verify receipt before repeating via either transport. Identical recent submissions to the same instance are suppressed.
 
 Role terminals created by an earlier Wooloo build need to be recreated to acquire the sender binding and native session name.
+
+## Install the Claude skill
+
+Open **Manage Crew… → Crew Skill…** in the local Space. Review the proposed content or line changes and choose **Install** or **Replace Reviewed Copy**. The helper writes `.claude/skills/wooloo-crew/SKILL.md` in the main checkout. If the file changed after review, reopen the comparison.
+
+Use `/wooloo-crew` in a launched role. When the project skill exists, Wooloo passes the main checkout as a Claude `--add-dir` to linked-worktree roles on launch or recovery. This gives Claude access to the main checkout, including its project skills and the shared board. Worktrees can predate installation or be created from a commit without the skill. For an already running worktree session, relaunch Claude to pick up the additional directory. See [Claude Code skill locations](https://code.claude.com/docs/en/skills).
+
+Each startup prompt names the role, board writer, absolute board path, main checkout and helper command. Wooloo stores the corresponding executable under Application Support by content digest so existing prompts keep working when the window closes or the app is moved or updated.

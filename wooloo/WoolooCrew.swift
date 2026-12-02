@@ -1,6 +1,7 @@
+import CryptoKit
 import Foundation
 
-enum CrewOperation: String, Sendable { case inspect, save, plan, start, board }
+enum CrewOperation: String, Sendable { case inspect, save, plan, start, board, skill, installSkill = "installskill" }
 
 struct CrewReply: Decodable, Sendable {
     struct Role: Decodable, Sendable {
@@ -18,6 +19,12 @@ struct CrewReply: Decodable, Sendable {
         let address: String
         let session: String?
     }
+    struct Skill: Decodable, Sendable {
+        let existing: String?
+        let template: String
+        let revision: String
+    }
+    let skill: Skill?
     let board: CrewBoard?
     let instances: [Instance]
     let exists: Bool?
@@ -62,6 +69,25 @@ struct CrewDraft: Equatable, Sendable {
     }
 }
 
+enum CrewRuntime {
+    /// Prompts retain the exact executable they were generated with across app moves and updates.
+    static func executable(from bundleHelper: URL, in support: URL) throws -> URL {
+        let manager = FileManager.default
+        let bytes = try Data(contentsOf: bundleHelper, options: .mappedIfSafe)
+        let digest = SHA256.hash(data: bytes).map { String(format: "%02x", $0) }.joined()
+        let directory = support.appendingPathComponent("runtime/crew").appendingPathComponent(digest)
+        try manager.createDirectory(at: directory, withIntermediateDirectories: true)
+        let destination = directory.appendingPathComponent("herdr-crew")
+        if manager.isExecutableFile(atPath: destination.path) { return destination }
+        let staging = directory.appendingPathComponent(UUID().uuidString)
+        defer { try? manager.removeItem(at: staging) }
+        try manager.copyItem(at: bundleHelper, to: staging)
+        do { try manager.moveItem(at: staging, to: destination) }
+        catch { if !manager.isExecutableFile(atPath: destination.path) { throw error } }
+        return destination
+    }
+}
+
 extension CoreSessionBackend {
     /// Phase 1 entry point for the Space controls. The caller supplies the pinned helper.
     func crew(_ operation: CrewOperation, root: String, space: String, helper: URL, draft: CrewDraft? = nil,
@@ -71,6 +97,8 @@ extension CoreSessionBackend {
                   self.target.arguments.prefix(2) == ["connect", "--session"] else {
                 throw WorkspaceFileError.message("Crew requires a local core connection.")
             }
+            let helper = try (operation == .plan || operation == .start)
+                ? CrewRuntime.executable(from: helper, in: HerdrRuntimePaths.supportRoot) : helper
             let session = self.target.arguments[2]
             let environment = ["CREW_HC_BIN": self.target.executable, "HC_SESSION": session]
             func request(_ operation: CrewOperation, project: String? = nil, terminals: [Any] = []) throws -> CrewReply {
@@ -87,7 +115,7 @@ extension CoreSessionBackend {
                 guard result.version == 1 else { throw WorkspaceFileError.message("Unsupported Crew protocol.") }
                 return result
             }
-            if operation == .inspect || operation == .board { return try request(operation) }
+            if [.inspect, .board, .skill, .installSkill].contains(operation) { return try request(operation) }
             let connection = try self.connectedCrewSession()
             if operation == .save { return try request(.save) }
             let manifest = try request(.inspect)

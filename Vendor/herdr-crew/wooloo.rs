@@ -4,6 +4,8 @@
 pub(crate) mod edit;
 #[path = "wooloo_messaging.rs"]
 pub(crate) mod messaging;
+#[path = "wooloo_skill.rs"]
+pub(crate) mod skill;
 use super::*;
 use serde::Deserialize;
 use serde_json::json;
@@ -12,6 +14,8 @@ use serde_json::json;
 #[serde(rename_all = "lowercase")]
 enum Operation {
     Inspect,
+    Skill,
+    InstallSkill,
     Board,
     Save,
     Plan,
@@ -53,6 +57,19 @@ pub fn run() -> Result<(), Fail> {
         println!(
             "{}",
             json!({"version":1,"root":root,"crew":space,"supported":true,"roles":[],"instances":[],"actions":[],"warnings":[],"board":board})
+        );
+        return Ok(());
+    }
+    if matches!(req.operation, Operation::Skill | Operation::InstallSkill) {
+        let install = req.operation == Operation::InstallSkill;
+        let _lock = install
+            .then(|| edit::lock(&root))
+            .transpose()
+            .map_err(Fail::run)?;
+        let info = skill::manage(&root, install, req.revision.as_deref()).map_err(Fail::run)?;
+        println!(
+            "{}",
+            json!({"version":1,"root":root,"crew":space,"supported":true,"roles":[],"instances":[],"actions":[],"warnings":[],"skill":info})
         );
         return Ok(());
     }

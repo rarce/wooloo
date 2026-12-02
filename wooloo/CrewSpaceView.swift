@@ -19,6 +19,7 @@ struct CrewSpaceView: View {
     @State private var draft: CrewDraft?
     @State private var selected: UUID?
     @State private var preview: CrewReply?
+    @State private var skill: CrewReply.Skill?
     @State private var busy = false
     @State private var message: String?
     @State private var confirmation: DiscardAction?
@@ -120,6 +121,7 @@ struct CrewSpaceView: View {
                         Button(manifest?.exists == false ? "Create Crew" : "Save Changes") { perform(.save) }
                             .disabled(draft?.roles.isEmpty != false)
                     } else {
+                        Button("Crew Skill…") { perform(.skill) }
                         Button("Preview") { perform(.plan) }
                         Button("Start or Recover") { perform(.start) }.disabled(preview?.preview == nil)
                     }
@@ -130,6 +132,29 @@ struct CrewSpaceView: View {
         .disabled(busy)
         .interactiveDismissDisabled(dirty || busy)
         .task { await run(.inspect) }
+        .sheet(isPresented: Binding(get: { skill != nil }, set: { if !$0 { skill = nil } })) {
+            if let skill {
+                VStack(alignment: .leading, spacing: 12) {
+                    Text("Install Wooloo Crew Skill").font(.title2.bold())
+                    Text("Installs in the main checkout. On launch, Claude roles in linked worktrees receive the main checkout as an additional working directory.")
+                    if skill.existing == skill.template {
+                        Label("Installed and up to date", systemImage: "checkmark.circle")
+                    } else {
+                        Text(skill.existing == nil ? "New skill" : "Changes to the installed skill").font(.headline)
+                        ScrollView([.horizontal, .vertical]) {
+                            Text(Self.skillDiff(skill)).font(.system(.caption, design: .monospaced)).textSelection(.enabled)
+                        }
+                    }
+                    HStack {
+                        Spacer()
+                        Button("Close") { self.skill = nil }
+                        if skill.existing != skill.template {
+                            Button(skill.existing == nil ? "Install" : "Replace Reviewed Copy") { perform(.installSkill) }
+                        }
+                    }
+                }.padding().frame(width: 640, height: 420).disabled(busy)
+            }
+        }
         .onChange(of: draft) { _, _ in preview = nil }
         .alert("Discard unsaved role changes?", isPresented: Binding(get: { confirmation != nil }, set: { if !$0 { confirmation = nil } }), presenting: confirmation) { action in
             Button("Cancel", role: .cancel) {}
@@ -137,6 +162,27 @@ struct CrewSpaceView: View {
                 if action == .reload { perform(.inspect) } else { dismiss() }
             }
         }
+    }
+
+    static func skillDiff(_ skill: CrewReply.Skill) -> String {
+        let before = (skill.existing ?? "").components(separatedBy: "\n")
+        let after = skill.template.components(separatedBy: "\n")
+        guard skill.existing != nil else { return skill.template }
+        let diff = after.difference(from: before)
+        var removed = Set<Int>(), added = Set<Int>()
+        for change in diff {
+            switch change {
+            case let .remove(index, _, _): removed.insert(index)
+            case let .insert(index, _, _): added.insert(index)
+            }
+        }
+        var i = 0, j = 0, lines = [String]()
+        while i < before.count || j < after.count {
+            if removed.contains(i) { lines.append("- " + before[i]); i += 1 }
+            else if added.contains(j) { lines.append("+ " + after[j]); j += 1 }
+            else { lines.append("  " + after[j]); i += 1; j += 1 }
+        }
+        return lines.joined(separator: "\n")
     }
 
     private func discard(_ action: DiscardAction) {
@@ -179,8 +225,11 @@ struct CrewSpaceView: View {
         message = nil
         defer { busy = false }
         do {
-            let result = try await request(operation, operation == .save ? draft : nil, manifest?.revision, preview?.preview)
-            if operation == .inspect || operation == .save {
+            let result = try await request(operation, operation == .save ? draft : nil, operation == .installSkill ? skill?.revision : manifest?.revision, preview?.preview)
+            if operation == .skill || operation == .installSkill {
+                skill = result.skill
+                preview = nil
+            } else if operation == .inspect || operation == .save {
                 let newDraft = CrewDraft(reply: result)
                 draft = newDraft
                 saved = newDraft
@@ -194,6 +243,7 @@ struct CrewSpaceView: View {
                 preview = result
             }
         } catch {
+            skill = nil
             preview = nil
             message = error.localizedDescription
         }

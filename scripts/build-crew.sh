@@ -13,7 +13,8 @@ git -C "$src" init -q
 git -C "$src" fetch --quiet --depth=1 "${CREW_SOURCE_REPOSITORY:-https://github.com/rarce/herdr-crew.git}" "$revision"
 git -C "$src" checkout -q --detach FETCH_HEAD
 git -C "$src" apply "$root/Vendor/herdr-crew/wooloo-v1.patch"
-cp "$root/Vendor/herdr-crew/"wooloo{,_edit,_messaging}.rs "$src/src/"
+cp "$root/Vendor/herdr-crew/"wooloo{,_edit,_messaging,_skill}.rs "$src/src/"
+cp "$root/Vendor/herdr-crew/skills/wooloo-crew/SKILL.md" "$src/src/wooloo-crew-SKILL.md"
 if [[ ${2:-} == --test ]]; then
     cargo test --locked --manifest-path "$src/Cargo.toml"
 fi

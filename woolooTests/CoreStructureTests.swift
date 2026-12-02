@@ -4,6 +4,37 @@ import XCTest
 /// wooloo's arrangement of herdr-core terminals: the `wooloo` document, reconciliation with the
 /// terminals Core reports, pane trees and their layout.
 final class CoreStructureTests: XCTestCase {
+    func testCrewRuntimeKeepsLaunchedVersionsExecutableAcrossBundleMovesAndUpdates() throws {
+        let fm = FileManager.default
+        let temp = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? fm.removeItem(at: temp) }
+        try fm.createDirectory(at: temp, withIntermediateDirectories: true)
+        let bundled = temp.appendingPathComponent("Original Helper")
+        let moved = temp.appendingPathComponent("Moved Helper")
+        let support = temp.appendingPathComponent("Application Support")
+        func write(_ value: String, to file: URL) throws {
+            try Data("#!/bin/sh\necho \(value)\n".utf8).write(to: file)
+            try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: file.path)
+        }
+        try write("first", to: bundled)
+        let first = try CrewRuntime.executable(from: bundled, in: support)
+        try fm.moveItem(at: bundled, to: moved)
+        XCTAssertEqual(try CrewRuntime.executable(from: moved, in: support), first)
+        try write("second", to: moved)
+        let second = try CrewRuntime.executable(from: moved, in: support)
+        try fm.removeItem(at: moved)
+        for (path, expected) in [(first, "first"), (second, "second")] {
+            let data = try WorkspaceFiles.run(path.path, [], environment: ["PATH": "/nonexistent"], limit: 1024, timeout: 5)
+            XCTAssertEqual(String(decoding: data, as: UTF8.self), expected + "\n")
+        }
+    }
+
+    @MainActor
+    func testSkillReviewShowsBothRemovedAndAddedLines() {
+        let copy = CrewReply.Skill(existing: "same\ncustom\nend", template: "same\nupdated\nend", revision: "test")
+        XCTAssertEqual(CrewSpaceView.skillDiff(copy), "  same\n- custom\n+ updated\n  end")
+    }
+
     private typealias Node = CoreStructure.Node
 
     private func terminal(_ address: String, space: String? = nil, state: String = "live") -> CoreTerminal {
