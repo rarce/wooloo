@@ -1,0 +1,13 @@
+# Wooloo Crew engine
+
+Build the helper with `scripts/build-crew.sh /path/to/output`. Add `--test` as a second argument to run the Rust suite against the patched sources. The script fetches the exact upstream revision, applies the local core adapter changes and compiles with its Cargo.lock. For an offline checkout set `CREW_SOURCE_REPOSITORY` to a local clone containing that commit.
+
+The local changes live on the Wooloo feature branch so that integration can be tested before the combined release. The app bundle and skill installation are tracked in #215 and #214 respectively.
+
+## Protocol
+
+The Space controller calls `CoreSessionBackend.crew(_:root:space:helper:)`. The helper reads a single v1 JSON request on stdin with the command `wooloo-v1`. A successful reply on stdout contains the canonical root, crew identity, supported flag, declared roles, per-role actions, warnings and observed terminal instances. Execution errors exit with a diagnostic on stderr. A failed start may already have created terminals. Inspect or plan again before retrying.
+
+Inspection reads the manifest. A preview receives terminal records from the already-open connection, so an unavailable endpoint fails in Swift without invoking hc. Start takes the project lock, reads the current configuration and live core state, and reuses the Rust planner. The core document records the crew-to-Space association before the first terminal is launched. The layout gives an explicit user move precedence over automatic placement.
+
+The client supports local core connections and the engine starts Claude roles with JSON memory. Smoke-test using a disposable Git repository and unique HC_SESSION per server.
