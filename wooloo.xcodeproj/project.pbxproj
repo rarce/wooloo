@@ -56,6 +56,7 @@
 		C3000000000000000000E305 /* CoreSessionBackend.swift in Sources */ = {isa = PBXBuildFile; fileRef = C3000000000000000000E306 /* CoreSessionBackend.swift */; };
 		A12000000000000000000210 /* WoolooCrew.swift in Sources */ = {isa = PBXBuildFile; fileRef = A12000000000000000000211 /* WoolooCrew.swift */; };
 		A12000000000000000000212 /* CrewSpaceView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A12000000000000000000213 /* CrewSpaceView.swift */; };
+		A13200000000000000000212 /* CrewBoardView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A13200000000000000000213 /* CrewBoardView.swift */; };
 		C3000000000000000000E303 /* CoreConnection.swift in Sources */ = {isa = PBXBuildFile; fileRef = C3000000000000000000E304 /* CoreConnection.swift */; };
 		C3000000000000000000E301 /* CoreProtocol.swift in Sources */ = {isa = PBXBuildFile; fileRef = C3000000000000000000E302 /* CoreProtocol.swift */; };
 		C3000000000000000000E209 /* TerminalSurfaceConnection.swift in Sources */ = {isa = PBXBuildFile; fileRef = C3000000000000000000E20A /* TerminalSurfaceConnection.swift */; };
@@ -263,6 +264,7 @@
 		C3000000000000000000E306 /* CoreSessionBackend.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CoreSessionBackend.swift; sourceTree = "<group>"; };
 		A12000000000000000000211 /* WoolooCrew.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WoolooCrew.swift; sourceTree = "<group>"; };
 		A12000000000000000000213 /* CrewSpaceView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CrewSpaceView.swift; sourceTree = "<group>"; };
+		A13200000000000000000213 /* CrewBoardView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CrewBoardView.swift; sourceTree = "<group>"; };
 		C3000000000000000000E304 /* CoreConnection.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CoreConnection.swift; sourceTree = "<group>"; };
 		C3000000000000000000E302 /* CoreProtocol.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CoreProtocol.swift; sourceTree = "<group>"; };
 		C3000000000000000000E20A /* TerminalSurfaceConnection.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TerminalSurfaceConnection.swift; sourceTree = "<group>"; };
@@ -441,6 +443,7 @@
 				C3000000000000000000E306 /* CoreSessionBackend.swift */,
 				A12000000000000000000211 /* WoolooCrew.swift */,
 				A12000000000000000000213 /* CrewSpaceView.swift */,
+				A13200000000000000000213 /* CrewBoardView.swift */,
 				C3000000000000000000E304 /* CoreConnection.swift */,
 				C3000000000000000000E302 /* CoreProtocol.swift */,
 				C3000000000000000000E20A /* TerminalSurfaceConnection.swift */,
@@ -793,6 +796,7 @@
 				C3000000000000000000E305 /* CoreSessionBackend.swift in Sources */,
 				A12000000000000000000210 /* WoolooCrew.swift in Sources */,
 				A12000000000000000000212 /* CrewSpaceView.swift in Sources */,
+				A13200000000000000000212 /* CrewBoardView.swift in Sources */,
 				C3000000000000000000E303 /* CoreConnection.swift in Sources */,
 				C3000000000000000000E301 /* CoreProtocol.swift in Sources */,
 				C3000000000000000000E209 /* TerminalSurfaceConnection.swift in Sources */,

@@ -75,6 +75,9 @@ pub fn render(root: &Path, old: Option<&str>, draft: &Draft) -> Result<(Config, 
     } else {
         let mut doc = DocumentMut::new();
         doc["version"] = value(1);
+        doc["start_message"] = value(
+            "Confirm your role in one line and wait for an explicit task before changing files.",
+        );
         doc["workspace"] = Item::Table(Table::new());
         doc["board"] = Item::Table(Table::new());
         doc["workspace"]["label"] =

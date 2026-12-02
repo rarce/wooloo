@@ -47,6 +47,7 @@ private struct DestinationContentView: View {
     @StateObject private var window = ContentWindowModel()
     @StateObject private var chrome = IntegratedWindowChrome()
     @State private var tabContentWidth: CGFloat = 0
+    @State private var boardSpace: CrewSpace?
     @State private var crewSpace: CrewSpace?
     @State private var hoveredTabID: String?
     @StateObject private var shortcutStore = HerdrShortcutStore()
@@ -286,7 +287,10 @@ private struct DestinationContentView: View {
                 return true
             })
         }
-        .onChange(of: herdr.contextID) { _, _ in crewSpace = nil }
+        .sheet(item: $boardSpace) { space in
+            CrewBoardView(space: space).id(space.id)
+        }
+        .onChange(of: herdr.contextID) { _, _ in crewSpace = nil; boardSpace = nil }
         .sheet(isPresented: $window.showsSessionPicker) {
             HerdrConnectionsView(destinations: destinations, documents: documentStore,
                 catalog: catalog, runtime: runtime, closeConnection: removeConnection)
@@ -1510,6 +1514,9 @@ private struct DestinationContentView: View {
             herdr.createTab()
         }
         if let root, herdr.isConnected, herdr.machine == nil, let backend = herdr.backend as? CoreSessionBackend {
+            Button("Crew Board…", systemImage: "list.bullet.rectangle") {
+                boardSpace = CrewSpace(id: workspace.id, label: workspace.label, root: root, context: herdr.contextID, backend: backend)
+            }
             Button("Manage Crew…", systemImage: "person.3") {
                 crewSpace = CrewSpace(id: workspace.id, label: workspace.label, root: root, context: herdr.contextID, backend: backend)
             }

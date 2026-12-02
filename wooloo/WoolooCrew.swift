@@ -1,6 +1,6 @@
 import Foundation
 
-enum CrewOperation: String, Sendable { case inspect, save, plan, start }
+enum CrewOperation: String, Sendable { case inspect, save, plan, start, board }
 
 struct CrewReply: Decodable, Sendable {
     struct Role: Decodable, Sendable {
@@ -18,6 +18,7 @@ struct CrewReply: Decodable, Sendable {
         let address: String
         let session: String?
     }
+    let board: CrewBoard?
     let instances: [Instance]
     let exists: Bool?
     let revision: String?
@@ -86,7 +87,7 @@ extension CoreSessionBackend {
                 guard result.version == 1 else { throw WorkspaceFileError.message("Unsupported Crew protocol.") }
                 return result
             }
-            if operation == .inspect { return try request(.inspect) }
+            if operation == .inspect || operation == .board { return try request(operation) }
             let connection = try self.connectedCrewSession()
             if operation == .save { return try request(.save) }
             let manifest = try request(.inspect)

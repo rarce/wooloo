@@ -10,6 +10,98 @@ final class CoreStructureTests: XCTestCase {
         CoreTerminal(address: address, labels: space.map { [CoreStructure.spaceLabel: $0] } ?? [:], state: state)
     }
 
+    @MainActor
+    func testCrewBoardWatchesAtomicReplacementsAndKeepsLastValidRead() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let folder = root.appendingPathComponent("tasks")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        _ = try await BlockingWork.run { try WorkspaceFiles.run("/usr/bin/git", ["-C", root.path, "init", "-q"], limit: 4096) }
+        let configuration = root.appendingPathComponent(".herdr")
+        try FileManager.default.createDirectory(at: configuration, withIntermediateDirectories: true)
+        let manifest = configuration.appendingPathComponent("crew.toml")
+        let definition = """
+        version=1
+        [workspace]
+        label="fixture"
+        [board]
+        writer="lead"
+        tab="status"
+        file="tasks/current.json"
+        [[roles]]
+        name="lead"
+        prompt="Coordinate."
+        """
+        let board = folder.appendingPathComponent("current.json")
+        let content = #"{"version":1,"updatedAt":"2026-10-01T12:00:00Z","updatedBy":"lead","sessions":[{"role":"lead","state":"working","now":"Review","next":["Ship"]}],"owner":{"urgent":["Approve"],"beforeMain":[],"optional":[]},"recent":[]}"#
+        let model = CrewBoardModel()
+        defer { model.stop() }
+        let backend = CoreSessionBackend(target: .local(hc: "/unused", session: "board-test"))
+        let helper = Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/herdr-crew")
+        func wait(_ condition: () -> Bool) async throws {
+            let deadline = Date().addingTimeInterval(15)
+            while !condition() && Date() < deadline { try await Task.sleep(for: .milliseconds(50)) }
+            XCTAssertTrue(condition(), model.message ?? "Timed out waiting for board")
+        }
+        model.start { try await backend.crew(.board, root: root.path, space: "fixture", helper: helper) }
+        try await wait { model.board?.state == .noManifest }
+        try FileManager.default.createDirectory(at: board, withIntermediateDirectories: false)
+        try definition.write(to: manifest, atomically: true, encoding: .utf8)
+        try await wait { model.message?.contains("must be a regular file") == true }
+        try FileManager.default.removeItem(at: board)
+        try await wait { model.board?.state == .missing }
+        try content.write(to: board, atomically: true, encoding: .utf8)
+        try await wait { model.board?.content?.sessions.first?.now == "Review" }
+        XCTAssertEqual(model.board?.content?.owner.urgent, ["Approve"])
+        let timestamp = model.lastRead
+        try content.replacingOccurrences(of: #""updatedBy":"lead""#, with: #""updatedBy":"other""#)
+            .write(to: board, atomically: true, encoding: .utf8)
+        try await wait { model.message?.contains("updatedBy") == true }
+        XCTAssertEqual(model.lastRead, timestamp)
+        XCTAssertEqual(model.board?.content?.sessions.first?.now, "Review")
+        try Data(repeating: 32, count: 4 * 1024 * 1024 + 1).write(to: board, options: .atomic)
+        try await wait { model.message?.contains("4 MiB") == true }
+        XCTAssertEqual(model.lastRead, timestamp)
+        try "{".write(to: board, atomically: true, encoding: .utf8)
+        try await wait { model.message?.contains("line") == true }
+        try content.replacingOccurrences(of: "Review", with: "Finished").write(to: board, atomically: true, encoding: .utf8)
+        try await wait { model.message == nil && model.board?.content?.sessions.first?.now == "Finished" }
+        if try folder.resourceValues(forKeys: [.volumeSupportsCaseSensitiveNamesKey]).volumeSupportsCaseSensitiveNames == false {
+            try FileManager.default.removeItem(at: board)
+            let mixedCase = folder.appendingPathComponent("Current.json")
+            try content.write(to: mixedCase, atomically: true, encoding: .utf8)
+            try await wait { model.board?.content?.sessions.first?.now == "Review" }
+            try content.replacingOccurrences(of: "Review", with: "Replaced").write(to: mixedCase, atomically: true, encoding: .utf8)
+            try await wait { model.board?.content?.sessions.first?.now == "Replaced" }
+        }
+        try (definition + "\n[memory]\nmode='wiki'\n").write(to: manifest, atomically: true, encoding: .utf8)
+        try await wait { model.board?.state == .wiki }
+        XCTAssertNil(model.lastRead)
+    }
+
+    @MainActor
+    func testSwitchingCrewBoardsDiscardsAnOlderRead() async throws {
+        func reply(_ crew: String) throws -> CrewReply {
+            let payload: [String: Any] = ["version": 1, "root": NSTemporaryDirectory(), "crew": crew,
+                                          "supported": true, "roles": [], "warnings": [], "instances": [], "actions": [],
+                                          "board": ["state": "noManifest"]]
+            return try JSONDecoder().decode(CrewReply.self, from: JSONSerialization.data(withJSONObject: payload))
+        }
+        let old = try reply("first"), new = try reply("second")
+        let model = CrewBoardModel()
+        defer { model.stop() }
+        var delayed: CheckedContinuation<CrewReply, Never>?
+        let started = expectation(description: "First space read started")
+        model.start {
+            await withCheckedContinuation { delayed = $0; started.fulfill() }
+        }
+        await fulfillment(of: [started], timeout: 2)
+        model.start { new }
+        delayed?.resume(returning: old)
+        for _ in 0..<50 where model.crew != "second" { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertEqual(model.crew, "second")
+    }
+
     private let arranged = CoreStructure(spaces: [
         .init(id: "s1", name: "api", folder: "/src/api", tabs: [
             .init(id: "a", name: "server", root: .split(.right, ratio: 0.5, first: .terminal("t1"), second: .terminal("t2"))),

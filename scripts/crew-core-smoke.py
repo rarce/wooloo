@@ -40,6 +40,9 @@ def verify_session(hc, helper, repo, shell, owner):
             assert call("inspect", project=linked)["exists"] is False
             created = call("save", project=linked, draft=draft)
             assert Path(created["root"]) == repo
+            initial = "Confirm your role in one line and wait for an explicit task before changing files."
+            assert initial in path.read_text()
+            path.write_text(path.read_text().replace(initial, "Identify your role and wait."))
             path.write_text(path.read_text() + "\n# retained option\n[roles.codex]\nmodel='saved-model'\n")
             call("save", revision=created["revision"], draft=draft, fail="manifest changed")
             lead["original"] = "lead"
@@ -47,6 +50,7 @@ def verify_session(hc, helper, repo, shell, owner):
             revised = call("save", project=linked, revision=call("inspect")["revision"],
                            draft=dict(writer="lead", roles=[reviewer, lead]))
             assert [r["name"] for r in revised["roles"]] == ["reviewer", "lead"]
+            assert "Identify your role and wait." in path.read_text()
             assert "# retained option" in path.read_text() and "saved-model" in path.read_text()
             board = repo / ".herdr/status.json"
             board.write_text(json.dumps(dict(version=1, updatedBy="lead", updatedAt="2026-01-01",

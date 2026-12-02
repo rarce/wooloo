@@ -72,6 +72,42 @@ final class ViewSnapshotTests: XCTestCase {
         return previous
     }
 
+    func testCrewBoardDisplaysValidatedTasksAndDecisions() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let directory = root.appendingPathComponent(".herdr")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        _ = try WorkspaceFiles.run("/usr/bin/git", ["-C", root.path, "init", "-q"], limit: 4096)
+        let definition = """
+        version=1
+        [workspace]
+        label="Release review"
+        [board]
+        writer="lead"
+        tab="status"
+        [[roles]]
+        name="lead"
+        prompt="Coordinate the release."
+        """
+        try definition.write(to: directory.appendingPathComponent("crew.toml"), atomically: true, encoding: .utf8)
+        let content = #"{"version":1,"updatedAt":"2026-12-02T12:00:00Z","updatedBy":"lead","sessions":[{"role":"lead","state":"working","now":"Review the release checklist","next":["Verify the signed build"]}],"owner":{"urgent":["Approve the release window"],"beforeMain":[],"optional":[]},"recent":[{"at":"2026-12-02T11:45:00Z","text":"Build completed"}]}"#
+        try content.write(to: directory.appendingPathComponent("status.json"), atomically: true, encoding: .utf8)
+        let core = FakeCore()
+        let backend = CoreSessionBackend(target: .local(hc: "/unused", session: "fixture"), makeTransport: { _ in core.connect() })
+        _ = try backend.connection()
+        defer { backend.disconnect() }
+        let space = CrewSpace(id: "board", label: "Release review", root: root.path, context: "local", backend: backend)
+        let model = CrewBoardModel()
+        let bitmap = render(CrewBoardView(space: space, model: model), size: NSSize(width: 720, height: 660),
+                            settle: 2, ready: { model.board?.state == .ready })
+        XCTAssertEqual(model.board?.content?.sessions.first?.now, "Review the release checklist")
+        let image = try XCTUnwrap(bitmap.representation(using: .png, properties: [:]))
+        let attachment = XCTAttachment(data: image, uniformTypeIdentifier: "public.png")
+        attachment.name = "crew-board.png"
+        attachment.lifetime = .keepAlways
+        add(attachment)
+    }
+
     func testCrewManagementStates() throws {
         let root = "/workspace/example"
         let space = CrewSpace(id: "example", label: "Example project", root: root, context: "local",
