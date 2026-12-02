@@ -97,8 +97,6 @@ extension CoreSessionBackend {
                   self.target.arguments.prefix(2) == ["connect", "--session"] else {
                 throw WorkspaceFileError.message("Crew requires a local core connection.")
             }
-            let helper = try (operation == .plan || operation == .start)
-                ? CrewRuntime.executable(from: helper, in: HerdrRuntimePaths.supportRoot) : helper
             let session = self.target.arguments[2]
             let environment = ["CREW_HC_BIN": self.target.executable, "HC_SESSION": session]
             func request(_ operation: CrewOperation, project: String? = nil, terminals: [Any] = []) throws -> CrewReply {
@@ -109,7 +107,9 @@ extension CoreSessionBackend {
                 payload["preview"] = preview
                 payload["draft"] = draft?.payload
                 let input = try JSONSerialization.data(withJSONObject: payload)
-                let data = try WorkspaceFiles.run(helper.path, ["wooloo-v1"], environment: environment,
+                let executable = try (operation == .plan || operation == .start)
+                    ? CrewRuntime.executable(from: helper, in: HerdrRuntimePaths.supportRoot) : helper
+                let data = try WorkspaceFiles.run(executable.path, ["wooloo-v1"], environment: environment,
                                                   input: input, limit: 4 << 20, timeout: operation == .start ? 900 : 30)
                 let result = try JSONDecoder().decode(CrewReply.self, from: data)
                 guard result.version == 1 else { throw WorkspaceFileError.message("Unsupported Crew protocol.") }
