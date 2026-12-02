@@ -73,6 +73,23 @@ Only Release builds check for updates (`WOOLOO_UPDATES` compilation condition): 
 
 The archive and the feed are signed with an EdDSA key whose public half is `SUPublicEDKey` in `wooloo/Info.plist`. The private key is the `SPARKLE_PRIVATE_KEY` repository secret, with a copy in the maintainer's Keychain (account `wooloo`, Sparkle's `generate_keys`). Losing it means installed copies can no longer be updated; `scripts/release-appcast.sh` signs a local build with the Keychain copy to try a release without CI.
 
+### Code signing
+
+Local builds and the release workflow's build job sign ad hoc. The publish job then re-signs the app with wooloo's release certificate (`scripts/sign-release.sh`), from the innermost code outwards: Sparkle's helpers, the bundled Herdr (identifier `dev.wooloo.herdr`), then the app. macOS ties what a user grants (protected folders such as Documents or Desktop, Keychain items, notifications) to the app's designated requirement, which for an ad hoc app is the exact binary's hash and so changed with every release; with the certificate it is the bundle identifier plus the certificate, which does not change. It is a self-signed certificate, not an Apple Developer ID, so the app is still not notarized and Gatekeeper still blocks its first launch. Sparkle accepts the change of signature because it validates updates by their EdDSA signature (`SUVerifyUpdateBeforeExtraction`), not by the code signing identity.
+
+The certificate is `scripts/release-signing-certificate.pem`; its private key is the `WOOLOO_SIGNING_P12` secret (the `.p12`, base64) with `WOOLOO_SIGNING_PASSWORD`, plus the maintainer's offline copy. `sign-release.sh` refuses any other certificate. Keep it: a new certificate, even a renewal, makes macOS ask every user for access again, as the switch from ad hoc did once. It is valid until 2046. To create it (once), or to try a signed build locally:
+
+```sh
+scripts/create-signing-certificate.sh ~/wooloo-signing        # writes the .p12, its password and the .pem
+cp ~/wooloo-signing/wooloo-signing.pem scripts/release-signing-certificate.pem
+base64 -i ~/wooloo-signing/wooloo-signing.p12 | gh secret set WOOLOO_SIGNING_P12
+gh secret set WOOLOO_SIGNING_PASSWORD < ~/wooloo-signing/wooloo-signing.password
+
+WOOLOO_SIGNING_P12_FILE=~/wooloo-signing/wooloo-signing.p12 \
+WOOLOO_SIGNING_PASSWORD_FILE=~/wooloo-signing/wooloo-signing.password \
+    scripts/sign-release.sh build/DerivedData/Build/Products/Release/wooloo.app
+```
+
 ## Crash and hang reports
 
 macOS writes a crash report to `~/Library/Logs/DiagnosticReports/wooloo-*.ips`. When the app stops responding for 3 seconds, `HangWatchdog` saves a `sample` of its threads to `~/Library/Logs/wooloo/Hangs/hang-*.txt`; the main thread's stack shows where it was stuck. Both stay on the Mac until the user shares them.
