@@ -296,9 +296,10 @@ final class CoreStructureTests: XCTestCase {
         """
         try script.write(to: helper, atomically: true, encoding: .utf8)
         try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: helper.path)
-        let result = try await backend.crew(.plan, root: "/linked/worktree", space: "s2", helper: helper)
+        let result = try await backend.crew(.plan, root: "/linked/worktree", space: "s2", helper: helper, runtimeRoot: folder)
         XCTAssertEqual(result.crew, "crew-test")
-        let data = try Data(contentsOf: URL(fileURLWithPath: helper.path + ".request"))
+        let runtime = try CrewRuntime.executable(from: helper, in: folder)
+        let data = try Data(contentsOf: URL(fileURLWithPath: runtime.path + ".request"))
         let input = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
         XCTAssertEqual(input["operation"] as? String, "plan")
         XCTAssertEqual(input["space"] as? String, "s2")

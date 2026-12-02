@@ -91,7 +91,7 @@ enum CrewRuntime {
 extension CoreSessionBackend {
     /// Phase 1 entry point for the Space controls. The caller supplies the pinned helper.
     func crew(_ operation: CrewOperation, root: String, space: String, helper: URL, draft: CrewDraft? = nil,
-              revision: String? = nil, preview: String? = nil) async throws -> CrewReply {
+              revision: String? = nil, preview: String? = nil, runtimeRoot: URL = HerdrRuntimePaths.supportRoot) async throws -> CrewReply {
         try await BlockingWork.run {
             guard self.target.banner == nil, self.target.arguments.count == 3,
                   self.target.arguments.prefix(2) == ["connect", "--session"] else {
@@ -108,7 +108,7 @@ extension CoreSessionBackend {
                 payload["draft"] = draft?.payload
                 let input = try JSONSerialization.data(withJSONObject: payload)
                 let executable = try (operation == .plan || operation == .start)
-                    ? CrewRuntime.executable(from: helper, in: HerdrRuntimePaths.supportRoot) : helper
+                    ? CrewRuntime.executable(from: helper, in: runtimeRoot) : helper
                 let data = try WorkspaceFiles.run(executable.path, ["wooloo-v1"], environment: environment,
                                                   input: input, limit: 4 << 20, timeout: operation == .start ? 900 : 30)
                 let result = try JSONDecoder().decode(CrewReply.self, from: data)
