@@ -80,7 +80,7 @@ The QUOTAS section stays off until you choose **Turn On** in the consent dialog.
 
 For an SSH machine, Wooloo reads Claude Code and Codex sign-ins from the remote account and sends their usage requests from this Mac. Wooloo keeps those tokens in memory only and never refreshes, writes or logs them. Antigravity makes its own request from the machine running `agy`. **Turn Off Quotas** in the section's context menu turns it off on every machine.
 
-While wooloo is signed ad hoc, macOS ties an "Always Allow" on Claude Code's Keychain item to one build, so it may ask again after each update.
+Releases up to 0.3.23 were signed ad hoc, and macOS tied an "Always Allow" on Claude Code's Keychain item to one build. Later releases are signed with wooloo's own certificate, so macOS asks once more after updating from one of those, and then remembers the answer across updates.
 
 ## Remote access
 
@@ -112,7 +112,7 @@ What wooloo checks before starting the tunnel, and what it does not:
 - Other computers connect with `cloudflared` installed: `ssh -o ProxyCommand="cloudflared access ssh --hostname %h" user@host`.
 - While the tunnel runs, wooloo also shows a QR code for a companion Android app that is not published yet.
 - The tunnel is wooloo's own `cloudflared` process: it stops when wooloo quits, and can start when wooloo opens.
-- **Updates and the Keychain.** wooloo is signed ad hoc for now, and macOS trusts an ad hoc app's access to a Keychain item for that exact build. After each update, macOS may ask again to let wooloo read the named tunnel's token. A tunnel set to start when wooloo opens on an unattended Mac stays down until someone answers that prompt.
+- **Updates and the Keychain.** Releases up to 0.3.23 were signed ad hoc, and macOS trusted their access to a Keychain item for that exact build only. Later releases are signed with wooloo's own certificate: after updating from one of those, macOS asks once more to let wooloo read the named tunnel's token, then remembers the answer across updates. A tunnel set to start when wooloo opens on an unattended Mac stays down until someone answers that prompt.
 
 ## Privacy
 
@@ -137,7 +137,7 @@ If wooloo stops responding for a few seconds, it writes an incident report in `~
 
 Download `wooloo-<version>.zip` from the [latest release](https://github.com/rarce/wooloo/releases/latest), unzip it and drag `wooloo.app` to `/Applications` in Finder. The build is universal (Apple silicon and Intel). Until a downloaded app has been moved in Finder, macOS runs it from a temporary read-only copy (App Translocation), which shows up as a second wooloo that cannot be deleted while it is open.
 
-The app is not notarized yet (it is signed ad hoc), so Gatekeeper blocks the first launch. Either open it once, then go to System Settings → Privacy & Security, click **Open Anyway**, click **Open Anyway** again in the confirmation and enter your password or use Touch ID; or remove the quarantine flag:
+The app is not notarized yet (it is signed with wooloo's own certificate, not an Apple Developer ID), so Gatekeeper blocks the first launch. Either open it once, then go to System Settings → Privacy & Security, click **Open Anyway**, click **Open Anyway** again in the confirmation and enter your password or use Touch ID; or remove the quarantine flag:
 
 ```sh
 xattr -dr com.apple.quarantine /Applications/wooloo.app

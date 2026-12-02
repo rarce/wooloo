@@ -5,8 +5,10 @@ name: Release
 # copies read the feed from the latest release (SUFeedURL in wooloo/Info.plist), so every release
 # must carry appcast.xml.
 #
-# The build job runs Swift packages and build scripts with a read-only token and no signing key;
-# only the publish job, which builds nothing, can write releases and read SPARKLE_PRIVATE_KEY.
+# The build job runs Swift packages and build scripts with a read-only token and no signing key,
+# and signs ad hoc. Only the publish job, which builds nothing, can write releases and read the
+# keys: it re-signs the app with wooloo's certificate (WOOLOO_SIGNING_P12, so macOS keeps the
+# access users granted from one release to the next) and signs the feed (SPARKLE_PRIVATE_KEY).
 on:
   push:
     tags: ['v*']
@@ -148,8 +150,26 @@ jobs:
           name: wooloo-archive
           path: build/release
 
+      # The certificate must be scripts/release-signing-certificate.pem: sign-release.sh refuses
+      # another one, since a new certificate makes macOS ask every user for access again.
+      - name: Sign the app
+        env:
+          WOOLOO_SIGNING_P12: ${{ secrets.WOOLOO_SIGNING_P12 }}
+          WOOLOO_SIGNING_PASSWORD: ${{ secrets.WOOLOO_SIGNING_PASSWORD }}
+        run: |
+          if [ -z "$WOOLOO_SIGNING_P12" ] || [ -z "$WOOLOO_SIGNING_PASSWORD" ]; then
+            echo "::error::The WOOLOO_SIGNING_P12 and WOOLOO_SIGNING_PASSWORD secrets are not set"
+            exit 1
+          fi
+          archive="build/release/wooloo-$VERSION.zip"
+          mkdir build/signing
+          ditto -x -k "$archive" build/signing
+          scripts/sign-release.sh build/signing/wooloo.app
+          rm "$archive"
+          ditto -c -k --sequesterRsrc --keepParent build/signing/wooloo.app "$archive"
+
       # docs/releases/vX.Y.Z.md when written by hand, otherwise GitHub's notes since the last release.
-      # The Keychain note goes into the update dialog too, since updating is what triggers it.
+      # The signing note goes into the update dialog too, since updating is what triggers it.
       - name: Release notes
         run: |
           if [ -f "docs/releases/$GITHUB_REF_NAME.md" ]; then
@@ -160,8 +180,10 @@ jobs:
           fi
           {
             printf '\n## After updating\n\n'
-            printf 'wooloo is signed ad hoc for now, so macOS may ask again to let it read its Keychain items: '
-            printf 'the Remote Access tunnel token, and Claude Code'"'"'s sign-in when QUOTAS is on. '
+            printf 'Releases up to 0.3.23 were signed ad hoc, so macOS forgot the access granted to wooloo with every update. '
+            printf 'wooloo is now signed with its own certificate: when updating from one of those releases, macOS asks once more '
+            printf 'for folder access, to let wooloo read its Keychain items (the Remote Access tunnel token, and Claude Code'"'"'s '
+            printf 'sign-in when QUOTAS is on) and for notifications, and then remembers the answers across updates. '
             printf 'A tunnel set to start when wooloo opens stays down on an unattended Mac until someone answers.\n'
           } >> build/release/notes.md
 
@@ -185,7 +207,7 @@ jobs:
             cat build/release/notes.md
             printf '\n## Install\n\n'
             printf '1. Download `%s`, unzip it and drag `wooloo.app` to `/Applications` in Finder.\n' "$archive"
-            printf '2. This build is **not notarized** (it is signed ad hoc), so Gatekeeper blocks the first launch. '
+            printf '2. This build is **not notarized** (it is signed with wooloo'"'"'s own certificate, not an Apple Developer ID), so Gatekeeper blocks the first launch. '
             printf 'Open it once, then go to System Settings → Privacy & Security, click **Open Anyway**, '
             printf 'confirm with **Open Anyway** again and enter your password or use Touch ID. Or run:\n\n'
             printf '   ```sh\n   xattr -dr com.apple.quarantine /Applications/wooloo.app\n   ```\n\n'
