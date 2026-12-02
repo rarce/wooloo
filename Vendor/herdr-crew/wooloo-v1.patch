@@ -1,5 +1,5 @@
 diff --git a/src/hc.rs b/src/hc.rs
-index 33f9d8f..edb32c1 100644
+index 33f9d8f..71930ca 100644
 --- a/src/hc.rs
 +++ b/src/hc.rs
 @@ -52,6 +52,7 @@ const READY_WAIT: Duration = Duration::from_secs(60);
@@ -28,7 +28,30 @@ index 33f9d8f..edb32c1 100644
          cmd.stdin(Stdio::null());
          cmd
      }
-@@ -130,6 +135,9 @@ impl Hc {
+@@ -120,6 +125,22 @@ impl Hc {
+         }
+     }
+
++    pub fn crew_terminals(&self, space: &str) -> Result<Vec<Value>, String> {
++        self.labeled("herdr.space", space)
++            .map_err(|e| e.to_string())
++    }
++
++    pub fn crew_prompt(&self, address: &str, text: &str, status: &str) -> Result<(), PromptError> {
++        self.call(&["send", "--if", status, address, text])
++            .map(drop)
++            .map_err(|e| match e.kind.as_str() {
++                "blocked" | "status_mismatch" => PromptError::Blocked,
++                "no_hc" | "not_found" | "finished" | "permission_denied" | "forbidden"
++                | "invalid_params" => PromptError::Rejected(e.to_string()),
++                _ => PromptError::Uncertain(e.to_string()),
++            })
++    }
++
+     /// The open window's spaces and tabs (`herdr-app ls`), or `None` with no window.
+     fn app_ls(&self) -> Option<Value> {
+         let mut cmd = self.command(&self.app);
+@@ -130,6 +151,9 @@ impl Hc {
 
      /// Best effort `herdr-app do <command> --key value…`: the window may be closed.
      fn app_do(&self, command: &str, args: &[(&str, &str)]) {
@@ -38,7 +61,7 @@ index 33f9d8f..edb32c1 100644
          let mut cmd = self.command(&self.app);
          cmd.args(["do", command]);
          for (k, v) in args {
-@@ -188,6 +196,9 @@ impl Hc {
+@@ -188,6 +212,9 @@ impl Hc {
          let mut terminals = Vec::new();
          for t in list["terminals"].as_array().into_iter().flatten() {
              if let Some(address) = t["address"].as_str() {
@@ -48,7 +71,7 @@ index 33f9d8f..edb32c1 100644
                  match self.terminal(address) {
                      Ok(t) if t["state"] == "live" => terminals.push(t),
                      // It finished or was removed since `ls`.
-@@ -232,6 +243,15 @@ impl Hc {
+@@ -232,6 +259,15 @@ impl Hc {
              format!("herdr.tab={tab}"),
              format!("crew.core={id}"),
          ];
@@ -64,7 +87,7 @@ index 33f9d8f..edb32c1 100644
          if let Some(label) = label {
              labels.push(format!("crew.tab={label}"));
          }
-@@ -242,9 +262,20 @@ impl Hc {
+@@ -242,9 +278,21 @@ impl Hc {
          }
          // `hc run` has no --env: `env` sets the variables and execs the login shell.
          let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/sh".into());
@@ -77,6 +100,7 @@ index 33f9d8f..edb32c1 100644
 +                    assignments.push(format!("{key}={value}"));
 +                }
 +            }
++            assignments.push(format!("WOOLOO_CREW_INSTANCE={id}"));
 +            assignments.push("CREW_HOST=herdr-core".into());
 +        }
 +        if !assignments.is_empty() {
@@ -87,7 +111,7 @@ index 33f9d8f..edb32c1 100644
              args.extend(assignments.iter().map(String::as_str));
              args.extend([shell.as_str(), "-l"]);
          }
-@@ -343,7 +374,7 @@ pub fn space_id(root: &Path) -> String {
+@@ -343,7 +391,7 @@ pub fn space_id(root: &Path) -> String {
  }
 
  /// The crew's state from its space's terminals (those with `crew.tab`).
@@ -96,7 +120,37 @@ index 33f9d8f..edb32c1 100644
      let mut tabs: Vec<Tab> = Vec::new();
      let mut panes = Vec::new();
      let mut agents = Vec::new();
-@@ -573,7 +604,12 @@ impl Hc {
+@@ -500,7 +548,7 @@ const EXIT_GRACE: Duration = Duration::from_secs(5);
+ /// The shell line that starts `s`: with `session` and `resume`, `claude --resume <id>` or
+ /// `agy --conversation <id>`; otherwise the agent with `--session-id <id>` (pi resumes that way
+ /// too) and the message.
+-fn launch_line(s: &AgentStart, session: Option<&str>, resume: bool) -> String {
++fn launch_line(s: &AgentStart, session: Option<&str>, resume: bool, wooloo: bool) -> String {
+     if resume && s.kind == Kind::Codex {
+         // The crew's resume checks the role's binding and execs `codex resume` with the
+         // recorded conversation, the role's options and its Codex home.
+@@ -519,7 +567,19 @@ fn launch_line(s: &AgentStart, session: Option<&str>, resume: bool) -> String {
+         Some(id) => words.extend(["--session-id".into(), id.to_string()]),
+         None => {}
+     }
+-    words.extend(s.args.iter().cloned());
++    let mut args = s.args.to_vec();
++    if wooloo
++        && s.kind == Kind::Claude
++        && let Some(id) = session
++    {
++        let name = format!("{}-{id}", s.name);
++        if let Some(i) = args.iter().position(|arg| arg == "-n" || arg == "--name") {
++            args[i + 1] = name;
++        } else {
++            args.extend(["--name".into(), name]);
++        }
++    }
++    words.extend(args);
+     if let Some(msg) = s.message {
+         if s.kind == Kind::Agy {
+             // `agy` rejects positional prompts.
+@@ -573,7 +633,12 @@ impl Hc {
          let mut seen = false;
          loop {
              let t = self.terminal(s.pane).map_err(fail)?;
@@ -110,6 +164,26 @@ index 33f9d8f..edb32c1 100644
                  return Ok(Launch::Reported(!matches!(
                      state,
                      "idle" | "done" | "working"
+@@ -718,14 +783,17 @@ impl Backend for Hc {
+             .map_err(fail)?;
+         // `pi --session-id` opens the session, or starts it when pi never saved one.
+         let resume = s.kind != Kind::Pi && s.resume.is_some();
+-        let line = launch_line(s, session.as_deref(), resume);
++        let line = launch_line(s, session.as_deref(), resume, self.wooloo_space.is_some());
+         Ok(match self.launch(s, &line)? {
+             Launch::Reported(false) => Started::Ready,
+             Launch::Reported(true) | Launch::Silent => Started::Waiting,
+             // `claude --resume` exits when it has no such conversation: the agent died before
+             // its first message was saved. Start that conversation instead.
+             Launch::Exited if resume && s.kind == Kind::Claude => {
+-                match self.launch(s, &launch_line(s, session.as_deref(), false))? {
++                match self.launch(
++                    s,
++                    &launch_line(s, session.as_deref(), false, self.wooloo_space.is_some()),
++                )? {
+                     Launch::Reported(waiting) => Started::NewConversation { waiting },
+                     Launch::Silent => Started::NewConversation { waiting: true },
+                     Launch::Exited => return Err(exited(s)),
 diff --git a/src/herdr.rs b/src/herdr.rs
 index b54ad14..0086034 100644
 --- a/src/herdr.rs
@@ -155,7 +229,7 @@ index 0d88d29..31942fe 100644
      fs::create_dir_all(root.join(".herdr")).map_err(io_fail)?;
      let path = root.join(config::CONFIG_FILE);
 diff --git a/src/main.rs b/src/main.rs
-index 1ba0032..4f2662d 100644
+index 1ba0032..f0eb2b9 100644
 --- a/src/main.rs
 +++ b/src/main.rs
 @@ -25,6 +25,7 @@ mod process;
@@ -166,7 +240,15 @@ index 1ba0032..4f2662d 100644
 
  use std::collections::BTreeSet;
  use std::path::{Path, PathBuf};
-@@ -728,7 +729,7 @@ fn up_inner(
+@@ -467,6 +468,7 @@ fn env(
+             .ok()
+             .filter(|s| !s.is_empty()),
+         binary: binary(),
++        wooloo: false,
+         worktrees,
+         board_pane,
+         resume: herdr.is_some_and(|h| h.resumes_agents()),
+@@ -728,7 +730,7 @@ fn up_inner(
          c
      };
      let worktrees = git::existing_worktrees(c).map_err(Fail::run)?;
@@ -175,7 +257,7 @@ index 1ba0032..4f2662d 100644
      if let Some(init) = &memory_init
          && (!init.created_files.is_empty() || !init.refreshed_files.is_empty())
      {
-@@ -904,7 +905,7 @@ fn bring_up(
+@@ -904,7 +906,7 @@ fn bring_up(
      adoption: Result<Initial, Refusal>,
  ) -> Result<(), Fail> {
      let mut c = load_config(root)?;
@@ -184,7 +266,7 @@ index 1ba0032..4f2662d 100644
      let watching = adoption.is_ok();
      // On a restore the memory problem is only logged (a restore stays silent) and the board is
      // still repaired; when herdr adopts the project agents would start on it, so it is fatal.
-@@ -1038,7 +1039,7 @@ fn add(c: &Config, role: &str) -> Result<(), Fail> {
+@@ -1038,7 +1040,7 @@ fn add(c: &Config, role: &str) -> Result<(), Fail> {
      let state = current_state(c, herdr)?;
      let (name, p) =
          plan::plan_add(c, &state, &env(c, &state, None, worktrees), role).map_err(Fail::run)?;
@@ -193,7 +275,7 @@ index 1ba0032..4f2662d 100644
      herdr::execute(herdr, c, &state, &p, &mut out).map_err(|e| fail_notify(herdr, e))?;
      herdr.tidy(c);
      out.step(&format!("new instance {name}"));
-@@ -1054,7 +1055,7 @@ fn close(c: &Config, name: &str) -> Result<(), Fail> {
+@@ -1054,7 +1056,7 @@ fn close(c: &Config, name: &str) -> Result<(), Fail> {
      herdr
          .close_tab(&close.tab_id)
          .map_err(|e| Fail::run(format!("could not close {name}: {e}")))?;
@@ -202,10 +284,28 @@ index 1ba0032..4f2662d 100644
      match close.worktree.filter(|p| p.exists()) {
          Some(p) => out.step(&format!(
              "{name} closed; its worktree stays in {} and a later add that gives this number again \
-@@ -1523,6 +1524,9 @@ fn send(c: &Config, target: &str, check: bool) -> Result<(), Fail> {
+@@ -1495,6 +1497,11 @@ fn check_core(missing: &mut Vec<String>) {
+ /// `send`: the message from stdin into another session (docs/messaging.md §4). Its refusals use
+ /// their own exit codes and no usage text, because the caller is usually a model.
+ fn send(c: &Config, target: &str, check: bool) -> Result<(), Fail> {
++    if std::env::var_os("WOOLOO_CREW_INSTANCE").is_some() {
++        return Err(Fail::usage(
++            "Use wooloo-peer and wooloo-send with the verified target instance in a Wooloo terminal.",
++        ));
++    }
+     let raw = if check {
+         None
+     } else {
+@@ -1523,6 +1530,15 @@ fn send(c: &Config, target: &str, check: bool) -> Result<(), Fail> {
 
  fn run() -> Result<(), Fail> {
      let raw: Vec<String> = std::env::args().skip(1).collect();
++    if let [flag, root, command, args @ ..] = raw.as_slice()
++        && flag == "--root"
++        && matches!(command.as_str(), "wooloo-peer" | "wooloo-send")
++    {
++        return wooloo::messaging::command(Path::new(root), command, args);
++    }
 +    if raw == ["wooloo-v1"] {
 +        return wooloo::run();
 +    }
@@ -213,10 +313,18 @@ index 1ba0032..4f2662d 100644
          println!("herdr-crew {}", env!("CARGO_PKG_VERSION"));
          return Ok(());
 diff --git a/src/plan.rs b/src/plan.rs
-index ef93878..088ff2e 100644
+index ef93878..32dd885 100644
 --- a/src/plan.rs
 +++ b/src/plan.rs
-@@ -543,6 +543,11 @@ const MISSING: &str = "missing after a restore";
+@@ -207,6 +207,7 @@ impl Foreground {
+ /// What the adapter knows outside herdr.
+ #[derive(Debug, Clone, Default)]
+ pub struct Env {
++    pub wooloo: bool,
+     /// `CREW_AGENT_CMD`: types this command in the pane instead of `agent start`.
+     pub agent_cmd: Option<String>,
+     /// Absolute path of this binary.
+@@ -543,6 +544,11 @@ const MISSING: &str = "missing after a restore";
 
  /// The plan of `up` (design §4.2 steps 3 to 9).
  pub fn plan(c: &Config, s: &HerdrState, e: &Env) -> Plan {
@@ -228,7 +336,16 @@ index ef93878..088ff2e 100644
      let mut p = Plan::default();
      let ws = s.workspace.as_ref();
      let tabs = ws.map_or(&[][..], |w| &w.tabs[..]);
-@@ -697,13 +702,15 @@ pub fn plan(c: &Config, s: &HerdrState, e: &Env) -> Plan {
+@@ -595,7 +601,7 @@ pub fn plan(c: &Config, s: &HerdrState, e: &Env) -> Plan {
+                     p.steps.push(Step::WritePrompt {
+                         name: r.name.clone(),
+                         path: path.clone(),
+-                        content: prompt::render(c, &r.name, &e.binary),
++                        content: prompt::render_for_host(c, &r.name, &e.binary, e.wooloo),
+                     });
+                     p.steps.push(Step::ResumeAgent {
+                         agent: role_agent(c, &r.name),
+@@ -697,13 +703,15 @@ pub fn plan(c: &Config, s: &HerdrState, e: &Env) -> Plan {
      let board_tab = tabs.iter().find(|t| t.label == c.board.tab);
      let workspace = match ws {
          Some(w) => WorkspaceRef::Existing(w.id.clone()),
@@ -246,7 +363,7 @@ index ef93878..088ff2e 100644
          p.steps.push(match &s.adopt {
              Some(initial) => Step::AdoptWorkspace {
                  initial: initial.clone(),
-@@ -746,6 +753,9 @@ pub fn plan(c: &Config, s: &HerdrState, e: &Env) -> Plan {
+@@ -746,6 +754,9 @@ pub fn plan(c: &Config, s: &HerdrState, e: &Env) -> Plan {
              });
          }
      }
@@ -256,6 +373,124 @@ index ef93878..088ff2e 100644
      let command = board_command(c, e);
      match board_tab {
          None if s.restored => {
+@@ -845,7 +856,7 @@ fn agent_steps(c: &Config, e: &Env, steps: &mut Vec<Step>, name: &str) {
+     steps.push(Step::WritePrompt {
+         name: name.to_string(),
+         path: path.clone(),
+-        content: prompt::render(c, name, &e.binary),
++        content: prompt::render_for_host(c, name, &e.binary, e.wooloo),
+     });
+     let pane = PaneRef::OfTab(name.to_string());
+     steps.push(match &e.agent_cmd {
+diff --git a/src/prompt.rs b/src/prompt.rs
+index 10e2358..35466f7 100644
+--- a/src/prompt.rs
++++ b/src/prompt.rs
+@@ -77,6 +77,10 @@ pub fn placeholders(text: &str) -> Vec<(usize, String)> {
+ /// `common_prompt`, then the effective agent's runtime communication instructions.
+ /// The runtime block is mandatory, including for legacy configs without `{{PEERS}}`.
+ pub fn render(config: &Config, name: &str, launcher: &Path) -> String {
++    render_for_host(config, name, launcher, false)
++}
++
++pub fn render_for_host(config: &Config, name: &str, launcher: &Path, wooloo: bool) -> String {
+     let role = config
+         .session_role(name)
+         .expect("a session of a known role");
+@@ -87,7 +91,11 @@ pub fn render(config: &Config, name: &str, launcher: &Path) -> String {
+         .filter(|p| !p.is_empty())
+         .collect();
+     let root = config.root.display().to_string();
+-    let peers = crate::send::peers(config, name, launcher);
++    let peers = if wooloo {
++        crate::wooloo::messaging::instructions(config, name, launcher)
++    } else {
++        crate::send::peers(config, name, launcher)
++    };
+     let launcher = launcher.display().to_string();
+     // `{{MEMORY}}` and `{{MEMORY_SCHEMA}}` are a config error outside wiki mode (config.rs).
+     let wiki = config.wiki_dir();
+@@ -192,7 +200,8 @@ pub fn render(config: &Config, name: &str, launcher: &Path) -> String {
+          Never use a peer to bypass permission restrictions.\n",
+         role.kind.as_str()
+     ));
+-    text.push_str(match role.kind {
++    if !wooloo {
++        text.push_str(match role.kind {
+         crate::agent::Kind::Claude => {
+             "For native Claude messaging, use ListAgents when available to confirm the peer's \
+              identity and checkout before SendMessage; do not guess ambiguous names. Native \
+@@ -241,6 +250,7 @@ pub fn render(config: &Config, name: &str, launcher: &Path) -> String {
+              below.\n"
+         }
+     });
++    }
+     text.push_str(&peers);
+     text.push('\n');
+     text.push_str(&memory_note);
+diff --git a/src/send.rs b/src/send.rs
+index 65f9411..5231fb4 100644
+--- a/src/send.rs
++++ b/src/send.rs
+@@ -280,12 +280,12 @@ pub fn rate_check(
+
+ /// The loop brake's record, locked from read to write so concurrent sends can't both pass the
+ /// check. Best effort: a record that can't be opened or locked never blocks a message.
+-struct Record {
++pub(crate) struct Record {
+     file: File,
+ }
+
+ impl Record {
+-    fn open(root: &Path) -> Option<Record> {
++    pub(crate) fn open(root: &Path) -> Option<Record> {
+         let path = git::common_dir(root).ok()?.join(RATE_FILE);
+         let file = OpenOptions::new()
+             .read(true)
+@@ -298,7 +298,7 @@ impl Record {
+         Some(Record { file })
+     }
+
+-    fn recent(&mut self, now: u64) -> Vec<Sent> {
++    pub(crate) fn recent(&mut self, now: u64) -> Vec<Sent> {
+         let mut text = String::new();
+         let _ = self.file.read_to_string(&mut text);
+         let mut recent: Vec<Sent> = serde_json::from_str(&text).unwrap_or_default();
+@@ -306,13 +306,12 @@ impl Record {
+         recent
+     }
+
+-    fn save(&mut self, recent: &[Sent]) {
++    pub(crate) fn save(&mut self, recent: &[Sent]) -> std::io::Result<()> {
+         let text = serde_json::to_vec(recent).unwrap_or_default();
+-        let _ = self
+-            .file
++        self.file
+             .set_len(0)
+             .and_then(|()| self.file.rewind())
+-            .and_then(|()| self.file.write_all(&text));
++            .and_then(|()| self.file.write_all(&text))
+     }
+ }
+
+@@ -333,7 +332,7 @@ fn unreachable(e: &str, denied: bool) -> Refusal {
+     }
+ }
+
+-fn now() -> u64 {
++pub(crate) fn now() -> u64 {
+     SystemTime::now()
+         .duration_since(UNIX_EPOCH)
+         .map(|d| d.as_secs())
+@@ -484,7 +483,7 @@ pub fn run(
+         at,
+     });
+     if let Some(record) = record.as_mut() {
+-        record.save(&recent);
++        let _ = record.save(&recent);
+     }
+     submitted.map_err(|e| {
+         refuse(1, format!(
 diff --git a/src/tui/editor.rs b/src/tui/editor.rs
 index e08dfa1..90bc52b 100644
 --- a/src/tui/editor.rs
@@ -272,10 +507,10 @@ index e08dfa1..90bc52b 100644
                  self.saved = text;
                  self.status = Some((format!("saved {}", path.display()), false));
 diff --git a/tests/hc.rs b/tests/hc.rs
-index 98ee2b2..c5fe01c 100644
+index 98ee2b2..e8efb24 100644
 --- a/tests/hc.rs
 +++ b/tests/hc.rs
-@@ -787,3 +787,84 @@ fn agy_roles_get_their_prompt_and_resume_their_conversation() {
+@@ -787,3 +787,204 @@ fn agy_roles_get_their_prompt_and_resume_their_conversation() {
      assert!(!resume.contains("--prompt-interactive"), "{resume}");
      assert!(ok(&f.run(&["up"])).contains("nothing to do"));
  }
@@ -360,8 +595,128 @@ index 98ee2b2..c5fe01c 100644
 +    assert!(String::from_utf8_lossy(&rejected.stderr).contains("same crew role or tab"));
 +    assert!(f.repo.join(".herdr/status.json").exists());
 +}
++
++#[test]
++fn wooloo_routes_once_to_the_discovered_local_claude_instance() {
++    use std::io::Write;
++    use std::process::Stdio;
++    let f = Fixture::new(CONFIG);
++    let run = |mut cmd: Command, input: &[u8]| {
++        let mut child = cmd
++            .stdin(Stdio::piped())
++            .stdout(Stdio::piped())
++            .stderr(Stdio::piped())
++            .spawn()
++            .unwrap();
++        child.stdin.take().unwrap().write_all(input).unwrap();
++        let out = child.wait_with_output().unwrap();
++        serde_json::from_slice::<Value>(&out.stdout).unwrap_or_else(|_| panic!("{out:?}"))
++    };
++    let second = f.root.join("other-core");
++    fs::create_dir(&second).unwrap();
++    fs::write(second.join("hc-online"), "").unwrap();
++    let start = |state: &PathBuf, session: &str| {
++        let mut cmd = f.crew(&["wooloo-v1"]);
++        cmd.env("HC_SESSION", session).env("CREW_TEST_STATE", state);
++        run(cmd, serde_json::json!({"version":1,"operation":"start","root":f.repo,"space":"chosen","terminals":[]}).to_string().as_bytes());
++    };
++    start(&f.state, "first");
++    start(&second, "second");
++    let lead = f.tab("lead");
++    let source = lead["labels"]["crew.core"].as_str().unwrap();
++    let address = lead["address"].as_str().unwrap();
++    let route =
++        |state: &PathBuf, session: &str, sender: &str, token: Option<&str>, input: &[u8]| {
++            let mut args = vec![
++                "--root",
++                f.repo.to_str().unwrap(),
++                if token.is_some() {
++                    "wooloo-send"
++                } else {
++                    "wooloo-peer"
++                },
++                "dev",
++            ];
++            args.extend(token);
++            let mut cmd = f.crew(&args);
++            cmd.env("HC_SESSION", session)
++                .env("HC_TERMINAL_ID", address)
++                .env("WOOLOO_CREW_INSTANCE", sender)
++                .env("CREW_TEST_STATE", state);
++            run(cmd, input)
++        };
++    let peer = route(&f.state, "first", source, None, b"");
++    assert_eq!(peer["status"], "ready", "{peer}");
++    let token = peer["recipient"]["token"].as_str().unwrap();
++    assert_eq!(
++        route(&second, "second", source, None, b"")["status"],
++        "rejected"
++    );
++    let other: Value = serde_json::from_slice(&fs::read(second.join("hc.json")).unwrap()).unwrap();
++    let other_source = other["terminals"]
++        .as_array()
++        .unwrap()
++        .iter()
++        .find(|t| t["address"] == address)
++        .unwrap()["labels"]["crew.core"]
++        .as_str()
++        .unwrap();
++    assert_eq!(
++        route(&second, "second", other_source, Some(token), b"Review")["status"],
++        "rejected"
++    );
++    let send = |body: &[u8]| route(&f.state, "first", source, Some(token), body);
++    fs::write(f.state.join("deny-send"), "").unwrap();
++    assert_eq!(send(b"Review")["status"], "rejected");
++    fs::remove_file(f.state.join("deny-send")).unwrap();
++    assert_eq!(send(b"Review")["status"], "submitted");
++    assert_eq!(send(b"Review")["status"], "rateLimited");
++    let dev = f.tab("dev");
++    assert_eq!(
++        dev["typed"]
++            .as_array()
++            .unwrap()
++            .iter()
++            .filter(|line| line.as_str().unwrap().contains("Review"))
++            .count(),
++        1
++    );
++    fs::write(f.state.join("lose-send-reply"), "").unwrap();
++    assert_eq!(send(b"Check docs")["status"], "uncertain");
++    assert_eq!(send(b"Check docs")["status"], "rateLimited");
++    let path = f.state.join("hc.json");
++    let mut state: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
++    let terminals = state["terminals"].as_array_mut().unwrap();
++    let target = terminals
++        .iter_mut()
++        .find(|t| t["address"] == dev["address"])
++        .unwrap();
++    target["status"]["state"] = "blocked".into();
++    fs::write(&path, state.to_string()).unwrap();
++    assert_eq!(send(b"More")["status"], "blocked");
++    assert_eq!(
++        f.tab("dev")["typed"]
++            .as_array()
++            .unwrap()
++            .iter()
++            .filter(|line| line.as_str().unwrap().contains("Check docs"))
++            .count(),
++        1
++    );
++    let mut duplicate = dev;
++    duplicate["address"] = "t99".into();
++    state["terminals"].as_array_mut().unwrap().push(duplicate);
++    fs::write(&path, state.to_string()).unwrap();
++    assert_eq!(send(b"More")["status"], "ambiguous");
++    state["terminals"]
++        .as_array_mut()
++        .unwrap()
++        .retain(|t| t["labels"]["crew.tab"] != "dev");
++    fs::write(&path, state.to_string()).unwrap();
++    assert_eq!(send(b"More")["status"], "unreachable");
++}
 diff --git a/tests/support/hc.py b/tests/support/hc.py
-index 372c3ab..a2b1611 100644
+index 372c3ab..1ba9aea 100644
 --- a/tests/support/hc.py
 +++ b/tests/support/hc.py
 @@ -137,6 +137,11 @@ def main():
@@ -376,11 +731,23 @@ index 372c3ab..a2b1611 100644
          print(json.dumps(t))
          if t["foreground"].pop("exits", False):
              t["foreground"] = {"pid": t["pid"], "argv": t["argv"], "name": os.path.basename(t["argv"][0])}
-@@ -175,6 +180,7 @@ def main():
+@@ -154,6 +159,8 @@ def main():
+     elif cmd == "send":
+         opts, pos = options(rest, {"--force", "--wait"}, {"--if", "--timeout"})
+         t, text = find(state, pos[0]), pos[1]
++        if os.path.exists(os.path.join(STATE, "deny-send")):
++            fail("permission_denied", "Sending is disabled")
+         if t["state"] != "live":
+             fail("not_live", f"{t['address']} has finished")
+         if (t["status"] or {}).get("state") == "blocked" and "--force" not in opts:
+@@ -175,7 +182,10 @@ def main():
                  state["clock"] = state.get("clock", 0) + 1
                  t["status"] = {"app": app, "state": os.environ.get("CREW_TEST_HC_READY", "idle")}
                  t["status_ms"] = state["clock"]
 +                t["stale_shell_reads"] = int(os.environ.get("CREW_TEST_HC_STALE_SHELL_READS", "0"))
          save(state)
++        if os.path.exists(os.path.join(STATE, "lose-send-reply")):
++            sys.exit(1)
          print(json.dumps({"started": True}))
      elif cmd == "wait":
+         t = find(state, rest[0])
