@@ -16,8 +16,8 @@ def verify_session(hc, helper, repo, shell, owner):
                CREW_HC_BIN=str(hc), SHELL=str(shell), XDG_STATE_HOME=str(repo.parent / "state"))
     env.pop("HC_SOCKET", None)
 
-    def run(args, payload=None):
-        return subprocess.run(args, env=env, check=True, input=payload, stdout=subprocess.PIPE,
+    def run(args, payload=None, environment=env):
+        return subprocess.run(args, env=environment, check=True, input=payload, stdout=subprocess.PIPE,
                               timeout=110).stdout
 
     run([hc, "server", "start"])
@@ -26,7 +26,7 @@ def verify_session(hc, helper, repo, shell, owner):
                                   space=owner, terminals=[])).encode()
         seen = None
         for action in ("create", "running"):
-            reply = json.loads(run([helper, "wooloo-v1"], request))
+            reply = json.loads(run([helper, "wooloo-v1"], request, dict(env, HC_SOCKET=str(repo / "wrong.sock"))))
             assert reply["actions"] == [{"action": action, "role": "lead"}], reply
             instance, = reply["instances"]
             terminal, = json.loads(run([hc, "--json", "ls"]))["terminals"]

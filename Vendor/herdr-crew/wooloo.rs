@@ -76,14 +76,7 @@ pub fn run() -> Result<(), Fail> {
         } else {
             hc::state_of(&space, &terminals)
         };
-        if let Some(ws) = &state.workspace {
-            let mut names = BTreeSet::new();
-            if ws.tabs.iter().any(|tab| !names.insert(&tab.label)) {
-                return Err(Fail::run(
-                    "multiple live terminals claim the same crew role",
-                ));
-            }
-        }
+        validate_instances(&state)?;
         let mut environment = env(
             &c,
             &state,
@@ -121,6 +114,7 @@ pub fn run() -> Result<(), Fail> {
         } else {
             state
         };
+        validate_instances(&observed)?;
         if let Some(ws) = observed.workspace {
             reply["instances"] = json!(ws.tabs.iter().filter_map(|tab| {
                 let pane = ws.panes.iter().find(|pane| pane.tab_id == tab.id)?;
@@ -129,5 +123,20 @@ pub fn run() -> Result<(), Fail> {
         }
     }
     println!("{reply}");
+    Ok(())
+}
+
+fn validate_instances(state: &HerdrState) -> Result<(), Fail> {
+    if let Some(ws) = &state.workspace {
+        let mut names = BTreeSet::new();
+        let mut pane_tabs = BTreeSet::new();
+        if ws.tabs.iter().any(|tab| !names.insert(&tab.label))
+            || ws.panes.iter().any(|pane| !pane_tabs.insert(&pane.tab_id))
+        {
+            return Err(Fail::run(
+                "multiple live terminals claim the same crew role or tab",
+            ));
+        }
+    }
     Ok(())
 }

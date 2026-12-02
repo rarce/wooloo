@@ -64,6 +64,75 @@ final class CoreStructureTests: XCTestCase {
         XCTAssertEqual(afterMove.spaces.flatMap(\.tabs).flatMap(\.root.terminals).filter { $0 == "t6" }.count, 1)
     }
 
+    func testIncomingCrewRetainsSpaceWhenItsLastSavedTerminalExits() throws {
+        var layout = arranged
+        try layout.claimCrew("crew-project", in: "s2", terminals: [])
+        let member = CoreTerminal(address: "t6", labels: ["crew.core": "instance", "herdr.space": "crew-project"])
+        let live = [terminal("t1"), member]
+        let recovered = layout.reconciled(with: live, app: appDocument)
+        let saved = try XCTUnwrap(CoreStructure.decode(recovered.encoded(over: nil)))
+        XCTAssertEqual(saved.crewSpaces["crew-project"], "s2")
+        XCTAssertEqual(saved.spaces[try XCTUnwrap(saved.space(of: "t6"))].id, "s2")
+    }
+
+    func testUnfiledClaimOnlyRetainsCrewMembersAcrossAppPlacement() throws {
+        let member = CoreTerminal(address: "t5", labels: ["crew.core": "instance", "herdr.space": "crew-project"])
+        let other = CoreTerminal(address: "t6", labels: ["herdr.space": "s2"])
+        let live = [member, other]
+        var layout = CoreStructure().reconciled(with: live)
+        try layout.claimCrew("crew-project", in: CoreStructure.unfiledID, terminals: live)
+        CoreSessionBackend.leaveOutAppTerminalsInUnfiled(&layout, terminals: live)
+        XCTAssertEqual(layout.terminals, ["t5"])
+        let recovered = layout.reconciled(with: live, app: appDocument)
+        XCTAssertEqual(recovered.spaces[try XCTUnwrap(recovered.space(of: "t6"))].id, "app:s2")
+        XCTAssertEqual(recovered.spaces[try XCTUnwrap(recovered.space(of: "t5"))].id, CoreStructure.unfiledID)
+    }
+
+    func testEmptyUnfiledClaimSurvivesUntilFirstCrewTerminalArrives() throws {
+        let other = CoreTerminal(address: "t6", labels: ["herdr.space": "s2"])
+        var layout = CoreStructure().reconciled(with: [other])
+        try layout.claimCrew("crew-project", in: CoreStructure.unfiledID, terminals: [other])
+        CoreSessionBackend.leaveOutAppTerminalsInUnfiled(&layout, terminals: [other])
+        let saved = try XCTUnwrap(CoreStructure.decode(layout.encoded(over: nil)))
+        var competing = saved.reconciled(with: [other], app: appDocument)
+        XCTAssertEqual(competing.spaces[try XCTUnwrap(competing.space(of: "t6"))].id, "app:s2")
+        competing.removeEmptySpaces()
+        try competing.claimCrew("different-project", in: "app:s2", terminals: [other])
+        XCTAssertThrowsError(try competing.claimCrew("crew-project", in: "app:s2", terminals: [other]))
+        let member = CoreTerminal(address: "t5", labels: ["crew.core": "instance", "herdr.space": "crew-project"])
+        let recovered = competing.reconciled(with: [other, member], app: appDocument)
+        XCTAssertEqual(recovered.spaces[try XCTUnwrap(recovered.space(of: "t5"))].id, CoreStructure.unfiledID)
+    }
+
+    func testAppReplacingLastTabPreservesItsCrewClaim() throws {
+        let other = CoreTerminal(address: "t6", labels: ["herdr.space": "s2"])
+        var layout = CoreStructure(spaces: [.init(id: "app:s2", name: "notes", folder: nil,
+                                                  tabs: [.init(id: "old", name: nil, root: .terminal("old"))])])
+        try layout.claimCrew("crew-project", in: "app:s2", terminals: [])
+        let refreshed = layout.reconciled(with: [other], app: appDocument)
+        XCTAssertEqual(CoreStructure.decode(refreshed.encoded(over: nil))?.crewSpaces["crew-project"], "app:s2")
+    }
+
+    func testMovingLastRoleTabToUnfiledOutlivesItsOwner() throws {
+        let member = CoreTerminal(address: "t6", labels: ["crew.core": "instance", "herdr.space": "crew-project"])
+        let core = FakeCore()
+        core.terminals = [member, terminal("t7")]
+        var layout = CoreStructure(spaces: [
+            .init(id: "owner", name: "owner", folder: nil,
+                  tabs: [.init(id: "tab-t6", name: nil, root: .terminal("t6"))])
+        ]).reconciled(with: core.terminals)
+        try layout.claimCrew("crew-project", in: "owner", terminals: core.terminals)
+        core.documents["wooloo"] = (layout.encoded(over: nil), 1)
+        core.documents["herdr-app"] = (appDocument, 1)
+        let backend = CoreSessionBackend(target: .local(hc: "/fake", session: "test"), makeTransport: { _ in core.connect() })
+        defer { backend.disconnect() }
+        _ = try backend.moveTab("tab-t6", toSpace: CoreStructure.unfiledID, lastTabWasChecked: true, checkpoint: {})
+        try backend.mutate { _, _ in () }
+        let reopened = try XCTUnwrap(CoreStructure.decode(core.documents["wooloo"]?.value))
+        XCTAssertNil(reopened.crewSpaces["crew-project"])
+        XCTAssertEqual(reopened.spaces[try XCTUnwrap(reopened.space(of: "t6"))].id, CoreStructure.unfiledID)
+    }
+
     func testConflictingCrewClaimKeepsTheWinningSpace() throws {
         let core = FakeCore()
         core.terminals = [terminal("t1"), terminal("t4")]

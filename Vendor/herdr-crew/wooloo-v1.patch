@@ -1,5 +1,5 @@
 diff --git a/src/hc.rs b/src/hc.rs
-index 33f9d8f..b667d0b 100644
+index 33f9d8f..edb32c1 100644
 --- a/src/hc.rs
 +++ b/src/hc.rs
 @@ -52,6 +52,7 @@ const READY_WAIT: Duration = Duration::from_secs(60);
@@ -18,7 +18,17 @@ index 33f9d8f..b667d0b 100644
              app: std::env::var_os("CREW_HERDR_APP_BIN").unwrap_or_else(|| "herdr-app".into()),
              space: OnceCell::new(),
          }
-@@ -130,6 +132,9 @@ impl Hc {
+@@ -86,6 +88,9 @@ impl Hc {
+                 cmd.env_remove(name);
+             }
+         }
++        if self.wooloo_space.is_some() {
++            cmd.env_remove("HC_SOCKET");
++        }
+         cmd.stdin(Stdio::null());
+         cmd
+     }
+@@ -130,6 +135,9 @@ impl Hc {
 
      /// Best effort `herdr-app do <command> --key value…`: the window may be closed.
      fn app_do(&self, command: &str, args: &[(&str, &str)]) {
@@ -28,7 +38,17 @@ index 33f9d8f..b667d0b 100644
          let mut cmd = self.command(&self.app);
          cmd.args(["do", command]);
          for (k, v) in args {
-@@ -232,6 +237,15 @@ impl Hc {
+@@ -188,6 +196,9 @@ impl Hc {
+         let mut terminals = Vec::new();
+         for t in list["terminals"].as_array().into_iter().flatten() {
+             if let Some(address) = t["address"].as_str() {
++                if self.wooloo_space.is_some() && address.contains('/') {
++                    continue;
++                }
+                 match self.terminal(address) {
+                     Ok(t) if t["state"] == "live" => terminals.push(t),
+                     // It finished or was removed since `ls`.
+@@ -232,6 +243,15 @@ impl Hc {
              format!("herdr.tab={tab}"),
              format!("crew.core={id}"),
          ];
@@ -44,7 +64,7 @@ index 33f9d8f..b667d0b 100644
          if let Some(label) = label {
              labels.push(format!("crew.tab={label}"));
          }
-@@ -242,8 +256,16 @@ impl Hc {
+@@ -242,9 +262,20 @@ impl Hc {
          }
          // `hc run` has no --env: `env` sets the variables and execs the login shell.
          let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/sh".into());
@@ -52,7 +72,7 @@ index 33f9d8f..b667d0b 100644
 -        if !env.is_empty() {
 +        let mut assignments: Vec<String> = env.iter().map(|(k, v)| format!("{k}={v}")).collect();
 +        if self.wooloo_space.is_some() {
-+            for key in ["CREW_HC_BIN", "HC_SESSION", "HC_SOCKET"] {
++            for key in ["CREW_HC_BIN", "HC_SESSION"] {
 +                if let Ok(value) = std::env::var(key) {
 +                    assignments.push(format!("{key}={value}"));
 +                }
@@ -61,9 +81,13 @@ index 33f9d8f..b667d0b 100644
 +        }
 +        if !assignments.is_empty() {
              args.extend(["--", "env"]);
++            if self.wooloo_space.is_some() {
++                args.extend(["-u", "HC_SOCKET"]);
++            }
              args.extend(assignments.iter().map(String::as_str));
              args.extend([shell.as_str(), "-l"]);
-@@ -343,7 +365,7 @@ pub fn space_id(root: &Path) -> String {
+         }
+@@ -343,7 +374,7 @@ pub fn space_id(root: &Path) -> String {
  }
 
  /// The crew's state from its space's terminals (those with `crew.tab`).
@@ -72,7 +96,7 @@ index 33f9d8f..b667d0b 100644
      let mut tabs: Vec<Tab> = Vec::new();
      let mut panes = Vec::new();
      let mut agents = Vec::new();
-@@ -573,7 +595,12 @@ impl Hc {
+@@ -573,7 +604,12 @@ impl Hc {
          let mut seen = false;
          loop {
              let t = self.terminal(s.pane).map_err(fail)?;
@@ -221,10 +245,10 @@ index ef93878..088ff2e 100644
      match board_tab {
          None if s.restored => {
 diff --git a/tests/hc.rs b/tests/hc.rs
-index 98ee2b2..02bd4ed 100644
+index 98ee2b2..c5fe01c 100644
 --- a/tests/hc.rs
 +++ b/tests/hc.rs
-@@ -787,3 +787,64 @@ fn agy_roles_get_their_prompt_and_resume_their_conversation() {
+@@ -787,3 +787,84 @@ fn agy_roles_get_their_prompt_and_resume_their_conversation() {
      assert!(!resume.contains("--prompt-interactive"), "{resume}");
      assert!(ok(&f.run(&["up"])).contains("nothing to do"));
  }
@@ -270,11 +294,23 @@ index 98ee2b2..02bd4ed 100644
 +        assert_eq!(terminal["labels"]["wooloo.space"], "chosen");
 +        assert!(terminal["labels"]["crew.session"].is_string());
 +    }
++    // A connected machine can report the same project and role labels.
++    let state_path = f.state.join("hc.json");
++    let mut state: Value = serde_json::from_slice(&fs::read(&state_path).unwrap()).unwrap();
++    let mut remote = before[0].clone();
++    remote["address"] = "machine/t1".into();
++    state["terminals"].as_array_mut().unwrap().push(remote);
++    fs::write(&state_path, state.to_string()).unwrap();
 +    let started = request("start");
 +    ok(&started);
 +    assert!(serde_json::from_slice::<Value>(&started.stdout).is_ok());
 +    ok(&request("start"));
-+    let after = f.terminals();
++    assert!(!f.calls().iter().flatten().any(|arg| arg == "machine/t1"));
++    let after: Vec<_> = f
++        .terminals()
++        .into_iter()
++        .filter(|t| t["address"] != "machine/t1")
++        .collect();
 +    assert_eq!(after.len(), before.len());
 +    for terminal in after {
 +        let previous = before
@@ -287,6 +323,14 @@ index 98ee2b2..02bd4ed 100644
 +        );
 +        assert_eq!(terminal["status"]["app"], "claude-code");
 +    }
++    let mut state: Value = serde_json::from_slice(&fs::read(&state_path).unwrap()).unwrap();
++    let mut duplicate = state["terminals"][0].clone();
++    duplicate["address"] = "t99".into();
++    state["terminals"].as_array_mut().unwrap().push(duplicate);
++    fs::write(&state_path, state.to_string()).unwrap();
++    let rejected = request("start");
++    assert!(!rejected.status.success());
++    assert!(String::from_utf8_lossy(&rejected.stderr).contains("same crew role or tab"));
 +    assert!(f.repo.join(".herdr/status.json").exists());
 +}
 diff --git a/tests/support/hc.py b/tests/support/hc.py
