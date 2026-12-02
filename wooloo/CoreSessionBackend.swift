@@ -592,7 +592,7 @@ final class CoreSessionWatcher: SessionWatcher, @unchecked Sendable {
 
     init(backend: CoreSessionBackend) { self.backend = backend }
 
-    func run(onChange: @escaping @Sendable (HerdrSnapshot) -> Void) throws {
+    func run(onChange: @escaping @Sendable (HerdrSnapshot, UInt64) -> Void) throws {
         let connection = try backend.connect()
         let proceed = lock.withLock { () -> Bool in
             self.connection = connection
@@ -616,7 +616,8 @@ final class CoreSessionWatcher: SessionWatcher, @unchecked Sendable {
             }, onClose: { subscriptionClosed.set(); changes.signal() })
         }
         _ = subscribed
-        onChange(try backend.snapshot(on: connection))
+        let initialOrder = HerdrSnapshotOrder.next()
+        onChange(try backend.snapshot(on: connection), initialOrder)
         while true {
             _ = changes.wait(timeout: .now() + 5)
             if lock.withLock({ cancelled }) { return }
@@ -624,7 +625,10 @@ final class CoreSessionWatcher: SessionWatcher, @unchecked Sendable {
             if Date().timeIntervalSince(connection.lastActivity) > Self.silenceLimit {
                 throw CoreProtocolError.timedOut("events.subscribe")
             }
-            if pending.take() { onChange(try backend.snapshot(on: connection)) }
+            if pending.take() {
+                let order = HerdrSnapshotOrder.next()
+                onChange(try backend.snapshot(on: connection), order)
+            }
         }
     }
 

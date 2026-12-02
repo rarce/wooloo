@@ -158,7 +158,7 @@ final class TUISessionWatcher: SessionWatcher, @unchecked Sendable {
 
     init(socketPath: String) { self.socketPath = socketPath }
 
-    func run(onChange: @escaping @Sendable (HerdrSnapshot) -> Void) throws {
+    func run(onChange: @escaping @Sendable (HerdrSnapshot, UInt64) -> Void) throws {
         try stream.run(path: socketPath, onSnapshot: onChange)
     }
 
