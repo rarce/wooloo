@@ -10,6 +10,7 @@ use serde_json::json;
 #[serde(rename_all = "lowercase")]
 enum Operation {
     Inspect,
+    Board,
     Save,
     Plan,
     Start,
@@ -44,6 +45,15 @@ pub fn run() -> Result<(), Fail> {
     }
     let root = resolve_root(Some(&req.root))?;
     let space = hc::space_id(&root);
+    if req.operation == Operation::Board {
+        let board =
+            read_board(&root).unwrap_or_else(|error| json!({"state":"invalid","error":error}));
+        println!(
+            "{}",
+            json!({"version":1,"root":root,"crew":space,"supported":true,"roles":[],"instances":[],"actions":[],"warnings":[],"board":board})
+        );
+        return Ok(());
+    }
     let mut host = hc::Hc::from_env();
     host.wooloo_space = Some(req.space);
     let _lock = matches!(req.operation, Operation::Start | Operation::Save)
@@ -228,4 +238,53 @@ fn validate_instances(state: &HerdrState) -> Result<(), Fail> {
         }
     }
     Ok(())
+}
+
+fn read_board(root: &Path) -> Result<Value, String> {
+    let Some(text) = edit::source(root)? else {
+        return Ok(json!({"state":"noManifest"}));
+    };
+    let config = Config::parse(&text, root).map_err(|e| {
+        e.iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>()
+            .join("\n")
+    })?;
+    if config.uses_wiki_memory() {
+        return Ok(json!({"state":"wiki"}));
+    }
+    let path = files::validate(root, &config.board_path(), files::Kind::File)?;
+    let mut board = json!({"path":path,"writer":config.board.writer});
+    let bytes = match std::fs::read(&path) {
+        Ok(bytes) => bytes,
+        Err(e) => {
+            board["state"] = json!(if e.kind() == std::io::ErrorKind::NotFound {
+                "missing"
+            } else {
+                "invalid"
+            });
+            board["error"] = json!(e.to_string());
+            return Ok(board);
+        }
+    };
+    match board::model::load(&bytes, &config) {
+        Ok(status) => {
+            board["state"] = json!("ready");
+            board["content"] = json!({
+                "updatedAt":status.updated_at.to_string(),
+                "sessions":status.sessions.iter().map(|s| json!({"role":s.role,"state":s.state.label(),"now":s.now,"next":s.next,"note":s.note,"updatedAt":s.updated_at.map(|t|t.to_string())})).collect::<Vec<_>>(),
+                "owner":{"urgent":status.owner.urgent,"beforeMain":status.owner.before_main,"optional":status.owner.optional},
+                "recent":status.recent.iter().map(|r|json!({"at":r.at.to_string(),"text":r.text})).collect::<Vec<_>>()
+            });
+        }
+        Err(reason) => {
+            board["state"] = json!("invalid");
+            board["error"] = json!(match reason {
+                board::model::Unavailable::Json(s) => s,
+                board::model::Unavailable::Schema(errors) => errors.join("\n"),
+                board::model::Unavailable::Missing => "Board unavailable".into(),
+            });
+        }
+    }
+    Ok(board)
 }

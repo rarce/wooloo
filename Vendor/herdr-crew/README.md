@@ -13,3 +13,5 @@ Inspection reads the manifest. A preview receives terminal records from the alre
 The client supports local core connections and the engine starts Claude roles with JSON memory. Smoke-test using a disposable Git repository and unique HC_SESSION per server.
 
 In a local core Space, open **Manage Crew…** from the Space menu. Create a manifest or select a role to edit its name, instructions, order or board-writer assignment. Save, then preview the startup plan before starting or recovering terminals. Linked worktrees share the main checkout’s manifest. Tree, wiki and Codex crews open for inspection.
+
+Open **Crew Board…** from a local Space menu to read tasks, pending decisions and recent activity. The read-only `board` operation resolves the main checkout and validates the configured JSON file, including its writer, without contacting a core. The sheet watches the manifest and board directories and refreshes after atomic replacement. Invalid updates leave the last valid reading visible with its read time. The Core terminals section queries the selected local connection independently.
