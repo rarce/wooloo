@@ -1,0 +1,276 @@
+diff --git a/src/hc.rs b/src/hc.rs
+index 33f9d8f..6a6ad3d 100644
+--- a/src/hc.rs
++++ b/src/hc.rs
+@@ -52,6 +52,7 @@ const READY_WAIT: Duration = Duration::from_secs(60);
+
+ pub struct Hc {
+     bin: OsString,
++    pub wooloo_space: Option<String>,
+     /// `herdr-app`, for names and focus in an open window; optional.
+     app: OsString,
+     /// The project's space, set by `load`, which runs before any step.
+@@ -74,6 +75,7 @@ impl Hc {
+     pub fn from_env() -> Hc {
+         Hc {
+             bin: std::env::var_os("CREW_HC_BIN").unwrap_or_else(|| "hc".into()),
++            wooloo_space: None,
+             app: std::env::var_os("CREW_HERDR_APP_BIN").unwrap_or_else(|| "herdr-app".into()),
+             space: OnceCell::new(),
+         }
+@@ -130,6 +132,9 @@ impl Hc {
+
+     /// Best effort `herdr-app do <command> --key value…`: the window may be closed.
+     fn app_do(&self, command: &str, args: &[(&str, &str)]) {
++        if self.wooloo_space.is_some() {
++            return;
++        }
+         let mut cmd = self.command(&self.app);
+         cmd.args(["do", command]);
+         for (k, v) in args {
+@@ -232,6 +237,15 @@ impl Hc {
+             format!("herdr.tab={tab}"),
+             format!("crew.core={id}"),
+         ];
++        if let Some(wanted) = &self.wooloo_space {
++            labels.push(format!("wooloo.space={wanted}"));
++            // A crash after run leaves enough identity for the planner to recover this role.
++            labels.push("crew.kind=claude".into());
++            labels.push(format!(
++                "crew.session={}",
++                new_uuid().map_err(|e| e.to_string())?
++            ));
++        }
+         if let Some(label) = label {
+             labels.push(format!("crew.tab={label}"));
+         }
+@@ -242,8 +256,16 @@ impl Hc {
+         }
+         // `hc run` has no --env: `env` sets the variables and execs the login shell.
+         let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/sh".into());
+-        let assignments: Vec<String> = env.iter().map(|(k, v)| format!("{k}={v}")).collect();
+-        if !env.is_empty() {
++        let mut assignments: Vec<String> = env.iter().map(|(k, v)| format!("{k}={v}")).collect();
++        if self.wooloo_space.is_some() {
++            for key in ["CREW_HC_BIN", "HC_SESSION", "HC_SOCKET"] {
++                if let Ok(value) = std::env::var(key) {
++                    assignments.push(format!("{key}={value}"));
++                }
++            }
++            assignments.push("CREW_HOST=herdr-core".into());
++        }
++        if !assignments.is_empty() {
+             args.extend(["--", "env"]);
+             args.extend(assignments.iter().map(String::as_str));
+             args.extend([shell.as_str(), "-l"]);
+@@ -343,7 +365,7 @@ pub fn space_id(root: &Path) -> String {
+ }
+
+ /// The crew's state from its space's terminals (those with `crew.tab`).
+-fn state_of(space: &str, terminals: &[Value]) -> HerdrState {
++pub(crate) fn state_of(space: &str, terminals: &[Value]) -> HerdrState {
+     let mut tabs: Vec<Tab> = Vec::new();
+     let mut panes = Vec::new();
+     let mut agents = Vec::new();
+diff --git a/src/herdr.rs b/src/herdr.rs
+index b54ad14..0086034 100644
+--- a/src/herdr.rs
++++ b/src/herdr.rs
+@@ -530,15 +530,25 @@ fn detach(_: &mut Command) {}
+
+ /// Step output: stdout for what was done, stderr for warnings and errors (design §4.3).
+ #[derive(Default)]
+-pub struct Output;
++pub struct Output {
++    pub diagnostics_only: bool,
++    pub warnings: Vec<String>,
++}
+
+ impl Output {
+     pub fn step(&mut self, msg: &str) {
+-        println!("herdr-crew: {msg}");
++        if self.diagnostics_only {
++            eprintln!("herdr-crew: {msg}");
++        } else {
++            println!("herdr-crew: {msg}");
++        }
+     }
+
+     pub fn warn(&mut self, herdr: &dyn Backend, msg: &str) {
+         eprintln!("herdr-crew: {msg}");
++        if self.diagnostics_only {
++            self.warnings.push(msg.to_string());
++        }
+         herdr.notify(msg);
+     }
+ }
+diff --git a/src/main.rs b/src/main.rs
+index 1ba0032..4f2662d 100644
+--- a/src/main.rs
++++ b/src/main.rs
+@@ -25,6 +25,7 @@ mod process;
+ mod prompt;
+ mod send;
+ mod tui;
++mod wooloo;
+
+ use std::collections::BTreeSet;
+ use std::path::{Path, PathBuf};
+@@ -728,7 +729,7 @@ fn up_inner(
+         c
+     };
+     let worktrees = git::existing_worktrees(c).map_err(Fail::run)?;
+-    let mut out = Output;
++    let mut out = Output::default();
+     if let Some(init) = &memory_init
+         && (!init.created_files.is_empty() || !init.refreshed_files.is_empty())
+     {
+@@ -904,7 +905,7 @@ fn bring_up(
+     adoption: Result<Initial, Refusal>,
+ ) -> Result<(), Fail> {
+     let mut c = load_config(root)?;
+-    let mut out = Output;
++    let mut out = Output::default();
+     let watching = adoption.is_ok();
+     // On a restore the memory problem is only logged (a restore stays silent) and the board is
+     // still repaired; when herdr adopts the project agents would start on it, so it is fatal.
+@@ -1038,7 +1039,7 @@ fn add(c: &Config, role: &str) -> Result<(), Fail> {
+     let state = current_state(c, herdr)?;
+     let (name, p) =
+         plan::plan_add(c, &state, &env(c, &state, None, worktrees), role).map_err(Fail::run)?;
+-    let mut out = Output;
++    let mut out = Output::default();
+     herdr::execute(herdr, c, &state, &p, &mut out).map_err(|e| fail_notify(herdr, e))?;
+     herdr.tidy(c);
+     out.step(&format!("new instance {name}"));
+@@ -1054,7 +1055,7 @@ fn close(c: &Config, name: &str) -> Result<(), Fail> {
+     herdr
+         .close_tab(&close.tab_id)
+         .map_err(|e| Fail::run(format!("could not close {name}: {e}")))?;
+-    let mut out = Output;
++    let mut out = Output::default();
+     match close.worktree.filter(|p| p.exists()) {
+         Some(p) => out.step(&format!(
+             "{name} closed; its worktree stays in {} and a later add that gives this number again \
+@@ -1523,6 +1524,9 @@ fn send(c: &Config, target: &str, check: bool) -> Result<(), Fail> {
+
+ fn run() -> Result<(), Fail> {
+     let raw: Vec<String> = std::env::args().skip(1).collect();
++    if raw == ["wooloo-v1"] {
++        return wooloo::run();
++    }
+     if raw.iter().any(|a| a == "--version" || a == "-V") {
+         println!("herdr-crew {}", env!("CARGO_PKG_VERSION"));
+         return Ok(());
+diff --git a/src/plan.rs b/src/plan.rs
+index ef93878..088ff2e 100644
+--- a/src/plan.rs
++++ b/src/plan.rs
+@@ -543,6 +543,11 @@ const MISSING: &str = "missing after a restore";
+
+ /// The plan of `up` (design §4.2 steps 3 to 9).
+ pub fn plan(c: &Config, s: &HerdrState, e: &Env) -> Plan {
++    plan_layout(c, s, e, None)
++}
++
++/// An embedded core host already owns the Space and renders its own board.
++pub fn plan_layout(c: &Config, s: &HerdrState, e: &Env, embedded: Option<&str>) -> Plan {
+     let mut p = Plan::default();
+     let ws = s.workspace.as_ref();
+     let tabs = ws.map_or(&[][..], |w| &w.tabs[..]);
+@@ -697,13 +702,15 @@ pub fn plan(c: &Config, s: &HerdrState, e: &Env) -> Plan {
+     let board_tab = tabs.iter().find(|t| t.label == c.board.tab);
+     let workspace = match ws {
+         Some(w) => WorkspaceRef::Existing(w.id.clone()),
+-        None => WorkspaceRef::Created,
++        None => embedded.map_or(WorkspaceRef::Created, |id| {
++            WorkspaceRef::Existing(id.into())
++        }),
+     };
+
+     // The initial tab of a new workspace goes to the first role to create that works in the
+     // root, or to the board if every role works in a worktree.
+     let mut renamed = None;
+-    if ws.is_none() {
++    if ws.is_none() && embedded.is_none() {
+         p.steps.push(match &s.adopt {
+             Some(initial) => Step::AdoptWorkspace {
+                 initial: initial.clone(),
+@@ -746,6 +753,9 @@ pub fn plan(c: &Config, s: &HerdrState, e: &Env) -> Plan {
+             });
+         }
+     }
++    if embedded.is_some() {
++        return p;
++    }
+     let command = board_command(c, e);
+     match board_tab {
+         None if s.restored => {
+diff --git a/tests/hc.rs b/tests/hc.rs
+index 98ee2b2..9dd6437 100644
+--- a/tests/hc.rs
++++ b/tests/hc.rs
+@@ -787,3 +787,63 @@ fn agy_roles_get_their_prompt_and_resume_their_conversation() {
+     assert!(!resume.contains("--prompt-interactive"), "{resume}");
+     assert!(ok(&f.run(&["up"])).contains("nothing to do"));
+ }
++
++#[test]
++fn embedded_preview_never_calls_hc_and_start_recovers_the_original_role_terminals() {
++    use std::io::Write;
++    use std::process::Stdio;
++    let f = Fixture::new(CONFIG);
++    let request = |operation| {
++        let mut child = f
++            .crew(&["wooloo-v1"])
++            .env("HC_SESSION", "isolated")
++            .stdin(Stdio::piped())
++            .stdout(Stdio::piped())
++            .stderr(Stdio::piped())
++            .spawn()
++            .unwrap();
++        write!(
++            child.stdin.take().unwrap(),
++            "{}",
++            serde_json::json!({
++                "version":1,"operation":operation,"root":f.repo,"space":"chosen","terminals":[]
++            })
++        )
++        .unwrap();
++        child.wait_with_output().unwrap()
++    };
++    let preview = request("plan");
++    ok(&preview);
++    let parsed: Value = serde_json::from_slice(&preview.stdout).unwrap();
++    assert_eq!(parsed["actions"].as_array().unwrap().len(), 2);
++    assert!(f.calls().is_empty());
++    assert!(!f.repo.join(".herdr/status.json").exists());
++
++    // Interrupt before any agent starts. Only the identity supplied in hc run survives.
++    fs::write(f.state.join("hc-fail"), "label").unwrap();
++    assert!(!request("start").status.success());
++    let before = f.terminals();
++    assert_eq!(before.len(), 2);
++    for terminal in &before {
++        assert_eq!(terminal["labels"]["wooloo.space"], "chosen");
++        assert!(terminal["labels"]["crew.session"].is_string());
++    }
++    let started = request("start");
++    ok(&started);
++    assert!(serde_json::from_slice::<Value>(&started.stdout).is_ok());
++    ok(&request("start"));
++    let after = f.terminals();
++    assert_eq!(after.len(), before.len());
++    for terminal in after {
++        let previous = before
++            .iter()
++            .find(|t| t["address"] == terminal["address"])
++            .unwrap();
++        assert_eq!(
++            terminal["labels"]["crew.core"],
++            previous["labels"]["crew.core"]
++        );
++        assert_eq!(terminal["status"]["app"], "claude-code");
++    }
++    assert!(f.repo.join(".herdr/status.json").exists());
++}

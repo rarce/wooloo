@@ -54,6 +54,7 @@
 		C3000000000000000000E501 /* WoolooHostProfiles.swift in Sources */ = {isa = PBXBuildFile; fileRef = C3000000000000000000E502 /* WoolooHostProfiles.swift */; };
 		C3000000000000000000E307 /* HerdrCoreSupport.swift in Sources */ = {isa = PBXBuildFile; fileRef = C3000000000000000000E308 /* HerdrCoreSupport.swift */; };
 		C3000000000000000000E305 /* CoreSessionBackend.swift in Sources */ = {isa = PBXBuildFile; fileRef = C3000000000000000000E306 /* CoreSessionBackend.swift */; };
+		A12000000000000000000210 /* WoolooCrew.swift in Sources */ = {isa = PBXBuildFile; fileRef = A12000000000000000000211 /* WoolooCrew.swift */; };
 		C3000000000000000000E303 /* CoreConnection.swift in Sources */ = {isa = PBXBuildFile; fileRef = C3000000000000000000E304 /* CoreConnection.swift */; };
 		C3000000000000000000E301 /* CoreProtocol.swift in Sources */ = {isa = PBXBuildFile; fileRef = C3000000000000000000E302 /* CoreProtocol.swift */; };
 		C3000000000000000000E209 /* TerminalSurfaceConnection.swift in Sources */ = {isa = PBXBuildFile; fileRef = C3000000000000000000E20A /* TerminalSurfaceConnection.swift */; };
@@ -259,6 +260,7 @@
 		C3000000000000000000E502 /* WoolooHostProfiles.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WoolooHostProfiles.swift; sourceTree = "<group>"; };
 		C3000000000000000000E308 /* HerdrCoreSupport.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HerdrCoreSupport.swift; sourceTree = "<group>"; };
 		C3000000000000000000E306 /* CoreSessionBackend.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CoreSessionBackend.swift; sourceTree = "<group>"; };
+		A12000000000000000000211 /* WoolooCrew.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WoolooCrew.swift; sourceTree = "<group>"; };
 		C3000000000000000000E304 /* CoreConnection.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CoreConnection.swift; sourceTree = "<group>"; };
 		C3000000000000000000E302 /* CoreProtocol.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CoreProtocol.swift; sourceTree = "<group>"; };
 		C3000000000000000000E20A /* TerminalSurfaceConnection.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TerminalSurfaceConnection.swift; sourceTree = "<group>"; };
@@ -435,6 +437,7 @@
 				C3000000000000000000E502 /* WoolooHostProfiles.swift */,
 				C3000000000000000000E308 /* HerdrCoreSupport.swift */,
 				C3000000000000000000E306 /* CoreSessionBackend.swift */,
+				A12000000000000000000211 /* WoolooCrew.swift */,
 				C3000000000000000000E304 /* CoreConnection.swift */,
 				C3000000000000000000E302 /* CoreProtocol.swift */,
 				C3000000000000000000E20A /* TerminalSurfaceConnection.swift */,
@@ -773,6 +776,7 @@
 				C3000000000000000000E501 /* WoolooHostProfiles.swift in Sources */,
 				C3000000000000000000E307 /* HerdrCoreSupport.swift in Sources */,
 				C3000000000000000000E305 /* CoreSessionBackend.swift in Sources */,
+				A12000000000000000000210 /* WoolooCrew.swift in Sources */,
 				C3000000000000000000E303 /* CoreConnection.swift in Sources */,
 				C3000000000000000000E301 /* CoreProtocol.swift in Sources */,
 				C3000000000000000000E209 /* TerminalSurfaceConnection.swift in Sources */,

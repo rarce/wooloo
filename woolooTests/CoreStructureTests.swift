@@ -44,6 +44,61 @@ final class CoreStructureTests: XCTestCase {
         XCTAssertEqual(snapshot.workspaces.first?.label, "api")
     }
 
+    func testCrewClaimSurvivesRestartAndPreservesManualMoves() throws {
+        let crew = "crew-project"
+        let role = CoreTerminal(address: "t5", labels: ["crew.core": "instance", "herdr.space": crew])
+        let live = [terminal("t1"), terminal("t4"), role]
+        var layout = arranged.reconciled(with: live)
+        layout.spaces[1].folder = layout.spaces[0].folder
+        XCTAssertEqual(layout.spaces[try XCTUnwrap(layout.space(of: "t5"))].id, CoreStructure.unfiledID)
+        try layout.claimCrew(crew, in: "s2", terminals: live)
+        XCTAssertThrowsError(try layout.claimCrew(crew, in: "s1", terminals: live))
+        let saved = try XCTUnwrap(CoreStructure.decode(layout.encoded(over: nil)))
+        let newRole = CoreTerminal(address: "t6", labels: ["crew.core": "second", "herdr.space": crew])
+        layout = saved.reconciled(with: live + [newRole])
+        XCTAssertEqual(layout.spaces[try XCTUnwrap(layout.space(of: "t6"))].id, "s2")
+        let moved = layout.spaces[1].tabs.removeLast()
+        layout.spaces[0].tabs.append(moved)
+        let afterMove = layout.reconciled(with: live + [newRole])
+        XCTAssertEqual(afterMove.spaces[try XCTUnwrap(afterMove.space(of: "t6"))].id, "s1")
+        XCTAssertEqual(afterMove.spaces.flatMap(\.tabs).flatMap(\.root.terminals).filter { $0 == "t6" }.count, 1)
+    }
+
+    func testConflictingCrewClaimKeepsTheWinningSpace() throws {
+        let core = FakeCore()
+        core.terminals = [terminal("t1"), terminal("t4")]
+        core.documents["wooloo"] = (arranged.encoded(over: nil), 1)
+        let backend = CoreSessionBackend(target: .local(hc: "/fake/hc", session: "isolated"),
+                                         makeTransport: { _ in core.connect() })
+        defer { backend.disconnect() }
+        var attempts = 0
+        XCTAssertThrowsError(try backend.mutate { structure, terminals in
+            attempts += 1
+            if attempts == 1 {
+                // Another window claims this project after doc.get and before doc.set.
+                var winner = structure
+                try winner.claimCrew("crew-project", in: "s1", terminals: terminals)
+                core.lock.withLock { core.documents["wooloo"] = (winner.encoded(over: nil), 2) }
+            }
+            try structure.claimCrew("crew-project", in: "s2", terminals: terminals)
+        })
+        XCTAssertEqual(attempts, 2)
+        XCTAssertEqual(CoreStructure.decode(core.documents["wooloo"]?.value)?.crewSpaces["crew-project"], "s1")
+    }
+
+    func testDisconnectedCrewPreviewCannotStartCore() async {
+        let backend = CoreSessionBackend(target: .local(hc: "/unused", session: "isolated"), makeTransport: { _ in
+            XCTFail("Preview opened a transport")
+            throw CoreProtocolError.closed
+        })
+        do {
+            _ = try await backend.crew(.plan, root: "/project", space: "s1", helper: URL(fileURLWithPath: "/unused"))
+            XCTFail("Disconnected preview should fail")
+        } catch {
+            XCTAssertTrue(error.localizedDescription.contains("Connect"))
+        }
+    }
+
     func testTheDocumentRoundTripsAndKeepsUnknownFields() throws {
         let previous: [String: Any] = ["schema": 1, "spaces": [], "future": ["keep": true]]
         let encoded = arranged.encoded(over: previous)

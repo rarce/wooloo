@@ -57,6 +57,14 @@ final class CoreSessionBackend: SessionBackend, @unchecked Sendable {
         return fresh
     }
 
+    /// Reading a crew preview must never open a transport: hc connect can start a daemon.
+    func connectedCrewSession() throws -> CoreConnection {
+        guard let connection = lock.withLock({ shared }), !connection.isClosed else {
+            throw WorkspaceFileError.message("Connect to the local core before planning a crew.")
+        }
+        return connection
+    }
+
     func disconnect() {
         let current = lock.withLock { () -> CoreConnection? in defer { shared = nil }; return shared }
         current?.close()
@@ -109,8 +117,9 @@ final class CoreSessionBackend: SessionBackend, @unchecked Sendable {
             // The app's Spaces stay the app's until a change touches one; then wooloo keeps it,
             // also through later writes that do not touch it.
             let kept = Set(CoreStructure.decode(current.document)?.spaces.map(\.id) ?? [])
+            let crewOwners = Set(structure.crewSpaces.values)
             structure.spaces.removeAll { space in
-                space.id.hasPrefix(HerdrAppStructure.idPrefix) && !kept.contains(space.id)
+                space.id.hasPrefix(HerdrAppStructure.idPrefix) && !kept.contains(space.id) && !crewOwners.contains(space.id)
                     && current.structure.spaces.contains(space)
             }
             Self.leaveOutAppTerminalsInUnfiled(&structure, terminals: current.terminals)
@@ -135,6 +144,7 @@ final class CoreSessionBackend: SessionBackend, @unchecked Sendable {
     /// named, split or moved it.
     static func leaveOutAppTerminalsInUnfiled(_ structure: inout CoreStructure, terminals: [CoreTerminal]) {
         guard let unfiled = structure.spaces.firstIndex(where: { $0.id == CoreStructure.unfiledID }) else { return }
+        guard !structure.crewSpaces.values.contains(CoreStructure.unfiledID) else { return }
         let appTerminals = Set(terminals.filter { $0.labels[HerdrAppStructure.spaceLabel] != nil }.map(\.address))
         structure.spaces[unfiled].tabs.removeAll { tab in
             guard case .terminal(let address) = tab.root else { return false }

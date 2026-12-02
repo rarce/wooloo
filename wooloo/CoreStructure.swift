@@ -94,6 +94,8 @@ struct CoreStructure: Equatable, Sendable {
     }
 
     var spaces: [Space] = []
+    /// Persisted before the engine creates any terminals. Scoped by this core document.
+    var crewSpaces: [String: String] = [:]
     /// The Git checkout of each worktree Space, by Space id. It is a top-level field of the
     /// document, not one of the Space's, because builds before it rewrite every Space from the
     /// fields they know but keep top-level fields; entries for Spaces that are gone are dropped.
@@ -137,7 +139,13 @@ struct CoreStructure: Equatable, Sendable {
             }
             if !kept.tabs.isEmpty { result.spaces.append(kept) }
         }
-        let loose = alive.subtracting(result.terminals)
+        let survivingSpaces = Set(result.spaces.map(\.id))
+        result.crewSpaces = crewSpaces.filter { survivingSpaces.contains($0.value) }
+        let crewTerminals = live.filter { terminal in
+            guard terminal.labels["crew.core"] != nil, let crew = terminal.labels["herdr.space"] else { return false }
+            return crewSpaces[crew] != nil
+        }
+        let loose = alive.subtracting(result.terminals).subtracting(crewTerminals.map(\.address))
         for space in HerdrAppStructure.spaces(in: app, live: loose) {
             if let index = result.spaces.firstIndex(where: { $0.id == space.id }) {
                 // A Space wooloo adopted earlier gets the app's newer tabs.
@@ -149,7 +157,8 @@ struct CoreStructure: Equatable, Sendable {
         }
         let filed = result.terminals
         for terminal in live where !filed.contains(terminal.address) {
-            let wanted = terminal.labels[Self.spaceLabel]
+            let crew = terminal.labels["crew.core"] == nil ? nil : terminal.labels["herdr.space"]
+            let wanted = crew.flatMap { result.crewSpaces[$0] } ?? terminal.labels[Self.spaceLabel]
                 ?? terminal.labels[HerdrAppStructure.spaceLabel].map { HerdrAppStructure.idPrefix + $0 }
             let tab = Tab(id: "tab-\(terminal.address)", name: nil, root: .terminal(terminal.address))
             if let wanted, let index = result.spaces.firstIndex(where: { $0.id == wanted }) {
@@ -169,6 +178,31 @@ struct CoreStructure: Equatable, Sendable {
     static func pruned(_ worktrees: [String: String], to spaces: [Space]) -> [String: String] {
         let ids = Set(spaces.map(\.id))
         return worktrees.filter { ids.contains($0.key) }
+    }
+
+    /// Claim once under document CAS. Only untouched, automatically generated Unfiled tabs
+    /// are candidates for transfer. Existing splits, renamed tabs and user moves win.
+    mutating func claimCrew(_ crew: String, in space: String, terminals: [CoreTerminal]) throws {
+        guard let destination = spaces.firstIndex(where: { $0.id == space }) else {
+            throw WorkspaceFileError.message("The selected Space has closed.")
+        }
+        if let owner = crewSpaces[crew] {
+            guard owner == space else { throw WorkspaceFileError.message("This crew belongs to Space " + owner + ".") }
+            return
+        }
+        crewSpaces[crew] = space
+        guard let source = spaces.firstIndex(where: { $0.id == Self.unfiledID }), source != destination else { return }
+        let members = Set(terminals.filter {
+            $0.labels["herdr.space"] == crew && $0.labels["crew.core"] != nil
+        }.map(\.address))
+        let transfer = spaces[source].tabs.filter { tab in
+            guard case .terminal(let address) = tab.root else { return false }
+            return members.contains(address) && tab.id == "tab-\(address)" && tab.name == nil
+        }
+        let ids = Set(transfer.map(\.id))
+        spaces[source].tabs.removeAll { ids.contains($0.id) }
+        spaces[destination].tabs.append(contentsOf: transfer)
+        if spaces[source].tabs.isEmpty { spaces.remove(at: source) }
     }
 
     // MARK: Document
@@ -195,6 +229,7 @@ struct CoreStructure: Equatable, Sendable {
         }
         // Only entries of decoded Spaces count, so there are at most as many as Spaces.
         let ids = Set(result.spaces.map(\.id))
+        result.crewSpaces = (object["crewSpaces"] as? [String: String] ?? [:]).filter { ids.contains($0.value) }
         for (id, raw) in object["worktrees"] as? [String: Any] ?? [:] where ids.contains(id) {
             guard let path = raw as? String else { result.foreignWorktrees.insert(id); continue }
             guard path.hasPrefix("/"), path.count <= 4096 else { continue }
@@ -217,6 +252,8 @@ struct CoreStructure: Equatable, Sendable {
     func encoded(over previous: Any?) -> [String: Any] {
         var object = (previous as? [String: Any]) ?? [:]
         object["schema"] = Self.schema
+        let crew = crewSpaces.filter { owner in spaces.contains { $0.id == owner.value } }
+        object["crewSpaces"] = crew.isEmpty ? nil : crew
         object["spaces"] = spaces.map { space -> [String: Any] in
             var value: [String: Any] = ["id": space.id, "name": space.name,
                                         "tabs": space.tabs.map { tab -> [String: Any] in
