@@ -45,7 +45,10 @@ final class CoreStructureTests: XCTestCase {
         }
         model.start { try await backend.crew(.board, root: root.path, space: "fixture", helper: helper) }
         try await wait { model.board?.state == .noManifest }
+        try FileManager.default.createDirectory(at: board, withIntermediateDirectories: false)
         try definition.write(to: manifest, atomically: true, encoding: .utf8)
+        try await wait { model.message?.contains("must be a regular file") == true }
+        try FileManager.default.removeItem(at: board)
         try await wait { model.board?.state == .missing }
         try content.write(to: board, atomically: true, encoding: .utf8)
         try await wait { model.board?.content?.sessions.first?.now == "Review" }
@@ -56,10 +59,21 @@ final class CoreStructureTests: XCTestCase {
         try await wait { model.message?.contains("updatedBy") == true }
         XCTAssertEqual(model.lastRead, timestamp)
         XCTAssertEqual(model.board?.content?.sessions.first?.now, "Review")
+        try Data(repeating: 32, count: 4 * 1024 * 1024 + 1).write(to: board, options: .atomic)
+        try await wait { model.message?.contains("4 MiB") == true }
+        XCTAssertEqual(model.lastRead, timestamp)
         try "{".write(to: board, atomically: true, encoding: .utf8)
         try await wait { model.message?.contains("line") == true }
         try content.replacingOccurrences(of: "Review", with: "Finished").write(to: board, atomically: true, encoding: .utf8)
         try await wait { model.message == nil && model.board?.content?.sessions.first?.now == "Finished" }
+        if try folder.resourceValues(forKeys: [.volumeSupportsCaseSensitiveNamesKey]).volumeSupportsCaseSensitiveNames == false {
+            try FileManager.default.removeItem(at: board)
+            let mixedCase = folder.appendingPathComponent("Current.json")
+            try content.write(to: mixedCase, atomically: true, encoding: .utf8)
+            try await wait { model.board?.content?.sessions.first?.now == "Review" }
+            try content.replacingOccurrences(of: "Review", with: "Replaced").write(to: mixedCase, atomically: true, encoding: .utf8)
+            try await wait { model.board?.content?.sessions.first?.now == "Replaced" }
+        }
         try (definition + "\n[memory]\nmode='wiki'\n").write(to: manifest, atomically: true, encoding: .utf8)
         try await wait { model.board?.state == .wiki }
         XCTAssertNil(model.lastRead)

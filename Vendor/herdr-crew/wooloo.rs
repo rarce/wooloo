@@ -253,9 +253,38 @@ fn read_board(root: &Path) -> Result<Value, String> {
     if config.uses_wiki_memory() {
         return Ok(json!({"state":"wiki"}));
     }
-    let path = files::validate(root, &config.board_path(), files::Kind::File)?;
+    let configured = config.board_path();
+    let path = match files::validate(root, &configured, files::Kind::File) {
+        Ok(path) => path,
+        Err(error) => {
+            // Observe the rejected entry from a safe parent. Never follow it to install a watcher.
+            let mut entry = configured.as_path();
+            while let Some(parent) = entry.parent() {
+                if parent == root || files::validate(root, parent, files::Kind::Directory).is_ok() {
+                    return Ok(
+                        json!({"state":"invalid","path":configured,"watchPath":entry,"error":error}),
+                    );
+                }
+                entry = parent;
+            }
+            return Err(error);
+        }
+    };
     let mut board = json!({"path":path,"writer":config.board.writer});
-    let bytes = match std::fs::read(&path) {
+    use std::io::Read;
+    const MAX_BOARD_BYTES: u64 = 4 * 1024 * 1024;
+    let read = std::fs::File::open(&path).and_then(|file| {
+        let mut bytes = Vec::new();
+        file.take(MAX_BOARD_BYTES + 1).read_to_end(&mut bytes)?;
+        if bytes.len() as u64 > MAX_BOARD_BYTES {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "Board exceeds the 4 MiB limit.",
+            ));
+        }
+        Ok(bytes)
+    });
+    let bytes = match read {
         Ok(bytes) => bytes,
         Err(e) => {
             board["state"] = json!(if e.kind() == std::io::ErrorKind::NotFound {

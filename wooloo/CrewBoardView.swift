@@ -16,7 +16,7 @@ struct CrewBoard: Decodable, Sendable {
         let recent: [Activity]
     }
     let state: State
-    let path, writer, error: String?
+    let path, watchPath, writer, error: String?
     let content: Content?
 }
 
@@ -69,7 +69,7 @@ final class CrewBoardModel: ObservableObject {
                     guard let incoming = result.board else { throw WorkspaceFileError.message("Missing board response.") }
                     crew = result.crew
                     let manifest = URL(fileURLWithPath: result.root).appendingPathComponent(".herdr/crew.toml").path
-                    let files = Set([manifest, incoming.path ?? board?.path].compactMap { $0 })
+                    let files = Set([manifest, incoming.watchPath ?? incoming.path ?? board?.path].compactMap { $0 })
                     if watchedFiles != files { again = true }
                     watchedFiles = files
                     // Watch the nearest existing parents, including when .herdr or a custom
@@ -83,10 +83,15 @@ final class CrewBoardModel: ObservableObject {
                         return directory.path
                     })
                     if watchedDirectories != directories || watcher == nil {
+                        let caseSensitive = (try? URL(fileURLWithPath: result.root).resourceValues(forKeys: [.volumeSupportsCaseSensitiveNamesKey]).volumeSupportsCaseSensitiveNames) == true
                         watcher = WorkspaceFileWatcher(paths: Array(directories)) { [weak self] events in
                             guard let self else { return }
                             if events.contains(where: { event in
-                                event.requiresRescan || self.watchedFiles.contains(where: { $0 == event.path || $0.hasPrefix(event.path + "/") })
+                                event.requiresRescan || self.watchedFiles.contains { path in
+                                    let options: String.CompareOptions = caseSensitive ? [] : [.caseInsensitive]
+                                    return path.compare(event.path, options: options) == .orderedSame
+                                        || path.range(of: event.path + "/", options: options.union(.anchored)) != nil
+                                }
                             }) { refresh() }
                         }
                         watchedDirectories = directories
