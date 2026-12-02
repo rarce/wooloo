@@ -695,7 +695,7 @@ final class CoreConnectionTests: XCTestCase {
         let second = expectation(description: "second")
         let seen = Recorder()
         let thread = Thread {
-            try? watcher.run { snapshot in
+            try? watcher.run { snapshot, _ in
                 let count = seen.append(snapshot.tabs.map(\.tabID))
                 if count == 1 { first.fulfill() }
                 if count == 2 { second.fulfill() }
@@ -719,7 +719,7 @@ final class CoreConnectionTests: XCTestCase {
         let connected = expectation(description: "snapshot received")
         let ended = expectation(description: "watcher reported disconnection")
         Thread {
-            do { try watcher.run { _ in connected.fulfill() } }
+            do { try watcher.run { _, _ in connected.fulfill() } }
             catch CoreProtocolError.closed { ended.fulfill() }
             catch { XCTFail("Unexpected watcher error: \(error)") }
         }.start()
@@ -756,7 +756,7 @@ final class CoreConnectionTests: XCTestCase {
         Thread {
             defer { stopped.leave() }
             do {
-                try watcher.run { snapshot in
+                try watcher.run { snapshot, _ in
                     watching.fulfill()
                     let location = WorkspaceFiles.location(snapshot: snapshot, workspaceID: space,
                                                            session: session, machine: fixture.machine)

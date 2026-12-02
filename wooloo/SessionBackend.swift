@@ -89,8 +89,9 @@ protocol SessionBackend: Sendable {
 protocol SessionWatcher: AnyObject, Sendable {
     /// Calls `onChange` with fresh state after every change, starting with the current state,
     /// and blocks until the connection ends or `cancel` is called. Throws when it could not
-    /// connect or the connection failed.
-    func run(onChange: @escaping @Sendable (HerdrSnapshot) -> Void) throws
+    /// connect or the connection failed. Each snapshot comes with its `HerdrSnapshotOrder`,
+    /// taken before it was requested.
+    func run(onChange: @escaping @Sendable (HerdrSnapshot, UInt64) -> Void) throws
     func cancel()
 }
 
