@@ -763,7 +763,7 @@
 			isa = PBXShellScriptBuildPhase;
 			buildActionMask = 2147483647;
 			files = ();
-			inputPaths = ("$(SRCROOT)/scripts/build-crew.sh", "$(SRCROOT)/Vendor/herdr-crew/wooloo-v1.patch", "$(SRCROOT)/Vendor/herdr-crew/wooloo.rs", "$(SRCROOT)/Vendor/herdr-crew/wooloo_edit.rs");
+			inputPaths = ("$(SRCROOT)/scripts/build-crew.sh", "$(SRCROOT)/Vendor/herdr-crew/wooloo-v1.patch", "$(SRCROOT)/Vendor/herdr-crew/wooloo.rs", "$(SRCROOT)/Vendor/herdr-crew/wooloo_edit.rs", "$(SRCROOT)/Vendor/herdr-crew/wooloo_messaging.rs");
 			name = "Build Crew";
 			outputPaths = ("$(TARGET_BUILD_DIR)/$(CONTENTS_FOLDER_PATH)/Helpers/herdr-crew");
 			runOnlyForDeploymentPostprocessing = 0;

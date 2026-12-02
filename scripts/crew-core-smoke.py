@@ -8,6 +8,7 @@ from pathlib import Path
 import shlex
 import subprocess
 import tempfile
+import time
 from uuid import uuid4
 
 
@@ -108,6 +109,29 @@ def verify_session(hc, helper, repo, shell, owner):
             assert original == path.read_bytes()
         finally:
             run([hc, "server", "stop"], environment=other)
+        # A second project with the same basename and lead role shares this core.
+        other_repo = repo.parent / owner / repo.name
+        run(["git", "init", "-q", other_repo])
+        call("save", project=other_repo, draft=dict(writer="lead", roles=[
+            dict(name="lead", prompt="Coordinate."), dict(name="reviewer", prompt="Review work.")]))
+        call("start", project=other_repo)
+        terminals = [json.loads(run([hc, "--json", "get", t["address"]]))
+                     for t in json.loads(run([hc, "--json", "ls"]))["terminals"]]
+        sender, = [t for t in terminals if t["labels"]["crew.tab"] == "lead" and Path(t["cwd"]) == other_repo]
+        sender_env = dict(env, HC_TERMINAL_ID=sender["address"], WOOLOO_CREW_INSTANCE=sender["labels"]["crew.core"])
+        route = [helper, "--root", other_repo]
+        recipient = json.loads(run([*route, "wooloo-peer", "reviewer"], environment=sender_env))["recipient"]
+        submit = [*route, "wooloo-send", "reviewer", recipient["token"]]
+        result = json.loads(run(submit, b"Review assignment", sender_env))
+        assert result["status"] == "submitted", result
+        retry = subprocess.run(submit, input=b"Review assignment", capture_output=True, env=sender_env, timeout=10)
+        assert retry.returncode and json.loads(retry.stdout)["status"] == "rateLimited", retry
+        receipt = repo.parent / recipient["nativeName"]
+        for _ in range(50):
+            if receipt.exists() and "Review assignment" in receipt.read_text():
+                break
+            time.sleep(0.1)
+        assert receipt.read_text().count("Review assignment") == 1
         return seen
     finally:
         run([hc, "server", "stop"])
@@ -126,7 +150,15 @@ def main():
                         "commit", "-q", "--allow-empty", "-m", "Fixture"], check=True)
         subprocess.run(["git", "-C", repo, "worktree", "add", "-q", "--detach", base / "linked"], check=True)
         claude = base / "claude"
-        claude.write_text("#!/bin/sh\nprintf '\\033]7501;state=idle:app=claude-code\\033\\\\'\nexec /bin/sleep 120\n")
+        claude.write_text("""#!/usr/bin/python3
+import pathlib, sys
+name = sys.argv[sys.argv.index("-n") + 1]
+print("\\033]7501;state=idle:app=claude-code\\033\\\\", end="", flush=True)
+with (pathlib.Path(__file__).parent / name).open("a") as receipt:
+    for line in sys.stdin:
+        receipt.write(line)
+        receipt.flush()
+""")
         claude.chmod(0o755)
         shell = base / "test-shell"
         shell.write_text(f"#!/bin/sh\nexport PATH={shlex.quote(str(base))}:/usr/bin:/bin\nexec /bin/sh -i\n")

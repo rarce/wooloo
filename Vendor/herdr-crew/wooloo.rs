@@ -2,6 +2,8 @@
 //! core connection. Invoking hc even for a read can start an absent daemon.
 #[path = "wooloo_edit.rs"]
 pub(crate) mod edit;
+#[path = "wooloo_messaging.rs"]
+pub(crate) mod messaging;
 use super::*;
 use serde::Deserialize;
 use serde_json::json;
@@ -151,6 +153,7 @@ pub fn run() -> Result<(), Fail> {
             None,
             git::existing_worktrees(&c).map_err(Fail::run)?,
         );
+        environment.wooloo = true;
         environment.resume = true;
         environment.agent_cmd = None;
         let plan = plan::plan_layout(&c, &state, &environment, Some(&space));

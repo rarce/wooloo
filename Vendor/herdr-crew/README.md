@@ -15,3 +15,11 @@ The client supports local core connections and the engine starts Claude roles wi
 In a local core Space, open **Manage Crew…** from the Space menu. Create a manifest or select a role to edit its name, instructions, order or board-writer assignment. Save, then preview the startup plan before starting or recovering terminals. Linked worktrees share the main checkout’s manifest. Tree, wiki and Codex crews open for inspection.
 
 Open **Crew Board…** from a local Space menu to read tasks, pending decisions and recent activity. The read-only `board` operation resolves the main checkout and validates the configured JSON file, including its writer, without contacting a core. The sheet watches the manifest and board directories and refreshes after atomic replacement. Invalid updates leave the last valid reading visible with its read time. The Core terminals section queries the selected local connection independently.
+
+## Agent-to-agent messages
+
+Wooloo launches each Claude conversation with a native name formed from the role and conversation UUID. From a bound role terminal, the helper printed in its generated prompt accepts `--root /absolute/project wooloo-peer ROLE`. A `ready` JSON reply identifies the core, sender, recipient checkout, native name, conversation and terminal token. Match that native name and checkout to one local ListAgents entry and send to its listed address. Ask the peer to acknowledge assignments.
+
+When the native channel is confirmed unavailable before submission, pass the message on stdin to the same helper with `--root /absolute/project wooloo-send ROLE TOKEN`. A missing tool can also be a permission restriction. Stop on a refusal, held request, ambiguous identity or unresolved permission. The helper reports `submitted` with a message ID when core accepts the frame. On `uncertain`, verify receipt before repeating via either transport. Identical recent submissions to the same instance are suppressed.
+
+Role terminals created by an earlier Wooloo build need to be recreated to acquire the sender binding and native session name.
