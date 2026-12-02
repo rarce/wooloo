@@ -4,6 +4,16 @@ use crate::backend::PromptError;
 use serde::Serialize;
 
 pub fn instructions(c: &Config, me: &str, launcher: &Path) -> String {
+    if !c
+        .session_role(me)
+        .is_some_and(|role| role.kind == agent::Kind::Claude)
+    {
+        return "Wooloo Crew messaging is available only between Claude roles.".into();
+    }
+    let peers = c.roles.iter().filter(|r| r.kind == agent::Kind::Claude);
+    if !peers.clone().any(|r| r.name != me || r.extra) {
+        return "There are no other configured Claude peers for this role.".into();
+    }
     let cli = format!(
         "{} --root {}",
         plan::shell_word(&launcher.to_string_lossy(), false),
@@ -12,7 +22,7 @@ pub fn instructions(c: &Config, me: &str, launcher: &Path) -> String {
     let mut lines = vec![format!(
         "You are {me}. Before messaging a peer, run {cli} wooloo-peer ROLE from this role terminal. Match recipient.nativeName and checkout to exactly one local session in ListAgents. Use SendMessage with its verified native address. Ask the peer to acknowledge the assignment. A role name or directory alone cannot distinguish two cores. If native discovery is ambiguous or the instance cannot be matched, stop and report it."
     )];
-    for r in &c.roles {
+    for r in peers {
         if r.name != me {
             let cwd = if r.worktree {
                 c.worktree_path(&r.name).unwrap_or_else(|| c.root.clone())
@@ -272,5 +282,31 @@ pub fn command(root: &Path, command: &str, args: &[String]) -> Result<(), Fail> 
             );
             Err(Fail::run(reason))
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn mixed_crew_prompts_advertise_only_supported_routes() {
+        let mut cfg = crate::config::tests::worktrees();
+        let unsupported = cfg
+            .roles
+            .iter_mut()
+            .find(|r| r.name == "globex-dev")
+            .unwrap();
+        unsupported.kind = agent::Kind::Codex;
+        let render =
+            |name| crate::prompt::render_for_host(&cfg, name, Path::new("/bin/crew"), true);
+        for name in ["globex-dev", "globex-dev-2"] {
+            let prompt = render(name);
+            assert!(!prompt.contains("wooloo-peer") && !prompt.contains("wooloo-send"));
+            assert!(!prompt.contains("ListAgents"));
+        }
+        let prompt = render("globex-lead");
+        assert!(prompt.contains("wooloo-peer") && prompt.contains("- globex-reviewer in "));
+        assert!(!prompt.contains("- globex-dev in "));
     }
 }
