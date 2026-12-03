@@ -1,3 +1,16 @@
+diff --git a/src/files.rs b/src/files.rs
+index 4cda824..4e5fbae 100644
+--- a/src/files.rs
++++ b/src/files.rs
+@@ -151,7 +151,7 @@ pub fn write(root: &Path, path: &Path, content: &str) -> Result<(), String> {
+ /// Open one directory component at a time relative to the checkout. The returned descriptor
+ /// remains anchored even if another process replaces a parent path with a symlink.
+ #[cfg(unix)]
+-fn open_parent(root: &Path, destination: &Path) -> io::Result<std::os::fd::OwnedFd> {
++pub(crate) fn open_parent(root: &Path, destination: &Path) -> io::Result<std::os::fd::OwnedFd> {
+     use rustix::fs::{Mode, OFlags, mkdirat, open, openat};
+     use rustix::io::Errno;
+
 diff --git a/src/hc.rs b/src/hc.rs
 index 33f9d8f..71930ca 100644
 --- a/src/hc.rs

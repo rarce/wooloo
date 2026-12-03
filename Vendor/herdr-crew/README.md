@@ -26,7 +26,7 @@ Role terminals created by an earlier Wooloo build need to be recreated to acquir
 
 ## Install the Claude skill
 
-Open **Manage Crew… → Crew Skill…** in the local Space. Review the proposed content or line changes and choose **Install** or **Replace Reviewed Copy**. The helper writes `.claude/skills/wooloo-crew/SKILL.md` in the main checkout. If the file changed after review, reopen the comparison.
+Open **Manage Crew… → Crew Skill…** in the local Space. Review the proposed content or line changes and choose **Install** or **Replace Reviewed Copy**. The helper writes `.claude/skills/wooloo-crew/SKILL.md` in the main checkout. If the file changed after review, reopen the comparison. Replacement retains the displaced file alongside the template as `SKILL.md.previous-<id>`. If a concurrent save differs from the reviewed text, Wooloo reports the conflict and the preserved path.
 
 Use `/wooloo-crew` in a launched role. When the project skill exists, Wooloo passes the main checkout as a Claude `--add-dir` to linked-worktree roles on launch or recovery. This gives Claude access to the main checkout, including its project skills and the shared board. Worktrees can predate installation or be created from a commit without the skill. For an already running worktree session, relaunch Claude to pick up the additional directory. See [Claude Code skill locations](https://code.claude.com/docs/en/skills).
 
