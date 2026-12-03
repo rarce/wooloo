@@ -49,6 +49,7 @@ private struct DestinationContentView: View {
     @State private var tabContentWidth: CGFloat = 0
     @State private var boardSpace: CrewSpace?
     @State private var showCrew = false
+    @State private var crewDisclosure: [[String]: Bool] = [:]
     @State private var previewCrew = false
     @State private var initialRole: String?
     @StateObject private var crewBoard = CrewBoardModel()
@@ -281,14 +282,13 @@ private struct DestinationContentView: View {
     private var windowSheets: some View {
         windowBehavior
         .sheet(item: $crewSpace) { space in
-            CrewSpaceView(space: space, previewOnOpen: previewCrew, initialRole: initialRole, request: { operation, draft, revision, preview in
+            CrewSpaceView(space: space, connected: liveCrew(space) != nil, previewOnOpen: previewCrew, initialRole: initialRole, request: { operation, draft, revision, preview in
+                guard let space = liveCrew(space) else { throw WorkspaceFileError.message("Reconnect to this Space to continue.") }
                 let helper = Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/herdr-crew")
                 return try await space.backend.crew(operation, root: space.root, space: space.id, helper: helper,
                                                     draft: draft, revision: revision, preview: preview)
             }, focus: { address in
-                guard herdr.contextID == space.context, herdr.session?.panes.contains(where: { $0.id == address }) == true else { return false }
-                focusPane(address)
-                return true
+                liveCrew(space) != nil && focusPane(address)
             })
         }
         .sheet(item: $boardSpace) { space in
@@ -298,7 +298,7 @@ private struct DestinationContentView: View {
                 CrewBoardView(space: space)
             }
         }
-        .onChange(of: selectedCrew?.identity) { _, _ in crewSpace = nil; boardSpace = nil }
+        .onChange(of: selectedCrew?.identity) { _, _ in boardSpace = nil }
         .task(id: selectedCrew?.identity) {
             if let space = selectedCrew { crewBoard.start(identity: space.identity) { try await space.read(.board) } }
             else { crewBoard.stop() }
@@ -455,7 +455,7 @@ private struct DestinationContentView: View {
                                      spaces: herdr.session?.spaces ?? [],
                                      crewStatus: CrewStatusPanel(model: crewBoard, space: selectedCrew,
                                          unavailable: crewUnavailable, manage: { openCrew(false, nil) },
-                                         board: { boardSpace = selectedCrew }))
+                                         board: { boardSpace = selectedCrew }, disclosure: $crewDisclosure))
                     .frame(width: filesSidebarWidth)
             }
         }
@@ -1542,6 +1542,14 @@ private struct DestinationContentView: View {
         return CrewSpace(id: workspace.id, label: workspace.label, root: root, context: herdr.contextID, backend: backend)
     }
 
+    private func liveCrew(_ space: CrewSpace) -> CrewSpace? {
+        guard herdr.isConnected, herdr.contextID == space.context, let session = herdr.session,
+              let backend = herdr.backend as? CoreSessionBackend,
+              WorkspaceFiles.location(in: session, spaceID: space.id, session: herdr.sessionName, machine: nil)?.root == space.root
+        else { return nil }
+        return CrewSpace(id: space.id, label: space.label, root: space.root, context: space.context, backend: backend)
+    }
+
     private var crewUnavailable: String {
         if !herdr.isConnected { return "Connect to a local Core session to use Crew." }
         if herdr.machine != nil || herdr.backendKind != .core { return "Crew requires a local Core connection." }
@@ -1659,11 +1667,12 @@ private struct DestinationContentView: View {
         focusPane(agent.paneID)
     }
 
-    private func focusPane(_ paneID: String) {
-        guard let pane = herdr.session?.panes.first(where: { $0.id == paneID }) else { return }
+    @discardableResult private func focusPane(_ paneID: String) -> Bool {
+        guard herdr.isConnected, let pane = herdr.session?.panes.first(where: { $0.id == paneID }) else { return false }
         herdr.select(workspaceID: pane.spaceID, tabID: pane.tabID, paneID: pane.id)
         activeDocumentID = nil
         notifier.acknowledge(paneID: paneID, contextID: herdr.contextID)
+        return true
     }
 
     /// Applies navigation effects once, without waiting for any panel's asynchronous load.

@@ -248,7 +248,7 @@ struct CrewStatusPanel: View {
     let manage: () -> Void
     let board: () -> Void
     @Environment(\.woolooTypography) private var typography
-    @State private var disclosure: [[String]: Bool] = [:]
+    @Binding var disclosure: [[String]: Bool]
 
     var body: some View {
         let key = space?.identity ?? []

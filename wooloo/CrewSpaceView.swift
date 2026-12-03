@@ -24,6 +24,8 @@ struct CrewSpace: Identifiable {
 
 struct CrewSpaceView: View {
     let space: CrewSpace
+    var connected = true
+    @State private var connectionGeneration = 0
     var previewOnOpen = false
     var initialRole: String?
     let request: (CrewOperation, CrewDraft?, String?, String?) async throws -> CrewReply
@@ -135,6 +137,7 @@ struct CrewSpaceView: View {
                 if busy { ProgressView("Reading crew…") }
                 Spacer()
             }
+            if !connected { Text("Reconnect to this Space to save or start. Your role edits are preserved.").padding(.horizontal) }
             if let message {
                 Text(message).font(.callout).foregroundStyle(.red).textSelection(.enabled).padding(.horizontal)
             }
@@ -144,7 +147,7 @@ struct CrewSpaceView: View {
                     .foregroundStyle(.secondary).help(manifest?.root ?? space.root)
                 Spacer()
                 Button("Done") { discard(.close) }.keyboardShortcut(.cancelAction)
-                if editable {
+                if connected && editable {
                     if dirty || manifest?.exists == false {
                         Button(manifest?.exists == false ? "Create Crew" : "Save Changes") { perform(.save) }
                             .disabled(draft?.roles.isEmpty != false)
@@ -188,6 +191,12 @@ struct CrewSpaceView: View {
                     }
                 }.padding().frame(width: 640, height: 420).disabled(busy)
             }
+        }
+        .onChange(of: connected) { _, online in
+            connectionGeneration += 1
+            preview = nil
+            skill = nil
+            if online && manifest == nil && !busy { perform(.inspect) }
         }
         .onChange(of: draft) { _, _ in preview = nil }
         .alert("Discard unsaved role changes?", isPresented: Binding(get: { confirmation != nil }, set: { if !$0 { confirmation = nil } }), presenting: confirmation) { action in
@@ -255,13 +264,15 @@ struct CrewSpaceView: View {
     private func perform(_ operation: CrewOperation) { Task { await run(operation) } }
 
     @MainActor private func run(_ operation: CrewOperation) async {
-        guard !busy else { return }
+        guard connected, !busy else { return }
+        let generation = connectionGeneration
         busy = true
         message = nil
         defer { busy = false }
         do {
             let result = try await request(operation, operation == .save ? draft : nil, operation == .installSkill ? skill?.revision : manifest?.revision, preview?.preview)
             try Task.checkCancellation()
+            guard generation == connectionGeneration else { return }
             if operation == .skill || operation == .installSkill {
                 skill = result.skill
                 preview = nil
@@ -292,7 +303,8 @@ struct CrewRosterPanel: View {
     let editing: Bool
     @ObservedObject var boardModel: CrewBoardModel
     let manage: (Bool, String?) -> Void
-    let focus: (String) -> Void
+    let focus: (String) -> Bool
+    @State private var missingTerminal: String?
     @State private var manifest: CrewReply?
     @State private var terminals: [CoreTerminal] = []
     @State private var problem: String?
@@ -318,7 +330,12 @@ struct CrewRosterPanel: View {
                                 if !matches.isEmpty {
                                     Menu {
                                         ForEach(matches, id: \.address) { terminal in
-                                            Button("Open " + terminal.address) { focus(terminal.address) }
+                                            Button("Open " + terminal.address) {
+                                                if !focus(terminal.address) {
+                                                    missingTerminal = terminal.address
+                                                    retry += 1
+                                                }
+                                            }
                                         }
                                     } label: { Image(systemName: "terminal") }
                                     .accessibilityLabel("Open terminal for " + role.name)
@@ -337,6 +354,11 @@ struct CrewRosterPanel: View {
                     Button("Retry") { retry += 1 }
                 }
             } else { Text(unavailable).foregroundStyle(.secondary) }
+        }
+        .alert("Terminal unavailable", isPresented: Binding(get: { missingTerminal != nil }, set: { if !$0 { missingTerminal = nil } })) {
+            Button("OK") { missingTerminal = nil }
+        } message: {
+            Text("Terminal " + (missingTerminal ?? "") + " is no longer available. The roster has been refreshed.")
         }
         .task(id: [retry, boardModel.manifestVersion, editing ? 1 : 0]) {
             guard !editing, let space else { return }
