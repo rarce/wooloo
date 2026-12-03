@@ -106,6 +106,48 @@ final class ViewSnapshotTests: XCTestCase {
         attachment.name = "crew-board.png"
         attachment.lifetime = .keepAlways
         add(attachment)
+
+        model.start(identity: space.identity) { try await space.read(.board) }
+        defer { model.stop() }
+        let previousTerminalRequests = core.callsTo("terminal.list").count
+        let panels = HStack(alignment: .top, spacing: 8) {
+            CrewRosterPanel(space: space, unavailable: "", editing: false, boardModel: model,
+                            manage: { _, _ in }, focus: { _ in false }).frame(width: 160)
+            Divider()
+            CrewStatusPanel(model: model, space: space, unavailable: "", manage: {}, board: {}, disclosure: .constant([:])).frame(width: 200)
+        }.padding(8)
+        let status = render(panels, size: NSSize(width: 396, height: 220), settle: 2) {
+            model.board?.state == .ready && core.callsTo("terminal.list").count > previousTerminalRequests
+        }
+        let statusAttachment = XCTAttachment(data: try XCTUnwrap(status.representation(using: .png, properties: [:])),
+                                            uniformTypeIdentifier: "public.png")
+        statusAttachment.name = "crew-status.png"
+        statusAttachment.lifetime = .keepAlways
+        add(statusAttachment)
+    }
+
+    func testCrewPreviewEntryPlansWithoutStarting() throws {
+        let space = CrewSpace(id: "review", label: "Review", root: "/workspace/review", context: "fixture",
+                              backend: CoreSessionBackend(target: .local(hc: "/unused", session: "fixture")))
+        var operations: [CrewOperation] = []
+        let view = CrewSpaceView(space: space, previewOnOpen: true, request: { operation, _, _, _ in
+            operations.append(operation)
+            var payload: [String: Any] = ["version": 1, "root": space.root, "crew": "review", "supported": true,
+                                          "exists": true, "revision": "one", "writer": "lead", "instances": [],
+                                          "actions": [], "warnings": [], "roles": [["name": "lead", "agent": "claude"]]]
+            if operation == .plan {
+                payload["preview"] = "reviewed"
+                payload["actions"] = [["role": "lead", "action": "create"]]
+            }
+            return try JSONDecoder().decode(CrewReply.self, from: JSONSerialization.data(withJSONObject: payload))
+        }, focus: { _ in false })
+        let bitmap = render(view, size: NSSize(width: 700, height: 480), settle: 2) { operations.contains(.plan) }
+        XCTAssertEqual(operations, [.inspect, .plan])
+        let attachment = XCTAttachment(data: try XCTUnwrap(bitmap.representation(using: .png, properties: [:])),
+                                       uniformTypeIdentifier: "public.png")
+        attachment.name = "crew-startup-plan.png"
+        attachment.lifetime = .keepAlways
+        add(attachment)
     }
 
     func testCrewManagementStates() throws {

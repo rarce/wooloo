@@ -48,6 +48,11 @@ private struct DestinationContentView: View {
     @StateObject private var chrome = IntegratedWindowChrome()
     @State private var tabContentWidth: CGFloat = 0
     @State private var boardSpace: CrewSpace?
+    @State private var showCrew = false
+    @State private var crewDisclosure: [[String]: Bool] = [:]
+    @State private var previewCrew = false
+    @State private var initialRole: String?
+    @StateObject private var crewBoard = CrewBoardModel()
     @State private var crewSpace: CrewSpace?
     @State private var hoveredTabID: String?
     @StateObject private var shortcutStore = HerdrShortcutStore()
@@ -277,20 +282,28 @@ private struct DestinationContentView: View {
     private var windowSheets: some View {
         windowBehavior
         .sheet(item: $crewSpace) { space in
-            CrewSpaceView(space: space, request: { operation, draft, revision, preview in
+            CrewSpaceView(space: space, connected: liveCrew(space) != nil, previewOnOpen: previewCrew, initialRole: initialRole, request: { operation, draft, revision, preview in
+                guard let space = liveCrew(space) else { throw WorkspaceFileError.message("Reconnect to this Space to continue.") }
                 let helper = Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/herdr-crew")
                 return try await space.backend.crew(operation, root: space.root, space: space.id, helper: helper,
                                                     draft: draft, revision: revision, preview: preview)
             }, focus: { address in
-                guard herdr.contextID == space.context, herdr.session?.panes.contains(where: { $0.id == address }) == true else { return false }
-                focusPane(address)
-                return true
+                liveCrew(space) != nil && focusPane(address)
             })
         }
         .sheet(item: $boardSpace) { space in
-            CrewBoardView(space: space).id(space.id)
+            if space.identity == selectedCrew?.identity {
+                CrewBoardView(space: space, model: crewBoard, shared: true)
+            } else {
+                CrewBoardView(space: space)
+            }
         }
-        .onChange(of: herdr.contextID) { _, _ in crewSpace = nil; boardSpace = nil }
+        .onChange(of: selectedCrew?.identity) { _, _ in boardSpace = nil }
+        .task(id: selectedCrew?.identity) {
+            if let space = selectedCrew { crewBoard.start(identity: space.identity) { try await space.read(.board) } }
+            else { crewBoard.stop() }
+        }
+        .onDisappear { crewBoard.stop() }
         .sheet(isPresented: $window.showsSessionPicker) {
             HerdrConnectionsView(destinations: destinations, documents: documentStore,
                 catalog: catalog, runtime: runtime, closeConnection: removeConnection)
@@ -439,7 +452,10 @@ private struct DestinationContentView: View {
                                          openDocument(.change, path: path, at: location, scope: scope)
                                      },
                                      commandTarget: window.explorer,
-                                     spaces: herdr.session?.spaces ?? [])
+                                     spaces: herdr.session?.spaces ?? [],
+                                     crewStatus: CrewStatusPanel(model: crewBoard, space: selectedCrew,
+                                         unavailable: crewUnavailable, manage: { openCrew(false, nil) },
+                                         board: { boardSpace = selectedCrew }, disclosure: $crewDisclosure))
                     .frame(width: filesSidebarWidth)
             }
         }
@@ -518,135 +534,17 @@ private struct DestinationContentView: View {
                         HStack(spacing: 0) {
                             sectionTitle("AGENTS", icon: "sparkles")
                             Spacer()
-                            if let state = herdr.agentViewState, let label = state.label {
-                                Menu {
-                                    if let source = state.view?.source { Text("View from \(source)") }
-                                    if state.unavailable {
-                                        Text("This Herdr view is unavailable. Showing all agents.")
-                                    } else {
-                                        Toggle("Follow Herdr View", isOn: $followsHerdrAgentView)
-                                    }
-                                } label: {
-                                    Text(state.unavailable ? "Unavailable" : label)
-                                        .font(.system(size: typography.caption))
-                                        .foregroundStyle(state.unavailable || !followsHerdrAgentView ? .secondary : theme.accent)
-                                        .lineLimit(1)
-                                        .frame(maxWidth: 75)
-                                }
-                                .menuStyle(.borderlessButton)
-                                .fixedSize(horizontal: false, vertical: true)
-                                .help(state.unavailable ? "Herdr's agent view could not be applied. The Space filter still applies."
-                                      : "\(label) — \(state.view?.source ?? "Herdr"). \(followsHerdrAgentView ? "Following Herdr's view." : "Showing all agents in this window.")")
-                                .accessibilityLabel("Herdr Agent View: \(label)")
-                                .accessibilityIdentifier("herdr-agent-view")
-                            }
-                            Button {
-                                agentsInSelectedSpaceOnly.toggle()
-                            } label: {
-                                Image(systemName: agentsInSelectedSpaceOnly
-                                      ? "line.3.horizontal.decrease.circle.fill"
-                                      : "line.3.horizontal.decrease.circle")
-                                    .font(.system(size: typography.body, weight: .semibold))
-                                    .foregroundStyle(agentsInSelectedSpaceOnly ? theme.accent : .secondary)
-                                    .frame(width: 23, height: typography.metric(20))
-                            }
-                            .buttonStyle(.plain)
-                            .accessibilityIdentifier("agents-space-filter")
-                            .help(agentsInSelectedSpaceOnly ? "Show Agents in All Spaces"
-                                                            : "Show Agents in Selected Space Only")
+                            if !showCrew { agentFilters }
                         }
-                        let agents = herdr.visibleAgents(inSelectedSpaceOnly: agentsInSelectedSpaceOnly,
-                                                         followHerdrView: followsHerdrAgentView)
-                        if agents.isEmpty {
-                            Text(followsHerdrAgentView && herdr.agentViewState?.view != nil
-                                 ? (agentsInSelectedSpaceOnly ? "No agents match this view in this Space" : "No agents match this view")
-                                 : (agentsInSelectedSpaceOnly ? "No agents in this Space" : "No agents"))
-                                .font(.system(size: typography.body))
-                                .foregroundStyle(.tertiary)
-                                .padding(.horizontal, 8)
-                                .padding(.vertical, 3)
-                        }
-                        ForEach(agents) { agent in
-                            Button {
-                                focusAgent(agent)
-                            } label: {
-                                VStack(alignment: .leading, spacing: 2) {
-                                    HStack(spacing: 7) {
-                                        AgentStatusDot(state: agent.state)
-                                        Text(agentLocation(agent))
-                                            .lineLimit(1)
-                                        Spacer(minLength: 0)
-                                        Text(agent.statusLabel)
-                                            .lineLimit(1)
-                                    }
-                                    .font(.system(size: typography.secondary))
-                                    .foregroundStyle(.secondary)
-                                    HStack(spacing: 5) {
-                                        if agent.pinned {
-                                            Image(systemName: "pin.fill")
-                                                .font(.system(size: typography.caption))
-                                                .foregroundStyle(.secondary)
-                                                .accessibilityLabel("Pinned")
-                                        }
-                                        Text(agent.name)
-                                            .font(.system(size: typography.body, weight: .medium))
-                                            .lineLimit(1)
-                                        if let alert = notifier.attention(for: agent.paneID, contextID: herdr.contextID) {
-                                            Label(alert.label, systemImage: alert.icon)
-                                                .font(.system(size: typography.caption, weight: .semibold))
-                                                .foregroundStyle(alert == .request ? theme.warning : theme.success)
-                                                .padding(.horizontal, 5)
-                                                .frame(height: 15)
-                                                .background((alert == .request ? theme.warning : theme.success).opacity(0.16),
-                                                            in: Capsule())
-                                        }
-                                    }
-                                    .padding(.leading, 13)
-                                    if let detail = agent.detail {
-                                        Text(detail)
-                                            .font(.system(size: typography.secondary))
-                                            .foregroundStyle(.tertiary)
-                                            .lineLimit(1)
-                                            .padding(.leading, 13)
-                                    }
-                                }
-                                .sidebarRow(selected: agent.paneID == herdr.selectedPaneID,
-                                            height: agent.detail == nil ? 44 : 59)
-                            }
-                            .buttonStyle(.plain)
-                            .help(agentTooltip(agent))
-                            .contextMenu {
-                                Button("Focus Pane", systemImage: "scope") { focusAgent(agent) }
-                                Button("Focus and Zoom", systemImage: "arrow.up.left.and.arrow.down.right") {
-                                    focusAgent(agent)
-                                    herdr.zoomPane()
-                                }
-                                Divider()
-                                Button("Rename Agent…", systemImage: "pencil") {
-                                    window.renameText = agent.name
-                                    window.renameTarget = .agent(agent.paneID)
-                                }
-                                Button("Copy Agent Name", systemImage: "doc.on.doc") {
-                                    AppActions.copy(agent.name)
-                                }
-                                if herdr.backendKind == .core {
-                                    // herdr-core labels every client shares (herdr-app's labels.md).
-                                    Divider()
-                                    Button(agent.pinned ? "Unpin Agent" : "Pin Agent",
-                                           systemImage: agent.pinned ? "pin.slash" : "pin") {
-                                        herdr.setAgentPinned(agent.paneID, !agent.pinned)
-                                    }
-                                    Button("Mark as Unread", systemImage: "envelope.badge") {
-                                        herdr.markAgentUnread(agent.paneID)
-                                    }
-                                    .disabled(agent.state != .idle)
-                                }
-                                Divider()
-                                Button("Close Pane…", systemImage: "xmark.square", role: .destructive) {
-                                    commands.requestClosePane(agent.paneID)
-                                }
-                            }
-                        }
+                        Picker("Agents section", selection: $showCrew) {
+                            Text("Agents").tag(false)
+                            Text("Crew").tag(true)
+                        }.pickerStyle(.segmented).labelsHidden()
+                        if showCrew {
+                            CrewRosterPanel(space: selectedCrew, unavailable: crewUnavailable,
+                                            editing: crewSpace != nil, boardModel: crewBoard, manage: openCrew, focus: focusPane)
+                                .id(selectedCrew?.identity)
+                        } else { agentRows }
                     }
                 }
                 .padding(7)
@@ -1502,6 +1400,168 @@ private struct DestinationContentView: View {
         commands.closeDocument(id, force: force)
     }
 
+    @ViewBuilder private var agentFilters: some View {
+        if let state = herdr.agentViewState, let label = state.label {
+            Menu {
+                if let source = state.view?.source { Text("View from \(source)") }
+                if state.unavailable {
+                    Text("This Herdr view is unavailable. Showing all agents.")
+                } else {
+                    Toggle("Follow Herdr View", isOn: $followsHerdrAgentView)
+                }
+            } label: {
+                Text(state.unavailable ? "Unavailable" : label)
+                    .font(.system(size: typography.caption))
+                    .foregroundStyle(state.unavailable || !followsHerdrAgentView ? .secondary : theme.accent)
+                    .lineLimit(1)
+                    .frame(maxWidth: 75)
+            }
+            .menuStyle(.borderlessButton)
+            .fixedSize(horizontal: false, vertical: true)
+            .help(state.unavailable ? "Herdr's agent view could not be applied. The Space filter still applies."
+                  : "\(label) — \(state.view?.source ?? "Herdr"). \(followsHerdrAgentView ? "Following Herdr's view." : "Showing all agents in this window.")")
+            .accessibilityLabel("Herdr Agent View: \(label)")
+            .accessibilityIdentifier("herdr-agent-view")
+        }
+        Button {
+            agentsInSelectedSpaceOnly.toggle()
+        } label: {
+            Image(systemName: agentsInSelectedSpaceOnly
+                  ? "line.3.horizontal.decrease.circle.fill"
+                  : "line.3.horizontal.decrease.circle")
+                .font(.system(size: typography.body, weight: .semibold))
+                .foregroundStyle(agentsInSelectedSpaceOnly ? theme.accent : .secondary)
+                .frame(width: 23, height: typography.metric(20))
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("agents-space-filter")
+        .help(agentsInSelectedSpaceOnly ? "Show Agents in All Spaces"
+                                        : "Show Agents in Selected Space Only")
+    }
+
+    @ViewBuilder private var agentRows: some View {
+        let agents = herdr.visibleAgents(inSelectedSpaceOnly: agentsInSelectedSpaceOnly,
+                                         followHerdrView: followsHerdrAgentView)
+        if agents.isEmpty {
+            Text(followsHerdrAgentView && herdr.agentViewState?.view != nil
+                 ? (agentsInSelectedSpaceOnly ? "No agents match this view in this Space" : "No agents match this view")
+                 : (agentsInSelectedSpaceOnly ? "No agents in this Space" : "No agents"))
+                .font(.system(size: typography.body))
+                .foregroundStyle(.tertiary)
+                .padding(.horizontal, 8)
+                .padding(.vertical, 3)
+        }
+        ForEach(agents) { agent in
+            Button {
+                focusAgent(agent)
+            } label: {
+                VStack(alignment: .leading, spacing: 2) {
+                    HStack(spacing: 7) {
+                        AgentStatusDot(state: agent.state)
+                        Text(agentLocation(agent))
+                            .lineLimit(1)
+                        Spacer(minLength: 0)
+                        Text(agent.statusLabel)
+                            .lineLimit(1)
+                    }
+                    .font(.system(size: typography.secondary))
+                    .foregroundStyle(.secondary)
+                    HStack(spacing: 5) {
+                        if agent.pinned {
+                            Image(systemName: "pin.fill")
+                                .font(.system(size: typography.caption))
+                                .foregroundStyle(.secondary)
+                                .accessibilityLabel("Pinned")
+                        }
+                        Text(agent.name)
+                            .font(.system(size: typography.body, weight: .medium))
+                            .lineLimit(1)
+                        if let alert = notifier.attention(for: agent.paneID, contextID: herdr.contextID) {
+                            Label(alert.label, systemImage: alert.icon)
+                                .font(.system(size: typography.caption, weight: .semibold))
+                                .foregroundStyle(alert == .request ? theme.warning : theme.success)
+                                .padding(.horizontal, 5)
+                                .frame(height: 15)
+                                .background((alert == .request ? theme.warning : theme.success).opacity(0.16),
+                                            in: Capsule())
+                        }
+                    }
+                    .padding(.leading, 13)
+                    if let detail = agent.detail {
+                        Text(detail)
+                            .font(.system(size: typography.secondary))
+                            .foregroundStyle(.tertiary)
+                            .lineLimit(1)
+                            .padding(.leading, 13)
+                    }
+                }
+                .sidebarRow(selected: agent.paneID == herdr.selectedPaneID,
+                            height: agent.detail == nil ? 44 : 59)
+            }
+            .buttonStyle(.plain)
+            .help(agentTooltip(agent))
+            .contextMenu {
+                Button("Focus Pane", systemImage: "scope") { focusAgent(agent) }
+                Button("Focus and Zoom", systemImage: "arrow.up.left.and.arrow.down.right") {
+                    focusAgent(agent)
+                    herdr.zoomPane()
+                }
+                Divider()
+                Button("Rename Agent…", systemImage: "pencil") {
+                    window.renameText = agent.name
+                    window.renameTarget = .agent(agent.paneID)
+                }
+                Button("Copy Agent Name", systemImage: "doc.on.doc") {
+                    AppActions.copy(agent.name)
+                }
+                if herdr.backendKind == .core {
+                    // herdr-core labels every client shares (herdr-app's labels.md).
+                    Divider()
+                    Button(agent.pinned ? "Unpin Agent" : "Pin Agent",
+                           systemImage: agent.pinned ? "pin.slash" : "pin") {
+                        herdr.setAgentPinned(agent.paneID, !agent.pinned)
+                    }
+                    Button("Mark as Unread", systemImage: "envelope.badge") {
+                        herdr.markAgentUnread(agent.paneID)
+                    }
+                    .disabled(agent.state != .idle)
+                }
+                Divider()
+                Button("Close Pane…", systemImage: "xmark.square", role: .destructive) {
+                    commands.requestClosePane(agent.paneID)
+                }
+            }
+        }
+    }
+
+    private var selectedCrew: CrewSpace? {
+        guard let workspace = selectedWorkspace, let session = herdr.session,
+              herdr.isConnected, herdr.machine == nil, let backend = herdr.backend as? CoreSessionBackend,
+              let root = WorkspaceFiles.location(in: session, spaceID: workspace.id,
+                  session: herdr.sessionName, machine: nil)?.root else { return nil }
+        return CrewSpace(id: workspace.id, label: workspace.label, root: root, context: herdr.contextID, backend: backend)
+    }
+
+    private func liveCrew(_ space: CrewSpace) -> CrewSpace? {
+        guard herdr.isConnected, herdr.contextID == space.context, let session = herdr.session,
+              let backend = herdr.backend as? CoreSessionBackend,
+              WorkspaceFiles.location(in: session, spaceID: space.id, session: herdr.sessionName, machine: nil)?.root == space.root
+        else { return nil }
+        return CrewSpace(id: space.id, label: space.label, root: space.root, context: space.context, backend: backend)
+    }
+
+    private var crewUnavailable: String {
+        if !herdr.isConnected { return "Connect to a local Core session to use Crew." }
+        if herdr.machine != nil || herdr.backendKind != .core { return "Crew requires a local Core connection." }
+        return "Select a Space with a local project directory."
+    }
+
+    private func openCrew(_ preview: Bool, _ role: String?) {
+        previewCrew = preview
+        initialRole = role
+        crewSpace = selectedCrew
+    }
+
     @ViewBuilder
     private func spaceActions(_ workspace: WoolooSpace) -> some View {
         let root = herdr.session.flatMap {
@@ -1518,6 +1578,8 @@ private struct DestinationContentView: View {
                 boardSpace = CrewSpace(id: workspace.id, label: workspace.label, root: root, context: herdr.contextID, backend: backend)
             }
             Button("Manage Crew…", systemImage: "person.3") {
+                previewCrew = false
+                initialRole = nil
                 crewSpace = CrewSpace(id: workspace.id, label: workspace.label, root: root, context: herdr.contextID, backend: backend)
             }
         }
@@ -1605,11 +1667,12 @@ private struct DestinationContentView: View {
         focusPane(agent.paneID)
     }
 
-    private func focusPane(_ paneID: String) {
-        guard let pane = herdr.session?.panes.first(where: { $0.id == paneID }) else { return }
+    @discardableResult private func focusPane(_ paneID: String) -> Bool {
+        guard herdr.isConnected, let pane = herdr.session?.panes.first(where: { $0.id == paneID }) else { return false }
         herdr.select(workspaceID: pane.spaceID, tabID: pane.tabID, paneID: pane.id)
         activeDocumentID = nil
         notifier.acknowledge(paneID: paneID, contextID: herdr.contextID)
+        return true
     }
 
     /// Applies navigation effects once, without waiting for any panel's asynchronous load.
