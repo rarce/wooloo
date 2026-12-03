@@ -110,28 +110,57 @@ def verify_session(hc, helper, repo, shell, owner):
         finally:
             run([hc, "server", "stop"], environment=other)
         # A second project with the same basename and lead role shares this core.
-        other_repo = repo.parent / owner / repo.name
+        other_repo = repo.parent / (owner + " checkout") / repo.name
         run(["git", "init", "-q", other_repo])
         call("save", project=other_repo, draft=dict(writer="lead", roles=[
             dict(name="lead", prompt="Coordinate."), dict(name="reviewer", prompt="Review work.")]))
+        manifest = other_repo / ".herdr/crew.toml"
+        manifest.write_text(manifest.read_text().replace('name = "reviewer"', 'name = "reviewer"\nworktree = true')
+                            + '\n[worktrees]\ndir = ".worktrees"\nbase = "origin/main"\n')
+        run(["git", "-C", other_repo, "remote", "add", "origin", repo])
+        run(["git", "-C", other_repo, "fetch", "-q", "origin", "HEAD:refs/remotes/origin/main"])
+        checkout = other_repo / ".worktrees/reviewer"
+        if owner == "space-a":
+            run(["git", "-C", other_repo, "worktree", "add", "-q", "--detach", checkout, "origin/main"])
+        info = call("skill", project=other_repo)["skill"]
+        assert info["revision"] == "missing"
+        call("installskill", project=other_repo, revision=info["revision"])
+        skill_file = other_repo / ".claude/skills/wooloo-crew/SKILL.md"
+        skill_file.write_text("Custom instructions")
+        call("installskill", project=other_repo, revision=info["revision"], fail="skill changed")
+        changed = call("skill", project=other_repo)["skill"]
+        assert changed["existing"] == "Custom instructions" and changed["template"] == info["template"]
+        call("installskill", project=other_repo, revision=changed["revision"])
         call("start", project=other_repo)
+        assert checkout.is_dir() and not (checkout / ".claude/skills/wooloo-crew/SKILL.md").exists()
         terminals = [json.loads(run([hc, "--json", "get", t["address"]]))
                      for t in json.loads(run([hc, "--json", "ls"]))["terminals"]]
         sender, = [t for t in terminals if t["labels"]["crew.tab"] == "lead" and Path(t["cwd"]) == other_repo]
         sender_env = dict(env, HC_TERMINAL_ID=sender["address"], WOOLOO_CREW_INSTANCE=sender["labels"]["crew.core"])
         route = [helper, "--root", other_repo]
         recipient = json.loads(run([*route, "wooloo-peer", "reviewer"], environment=sender_env))["recipient"]
+        board = other_repo / ".herdr/status.json"
+        task_board = json.loads(board.read_text())
+        task_board["sessions"] = [dict(role="reviewer", state="working", now="Review assignment", next=[])]
+        board.write_text(json.dumps(task_board))
         submit = [*route, "wooloo-send", "reviewer", recipient["token"]]
         result = json.loads(run(submit, b"Review assignment", sender_env))
         assert result["status"] == "submitted", result
         retry = subprocess.run(submit, input=b"Review assignment", capture_output=True, env=sender_env, timeout=10)
-        assert retry.returncode and json.loads(retry.stdout)["status"] == "rateLimited", retry
+        if not (retry.returncode and json.loads(retry.stdout)["status"] == "rateLimited"):
+            raise AssertionError((retry, run([hc, "read", recipient["address"]])))
         receipt = repo.parent / recipient["nativeName"]
         for _ in range(50):
             if receipt.exists() and "Review assignment" in receipt.read_text():
                 break
             time.sleep(0.1)
         assert receipt.read_text().count("Review assignment") == 1
+        lead_receipt = repo.parent / f"lead-{sender['labels']['crew.session']}"
+        for _ in range(120):
+            if lead_receipt.exists() and "Reviewer acknowledged" in lead_receipt.read_text():
+                break
+            time.sleep(0.1)
+        assert "Reviewer acknowledged" in lead_receipt.read_text()
         return seen
     finally:
         run([hc, "server", "stop"])
@@ -145,19 +174,29 @@ def main():
     with tempfile.TemporaryDirectory(dir="/tmp", prefix="wc-") as temp:
         base = Path(temp).resolve()
         repo = base / "repo"
-        subprocess.run(["git", "init", "-q", str(repo)], check=True)
+        subprocess.run(["git", "init", "-q", "-b", "main", str(repo)], check=True)
         subprocess.run(["git", "-C", repo, "-c", "user.name=Test", "-c", "user.email=test@example.org",
                         "commit", "-q", "--allow-empty", "-m", "Fixture"], check=True)
         subprocess.run(["git", "-C", repo, "worktree", "add", "-q", "--detach", base / "linked"], check=True)
         claude = base / "claude"
         claude.write_text("""#!/usr/bin/python3
-import pathlib, sys
+import json, pathlib, shlex, subprocess, sys
 name = sys.argv[sys.argv.index("-n") + 1]
 print("\\033]7501;state=idle:app=claude-code\\033\\\\", end="", flush=True)
 with (pathlib.Path(__file__).parent / name).open("a") as receipt:
     for line in sys.stdin:
         receipt.write(line)
         receipt.flush()
+        if name.startswith("reviewer-") and "Review assignment" in line:
+            root = pathlib.Path(sys.argv[sys.argv.index("--add-dir") + 1])
+            skill = (root / ".claude/skills/wooloo-crew/SKILL.md").read_text()
+            assert "Only the designated writer" in skill and pathlib.Path.cwd() != root
+            prompt = pathlib.Path(sys.argv[sys.argv.index("--append-system-prompt-file") + 1]).read_text()
+            command = shlex.split(prompt.split("Helper command: ", 1)[1].split(". Use /wooloo-crew", 1)[0])
+            board = json.loads((root / ".herdr/status.json").read_text())
+            assert any(session["role"] == "reviewer" and session["now"] == "Review assignment" for session in board["sessions"])
+            peer = json.loads(subprocess.check_output(command + ["wooloo-peer", "lead"]))["recipient"]
+            subprocess.run(command + ["wooloo-send", "lead", peer["token"]], input=b"Reviewer acknowledged", check=True)
 """)
         claude.chmod(0o755)
         shell = base / "test-shell"

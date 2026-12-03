@@ -10,18 +10,35 @@ pub fn instructions(c: &Config, me: &str, launcher: &Path) -> String {
     {
         return "Wooloo Crew messaging is available only between Claude roles.".into();
     }
-    let peers = c.roles.iter().filter(|r| r.kind == agent::Kind::Claude);
-    if !peers.clone().any(|r| r.name != me || r.extra) {
-        return "There are no other configured Claude peers for this role.".into();
-    }
     let cli = format!(
         "{} --root {}",
         plan::shell_word(&launcher.to_string_lossy(), false),
         plan::shell_word(&c.root.to_string_lossy(), false)
     );
-    let mut lines = vec![format!(
-        "You are {me}. Before messaging a peer, run {cli} wooloo-peer ROLE from this role terminal. Match recipient.nativeName and checkout to exactly one local session in ListAgents. Use SendMessage with its verified native address. Ask the peer to acknowledge the assignment. A role name or directory alone cannot distinguish two cores. If native discovery is ambiguous or the instance cannot be matched, stop and report it."
-    )];
+    let context = format!(
+        "Crew role: {me}. Main checkout: {}. Board writer: {}. Shared board: {}. Helper command: {cli}.",
+        c.root.display(),
+        c.board.writer,
+        c.board_path().display()
+    );
+    let context = if super::skill::installed(&c.root) {
+        format!(
+            "{context} Use /wooloo-crew for assignments and reviews. Its project instructions are at {}.",
+            c.root.join(super::skill::PATH).display()
+        )
+    } else {
+        context
+    };
+    let peers = c.roles.iter().filter(|r| r.kind == agent::Kind::Claude);
+    if !peers.clone().any(|r| r.name != me || r.extra) {
+        return format!("{context} There are no other configured Claude peers for this role.");
+    }
+    let mut lines = vec![
+        context,
+        format!(
+            "You are {me}. Before messaging a peer, run {cli} wooloo-peer ROLE from this role terminal. Match recipient.nativeName and checkout to exactly one local session in ListAgents. Use SendMessage with its verified native address. Ask the peer to acknowledge the assignment. A role name or directory alone cannot distinguish two cores. If native discovery is ambiguous or the instance cannot be matched, stop and report it."
+        ),
+    ];
     for r in peers {
         if r.name != me {
             let cwd = if r.worktree {

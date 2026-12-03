@@ -1,6 +1,7 @@
+import CryptoKit
 import Foundation
 
-enum CrewOperation: String, Sendable { case inspect, save, plan, start, board }
+enum CrewOperation: String, Sendable { case inspect, save, plan, start, board, skill, installSkill = "installskill" }
 
 struct CrewReply: Decodable, Sendable {
     struct Role: Decodable, Sendable {
@@ -18,6 +19,12 @@ struct CrewReply: Decodable, Sendable {
         let address: String
         let session: String?
     }
+    struct Skill: Decodable, Sendable {
+        let existing: String?
+        let template: String
+        let revision: String
+    }
+    let skill: Skill?
     let board: CrewBoard?
     let instances: [Instance]
     let exists: Bool?
@@ -62,10 +69,29 @@ struct CrewDraft: Equatable, Sendable {
     }
 }
 
+enum CrewRuntime {
+    /// Prompts retain the exact executable they were generated with across app moves and updates.
+    static func executable(from bundleHelper: URL, in support: URL) throws -> URL {
+        let manager = FileManager.default
+        let bytes = try Data(contentsOf: bundleHelper, options: .mappedIfSafe)
+        let digest = SHA256.hash(data: bytes).map { String(format: "%02x", $0) }.joined()
+        let directory = support.appendingPathComponent("runtime/crew").appendingPathComponent(digest)
+        try manager.createDirectory(at: directory, withIntermediateDirectories: true)
+        let destination = directory.appendingPathComponent("herdr-crew")
+        if manager.isExecutableFile(atPath: destination.path) { return destination }
+        let staging = directory.appendingPathComponent(UUID().uuidString)
+        defer { try? manager.removeItem(at: staging) }
+        try manager.copyItem(at: bundleHelper, to: staging)
+        do { try manager.moveItem(at: staging, to: destination) }
+        catch { if !manager.isExecutableFile(atPath: destination.path) { throw error } }
+        return destination
+    }
+}
+
 extension CoreSessionBackend {
     /// Phase 1 entry point for the Space controls. The caller supplies the pinned helper.
     func crew(_ operation: CrewOperation, root: String, space: String, helper: URL, draft: CrewDraft? = nil,
-              revision: String? = nil, preview: String? = nil) async throws -> CrewReply {
+              revision: String? = nil, preview: String? = nil, runtimeRoot: URL = HerdrRuntimePaths.supportRoot) async throws -> CrewReply {
         try await BlockingWork.run {
             guard self.target.banner == nil, self.target.arguments.count == 3,
                   self.target.arguments.prefix(2) == ["connect", "--session"] else {
@@ -81,13 +107,15 @@ extension CoreSessionBackend {
                 payload["preview"] = preview
                 payload["draft"] = draft?.payload
                 let input = try JSONSerialization.data(withJSONObject: payload)
-                let data = try WorkspaceFiles.run(helper.path, ["wooloo-v1"], environment: environment,
+                let executable = try (operation == .plan || operation == .start)
+                    ? CrewRuntime.executable(from: helper, in: runtimeRoot) : helper
+                let data = try WorkspaceFiles.run(executable.path, ["wooloo-v1"], environment: environment,
                                                   input: input, limit: 4 << 20, timeout: operation == .start ? 900 : 30)
                 let result = try JSONDecoder().decode(CrewReply.self, from: data)
                 guard result.version == 1 else { throw WorkspaceFileError.message("Unsupported Crew protocol.") }
                 return result
             }
-            if operation == .inspect || operation == .board { return try request(operation) }
+            if [.inspect, .board, .skill, .installSkill].contains(operation) { return try request(operation) }
             let connection = try self.connectedCrewSession()
             if operation == .save { return try request(.save) }
             let manifest = try request(.inspect)

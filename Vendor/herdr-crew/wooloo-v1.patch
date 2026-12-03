@@ -1,3 +1,16 @@
+diff --git a/src/files.rs b/src/files.rs
+index 4cda824..4e5fbae 100644
+--- a/src/files.rs
++++ b/src/files.rs
+@@ -151,7 +151,7 @@ pub fn write(root: &Path, path: &Path, content: &str) -> Result<(), String> {
+ /// Open one directory component at a time relative to the checkout. The returned descriptor
+ /// remains anchored even if another process replaces a parent path with a symlink.
+ #[cfg(unix)]
+-fn open_parent(root: &Path, destination: &Path) -> io::Result<std::os::fd::OwnedFd> {
++pub(crate) fn open_parent(root: &Path, destination: &Path) -> io::Result<std::os::fd::OwnedFd> {
+     use rustix::fs::{Mode, OFlags, mkdirat, open, openat};
+     use rustix::io::Errno;
+
 diff --git a/src/hc.rs b/src/hc.rs
 index 33f9d8f..71930ca 100644
 --- a/src/hc.rs
@@ -313,7 +326,7 @@ index 1ba0032..f0eb2b9 100644
          println!("herdr-crew {}", env!("CARGO_PKG_VERSION"));
          return Ok(());
 diff --git a/src/plan.rs b/src/plan.rs
-index ef93878..32dd885 100644
+index ef93878..343e059 100644
 --- a/src/plan.rs
 +++ b/src/plan.rs
 @@ -207,6 +207,7 @@ impl Foreground {
@@ -336,7 +349,7 @@ index ef93878..32dd885 100644
      let mut p = Plan::default();
      let ws = s.workspace.as_ref();
      let tabs = ws.map_or(&[][..], |w| &w.tabs[..]);
-@@ -595,7 +601,7 @@ pub fn plan(c: &Config, s: &HerdrState, e: &Env) -> Plan {
+@@ -595,10 +601,10 @@ pub fn plan(c: &Config, s: &HerdrState, e: &Env) -> Plan {
                      p.steps.push(Step::WritePrompt {
                          name: r.name.clone(),
                          path: path.clone(),
@@ -344,7 +357,11 @@ index ef93878..32dd885 100644
 +                        content: prompt::render_for_host(c, &r.name, &e.binary, e.wooloo),
                      });
                      p.steps.push(Step::ResumeAgent {
-                         agent: role_agent(c, &r.name),
+-                        agent: role_agent(c, &r.name),
++                        agent: role_agent(c, &r.name, e.wooloo),
+                         name: r.name.clone(),
+                         pane: pane.id.clone(),
+                         prompt: path,
 @@ -697,13 +703,15 @@ pub fn plan(c: &Config, s: &HerdrState, e: &Env) -> Plan {
      let board_tab = tabs.iter().find(|t| t.label == c.board.tab);
      let workspace = match ws {
@@ -373,7 +390,26 @@ index ef93878..32dd885 100644
      let command = board_command(c, e);
      match board_tab {
          None if s.restored => {
-@@ -845,7 +856,7 @@ fn agent_steps(c: &Config, e: &Env, steps: &mut Vec<Step>, name: &str) {
+@@ -832,8 +843,16 @@ fn tab_steps(
+     }
+ }
+
+-fn role_agent(c: &Config, name: &str) -> AgentOptions {
+-    let agent = c.session_role(name).unwrap().agent();
++fn role_agent(c: &Config, name: &str, wooloo: bool) -> AgentOptions {
++    let role = c.session_role(name).unwrap();
++    let agent = role.agent();
++    if wooloo
++        && role.worktree
++        && role.kind == crate::agent::Kind::Claude
++        && crate::wooloo::skill::installed(&c.root)
++    {
++        return agent.with_extra_dir(c.root.clone());
++    }
+     match c.wiki_dir() {
+         Some(dir) => agent.with_extra_dir(dir.to_path_buf()),
+         None => agent,
+@@ -845,7 +864,7 @@ fn agent_steps(c: &Config, e: &Env, steps: &mut Vec<Step>, name: &str) {
      steps.push(Step::WritePrompt {
          name: name.to_string(),
          path: path.clone(),
@@ -382,6 +418,15 @@ index ef93878..32dd885 100644
      });
      let pane = PaneRef::OfTab(name.to_string());
      steps.push(match &e.agent_cmd {
+@@ -855,7 +874,7 @@ fn agent_steps(c: &Config, e: &Env, steps: &mut Vec<Step>, name: &str) {
+             new_tab: true,
+         },
+         None => Step::StartAgent {
+-            agent: role_agent(c, name),
++            agent: role_agent(c, name, e.wooloo),
+             name: name.to_string(),
+             pane,
+             prompt: path,
 diff --git a/src/prompt.rs b/src/prompt.rs
 index 10e2358..35466f7 100644
 --- a/src/prompt.rs
