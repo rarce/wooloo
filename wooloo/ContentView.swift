@@ -47,6 +47,8 @@ private struct DestinationContentView: View {
     @StateObject private var window = ContentWindowModel()
     @StateObject private var chrome = IntegratedWindowChrome()
     @State private var tabContentWidth: CGFloat = 0
+    @State private var boardSpace: CrewSpace?
+    @State private var crewSpace: CrewSpace?
     @State private var hoveredTabID: String?
     @StateObject private var shortcutStore = HerdrShortcutStore()
     private var shortcutMap: HerdrShortcutMap { shortcutStore.map }
@@ -274,6 +276,21 @@ private struct DestinationContentView: View {
 
     private var windowSheets: some View {
         windowBehavior
+        .sheet(item: $crewSpace) { space in
+            CrewSpaceView(space: space, request: { operation, draft, revision, preview in
+                let helper = Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/herdr-crew")
+                return try await space.backend.crew(operation, root: space.root, space: space.id, helper: helper,
+                                                    draft: draft, revision: revision, preview: preview)
+            }, focus: { address in
+                guard herdr.contextID == space.context, herdr.session?.panes.contains(where: { $0.id == address }) == true else { return false }
+                focusPane(address)
+                return true
+            })
+        }
+        .sheet(item: $boardSpace) { space in
+            CrewBoardView(space: space).id(space.id)
+        }
+        .onChange(of: herdr.contextID) { _, _ in crewSpace = nil; boardSpace = nil }
         .sheet(isPresented: $window.showsSessionPicker) {
             HerdrConnectionsView(destinations: destinations, documents: documentStore,
                 catalog: catalog, runtime: runtime, closeConnection: removeConnection)
@@ -1495,6 +1512,14 @@ private struct DestinationContentView: View {
             herdr.select(workspaceID: workspace.id)
             activeDocumentID = nil
             herdr.createTab()
+        }
+        if let root, herdr.isConnected, herdr.machine == nil, let backend = herdr.backend as? CoreSessionBackend {
+            Button("Crew Board…", systemImage: "list.bullet.rectangle") {
+                boardSpace = CrewSpace(id: workspace.id, label: workspace.label, root: root, context: herdr.contextID, backend: backend)
+            }
+            Button("Manage Crew…", systemImage: "person.3") {
+                crewSpace = CrewSpace(id: workspace.id, label: workspace.label, root: root, context: herdr.contextID, backend: backend)
+            }
         }
         Button("Rename Space…", systemImage: "pencil") {
             window.renameText = workspace.label

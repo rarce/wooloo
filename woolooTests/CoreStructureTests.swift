@@ -4,10 +4,133 @@ import XCTest
 /// wooloo's arrangement of herdr-core terminals: the `wooloo` document, reconciliation with the
 /// terminals Core reports, pane trees and their layout.
 final class CoreStructureTests: XCTestCase {
+    func testCrewRuntimeKeepsLaunchedVersionsExecutableAcrossBundleMovesAndUpdates() throws {
+        let fm = FileManager.default
+        let temp = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? fm.removeItem(at: temp) }
+        try fm.createDirectory(at: temp, withIntermediateDirectories: true)
+        let bundled = temp.appendingPathComponent("Original Helper")
+        let moved = temp.appendingPathComponent("Moved Helper")
+        let support = temp.appendingPathComponent("Application Support")
+        func write(_ value: String, to file: URL) throws {
+            try Data("#!/bin/sh\necho \(value)\n".utf8).write(to: file)
+            try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: file.path)
+        }
+        try write("first", to: bundled)
+        let first = try CrewRuntime.executable(from: bundled, in: support)
+        try fm.moveItem(at: bundled, to: moved)
+        XCTAssertEqual(try CrewRuntime.executable(from: moved, in: support), first)
+        try write("second", to: moved)
+        let second = try CrewRuntime.executable(from: moved, in: support)
+        try fm.removeItem(at: moved)
+        for (path, expected) in [(first, "first"), (second, "second")] {
+            let data = try WorkspaceFiles.run(path.path, [], environment: ["PATH": "/nonexistent"], limit: 1024, timeout: 5)
+            XCTAssertEqual(String(decoding: data, as: UTF8.self), expected + "\n")
+        }
+    }
+
+    @MainActor
+    func testSkillReviewShowsBothRemovedAndAddedLines() {
+        let copy = CrewReply.Skill(existing: "same\ncustom\nend", template: "same\nupdated\nend", revision: "test")
+        XCTAssertEqual(CrewSpaceView.skillDiff(copy), "  same\n- custom\n+ updated\n  end")
+    }
+
     private typealias Node = CoreStructure.Node
 
     private func terminal(_ address: String, space: String? = nil, state: String = "live") -> CoreTerminal {
         CoreTerminal(address: address, labels: space.map { [CoreStructure.spaceLabel: $0] } ?? [:], state: state)
+    }
+
+    @MainActor
+    func testCrewBoardWatchesAtomicReplacementsAndKeepsLastValidRead() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let folder = root.appendingPathComponent("tasks")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        _ = try await BlockingWork.run { try WorkspaceFiles.run("/usr/bin/git", ["-C", root.path, "init", "-q"], limit: 4096) }
+        let configuration = root.appendingPathComponent(".herdr")
+        try FileManager.default.createDirectory(at: configuration, withIntermediateDirectories: true)
+        let manifest = configuration.appendingPathComponent("crew.toml")
+        let definition = """
+        version=1
+        [workspace]
+        label="fixture"
+        [board]
+        writer="lead"
+        tab="status"
+        file="tasks/current.json"
+        [[roles]]
+        name="lead"
+        prompt="Coordinate."
+        """
+        let board = folder.appendingPathComponent("current.json")
+        let content = #"{"version":1,"updatedAt":"2026-10-01T12:00:00Z","updatedBy":"lead","sessions":[{"role":"lead","state":"working","now":"Review","next":["Ship"]}],"owner":{"urgent":["Approve"],"beforeMain":[],"optional":[]},"recent":[]}"#
+        let model = CrewBoardModel()
+        defer { model.stop() }
+        let backend = CoreSessionBackend(target: .local(hc: "/unused", session: "board-test"))
+        let helper = Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/herdr-crew")
+        func wait(_ condition: () -> Bool) async throws {
+            let deadline = Date().addingTimeInterval(15)
+            while !condition() && Date() < deadline { try await Task.sleep(for: .milliseconds(50)) }
+            XCTAssertTrue(condition(), model.message ?? "Timed out waiting for board")
+        }
+        model.start { try await backend.crew(.board, root: root.path, space: "fixture", helper: helper) }
+        try await wait { model.board?.state == .noManifest }
+        try FileManager.default.createDirectory(at: board, withIntermediateDirectories: false)
+        try definition.write(to: manifest, atomically: true, encoding: .utf8)
+        try await wait { model.message?.contains("must be a regular file") == true }
+        try FileManager.default.removeItem(at: board)
+        try await wait { model.board?.state == .missing }
+        try content.write(to: board, atomically: true, encoding: .utf8)
+        try await wait { model.board?.content?.sessions.first?.now == "Review" }
+        XCTAssertEqual(model.board?.content?.owner.urgent, ["Approve"])
+        let timestamp = model.lastRead
+        try content.replacingOccurrences(of: #""updatedBy":"lead""#, with: #""updatedBy":"other""#)
+            .write(to: board, atomically: true, encoding: .utf8)
+        try await wait { model.message?.contains("updatedBy") == true }
+        XCTAssertEqual(model.lastRead, timestamp)
+        XCTAssertEqual(model.board?.content?.sessions.first?.now, "Review")
+        try Data(repeating: 32, count: 4 * 1024 * 1024 + 1).write(to: board, options: .atomic)
+        try await wait { model.message?.contains("4 MiB") == true }
+        XCTAssertEqual(model.lastRead, timestamp)
+        try "{".write(to: board, atomically: true, encoding: .utf8)
+        try await wait { model.message?.contains("line") == true }
+        try content.replacingOccurrences(of: "Review", with: "Finished").write(to: board, atomically: true, encoding: .utf8)
+        try await wait { model.message == nil && model.board?.content?.sessions.first?.now == "Finished" }
+        if try folder.resourceValues(forKeys: [.volumeSupportsCaseSensitiveNamesKey]).volumeSupportsCaseSensitiveNames == false {
+            try FileManager.default.removeItem(at: board)
+            let mixedCase = folder.appendingPathComponent("Current.json")
+            try content.write(to: mixedCase, atomically: true, encoding: .utf8)
+            try await wait { model.board?.content?.sessions.first?.now == "Review" }
+            try content.replacingOccurrences(of: "Review", with: "Replaced").write(to: mixedCase, atomically: true, encoding: .utf8)
+            try await wait { model.board?.content?.sessions.first?.now == "Replaced" }
+        }
+        try (definition + "\n[memory]\nmode='wiki'\n").write(to: manifest, atomically: true, encoding: .utf8)
+        try await wait { model.board?.state == .wiki }
+        XCTAssertNil(model.lastRead)
+    }
+
+    @MainActor
+    func testSwitchingCrewBoardsDiscardsAnOlderRead() async throws {
+        func reply(_ crew: String) throws -> CrewReply {
+            let payload: [String: Any] = ["version": 1, "root": NSTemporaryDirectory(), "crew": crew,
+                                          "supported": true, "roles": [], "warnings": [], "instances": [], "actions": [],
+                                          "board": ["state": "noManifest"]]
+            return try JSONDecoder().decode(CrewReply.self, from: JSONSerialization.data(withJSONObject: payload))
+        }
+        let old = try reply("first"), new = try reply("second")
+        let model = CrewBoardModel()
+        defer { model.stop() }
+        var delayed: CheckedContinuation<CrewReply, Never>?
+        let started = expectation(description: "First space read started")
+        model.start {
+            await withCheckedContinuation { delayed = $0; started.fulfill() }
+        }
+        await fulfillment(of: [started], timeout: 2)
+        model.start { new }
+        delayed?.resume(returning: old)
+        for _ in 0..<50 where model.crew != "second" { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertEqual(model.crew, "second")
     }
 
     private let arranged = CoreStructure(spaces: [
@@ -42,6 +165,161 @@ final class CoreStructureTests: XCTestCase {
         let terminal = CoreTerminal(address: "t1", cwd: "/src/other")
         let snapshot = CoreSessionBackend.snapshot(of: decoded, terminals: [terminal], core: nil)
         XCTAssertEqual(snapshot.workspaces.first?.label, "api")
+    }
+
+    func testCrewClaimSurvivesRestartAndPreservesManualMoves() throws {
+        let crew = "crew-project"
+        let role = CoreTerminal(address: "t5", labels: ["crew.core": "instance", "herdr.space": crew])
+        let live = [terminal("t1"), terminal("t4"), role]
+        var layout = arranged.reconciled(with: live)
+        layout.spaces[1].folder = layout.spaces[0].folder
+        XCTAssertEqual(layout.spaces[try XCTUnwrap(layout.space(of: "t5"))].id, CoreStructure.unfiledID)
+        try layout.claimCrew(crew, in: "s2", terminals: live)
+        XCTAssertThrowsError(try layout.claimCrew(crew, in: "s1", terminals: live))
+        let saved = try XCTUnwrap(CoreStructure.decode(layout.encoded(over: nil)))
+        let newRole = CoreTerminal(address: "t6", labels: ["crew.core": "second", "herdr.space": crew])
+        layout = saved.reconciled(with: live + [newRole])
+        XCTAssertEqual(layout.spaces[try XCTUnwrap(layout.space(of: "t6"))].id, "s2")
+        let moved = layout.spaces[1].tabs.removeLast()
+        layout.spaces[0].tabs.append(moved)
+        let afterMove = layout.reconciled(with: live + [newRole])
+        XCTAssertEqual(afterMove.spaces[try XCTUnwrap(afterMove.space(of: "t6"))].id, "s1")
+        XCTAssertEqual(afterMove.spaces.flatMap(\.tabs).flatMap(\.root.terminals).filter { $0 == "t6" }.count, 1)
+    }
+
+    func testIncomingCrewRetainsSpaceWhenItsLastSavedTerminalExits() throws {
+        var layout = arranged
+        try layout.claimCrew("crew-project", in: "s2", terminals: [])
+        let member = CoreTerminal(address: "t6", labels: ["crew.core": "instance", "herdr.space": "crew-project"])
+        let live = [terminal("t1"), member]
+        let recovered = layout.reconciled(with: live, app: appDocument)
+        let saved = try XCTUnwrap(CoreStructure.decode(recovered.encoded(over: nil)))
+        XCTAssertEqual(saved.crewSpaces["crew-project"], "s2")
+        XCTAssertEqual(saved.spaces[try XCTUnwrap(saved.space(of: "t6"))].id, "s2")
+    }
+
+    func testUnfiledClaimOnlyRetainsCrewMembersAcrossAppPlacement() throws {
+        let member = CoreTerminal(address: "t5", labels: ["crew.core": "instance", "herdr.space": "crew-project"])
+        let other = CoreTerminal(address: "t6", labels: ["herdr.space": "s2"])
+        let live = [member, other]
+        var layout = CoreStructure().reconciled(with: live)
+        try layout.claimCrew("crew-project", in: CoreStructure.unfiledID, terminals: live)
+        CoreSessionBackend.leaveOutAppTerminalsInUnfiled(&layout, terminals: live)
+        XCTAssertEqual(layout.terminals, ["t5"])
+        let recovered = layout.reconciled(with: live, app: appDocument)
+        XCTAssertEqual(recovered.spaces[try XCTUnwrap(recovered.space(of: "t6"))].id, "app:s2")
+        XCTAssertEqual(recovered.spaces[try XCTUnwrap(recovered.space(of: "t5"))].id, CoreStructure.unfiledID)
+    }
+
+    func testEmptyUnfiledClaimSurvivesUntilFirstCrewTerminalArrives() throws {
+        let other = CoreTerminal(address: "t6", labels: ["herdr.space": "s2"])
+        var layout = CoreStructure().reconciled(with: [other])
+        try layout.claimCrew("crew-project", in: CoreStructure.unfiledID, terminals: [other])
+        CoreSessionBackend.leaveOutAppTerminalsInUnfiled(&layout, terminals: [other])
+        let saved = try XCTUnwrap(CoreStructure.decode(layout.encoded(over: nil)))
+        var competing = saved.reconciled(with: [other], app: appDocument)
+        XCTAssertEqual(competing.spaces[try XCTUnwrap(competing.space(of: "t6"))].id, "app:s2")
+        competing.removeEmptySpaces()
+        try competing.claimCrew("different-project", in: "app:s2", terminals: [other])
+        XCTAssertThrowsError(try competing.claimCrew("crew-project", in: "app:s2", terminals: [other]))
+        let member = CoreTerminal(address: "t5", labels: ["crew.core": "instance", "herdr.space": "crew-project"])
+        let recovered = competing.reconciled(with: [other, member], app: appDocument)
+        XCTAssertEqual(recovered.spaces[try XCTUnwrap(recovered.space(of: "t5"))].id, CoreStructure.unfiledID)
+    }
+
+    func testAppReplacingLastTabPreservesItsCrewClaim() throws {
+        let other = CoreTerminal(address: "t6", labels: ["herdr.space": "s2"])
+        var layout = CoreStructure(spaces: [.init(id: "app:s2", name: "notes", folder: nil,
+                                                  tabs: [.init(id: "old", name: nil, root: .terminal("old"))])])
+        try layout.claimCrew("crew-project", in: "app:s2", terminals: [])
+        let refreshed = layout.reconciled(with: [other], app: appDocument)
+        XCTAssertEqual(CoreStructure.decode(refreshed.encoded(over: nil))?.crewSpaces["crew-project"], "app:s2")
+    }
+
+    func testMovingLastRoleTabToUnfiledOutlivesItsOwner() throws {
+        let member = CoreTerminal(address: "t6", labels: ["crew.core": "instance", "herdr.space": "crew-project"])
+        let core = FakeCore()
+        core.terminals = [member, terminal("t7")]
+        var layout = CoreStructure(spaces: [
+            .init(id: "owner", name: "owner", folder: nil,
+                  tabs: [.init(id: "tab-t6", name: nil, root: .terminal("t6"))])
+        ]).reconciled(with: core.terminals)
+        try layout.claimCrew("crew-project", in: "owner", terminals: core.terminals)
+        core.documents["wooloo"] = (layout.encoded(over: nil), 1)
+        core.documents["herdr-app"] = (appDocument, 1)
+        let backend = CoreSessionBackend(target: .local(hc: "/fake", session: "test"), makeTransport: { _ in core.connect() })
+        defer { backend.disconnect() }
+        _ = try backend.moveTab("tab-t6", toSpace: CoreStructure.unfiledID, lastTabWasChecked: true, checkpoint: {})
+        try backend.mutate { _, _ in () }
+        let reopened = try XCTUnwrap(CoreStructure.decode(core.documents["wooloo"]?.value))
+        XCTAssertNil(reopened.crewSpaces["crew-project"])
+        XCTAssertEqual(reopened.spaces[try XCTUnwrap(reopened.space(of: "t6"))].id, CoreStructure.unfiledID)
+    }
+
+    func testConflictingCrewClaimKeepsTheWinningSpace() throws {
+        let core = FakeCore()
+        core.terminals = [terminal("t1"), terminal("t4")]
+        core.documents["wooloo"] = (arranged.encoded(over: nil), 1)
+        let backend = CoreSessionBackend(target: .local(hc: "/fake/hc", session: "isolated"),
+                                         makeTransport: { _ in core.connect() })
+        defer { backend.disconnect() }
+        var attempts = 0
+        XCTAssertThrowsError(try backend.mutate { structure, terminals in
+            attempts += 1
+            if attempts == 1 {
+                // Another window claims this project after doc.get and before doc.set.
+                var winner = structure
+                try winner.claimCrew("crew-project", in: "s1", terminals: terminals)
+                core.lock.withLock { core.documents["wooloo"] = (winner.encoded(over: nil), 2) }
+            }
+            try structure.claimCrew("crew-project", in: "s2", terminals: terminals)
+        })
+        XCTAssertEqual(attempts, 2)
+        XCTAssertEqual(CoreStructure.decode(core.documents["wooloo"]?.value)?.crewSpaces["crew-project"], "s1")
+    }
+
+    func testCrewPreviewUsesTheSelectedConnectionAndPinnedHelper() async throws {
+        let core = FakeCore()
+        let backend = CoreSessionBackend(target: .local(hc: "/selected/hc", session: "second"),
+                                         makeTransport: { _ in core.connect() })
+        _ = try backend.connection()
+        defer { backend.disconnect() }
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let helper = folder.appendingPathComponent("crew helper")
+        let script = """
+        #!/bin/sh
+        [ "$1" = wooloo-v1 ] && [ "$HC_SESSION" = second ] && [ "$CREW_HC_BIN" = /selected/hc ] || exit 2
+        cat > "$0.request"
+        echo '{"version":1,"root":"/main","crew":"crew-test","supported":true,"roles":[],"actions":[],"warnings":[],"instances":[]}'
+        """
+        try script.write(to: helper, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: helper.path)
+        let result = try await backend.crew(.plan, root: "/linked/worktree", space: "s2", helper: helper, runtimeRoot: folder)
+        XCTAssertEqual(result.crew, "crew-test")
+        let runtime = try CrewRuntime.executable(from: helper, in: folder)
+        let data = try Data(contentsOf: URL(fileURLWithPath: runtime.path + ".request"))
+        let input = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        XCTAssertEqual(input["operation"] as? String, "plan")
+        XCTAssertEqual(input["space"] as? String, "s2")
+        XCTAssertEqual(input["root"] as? String, "/main")
+        XCTAssertEqual(core.callsTo("terminal.list").last?.params["labels"] as? [String: String],
+                       ["herdr.space": "crew-test"])
+        XCTAssertTrue(core.callsTo("doc.set").isEmpty)
+    }
+
+    func testDisconnectedCrewPreviewCannotStartCore() async {
+        let backend = CoreSessionBackend(target: .local(hc: "/unused", session: "isolated"), makeTransport: { _ in
+            XCTFail("Preview opened a transport")
+            throw CoreProtocolError.closed
+        })
+        do {
+            _ = try await backend.crew(.plan, root: "/project", space: "s1", helper: URL(fileURLWithPath: "/unused"))
+            XCTFail("Disconnected preview should fail")
+        } catch {
+            XCTAssertTrue(error.localizedDescription.contains("Connect"))
+        }
     }
 
     func testTheDocumentRoundTripsAndKeepsUnknownFields() throws {

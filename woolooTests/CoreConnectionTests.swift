@@ -714,7 +714,8 @@ final class CoreConnectionTests: XCTestCase {
 
     func testClosingTheEventSubscriptionDisconnectsTheWatcher() throws {
         let core = FakeCore()
-        let watcher = backend(core).makeWatcher()
+        let session = backend(core)
+        let watcher = session.makeWatcher()
         defer { watcher.cancel() }
         let connected = expectation(description: "snapshot received")
         let ended = expectation(description: "watcher reported disconnection")
@@ -724,9 +725,13 @@ final class CoreConnectionTests: XCTestCase {
             catch { XCTFail("Unexpected watcher error: \(error)") }
         }.start()
         wait(for: [connected], timeout: 5)
+        XCTAssertNoThrow(try session.connectedCrewSession())
+        XCTAssertEqual(core.connections.count, 1)
         let server = try XCTUnwrap(core.connections.first { $0.eventsChannel != nil })
         server.closeChannel(try XCTUnwrap(server.eventsChannel))
         wait(for: [ended], timeout: 2)
+        XCTAssertThrowsError(try session.connectedCrewSession())
+        XCTAssertEqual(core.connections.count, 1)
     }
 
     // MARK: Live

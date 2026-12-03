@@ -29,10 +29,17 @@ final class CoreSessionBackend: SessionBackend, @unchecked Sendable {
     private let makeTransport: @Sendable (CoreTarget) throws -> CoreTransport
     private let lock = NSLock()
     private var shared: CoreConnection?
+    // A newly opened Space can be connected solely through its metadata watcher.
+    private weak var observed: CoreConnection?
+
+    fileprivate func useObservedConnection(_ connection: CoreConnection) {
+        lock.withLock { observed = connection }
+    }
 
     init(target: CoreTarget,
          makeTransport: @escaping @Sendable (CoreTarget) throws -> CoreTransport = {
-             try ProcessCoreTransport(executable: $0.executable, arguments: $0.arguments)
+             let environment = $0.banner == nil ? ProcessInfo.processInfo.environment.filter { $0.key != "HC_SOCKET" } : nil
+             return try ProcessCoreTransport(executable: $0.executable, arguments: $0.arguments, environment: environment)
          }) {
         self.target = target
         self.makeTransport = makeTransport
@@ -57,8 +64,16 @@ final class CoreSessionBackend: SessionBackend, @unchecked Sendable {
         return fresh
     }
 
+    /// Reading a crew preview must never open a transport: hc connect can start a daemon.
+    func connectedCrewSession() throws -> CoreConnection {
+        guard let connection = lock.withLock({ [observed, shared].compactMap { $0 }.first { !$0.isClosed } }) else {
+            throw WorkspaceFileError.message("Connect to the local core before planning a crew.")
+        }
+        return connection
+    }
+
     func disconnect() {
-        let current = lock.withLock { () -> CoreConnection? in defer { shared = nil }; return shared }
+        let current = lock.withLock { () -> CoreConnection? in defer { shared = nil; observed = nil }; return shared }
         current?.close()
     }
 
@@ -109,8 +124,9 @@ final class CoreSessionBackend: SessionBackend, @unchecked Sendable {
             // The app's Spaces stay the app's until a change touches one; then wooloo keeps it,
             // also through later writes that do not touch it.
             let kept = Set(CoreStructure.decode(current.document)?.spaces.map(\.id) ?? [])
+            let crewOwners = Set(structure.crewSpaces.values)
             structure.spaces.removeAll { space in
-                space.id.hasPrefix(HerdrAppStructure.idPrefix) && !kept.contains(space.id)
+                space.id.hasPrefix(HerdrAppStructure.idPrefix) && !kept.contains(space.id) && !crewOwners.contains(space.id)
                     && current.structure.spaces.contains(space)
             }
             Self.leaveOutAppTerminalsInUnfiled(&structure, terminals: current.terminals)
@@ -135,12 +151,19 @@ final class CoreSessionBackend: SessionBackend, @unchecked Sendable {
     /// named, split or moved it.
     static func leaveOutAppTerminalsInUnfiled(_ structure: inout CoreStructure, terminals: [CoreTerminal]) {
         guard let unfiled = structure.spaces.firstIndex(where: { $0.id == CoreStructure.unfiledID }) else { return }
-        let appTerminals = Set(terminals.filter { $0.labels[HerdrAppStructure.spaceLabel] != nil }.map(\.address))
+        let owners = structure.crewSpaces
+        let appTerminals = Set(terminals.compactMap { terminal -> String? in
+            guard let project = terminal.labels[HerdrAppStructure.spaceLabel] else { return nil }
+            if terminal.labels["crew.core"] != nil, owners[project] != nil { return nil }
+            return terminal.address
+        })
         structure.spaces[unfiled].tabs.removeAll { tab in
             guard case .terminal(let address) = tab.root else { return false }
-            return tab.id == "tab-\(address)" && tab.name == nil && appTerminals.contains(address)
+            return !tab.explicitlyFiled && tab.id == "tab-\(address)" && tab.name == nil && appTerminals.contains(address)
         }
-        if structure.spaces[unfiled].tabs.isEmpty { structure.spaces.remove(at: unfiled) }
+        if structure.spaces[unfiled].tabs.isEmpty && !owners.values.contains(CoreStructure.unfiledID) {
+            structure.spaces.remove(at: unfiled)
+        }
     }
 
     /// Where the window should go after the last split or new tab, shown once.
@@ -488,7 +511,7 @@ final class CoreSessionBackend: SessionBackend, @unchecked Sendable {
         let fallback = folder.map { ($0 as NSString).lastPathComponent } ?? "Space"
         let placed = try mutate { structure, _ -> String in
             for index in structure.spaces.indices { structure.spaces[index].tabs.removeAll { $0.root.terminals == [address] } }
-            structure.spaces.removeAll { $0.tabs.isEmpty }
+            structure.removeEmptySpaces()
             if worktree, let folder, let open = Self.claimWorktree(folder, in: &structure) { return open }
             structure.spaces.append(.init(id: spaceID, name: name ?? fallback, folder: folder, automaticName: name == nil,
                                           tabs: [.init(id: CoreStructure.newID(), name: nil, root: .terminal(address))]))
@@ -522,7 +545,8 @@ final class CoreSessionBackend: SessionBackend, @unchecked Sendable {
                 throw SessionMoveError(message: "The source Space changed. Try the drag again.")
             }
             let source = structure.spaces[s]
-            let tab = structure.spaces[s].tabs.remove(at: t)
+            var tab = structure.spaces[s].tabs.remove(at: t)
+            tab.explicitlyFiled = true
             let destination: String
             if let spaceID {
                 guard let index = structure.spaces.firstIndex(where: { $0.id == spaceID }) else {
@@ -541,7 +565,7 @@ final class CoreSessionBackend: SessionBackend, @unchecked Sendable {
                     structure.worktrees[destination] = checkout
                 }
             }
-            structure.spaces.removeAll { $0.tabs.isEmpty }
+            structure.removeEmptySpaces()
             let pane = tab.root.terminals.first ?? ""
             return WoolooPane(id: pane, spaceID: destination, tabID: tab.id,
                               cwd: terminals.first { $0.address == pane }?.currentDirectory, state: nil)
@@ -564,7 +588,7 @@ final class CoreSessionBackend: SessionBackend, @unchecked Sendable {
                 guard let (ts, tt) = structure.tab(of: target) else { return }
                 structure.spaces[ts].tabs[tt].root = structure.spaces[ts].tabs[tt].root
                     .splitting(target, with: paneID, direction: split == "down" ? .down : .right, newFirst: swapAfter)
-                structure.spaces.removeAll { $0.tabs.isEmpty }
+                structure.removeEmptySpaces()
             }
         }
     }
@@ -617,7 +641,9 @@ final class CoreSessionWatcher: SessionWatcher, @unchecked Sendable {
         }
         _ = subscribed
         let initialOrder = HerdrSnapshotOrder.next()
-        onChange(try backend.snapshot(on: connection), initialOrder)
+        let initial = try backend.snapshot(on: connection)
+        backend.useObservedConnection(connection)
+        onChange(initial, initialOrder)
         while true {
             _ = changes.wait(timeout: .now() + 5)
             if lock.withLock({ cancelled }) { return }

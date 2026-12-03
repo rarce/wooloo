@@ -80,6 +80,9 @@ jobs:
           path: build/herdr
           key: herdr-${{ hashFiles('scripts/bundle-herdr.sh') }}
 
+      - name: Install Rust targets for the universal Crew helper
+        run: rustup target add aarch64-apple-darwin x86_64-apple-darwin
+
       - name: Build
         run: |
           xcodebuild build \
@@ -92,7 +95,7 @@ jobs:
       - name: Package
         run: |
           app=build/DerivedData/Build/Products/Release/wooloo.app
-          for binary in "$app/Contents/MacOS/wooloo" "$app/Contents/Helpers/herdr"; do
+          for binary in "$app/Contents/MacOS/wooloo" "$app/Contents/Helpers/herdr" "$app/Contents/Helpers/herdr-crew"; do
             archs=$(lipo -archs "$binary")
             # One check per architecture: lipo lists them in either order, one space apart.
             if [[ " $archs " != *" arm64 "* || " $archs " != *" x86_64 "* ]]; then
@@ -106,6 +109,7 @@ jobs:
             exit 1
           fi
           codesign --verify --deep --strict "$app"
+          scripts/check-crew-package.sh "$app"
           mkdir -p build/release
           ditto -c -k --sequesterRsrc --keepParent "$app" "build/release/wooloo-$VERSION.zip"
           # The debug symbols of this exact build, to symbolicate crash and hang reports from it.
@@ -165,6 +169,7 @@ jobs:
           mkdir build/signing
           ditto -x -k "$archive" build/signing
           scripts/sign-release.sh build/signing/wooloo.app
+          scripts/check-crew-package.sh build/signing/wooloo.app
           rm "$archive"
           ditto -c -k --sequesterRsrc --keepParent build/signing/wooloo.app "$archive"
 

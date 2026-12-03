@@ -83,6 +83,7 @@ struct CoreStructure: Equatable, Sendable {
         var id: String
         var name: String?
         var root: Node
+        var explicitlyFiled = false
     }
 
     struct Space: Equatable, Sendable {
@@ -94,6 +95,8 @@ struct CoreStructure: Equatable, Sendable {
     }
 
     var spaces: [Space] = []
+    /// Persisted before the engine creates any terminals. Scoped by this core document.
+    var crewSpaces: [String: String] = [:]
     /// The Git checkout of each worktree Space, by Space id. It is a top-level field of the
     /// document, not one of the Space's, because builds before it rewrite every Space from the
     /// fields they know but keep top-level fields; entries for Spaces that are gone are dropped.
@@ -129,15 +132,28 @@ struct CoreStructure: Equatable, Sendable {
     func reconciled(with terminals: [CoreTerminal], app: Any? = nil) -> CoreStructure {
         let live = terminals.filter { $0.state == "live" && !$0.address.contains("/") }
         let alive = Set(live.map(\.address))
+        let filedBefore = self.terminals
+        var incomingCrew: [String: String] = [:]
+        for terminal in live where !filedBefore.contains(terminal.address) {
+            if terminal.labels["crew.core"] != nil, let crew = terminal.labels["herdr.space"],
+               let owner = crewSpaces[crew] {
+                incomingCrew[terminal.address] = owner
+            }
+        }
+        let receivingSpaces = Set(incomingCrew.values)
         var result = CoreStructure()
         for space in spaces {
             var kept = space
             kept.tabs = space.tabs.compactMap { tab in
-                tab.root.filtered(alive.contains).map { Tab(id: tab.id, name: tab.name, root: $0) }
+                tab.root.filtered(alive.contains).map { Tab(id: tab.id, name: tab.name, root: $0, explicitlyFiled: tab.explicitlyFiled) }
             }
-            if !kept.tabs.isEmpty { result.spaces.append(kept) }
+            // Cleanup can save an empty Unfiled while the first Crew terminal is starting.
+            let pendingUnfiled = space.id == Self.unfiledID && space.tabs.isEmpty && crewSpaces.values.contains(space.id)
+            if !kept.tabs.isEmpty || receivingSpaces.contains(space.id) || pendingUnfiled {
+                result.spaces.append(kept)
+            }
         }
-        let loose = alive.subtracting(result.terminals)
+        let loose = alive.subtracting(result.terminals).subtracting(incomingCrew.keys)
         for space in HerdrAppStructure.spaces(in: app, live: loose) {
             if let index = result.spaces.firstIndex(where: { $0.id == space.id }) {
                 // A Space wooloo adopted earlier gets the app's newer tabs.
@@ -149,7 +165,7 @@ struct CoreStructure: Equatable, Sendable {
         }
         let filed = result.terminals
         for terminal in live where !filed.contains(terminal.address) {
-            let wanted = terminal.labels[Self.spaceLabel]
+            let wanted = incomingCrew[terminal.address] ?? terminal.labels[Self.spaceLabel]
                 ?? terminal.labels[HerdrAppStructure.spaceLabel].map { HerdrAppStructure.idPrefix + $0 }
             let tab = Tab(id: "tab-\(terminal.address)", name: nil, root: .terminal(terminal.address))
             if let wanted, let index = result.spaces.firstIndex(where: { $0.id == wanted }) {
@@ -160,6 +176,8 @@ struct CoreStructure: Equatable, Sendable {
                 result.spaces.append(Space(id: Self.unfiledID, name: "Unfiled", folder: nil, tabs: [tab]))
             }
         }
+        let survivingSpaces = Set(result.spaces.map(\.id))
+        result.crewSpaces = crewSpaces.filter { survivingSpaces.contains($0.value) }
         result.worktrees = Self.pruned(worktrees, to: result.spaces)
         result.foreignWorktrees = foreignWorktrees.intersection(result.spaces.map(\.id))
         return result
@@ -169,6 +187,36 @@ struct CoreStructure: Equatable, Sendable {
     static func pruned(_ worktrees: [String: String], to spaces: [Space]) -> [String: String] {
         let ids = Set(spaces.map(\.id))
         return worktrees.filter { ids.contains($0.key) }
+    }
+
+    /// Claim once under document CAS. Only untouched, automatically generated Unfiled tabs
+    /// are candidates for transfer. Existing splits, renamed tabs and user moves win.
+    mutating func claimCrew(_ crew: String, in space: String, terminals: [CoreTerminal]) throws {
+        guard let destination = spaces.firstIndex(where: { $0.id == space }) else {
+            throw WorkspaceFileError.message("The selected Space has closed.")
+        }
+        if let owner = crewSpaces[crew] {
+            guard owner == space else { throw WorkspaceFileError.message("This crew belongs to Space " + owner + ".") }
+            return
+        }
+        crewSpaces[crew] = space
+        guard let source = spaces.firstIndex(where: { $0.id == Self.unfiledID }), source != destination else { return }
+        let members = Set(terminals.filter {
+            $0.labels["herdr.space"] == crew && $0.labels["crew.core"] != nil
+        }.map(\.address))
+        let transfer = spaces[source].tabs.filter { tab in
+            guard case .terminal(let address) = tab.root else { return false }
+            return !tab.explicitlyFiled && members.contains(address) && tab.id == "tab-\(address)" && tab.name == nil
+        }
+        let ids = Set(transfer.map(\.id))
+        spaces[source].tabs.removeAll { ids.contains($0.id) }
+        spaces[destination].tabs.append(contentsOf: transfer)
+        removeEmptySpaces()
+    }
+
+    mutating func removeEmptySpaces() {
+        let keepUnfiled = crewSpaces.values.contains(Self.unfiledID)
+        spaces.removeAll { $0.tabs.isEmpty && !($0.id == Self.unfiledID && keepUnfiled) }
     }
 
     // MARK: Document
@@ -187,7 +235,8 @@ struct CoreStructure: Equatable, Sendable {
             let decodedTabs = tabs.prefix(500).compactMap { tab -> Tab? in
                 guard let id = tab["id"] as? String, !id.isEmpty, id.count <= 128,
                       let root = node(tab["root"], depth: 0) else { return nil }
-                return Tab(id: id, name: (tab["name"] as? String).flatMap { $0.count <= 512 ? $0 : nil }, root: root)
+                return Tab(id: id, name: (tab["name"] as? String).flatMap { $0.count <= 512 ? $0 : nil }, root: root,
+                           explicitlyFiled: tab["explicitlyFiled"] as? Bool ?? false)
             }
             // Older documents stored generated names and user labels in the same field.
             let automatic = space["automaticName"] as? Bool ?? false
@@ -195,6 +244,7 @@ struct CoreStructure: Equatable, Sendable {
         }
         // Only entries of decoded Spaces count, so there are at most as many as Spaces.
         let ids = Set(result.spaces.map(\.id))
+        result.crewSpaces = (object["crewSpaces"] as? [String: String] ?? [:]).filter { ids.contains($0.value) }
         for (id, raw) in object["worktrees"] as? [String: Any] ?? [:] where ids.contains(id) {
             guard let path = raw as? String else { result.foreignWorktrees.insert(id); continue }
             guard path.hasPrefix("/"), path.count <= 4096 else { continue }
@@ -217,10 +267,13 @@ struct CoreStructure: Equatable, Sendable {
     func encoded(over previous: Any?) -> [String: Any] {
         var object = (previous as? [String: Any]) ?? [:]
         object["schema"] = Self.schema
+        let crew = crewSpaces.filter { owner in spaces.contains { $0.id == owner.value } }
+        object["crewSpaces"] = crew.isEmpty ? nil : crew
         object["spaces"] = spaces.map { space -> [String: Any] in
             var value: [String: Any] = ["id": space.id, "name": space.name,
                                         "tabs": space.tabs.map { tab -> [String: Any] in
                                             var value: [String: Any] = ["id": tab.id, "root": Self.encode(tab.root)]
+                                            if tab.explicitlyFiled { value["explicitlyFiled"] = true }
                                             if let name = tab.name { value["name"] = name }
                                             return value
                                         }]
