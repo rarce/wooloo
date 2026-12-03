@@ -6,9 +6,20 @@ import Foundation
 /// of looking for it.
 enum HerdrCoreSupport {
     static let settingKey = "WoolooHerdrCoreConnections"
+    static let layoutStoreKey = "WoolooHerdrCoreLayoutStore"
+    static let layoutStoreDidChangeNotification = Notification.Name("WoolooHerdrCoreLayoutStoreDidChange")
 
     /// Whether the Connections window offers herdr-core sessions.
     static var isEnabled: Bool { UserDefaults.standard.bool(forKey: settingKey) }
+
+    /// Which document stores Spaces, tabs and splits for herdr-core connections.
+    static var layoutStore: CoreLayoutStore {
+        get { UserDefaults.standard.string(forKey: layoutStoreKey).flatMap(CoreLayoutStore.init) ?? .shared }
+        set {
+            UserDefaults.standard.set(newValue.rawValue, forKey: layoutStoreKey)
+            NotificationCenter.default.post(name: layoutStoreDidChangeNotification, object: nil)
+        }
+    }
 
     /// Where `hc` is usually installed; an app started from Finder does not inherit the shell's PATH.
     /// The same places as `HerdrRemoteBridge.coreDiscoveryScript`, which the install also uses.

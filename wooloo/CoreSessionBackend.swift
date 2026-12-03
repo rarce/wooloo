@@ -26,22 +26,27 @@ final class CoreSessionBackend: SessionBackend, @unchecked Sendable {
         opensWorktrees: true, serverAgentViews: false, reloadsConfig: false, serverScrollback: false)
 
     let target: CoreTarget
+    private let layoutStoreProvider: @Sendable () -> CoreLayoutStore
     private let makeTransport: @Sendable (CoreTarget) throws -> CoreTransport
     private let lock = NSLock()
     private var shared: CoreConnection?
     // A newly opened Space can be connected solely through its metadata watcher.
     private weak var observed: CoreConnection?
 
+    var currentLayoutStore: CoreLayoutStore { layoutStoreProvider() }
+
     fileprivate func useObservedConnection(_ connection: CoreConnection) {
         lock.withLock { observed = connection }
     }
 
     init(target: CoreTarget,
+         layoutStore: @escaping @Sendable () -> CoreLayoutStore = { .shared },
          makeTransport: @escaping @Sendable (CoreTarget) throws -> CoreTransport = {
              let environment = $0.banner == nil ? ProcessInfo.processInfo.environment.filter { $0.key != "HC_SOCKET" } : nil
              return try ProcessCoreTransport(executable: $0.executable, arguments: $0.arguments, environment: environment)
          }) {
         self.target = target
+        self.layoutStoreProvider = layoutStore
         self.makeTransport = makeTransport
     }
 
@@ -85,17 +90,36 @@ final class CoreSessionBackend: SessionBackend, @unchecked Sendable {
         let structure: CoreStructure
         let document: Any?
         let version: Int
+        let layoutStore: CoreLayoutStore
+        let metadataDocument: Any?
+        let metadataVersion: Int
+        let visibleAppSpaces: [CoreStructure.Space]
     }
 
     func arrangement(on connection: CoreConnection) throws -> Arrangement {
-        // The document first: every terminal it names was started before the list is taken,
-        // so a Space another window just wrote is not dropped as having no live terminal.
-        let (document, version) = try Self.document(on: connection)
-        let list = try connection.call("terminal.list", [:], as: CoreListResult.self)
-        // The official app's structure, read only; a core without it, or a broken one, adds nothing.
-        let app = try? Self.document(HerdrAppStructure.documentName, on: connection).0
-        let structure = (CoreStructure.decode(document) ?? CoreStructure()).reconciled(with: list.terminals, app: app)
-        return Arrangement(terminals: list.terminals, structure: structure, document: document, version: version)
+        let mode = currentLayoutStore
+        switch mode {
+        case .shared:
+            // Documents first: every terminal they name was started before the list is taken,
+            // so a Space another window just wrote is not dropped as having no live terminal.
+            let (appDoc, appVersion) = try Self.document(HerdrAppStructure.documentName, on: connection)
+            let (metaDoc, metaVersion) = try Self.document(CoreStructure.sharedMetadataDocumentName, on: connection)
+            let list = try connection.call("terminal.list", [:], as: CoreListResult.self)
+            let (structure, visibleApp) = CoreStructure.reconciledShared(app: appDoc, metadata: metaDoc, terminals: list.terminals)
+            return Arrangement(terminals: list.terminals, structure: structure, document: appDoc, version: appVersion,
+                               layoutStore: .shared, metadataDocument: metaDoc, metadataVersion: metaVersion,
+                               visibleAppSpaces: visibleApp)
+        case .wooloo:
+            // The document first: every terminal it names was started before the list is taken,
+            // so a Space another window just wrote is not dropped as having no live terminal.
+            let (document, version) = try Self.document(on: connection)
+            let list = try connection.call("terminal.list", [:], as: CoreListResult.self)
+            // The official app's structure, read only; a core without it, or a broken one, adds nothing.
+            let app = try? Self.document(HerdrAppStructure.documentName, on: connection).0
+            let structure = (CoreStructure.decode(document) ?? CoreStructure()).reconciled(with: list.terminals, app: app)
+            return Arrangement(terminals: list.terminals, structure: structure, document: document, version: version,
+                               layoutStore: .wooloo, metadataDocument: nil, metadataVersion: 0, visibleAppSpaces: [])
+        }
     }
 
     static func document(_ name: String = CoreStructure.documentName, on connection: CoreConnection) throws -> (Any?, Int) {
@@ -116,30 +140,65 @@ final class CoreSessionBackend: SessionBackend, @unchecked Sendable {
     /// three times. `change` sees the reconciled arrangement and the live terminals.
     @discardableResult
     func mutate<Result>(_ change: (inout CoreStructure, [CoreTerminal]) throws -> Result) throws -> Result {
+        try mutateWithMode { structure, terminals, _ in try change(&structure, terminals) }
+    }
+
+    @discardableResult
+    private func mutateWithMode<Result>(_ change: (inout CoreStructure, [CoreTerminal], CoreLayoutStore) throws -> Result) throws -> Result {
         let connection = try connection()
         for _ in 0..<3 {
             let current = try arrangement(on: connection)
             var structure = current.structure
-            let result = try change(&structure, current.terminals)
-            // The app's Spaces stay the app's until a change touches one; then wooloo keeps it,
-            // also through later writes that do not touch it.
-            let kept = Set(CoreStructure.decode(current.document)?.spaces.map(\.id) ?? [])
-            let crewOwners = Set(structure.crewSpaces.values)
-            structure.spaces.removeAll { space in
-                space.id.hasPrefix(HerdrAppStructure.idPrefix) && !kept.contains(space.id) && !crewOwners.contains(space.id)
-                    && current.structure.spaces.contains(space)
-            }
-            Self.leaveOutAppTerminalsInUnfiled(&structure, terminals: current.terminals)
-            let value = structure.encoded(over: current.document)
-            // A change that leaves the document as it is writes nothing, so other windows are
-            // not sent a `doc` event or made to retry their own writes.
-            if (current.document as? NSDictionary)?.isEqual(to: value) == true { return result }
-            do {
-                _ = try connection.call("doc.set", ["name": CoreStructure.documentName, "value": value,
-                                                    "version": current.version], as: DocVersion.self)
-                return result
-            } catch CoreProtocolError.remote(kind: "conflict", _) {
-                continue
+            let result = try change(&structure, current.terminals, current.layoutStore)
+            switch current.layoutStore {
+            case .shared:
+                Self.leaveOutAppTerminalsInUnfiled(&structure, terminals: current.terminals)
+                HerdrAppStructure.leaveOutTransientLooseTabs(&structure, visibleBefore: current.visibleAppSpaces,
+                                                           terminals: current.terminals)
+                HerdrAppStructure.leaveOutUntouchedUnfiled(&structure, previousDocument: current.document)
+                let appValue = HerdrAppStructure.encode(structure, over: current.document, visibleBefore: current.visibleAppSpaces)
+                let hasMetadata = !structure.worktrees.isEmpty || !structure.foreignWorktrees.isEmpty || !structure.crewSpaces.isEmpty
+                let metaValue = structure.encodedSharedMetadata(over: current.metadataDocument)
+                let metaNeedsWrite = (current.metadataDocument != nil || hasMetadata)
+                    && (current.metadataDocument as? NSDictionary)?.isEqual(to: metaValue) != true
+                let appNeedsWrite = (current.document as? NSDictionary)?.isEqual(to: appValue) != true
+                if !metaNeedsWrite && !appNeedsWrite { return result }
+                do {
+                    if metaNeedsWrite {
+                        _ = try connection.call("doc.set", ["name": CoreStructure.sharedMetadataDocumentName,
+                                                            "value": metaValue, "version": current.metadataVersion],
+                                                as: DocVersion.self)
+                    }
+                    if appNeedsWrite {
+                        _ = try connection.call("doc.set", ["name": HerdrAppStructure.documentName,
+                                                            "value": appValue, "version": current.version],
+                                                as: DocVersion.self)
+                    }
+                    return result
+                } catch CoreProtocolError.remote(kind: "conflict", _) {
+                    continue
+                }
+            case .wooloo:
+                // The app's Spaces stay the app's until a change touches one; then wooloo keeps it,
+                // also through later writes that do not touch it.
+                let kept = Set(CoreStructure.decode(current.document)?.spaces.map(\.id) ?? [])
+                let crewOwners = Set(structure.crewSpaces.values)
+                structure.spaces.removeAll { space in
+                    space.id.hasPrefix(HerdrAppStructure.idPrefix) && !kept.contains(space.id) && !crewOwners.contains(space.id)
+                        && current.structure.spaces.contains(space)
+                }
+                Self.leaveOutAppTerminalsInUnfiled(&structure, terminals: current.terminals)
+                let value = structure.encoded(over: current.document)
+                // A change that leaves the document as it is writes nothing, so other windows are
+                // not sent a `doc` event or made to retry their own writes.
+                if (current.document as? NSDictionary)?.isEqual(to: value) == true { return result }
+                do {
+                    _ = try connection.call("doc.set", ["name": CoreStructure.documentName, "value": value,
+                                                        "version": current.version], as: DocVersion.self)
+                    return result
+                } catch CoreProtocolError.remote(kind: "conflict", _) {
+                    continue
+                }
             }
         }
         throw CoreProtocolError.remote(kind: "conflict", message: "Another client kept changing the layout. Try again.")
@@ -332,8 +391,16 @@ final class CoreSessionBackend: SessionBackend, @unchecked Sendable {
 
     /// Starts a shell terminal filed under `space`. `keep` has the core put a fresh shell at
     /// the same address when the program is lost, so a pane comes back after the core restarts.
-    private func run(in space: String, cwd: String?) throws -> String {
-        var params: [String: Any] = ["no_parent": true, "keep": true, "labels": [CoreStructure.spaceLabel: space]]
+    private func run(in space: String, tab: String? = nil, cwd: String?, layoutStore mode: CoreLayoutStore) throws -> String {
+        var labels: [String: String]
+        switch mode {
+        case .shared:
+            labels = [HerdrAppStructure.spaceLabel: space]
+            if let tab { labels[HerdrAppStructure.tabLabel] = tab }
+        case .wooloo:
+            labels = [CoreStructure.spaceLabel: space]
+        }
+        var params: [String: Any] = ["no_parent": true, "keep": true, "labels": labels]
         if let cwd { params["cwd"] = cwd }
         return try connection().call("terminal.run", params, as: CoreTerminal.self).address
     }
@@ -395,8 +462,10 @@ final class CoreSessionBackend: SessionBackend, @unchecked Sendable {
         case let .renameAgent(paneID, name):
             _ = try connection().call("terminal.label", ["terminal": paneID, "labels": ["wooloo.name": name ?? ""]], as: TerminalCommandReply.self)
         case let .splitPane(spaceID, paneID, direction):
-            let cwd = try arrangement(on: try connection()).terminals.first { $0.address == paneID }?.currentDirectory
-            let new = try run(in: spaceID, cwd: cwd)
+            let before = try arrangement(on: try connection())
+            let cwd = before.terminals.first { $0.address == paneID }?.currentDirectory
+            let tabID = before.structure.tab(of: paneID).map { before.structure.spaces[$0.space].tabs[$0.tab].id }
+            let new = try run(in: spaceID, tab: tabID, cwd: cwd, layoutStore: before.layoutStore)
             let tab = try mutate { structure, _ -> String? in
                 // Reconciliation files the new terminal as a loose tab until this write places it.
                 for index in structure.spaces.indices {
@@ -446,6 +515,7 @@ final class CoreSessionBackend: SessionBackend, @unchecked Sendable {
             return try newSpace(folder: checkout, name: (checkout as NSString).lastPathComponent, worktree: true)
         case let .tab(spaceID, cwd):
             let before = try arrangement(on: connection())
+            let mode = before.layoutStore
             guard let destination = before.structure.spaces.first(where: { $0.id == spaceID }) else {
                 throw Self.closedTabDestination
             }
@@ -457,14 +527,15 @@ final class CoreSessionBackend: SessionBackend, @unchecked Sendable {
             var originalMembers = Set(destination.tabs.flatMap(\.root.terminals))
             if spaceID == CoreStructure.unfiledID {
                 let looseIDs = Set(destination.tabs.map(\.id))
-                for terminal in before.terminals where terminal.labels[CoreStructure.spaceLabel] == spaceID
+                for terminal in before.terminals where (terminal.labels[CoreStructure.spaceLabel] == spaceID
+                    || terminal.labels[HerdrAppStructure.spaceLabel] == spaceID)
                     && looseIDs.contains("tab-\(terminal.address)") {
                     originalMembers.remove(terminal.address)
                 }
                 guard !originalMembers.isEmpty else { throw Self.closedTabDestination }
             }
-            let address = try run(in: spaceID, cwd: cwd ?? defaultFolder)
-            let tabID = CoreStructure.newID()
+            let tabID = mode == .shared ? HerdrAppStructure.newTabID() : CoreStructure.newID()
+            let address = try run(in: spaceID, tab: tabID, cwd: cwd ?? defaultFolder, layoutStore: mode)
             try mutate { structure, _ in
                 // Recheck the original membership on every document-write retry.
                 guard let index = structure.spaces.firstIndex(where: { $0.id == spaceID }),
@@ -506,15 +577,17 @@ final class CoreSessionBackend: SessionBackend, @unchecked Sendable {
     /// Starts a Space with one shell. For a worktree, a Space another window recorded for the
     /// checkout while this shell started wins, also on a retried write, and the shell is closed.
     private func newSpace(folder: String?, name: String?, worktree: Bool = false) throws -> String {
-        let spaceID = CoreStructure.newID()
-        let address = try run(in: spaceID, cwd: folder)
+        let mode = currentLayoutStore
+        let spaceID = mode == .shared ? HerdrAppStructure.newSpaceID() : CoreStructure.newID()
+        let tabID = mode == .shared ? HerdrAppStructure.newTabID() : CoreStructure.newID()
+        let address = try run(in: spaceID, tab: tabID, cwd: folder, layoutStore: mode)
         let fallback = folder.map { ($0 as NSString).lastPathComponent } ?? "Space"
         let placed = try mutate { structure, _ -> String in
             for index in structure.spaces.indices { structure.spaces[index].tabs.removeAll { $0.root.terminals == [address] } }
             structure.removeEmptySpaces()
             if worktree, let folder, let open = Self.claimWorktree(folder, in: &structure) { return open }
             structure.spaces.append(.init(id: spaceID, name: name ?? fallback, folder: folder, automaticName: name == nil,
-                                          tabs: [.init(id: CoreStructure.newID(), name: nil, root: .terminal(address))]))
+                                          tabs: [.init(id: tabID, name: nil, root: .terminal(address))]))
             if worktree, let folder { structure.worktrees[spaceID] = folder }
             return spaceID
         }
@@ -539,7 +612,7 @@ final class CoreSessionBackend: SessionBackend, @unchecked Sendable {
     func moveTab(_ tabID: String, toSpace spaceID: String?, lastTabWasChecked: Bool,
                  checkpoint: @Sendable () throws -> Void) throws -> WoolooPane {
         try checkpoint()
-        return try mutate { structure, terminals -> WoolooPane in
+        return try mutateWithMode { structure, terminals, mode -> WoolooPane in
             guard let (s, t) = structure.tab(tabID) else { throw SessionMoveError(message: "The source tab disappeared.") }
             if structure.spaces[s].tabs.count == 1, !lastTabWasChecked {
                 throw SessionMoveError(message: "The source Space changed. Try the drag again.")
@@ -555,7 +628,7 @@ final class CoreSessionBackend: SessionBackend, @unchecked Sendable {
                 structure.spaces[index].tabs.append(tab)
                 destination = spaceID
             } else {
-                destination = CoreStructure.newID()
+                destination = mode == .shared ? HerdrAppStructure.newSpaceID() : CoreStructure.newID()
                 let name = tab.name ?? tab.root.terminals.first.flatMap { address in
                     terminals.first { $0.address == address }.map(Self.label(of:))
                 } ?? source.name
@@ -575,14 +648,15 @@ final class CoreSessionBackend: SessionBackend, @unchecked Sendable {
     func movePane(_ paneID: String, to destination: PaneDestination,
                   checkpoint: @Sendable () throws -> Void) throws {
         try checkpoint()
-        try mutate { structure, _ in
+        try mutateWithMode { structure, _, mode in
             guard let (s, t) = structure.tab(of: paneID) else { return }
             let remaining = structure.spaces[s].tabs[t].root.filtered { $0 != paneID }
             switch destination {
             case .newTab:
                 guard let remaining else { return }
                 structure.spaces[s].tabs[t].root = remaining
-                structure.spaces[s].tabs.insert(.init(id: CoreStructure.newID(), name: nil, root: .terminal(paneID)), at: t + 1)
+                let tabID = mode == .shared ? HerdrAppStructure.newTabID() : CoreStructure.newID()
+                structure.spaces[s].tabs.insert(.init(id: tabID, name: nil, root: .terminal(paneID)), at: t + 1)
             case let .beside(target, _, split, swapAfter, _):
                 if let remaining { structure.spaces[s].tabs[t].root = remaining } else { structure.spaces[s].tabs.remove(at: t) }
                 guard let (ts, tt) = structure.tab(of: target) else { return }

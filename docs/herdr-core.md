@@ -54,13 +54,12 @@ Herdr's [official mobile app](https://herdr.dev/mobile/) already connects direct
 
 ## How a herdr-core session looks
 
-herdr-core keeps terminals, not layout. wooloo keeps its own Spaces, tabs and splits in a `wooloo` document inside the core, so every Mac that connects to that core sees the same arrangement. A change to the arrangement is only written if no one else changed it since it was read; when they did, wooloo reads it again and applies the change on top.
+herdr-core keeps terminals, not layout. By default, wooloo shares Spaces, tabs and splits with the official Herdr app through the core's `herdr-app` document (and keeps wooloo-only metadata such as Git worktree associations and Crew ownership in `wooloo-shared`). A change to the arrangement is only written if no one else changed it since it was read; when they did, wooloo reads it again and applies the change on top.
 
-- **Terminals no wooloo tab holds,** such as ones started from the official app, a phone or `hc run`, appear:
-  - where the official app's own document places them, in its Spaces;
-  - otherwise in the Space their labels name;
-  - otherwise in an **Unfiled** Space.
-- **The app's Spaces are read only.** wooloo never writes the app's document; its format is not a published contract yet ([herdr-app #43](https://github.com/herdrdev/herdr-app/issues/43)). When you change one of the app's Spaces in wooloo (rename, split, move), wooloo keeps it in its own document from then on.
+- **Separate wooloo Spaces (Advanced):** in **Preferences → Appearance → Advanced**, you can switch **herdr-core Spaces** to **Separate wooloo Spaces**, which stores wooloo's arrangement in its own `wooloo` document and reads `herdr-app` read-only.
+- **Terminals no tab holds,** such as ones started from `hc run` or before a client files them, appear:
+  - in the Space their labels name;
+  - otherwise in an **Unfiled** Space (kept out of `herdr-app` while untouched).
 - **Unread and pinned agents** use the labels every Herdr client shares, so marking an agent read, unread or pinned shows in the official app too.
 - **Zoom** belongs to each window.
 

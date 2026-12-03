@@ -546,7 +546,7 @@ final class HerdrStoreCoreTests: XCTestCase {
         XCTAssertEqual(store.surface?.splits, [])
         XCTAssertEqual(store.session?.layout(of: "tab-t1")?.zoomed, true)
         XCTAssertFalse(core.lock.withLock { () -> Bool in
-            let document = core.documents[CoreStructure.documentName]?.value
+            let document = core.documents[HerdrAppStructure.documentName]?.value
             return (try? JSONSerialization.data(withJSONObject: document ?? [:])).map { String(decoding: $0, as: UTF8.self) }?
                 .contains("zoom") ?? false
         }, "Zoom is not written to the shared document")
@@ -557,8 +557,8 @@ final class HerdrStoreCoreTests: XCTestCase {
         await waitUntil("moved split") { (store.surface?.paneRects["t1"]?.width ?? 0) < left.width }
         await waitUntil("written ratio") {
             self.core.lock.withLock {
-                CoreStructure.decode(self.core.documents[CoreStructure.documentName]?.value ?? nil)?
-                    .spaces.first?.tabs.first?.root
+                HerdrAppStructure.spaces(in: self.core.documents[HerdrAppStructure.documentName]?.value ?? nil,
+                                         live: ["t1", "t2"], idPrefix: "").first?.tabs.first?.root
             } == .split(.right, ratio: 0.25, first: .terminal("t1"), second: .terminal("t2"))
         }
     }
@@ -779,5 +779,46 @@ final class HerdrStoreCoreTests: XCTestCase {
         }
         XCTAssertNil(store.selectedTerminalText(in: "t1", generation: scrolled.generation,
                                                 fromRow: 1, column: 0, toRow: 2, column: 6))
+    }
+
+    func testChangingLayoutStoreReloadsOpenCoreSession() async throws {
+        let defaults = UserDefaults.standard
+        let saved = defaults.object(forKey: HerdrCoreSupport.layoutStoreKey)
+        defer {
+            if let saved { defaults.set(saved, forKey: HerdrCoreSupport.layoutStoreKey) }
+            else { defaults.removeObject(forKey: HerdrCoreSupport.layoutStoreKey) }
+        }
+        defaults.removeObject(forKey: HerdrCoreSupport.layoutStoreKey)
+
+        core.terminals = [
+            CoreTerminal(address: "t1", cwd: "/src/app"),
+            CoreTerminal(address: "t2", cwd: "/src/wooloo"),
+        ]
+        core.documents[HerdrAppStructure.documentName] = ([
+            "spaces": [
+                ["id": "sp-app", "name": "AppSpace",
+                 "tabs": [["id": "tb-1", "root": ["type": "row", "children": [["type": "block", "content": ["terminal": "t1"]]]]]]],
+            ],
+        ], 1)
+        let woolooDoc = CoreStructure(spaces: [
+            .init(id: "w-1", name: "WoolooSpace", folder: "/src/wooloo",
+                  tabs: [.init(id: "wt-1", name: nil, root: .terminal("t2"))]),
+        ])
+        core.documents[CoreStructure.documentName] = (woolooDoc.encoded(over: nil), 1)
+
+        HerdrStore.makeCoreBackend = { [core] session, _ in
+            CoreSessionBackend(target: .local(hc: "/fake/hc", session: session),
+                               layoutStore: { HerdrCoreSupport.layoutStore },
+                               makeTransport: { _ in core!.connect() })
+        }
+
+        store.connect(toCore: "wooloo-ui-test")
+        await waitUntil("shared mode loaded") { store.session?.spaces.map(\.id) == ["sp-app", CoreStructure.unfiledID] }
+
+        HerdrCoreSupport.layoutStore = .wooloo
+        await waitUntil("wooloo mode reloaded") { store.session?.spaces.map(\.id) == ["w-1", "app:sp-app"] }
+
+        HerdrCoreSupport.layoutStore = .shared
+        await waitUntil("shared mode restored") { store.session?.spaces.map(\.id) == ["sp-app", CoreStructure.unfiledID] }
     }
 }

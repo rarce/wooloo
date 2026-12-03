@@ -688,6 +688,7 @@ final class HerdrStore: ObservableObject {
     /// With metrics on, records every change notification, so a live run can count what
     /// updates the window per event.
     private var publishRecorder: AnyCancellable?
+    private var layoutStoreObserver: AnyCancellable?
 
     private let endpointTimeouts: HerdrEndpointTimeouts
     let sessionDefaults: UserDefaults
@@ -718,6 +719,15 @@ final class HerdrStore: ObservableObject {
         if let metrics = TerminalPipelineMetrics.shared {
             publishRecorder = objectWillChange.sink { _ in metrics.published() }
         }
+        layoutStoreObserver = NotificationCenter.default.publisher(for: HerdrCoreSupport.layoutStoreDidChangeNotification)
+            .receive(on: RunLoop.main)
+            .sink { [weak self] _ in
+                guard let self, self.backendKind == .core, self.eventTask != nil else { return }
+                self.cachedSnapshot = nil
+                self.lastPaneByTab = [:]
+                self.stop()
+                self.start()
+            }
     }
 
     /// Herdr's config root. Tests point it at a temporary directory with fake servers.
@@ -851,7 +861,8 @@ final class HerdrStore: ObservableObject {
     private var coreError: String?
     /// Creates the backend of a herdr-core connection; tests replace it with an in-memory core.
     static var makeCoreBackend: (String, HerdrMachineProfile?) throws -> CoreSessionBackend = { session, machine in
-        CoreSessionBackend(target: try HerdrCoreSupport.target(session: session, machine: machine))
+        CoreSessionBackend(target: try HerdrCoreSupport.target(session: session, machine: machine),
+                           layoutStore: { HerdrCoreSupport.layoutStore })
     }
 
     func start() {
