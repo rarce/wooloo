@@ -6,10 +6,26 @@ struct CrewSpace: Identifiable {
     let root: String
     let context: String
     let backend: CoreSessionBackend
+    var identity: [String] { [context, id, root] }
+
+    func liveTerminals(crew: String) async throws -> [CoreTerminal] {
+        try await BlockingWork.run {
+            let records = try backend.connectedCrewSession().call("terminal.list",
+                ["labels": ["herdr.space": crew]], as: CoreListResult.self).terminals
+            return records.filter { !$0.address.contains("/") && $0.state == "live" && $0.labels["crew.tab"] != nil }
+        }
+    }
+
+    func read(_ operation: CrewOperation) async throws -> CrewReply {
+        let helper = Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/herdr-crew")
+        return try await backend.crew(operation, root: root, space: id, helper: helper)
+    }
 }
 
 struct CrewSpaceView: View {
     let space: CrewSpace
+    var previewOnOpen = false
+    var initialRole: String?
     let request: (CrewOperation, CrewDraft?, String?, String?) async throws -> CrewReply
     let focus: (String) -> Bool
 
@@ -17,6 +33,7 @@ struct CrewSpaceView: View {
     @State private var manifest: CrewReply?
     @State private var saved: CrewDraft?
     @State private var draft: CrewDraft?
+    @FocusState private var nameFocused: Bool
     @State private var selected: UUID?
     @State private var preview: CrewReply?
     @State private var skill: CrewReply.Skill?
@@ -34,7 +51,7 @@ struct CrewSpaceView: View {
             HStack {
                 Image(systemName: "person.3").font(.title2)
                 VStack(alignment: .leading) {
-                    Text("Crew").font(.title2.bold())
+                    Text(manifest?.exists == false ? "Set up crew" : "Manage crew").font(.title2.bold())
                     Text(space.label).foregroundStyle(.secondary)
                 }
                 Spacer()
@@ -44,67 +61,78 @@ struct CrewSpaceView: View {
             }.padding()
             Divider()
             if let manifest, let draft {
-                HStack(spacing: 0) {
-                    VStack(alignment: .leading, spacing: 0) {
-                        List(selection: $selected) {
-                            ForEach(draft.roles) { role in
-                                HStack {
-                                    Text(role.name.isEmpty ? "Unnamed role" : role.name)
-                                    Spacer()
-                                    if draft.writer == role.id {
-                                        Image(systemName: "pencil").help("Board writer")
-                                    }
-                                }.tag(role.id)
-                            }
-                        }.listStyle(.sidebar)
-                        if editable {
-                            HStack {
-                                Button("Add role", systemImage: "plus") { addRole() }
-                                Button("Remove definition", systemImage: "minus") { removeRole() }.disabled(roleIndex == nil)
-                                Spacer()
-                                Button("Move up", systemImage: "chevron.up") { move(-1) }.disabled((roleIndex ?? 0) == 0)
-                                Button("Move down", systemImage: "chevron.down") { move(1) }
-                                    .disabled(roleIndex == nil || roleIndex == draft.roles.count - 1)
-                            }.labelStyle(.iconOnly).buttonStyle(.borderless).padding(10)
-                        }
-                    }.frame(width: 200)
-                    Divider()
+                if let preview {
                     ScrollView {
-                        VStack(alignment: .leading, spacing: 12) {
-                            if !editable { Label("This crew is available for inspection only.", systemImage: "eye") }
-                            if let roleIndex {
-                                let role = draft.roles[roleIndex]
-                                Text("Role name").font(.headline)
-                                TextField("Role name", text: field(\.name, id: role.id)).disabled(!editable)
-                                if let facts = manifest.roles.first(where: { $0.name == role.original }) {
-                                    Text([facts.agent, facts.checkout].compactMap { $0 }.joined(separator: " · "))
-                                        .font(.callout).foregroundStyle(.secondary).textSelection(.enabled)
-                                }
-                                Text("Instructions").font(.headline)
-                                TextEditor(text: field(\.prompt, id: role.id)).font(.body)
-                                    .frame(minHeight: 84).border(.separator).disabled(!editable)
-                                Toggle("Writes the shared board", isOn: Binding(get: { draft.writer == role.id }, set: { on in
-                                    if on { self.draft?.writer = role.id }
-                                })).toggleStyle(.checkbox).disabled(!editable || draft.writer == role.id)
+                        VStack(alignment: .leading, spacing: 10) {
+                            Text(preview.preview == nil ? "Startup result" : "Startup plan").font(.headline)
+                            ForEach(preview.actions, id: \.role) { action in
+                                HStack { Text(action.role); Spacer(); Text(action.action.capitalized).foregroundStyle(.secondary) }
                             }
-                            if let preview {
-                                Divider()
-                                Text(preview.preview == nil ? "Startup result" : "Startup plan").font(.headline)
-                                ForEach(preview.actions, id: \.role) { action in
-                                    HStack { Text(action.role); Spacer(); Text(action.action.capitalized).foregroundStyle(.secondary) }
-                                }
-                                ForEach(preview.steps ?? [], id: \.self) { Text($0).font(.caption).textSelection(.enabled) }
-                                ForEach(preview.warnings, id: \.self) { Text($0).foregroundStyle(.orange) }
-                                ForEach(preview.instances, id: \.address) { instance in
-                                    Button("Open " + instance.role + " terminal", systemImage: "terminal") {
-                                        if focus(instance.address) { dismiss() } else { message = "Terminal is unavailable. Preview again." }
-                                    }
+                            ForEach(preview.steps ?? [], id: \.self) { Text($0).font(.caption).textSelection(.enabled) }
+                            ForEach(preview.warnings, id: \.self) { Text($0).foregroundStyle(.orange) }
+                            ForEach(preview.instances, id: \.address) { instance in
+                                Button("Open " + instance.role + " terminal", systemImage: "terminal") {
+                                    if focus(instance.address) { dismiss() } else { message = "Terminal is unavailable. Preview again." }
                                 }
                             }
                         }.padding().frame(maxWidth: .infinity, alignment: .leading)
                     }
+                    Button("Back to roles") { self.preview = nil }
+                } else {
+                    HStack(spacing: 0) {
+                        VStack(alignment: .leading, spacing: 0) {
+                            List(selection: $selected) {
+                                ForEach(draft.roles) { role in
+                                    HStack {
+                                        Text(role.name.isEmpty ? "Unnamed role" : role.name)
+                                        Spacer()
+                                        if draft.writer == role.id {
+                                            Text("Board writer").font(.caption).foregroundStyle(.secondary)
+                                        }
+                                    }.tag(role.id)
+                                }
+                            }.listStyle(.sidebar)
+                            if editable {
+                                HStack {
+                                    Button("Add role", systemImage: "plus") { addRole() }
+                                    Button("Remove definition", systemImage: "minus") { removeRole() }.disabled(roleIndex == nil)
+                                    Spacer()
+                                    Button("Move up", systemImage: "chevron.up") { move(-1) }.disabled((roleIndex ?? 0) == 0)
+                                    Button("Move down", systemImage: "chevron.down") { move(1) }
+                                        .disabled(roleIndex == nil || roleIndex == draft.roles.count - 1)
+                                }.labelStyle(.iconOnly).buttonStyle(.borderless).padding(10)
+                            }
+                        }.frame(width: 200)
+                        Divider()
+                        ScrollView {
+                            VStack(alignment: .leading, spacing: 12) {
+                                if !editable { Label("This crew is available for inspection only.", systemImage: "eye") }
+                                if let roleIndex {
+                                    let role = draft.roles[roleIndex]
+                                    Text("Role name").font(.headline)
+                                    TextField("Role name", text: field(\.name, id: role.id))
+                                        .focused($nameFocused).disabled(!editable)
+                                    if let facts = manifest.roles.first(where: { $0.name == role.original }) {
+                                        Text([facts.agent, facts.checkout].compactMap { $0 }.joined(separator: " · "))
+                                            .font(.callout).foregroundStyle(.secondary).textSelection(.enabled)
+                                    }
+                                    Text("Instructions").font(.headline)
+                                    TextEditor(text: field(\.prompt, id: role.id)).font(.body)
+                                        .frame(minHeight: 84).border(.separator).disabled(!editable)
+                                    if draft.writer == role.id {
+                                        Label("Board writer", systemImage: "pencil")
+                                    } else if editable {
+                                        Button("Make board writer") { self.draft?.writer = role.id }
+                                    }
+                                }
+
+                            }.padding().frame(maxWidth: .infinity, alignment: .leading)
+                        }
+                    }
                 }
             } else {
+                Spacer()
+                if busy { ProgressView("Reading crew…") }
                 Spacer()
             }
             if let message {
@@ -112,7 +140,7 @@ struct CrewSpaceView: View {
             }
             Divider()
             HStack {
-                Text(manifest?.root ?? space.root).font(.caption).lineLimit(1).truncationMode(.middle)
+                Text(manifest?.root ?? space.root).textSelection(.enabled).font(.caption).lineLimit(1).truncationMode(.middle)
                     .foregroundStyle(.secondary).help(manifest?.root ?? space.root)
                 Spacer()
                 Button("Done") { discard(.close) }.keyboardShortcut(.cancelAction)
@@ -120,10 +148,12 @@ struct CrewSpaceView: View {
                     if dirty || manifest?.exists == false {
                         Button(manifest?.exists == false ? "Create Crew" : "Save Changes") { perform(.save) }
                             .disabled(draft?.roles.isEmpty != false)
+                    } else if preview != nil {
+                        Button("Refresh plan") { perform(.plan) }
+                        Button("Start or Recover") { perform(.start) }.disabled(preview?.preview == nil)
                     } else {
                         Button("Crew Skill…") { perform(.skill) }
-                        Button("Preview") { perform(.plan) }
-                        Button("Start or Recover") { perform(.start) }.disabled(preview?.preview == nil)
+                        Button("Preview startup…") { perform(.plan) }
                     }
                 }
             }.padding()
@@ -131,7 +161,11 @@ struct CrewSpaceView: View {
         .frame(width: 700, height: 480)
         .disabled(busy)
         .interactiveDismissDisabled(dirty || busy)
-        .task { await run(.inspect) }
+        .task {
+            await run(.inspect)
+            if let initialRole { selected = draft?.roles.first { $0.name == initialRole }?.id ?? selected }
+            if previewOnOpen && editable && manifest?.exists == true { await run(.plan) }
+        }
         .sheet(isPresented: Binding(get: { skill != nil }, set: { if !$0 { skill = nil } })) {
             if let skill {
                 VStack(alignment: .leading, spacing: 12) {
@@ -202,6 +236,7 @@ struct CrewSpaceView: View {
         let role = CrewDraft.Role(name: "", prompt: "")
         draft?.roles.append(role)
         selected = role.id
+        nameFocused = true
         if draft?.writer == nil { draft?.writer = role.id }
     }
 
@@ -226,6 +261,7 @@ struct CrewSpaceView: View {
         defer { busy = false }
         do {
             let result = try await request(operation, operation == .save ? draft : nil, operation == .installSkill ? skill?.revision : manifest?.revision, preview?.preview)
+            try Task.checkCancellation()
             if operation == .skill || operation == .installSkill {
                 skill = result.skill
                 preview = nil
@@ -246,6 +282,90 @@ struct CrewSpaceView: View {
             skill = nil
             preview = nil
             message = error.localizedDescription
+        }
+    }
+}
+
+struct CrewRosterPanel: View {
+    let space: CrewSpace?
+    let unavailable: String
+    let editing: Bool
+    @ObservedObject var boardModel: CrewBoardModel
+    let manage: (Bool, String?) -> Void
+    let focus: (String) -> Void
+    @State private var manifest: CrewReply?
+    @State private var terminals: [CoreTerminal] = []
+    @State private var problem: String?
+    @State private var retry = 0
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            if let space {
+                Text(space.label).font(.headline)
+                if let manifest {
+                    if manifest.exists == false {
+                        Text("Create a crew to define roles for this project.")
+                        Button("Set up crew…") { manage(false, nil) }
+                    } else {
+                        ForEach(manifest.roles, id: \.name) { role in
+                            HStack {
+                                Button(role.name) { manage(false, role.name) }.buttonStyle(.plain)
+                                Spacer()
+                                if role.name == manifest.writer {
+                                    Image(systemName: "pencil").accessibilityLabel("Board writer").help("Board writer")
+                                }
+                                let matches = terminals.filter { $0.labels["crew.tab"] == role.name }
+                                if !matches.isEmpty {
+                                    Menu {
+                                        ForEach(matches, id: \.address) { terminal in
+                                            Button("Open " + terminal.address) { focus(terminal.address) }
+                                        }
+                                    } label: { Image(systemName: "terminal") }
+                                    .accessibilityLabel("Open terminal for " + role.name)
+                                    .fixedSize()
+                                }
+                            }
+                        }
+                        Button("Manage crew…") { manage(false, nil) }
+                        if manifest.supported {
+                            Button("Preview startup…") { manage(true, nil) }
+                        } else { Text("Available for inspection only.") }
+                    }
+                } else if problem == nil { ProgressView().controlSize(.small) }
+                if let problem {
+                    Text(problem).foregroundStyle(.secondary)
+                    Button("Retry") { retry += 1 }
+                }
+            } else { Text(unavailable).foregroundStyle(.secondary) }
+        }
+        .task(id: [retry, boardModel.manifestVersion, editing ? 1 : 0]) {
+            guard !editing, let space else { return }
+            do {
+                let incoming = try await space.read(.inspect)
+                try Task.checkCancellation()
+                manifest = incoming
+                terminals = []
+                problem = nil
+                guard incoming.exists == true else { return }
+                while !Task.isCancelled {
+                    do {
+                        let live = try await space.liveTerminals(crew: incoming.crew)
+                        try Task.checkCancellation()
+                        terminals = live
+                        problem = nil
+                    } catch {
+                        guard !Task.isCancelled else { return }
+                        terminals = []
+                        problem = error.localizedDescription
+                    }
+                    try await Task.sleep(for: .seconds(5))
+                }
+            } catch {
+                guard !Task.isCancelled else { return }
+                manifest = nil
+                terminals = []
+                problem = error.localizedDescription
+            }
         }
     }
 }

@@ -22,6 +22,7 @@ struct CrewBoard: Decodable, Sendable {
 
 @MainActor
 final class CrewBoardModel: ObservableObject {
+    @Published private(set) var manifestVersion = 0
     @Published private(set) var board: CrewBoard?
     @Published private(set) var lastRead: Date?
     @Published private(set) var message: String?
@@ -34,8 +35,11 @@ final class CrewBoardModel: ObservableObject {
     private var again = false
     private var generation = 0
 
-    func start(read: @escaping () async throws -> CrewReply) {
+    private(set) var identity: [String]?
+
+    func start(identity: [String]? = nil, read: @escaping () async throws -> CrewReply) {
         stop()
+        self.identity = identity
         board = nil
         lastRead = nil
         message = nil
@@ -87,6 +91,10 @@ final class CrewBoardModel: ObservableObject {
                         watcher = WorkspaceFileWatcher(paths: Array(directories)) { [weak self] events in
                             guard let self else { return }
                             if events.contains(where: { event in
+                                event.requiresRescan || manifest.compare(event.path, options: caseSensitive ? [] : [.caseInsensitive]) == .orderedSame
+                                    || manifest.hasPrefix(event.path + "/")
+                            }) { manifestVersion &+= 1 }
+                            if events.contains(where: { event in
                                 event.requiresRescan || self.watchedFiles.contains { path in
                                     let options: String.CompareOptions = caseSensitive ? [] : [.caseInsensitive]
                                     return path.compare(event.path, options: options) == .orderedSame
@@ -123,6 +131,7 @@ final class CrewBoardModel: ObservableObject {
 struct CrewBoardView: View {
     let space: CrewSpace
     @StateObject var model = CrewBoardModel()
+    var shared = false
     @Environment(\.dismiss) private var dismiss
     @State private var terminals: [CoreTerminal] = []
     @State private var terminalError: String?
@@ -194,21 +203,20 @@ struct CrewBoardView: View {
             }
         }.padding().frame(minWidth: 570, idealWidth: 650, minHeight: 430, idealHeight: 540)
         .onAppear {
+            guard !shared else { return }
             model.start {
                 let helper = Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/herdr-crew")
                 return try await space.backend.crew(.board, root: space.root, space: space.id, helper: helper)
             }
         }
-        .onDisappear { model.stop() }
+        .onDisappear { if !shared { model.stop() } }
         .task(id: model.crew) {
             guard let crew = model.crew else { return }
             while !Task.isCancelled {
                 do {
-                    let records = try await BlockingWork.run {
-                        try space.backend.connectedCrewSession().call("terminal.list", ["labels": ["herdr.space": crew]], as: CoreListResult.self).terminals
-                    }
-                    guard !Task.isCancelled else { return }
-                    terminals = records.filter { !$0.address.contains("/") && $0.state == "live" && $0.labels["crew.tab"] != nil }
+                    let records = try await space.liveTerminals(crew: crew)
+                    try Task.checkCancellation()
+                    terminals = records
                     terminalError = nil
                 } catch {
                     guard !Task.isCancelled else { return }
@@ -225,5 +233,74 @@ struct CrewBoardView: View {
             Text(title).font(.subheadline.bold())
             ForEach(Array(values.enumerated()), id: \.offset) { _, value in Text("• " + value) }
         }
+    }
+}
+
+extension EnvironmentValues {
+    @Entry var crewStatusHeight: CGFloat = 145
+}
+
+struct CrewStatusPanel: View {
+    @Environment(\.crewStatusHeight) private var maximumHeight
+    @ObservedObject var model: CrewBoardModel
+    let space: CrewSpace?
+    let unavailable: String
+    let manage: () -> Void
+    let board: () -> Void
+    @Environment(\.woolooTypography) private var typography
+    @State private var disclosure: [[String]: Bool] = [:]
+
+    var body: some View {
+        let key = space?.identity ?? []
+        let current = space != nil && model.identity == key
+        let expanded = disclosure[key] ?? (current && model.board?.state == .ready)
+        VStack(alignment: .leading, spacing: 4) {
+            Button {
+                disclosure[key] = !expanded
+            } label: {
+                Label("CREW STATUS", systemImage: expanded ? "chevron.down" : "chevron.right")
+                    .font(.system(size: typography.caption, weight: .semibold)).frame(maxWidth: .infinity, alignment: .leading)
+                    .contentShape(Rectangle())
+            }.buttonStyle(.plain).accessibilityValue(expanded ? "Expanded" : "Collapsed")
+            if expanded {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 4) {
+                        if space == nil { Text(unavailable) }
+                        else if !current { ProgressView().controlSize(.small) }
+                        else {
+                            if let message = model.message {
+                                Text(message)
+                                if let read = model.lastRead { Text("Last valid read: " + read.formatted()) }
+                                Button("Retry") { model.refresh() }
+                            }
+                            switch model.board?.state {
+                            case .ready:
+                                if let content = model.board?.content {
+                                    if !content.owner.urgent.isEmpty {
+                                        Label("Urgent decisions: \(content.owner.urgent.count)", systemImage: "exclamationmark.circle")
+                                    }
+                                    ForEach(Array(content.sessions.prefix(3).enumerated()), id: \.offset) { _, role in
+                                        VStack(alignment: .leading) {
+                                            Text(role.role + " · " + role.state).bold()
+                                            Text(role.now).lineLimit(2)
+                                        }.accessibilityElement(children: .combine)
+                                    }
+                                    if content.sessions.isEmpty { Text("No tasks reported.") }
+                                }
+                            case .noManifest:
+                                Button("Set up crew…", action: manage)
+                            case .missing:
+                                Text("Waiting for the crew board.")
+                            case .wiki:
+                                Text("This crew uses a wiki board.")
+                            case .invalid, nil:
+                                if model.message == nil { ProgressView().controlSize(.small) }
+                            }
+                            if model.board?.state != .noManifest { Button("Open board…", action: board) }
+                        }
+                    }.frame(maxWidth: .infinity, alignment: .leading)
+                }.frame(maxHeight: min(145, max(28, maximumHeight))).fixedSize(horizontal: false, vertical: true)
+            }
+        }.font(.system(size: typography.secondary)).padding(.horizontal, 8).padding(.vertical, 5)
     }
 }
