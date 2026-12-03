@@ -7,6 +7,12 @@ struct WoolooApp: App {
     nonisolated static let isHostingTests = ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil
 
     init() {
+        // Writing to a pipe or socket whose reader is gone must fail with EPIPE, which every
+        // writer handles, never end the app. Sockets also set SO_NOSIGPIPE, but a write that
+        // races a closing connection (a slow SSH bridge being replaced, a core that exits)
+        // can reach a descriptor without it. Process resets SIGPIPE in its children, so the
+        // shells, Git and SSH commands wooloo starts still stop on a closed pipe as usual.
+        signal(SIGPIPE, SIG_IGN)
         // Opens the metrics file at launch, so a run that never shows a surface still records its start.
         _ = TerminalPipelineMetrics.shared
         TerminalTypingProbe.start()

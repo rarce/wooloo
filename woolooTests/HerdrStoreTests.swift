@@ -24,6 +24,10 @@ final class HerdrStoreTests: XCTestCase {
         var inputGate: DispatchSemaphore?
         var createGate: DispatchSemaphore?
         var moveGate: DispatchSemaphore?
+        /// When set, the next `session.snapshot` reads the state at once but answers only after
+        /// this gate: a snapshot taken before a change and delivered after it.
+        var staleSnapshotGate: DispatchSemaphore?
+        var staleSnapshotAnswered = false
         var rejectSpaceMove = false
         var afterMove: (() -> Void)?
 
@@ -59,6 +63,14 @@ final class HerdrStoreTests: XCTestCase {
             if method == "pane.send_input", let gate = state.lock.withLock({ state.inputGate }) { gate.wait() }
             if method == "workspace.create", let gate = state.lock.withLock({ state.createGate }) { gate.wait() }
             if ["workspace.move", "pane.move"].contains(method), let gate = state.lock.withLock({ state.moveGate }) { gate.wait() }
+            if method == "session.snapshot", let (gate, stale) = state.lock.withLock({ () -> (DispatchSemaphore, [String: Any])? in
+                defer { state.staleSnapshotGate = nil }
+                return state.staleSnapshotGate.map { ($0, state.snapshot()) }
+            }) {
+                gate.wait()
+                state.update { $0.staleSnapshotAnswered = true }
+                return stale
+            }
             state.lock.lock()
             defer {
                 let afterMove = method == "pane.move" ? state.afterMove : nil
@@ -342,6 +354,31 @@ final class HerdrStoreTests: XCTestCase {
         let request = server.requests.first { $0.method == "tab.create" }
         XCTAssertEqual(request?.params["workspace_id"] as? String, "w1")
         XCTAssertEqual(request?.params["cwd"] as? String, "/private/tmp")
+    }
+
+    /// An event's snapshot read before the tab existed, delivered after `createTab` selected it,
+    /// must not move the selection back to the tab that was active before.
+    func testASnapshotFromBeforeANewTabDoesNotUndoItsSelection() async {
+        await connect()
+        let gate = DispatchSemaphore(value: 0)
+        state.update { $0.staleSnapshotGate = gate }
+        let snapshots = server.requests.filter { $0.method == "session.snapshot" }.count
+        server.emit(["event": "pane.output_changed"])
+        await waitUntil("stale snapshot read") {
+            server.requests.filter { $0.method == "session.snapshot" }.count > snapshots
+                && state.lock.withLock { state.staleSnapshotGate == nil }
+        }
+        store.createTab(cwd: "/private/tmp")
+        await waitUntil("new tab selected") { store.selectedTabID == "w1:t3" }
+        gate.signal()
+        await waitUntil("stale snapshot answered") { state.lock.withLock { state.staleSnapshotAnswered } }
+        try? await Task.sleep(for: .milliseconds(200))
+        XCTAssertTrue(store.snapshot?.tabs.contains { $0.tabID == "w1:t3" } == true, "The older snapshot is not shown")
+        XCTAssertEqual(store.selectedTabID, "w1:t3")
+        XCTAssertEqual(store.selectedPaneID, "w1:p4")
+        server.emit(["event": "tab.created"])
+        await waitUntil("current snapshot") { store.snapshot?.tabs.contains { $0.tabID == "w1:t3" } == true }
+        XCTAssertEqual(store.selectedTabID, "w1:t3")
     }
 
     /// The tab moves at once, `tab.move` gets the gap it goes into, and Herdr's order follows.

@@ -2,6 +2,14 @@ import AppKit
 import Combine
 import Darwin
 import Foundation
+import os
+
+/// Orders snapshot reads by when they started, across the threads that make them, so a snapshot
+/// requested before a change but delivered after it can be told apart from one requested later.
+enum HerdrSnapshotOrder {
+    private static let counter = OSAllocatedUnfairLock(initialState: UInt64(0))
+    static func next() -> UInt64 { counter.withLock { $0 += 1; return $0 } }
+}
 
 private struct SnapshotResponse: Decodable {
     let result: SnapshotResult
@@ -239,6 +247,12 @@ final class HerdrEventStream {
 
     @available(*, noasync, message: "Blocks its thread: call it inside BlockingWork.run")
     func run(path: String, onSnapshot: (HerdrSnapshot) -> Void) throws {
+        try run(path: path) { snapshot, _ in onSnapshot(snapshot) }
+    }
+
+    /// As `run(path:onSnapshot:)`, with each snapshot's `HerdrSnapshotOrder`, taken before its read.
+    @available(*, noasync, message: "Blocks its thread: call it inside BlockingWork.run")
+    func run(path: String, onSnapshot: (HerdrSnapshot, UInt64) -> Void) throws {
         let beforeSubscription = try HerdrSocket.snapshot(path: path)
         let subscribedPaneIDs = Set(beforeSubscription.panes.map(\.paneID))
         let connectedFD = try HerdrSocket.open(path: path)
@@ -272,15 +286,17 @@ final class HerdrEventStream {
 
         // The subscription is active before the initial snapshot, so events that
         // arrive during the snapshot remain queued on this connection.
+        let initialOrder = HerdrSnapshotOrder.next()
         let initialSnapshot = try HerdrSocket.snapshot(path: path)
-        onSnapshot(initialSnapshot)
+        onSnapshot(initialSnapshot, initialOrder)
         if Set(initialSnapshot.panes.map(\.paneID)) != subscribedPaneIDs { return }
         while !isCancelled {
             guard let line = try readLine(from: connectedFD) else { continue }
             guard let object = try JSONSerialization.jsonObject(with: line) as? [String: Any],
                   object["event"] is String else { continue }
+            let order = HerdrSnapshotOrder.next()
             let updated = try HerdrSocket.snapshot(path: path)
-            onSnapshot(updated)
+            onSnapshot(updated, order)
             if Set(updated.panes.map(\.paneID)) != subscribedPaneIDs { return }
         }
     }
@@ -468,6 +484,14 @@ final class HerdrStore: ObservableObject {
     }
     private var selectionRevision: UInt64 = 0
     private var repairingSelection = false
+    /// When the read of the snapshot last received started (`HerdrSnapshotOrder`).
+    private(set) var snapshotOrder: UInt64 = 0
+    /// A Space or tab an action just created and selected, with the order of the snapshot that
+    /// action read afterwards. A snapshot requested before that one (an event's, still on its
+    /// way) may not show the new item yet: it must neither replace the newer state nor move the
+    /// selection back. The first snapshot requested later ends the hold, so a tab closed right
+    /// away is repaired as usual.
+    private var freshSelection: (workspaceID: String, tabID: String?, order: UInt64)?
     @Published private(set) var spaceMoveInFlight = false
     /// Publishes as `@Published` would, except while a tab switch waits for its first surface
     /// (see `select(tabID:)`).
@@ -847,8 +871,7 @@ final class HerdrStore: ObservableObject {
                     self.errorMessage = error
                     self.isServerStopped = source.isServerStopped
                     if let snapshot {
-                        receive(snapshot)
-                        repairSelection()
+                        receive(snapshot, order: source.snapshotOrder)
                     } else {
                         if self.snapshot != nil { actionEpoch = UUID() }
                         self.snapshot = nil
@@ -880,13 +903,12 @@ final class HerdrStore: ObservableObject {
                     // The stream blocks for as long as it is connected: keep it off the cooperative
                     // threads, and out of the limit on blocking work.
                     try await BlockingWork.run(priority: .utility, limited: false) {
-                        try stream.run { newSnapshot in
+                        try stream.run { newSnapshot, order in
                             Task { @MainActor in
                                 guard store.generation == currentGeneration else { return }
-                                store.receive(newSnapshot)
                                 if store.errorMessage != nil { store.errorMessage = nil }
                                 if store.isServerStopped { store.isServerStopped = false }
-                                store.repairSelection()
+                                store.receive(newSnapshot, order: order)
                             }
                         }
                     }
@@ -1154,6 +1176,7 @@ final class HerdrStore: ObservableObject {
         popupBlocksPaneInput = false
         generation += 1
         actionEpoch = UUID()
+        freshSelection = nil
         stopPresentation()
         metadataSubscription?.cancel()
         metadataSubscription = nil
@@ -1240,19 +1263,24 @@ final class HerdrStore: ObservableObject {
                 return
             }
             let result = await BlockingWork.run(priority: .userInitiated, reaching: reaching) {
-                Result { () throws -> (String, HerdrSnapshot) in
+                Result { () throws -> (String, HerdrSnapshot, UInt64) in
                     try requestToken.check()
                     let id = try open(backend)
-                    return (id, try backend.snapshot())
+                    let order = HerdrSnapshotOrder.next()
+                    return (id, try backend.snapshot(), order)
                 }
             }
             guard generation == currentGeneration else { return }
             finished()
             guard actionEpoch == currentEpoch else { return }
             switch result {
-            case .success(let (id, fresh)):
+            case .success(let (id, fresh, order)):
                 snapshot = fresh
-                if selectOnOpen { select(workspaceID: id) }
+                snapshotOrder = max(snapshotOrder, order)
+                if selectOnOpen {
+                    select(workspaceID: id)
+                    freshSelection = (id, nil, order)
+                }
                 onOpened(id)
                 actionError = nil
             case .failure(let error): actionError = error.localizedDescription
@@ -1270,17 +1298,20 @@ final class HerdrStore: ObservableObject {
         Task {
             guard requestToken.isValid else { return }
             let result = await BlockingWork.run(priority: .userInitiated, reaching: reaching) {
-                Result { () throws -> (String, HerdrSnapshot) in
+                Result { () throws -> (String, HerdrSnapshot, UInt64) in
                     try requestToken.check()
                     let id = try backend.create(.tab(spaceID: workspaceID, cwd: cwd))
-                    return (id, try backend.snapshot())
+                    let order = HerdrSnapshotOrder.next()
+                    return (id, try backend.snapshot(), order)
                 }
             }
             guard generation == currentGeneration, actionEpoch == currentEpoch else { return }
             switch result {
-            case .success(let (id, fresh)):
+            case .success(let (id, fresh, order)):
                 snapshot = fresh
+                snapshotOrder = max(snapshotOrder, order)
                 select(workspaceID: workspaceID, tabID: id)
+                freshSelection = (workspaceID, id, order)
                 actionError = nil
             case .failure(let error): actionError = error.localizedDescription
             }
@@ -1852,6 +1883,17 @@ final class HerdrStore: ObservableObject {
                 }
             }
         }
+    }
+
+    /// Takes a snapshot from the session's watcher, requested at `order`, and repairs the selection.
+    func receive(_ newSnapshot: HerdrSnapshot, order: UInt64) {
+        if let fresh = freshSelection {
+            guard order > fresh.order else { return }
+            freshSelection = nil
+        }
+        snapshotOrder = max(snapshotOrder, order)
+        receive(newSnapshot)
+        repairSelection()
     }
 
     /// Keeps a snapshot from the event stream. Each event fetches one, and several events often
