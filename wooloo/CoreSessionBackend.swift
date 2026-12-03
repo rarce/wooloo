@@ -29,6 +29,12 @@ final class CoreSessionBackend: SessionBackend, @unchecked Sendable {
     private let makeTransport: @Sendable (CoreTarget) throws -> CoreTransport
     private let lock = NSLock()
     private var shared: CoreConnection?
+    // A newly opened Space can be connected solely through its metadata watcher.
+    private weak var observed: CoreConnection?
+
+    fileprivate func useObservedConnection(_ connection: CoreConnection) {
+        lock.withLock { observed = connection }
+    }
 
     init(target: CoreTarget,
          makeTransport: @escaping @Sendable (CoreTarget) throws -> CoreTransport = {
@@ -60,14 +66,14 @@ final class CoreSessionBackend: SessionBackend, @unchecked Sendable {
 
     /// Reading a crew preview must never open a transport: hc connect can start a daemon.
     func connectedCrewSession() throws -> CoreConnection {
-        guard let connection = lock.withLock({ shared }), !connection.isClosed else {
+        guard let connection = lock.withLock({ [observed, shared].compactMap { $0 }.first { !$0.isClosed } }) else {
             throw WorkspaceFileError.message("Connect to the local core before planning a crew.")
         }
         return connection
     }
 
     func disconnect() {
-        let current = lock.withLock { () -> CoreConnection? in defer { shared = nil }; return shared }
+        let current = lock.withLock { () -> CoreConnection? in defer { shared = nil; observed = nil }; return shared }
         current?.close()
     }
 
@@ -634,7 +640,9 @@ final class CoreSessionWatcher: SessionWatcher, @unchecked Sendable {
             }, onClose: { subscriptionClosed.set(); changes.signal() })
         }
         _ = subscribed
-        onChange(try backend.snapshot(on: connection))
+        let initial = try backend.snapshot(on: connection)
+        backend.useObservedConnection(connection)
+        onChange(initial)
         while true {
             _ = changes.wait(timeout: .now() + 5)
             if lock.withLock({ cancelled }) { return }

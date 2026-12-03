@@ -763,12 +763,12 @@
 			isa = PBXShellScriptBuildPhase;
 			buildActionMask = 2147483647;
 			files = ();
-			inputPaths = ("$(SRCROOT)/scripts/build-crew.sh", "$(SRCROOT)/Vendor/herdr-crew/wooloo-v1.patch", "$(SRCROOT)/Vendor/herdr-crew/wooloo.rs", "$(SRCROOT)/Vendor/herdr-crew/wooloo_edit.rs", "$(SRCROOT)/Vendor/herdr-crew/wooloo_messaging.rs", "$(SRCROOT)/Vendor/herdr-crew/wooloo_skill.rs", "$(SRCROOT)/Vendor/herdr-crew/skills/wooloo-crew/SKILL.md");
+			inputPaths = ("$(SRCROOT)/scripts/build-crew.sh", "$(SRCROOT)/Vendor/herdr-crew/wooloo-v1.patch", "$(SRCROOT)/Vendor/herdr-crew/wooloo.rs", "$(SRCROOT)/Vendor/herdr-crew/wooloo_edit.rs", "$(SRCROOT)/Vendor/herdr-crew/wooloo_messaging.rs", "$(SRCROOT)/Vendor/herdr-crew/wooloo_skill.rs", "$(SRCROOT)/Vendor/herdr-crew/skills/wooloo-crew/SKILL.md", "$(SRCROOT)/Vendor/herdr-crew/LICENSE");
 			name = "Build Crew";
-			outputPaths = ("$(TARGET_BUILD_DIR)/$(CONTENTS_FOLDER_PATH)/Helpers/herdr-crew");
+			outputPaths = ("$(TARGET_BUILD_DIR)/$(CONTENTS_FOLDER_PATH)/Helpers/herdr-crew", "$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/Licenses/herdr-crew/LICENSE");
 			runOnlyForDeploymentPostprocessing = 0;
 			shellPath = /bin/sh;
-			shellScript = "export PATH=\"$HOME/.cargo/bin:/opt/homebrew/bin:/usr/local/bin:$PATH\"\n\"$SRCROOT/scripts/build-crew.sh\" \"$TARGET_BUILD_DIR/$CONTENTS_FOLDER_PATH/Helpers\"";
+			shellScript = "export PATH=\"$HOME/.cargo/bin:/opt/homebrew/bin:/usr/local/bin:$PATH\"\n\"$SRCROOT/scripts/build-crew.sh\" \"$TARGET_BUILD_DIR/$CONTENTS_FOLDER_PATH/Helpers\" || exit $?\nlicense_dir=\"$TARGET_BUILD_DIR/$UNLOCALIZED_RESOURCES_FOLDER_PATH/Licenses/herdr-crew\"\nmkdir -p \"$license_dir\" && install -m 644 \"$SRCROOT/Vendor/herdr-crew/LICENSE\" \"$license_dir/LICENSE\"";
 		};
 /* End PBXShellScriptBuildPhase section */
 
