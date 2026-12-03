@@ -1,5 +1,5 @@
 #!/bin/bash
-# Build the pinned phase-one engine into the supplied output directory.
+# Build the pinned Crew engine into the supplied output directory.
 set -euo pipefail
 root=$(cd "$(dirname "$0")/.." && pwd)
 out=${1:?usage: build-crew.sh OUTPUT_DIRECTORY}
@@ -12,6 +12,7 @@ trap 'rm -rf "$src"' EXIT
 git -C "$src" init -q
 git -C "$src" fetch --quiet --depth=1 "${CREW_SOURCE_REPOSITORY:-https://github.com/rarce/herdr-crew.git}" "$revision"
 git -C "$src" checkout -q --detach FETCH_HEAD
+cmp "$root/Vendor/herdr-crew/LICENSE" "$src/LICENSE"
 git -C "$src" apply "$root/Vendor/herdr-crew/wooloo-v1.patch"
 cp "$root/Vendor/herdr-crew/"wooloo{,_edit,_messaging,_skill}.rs "$src/src/"
 cp "$root/Vendor/herdr-crew/skills/wooloo-crew/SKILL.md" "$src/src/wooloo-crew-SKILL.md"

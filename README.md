@@ -22,6 +22,7 @@ wooloo is an independent project, not affiliated with or endorsed by Herdr, Anth
 ### Agents and sessions
 
 - Spaces, tabs and split panes follow Herdr's [workspace, tab, pane and agent model](https://herdr.dev/docs/concepts/). Create, rename, close and zoom them from the sidebar, tab row, context menus, menu bar or command palette.
+- In a **local herdr-core Space**, use **Manage Crew…** to configure Claude roles, install the project skill and preview which terminals will start or resume. Open **Crew Board…** to follow assignments and decisions. [Set up a Claude crew](docs/crew.md).
 - Compact tabs share the titlebar with the native window controls. New terminal and file buttons and an all-tabs menu stay reachable when tabs overflow; selecting a split panel reveals its tab. Drag an empty part of the titlebar to move the window, or double-click it to follow the macOS titlebar setting.
 - Drag Spaces in the sidebar to reorder them within a session. Drop a single-pane terminal tab onto another Space to move it there, or onto “Drop terminal tab here for a new Space”. Unzoom first; tabs with several panes and transfers between sessions or machines are not supported. Moving the last terminal removes its source Space, so leave another terminal or close its document tabs in every window first.
 - The Agents section shows every agent with its Space, tab, summary and status, and can be filtered to the selected Space.
