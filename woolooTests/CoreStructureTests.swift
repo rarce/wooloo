@@ -247,7 +247,8 @@ final class CoreStructureTests: XCTestCase {
         try layout.claimCrew("crew-project", in: "owner", terminals: core.terminals)
         core.documents["wooloo"] = (layout.encoded(over: nil), 1)
         core.documents["herdr-app"] = (appDocument, 1)
-        let backend = CoreSessionBackend(target: .local(hc: "/fake", session: "test"), makeTransport: { _ in core.connect() })
+        let backend = CoreSessionBackend(target: .local(hc: "/fake", session: "test"), layoutStore: { .wooloo },
+                                         makeTransport: { _ in core.connect() })
         defer { backend.disconnect() }
         _ = try backend.moveTab("tab-t6", toSpace: CoreStructure.unfiledID, lastTabWasChecked: true, checkpoint: {})
         try backend.mutate { _, _ in () }
@@ -261,6 +262,7 @@ final class CoreStructureTests: XCTestCase {
         core.terminals = [terminal("t1"), terminal("t4")]
         core.documents["wooloo"] = (arranged.encoded(over: nil), 1)
         let backend = CoreSessionBackend(target: .local(hc: "/fake/hc", session: "isolated"),
+                                         layoutStore: { .wooloo },
                                          makeTransport: { _ in core.connect() })
         defer { backend.disconnect() }
         var attempts = 0
@@ -516,5 +518,127 @@ final class CoreStructureTests: XCTestCase {
         XCTAssertEqual(result.spaces[1].tabs.first?.root.terminals, ["t2", "t3"])
         XCTAssertEqual(result.spaces[2].tabs.map(\.root), [.terminal("t6"), .terminal("t9")], "The app's label files t9")
         XCTAssertEqual(result.spaces[3].tabs.map(\.root), [.terminal("t7"), .terminal("t8")])
+    }
+
+    func testSharedReconciliationReadsHerdrAppWithoutPrefixAndFilesLooseTerminals() throws {
+        let terminals = ["t1", "t2", "t3", "t6", "t7"].map { terminal($0) }
+            + [CoreTerminal(address: "t9", labels: [HerdrAppStructure.spaceLabel: "s2"], state: "live"),
+               CoreTerminal(address: "t10", labels: ["crew.core": "lead", "herdr.space": "crew-x"], state: "live")]
+        let metadata: [String: Any] = [
+            "schema": 1,
+            "worktrees": ["s1": "/src/web-wt", "gone": "/src/gone"],
+            "crewSpaces": ["crew-x": "s2", "crew-gone": "gone"],
+        ]
+        let (result, visible) = CoreStructure.reconciledShared(app: appDocument, metadata: metadata, terminals: terminals)
+        XCTAssertEqual(visible.map(\.id), ["s1", "s2"])
+        XCTAssertEqual(result.spaces.map(\.id), ["s1", "s2", CoreStructure.unfiledID])
+        XCTAssertEqual(result.spaces[0].tabs.map(\.id), ["a"])
+        XCTAssertEqual(result.spaces[1].tabs.map(\.id), ["c", "tab-t9", "tab-t10"])
+        XCTAssertEqual(result.spaces[2].tabs.map(\.root), [.terminal("t7")])
+        XCTAssertEqual(result.worktrees, ["s1": "/src/web-wt"])
+        XCTAssertEqual(result.crewSpaces, ["crew-x": "s2"])
+    }
+
+    func testSharedMetadataRoundTripsAndFiltersUnknownFields() throws {
+        var structure = arranged
+        structure.worktrees = ["s1": "/src/api", "gone": "/src/old"]
+        structure.crewSpaces = ["crew-a": "s1", "crew-b": "gone"]
+        let encoded = structure.encodedSharedMetadata(over: [
+            "schema": 1,
+            "future": ["keep": true],
+            "worktrees": ["s2": ["nested": "/src/docs"], "gone": ["nested": "/src/old"]],
+        ])
+        XCTAssertEqual((encoded["future"] as? [String: Bool])?["keep"], true)
+        XCTAssertEqual((encoded["worktrees"] as? [String: Any])?["s1"] as? String, "/src/api")
+        XCTAssertEqual((encoded["worktrees"] as? [String: Any])?["s2"] as? [String: String], ["nested": "/src/docs"])
+        XCTAssertNil((encoded["worktrees"] as? [String: Any])?["gone"])
+        XCTAssertEqual(encoded["crewSpaces"] as? [String: String], ["crew-a": "s1"])
+
+        let decoded = CoreStructure.decodeSharedMetadata(encoded, validSpaceIDs: ["s1", "s2"])
+        XCTAssertEqual(decoded.worktrees, ["s1": "/src/api"])
+        XCTAssertEqual(decoded.foreignWorktrees, ["s2"])
+        XCTAssertEqual(decoded.crewSpaces, ["crew-a": "s1"])
+        XCTAssertEqual(CoreStructure.decodeSharedMetadata(["schema": 2], validSpaceIDs: nil).worktrees, [:])
+    }
+
+    func testHerdrAppEncodeRoundTripsAndPreservesForeignEntries() throws {
+        let previous: [String: Any] = [
+            "version": 9,
+            "extraTop": "keep",
+            "spaces": [
+                [
+                    "id": "s1",
+                    "name": "",
+                    "folder": "/src/web",
+                    "extraSpace": true,
+                    "tabs": [
+                        [
+                            "id": "a",
+                            "name": "dev",
+                            "extraTab": 42,
+                            "root": [
+                                "id": "a",
+                                "type": "row",
+                                "children": [
+                                    ["id": "p-t1", "type": "block", "content": ["terminal": "t1", "extra": 1], "size": ["weight": 0.5]],
+                                    ["id": "p-t2", "type": "block", "content": ["terminal": "t2"], "size": ["weight": 0.5]],
+                                ],
+                                "floating": [["content": ["mod": "clock"]]],
+                            ],
+                        ],
+                        [
+                            "id": "webview-tab",
+                            "name": "docs",
+                            "root": ["type": "webview", "content": ["url": "https://example.com"]],
+                        ],
+                    ],
+                ],
+                [
+                    "id": "remote-space",
+                    "name": "vps",
+                    "tabs": [["id": "r1", "root": ["type": "block", "content": ["terminal": "vps/t1"]]]],
+                ],
+                [
+                    "id": "s2",
+                    "name": "notes",
+                    "tabs": [["id": "c", "root": ["type": "block", "content": ["terminal": "t3"]]]],
+                ],
+            ],
+        ]
+
+        let live: Set<String> = ["t1", "t2", "t3", "t4"]
+        let (reconciled, visible) = CoreStructure.reconciledShared(app: previous, metadata: nil,
+                                                                   terminals: live.map { terminal($0) })
+        var edited = reconciled
+        // Keep s1 tab a untouched, split s2 tab c with t4, and omit untouched Unfiled.
+        edited.spaces[1].tabs[0].root = .split(.down, ratio: 0.25, first: .terminal("t3"), second: .terminal("t4"))
+        HerdrAppStructure.leaveOutUntouchedUnfiled(&edited, previousDocument: previous)
+        XCTAssertFalse(edited.spaces.contains { $0.id == CoreStructure.unfiledID })
+
+        let encoded = HerdrAppStructure.encode(edited, over: previous, visibleBefore: visible)
+        XCTAssertEqual(encoded["extraTop"] as? String, "keep")
+        let spaces = try XCTUnwrap(encoded["spaces"] as? [[String: Any]])
+        XCTAssertEqual(spaces.map { $0["id"] as? String }, ["s1", "remote-space", "s2"],
+                       "Remote space keeps its slot between s1 and s2")
+        XCTAssertEqual(spaces[0]["extraSpace"] as? Bool, true)
+        XCTAssertEqual(spaces[0]["name"] as? String, "", "Automatic name stays empty string for Herdr app")
+        let s1Tabs = try XCTUnwrap(spaces[0]["tabs"] as? [[String: Any]])
+        XCTAssertEqual(s1Tabs.map { $0["id"] as? String }, ["a", "webview-tab"], "Webview tab is preserved")
+        XCTAssertEqual(s1Tabs[0]["extraTab"] as? Int, 42)
+        let s1Root = try XCTUnwrap(s1Tabs[0]["root"] as? [String: Any])
+        XCTAssertNotNil(s1Root["floating"], "Untouched tab keeps its root verbatim")
+
+        let roundTripped = HerdrAppStructure.spaces(in: encoded, live: live, idPrefix: "")
+        XCTAssertEqual(roundTripped.map(\.id), ["s1", "s2"])
+        XCTAssertEqual(roundTripped[0].tabs[0].root, edited.spaces[0].tabs[0].root)
+        XCTAssertEqual(roundTripped[1].tabs[0].root, .split(.down, ratio: 0.25, first: .terminal("t3"), second: .terminal("t4")))
+
+        // Closing s2's terminal tab removes s2, while closing s1's terminal tab keeps s1 because webview-tab remains.
+        var afterClose = edited
+        afterClose.spaces.removeAll { $0.id == "s2" }
+        afterClose.spaces[0].tabs.removeAll()
+        let encodedAfterClose = HerdrAppStructure.encode(afterClose, over: encoded, visibleBefore: roundTripped)
+        let spacesAfterClose = try XCTUnwrap(encodedAfterClose["spaces"] as? [[String: Any]])
+        XCTAssertEqual(spacesAfterClose.map { $0["id"] as? String }, ["s1", "remote-space"])
     }
 }

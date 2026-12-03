@@ -264,8 +264,9 @@ final class CoreConnectionTests: XCTestCase {
 
     // MARK: Session backend
 
-    private func backend(_ core: FakeCore) -> CoreSessionBackend {
+    private func backend(_ core: FakeCore, layoutStore: CoreLayoutStore = .wooloo) -> CoreSessionBackend {
         CoreSessionBackend(target: .local(hc: "/usr/local/bin/hc", session: "wooloo-ui-test"),
+                           layoutStore: { layoutStore },
                            makeTransport: { _ in core.connect() })
     }
 
@@ -732,6 +733,179 @@ final class CoreConnectionTests: XCTestCase {
         wait(for: [ended], timeout: 2)
         XCTAssertThrowsError(try session.connectedCrewSession())
         XCTAssertEqual(core.connections.count, 1)
+    }
+
+    // MARK: Shared herdr-app layout store
+
+    func testSharedModeDefaultsToHerdrAppDocumentAndIgnoresWoolooSpaces() throws {
+        let core = FakeCore()
+        core.terminals = [CoreTerminal(address: "t1", cwd: "/src/app"), CoreTerminal(address: "t2", cwd: "/src/legacy")]
+        let app: [String: Any] = ["spaces": [
+            ["id": "sp-app", "name": "app-space", "folder": "/src/app",
+             "tabs": [["id": "tb-1", "root": ["type": "row", "children": [["type": "block", "content": ["terminal": "t1"]]]]]]],
+        ]]
+        let legacy = CoreStructure(spaces: [
+            .init(id: "legacy-space", name: "legacy", folder: "/src/legacy",
+                  tabs: [.init(id: "legacy-tab", name: nil, root: .terminal("t2"))]),
+        ])
+        core.documents[HerdrAppStructure.documentName] = (app, 1)
+        core.documents[CoreStructure.documentName] = (legacy.encoded(over: nil), 1)
+
+        let sharedBackend = CoreSessionBackend(target: .local(hc: "/fake/hc", session: "shared-test"),
+                                               makeTransport: { _ in core.connect() })
+        XCTAssertEqual(sharedBackend.currentLayoutStore, .shared)
+        let snapshot = try sharedBackend.snapshot()
+        XCTAssertEqual(snapshot.workspaces.map(\.workspaceID), ["sp-app", CoreStructure.unfiledID])
+        XCTAssertEqual(snapshot.workspaces.map(\.label), ["app-space", "Unfiled"])
+        XCTAssertEqual(snapshot.tabs.map(\.tabID), ["tb-1", "tab-t2"])
+        XCTAssertNil(core.callsTo("doc.set").first, "Snapshot does not write")
+    }
+
+    func testSharedModeCreatesSplitsRenamesMovesAndClosesInHerdrAppDocument() throws {
+        let core = FakeCore()
+        let sharedBackend = CoreSessionBackend(target: .local(hc: "/fake/hc", session: "shared-test"),
+                                               makeTransport: { _ in core.connect() })
+        let space = try sharedBackend.create(.space(sourceSpaceID: nil, cwd: "/src/api", label: nil))
+        XCTAssertTrue(space.hasPrefix("sp"))
+        let firstRun = try XCTUnwrap(core.callsTo("terminal.run").first)
+        let firstLabels = try XCTUnwrap(firstRun.params["labels"] as? [String: String])
+        XCTAssertEqual(firstLabels[HerdrAppStructure.spaceLabel], space)
+        XCTAssertNotNil(firstLabels[HerdrAppStructure.tabLabel])
+        XCTAssertNil(firstLabels[CoreStructure.spaceLabel])
+
+        let tab = try sharedBackend.create(.tab(spaceID: space, cwd: nil))
+        XCTAssertTrue(tab.hasPrefix("tb"))
+        let secondLabels = try XCTUnwrap(core.callsTo("terminal.run").last?.params["labels"] as? [String: String])
+        XCTAssertEqual(secondLabels[HerdrAppStructure.spaceLabel], space)
+        XCTAssertEqual(secondLabels[HerdrAppStructure.tabLabel], tab)
+
+        try sharedBackend.perform(.splitPane(spaceID: space, paneID: "t2", direction: "down"))
+        let thirdLabels = try XCTUnwrap(core.callsTo("terminal.run").last?.params["labels"] as? [String: String])
+        XCTAssertEqual(thirdLabels[HerdrAppStructure.tabLabel], tab)
+
+        try sharedBackend.perform(.renameTab(tabID: tab, label: "logs"))
+        try sharedBackend.perform(.renameSpace(spaceID: space, label: "API"))
+        try sharedBackend.setSplitRatio(tabID: tab, path: [], ratio: 0.3)
+
+        let secondSpace = try sharedBackend.create(.space(sourceSpaceID: nil, cwd: "/src/web", label: "web"))
+        try sharedBackend.moveSpace(secondSpace, beside: space, after: false, checkpoint: {})
+        _ = try sharedBackend.moveTab(tab, toSpace: secondSpace, lastTabWasChecked: true, checkpoint: {})
+
+        let appDoc = try XCTUnwrap(core.documents[HerdrAppStructure.documentName]?.value)
+        let spaces = HerdrAppStructure.spaces(in: appDoc, live: ["t1", "t2", "t3", "t4"], idPrefix: "")
+        XCTAssertEqual(spaces.map(\.id), [secondSpace, space])
+        XCTAssertEqual(spaces[0].tabs.map(\.id).last, tab)
+        XCTAssertEqual(spaces[0].tabs.last?.name, "logs")
+        XCTAssertEqual(spaces[0].tabs.last?.root, .split(.down, ratio: 0.3, first: .terminal("t2"), second: .terminal("t3")))
+        XCTAssertEqual(spaces[1].name, "API")
+        XCTAssertNil(core.documents[CoreStructure.documentName], "Shared mode never writes the legacy wooloo document")
+
+        try sharedBackend.perform(.closeTab(tabID: tab))
+        XCTAssertEqual(Set(core.callsTo("terminal.kill").compactMap { $0.params["terminal"] as? String }), ["t2", "t3"])
+    }
+
+    func testSharedModePreservesForeignSpacesNonTerminalTabsAndUntouchedUnfiled() throws {
+        let core = FakeCore()
+        core.terminals = [
+            CoreTerminal(address: "t1", cwd: "/src/web"),
+            CoreTerminal(address: "t2", cwd: "/src/loose", labels: [HerdrAppStructure.spaceLabel: "other"]),
+            CoreTerminal(address: "t3", cwd: "/src/free"),
+        ]
+        let app: [String: Any] = ["version": 7, "spaces": [
+            [
+                "id": "s1",
+                "name": "web",
+                "tabs": [
+                    ["id": "tb1", "root": ["id": "tb1", "type": "row", "children": [["id": "p1", "type": "block", "content": ["terminal": "t1"]]]]],
+                    ["id": "mod1", "name": "clock", "root": ["type": "webview", "content": ["url": "https://example.com"]]],
+                ],
+            ],
+            [
+                "id": "remote",
+                "name": "vps",
+                "tabs": [["id": "r1", "root": ["type": "block", "content": ["terminal": "vps/t1"]]]],
+            ],
+        ]]
+        core.documents[HerdrAppStructure.documentName] = (app, 2)
+
+        let sharedBackend = CoreSessionBackend(target: .local(hc: "/fake/hc", session: "shared-test"),
+                                               makeTransport: { _ in core.connect() })
+        XCTAssertEqual(try sharedBackend.snapshot().workspaces.map(\.workspaceID), ["s1", CoreStructure.unfiledID])
+        try sharedBackend.perform(.renameSpace(spaceID: "s1", label: "Web"))
+
+        let updated = try XCTUnwrap(core.documents[HerdrAppStructure.documentName]?.value as? [String: Any])
+        XCTAssertEqual(updated["version"] as? Int, 7)
+        let spaces = try XCTUnwrap(updated["spaces"] as? [[String: Any]])
+        XCTAssertEqual(spaces.map { $0["id"] as? String }, ["s1", "remote"], "Untouched Unfiled is omitted and remote stays")
+        let s1Tabs = try XCTUnwrap(spaces[0]["tabs"] as? [[String: Any]])
+        XCTAssertEqual(s1Tabs.map { $0["id"] as? String }, ["tb1", "mod1"], "Non-terminal tab is preserved")
+    }
+
+    func testSharedModeWorktreesAndCrewClaimsUseSharedMetadataWithoutPollutingHerdrApp() throws {
+        let core = FakeCore()
+        let sharedBackend = CoreSessionBackend(target: .local(hc: "/fake/hc", session: "shared-test"),
+                                               makeTransport: { _ in core.connect() })
+        let space = try sharedBackend.create(.worktreeSpace(checkout: "/src/app-feature", repository: "/src/app"))
+        try sharedBackend.mutate { structure, terminals in
+            try structure.claimCrew("crew-app", in: space, terminals: terminals)
+        }
+        let appDoc = try XCTUnwrap(core.documents[HerdrAppStructure.documentName]?.value as? [String: Any])
+        XCTAssertNil(appDoc["worktrees"])
+        XCTAssertNil(appDoc["crewSpaces"])
+        let metaDoc = try XCTUnwrap(core.documents[CoreStructure.sharedMetadataDocumentName]?.value)
+        let decodedMeta = CoreStructure.decodeSharedMetadata(metaDoc, validSpaceIDs: [space])
+        XCTAssertEqual(decodedMeta.worktrees, [space: "/src/app-feature"])
+        XCTAssertEqual(decodedMeta.crewSpaces, ["crew-app": space])
+        XCTAssertEqual(try sharedBackend.create(.worktreeSpace(checkout: "/src/app-feature", repository: "/src/app")), space)
+    }
+
+    func testSharedModeRetriesHerdrAppConflictsPreservingConcurrentEdits() throws {
+        let core = FakeCore()
+        core.terminals = [CoreTerminal(address: "t1", cwd: "/src/a")]
+        let initialApp: [String: Any] = ["spaces": [
+            ["id": "s1", "name": "a", "folder": "/src/a",
+             "tabs": [["id": "tb1", "root": ["id": "tb1", "type": "row", "children": [["id": "p1", "type": "block", "content": ["terminal": "t1"]]]]]]],
+        ]]
+        core.documents[HerdrAppStructure.documentName] = (initialApp, 1)
+        let sharedBackend = CoreSessionBackend(target: .local(hc: "/fake/hc", session: "shared-test"),
+                                               makeTransport: { _ in core.connect() })
+        var raced = false
+        core.overrides["doc.get"] = { [unowned core] params in
+            let name = (params["name"] as? String) ?? ""
+            let document = core.documents[name]
+            if name == HerdrAppStructure.documentName, !raced, let doc = document {
+                raced = true
+                let concurrent: [String: Any] = ["spaces": [
+                    ["id": "s1", "name": "renamed elsewhere", "folder": "/src/a",
+                     "tabs": [["id": "tb1", "root": ["id": "tb1", "type": "row", "children": [["id": "p1", "type": "block", "content": ["terminal": "t1"]]]]]]],
+                ]]
+                core.documents[HerdrAppStructure.documentName] = (concurrent, doc.version + 1)
+                return ["value": doc.value ?? NSNull(), "version": doc.version]
+            }
+            return ["value": document?.value ?? NSNull(), "version": document?.version ?? 0]
+        }
+        let added = try sharedBackend.create(.tab(spaceID: "s1", cwd: nil))
+        let appDoc = try XCTUnwrap(core.documents[HerdrAppStructure.documentName]?.value)
+        let spaces = HerdrAppStructure.spaces(in: appDoc, live: ["t1", "t2"], idPrefix: "")
+        XCTAssertEqual(spaces.first?.name, "renamed elsewhere")
+        XCTAssertEqual(spaces.first?.tabs.map(\.id), ["tb1", added])
+    }
+
+    func testHerdrCoreLayoutStoreSettingDefaultsToSharedAndPersistsChoice() {
+        let defaults = UserDefaults.standard
+        let saved = defaults.object(forKey: HerdrCoreSupport.layoutStoreKey)
+        defer {
+            if let saved { defaults.set(saved, forKey: HerdrCoreSupport.layoutStoreKey) }
+            else { defaults.removeObject(forKey: HerdrCoreSupport.layoutStoreKey) }
+        }
+        defaults.removeObject(forKey: HerdrCoreSupport.layoutStoreKey)
+        XCTAssertEqual(HerdrCoreSupport.layoutStore, .shared)
+
+        HerdrCoreSupport.layoutStore = .wooloo
+        XCTAssertEqual(HerdrCoreSupport.layoutStore, .wooloo)
+
+        defaults.set("unexpected-value", forKey: HerdrCoreSupport.layoutStoreKey)
+        XCTAssertEqual(HerdrCoreSupport.layoutStore, .shared)
     }
 
     // MARK: Live
