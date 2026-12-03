@@ -103,7 +103,7 @@ final class CoreSessionBackend: SessionBackend, @unchecked Sendable {
             // Documents first: every terminal they name was started before the list is taken,
             // so a Space another window just wrote is not dropped as having no live terminal.
             let (appDoc, appVersion) = try Self.document(HerdrAppStructure.documentName, on: connection)
-            let (metaDoc, metaVersion) = (try? Self.document(CoreStructure.sharedMetadataDocumentName, on: connection)) ?? (nil, 0)
+            let (metaDoc, metaVersion) = try Self.document(CoreStructure.sharedMetadataDocumentName, on: connection)
             let list = try connection.call("terminal.list", [:], as: CoreListResult.self)
             let (structure, visibleApp) = CoreStructure.reconciledShared(app: appDoc, metadata: metaDoc, terminals: list.terminals)
             return Arrangement(terminals: list.terminals, structure: structure, document: appDoc, version: appVersion,
@@ -140,14 +140,21 @@ final class CoreSessionBackend: SessionBackend, @unchecked Sendable {
     /// three times. `change` sees the reconciled arrangement and the live terminals.
     @discardableResult
     func mutate<Result>(_ change: (inout CoreStructure, [CoreTerminal]) throws -> Result) throws -> Result {
+        try mutateWithMode { structure, terminals, _ in try change(&structure, terminals) }
+    }
+
+    @discardableResult
+    private func mutateWithMode<Result>(_ change: (inout CoreStructure, [CoreTerminal], CoreLayoutStore) throws -> Result) throws -> Result {
         let connection = try connection()
         for _ in 0..<3 {
             let current = try arrangement(on: connection)
             var structure = current.structure
-            let result = try change(&structure, current.terminals)
+            let result = try change(&structure, current.terminals, current.layoutStore)
             switch current.layoutStore {
             case .shared:
                 Self.leaveOutAppTerminalsInUnfiled(&structure, terminals: current.terminals)
+                HerdrAppStructure.leaveOutTransientLooseTabs(&structure, visibleBefore: current.visibleAppSpaces,
+                                                           terminals: current.terminals)
                 HerdrAppStructure.leaveOutUntouchedUnfiled(&structure, previousDocument: current.document)
                 let appValue = HerdrAppStructure.encode(structure, over: current.document, visibleBefore: current.visibleAppSpaces)
                 let hasMetadata = !structure.worktrees.isEmpty || !structure.foreignWorktrees.isEmpty || !structure.crewSpaces.isEmpty
@@ -605,7 +612,7 @@ final class CoreSessionBackend: SessionBackend, @unchecked Sendable {
     func moveTab(_ tabID: String, toSpace spaceID: String?, lastTabWasChecked: Bool,
                  checkpoint: @Sendable () throws -> Void) throws -> WoolooPane {
         try checkpoint()
-        return try mutate { structure, terminals -> WoolooPane in
+        return try mutateWithMode { structure, terminals, mode -> WoolooPane in
             guard let (s, t) = structure.tab(tabID) else { throw SessionMoveError(message: "The source tab disappeared.") }
             if structure.spaces[s].tabs.count == 1, !lastTabWasChecked {
                 throw SessionMoveError(message: "The source Space changed. Try the drag again.")
@@ -621,7 +628,7 @@ final class CoreSessionBackend: SessionBackend, @unchecked Sendable {
                 structure.spaces[index].tabs.append(tab)
                 destination = spaceID
             } else {
-                destination = currentLayoutStore == .shared ? HerdrAppStructure.newSpaceID() : CoreStructure.newID()
+                destination = mode == .shared ? HerdrAppStructure.newSpaceID() : CoreStructure.newID()
                 let name = tab.name ?? tab.root.terminals.first.flatMap { address in
                     terminals.first { $0.address == address }.map(Self.label(of:))
                 } ?? source.name
@@ -641,14 +648,14 @@ final class CoreSessionBackend: SessionBackend, @unchecked Sendable {
     func movePane(_ paneID: String, to destination: PaneDestination,
                   checkpoint: @Sendable () throws -> Void) throws {
         try checkpoint()
-        try mutate { structure, _ in
+        try mutateWithMode { structure, _, mode in
             guard let (s, t) = structure.tab(of: paneID) else { return }
             let remaining = structure.spaces[s].tabs[t].root.filtered { $0 != paneID }
             switch destination {
             case .newTab:
                 guard let remaining else { return }
                 structure.spaces[s].tabs[t].root = remaining
-                let tabID = currentLayoutStore == .shared ? HerdrAppStructure.newTabID() : CoreStructure.newID()
+                let tabID = mode == .shared ? HerdrAppStructure.newTabID() : CoreStructure.newID()
                 structure.spaces[s].tabs.insert(.init(id: tabID, name: nil, root: .terminal(paneID)), at: t + 1)
             case let .beside(target, _, split, swapAfter, _):
                 if let remaining { structure.spaces[s].tabs[t].root = remaining } else { structure.spaces[s].tabs.remove(at: t) }

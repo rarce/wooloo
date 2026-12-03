@@ -641,4 +641,57 @@ final class CoreStructureTests: XCTestCase {
         let spacesAfterClose = try XCTUnwrap(encodedAfterClose["spaces"] as? [[String: Any]])
         XCTAssertEqual(spacesAfterClose.map { $0["id"] as? String }, ["s1", "remote-space"])
     }
+
+    func testHerdrAppEncodePreservesNonAbsoluteFolderOnExistingSpace() throws {
+        let previous: [String: Any] = [
+            "spaces": [
+                [
+                    "id": "s1",
+                    "name": "tilde",
+                    "folder": "~/project",
+                    "tabs": [["id": "a", "root": ["id": "a", "type": "row", "children": [["id": "p1", "type": "block", "content": ["terminal": "t1"]]]]]],
+                ],
+            ],
+        ]
+        let (reconciled, visible) = CoreStructure.reconciledShared(app: previous, metadata: nil,
+                                                                   terminals: [terminal("t1")])
+        XCTAssertNil(reconciled.spaces[0].folder)
+        let encoded = HerdrAppStructure.encode(reconciled, over: previous, visibleBefore: visible)
+        let spaces = try XCTUnwrap(encoded["spaces"] as? [[String: Any]])
+        XCTAssertEqual(spaces[0]["folder"] as? String, "~/project")
+    }
+
+    func testLeaveOutTransientLooseTabsSkipsUntouchedInFlightTabsAndKeepsClaimedCrew() throws {
+        let app: [String: Any] = [
+            "spaces": [
+                [
+                    "id": "s1",
+                    "name": "api",
+                    "tabs": [["id": "tb-persisted", "root": ["id": "tb-persisted", "type": "row", "children": [["id": "p1", "type": "block", "content": ["terminal": "t1"]]]]]],
+                ],
+                [
+                    "id": "s2",
+                    "name": "web",
+                    "tabs": [["id": "tb-2", "root": ["id": "tb-2", "type": "row", "children": [["id": "p2", "type": "block", "content": ["terminal": "t2"]]]]]],
+                ],
+            ],
+        ]
+        let inFlight = CoreTerminal(address: "t3", labels: [HerdrAppStructure.spaceLabel: "s1"], state: "live")
+        let claimedCrew = CoreTerminal(address: "t4", labels: ["crew.core": "lead", HerdrAppStructure.spaceLabel: "crew-s1"], state: "live")
+        let metadata: [String: Any] = ["schema": 1, "crewSpaces": ["crew-s1": "s1"]]
+        let terminals = [terminal("t1"), terminal("t2"), inFlight, claimedCrew]
+
+        var (reconciled, visible) = CoreStructure.reconciledShared(app: app, metadata: metadata, terminals: terminals)
+        XCTAssertEqual(reconciled.spaces[0].tabs.map(\.id), ["tb-persisted", "tab-t3", "tab-t4"])
+
+        HerdrAppStructure.leaveOutTransientLooseTabs(&reconciled, visibleBefore: visible, terminals: terminals)
+        XCTAssertEqual(reconciled.spaces[0].tabs.map(\.id), ["tb-persisted", "tab-t4"],
+                       "In-flight loose tab is dropped while persisted and claimed crew tabs remain")
+
+        // A renamed or explicitly filed loose tab is kept.
+        var (edited, visible2) = CoreStructure.reconciledShared(app: app, metadata: metadata, terminals: terminals)
+        edited.spaces[0].tabs[1].name = "custom"
+        HerdrAppStructure.leaveOutTransientLooseTabs(&edited, visibleBefore: visible2, terminals: terminals)
+        XCTAssertEqual(edited.spaces[0].tabs.map(\.id), ["tb-persisted", "tab-t3", "tab-t4"])
+    }
 }

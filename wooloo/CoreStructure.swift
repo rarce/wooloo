@@ -491,6 +491,35 @@ enum HerdrAppStructure {
         return result
     }
 
+    /// Drops untouched, unpersisted loose tabs (`tab-<addr>`) from non-`Unfiled` Spaces before
+    /// writing `herdr-app`, so in-flight terminals started by another client or window are not
+    /// written prematurely as standalone tabs. Claimed crew terminals are kept.
+    static func leaveOutTransientLooseTabs(_ structure: inout CoreStructure,
+                                           visibleBefore: [CoreStructure.Space],
+                                           terminals: [CoreTerminal]) {
+        let persistedTabs = Set(visibleBefore.flatMap { $0.tabs.map(\.id) })
+        let survivingSpaces = Set(structure.spaces.map(\.id))
+        let claimedCrewTerminals = Set(terminals.compactMap { terminal -> String? in
+            guard terminal.labels["crew.core"] != nil,
+                  let crew = terminal.labels[spaceLabel],
+                  let owner = structure.crewSpaces[crew],
+                  survivingSpaces.contains(owner) else { return nil }
+            return terminal.address
+        })
+        for index in structure.spaces.indices where structure.spaces[index].id != CoreStructure.unfiledID {
+            structure.spaces[index].tabs.removeAll { tab in
+                guard case .terminal(let address) = tab.root else { return false }
+                return !persistedTabs.contains(tab.id)
+                    && !tab.explicitlyFiled
+                    && tab.id == "tab-\(address)"
+                    && tab.name == nil
+                    && !claimedCrewTerminals.contains(address)
+            }
+        }
+        let crewOwners = Set(structure.crewSpaces.values)
+        structure.spaces.removeAll { $0.tabs.isEmpty && $0.id != CoreStructure.unfiledID && !crewOwners.contains($0.id) }
+    }
+
     /// Drops an untouched `Unfiled` Space before writing `herdr-app` so loose terminals not yet
     /// filed by wooloo do not create an unwanted `Unfiled` Space in the official app.
     static func leaveOutUntouchedUnfiled(_ structure: inout CoreStructure, previousDocument: Any?) {
@@ -550,8 +579,6 @@ enum HerdrAppStructure {
             spaceObj["name"] = space.automaticName ? "" : space.name
             if let folder = space.folder {
                 spaceObj["folder"] = folder
-            } else {
-                spaceObj.removeValue(forKey: "folder")
             }
 
             let prevTabs = (previousSpacesByID[space.id]?["tabs"] as? [Any]) ?? []

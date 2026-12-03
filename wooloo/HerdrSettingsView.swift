@@ -452,7 +452,7 @@ struct HerdrSettingsView: View {
                 }
                 DisclosureGroup("Advanced", isExpanded: $showsAdvancedCoreSettings) {
                     VStack(alignment: .leading, spacing: 12) {
-                        field("herdr-core Spaces", hint: "Share with Herdr app keeps Spaces, tabs and splits in sync with the official Herdr app (`herdr-app`). Separate wooloo Spaces keeps wooloo's own arrangement in `wooloo` and reads `herdr-app` read-only.") {
+                        field("herdr-core Spaces", hint: "Share with Herdr app keeps Spaces, tabs and splits in sync with the official Herdr app (herdr-app). Separate wooloo Spaces keeps wooloo's own arrangement in wooloo and reads herdr-app read-only.") {
                             Picker("", selection: $coreLayoutStore) {
                                 Text("Share with Herdr app").tag(CoreLayoutStore.shared.rawValue)
                                 Text("Separate wooloo Spaces").tag(CoreLayoutStore.wooloo.rawValue)

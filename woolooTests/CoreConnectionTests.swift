@@ -908,6 +908,50 @@ final class CoreConnectionTests: XCTestCase {
         XCTAssertEqual(HerdrCoreSupport.layoutStore, .shared)
     }
 
+    func testSharedModePropagatesSharedMetadataReadErrors() throws {
+        let core = FakeCore()
+        core.overrides["doc.get"] = { params in
+            if params["name"] as? String == CoreStructure.sharedMetadataDocumentName { return nil }
+            return ["value": NSNull(), "version": 0]
+        }
+        let sharedBackend = CoreSessionBackend(target: .local(hc: "/fake/hc", session: "shared-test"),
+                                               makeTransport: { _ in core.connect() })
+        XCTAssertThrowsError(try sharedBackend.snapshot()) { error in
+            XCTAssertEqual(error as? CoreProtocolError, .remote(kind: "refused", message: "refused doc.get"))
+        }
+    }
+
+    func testSharedModeDoesNotCommitInFlightLooseTabsWhenEditingAnotherSpace() throws {
+        let core = FakeCore()
+        let inFlight = CoreTerminal(address: "t3", labels: [HerdrAppStructure.spaceLabel: "s1"], state: "live")
+        let claimedCrew = CoreTerminal(address: "t4", labels: ["crew.core": "lead", HerdrAppStructure.spaceLabel: "crew-s1"], state: "live")
+        core.terminals = [
+            CoreTerminal(address: "t1", cwd: "/src/a"),
+            CoreTerminal(address: "t2", cwd: "/src/b"),
+            inFlight,
+            claimedCrew,
+        ]
+        core.documents[HerdrAppStructure.documentName] = ([
+            "spaces": [
+                ["id": "s1", "name": "a", "folder": "/src/a",
+                 "tabs": [["id": "tb1", "root": ["id": "tb1", "type": "row", "children": [["id": "p1", "type": "block", "content": ["terminal": "t1"]]]]]]],
+                ["id": "s2", "name": "b", "folder": "/src/b",
+                 "tabs": [["id": "tb2", "root": ["id": "tb2", "type": "row", "children": [["id": "p2", "type": "block", "content": ["terminal": "t2"]]]]]]],
+            ],
+        ], 1)
+        core.documents[CoreStructure.sharedMetadataDocumentName] = (["schema": 1, "crewSpaces": ["crew-s1": "s1"]], 1)
+
+        let sharedBackend = CoreSessionBackend(target: .local(hc: "/fake/hc", session: "shared-test"),
+                                               makeTransport: { _ in core.connect() })
+        try sharedBackend.perform(.renameSpace(spaceID: "s2", label: "B2"))
+
+        let updatedDoc = try XCTUnwrap(core.documents[HerdrAppStructure.documentName]?.value)
+        let spaces = HerdrAppStructure.spaces(in: updatedDoc, live: ["t1", "t2", "t3", "t4"], idPrefix: "")
+        XCTAssertEqual(spaces[0].tabs.map(\.id), ["tb1", "tab-t4"],
+                       "In-flight loose tab t3 must not be written into s1, while claimed crew tab t4 is kept")
+        XCTAssertEqual(spaces[1].name, "B2")
+    }
+
     // MARK: Live
 
     func testDockerCodexUpdatesSpaceAndExplorer() throws {
