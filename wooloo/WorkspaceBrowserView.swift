@@ -403,7 +403,7 @@ struct WorkspaceBrowserView: View {
     private func hint(_ value: String) -> some View {
         Text(value)
             .font(.system(size: typography.body))
-            .foregroundStyle(.tertiary)
+            .dimForeground()
             .padding(10)
     }
 

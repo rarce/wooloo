@@ -357,6 +357,27 @@ final class WoolooThemeTests: XCTestCase {
             XCTAssertEqual(sibling.sibling?.id, theme.id, theme.id)
         }
     }
+
+    func testDimTextIsReadableOnPanelAndBackgroundInEveryTheme() {
+        for theme in WoolooTheme.all {
+            let dim = theme.makeDimText()
+            for ground in [theme.herdr.panel, theme.background] {
+                let ratio = WoolooTheme.contrastRatio(dim, WoolooTheme.nsColor(ground))
+                XCTAssertGreaterThanOrEqual(ratio, WoolooTheme.minimumTextContrast - 0.01,
+                                            "\(theme.id) on \(String(ground, radix: 16))")
+            }
+        }
+    }
+
+    func testDimTextStaysDimmerThanText() {
+        for theme in WoolooTheme.all {
+            let ground = WoolooTheme.nsColor(theme.herdr.panel)
+            let dim = WoolooTheme.contrastRatio(theme.makeDimText(), ground)
+            let text = WoolooTheme.contrastRatio(WoolooTheme.nsColor(theme.herdr.text), ground)
+            // Tokyo Night Day's own text is below 4.5:1, so there the floor wins.
+            XCTAssertLessThanOrEqual(dim, max(text, WoolooTheme.minimumTextContrast) + 0.05, theme.id)
+        }
+    }
 }
 
 /// `ThemeStore` follows `[theme]` in config.toml.

@@ -87,7 +87,7 @@ private struct AgentQuotaOptIn: View {
         if collapsed {
             Text("Off")
                 .font(.system(size: typography.secondary))
-                .foregroundStyle(.tertiary)
+                .dimForeground()
                 .padding(.horizontal, 8)
         } else {
             VStack(alignment: .leading, spacing: 6) {
@@ -139,7 +139,7 @@ private struct AgentQuotaList: View {
                  : spaceProviders != nil ? "No agent quotas available in this Space"
                  : "No agent quotas available on \(monitor.machine?.label ?? "this Mac")")
                 .font(.system(size: typography.secondary))
-                .foregroundStyle(.tertiary)
+                .dimForeground()
                 .lineLimit(collapsed ? 1 : 2)
                 .padding(.horizontal, 8)
         } else if collapsed {
@@ -209,7 +209,7 @@ private struct AgentQuotaList: View {
                         if let plan = state.quota?.plan {
                             Text(plan)
                                 .font(.system(size: typography.secondary))
-                                .foregroundStyle(.tertiary)
+                                .dimForeground()
                                 .lineLimit(1)
                         }
                         Spacer(minLength: 0)
@@ -217,7 +217,7 @@ private struct AgentQuotaList: View {
                            now.timeIntervalSince(quota.capturedAt) >= 60 {
                             Text("\(HostStats.uptimeText(now.timeIntervalSince(quota.capturedAt))) ago")
                                 .font(.system(size: typography.secondary, design: .monospaced))
-                                .foregroundStyle(.tertiary)
+                                .dimForeground()
                                 .lineLimit(1)
                         }
                     }
@@ -249,7 +249,7 @@ private struct AgentQuotaList: View {
             } else if !isCollapsed, let failure = state.failure {
                 Text(failure)
                     .font(.system(size: typography.secondary))
-                    .foregroundStyle(.tertiary)
+                    .dimForeground()
                     .lineLimit(2)
             }
         }

@@ -553,10 +553,13 @@ private struct DestinationContentView: View {
                             Spacer()
                             if !showCrew { agentFilters }
                         }
-                        Picker("Agents section", selection: $showCrew) {
-                            Text("Agents").tag(false)
-                            Text("Crew").tag(true)
-                        }.pickerStyle(.segmented).labelsHidden()
+                        // The same switch as Files/Changes and Issues/Pull Requests.
+                        PanelTabStrip(tabs: PanelTab.agents, selection: Binding(
+                            get: { showCrew ? "crew" : "agents" },
+                            set: { showCrew = $0 == "crew" }
+                        ))
+                        .accessibilityElement(children: .contain)
+                        .accessibilityLabel("Agents section")
                         if showCrew {
                             CrewRosterPanel(space: selectedCrew, unavailable: crewUnavailable,
                                             editing: crewSpace != nil, boardModel: crewBoard, manage: openCrew, focus: focusPane)
@@ -1464,7 +1467,7 @@ private struct DestinationContentView: View {
                  ? (agentsInSelectedSpaceOnly ? "No agents match this view in this Space" : "No agents match this view")
                  : (agentsInSelectedSpaceOnly ? "No agents in this Space" : "No agents"))
                 .font(.system(size: typography.body))
-                .foregroundStyle(.tertiary)
+                .dimForeground()
                 .padding(.horizontal, 8)
                 .padding(.vertical, 3)
         }
@@ -1505,9 +1508,10 @@ private struct DestinationContentView: View {
                     }
                     .padding(.leading, 13)
                     if let detail = agent.detail {
+                        // A blocked agent's detail is usually its question: show it at full strength.
                         Text(detail)
                             .font(.system(size: typography.secondary))
-                            .foregroundStyle(.tertiary)
+                            .foregroundStyle(agent.state == .blocked ? theme.text : theme.subtext)
                             .lineLimit(1)
                             .padding(.leading, 13)
                     }

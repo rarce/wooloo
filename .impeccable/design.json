@@ -1,0 +1,472 @@
+{
+  "schemaVersion": 2,
+  "generatedAt": "2026-12-04T17:41:17+00:00",
+  "title": "Design System: wooloo",
+  "extensions": {
+    "colorMeta": {
+      "accent": {
+        "role": "primary",
+        "displayName": "Theme Accent",
+        "canonical": "#89B4FA",
+        "oklch": "oklch(76.6% 0.111 259.9)",
+        "tonalRamp": [
+          "#010922",
+          "#0F2447",
+          "#254170",
+          "#3D619B",
+          "#5D83C0",
+          "#85A6DC",
+          "#AECBF8",
+          "#D9F0FF"
+        ]
+      },
+      "content-background": {
+        "role": "neutral",
+        "displayName": "Terminal Ground",
+        "canonical": "#1E1E2E",
+        "oklch": "oklch(24.3% 0.030 283.9)",
+        "tonalRamp": [
+          "#0A0A11",
+          "#24242E",
+          "#40414E",
+          "#5F5F71",
+          "#808093",
+          "#A3A3B4",
+          "#C7C8D6",
+          "#EDEDF8"
+        ]
+      },
+      "panel": {
+        "role": "neutral",
+        "displayName": "Panel Shade",
+        "canonical": "#181825",
+        "oklch": "oklch(21.6% 0.025 284.1)",
+        "tonalRamp": [
+          "#0A0A10",
+          "#24242D",
+          "#40414C",
+          "#5F606F",
+          "#808190",
+          "#A3A4B1",
+          "#C7C8D4",
+          "#EDEEF7"
+        ]
+      },
+      "surface-0": {
+        "role": "neutral",
+        "displayName": "Raised Surface",
+        "canonical": "#313244",
+        "oklch": "oklch(32.4% 0.032 282.0)",
+        "tonalRamp": [
+          "#0A0A12",
+          "#23242F",
+          "#40414F",
+          "#5E5F72",
+          "#7F8194",
+          "#A2A3B5",
+          "#C7C8D6",
+          "#ECEDF9"
+        ]
+      },
+      "surface-1": {
+        "role": "neutral",
+        "displayName": "Hover Surface",
+        "canonical": "#45475A",
+        "oklch": "oklch(40.4% 0.032 280.2)",
+        "tonalRamp": [
+          "#0A0A12",
+          "#23242F",
+          "#3F414F",
+          "#5E6072",
+          "#7E8194",
+          "#A2A4B5",
+          "#C6C8D7",
+          "#ECEEF9"
+        ]
+      },
+      "overlay-0": {
+        "role": "neutral",
+        "displayName": "Overlay Gray",
+        "canonical": "#6C7086",
+        "oklch": "oklch(55.0% 0.034 277.1)",
+        "tonalRamp": [
+          "#090B12",
+          "#222430",
+          "#3E4151",
+          "#5C6074",
+          "#7D8196",
+          "#A0A4B6",
+          "#C5C8D8",
+          "#EBEEFA"
+        ]
+      },
+      "text": {
+        "role": "neutral",
+        "displayName": "Primary Text",
+        "canonical": "#CDD6F4",
+        "oklch": "oklch(87.9% 0.043 272.3)",
+        "tonalRamp": [
+          "#080B14",
+          "#202432",
+          "#3C4154",
+          "#596078",
+          "#7A819B",
+          "#9EA4BB",
+          "#C3C9DB",
+          "#E9EEFD"
+        ]
+      },
+      "subtext": {
+        "role": "neutral",
+        "displayName": "Secondary Text",
+        "canonical": "#A6ADC8",
+        "oklch": "oklch(75.1% 0.040 273.9)",
+        "tonalRamp": [
+          "#090B13",
+          "#212431",
+          "#3D4153",
+          "#5A6077",
+          "#7B8199",
+          "#9FA4B9",
+          "#C4C8DA",
+          "#EAEEFC"
+        ]
+      },
+      "dim-text": {
+        "role": "neutral",
+        "displayName": "Readable Dim",
+        "canonical": "#80859E",
+        "oklch": "oklch(62.1% 0.038 276.3)",
+        "tonalRamp": [
+          "#090A13",
+          "#222431",
+          "#3D4152",
+          "#5C6076",
+          "#7C8198",
+          "#A0A4B8",
+          "#C5C8D9",
+          "#EBEEFB"
+        ]
+      },
+      "state-working": {
+        "role": "tertiary",
+        "displayName": "Working Amber",
+        "canonical": "#F9E2AF",
+        "oklch": "oklch(91.9% 0.070 86.5)",
+        "tonalRamp": [
+          "#110A00",
+          "#2F2308",
+          "#4F401D",
+          "#715F34",
+          "#948054",
+          "#B4A37E",
+          "#D6C8A9",
+          "#F9EED5"
+        ]
+      },
+      "state-blocked": {
+        "role": "tertiary",
+        "displayName": "Blocked Rose",
+        "canonical": "#F38BA8",
+        "oklch": "oklch(75.6% 0.130 2.8)",
+        "tonalRamp": [
+          "#1E0009",
+          "#430E21",
+          "#6B263D",
+          "#973F5B",
+          "#BC617C",
+          "#DA8A9F",
+          "#F8B3C4",
+          "#FFDDEA"
+        ]
+      },
+      "state-done": {
+        "role": "tertiary",
+        "displayName": "Done Teal",
+        "canonical": "#94E2D5",
+        "oklch": "oklch(85.8% 0.079 182.7)",
+        "tonalRamp": [
+          "#00100D",
+          "#002D27",
+          "#0E4D45",
+          "#256F65",
+          "#4A9186",
+          "#78B2A8",
+          "#A5D4CC",
+          "#D3F8F1"
+        ]
+      },
+      "state-idle": {
+        "role": "tertiary",
+        "displayName": "Idle Green",
+        "canonical": "#A6E3A1",
+        "oklch": "oklch(85.8% 0.109 142.7)",
+        "tonalRamp": [
+          "#001000",
+          "#0C2D0B",
+          "#234D21",
+          "#3C7039",
+          "#5D9259",
+          "#86B382",
+          "#AFD5AC",
+          "#DAF8D8"
+        ]
+      },
+      "warning": {
+        "role": "tertiary",
+        "displayName": "Unsaved Peach",
+        "canonical": "#FAB387",
+        "oklch": "oklch(82.4% 0.101 52.6)",
+        "tonalRamp": [
+          "#1A0400",
+          "#3D1A02",
+          "#623414",
+          "#8A512A",
+          "#AF724B",
+          "#CD9776",
+          "#ECBEA3",
+          "#FFE6D0"
+        ]
+      },
+      "keyword": {
+        "role": "tertiary",
+        "displayName": "Syntax Mauve",
+        "canonical": "#CBA6F7",
+        "oklch": "oklch(78.7% 0.119 304.8)",
+        "tonalRamp": [
+          "#11041E",
+          "#2E1942",
+          "#4D3369",
+          "#704F93",
+          "#9171B7",
+          "#B296D4",
+          "#D4BDF1",
+          "#F7E5FF"
+        ]
+      }
+    },
+    "typographyMeta": {
+      "title": {
+        "displayName": "Title",
+        "purpose": "Page titles in settings and sheets (base + 5)."
+      },
+      "heading": {
+        "displayName": "Heading",
+        "purpose": "Group headings (base + 2)."
+      },
+      "emphasis": {
+        "displayName": "Emphasis",
+        "purpose": "Emphasized labels and field titles (base + 1)."
+      },
+      "body": {
+        "displayName": "Body",
+        "purpose": "Rows, lists, tabs and controls (base)."
+      },
+      "secondary": {
+        "displayName": "Secondary",
+        "purpose": "Supporting text beside a row's main label (base − 1)."
+      },
+      "label": {
+        "displayName": "Section Label",
+        "purpose": "Uppercase tracked section headers (secondary size, semibold, 0.7pt)."
+      },
+      "caption": {
+        "displayName": "Caption",
+        "purpose": "Hashes, authors, dates, hints (base − 2)."
+      },
+      "code": {
+        "displayName": "Code",
+        "purpose": "Terminal, editor, diffs, metrics; its own size preference."
+      }
+    },
+    "shadows": [
+      {
+        "name": "palette-lift",
+        "value": "0 6px 18px rgba(0,0,0,0.28)",
+        "purpose": "Go to File and the command palette."
+      },
+      {
+        "name": "toast-lift",
+        "value": "0 3px 8px rgba(0,0,0,0.20)",
+        "purpose": "In-app agent toasts on regular material."
+      },
+      {
+        "name": "drag-lift",
+        "value": "0 2px 3px rgba(0,0,0,0.18)",
+        "purpose": "An explorer item being dragged."
+      },
+      {
+        "name": "sheet-edge",
+        "value": "3px 0 6px rgba(0,0,0,0.20)",
+        "purpose": "Edge of a document panel sliding over content."
+      },
+      {
+        "name": "paper-dark",
+        "value": "0 0 16px rgba(0,0,0,0.35)",
+        "purpose": "Markdown preview page in dark themes."
+      },
+      {
+        "name": "paper-light",
+        "value": "0 0 12px rgba(0,0,0,0.08), 0 1px 2px rgba(0,0,0,0.06)",
+        "purpose": "Markdown preview page in light themes."
+      }
+    ],
+    "motion": [
+      {
+        "name": "state-ease",
+        "value": "easeInOut 0.15s",
+        "purpose": "Small state changes such as hover and reveal."
+      },
+      {
+        "name": "appear-ease",
+        "value": "easeOut 0.12s–0.2s",
+        "purpose": "Panels and toasts appearing."
+      },
+      {
+        "name": "progress-linear",
+        "value": "linear 0.9s",
+        "purpose": "Indeterminate activity loops."
+      }
+    ],
+    "breakpoints": []
+  },
+  "components": [
+    {
+      "name": "Sidebar Row",
+      "kind": "nav",
+      "refersTo": "sidebar-row",
+      "description": "Space and list rows: quiet at rest, soft fill on hover, primary 8% when selected.",
+      "html": "<div class=\"ds-side\"><div class=\"ds-row ds-row-sel\"><span class=\"ds-dot\" style=\"background:#F9E2AF\"></span>greeter</div><div class=\"ds-row\"><span class=\"ds-dot\" style=\"background:#89B4FA\"></span>docs</div></div>",
+      "css": ".ds-side{background:#181825;padding:6px;width:220px;font-family:-apple-system,BlinkMacSystemFont,'SF Pro Text',system-ui,sans-serif;} .ds-row{display:flex;align-items:center;gap:8px;height:26px;padding:0 8px;border-radius:4px;color:#CDD6F4;font-size:13px;cursor:default} .ds-row:hover{background:rgba(69,71,90,.35)} .ds-row-sel,.ds-row-sel:hover{background:rgba(255,255,255,.08)} .ds-dot{width:5px;height:5px;border-radius:50%;display:inline-block}"
+    },
+    {
+      "name": "Section Label",
+      "kind": "custom",
+      "refersTo": "section-label",
+      "description": "Uppercase tracked section header with a trailing SF Symbol and right-edge actions.",
+      "html": "<div class=\"ds-sec\"><span>AGENTS</span><svg width=\"12\" height=\"12\" viewBox=\"0 0 16 16\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.4\"><path d=\"M8 1v4M8 11v4M1 8h4M11 8h4\"/></svg><button class=\"ds-sec-act\" aria-label=\"Add\">+</button></div>",
+      "css": ".ds-sec{display:flex;align-items:center;gap:8px;padding:3px 8px;background:#181825;color:#A6ADC8;font-family:-apple-system,BlinkMacSystemFont,'SF Pro Text',system-ui,sans-serif;font-size:12px;font-weight:600;letter-spacing:.7px;width:220px} .ds-sec-act{margin-left:auto;background:none;border:0;color:#A6ADC8;font-size:16px;cursor:pointer;border-radius:4px} .ds-sec-act:hover{color:#CDD6F4} .ds-sec-act:focus-visible{outline:2px solid #89B4FA;outline-offset:1px}"
+    },
+    {
+      "name": "Agent Row",
+      "kind": "custom",
+      "refersTo": "sidebar-row",
+      "description": "Signature: Herdr status mark, location and state, agent name, summary.",
+      "html": "<div class=\"ds-agents\"><div class=\"ds-agent\"><div class=\"ds-meta\"><span class=\"ds-dot\" style=\"background:#F38BA8\"></span>greeter · review<span>blocked</span></div><div class=\"ds-name\">codex</div><div class=\"ds-sum\">Allow running swift test?</div></div><div class=\"ds-agent\"><div class=\"ds-meta\"><span class=\"ds-ring\"></span>greeter · build<span>idle</span></div><div class=\"ds-name\">claude</div></div></div>",
+      "css": ".ds-agents{background:#181825;padding:6px;width:240px;font-family:-apple-system,BlinkMacSystemFont,'SF Pro Text',system-ui,sans-serif;} .ds-agent{padding:5px 8px;border-radius:4px} .ds-agent:hover{background:rgba(69,71,90,.35)} .ds-meta{display:flex;align-items:center;gap:8px;color:#A6ADC8;font-size:12px} .ds-meta span:last-child{margin-left:auto} .ds-name{color:#CDD6F4;font-size:13px;font-weight:500;padding-left:13px} .ds-sum{color:#6C7086;font-size:12px;padding-left:13px} .ds-dot{width:5px;height:5px;border-radius:50%;display:inline-block} .ds-ring{width:5px;height:5px;border-radius:50%;border:1.25px solid #A6E3A1;box-sizing:border-box;display:inline-block}"
+    },
+    {
+      "name": "Panel Tab Strip",
+      "kind": "nav",
+      "refersTo": "",
+      "description": "Files/Changes, Issues/Pull Requests, Agents/Crew: icon + label, semibold with a 1pt accent underline when selected.",
+      "html": "<div class=\"ds-seg\"><button class=\"ds-seg-b ds-on\">Files</button><button class=\"ds-seg-b\">Changes (4)</button></div>",
+      "css": ".ds-seg{display:flex;background:#181825;width:260px;font-family:-apple-system,BlinkMacSystemFont,'SF Pro Text',system-ui,sans-serif;} .ds-seg-b{height:32px;padding:0 14px;border:0;background:none;color:#A6ADC8;font-size:12px;cursor:pointer;box-shadow:none} .ds-seg-b:hover{color:#CDD6F4} .ds-on{color:#CDD6F4;font-weight:600;box-shadow:inset 0 -1px 0 #89B4FA} .ds-seg-b:focus-visible{outline:2px solid #89B4FA;outline-offset:-2px}"
+    },
+    {
+      "name": "Field",
+      "kind": "input",
+      "refersTo": "field",
+      "description": "Search and commit fields: Raised Surface at 60%, hairline, 5pt corners, accent focus ring.",
+      "html": "<input class=\"ds-field\" placeholder=\"Commit message\">",
+      "css": ".ds-field{width:240px;height:26px;padding:0 8px;background:rgba(49,50,68,.6);border:1px solid rgba(255,255,255,.14);border-radius:5px;color:#CDD6F4;font-family:-apple-system,BlinkMacSystemFont,'SF Pro Text',system-ui,sans-serif;font-size:13px} .ds-field::placeholder{color:#6C7086} .ds-field:focus-visible{outline:3px solid #89B4FA80;outline-offset:0}"
+    },
+    {
+      "name": "Prominent Button",
+      "kind": "button",
+      "refersTo": "button-prominent",
+      "description": "Only for the one action that completes a sheet.",
+      "html": "<button class=\"ds-btn-pro\">Authorize Key</button>",
+      "css": ".ds-btn-pro{height:24px;padding:0 12px;background:#89B4FA;color:#181825;border:0;border-radius:5px;font-family:-apple-system,BlinkMacSystemFont,'SF Pro Text',system-ui,sans-serif;font-size:13px;font-weight:500;cursor:pointer} .ds-btn-pro:hover{filter:brightness(1.08)} .ds-btn-pro:active{filter:brightness(.92)} .ds-btn-pro:focus-visible{outline:3px solid #89B4FA80;outline-offset:1px}"
+    },
+    {
+      "name": "Plain Icon Button",
+      "kind": "button",
+      "refersTo": "sidebar-row",
+      "description": "The default control: an icon with no chrome; a soft fill on hover.",
+      "html": "<button class=\"ds-btn-plain\" aria-label=\"Refresh\"><svg width=\"14\" height=\"14\" viewBox=\"0 0 16 16\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.4\"><path d=\"M13.5 8a5.5 5.5 0 1 1-1.6-3.9M13.5 2v3h-3\"/></svg></button>",
+      "css": ".ds-btn-plain{width:24px;height:24px;display:grid;place-items:center;background:none;border:0;border-radius:5px;color:#A6ADC8;cursor:pointer} .ds-btn-plain:hover{background:rgba(69,71,90,.35);color:#CDD6F4} .ds-btn-plain:focus-visible{outline:2px solid #89B4FA;outline-offset:1px}"
+    },
+    {
+      "name": "Quick Open Panel",
+      "kind": "card",
+      "refersTo": "floating-panel",
+      "description": "Floating palette: 8pt radius, hairline, Palette lift shadow; selected row in Raised Surface.",
+      "html": "<div class=\"ds-qo\"><input class=\"ds-qo-in\" value=\"greet\"><div class=\"ds-qo-row ds-qo-sel\">Greeting.swift <span>Sources/App</span></div><div class=\"ds-qo-row\">GreeterTests.swift <span>Tests/AppTests</span></div></div>",
+      "css": ".ds-qo{width:360px;background:#181825;border:1px solid rgba(255,255,255,.12);border-radius:8px;box-shadow:0 6px 18px rgba(0,0,0,.28);padding:6px;font-family:-apple-system,BlinkMacSystemFont,'SF Pro Text',system-ui,sans-serif;} .ds-qo-in{width:100%;box-sizing:border-box;height:30px;background:transparent;border:0;border-bottom:1px solid rgba(255,255,255,.08);color:#CDD6F4;font-size:15px;padding:0 8px;margin-bottom:4px} .ds-qo-in:focus-visible{outline:none;border-bottom-color:#89B4FA} .ds-qo-row{display:flex;gap:8px;align-items:center;height:26px;padding:0 8px;border-radius:5px;color:#CDD6F4;font-size:13px} .ds-qo-row span{color:#A6ADC8;font-size:11px} .ds-qo-row:hover{background:rgba(69,71,90,.35)} .ds-qo-sel,.ds-qo-sel:hover{background:rgba(49,50,68,.85)}"
+    },
+    {
+      "name": "Diff Lines",
+      "kind": "custom",
+      "refersTo": "",
+      "description": "Code font, state hues for additions and removals, accent for hunk headers.",
+      "html": "<pre class=\"ds-diff\"><span class=\"h\">@@ -2 +2 @@</span>\n<span class=\"r\">-    \"Hello, \\(name)!\"</span>\n<span class=\"a\">+    \"Hello, \\(person.displayName)!\"</span></pre>",
+      "css": ".ds-diff{margin:0;padding:8px 10px;background:#1E1E2E;color:#CDD6F4;font-family:'FiraCode Nerd Font Mono','SF Mono',ui-monospace,monospace;font-size:12px;line-height:1.5;width:360px} .ds-diff .h{color:#89B4FA} .ds-diff .r{color:#F38BA8} .ds-diff .a{color:#A6E3A1}"
+    }
+  ],
+  "narrative": {
+    "northStar": "The Terminal's Frame",
+    "overview": "**Creative North Star: \"The Terminal's Frame\"**\n\nwooloo's chrome is the terminal's palette carried outward. Every sidebar, tab row, explorer and dialog takes its colors from the active Herdr theme (`[theme]` in Herdr's `config.toml`, resolved by `WoolooTheme`/`ThemeStore`), so the window reads as one surface with the agents' terminals at its center. The frame exists to locate, compare and steer what runs inside it; it never competes with terminal output for attention.\n\nThe system is dense, flat and native. Text sits at 13pt with a compact row rhythm, sections are announced by small tracked labels, and color is spent almost entirely on state: which agent is working, blocked or done, which file is modified, which line was added. Controls stay quiet until touched, and macOS conventions (menus, titlebar, standard sheets, SF Symbols) carry the rest. Anything that would feel at home in Electron chrome, a neon \"AI\" product or a cluttered IDE toolbar is out of place here.\n\nAll hex values below are the default theme, Catppuccin Mocha. They are role tokens, not fixed colors: under any of the 17 bundled themes (Catppuccin, Tokyo Night, Dracula, Nord, Gruvbox, One, Solarized, Kanagawa, Rosé Pine, Vesper, Terminal, and their light pairs) each role takes that theme's value.",
+    "keyCharacteristics": [
+      "One theme for chrome, editor and terminals, chosen in Herdr's config and following macOS appearance when `auto_switch` is on.",
+      "Dense rows on a single derived type scale (base 13pt).",
+      "Color reserved for selection, agent state and version-control status.",
+      "Flat resting surfaces; shadows only on layers that float.",
+      "Quiet controls: text and SF Symbols at rest, a soft fill on hover or selection."
+    ],
+    "rules": [
+      {
+        "name": "The Color Means State Rule",
+        "body": "Accent and the state hues mark selection, agent state, Git status or diffs. They are never used as decoration, background tint or branding on a surface that has no state to report.",
+        "section": "colors"
+      },
+      {
+        "name": "The Theme, Never Hardcode Rule",
+        "body": "Every chrome color comes from the active `WoolooTheme` (`theme.text`, `theme.accent`, `theme.agentStateColor(_:)`, …). A literal hex value in a view breaks the 16 other themes. The exceptions are system-relative overlays such as `Color.primary.opacity(0.08)`, which follow the appearance by construction.",
+        "section": "colors"
+      },
+      {
+        "name": "The Readable Floor Rule",
+        "body": "Any text that carries information reaches 4.5:1 on the panel and the content background in every bundled theme (checked by `WoolooThemeTests`). Use `.dimForeground()` for the dimmest readable tier; the system `.tertiary` style (about 2.2:1 on the default panel) is only for separators and ornaments such as `/`, `›` and `⋯`.",
+        "section": "colors"
+      },
+      {
+        "name": "The Herdr Parity Rule",
+        "body": "Agent state colors and marks follow Herdr's own `status_color` and `status_icon`: a dot for working, blocked and done; a ring for idle; a faint dot for unknown. The same session should read the same in wooloo and in the Herdr TUI.",
+        "section": "colors"
+      },
+      {
+        "name": "The One Scale Rule",
+        "body": "Sizes come from `typography.caption … typography.title` and bar or row heights from `typography.metric(_:)`. A literal point size in a view breaks the interface text-size preference.",
+        "section": "typography"
+      },
+      {
+        "name": "The Weight Ceiling Rule",
+        "body": "Semibold is the heaviest weight in chrome. Hierarchy comes from size steps, tracking and secondary color.",
+        "section": "typography"
+      },
+      {
+        "name": "The Flat By Default Rule",
+        "body": "Shadows belong only to layers that float above the window: palettes, toasts, drag previews and sliding panels. Sidebars, rows, bars and fields never cast one.",
+        "section": "elevation"
+      }
+    ],
+    "dos": [
+      "**Do** read every color from the active `WoolooTheme`, and check a change under a light theme (Catppuccin Latte) as well as the default dark one.",
+      "**Do** derive sizes from `WoolooTypography` and heights from `typography.metric(_:)`.",
+      "**Do** use stock macOS controls, menus, sheets and SF Symbols wherever they exist. Build custom rows only where density requires it.",
+      "**Do** keep agent-state colors and marks identical to Herdr's TUI.",
+      "**Do** show what an agent is asking at full strength: a blocked agent's detail uses Primary Text, other agents' details Secondary Text.",
+      "**Do** keep terminal surfaces outside SwiftUI styling. Chrome changes must not add work per frame or per keystroke."
+    ],
+    "donts": [
+      "**Don't** use accent or state hues as decoration, section backgrounds or brand flourishes.",
+      "**Don't** add shadows, cards or large radii (over 8pt) to resting chrome; the window should not look like Electron or web-app chrome.",
+      "**Don't** use gradients, glows, neon or \"sparkle\" purple to signal agent or AI features.",
+      "**Don't** add icon-heavy toolbars, permanent panels or badges that carry no state; that is IDE clutter.",
+      "**Don't** hardcode a point size or a hex color in a view.",
+      "**Don't** use `.tertiary` for text someone needs to read.",
+      "**Don't** use weights above semibold in the chrome."
+    ]
+  }
+}

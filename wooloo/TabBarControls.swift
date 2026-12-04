@@ -421,7 +421,7 @@ struct UntitledSaveSheet: View {
     }
 }
 
-/// Compact, named tabs shared by Explorer and GitHub. The selected destination always fits;
+/// Compact, named tabs shared by Explorer, GitHub and the Agents section. The selected destination always fits;
 /// the overflow menu retains every destination rather than reducing tabs to unlabeled icons.
 struct PanelTab: Identifiable, Equatable {
     let id: String
@@ -439,6 +439,10 @@ struct PanelTab: Identifiable, Equatable {
     static let github = [
         PanelTab(id: "issues", title: "Issues", icon: "circle.dotted"),
         PanelTab(id: "prs", title: "Pull Requests", icon: "arrow.triangle.pull")
+    ]
+    static let agents = [
+        PanelTab(id: "agents", title: "Agents", icon: "sparkles"),
+        PanelTab(id: "crew", title: "Crew", icon: "person.3")
     ]
 }
 
