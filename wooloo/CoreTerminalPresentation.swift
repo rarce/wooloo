@@ -57,12 +57,32 @@ final class CoreTerminalPresentation: TerminalPresentation, @unchecked Sendable 
     private var tab: (id: String, root: CoreStructure.Node)?
     private var needsTree = false
     private var lastTreeRead = Date.distantPast
+    private var cachedStructure: CoreSessionBackend.Arrangement?
+    private var treeGeneration: UInt64 = 0
     private var attachments: [String: Attachment] = [:]
     private var focusedPane: String?
     private var pendingRatio: (tab: String, path: [Bool], ratio: Double, due: Date)?
-    private var bootID = "core-\(UUID().uuidString)"
+    private var tabBootID = "core-\(UUID().uuidString)"
+    private var emittedBootID: String?
     private var revision: UInt64 = 0
+    private var visualRevision: UInt64 = 0
+    var visualGeneration: UInt64 { lock.withLock { visualRevision } }
     private var dirty = false
+    private var nextComposeDeadline: TimeInterval?
+    private var pendingPriorityPane: String?
+    private var priorityExpiresAt: TimeInterval = 0
+    private var priorityProgress = false
+    private var uncomposedBytes = 0
+    private var uncomposedRows = 0
+    private var uncomposedDataAt: UInt64?
+    private static let composeInterval: TimeInterval = 0.016
+
+    /// One response from this pane may bypass visual pacing; unrelated output cannot.
+    private func expectInputReply(from pane: String) {
+        pendingPriorityPane = pane
+        priorityExpiresAt = ProcessInfo.processInfo.systemUptime + 0.05
+        priorityProgress = false
+    }
     private var cols = 80
     private var rows = 24
     private var cellWidth = 8
@@ -71,6 +91,18 @@ final class CoreTerminalPresentation: TerminalPresentation, @unchecked Sendable 
     /// Nil until the window says whether it is active: nothing attaches before then, so a window
     /// restored behind others never takes the terminal's size, even for a moment.
     private var windowFocused: Bool?
+    #if WOOLOO_PROBES
+    private var probePromoted = false
+    #endif
+    private var isTerminalPanelVisible = true
+    private var pendingDrainClosed: [(attachment: Attachment, discardAt: TimeInterval)] = []
+    private func retire(_ attachment: Attachment) {
+        pendingDrainClosed.append((attachment, ProcessInfo.processInfo.systemUptime + 0.5))
+    }
+    private var lastEventSeq: UInt64 = 0
+    private var eventsOpen = true
+    private var failure: String?
+    var inputError: String? { lock.withLock { failure } }
     /// Sizes Core reported in `size` events since the last arrangement: one that differs from an
     /// active stream's means another viewer took the terminal.
     private var reportedSizes: [String: (cols: Int, rows: Int)] = [:]
@@ -92,13 +124,15 @@ final class CoreTerminalPresentation: TerminalPresentation, @unchecked Sendable 
     private enum HeldInput {
         case bytes(Data)
         case mouse(HerdrMouseEvent)
+        case event(HerdrInputEvent)
     }
-    private var heldInput: [String: [HeldInput]] = [:]
+    private var pendingInputByPane: [String: [HeldInput]] = [:]
 
     private struct Attachment {
         let id: UInt64
         let terminal: String
         let channel: UInt32
+        var channelGeneration: UUID? = nil
         let emulator: VTTerminal
         var rect: HerdrRect
         /// Watching only: Core keeps the size another viewer set, and takes no input from here.
@@ -114,6 +148,16 @@ final class CoreTerminalPresentation: TerminalPresentation, @unchecked Sendable 
         var draining = false
         /// A press only returned to the live screen: its drags and release stay here too.
         var swallowsClick = false
+        var awaitingInitialPaint = true
+        var initialComposeDeadline = ProcessInfo.processInfo.systemUptime + 0.025
+        var receivedInitialBytes = false
+        var paint = CoreInitialPaintScanner()
+        var initialModesReady = false
+        var initialPaintAborted = false
+        var paintDeadline = ProcessInfo.processInfo.systemUptime + 0.2
+        var history = CoreTerminalPresentation.attachHistory
+        var barrierSeq: UInt64 = 0
+        var remotelyClosed = false
 
         func sent(_ size: (cols: Int, rows: Int)) -> Bool {
             sizesSent.contains { $0.cols == size.cols && $0.rows == size.rows }
@@ -128,6 +172,20 @@ final class CoreTerminalPresentation: TerminalPresentation, @unchecked Sendable 
         /// The search match shown, in viewport cells (both ends included).
         var highlight: (start: (column: Int, row: Int), end: (column: Int, row: Int))?
         var inbox = Data()
+        var firstDataAt: UInt64?
+        var measurementConnection: CoreConnection?
+        var measurementGeneration: UUID?
+
+        func send(_ frame: CoreFrame, on connection: CoreConnection?) {
+            guard let connection, let channelGeneration else { return }
+            try? connection.send(frame, ifActiveGeneration: channelGeneration)
+        }
+
+        func writePTY(_ data: Data) {
+            guard !data.isEmpty else { return }
+            measurementConnection?.recordPresentationDrain(data.count, channel: channel, generation: measurementGeneration)
+            emulator.write(data)
+        }
 
         func scrollback() -> HerdrPaneScrollback {
             let state = emulator.scrollbackState
@@ -149,6 +207,7 @@ final class CoreTerminalPresentation: TerminalPresentation, @unchecked Sendable 
         let connection = try backend.connect()
         let proceed = lock.withLock { () -> Bool in
             self.connection = connection
+            invalidateTree()
             self.cols = max(cols, 1)
             self.rows = max(rows, 1)
             self.cellWidth = max(cellWidth, 1)
@@ -160,7 +219,11 @@ final class CoreTerminalPresentation: TerminalPresentation, @unchecked Sendable 
             connection.close()
             lock.withLock {
                 self.connection = nil
+                for attachment in attachments.values where !attachment.inbox.isEmpty { attachment.writePTY(attachment.inbox) }
+                for entry in pendingDrainClosed where !entry.attachment.inbox.isEmpty { entry.attachment.writePTY(entry.attachment.inbox) }
+                invalidateTree()
                 attachments = [:]
+                pendingDrainClosed = []
                 tab = nil
                 updateFocusedViewers()
             }
@@ -168,14 +231,35 @@ final class CoreTerminalPresentation: TerminalPresentation, @unchecked Sendable 
         try subscribe(on: connection)
         onReady()
         while true {
-            _ = wake.wait(timeout: .now() + 0.25)
+            let deadline = lock.withLock { () -> DispatchTime in
+                let now = ProcessInfo.processInfo.systemUptime
+                var deadlines = attachments.values.filter { !$0.initialModesReady && !$0.initialPaintAborted && !$0.observing }
+                    .map(\.paintDeadline)
+                deadlines += attachments.values.filter(\.awaitingInitialPaint).map(\.initialComposeDeadline)
+                if let nextComposeDeadline, !attachments.values.contains(where: \.awaitingInitialPaint) { deadlines.append(nextComposeDeadline) }
+                return .now() + max(0, (deadlines.min() ?? (now + 0.25)) - now)
+            }
+            _ = wake.wait(timeout: deadline)
             if lock.withLock({ cancelled }) { return }
-            if connection.isClosed { throw CoreProtocolError.closed }
-            try readTreeIfNeeded(on: connection)
+            if connection.isClosed || lock.withLock({ !eventsOpen }) { throw CoreProtocolError.closed }
+            let cpuStart = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)
+            guard try readTreeIfNeeded(on: connection) else {
+                if let surface = drain() { onSurface(surface) }
+                continue
+            }
             writeRatioIfDue()
             try arrange(on: connection)
             if let surface = drain() { onSurface(surface) }
+            try recoverInitialPaint(on: connection)
+            let channels = lock.withLock { attachments.map { ($0.key, $0.value.channel) } }
+            for (terminal, channel) in channels { sendHeldInput(terminal, channel: channel, on: connection) }
+            TerminalPipelineMetrics.shared?.record("core-cpu", fields: [
+                "nanos": String(clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID) - cpuStart)])
         }
+    }
+
+    var ptyByteCounts: (received: Int, drained: Int) {
+        lock.withLock { (connection?.presentationBytesReceived ?? 0, connection?.presentationBytesDrained ?? 0) }
     }
 
     var isReady: Bool { lock.withLock { connection?.isClosed == false && !attachments.isEmpty } }
@@ -191,6 +275,7 @@ final class CoreTerminalPresentation: TerminalPresentation, @unchecked Sendable 
     }
 
     func resize(cols: Int, rows: Int, cellWidth: Int, cellHeight: Int) {
+        guard cols > 0, rows > 0 else { return }
         lock.withLock {
             self.cols = max(cols, 1)
             self.rows = max(rows, 1)
@@ -202,11 +287,18 @@ final class CoreTerminalPresentation: TerminalPresentation, @unchecked Sendable 
     }
 
     func updateHost(theme: WoolooTheme, focused: Bool) {
+        #if WOOLOO_PROBES
+        let mode = ProcessInfo.processInfo.environment["WOOLOO_CORE_E2E_MODE"]
+        let focused = mode == "active" ? true : (mode == "observer" || (mode == "promotion" && !probePromoted) ? false : focused)
+        #endif
         let colors = (foreground: TerminalRGB(theme.foreground), background: TerminalRGB(theme.background),
                       cursor: TerminalRGB(theme.cursor), ansi: theme.ansi.map(TerminalRGB.init))
         lock.withLock {
             self.theme = colors
-            if focused && windowFocused == false { reassertSize = true }
+            if focused && windowFocused == false {
+                reassertSize = true
+                for terminal in attachments.keys { attachments[terminal]?.retryModeChangeAfter = 0 }
+            }
             windowFocused = focused
             updateFocusedViewers()
             for attachment in attachments.values { Self.apply(colors, to: attachment.emulator) }
@@ -216,26 +308,82 @@ final class CoreTerminalPresentation: TerminalPresentation, @unchecked Sendable 
         wake.signal()
     }
 
+    #if WOOLOO_PROBES
+    func resetProbePromotion() {
+        lock.withLock {
+            probePromoted = false
+            windowFocused = false
+            dirty = true
+            updateFocusedViewers()
+        }
+        sendFocusAndFacts()
+        wake.signal()
+    }
+    #endif
+
+    func discardPendingInput() { lock.withLock { pendingInputByPane = [:] } }
+
+    func setTerminalPanelVisible(_ visible: Bool) {
+        let retired = lock.withLock { () -> [Attachment] in
+            isTerminalPanelVisible = visible
+            if visible { reassertSize = true; dirty = true; return [] }
+            let retired = Array(attachments.values)
+            for attachment in retired { retire(attachment) }
+            attachments = [:]
+            updateFocusedViewers()
+            return retired
+        }
+        for attachment in retired {
+            connection?.retireInput(generation: attachment.channelGeneration)
+            attachment.send(CoreFrame(channel: attachment.channel, kind: .focus, payload: Data([0])), on: connection)
+            connection?.discard(channel: attachment.channel, ifActiveGeneration: attachment.channelGeneration)
+        }
+        wake.signal()
+    }
+
     func focus(tabID: String) {
         reconcileSelection(tabID: tabID, paneID: nil)
     }
 
     func reconcileSelection(tabID: String, paneID: String?) {
-        let changed = lock.withLock {
+        let retired = lock.withLock { () -> [Attachment] in
             if wantedTab != tabID {
+                visualRevision &+= 1
                 wantedTab = tabID
+                pendingPriorityPane = nil
+                priorityProgress = false
+                nextComposeDeadline = nil
+                uncomposedBytes = 0
+                uncomposedRows = 0
+                uncomposedDataAt = nil
                 focusedPane = paneID
                 needsTree = true
+                let retired = Array(attachments.values)
+                for attachment in retired { retire(attachment) }
+                attachments = [:]
                 updateFocusedViewers()
-            } else if let paneID, focusedPane != paneID {
-                focusedPane = paneID
-                dirty = true
-            } else {
-                return false
+                return retired
             }
-            return true
+            if let paneID, focusedPane != paneID { focusedPane = paneID; dirty = true }
+            if let paneID {
+                let knownInCurrent = tab?.id == tabID && tab?.root.terminals.contains(paneID) == true
+                let knownInCached = cachedStructure.flatMap { cached -> Bool in
+                    guard let loc = cached.structure.tab(tabID) else { return false }
+                    return cached.structure.spaces[loc.space].tabs[loc.tab].root.terminals.contains(paneID)
+                } == true
+                if !knownInCurrent && !knownInCached {
+                    invalidateTree()
+                }
+            }
+            return []
         }
-        if changed { wake.signal() }
+        for attachment in retired {
+            connection?.retireInput(generation: attachment.channelGeneration)
+            attachment.send(CoreFrame(channel: attachment.channel, kind: .focus, payload: Data([0])), on: connection)
+            connection?.discard(channel: attachment.channel, ifActiveGeneration: attachment.channelGeneration)
+        }
+        sendFocusAndFacts()
+        wake.signal()
     }
 
     @discardableResult
@@ -244,7 +392,7 @@ final class CoreTerminalPresentation: TerminalPresentation, @unchecked Sendable 
             guard tab?.root.terminals.contains(paneID) == true else {
                 // A pane this tab does not show yet, such as one just split off: read the tree,
                 // which focuses it if it is there.
-                needsTree = true
+                invalidateTree()
                 focusedPane = paneID
                 return false
             }
@@ -274,15 +422,44 @@ final class CoreTerminalPresentation: TerminalPresentation, @unchecked Sendable 
     func sendInput(_ event: HerdrInputEvent, to paneID: String) -> Bool {
         // `accepted`: the pane is attached and took the event, even when it has nothing to send,
         // such as a drag the program's mouse mode does not report.
-        let (connection, channel, bytes, accepted, redraw) = lock.withLock { () -> (CoreConnection?, UInt32?, Data?, Bool, Bool) in
-            guard let attachment = attachments[paneID] else { return (nil, nil, nil, false, false) }
-            let emulator = attachment.emulator
-            func deliver(_ bytes: Data?, accepted: Bool, redraw: Bool) -> (CoreConnection?, UInt32?, Data?, Bool, Bool) {
-                if attachment.draining {
-                    if let bytes, !bytes.isEmpty { heldInput[paneID, default: []].append(.bytes(bytes)) }
-                    return (nil, nil, nil, true, redraw)
+        let lockStart = TerminalPipelineMetrics.now()
+        let (connection, channel, channelGeneration, bytes, accepted, redraw, lockEnd) = lock.withLock { () -> (CoreConnection?, UInt32?, UUID?, Data?, Bool, Bool, UInt64) in
+            let lockEnd = TerminalPipelineMetrics.now()
+            guard let attachment = attachments[paneID] else {
+                if case .mouse(let mouse) = event {
+                    switch mouse.kind {
+                    case .scrollUp, .scrollDown, .scrollLeft, .scrollRight:
+                        return (nil, nil, nil, nil, false, false, lockEnd)
+                    default: break
+                    }
                 }
-                return (self.connection, attachment.channel, bytes, accepted, redraw)
+                pendingInputByPane[paneID, default: []].append(.event(event))
+                return (nil, nil, nil, nil, true, true, lockEnd)
+            }
+            guard !attachment.initialPaintAborted else { return (nil, nil, nil, nil, false, false, lockEnd) }
+            if event.isTyped && (attachment.observing || !attachment.initialModesReady || windowFocused != true ||
+                !isTerminalPanelVisible || tab?.id != wantedTab || attachment.barrierSeq > lastEventSeq ||
+                pendingInputByPane[paneID]?.isEmpty == false) {
+                if attachment.observing {
+                    TerminalPipelineMetrics.shared?.record("core-promotion")
+                    #if WOOLOO_PROBES
+                    if ProcessInfo.processInfo.environment["WOOLOO_CORE_E2E_MODE"] == "promotion" {
+                        probePromoted = true
+                        windowFocused = true
+                    }
+                    #endif
+                }
+                pendingInputByPane[paneID, default: []].append(.event(event))
+                return (nil, nil, nil, nil, true, true, lockEnd)
+            }
+            let emulator = attachment.emulator
+            func deliver(_ bytes: Data?, accepted: Bool, redraw: Bool) -> (CoreConnection?, UInt32?, UUID?, Data?, Bool, Bool, UInt64) {
+                if attachment.draining {
+                    if let bytes, !bytes.isEmpty { pendingInputByPane[paneID, default: []].append(.bytes(bytes)) }
+                    return (nil, nil, nil, nil, true, redraw, lockEnd)
+                }
+                if let bytes, !bytes.isEmpty { expectInputReply(from: paneID) }
+                return (self.connection, attachment.channel, attachment.channelGeneration, bytes, accepted, redraw, lockEnd)
             }
             let bytes: Data?
             switch event {
@@ -291,7 +468,7 @@ final class CoreTerminalPresentation: TerminalPresentation, @unchecked Sendable 
                 case .drag, .up:
                     if attachment.swallowsClick {
                         if case .up = mouse.kind { attachments[paneID]?.swallowsClick = false }
-                        return (nil, nil, nil, true, false)
+                        return (nil, nil, nil, nil, true, false, lockEnd)
                     }
                 case .down:
                     attachments[paneID]?.swallowsClick = false
@@ -302,8 +479,8 @@ final class CoreTerminalPresentation: TerminalPresentation, @unchecked Sendable 
                 if attachment.observing && emulator.isAtBottom && emulator.reportsMouse {
                     switch mouse.kind {
                     case .down, .drag, .up:
-                        heldInput[paneID, default: []].append(.mouse(mouse))
-                        return (nil, nil, nil, true, true)
+                        pendingInputByPane[paneID, default: []].append(.mouse(mouse))
+                        return (nil, nil, nil, nil, true, true, lockEnd)
                     default: break
                     }
                 }
@@ -317,11 +494,11 @@ final class CoreTerminalPresentation: TerminalPresentation, @unchecked Sendable 
                     // Wheel reports reach windows in the background too, so they never do.
                     switch mouse.kind {
                     case .down, .up, .drag:
-                        if let bytes = input.bytes, !bytes.isEmpty { heldInput[paneID, default: []].append(.bytes(bytes)) }
+                        if let bytes = input.bytes, !bytes.isEmpty { pendingInputByPane[paneID, default: []].append(.bytes(bytes)) }
                     case .scrollUp, .scrollDown, .scrollLeft, .scrollRight:
                         break
                     }
-                    return (nil, nil, nil, true, true)
+                    return (nil, nil, nil, nil, true, true, lockEnd)
                 }
                 return deliver(input.bytes, accepted: true, redraw: input.scrolled)
             case .text(let text): bytes = Data(text.utf8)
@@ -329,11 +506,12 @@ final class CoreTerminalPresentation: TerminalPresentation, @unchecked Sendable 
             case .key(let name): bytes = emulator.encodeKey(name)
             }
             if attachment.observing {
+                TerminalPipelineMetrics.shared?.record("core-promotion")
                 // The window attaches actively once it is active; keys typed meanwhile wait for
                 // that. Keys can come before the window's activation reaches here, and typing
                 // into a pane makes it active anyway, so held keys also start the active attach.
-                if let bytes, !bytes.isEmpty { heldInput[paneID, default: []].append(.bytes(bytes)) }
-                return (nil, nil, nil, true, true)
+                if let bytes, !bytes.isEmpty { pendingInputByPane[paneID, default: []].append(.bytes(bytes)) }
+                return (nil, nil, nil, nil, true, true, lockEnd)
             }
             // Typing returns to the live screen, as in other terminals, at once even when the
             // program echoes nothing.
@@ -343,11 +521,25 @@ final class CoreTerminalPresentation: TerminalPresentation, @unchecked Sendable 
             if moved { dirty = true }
             return deliver(bytes, accepted: false, redraw: moved)
         }
+        let encodeEnd = TerminalPipelineMetrics.now()
+        if event.isTyped, let metrics = TerminalPipelineMetrics.shared {
+            metrics.interval("core-send-lock", start: lockStart, end: lockEnd)
+            metrics.interval("core-encode", start: lockEnd, end: encodeEnd)
+        }
         if redraw { wake.signal() }
-        guard let connection, let channel, let bytes, !bytes.isEmpty else { return accepted }
+        guard let connection, let channel, let channelGeneration, let bytes, !bytes.isEmpty else { return accepted }
         do {
-            try connection.send(CoreFrame(channel: channel, kind: .data, payload: bytes))
+            try connection.send(CoreFrame(channel: channel, kind: .data, payload: bytes), ifActiveGeneration: channelGeneration)
+            TerminalPipelineMetrics.shared?.inputSent(bytes: bytes.count)
             return true
+        } catch CoreProtocolError.closed {
+            let queued = lock.withLock { () -> Bool in
+                guard event.isTyped, !connection.isClosed else { return false }
+                pendingInputByPane[paneID, default: []].append(.event(event))
+                return true
+            }
+            if queued { wake.signal() }
+            return queued
         } catch { return false }
     }
 
@@ -443,47 +635,108 @@ final class CoreTerminalPresentation: TerminalPresentation, @unchecked Sendable 
     /// Terminal and document events mean the tab's tree or its terminals may have changed.
     private func subscribe(on connection: CoreConnection) throws {
         let subscribed = try connection.call("events.subscribe", [:], as: CoreSubscribeResult.self)
+        lock.withLock { lastEventSeq = subscribed.seq }
         guard let channel = subscribed.channel else { return }
         var lines = CoreEventLines()
         connection.route(channel: channel, onData: { [weak self] data in
             guard let self else { return }
-            let events = lines.append(data).filter { $0.type != nil }
+            let events = lines.append(data)
             guard !events.isEmpty else { return }
             self.lock.withLock {
+                for event in events {
+                    if let seq = event.seq {
+                        if seq > self.lastEventSeq + 1 {
+                            self.pendingInputByPane = [:]
+                            self.invalidateTree()
+                        }
+                        self.lastEventSeq = max(self.lastEventSeq, seq)
+                    }
+                    if ["lost", "restarted", "finished", "missed"].contains(event.type ?? "") {
+                        let affected = event.terminal.map { [$0] } ?? Array(self.pendingInputByPane.keys)
+                        for terminal in affected {
+                            self.pendingInputByPane[terminal] = nil
+                        }
+                    }
+                }
                 for event in events where event.type == "size" {
                     if let terminal = event.terminal, let cols = event.data?.cols, let rows = event.data?.rows {
                         self.reportedSizes[terminal] = (cols, rows)
                     }
                 }
-                // A size alone changes no tree.
-                if events.contains(where: { $0.type != "size" }) { self.needsTree = true }
+                // Heartbeats and non-structural terminal metadata change no tree.
+                let nonStructural: Set<String> = ["size", "title", "status", "turn", "keep", "foreground"]
+                if events.contains(where: { event in
+                    guard let type = event.type else { return false }
+                    return !nonStructural.contains(type)
+                }) { self.invalidateTree() }
             }
             self.wake.signal()
-        }, onClose: { [weak self] in self?.wake.signal() })
+        }, onClose: { [weak self] in
+            guard let self else { return }
+            self.lock.withLock { self.eventsOpen = false; self.pendingInputByPane = [:]; self.invalidateTree() }
+            self.wake.signal()
+        })
     }
 
-    private func readTreeIfNeeded(on connection: CoreConnection) throws {
-        let (wanted, due) = lock.withLock { () -> (String?, Bool) in
-            let due = needsTree || Date().timeIntervalSince(lastTreeRead) >= Self.refreshInterval
-            return (wantedTab, due && pendingRatio == nil)
-        }
-        guard let wanted, due else { return }
-        let arrangement = try backend.arrangement(on: connection)
-        let found = arrangement.structure.tab(wanted).map { arrangement.structure.spaces[$0.space].tabs[$0.tab].root }
-        lock.withLock {
-            // The tree changed while it was read: a drag that started meanwhile wins.
-            guard wantedTab == wanted, pendingRatio == nil else { return }
-            needsTree = false
-            lastTreeRead = Date()
-            if let found {
-                if tab?.id != wanted { bootID = "core-\(wanted)-\(UUID().uuidString)" }
-                if tab?.id != wanted || tab?.root != found { dirty = true }
-                tab = (wanted, found)
-            } else {
-                tab = nil
+    /// Called only with lock held. Selection changes can reuse the structure; mutations cannot.
+    private func invalidateTree() {
+        treeGeneration += 1
+        cachedStructure = nil
+        needsTree = true
+    }
+
+    private func readTreeIfNeeded(on connection: CoreConnection) throws -> Bool {
+        let request = lock.withLock { () -> (UInt64, String, ObjectIdentifier, CoreLayoutStore)? in
+            let layoutStore = backend.currentLayoutStore
+            if Date().timeIntervalSince(lastTreeRead) >= Self.refreshInterval ||
+                cachedStructure.map({ $0.layoutStore != layoutStore }) == true {
+                invalidateTree()
             }
-            updateFocusedViewers()
+            guard let wanted = wantedTab, pendingRatio == nil else { return nil }
+            guard needsTree else { return nil }
+            if let cachedStructure {
+                if cachedStructure.structure.tab(wanted) != nil {
+                    installTree(cachedStructure, wanted: wanted)
+                    return nil
+                }
+                invalidateTree()
+            }
+            return (treeGeneration, wanted, ObjectIdentifier(connection), layoutStore)
         }
+        guard let (generation, wanted, connectionID, layoutStore) = request else { return true }
+        let start = TerminalPipelineMetrics.now()
+        let arrangement = try backend.arrangement(on: connection)
+        TerminalPipelineMetrics.shared?.span(
+            "core-read-tree", start: start,
+            detail: "spaces=\(arrangement.structure.spaces.count),terminals=\(arrangement.terminals.count)")
+        return lock.withLock {
+            guard self.connection.map(ObjectIdentifier.init) == connectionID,
+                  backend.currentLayoutStore == layoutStore, arrangement.layoutStore == layoutStore,
+                  treeGeneration == generation, wantedTab == wanted, pendingRatio == nil else {
+                needsTree = true
+                wake.signal()
+                return false
+            }
+            cachedStructure = arrangement
+            lastTreeRead = Date()
+            installTree(arrangement, wanted: wanted)
+            return true
+        }
+    }
+
+    private func installTree(_ arrangement: CoreSessionBackend.Arrangement, wanted: String) {
+        let found = arrangement.structure.tab(wanted).map { arrangement.structure.spaces[$0.space].tabs[$0.tab].root }
+        let existing = Set(arrangement.terminals.map(\.address))
+        pendingInputByPane = pendingInputByPane.filter { existing.contains($0.key) }
+        needsTree = false
+        if let found {
+            if tab?.id != wanted { tabBootID = "core-\(wanted)-\(UUID().uuidString)" }
+            if tab?.id != wanted || tab?.root != found { dirty = true }
+            tab = (wanted, found)
+        } else {
+            tab = nil
+        }
+        updateFocusedViewers()
     }
 
     private func writeRatioIfDue() {
@@ -494,7 +747,7 @@ final class CoreTerminalPresentation: TerminalPresentation, @unchecked Sendable 
         }
         guard let due else { return }
         try? backend.setSplitRatio(tabID: due.tab, path: due.path, ratio: due.ratio)
-        lock.withLock { needsTree = true }
+        lock.withLock { invalidateTree() }
     }
 
     /// Attaches to the tab's terminals that have no stream, closes the streams of terminals it
@@ -507,22 +760,24 @@ final class CoreTerminalPresentation: TerminalPresentation, @unchecked Sendable 
             let area = HerdrRect(x: 0, y: 0, width: cols, height: rows)
             if zoom != shownZoom { shownZoom = zoom; dirty = true }
             let visible = tab.map { CoreLayout.visible($0.root, zoomed: zoom) }
-            return (visible.map { CoreLayout.panes($0, in: area) } ?? [], attachments, (cellWidth, cellHeight), theme)
+            return (isTerminalPanelVisible ? visible.map { CoreLayout.panes($0, in: area) } ?? [] : [], attachments, (cellWidth, cellHeight), theme)
         }
         let wanted = Set(placed.map(\.terminal))
         for (terminal, attachment) in current where !wanted.contains(terminal) {
-            try? connection.send(CoreFrame(channel: attachment.channel, kind: .close, payload: Data()))
             lock.withLock {
+                retire(attachment)
                 attachments[terminal] = nil
-                heldInput[terminal] = nil
                 updateFocusedViewers()
                 dirty = true
             }
+            connection.retireInput(generation: attachment.channelGeneration)
+            attachment.send(CoreFrame(channel: attachment.channel, kind: .focus, payload: Data([0])), on: connection)
+            connection.discard(channel: attachment.channel, ifActiveGeneration: attachment.channelGeneration)
         }
         // A window that becomes active types and sizes its terminals again: attach afresh.
         let (focused, typedInto, reported) = lock.withLock { () -> (Bool, Set<String>, [String: (cols: Int, rows: Int)]) in
             defer { reportedSizes = [:] }
-            return (windowFocused == true, Set(heldInput.keys), reportedSizes)
+            return (windowFocused == true, Set<String>(), reportedSizes)
         }
         /// Attaches `terminal` afresh and closes the stream it replaces. The new attachment
         /// replaces the old one in one step, so keys typed meanwhile are held by an observer and
@@ -532,20 +787,22 @@ final class CoreTerminalPresentation: TerminalPresentation, @unchecked Sendable 
             let canReplace = lock.withLock {
                 guard let live = attachments[terminal], live.channel == attachment.channel,
                       ProcessInfo.processInfo.systemUptime >= live.retryModeChangeAfter else { return false }
-                return !observe || (windowFocused == false && heldInput[terminal] == nil)
+                return !observe || windowFocused == false
             }
             guard canReplace else { return }
             try attach(terminal, rect: rect, cell: size, colors: colors, observe: observe, on: connection)
             let replaced = lock.withLock {
                 guard attachments[terminal]?.channel == attachment.channel else { return true }
-                attachments[terminal]?.retryModeChangeAfter = ProcessInfo.processInfo.systemUptime + 2
+                if observe == (windowFocused == false) {
+                    attachments[terminal]?.retryModeChangeAfter = ProcessInfo.processInfo.systemUptime + 2
+                }
                 return false
             }
             if replaced {
-                try? connection.send(CoreFrame(channel: attachment.channel, kind: .close, payload: Data()))
+                connection.discard(channel: attachment.channel, ifActiveGeneration: attachment.channelGeneration)
             }
         }
-        for (terminal, attachment) in current where attachment.observing && (focused || typedInto.contains(terminal)) {
+        for (terminal, attachment) in current where attachment.observing && focused && wanted.contains(terminal) {
             try replace(terminal, attachment, observe: false)
         }
         // A background window's stream watches instead once Core reports that another viewer
@@ -569,10 +826,15 @@ final class CoreTerminalPresentation: TerminalPresentation, @unchecked Sendable 
             return (attachments, reassertSize && windowFocused == true)
         }
         for (terminal, rect) in placed {
-            if let attachment = refreshed[terminal] {
+            if let attachment = refreshed[terminal], !attachment.remotelyClosed {
+                if reassert && !attachment.observing && current[terminal]?.channel == attachment.channel {
+                    try replace(terminal, attachment, observe: false)
+                    continue
+                }
                 if attachment.rect == rect {
                     if reassert && !attachment.observing {
-                        try? connection.send(CoreFrame.resize(cols: rect.width, rows: rect.height, channel: attachment.channel))
+                        attachment.send(CoreFrame.resize(cols: rect.width, rows: rect.height, channel: attachment.channel), on: connection)
+                        TerminalPipelineMetrics.shared?.resizeSent(cols: rect.width, rows: rect.height)
                     }
                     continue
                 }
@@ -581,14 +843,15 @@ final class CoreTerminalPresentation: TerminalPresentation, @unchecked Sendable 
                     // only its place in the tab changes.
                     lock.withLock { attachments[terminal]?.rect = rect; dirty = true }
                     if reassert && !attachment.observing {
-                        try? connection.send(CoreFrame.resize(cols: rect.width, rows: rect.height, channel: attachment.channel))
+                        attachment.send(CoreFrame.resize(cols: rect.width, rows: rect.height, channel: attachment.channel), on: connection)
+                        TerminalPipelineMetrics.shared?.resizeSent(cols: rect.width, rows: rect.height)
                     }
                     continue
                 }
                 // A same-size peer might never have emitted a size event. When it is a
                 // focused wooloo window already showing this terminal, a resize here would
                 // take its size. Keep the current grid if Core refuses the observer attach.
-                if lock.withLock({ windowFocused == false && heldInput[terminal] == nil &&
+                if lock.withLock({ windowFocused == false && pendingInputByPane[terminal] == nil &&
                     Self.focusedViewers.hasPeer(of: ObjectIdentifier(self), on: backend.target, showing: terminal) }) {
                     try replace(terminal, attachment, observe: true)
                     continue
@@ -596,7 +859,10 @@ final class CoreTerminalPresentation: TerminalPresentation, @unchecked Sendable 
                 lock.withLock {
                     // Output that came before the resize was laid out at the old size: it goes in first.
                     if let inbox = attachments[terminal]?.inbox, !inbox.isEmpty {
-                        attachments[terminal]?.emulator.write(inbox)
+                        attachments[terminal]?.writePTY(inbox)
+                        attachments[terminal]?.paint.append(inbox)
+                        let ready = attachments[terminal]?.paint.isComplete == true
+                        attachments[terminal]?.initialModesReady = ready
                         attachments[terminal]?.inbox = Data()
                     }
                     try? attachments[terminal]?.emulator.resize(cols: rect.width, rows: rect.height,
@@ -606,7 +872,8 @@ final class CoreTerminalPresentation: TerminalPresentation, @unchecked Sendable 
                     attachments[terminal]?.grid = Self.blankGrid(cols: rect.width, rows: rect.height)
                     dirty = true
                 }
-                try? connection.send(CoreFrame.resize(cols: rect.width, rows: rect.height, channel: attachment.channel))
+                attachment.send(CoreFrame.resize(cols: rect.width, rows: rect.height, channel: attachment.channel), on: connection)
+                TerminalPipelineMetrics.shared?.resizeSent(cols: rect.width, rows: rect.height)
                 continue
             }
             try attach(terminal, rect: rect, cell: size, colors: colors, observe: !focused, on: connection)
@@ -624,7 +891,7 @@ final class CoreTerminalPresentation: TerminalPresentation, @unchecked Sendable 
         // program draws.
         if attachment.grid.count == size.rows && attachment.grid.first?.count == size.cols { return }
         if !attachment.inbox.isEmpty {
-            attachment.emulator.write(attachment.inbox)
+            attachment.writePTY(attachment.inbox)
             attachments[terminal]?.inbox = Data()
         }
         try? attachment.emulator.resize(cols: size.cols, rows: size.rows, cellWidth: cell.0, cellHeight: cell.1)
@@ -633,14 +900,27 @@ final class CoreTerminalPresentation: TerminalPresentation, @unchecked Sendable 
 
 
 
+    /// Called with `lock`: an in-flight RPC may have outlived a tab, zoom or geometry.
+    private func placedRect(_ terminal: String) -> HerdrRect? {
+        guard isTerminalPanelVisible, let tab, tab.id == wantedTab else { return nil }
+        let area = HerdrRect(x: 0, y: 0, width: cols, height: rows)
+        return CoreLayout.panes(CoreLayout.visible(tab.root, zoomed: shownZoom), in: area)
+            .first { $0.terminal == terminal }?.rect
+    }
+
     /// Attaches to a terminal. A window that is not active when it attaches, such as one
     /// restored behind others at launch, only watches (`observe`): it does not take the
     /// terminal's size from the window someone is typing in, and follows the size Core reports.
     private func attach(_ terminal: String, rect: HerdrRect, cell: (Int, Int),
                         colors: (foreground: TerminalRGB, background: TerminalRGB, cursor: TerminalRGB, ansi: [TerminalRGB])?,
-                        observe: Bool, on connection: CoreConnection) throws {
+                        observe: Bool, history: Int = CoreTerminalPresentation.attachHistory, on connection: CoreConnection) throws {
+        let attachStart = TerminalPipelineMetrics.now()
+        func report(_ outcome: String, channel: UInt32? = nil, cols: Int = 0, rows: Int = 0) {
+            TerminalPipelineMetrics.shared?.span("core-attach", start: attachStart,
+                detail: "result=\(outcome),observe=\(observe),channel=\(channel.map(String.init) ?? "none"),cols=\(cols),rows=\(rows),rect=\(rect.x):\(rect.y):\(rect.width):\(rect.height)")
+        }
         var params: [String: Any] = ["terminal": terminal, "cols": rect.width, "rows": rect.height,
-                                     "history": Self.attachHistory]
+                                     "history": history, "observe": observe]
         let offersResizes = connection.hello?.features.contains("resize_notifications") == true
         if observe {
             params["observe"] = true
@@ -651,23 +931,35 @@ final class CoreTerminalPresentation: TerminalPresentation, @unchecked Sendable 
             params["display"] = ["fg": colors.foreground.hex, "bg": colors.background.hex,
                                  "cursor": colors.cursor.hex, "cell": [cell.0, cell.1]]
         }
+        let valid = lock.withLock {
+            placedRect(terminal) == rect && (observe || windowFocused == true)
+        }
+        guard valid else { return }
         let result: CoreAttachResult
         do {
-            result = try connection.call("terminal.attach", params, as: CoreAttachResult.self)
+            result = try connection.call("terminal.attach", params, as: CoreAttachResult.self, presentation: true)
         } catch CoreProtocolError.remote {
+            report("error")
             // The terminal is gone; the next read of the tree drops it.
-            lock.withLock { needsTree = true }
+            lock.withLock { invalidateTree() }
             return
+        } catch {
+            report("error")
+            lock.withLock { invalidateTree() }
+            throw error
         }
         // An observer starts at the terminal's own size, which Core reports in the attach.
         let cols = observe ? min(max(result.terminal.cols, 1), Self.maxTerminalSide) : rect.width
         let rows = observe ? min(max(result.terminal.rows, 1), Self.maxTerminalSide) : rect.height
+        let generation = connection.presentationGeneration(channel: result.channel)
         let emulator: VTTerminal
         do {
             emulator = try VTTerminal(cols: cols, rows: rows)
         } catch {
             // Core opened the stream already; nothing would ever read it.
-            connection.discard(channel: result.channel)
+            report("error", channel: result.channel)
+            let dropped = connection.discard(channel: result.channel)
+            if !dropped.isEmpty { connection.recordPresentationDrain(dropped.count, channel: result.channel, generation: generation) }
             throw error
         }
         try? emulator.resize(cols: cols, rows: rows, cellWidth: cell.0, cellHeight: cell.1)
@@ -678,59 +970,87 @@ final class CoreTerminalPresentation: TerminalPresentation, @unchecked Sendable 
         // Answers to queries Core forwards (kitty graphics, XTGETTCAP) go back as automatic
         // input, which does not count as typing or take the terminal's size.
         // An observer sends nothing: the active viewer answers.
+        let channelGeneration = connection.channelGeneration(channel)
         if !observe {
             emulator.onReply = { [weak connection] reply in
-                try? connection?.send(CoreFrame(channel: channel, kind: automatic ? .automaticInput : .data, payload: reply))
+                guard let channelGeneration else { return }
+                try? connection?.send(CoreFrame(channel: channel, kind: automatic ? .automaticInput : .data, payload: reply), ifActiveGeneration: channelGeneration)
             }
         }
         // Without RESIZE frames confirmed by both sides, an observer follows `size` events.
         let followsSizeEvents = observe && !(offersResizes && result.resizeNotifications == true)
         let installed = lock.withLock {
             let previous = attachments[terminal]
+            guard placedRect(terminal) == rect, observe || windowFocused == true else { return false }
             // Focus may return while an observer attach is in flight. Keep the active stream.
             if observe, windowFocused == true, previous?.observing == false { return false }
             let swallowsClick = previous?.swallowsClick ?? false
-            if !observe, let previous, previous.observing {
-                // Both streams represent the same running program. The replay may arrive
-                // after queued clicks, so seed the active encoder with its last mouse modes.
-                for mode: UInt16 in [9, 1000, 1001, 1002, 1003, 1005, 1006, 1015, 1016] where previous.emulator.mode(mode) {
-                    emulator.write(Data("\u{1b}[?\(mode)h".utf8))
-                }
-            }
             nextAttachmentID &+= 1
+            if let previous { retire(previous) }
             attachments[terminal] = Attachment(id: nextAttachmentID, terminal: terminal, channel: channel,
-                                               emulator: emulator, rect: rect, observing: observe,
+                                               channelGeneration: connection.channelGeneration(channel), emulator: emulator, rect: rect, observing: observe,
                                                followsSizeEvents: followsSizeEvents, swallowsClick: swallowsClick,
-                                               grid: Self.blankGrid(cols: cols, rows: rows))
+                                               history: history,
+                                               grid: Self.blankGrid(cols: cols, rows: rows), measurementConnection: connection, measurementGeneration: generation)
             if !observe {
                 attachments[terminal]?.recordSent(rect)
                 // Keys typed from now on wait behind the held ones.
-                attachments[terminal]?.draining = heldInput[terminal]?.isEmpty == false
+                attachments[terminal]?.draining = pendingInputByPane[terminal]?.isEmpty == false
             }
             updateFocusedViewers()
             dirty = true
             return true
         }
+        report(installed ? "ok" : "discarded", channel: channel, cols: installed ? cols : 0, rows: installed ? rows : 0)
         guard installed else {
-            connection.discard(channel: channel)
+            let dropped = connection.discard(channel: channel)
+            if !dropped.isEmpty {
+                emulator.write(dropped)
+                connection.recordPresentationDrain(dropped.count, channel: channel, generation: generation)
+            }
             return
         }
-        if !observe { sendHeldInput(terminal, channel: channel, on: connection) }
+        if !observe, lock.withLock({ pendingInputByPane[terminal]?.isEmpty == false }) {
+            do {
+                let barrier = try connection.call("events.subscribe", [:], as: CoreSubscribeResult.self)
+                if let channel = barrier.channel { connection.discard(channel: channel) }
+                lock.withLock { attachments[terminal]?.barrierSeq = barrier.seq }
+            } catch {
+                lock.withLock { pendingInputByPane[terminal] = nil; failure = "Cannot verify terminal input continuity." }
+            }
+        }
         connection.route(channel: channel, onData: { [weak self] data in
             guard let self else { return }
             // A stream this presentation closed may still deliver; only the current one counts.
             self.lock.withLock {
-                if self.attachments[terminal]?.channel == channel { self.attachments[terminal]?.inbox.append(data) }
+                if self.attachments[terminal]?.channel == channel && self.attachments[terminal]?.channelGeneration == channelGeneration {
+                    if self.attachments[terminal]?.firstDataAt == nil, TerminalPipelineMetrics.shared != nil {
+                        self.attachments[terminal]?.firstDataAt = TerminalPipelineMetrics.now()
+                    }
+                    if !data.isEmpty {
+                        if self.attachments[terminal]?.receivedInitialBytes == false {
+                            self.attachments[terminal]?.receivedInitialBytes = true
+                            self.attachments[terminal]?.initialComposeDeadline = ProcessInfo.processInfo.systemUptime + 0.005
+                        }
+                        if self.pendingPriorityPane == terminal {
+                            if ProcessInfo.processInfo.systemUptime <= self.priorityExpiresAt { self.priorityProgress = true }
+                            self.pendingPriorityPane = nil
+                        }
+                    }
+                    self.attachments[terminal]?.inbox.append(data)
+                } else if let idx = self.pendingDrainClosed.firstIndex(where: { $0.attachment.channel == channel && $0.attachment.channelGeneration == channelGeneration }) {
+                    self.pendingDrainClosed[idx].attachment.inbox.append(data)
+                }
             }
             self.wake.signal()
         }, onClose: { [weak self] in
             guard let self else { return }
             self.lock.withLock {
                 if self.attachments[terminal]?.channel == channel {
-                    self.attachments[terminal] = nil
+                    self.attachments[terminal]?.remotelyClosed = true
+                    self.invalidateTree()
                     self.updateFocusedViewers()
                 }
-                self.needsTree = true
             }
             self.wake.signal()
         }, onResize: { [weak self] cols, rows in
@@ -745,42 +1065,121 @@ final class CoreTerminalPresentation: TerminalPresentation, @unchecked Sendable 
         sendFocusAndFacts()
     }
 
-    /// Sends the keys held for a new active stream, outside the lock, since a write can block,
-    /// and then lets newer keys go straight to it. Keys typed meanwhile join the queue.
+    /// Encode only after the fresh paint restored modes. Keep admission and retirement
+    /// serialized with each FIFO item so navigation cannot consume an unsent batch.
     private func sendHeldInput(_ terminal: String, channel: UInt32, on connection: CoreConnection) {
         while true {
-            let batch = lock.withLock { () -> [Data]? in
-                guard attachments[terminal]?.channel == channel, attachments[terminal]?.draining == true else { return nil }
-                guard let held = heldInput.removeValue(forKey: terminal), !held.isEmpty else {
+            let next = lock.withLock { () -> (Data?, UUID)? in
+                guard let attachment = attachments[terminal], attachment.channel == channel,
+                      !attachment.observing, attachment.initialModesReady, !attachment.initialPaintAborted,
+                      !attachment.remotelyClosed, isTerminalPanelVisible, windowFocused == true,
+                      tab?.id == wantedTab, attachment.barrierSeq <= lastEventSeq,
+                      let generation = attachment.channelGeneration else { return nil }
+                guard let event = pendingInputByPane[terminal]?.first else {
+                    pendingInputByPane[terminal] = nil
                     attachments[terminal]?.draining = false
                     return nil
                 }
-                guard let emulator = attachments[terminal]?.emulator else { return nil }
-                return held.compactMap { event in
+                let emulator = attachment.emulator
+                let bytes: Data?
+                switch event {
+                case .bytes(let value): bytes = value
+                case .mouse(let mouse): bytes = Self.mouseInput(mouse, to: emulator).bytes
+                case .event(let event):
                     switch event {
-                    case .bytes(let bytes): return bytes
-                    case .mouse(let mouse): return Self.mouseInput(mouse, to: emulator).bytes
+                    case .paste(let text): bytes = emulator.encodePaste(text)
+                    case .text(let text): bytes = Data(text.utf8)
+                    case .key(let key): bytes = emulator.encodeKey(key)
+                    case .mouse(let mouse): bytes = Self.mouseInput(mouse, to: emulator).bytes
                     }
                 }
+                if let bytes, !bytes.isEmpty { expectInputReply(from: terminal) }
+                return (bytes, generation)
             }
-            guard let batch else { return }
-            for bytes in batch {
-                try? connection.send(CoreFrame(channel: channel, kind: .data, payload: bytes))
+            guard let (bytes, generation) = next else { return }
+            if let bytes, !bytes.isEmpty {
+                do {
+                    try connection.send(CoreFrame(channel: channel, kind: .data, payload: bytes), ifActiveGeneration: generation)
+                } catch { return }
+            }
+            let remaining = lock.withLock { () -> Bool in
+                guard attachments[terminal]?.channel == channel, attachments[terminal]?.channelGeneration == generation,
+                      !(pendingInputByPane[terminal]?.isEmpty ?? true) else { return false }
+                pendingInputByPane[terminal]?.removeFirst()
+                if pendingInputByPane[terminal]?.isEmpty == true {
+                    pendingInputByPane[terminal] = nil
+                    attachments[terminal]?.draining = false
+                    return false
+                }
+                return true
+            }
+            if !remaining { return }
+        }
+    }
+
+    private func recoverInitialPaint(on connection: CoreConnection) throws {
+        let expired = lock.withLock { attachments.values.filter {
+            !$0.observing && !$0.initialModesReady && !$0.initialPaintAborted && !$0.remotelyClosed &&
+                ProcessInfo.processInfo.systemUptime >= $0.paintDeadline
+        } }
+        for attachment in expired {
+            let state = lock.withLock { () -> (rect: HerdrRect, cell: (Int, Int), colors: (foreground: TerminalRGB, background: TerminalRGB, cursor: TerminalRGB, ansi: [TerminalRGB])?)? in
+                guard isTerminalPanelVisible, windowFocused == true, tab?.id == wantedTab,
+                      let current = attachments[attachment.terminal], current.channel == attachment.channel
+                else { return nil }
+                return (current.rect, (cellWidth, cellHeight), theme)
+            }
+            guard let state else { continue }
+            if attachment.history > 0 {
+                try attach(attachment.terminal, rect: state.rect, cell: state.cell,
+                           colors: state.colors, observe: false, history: 0, on: connection)
+                if lock.withLock({ attachments[attachment.terminal]?.channel != attachment.channel }) {
+                    connection.retireInput(generation: attachment.channelGeneration)
+                    connection.discard(channel: attachment.channel, ifActiveGeneration: attachment.channelGeneration)
+                }
+            } else {
+                lock.withLock {
+                    attachments[attachment.terminal]?.initialPaintAborted = true
+                    pendingInputByPane[attachment.terminal] = nil
+                    dirty = true
+                    failure = "Terminal initial paint failed; input was discarded. Reconnect to retry."
+                }
             }
         }
     }
 
     /// Feeds what arrived to each emulator and composes the next surface, when anything changed.
     private func drain() -> HerdrSurface? {
-        lock.withLock { () -> HerdrSurface? in
-            guard let tab, tab.id == wantedTab else { return nil }
+        let drainStart = TerminalPipelineMetrics.now()
+        let outcome = lock.withLock { () -> (surface: HerdrSurface, bytes: Int, rows: Int, panes: Int, firstDataAt: UInt64?, isFirstForBoot: Bool)? in
+            let now = ProcessInfo.processInfo.systemUptime
+            for idx in pendingDrainClosed.indices where !pendingDrainClosed[idx].attachment.inbox.isEmpty {
+                pendingDrainClosed[idx].attachment.writePTY(pendingDrainClosed[idx].attachment.inbox)
+                pendingDrainClosed[idx].attachment.inbox = Data()
+            }
+            pendingDrainClosed.removeAll { $0.attachment.inbox.isEmpty && now >= $0.discardAt }
             var changed = dirty
+            var totalBytes = 0
+            var dirtyRows = 0
+            var earliestDataAt: UInt64?
             for terminal in Array(attachments.keys) {
                 guard var attachment = attachments[terminal] else { continue }
                 let data = attachment.inbox
                 attachment.inbox = Data()
-                if !data.isEmpty { attachment.emulator.write(data) }
+                if let at = attachment.firstDataAt {
+                    earliestDataAt = earliestDataAt.map { min($0, at) } ?? at
+                    attachment.firstDataAt = nil
+                }
+                totalBytes += data.count
+                if !data.isEmpty {
+                    attachment.writePTY(data)
+                    if !attachment.initialPaintAborted {
+                        attachment.paint.append(data)
+                        if attachment.paint.isComplete { attachment.initialModesReady = true }
+                    }
+                }
                 if let frame = attachment.emulator.frame(), frame.full || !frame.rows.isEmpty || data.count > 0 {
+                    dirtyRows += frame.rows.count
                     if attachment.grid.count != frame.rowCount || attachment.grid.first?.count != frame.cols {
                         attachment.grid = Self.blankGrid(cols: frame.cols, rows: frame.rowCount)
                     }
@@ -798,26 +1197,67 @@ final class CoreTerminalPresentation: TerminalPresentation, @unchecked Sendable 
                     attachment.images = images
                     changed = true
                 }
+                if attachment.awaitingInitialPaint && (attachment.paint.isComplete || now >= attachment.initialComposeDeadline) {
+                    attachment.awaitingInitialPaint = false
+                    changed = true
+                }
                 attachments[terminal] = attachment
             }
+            guard let tab, tab.id == wantedTab else { return nil }
             let reporting = Set(attachments.filter { $0.value.emulator.reportsMouse }.keys)
             if reporting != shownMouseReporting { shownMouseReporting = reporting; changed = true }
-            guard changed, !attachments.isEmpty else { return nil }
+            uncomposedBytes += totalBytes
+            uncomposedRows += dirtyRows
+            if let at = earliestDataAt { uncomposedDataAt = uncomposedDataAt.map { min($0, at) } ?? at }
+            dirty = changed
+            guard changed, !attachments.isEmpty else {
+                // Surplus DATA wakeups may find an already-drained inbox. Keep a future
+                // deadline so the next chunk still observes the same pacing window.
+                if let deadline = nextComposeDeadline, now >= deadline { nextComposeDeadline = nil }
+                return nil
+            }
+            // Even layout/attach dirtiness must respect the initial replay window.
+            guard !attachments.values.contains(where: \.awaitingInitialPaint) else { return nil }
+            let isFirstForBoot = emittedBootID != tabBootID
+            if !priorityProgress && !isFirstForBoot, let deadline = nextComposeDeadline, now < deadline { return nil }
+            priorityProgress = false
+            nextComposeDeadline = now + Self.composeInterval
+            totalBytes = uncomposedBytes
+            dirtyRows = uncomposedRows
+            earliestDataAt = uncomposedDataAt
+            uncomposedBytes = 0
+            uncomposedRows = 0
+            uncomposedDataAt = nil
             dirty = false
             revision += 1
+            emittedBootID = tabBootID
             let area = HerdrRect(x: 0, y: 0, width: cols, height: rows)
             let visible = CoreLayout.visible(tab.root, zoomed: shownZoom)
             let panes = CoreLayout.panes(visible, in: area)
             if focusedPane.map({ id in !panes.contains { $0.terminal == id } }) ?? true { focusedPane = panes.first?.terminal }
-            return Self.compose(panes: panes, all: tab.root.terminals, splits: CoreLayout.splits(visible, in: area),
-                                attachments: attachments, mouseReporting: reporting,
-                                focused: focusedPane, area: area, bootID: bootID, revision: revision,
-                                border: theme.map { Self.encode($0.ansi.count > 8 ? $0.ansi[8] : $0.foreground) } ?? 0)
+            let composingGeneration = visualRevision
+            var surface = Self.compose(panes: panes, all: tab.root.terminals, splits: CoreLayout.splits(visible, in: area),
+                                       attachments: attachments, mouseReporting: reporting,
+                                       focused: focusedPane, area: area, bootID: tabBootID, revision: revision,
+                                       border: theme.map { Self.encode($0.ansi.count > 8 ? $0.ansi[8] : $0.foreground) } ?? 0)
+            surface.visualGeneration = composingGeneration
+            return (surface, totalBytes, dirtyRows, panes.count, earliestDataAt, isFirstForBoot)
         }
+        guard let outcome else { return nil }
+        if let metrics = TerminalPipelineMetrics.shared {
+            let doneAt = TerminalPipelineMetrics.now()
+            metrics.received(outcome.surface, isPatch: !outcome.isFirstForBoot, bytes: outcome.bytes,
+                             at: outcome.firstDataAt ?? drainStart, decodeNanos: doneAt - drainStart)
+            metrics.record("core-compose", fields: ["dirty_rows_composed": String(outcome.rows),
+                "surface_bytes_rendered": String(outcome.surface.cells.count * MemoryLayout<HerdrCell>.stride)])
+            metrics.span("core-drain", start: drainStart,
+                         detail: "bytes=\(outcome.bytes),rows=\(outcome.rows),panes=\(outcome.panes),first=\(outcome.isFirstForBoot)")
+        }
+        return outcome.surface
     }
 
     private func sendFocusAndFacts() {
-        let (connection, targets, facts) = lock.withLock { () -> (CoreConnection?, [(UInt32, Bool)], [String: Any]) in
+        let (connection, targets, facts) = lock.withLock { () -> (CoreConnection?, [(Attachment, Bool)], [String: Any]) in
             var facts: [String: Any] = ["cell": [cellWidth, cellHeight]]
             if let theme {
                 facts["fg"] = theme.foreground.hex
@@ -825,13 +1265,13 @@ final class CoreTerminalPresentation: TerminalPresentation, @unchecked Sendable 
                 facts["cursor"] = theme.cursor.hex
             }
             let targets = attachments.values.filter { !$0.observing }
-                .map { ($0.channel, windowFocused == true && $0.terminal == focusedPane) }
+                .map { ($0, isTerminalPanelVisible && tab?.id == wantedTab && windowFocused == true && $0.terminal == focusedPane) }
             return (self.connection, targets, facts)
         }
         guard let connection, let payload = try? JSONSerialization.data(withJSONObject: facts) else { return }
-        for (channel, focused) in targets {
-            try? connection.send(CoreFrame(channel: channel, kind: .focus, payload: Data([focused ? 1 : 0])))
-            try? connection.send(CoreFrame(channel: channel, kind: .facts, payload: payload))
+        for (attachment, focused) in targets {
+            attachment.send(CoreFrame(channel: attachment.channel, kind: .focus, payload: Data([focused ? 1 : 0])), on: connection)
+            attachment.send(CoreFrame(channel: attachment.channel, kind: .facts, payload: payload), on: connection)
         }
     }
 
@@ -839,7 +1279,7 @@ final class CoreTerminalPresentation: TerminalPresentation, @unchecked Sendable 
     /// report during a tab switch must not claim panes of the previous tab.
     private func updateFocusedViewers() {
         let terminals: Set<String>
-        if !cancelled, windowFocused == true, let tab, tab.id == wantedTab {
+        if !cancelled, isTerminalPanelVisible, windowFocused == true, let tab, tab.id == wantedTab {
             terminals = Set(tab.root.terminals.filter { attachments[$0]?.observing == false })
         } else {
             terminals = []
@@ -1085,4 +1525,51 @@ extension CoreSessionBackend: TerminalPresentationProvider {
 
 private extension TerminalRGB {
     init(_ color: UInt32) { self.init(UInt8((color >> 16) & 255), UInt8((color >> 8) & 255), UInt8(color & 255)) }
+}
+
+/// hc 0.1.23 has no explicit first-paint/overflow frame. Recognize its reset and
+/// paint-state trailer at VT sequence boundaries, including across DATA frames.
+/// Live bytes that reproduce a complete paint within 200 ms remain indistinguishable
+/// from replay until upstream provides an end_of_first_paint/overflow feature.
+struct CoreInitialPaintScanner {
+    private enum State { case ground, escape, csi, string, stringEscape }
+    private var state = State.ground
+    private var csi: [UInt8] = []
+    private(set) var sawInitialPaintPreamble = false
+    private(set) var isComplete = false
+
+    mutating func append(_ data: Data) {
+        for byte in data {
+            if byte == 0x18 || byte == 0x1a { state = .ground; csi = []; continue }
+            switch state {
+            case .ground:
+                if byte == 0x1b { state = .escape }
+            case .escape:
+                switch byte {
+                case 0x5b: state = .csi; csi = []
+                case 0x5d, 0x50, 0x5f, 0x5e, 0x58: state = .string
+                case 0x1b: break
+                default: state = .ground
+                }
+            case .csi:
+                if byte == 0x1b { state = .escape; csi = []; continue }
+                if (0x40...0x7e).contains(byte) {
+                    csi.append(byte)
+                    if csi == Array("!p".utf8) || csi == Array("?2004l".utf8) {
+                        sawInitialPaintPreamble = true
+                    }
+                    if sawInitialPaintPreamble && (csi == Array("?9001l".utf8) || csi == Array("?9001h".utf8)) {
+                        isComplete = true
+                    }
+                    state = .ground; csi = []
+                } else if csi.count < 64 { csi.append(byte) }
+            case .string:
+                if byte == 0x1b { state = .stringEscape }
+                else if byte == 7 { state = .ground }
+            case .stringEscape:
+                if byte == 0x5c { state = .ground }
+                else if byte != 0x1b { state = .string }
+            }
+        }
+    }
 }

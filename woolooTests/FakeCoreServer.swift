@@ -14,12 +14,21 @@ final class FakeCore: @unchecked Sendable {
     var methods: [String] = Array(CoreProtocol.requiredMethods) + ["hello", "rpc.discover"]
     var terminals: [CoreTerminal] = []
     var screens: [String: String] = [:]
+    var attachOutput = Data()
+    /// Additional DATA frames delivered with the attach reply, preserving wire boundaries.
+    var attachOutputChunks: [Data] = []
+    var initialPaintLimit: Int?
+    var droppedPaintBytes = 0
+    var initialPaint: Data?
+    var initialPaintForAttach: (([String: Any]) -> Data?)?
     var greeting: [String] = []
     /// Answers to calls by method; a nil answer is a JSON-RPC error.
     var overrides: [String: ([String: Any]) -> Any?] = [:]
     var calls: [Call] = []
+    var trace: [String] = []
     /// Methods whose replies wait for `FakeCoreServer.releaseReplies()`, as from a slow core.
     var heldReplies: Set<String> = []
+    var holdReplyIf: ((Call) -> Bool)?
     /// Documents by name: the value (nil when deleted or never written) and its version.
     var documents: [String: (value: Any?, version: Int)] = [:]
     private(set) var connections: [FakeCoreServer] = []
@@ -53,7 +62,18 @@ final class FakeCoreServer: CoreTransport, @unchecked Sendable {
     private(set) var credits: [UInt32: Int] = [:]
     private var nextChannel: UInt32 = 1
     private(set) var eventsChannel: UInt32?
+    private var eventsChannels: Set<UInt32> = []
     private var seq: UInt64 = 0
+    var holdsEvents = false
+    private var withheldEvents: [Data] = []
+
+    func releaseEvents() {
+        lock.withLock {
+            holdsEvents = false
+            for frame in withheldEvents { enqueue(frame) }
+            withheldEvents = []
+        }
+    }
 
     // MARK: CoreTransport
 
@@ -91,14 +111,17 @@ final class FakeCoreServer: CoreTransport, @unchecked Sendable {
     /// `emit` for a caller that already holds the core's lock.
     fileprivate func pushEvent(type: String?, terminal: String?, data: [String: Any]? = nil) {
         do {
-            guard let channel = eventsChannel else { return }
+            guard !eventsChannels.isEmpty else { return }
             seq += 1
             var params: [String: Any] = ["seq": seq]
             if let type { params["type"] = type }
             if let terminal { params["terminal"] = terminal }
             if let data { params["data"] = data }
             let line = try! JSONSerialization.data(withJSONObject: ["jsonrpc": "2.0", "method": "event", "params": params])
-            enqueue(CoreFrame(channel: channel, kind: .data, payload: line + Data([0x0a])).encoded())
+            for channel in eventsChannels {
+                let frame = CoreFrame(channel: channel, kind: .data, payload: line + Data([0x0a])).encoded()
+                if holdsEvents { withheldEvents.append(frame) } else { enqueue(frame) }
+            }
         }
     }
 
@@ -159,7 +182,11 @@ final class FakeCoreServer: CoreTransport, @unchecked Sendable {
             if frame.channel == 0, frame.kind == .data { try answer(frame.payload) }
             else if frame.kind == .credit {
                 credits[frame.channel, default: 0] += Int(frame.payload.withUnsafeBytes { $0.loadUnaligned(as: UInt32.self) })
-            } else { streamFrames.append(frame) }
+            } else {
+                if frame.kind == .close { eventsChannels.remove(frame.channel) }
+                core.trace.append("frame:\(frame.channel):\(frame.kind)")
+                streamFrames.append(frame)
+            }
         }
     }
 
@@ -168,6 +195,7 @@ final class FakeCoreServer: CoreTransport, @unchecked Sendable {
         let method = request["method"] as? String ?? ""
         let params = request["params"] as? [String: Any] ?? [:]
         core.calls.append(FakeCore.Call(method: method, params: params))
+        core.trace.append("call:\(method):\(params["history"] ?? "")")
         var errorKind = "refused"
         let result: Any?
         if let override = core.overrides[method] {
@@ -176,9 +204,11 @@ final class FakeCoreServer: CoreTransport, @unchecked Sendable {
             switch method {
             case "terminal.list": result = ["terminals": try encoded(core.terminals), "hidden_finished": 0, "machines": []]
             case "events.subscribe":
-                eventsChannel = nextChannel
+                let channel = nextChannel
+                if eventsChannel == nil { eventsChannel = channel }
+                eventsChannels.insert(channel)
                 nextChannel += 1
-                result = ["channel": eventsChannel!, "seq": seq, "terminals": try encoded(core.terminals)]
+                result = ["channel": channel, "seq": seq, "terminals": try encoded(core.terminals)]
             case "terminal.read":
                 result = ["text": core.screens[params["terminal"] as? String ?? ""] ?? "", "complete": true, "how": "screen"]
             case "terminal.run":
@@ -239,8 +269,20 @@ final class FakeCoreServer: CoreTransport, @unchecked Sendable {
         let reply: [String: Any] = result.map { ["jsonrpc": "2.0", "id": request["id"] ?? 0, "result": $0] }
             ?? ["jsonrpc": "2.0", "id": request["id"] ?? 0,
                 "error": ["code": -32000, "message": "refused \(method)", "data": ["kind": errorKind]]]
-        let frame = CoreFrame(channel: 0, kind: .data, payload: try JSONSerialization.data(withJSONObject: reply)).encoded()
-        if core.heldReplies.contains(method) { withheld.append(frame) } else { enqueue(frame) }
+        var frame = CoreFrame(channel: 0, kind: .data, payload: try JSONSerialization.data(withJSONObject: reply)).encoded()
+        if method == "terminal.attach", let channel = (result as? [String: Any])?["channel"] as? UInt32 {
+            let paint = core.initialPaintForAttach.map { $0(params) } ?? core.initialPaint
+            var data = (paint ?? Data()) + core.attachOutput
+            if let limit = core.initialPaintLimit, data.count > limit {
+                core.droppedPaintBytes += data.count
+                data = Data()
+            }
+            if !data.isEmpty { frame.append(CoreFrame(channel: channel, kind: .data, payload: data).encoded()) }
+            for chunk in core.attachOutputChunks {
+                frame.append(CoreFrame(channel: channel, kind: .data, payload: chunk).encoded())
+            }
+        }
+        if core.heldReplies.contains(method) || core.holdReplyIf?(FakeCore.Call(method: method, params: params)) == true { withheld.append(frame) } else { enqueue(frame) }
     }
 
     private func encoded<Value: Encodable>(_ value: Value) throws -> Any {

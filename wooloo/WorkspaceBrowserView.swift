@@ -346,7 +346,8 @@ struct WorkspaceBrowserView: View {
 
             if let location, model.listing?.hasGit == true {
                 Divider()
-                WorkspaceGitBar(location: location, reloadToken: model.refreshVersion,
+                WorkspaceGitBar(location: location, reloadToken: model.gitReloadToken,
+                                listingIdentity: model.listedIdentity,
                                 changes: model.showsChanges ? model.listing?.changes ?? [] : nil,
                                 onChange: {
                                     loadListing()
@@ -986,7 +987,7 @@ private struct PendingDiscard {
     let changes: [WorkspaceFileChange]
 }
 
-struct WorkspaceTreeNode {
+struct WorkspaceTreeNode: Sendable {
     let displayName: String
     let path: String
     let isDirectory: Bool
@@ -997,7 +998,7 @@ struct WorkspaceTreeNode {
 /// A folder tree built once from a listing, off the main thread for the Files tree: folders
 /// first, names in natural order, a chain of single folders on one row. `visibleRows` walks only
 /// expanded folders, so a render costs the rows shown rather than the files listed.
-struct WorkspaceTree {
+struct WorkspaceTree: Sendable {
     let nodes: [WorkspaceTreeNode]
     /// Every folder, including those inside a chain shown on one row.
     let directories: Set<String>
@@ -1275,7 +1276,7 @@ private struct ExplorerScrollMetrics: PreferenceKey, Equatable {
     var contentTop: CGFloat?
     var rowsTop: CGFloat?
 
-    static var defaultValue = ExplorerScrollMetrics()
+    static let defaultValue = ExplorerScrollMetrics()
 
     static func reduce(value: inout ExplorerScrollMetrics, nextValue: () -> ExplorerScrollMetrics) {
         let next = nextValue()

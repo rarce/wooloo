@@ -288,6 +288,173 @@ class Screen:
         return last + (refreshes + 1) * self.period
 
 
+def truth(value):
+    return value is True or value == "true"
+
+
+def core_switches(events, kind, screen):
+    """App-clock gesture IDs are the sample boundary; never trim by wall clock."""
+    starts = [e for e in events if e["e"] == "gesture-start" and e["kind"] == kind]
+    ends = {e["id"]: e for e in events if e["e"] == "gesture-end" and e.get("kind") == kind}
+    counts = dict(events=len(starts), matched=0, provisional=0, content_drawn=0, settled=0,
+                  screen=0, blank_first=0, transition_blank_flashes=0)
+    values = {name: [] for name in ("provisional", "content_drawn", "settled", "screen")}
+    for start in starts:
+        end = ends.get(start["id"])
+        if end is None:
+            continue
+        paints = [e for e in events if e["e"] == "paint" and start["t"] <= e["t"] <= end["t"]]
+        provisional = next((e for e in paints if truth(e.get("provisional")) and truth(e.get("visible"))), None)
+        # Provisional images are permitted, but are not current content.
+        content = next((e for e in paints if truth(e.get("visible")) and not truth(e.get("provisional"))
+                        and e.get("boot") != start.get("outgoing_boot")), None)
+        settled = next((e for e in paints if truth(e.get("sentinel")) and truth(e.get("visible"))
+                        and not truth(e.get("provisional"))), None)
+        if paints and not truth(paints[0].get("visible")):
+            counts["blank_first"] += 1
+        saw_visible = False
+        flashed = False
+        for paint in paints:
+            if settled and paint["t"] > settled["t"]:
+                break
+            visible = truth(paint.get("visible"))
+            flashed |= saw_visible and not visible
+            saw_visible |= visible
+        counts["transition_blank_flashes"] += int(flashed)
+        shown = screen.at(content["t"]) if content else None
+        for name, paint in (("provisional", provisional), ("content_drawn", content), ("settled", settled)):
+            if paint:
+                counts[name] += 1
+                values[name].append((paint["t"] - start["t"]) / 1e6)
+        if shown is not None:
+            counts["screen"] += 1
+            values["screen"].append((shown - start["t"]) / 1e6)
+        counts["matched"] += int(content is not None and settled is not None and shown is not None)
+    counts["valid"] = (len(starts) == 20 and len({e["id"] for e in starts}) == 20
+                       and all(counts[k] == 20 for k in ("matched", "content_drawn", "settled", "screen"))
+                       and counts["blank_first"] == counts["transition_blank_flashes"] == 0)
+    for name, samples in values.items():
+        for percentile_name, fraction in (("p50", .5), ("p95", .95)):
+            counts[f"{name}_{percentile_name}_ms"] = percentile(samples, fraction)
+    window = [e for e in events if starts and e.get("t", -1) >= starts[0]["t"]
+              and e.get("t", -1) <= max((end["t"] for end in ends.values()), default=-1)]
+    publishes = sum(e["e"] == "publish" for e in window)
+    updates = sum(e["e"] == "update" and e.get("rev") is None for e in window)
+    counts.update(kind=kind, publishes=publishes, publishes_per_event=publishes / max(1, len(starts)),
+                  view_updates=updates, view_updates_per_event=updates / max(1, len(starts)),
+                  frames=sum(e["e"] == "recv" for e in window), drawn_p50_ms=counts["content_drawn_p50_ms"], drawn_p95_ms=counts["content_drawn_p95_ms"],
+                  drawn_max_ms=max(values["content_drawn"]) if values["content_drawn"] else None,
+                  settled_drawn_p50_ms=counts["settled_p50_ms"], settled_drawn_p95_ms=counts["settled_p95_ms"])
+    return counts
+
+
+def core_keys(events, screen):
+    starts = [e for e in events if e["e"] == "key-start"]
+    ends = {e["id"] for e in events if e["e"] == "key-end"}
+    samples, promotion, normal, screens = [], [], [], []
+    run = starts[0].get("run") if starts else None
+    run_end = next((e["t"] for e in events if e["e"] == "key-run-end" and e.get("run") == run), None)
+    promotion_at = next((e["t"] for e in events if e["e"] == "core-promotion" and starts
+                         and starts[0]["t"] <= e["t"] <= (run_end or starts[0]["t"])), None)
+    for start in starts:
+        if start["id"] not in ends:
+            continue
+        draw = next((e for e in events if e["e"] == "paint" and start["t"] <= e["t"] <= (run_end or start["t"])
+                     and start["expected"] in e.get("text", "").replace("\n", "").replace(" ", "")), None)
+        if draw is not None:
+            samples.append((draw["t"] - start["t"]) / 1e6)
+            shown = screen.at(draw["t"])
+            if shown is not None:
+                screens.append((shown - start["t"]) / 1e6)
+            next_start = next((e["t"] for e in starts if e["t"] > start["t"]), draw["t"])
+            if promotion_at is not None and start["t"] <= promotion_at < next_start:
+                promotion.append(samples[-1])
+            else:
+                normal.append(samples[-1])
+    received = sum(e["e"] == "key" and bool(starts) and starts[0]["t"] <= e["t"] <= (run_end or -1) for e in events)
+    return dict(emitted=len(starts), received=received, matched=len(samples),
+                valid=run_end is not None and len(starts) == len(ends) == len(samples) == received == 100
+                    and len({e["id"] for e in starts}) == 100 and len(screens) == 100,
+                total_p50_ms=percentile(normal, .5), total_p95_ms=percentile(normal, .95),
+                promotion_ms=promotion, screen_matched=len(screens),
+                screen_p50_ms=percentile(screens, .5), screen_p95_ms=percentile(screens, .95))
+
+
+def validate_core(metrics_path, phases_path, baseline_out=None, baseline_path=None):
+    events = [json.loads(line) for line in Path(metrics_path).read_text().splitlines() if line.strip()]
+    phases = [json.loads(line) for line in Path(phases_path).read_text().splitlines() if line.strip()]
+    screen = Screen(events)
+    report = {kind: core_switches(events, kind, screen) for kind in ("tabs", "spaces")
+              if any(p["name"] == kind for p in phases)}
+    # Key IDs include the run ID, so independent workloads cannot consume each other's echoes.
+    runs = list(dict.fromkeys(e["run"] for e in events if e["e"] == "key-start"))
+    expected_key_runs = sum(p["name"] in ("keys", "keys-under-load") for p in phases)
+    if len(runs) != expected_key_runs:
+        raise ValueError("Missing key workload: baseline rejected")
+    key_phases = [p["name"] for p in phases if p["name"] in ("keys", "keys-under-load")]
+    for phase_name, run in zip(key_phases, runs):
+        subset = [e for e in events if e["e"] not in ("key-start", "key-end") or e.get("run") == run]
+        report[phase_name] = core_keys(subset, screen)
+    received = sum(int(e["bytes"]) for e in events if e["e"] == "pty-received")
+    drained = sum(int(e["bytes"]) for e in events if e["e"] == "pty-drained")
+    generations = {}
+    for event in events:
+        if event["e"] in ("pty-received", "pty-drained"):
+            record = generations.setdefault(event.get("generation", "unknown"), [0, 0])
+            record[event["e"] == "pty-drained"] += int(event["bytes"])
+    report["pty"] = dict(pty_bytes_received_stream=received, pty_bytes_drained=drained,
+                         valid=received > 0 and received == drained and all(a == b for a, b in generations.values()) and "unknown" not in generations,
+                         generations={key: dict(received=a, drained=b) for key, (a, b) in generations.items()})
+    print(json.dumps(report, indent=2))
+    if not all(item["valid"] for item in report.values()):
+        raise ValueError("Incomplete or invalid core measurement; baseline rejected")
+    metadata = json.loads(Path(metrics_path).with_name("metadata.json").read_text())
+    if metadata.get("schema_version") != 2 or metadata.get("mode") not in ("active", "observer", "promotion"):
+        raise ValueError("Core baseline metadata requires schema_version=2 and an explicit mode")
+    if metadata["mode"] == "promotion":
+        for phase_name, run in zip(key_phases, runs):
+            starts = [e["t"] for e in events if e["e"] == "key-start" and e.get("run") == run]
+            end = next((e["t"] for e in events if e["e"] == "key-run-end" and e.get("run") == run), -1)
+            promoted = any(e["e"] == "span" and e.get("name") == "core-attach"
+                           and min(starts) <= e["t"] <= end and "result=ok" in e.get("detail", "")
+                           and "observe=false" in e.get("detail", "") for e in events)
+            if len(report[phase_name]["promotion_ms"]) != 1 or not promoted:
+                raise ValueError(f"{phase_name}: promotion was not observed; baseline rejected")
+    for kind in ("tabs", "spaces"):
+        starts = [e["t"] for e in events if e["e"] == "gesture-start" and e.get("kind") == kind]
+        ends = [e["t"] for e in events if e["e"] == "gesture-end" and e.get("kind") == kind]
+        if kind in report:
+            wanted = "observe=false" if metadata["mode"] == "active" else "observe=true"
+            attaches = [e for e in events if e["e"] == "span" and e.get("name") == "core-attach"
+                        and starts and ends and min(starts) <= e["t"] <= max(ends)
+                        and "result=ok" in e.get("detail", "")]
+            if not attaches or any(wanted not in e.get("detail", "") for e in attaches):
+                raise ValueError(f"{kind}: effective attach mode mismatch; baseline rejected")
+            report[kind]["mode"] = metadata["mode"]
+    if baseline_path:
+        baseline = json.loads(Path(baseline_path).read_text())
+        compatible(metadata, baseline["metadata"],
+                   ("schema_version", "mode", "window", "workloads", "load_processes", "keys_under_load_workers",
+                    "hc_version", "stream_seconds", "render_config"), report, baseline["measurements"])
+        ratios = {name: {metric: value / old for metric, value in row.items()
+                         if metric.endswith("_ms") and isinstance(value, (int, float))
+                         and isinstance(old := baseline["measurements"][name].get(metric), (int, float)) and old > 0}
+                  for name, row in report.items()}
+        print(json.dumps(dict(baseline_ratios=ratios), indent=2))
+    if baseline_out:
+        compatible(metadata, metadata,
+                   ("schema_version", "mode", "window", "workloads", "load_processes", "keys_under_load_workers",
+                    "hc_version", "stream_seconds", "render_config", "commit", "checkout_sha256"), report, report)
+        record = dict(metadata=metadata, measurements=report)
+        if any(e["e"] == "start" for e in events):
+            record["pipeline"] = e2e_summary(metrics_path, phases_path)
+        resources = Path(metrics_path).with_name("resources-summary.json")
+        if resources.exists():
+            record["resources"] = json.loads(resources.read_text())
+        Path(baseline_out).write_text(json.dumps(record, indent=2) + "\n")
+    return report
+
+
 def e2e_summary(metrics_path, phases_path):
     events = [json.loads(line) for line in Path(metrics_path).read_text().splitlines() if line.strip()]
     start = next(e for e in events if e["e"] == "start")
@@ -299,6 +466,7 @@ def e2e_summary(metrics_path, phases_path):
         if event["e"] == "recv":
             received.setdefault((event["boot"], event["proj"], event["rev"]), event)
     summaries = []
+    key_runs = iter(dict.fromkeys(e["run"] for e in events if e["e"] == "key-start"))
     for phase in phases:
         lo, hi = ns(phase["start_ms"]), ns(phase["end_ms"])
         seconds = max(1e-9, (hi - lo) / 1e9)
@@ -321,8 +489,21 @@ def e2e_summary(metrics_path, phases_path):
             if (on_screen := screen.at(event["t"])) is not None:
                 shown.append((on_screen - received[key]["t"]) / 1e6)
         busy = sum(e["dur"] for e in updates) + sum(e["dur"] for e in draws)
+        spans_by_name = {}
+        for event in inside:
+            if event["e"] == "span":
+                spans_by_name.setdefault(event["name"], []).append(event["dur"] / 1e6)
+        spans = {
+            name: {
+                "count": len(durs),
+                "p50_ms": percentile(durs, 0.5),
+                "p95_ms": percentile(durs, 0.95),
+                "max_ms": max(durs),
+            }
+            for name, durs in sorted(spans_by_name.items())
+        }
         last = recv[-1] if recv else None
-        summaries.append({
+        summary = {
             "phase": phase["name"],
             "seconds": round(seconds, 2),
             "grid": f"{last['cols']}x{last['rows']}" if last else None,
@@ -357,7 +538,23 @@ def e2e_summary(metrics_path, phases_path):
             "mouse": mouse_events(events, lo, hi, screen),
             "last_frame_drawn": bool(last) and (last["boot"], last["proj"], last["rev"]) in
                                 {(e["boot"], e["proj"], e["rev"]) for e in events if e["e"] == "draw"},
-        })
+        }
+        if any(e["e"] == "gesture-start" and e.get("kind") == phase["name"] and e.get("backend") != "tui" for e in events):
+            summary["mouse"] = core_switches(events, phase["name"], screen)
+        if phase["name"] in ("keys", "keys-under-load"):
+            run = next(key_runs, None)
+            if run is not None:
+                subset = [e for e in events if e["e"] not in ("key-start", "key-end") or e.get("run") == run]
+                summary["core_keys"] = core_keys(subset, screen)
+        composition = [e for e in inside if e["e"] == "core-compose"]
+        if composition:
+            summary["composed_surfaces_per_second"] = len(composition) / seconds
+            for name in ("dirty_rows_composed", "surface_bytes_rendered"):
+                summary[name] = sum(int(e[name]) for e in composition)
+        summary["core_presentation_cpu_ms"] = sum(int(e["nanos"]) for e in inside if e["e"] == "core-cpu") / 1e6
+        if spans:
+            summary["spans"] = spans
+        summaries.append(summary)
     return summaries
 
 
@@ -441,11 +638,14 @@ def mouse_events(events, lo, hi, screen):
     view_updates = sum(1 for e in inside if e["e"] == "update" and e.get("rev") is None)
     recvs = [e for e in inside if e["e"] == "recv"]
     all_recvs = [e for e in events if e["e"] == "recv"]
+    recv_by_key = {key(e): e for e in all_recvs}
     draws = [e for e in events if e["e"] == "draw"]
     kind = mice[0]["kind"]
     size = lambda e: (e["cols"], e["rows"])
     resizes = [e for e in events if e["e"] == "resize"]
     samples, shown, parts = [], [], []
+    blank_first, content_samples, settled_samples = 0, [], []
+    is_switch = kind in ("tabs", "spaces")
     for index, event in enumerate(mice):
         limit = mice[index + 1]["t"] if index + 1 < len(mice) else end
         if kind == "select":
@@ -454,16 +654,53 @@ def mouse_events(events, lo, hi, screen):
             if kind == "resize":
                 before = next((e for e in reversed(all_recvs) if e["t"] <= event["t"]), None)
                 match = lambda e: before is None or size(e) != size(before)
-            elif kind == "tabs":
+            elif is_switch:
                 match = lambda e: not e["patch"]
             else:
                 match = lambda e: True
             frame = next((e for e in recvs if event["t"] < e["t"] < limit and match(e)), None)
-            drawn = frame and next((e for e in draws if key(e) == key(frame) and e["t"] >= frame["t"]), None)
+            if not frame:
+                drawn = None
+            elif is_switch:
+                drawn = next((e for e in draws if e["boot"] == frame["boot"] and frame["t"] <= e["t"] < limit), None)
+            elif kind == "resize":
+                drawn = next(
+                    (e for e in draws
+                     if frame["t"] <= e["t"] < limit and key(e) in recv_by_key and size(recv_by_key[key(e)]) == size(frame)),
+                    None,
+                )
+            else:
+                drawn = next((e for e in draws if key(e) == key(frame) and e["t"] >= frame["t"]), None)
             sent = kind == "resize" and next((e for e in resizes if event["t"] <= e["t"] < limit), None)
             if drawn and sent and sent["t"] <= frame["t"]:
                 parts.append({"send": (sent["t"] - event["t_event"]) / 1e6, "herdr": (frame["t"] - sent["t"]) / 1e6,
                               "render": (drawn["t"] - frame["t"]) / 1e6})
+            if is_switch and drawn and frame:
+                new_boot = frame["boot"]
+                first_nonzero = next(
+                    (e for e in recvs if event["t"] < e["t"] < limit and e["boot"] == new_boot and e["bytes"] > 0),
+                    None,
+                )
+                drawn_recv = recv_by_key.get(key(drawn), {})
+                if frame["bytes"] == 0 and drawn_recv.get("bytes", 0) == 0 and (
+                    first_nonzero is None or drawn["rev"] < first_nonzero["rev"]
+                ):
+                    blank_first += 1
+                    content_drawn = first_nonzero and next(
+                        (e for e in draws
+                         if e["boot"] == new_boot and first_nonzero["t"] <= e["t"] < limit and e["rev"] >= first_nonzero["rev"]),
+                        None,
+                    )
+                else:
+                    content_drawn = drawn
+                if content_drawn:
+                    content_samples.append((content_drawn["t"] - event["t_event"]) / 1e6)
+                settled_drawn = next(
+                    (e for e in reversed(draws) if event["t"] < e["t"] < limit and e["boot"] == new_boot),
+                    None,
+                )
+                if settled_drawn:
+                    settled_samples.append((settled_drawn["t"] - event["t_event"]) / 1e6)
         if drawn:
             samples.append((drawn["t"] - event["t_event"]) / 1e6)
             if (on_screen := screen.at(drawn["t"])) is not None:
@@ -473,7 +710,7 @@ def mouse_events(events, lo, hi, screen):
         values = [sample[part] for sample in parts]
         split[f"{part}_p50_ms"] = percentile(values, 0.5)
         split[f"{part}_p95_ms"] = percentile(values, 0.95)
-    return {
+    result = {
         "split": split if parts else None,
         "kind": kind,
         "events": len(mice),
@@ -489,6 +726,16 @@ def mouse_events(events, lo, hi, screen):
         "screen_p50_ms": percentile(shown, 0.5),
         "screen_p95_ms": percentile(shown, 0.95),
     }
+    if is_switch:
+        result.update({
+            "blank_first": blank_first,
+            "content_drawn_p50_ms": percentile(content_samples, 0.5),
+            "content_drawn_p95_ms": percentile(content_samples, 0.95),
+            "content_drawn_max_ms": max(content_samples) if content_samples else None,
+            "settled_drawn_p50_ms": percentile(settled_samples, 0.5),
+            "settled_drawn_p95_ms": percentile(settled_samples, 0.95),
+        })
+    return result
 
 
 def e2e_report(metrics_path, phases_path, baseline_path, json_path):
@@ -570,6 +817,33 @@ def e2e_report(metrics_path, phases_path, baseline_path, json_path):
             table(["phase", "send p50", "p95", "herdr p50", "p95", "render p50", "p95"],
                   [[s["phase"]] + [fmt(s["mouse"]["split"][f"{part}_{p}_ms"]) for part in ("send", "herdr", "render")
                                    for p in ("p50", "p95")] for s in split])
+        switches = [
+            s for s in moused
+            if s["mouse"].get("kind") in ("tabs", "spaces")
+            and (s["mouse"].get("blank_first", 0) > 0
+                 or s["mouse"].get("content_drawn_p50_ms") != s["mouse"].get("drawn_p50_ms"))
+        ]
+        if switches:
+            print()
+            print("Switch details, ms: blank first = switches whose first frame carried 0 terminal bytes,")
+            print("content = event to first non-empty draw, settled = event to last draw for new boot")
+            table(
+                ["phase", "blank first", "content p50", "p95", "settled p50", "p95"],
+                [[s["phase"], s["mouse"].get("blank_first", 0),
+                  fmt(s["mouse"].get("content_drawn_p50_ms")), fmt(s["mouse"].get("content_drawn_p95_ms")),
+                  fmt(s["mouse"].get("settled_drawn_p50_ms")), fmt(s["mouse"].get("settled_drawn_p95_ms"))]
+                 for s in switches],
+            )
+    spanned = [s for s in summaries if s.get("spans")]
+    if spanned:
+        print()
+        print("Spans by phase, ms:")
+        rows = []
+        for s in spanned:
+            for name, stats in s["spans"].items():
+                rows.append([s["phase"], name, stats["count"],
+                             fmt(stats["p50_ms"]), fmt(stats["p95_ms"]), fmt(stats["max_ms"])])
+        table(["phase", "span", "count", "p50 ms", "p95 ms", "max ms"], rows)
     for summary in summaries:
         if summary["frames"] and not summary["last_frame_drawn"]:
             print(f"WARNING: {summary['phase']}: the last frame received was never drawn")
@@ -590,6 +864,11 @@ def main():
     bench = commands.add_parser("bench")
     bench.add_argument("results")
     bench.add_argument("--baseline")
+    validate = commands.add_parser("validate-core")
+    validate.add_argument("metrics")
+    validate.add_argument("phases")
+    validate.add_argument("--baseline-out")
+    validate.add_argument("--baseline")
     core_bench = commands.add_parser("core-bench")
     core_bench.add_argument("results")
     core_bench.add_argument("--baseline")
@@ -610,6 +889,8 @@ def main():
         files_report(args.results, args.baseline)
     elif args.command == "bench":
         bench_report(args.results, args.baseline)
+    elif args.command == "validate-core":
+        validate_core(args.metrics, args.phases, args.baseline_out, args.baseline)
     elif args.command == "core-bench":
         core_bench_report(args.results, args.baseline)
     else:

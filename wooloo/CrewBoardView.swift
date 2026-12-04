@@ -27,103 +27,189 @@ final class CrewBoardModel: ObservableObject {
     @Published private(set) var lastRead: Date?
     @Published private(set) var message: String?
     @Published private(set) var crew: String?
-    private var watcher: WorkspaceFileWatcher?
-    private var watchedDirectories: Set<String> = []
-    private var watchedFiles: Set<String> = []
+
+    private final class Root {
+        var watcher: WorkspaceFileWatcher?
+        var files: Set<String> = []
+        var directories: Set<String> = []
+        var board: CrewReply?
+        var inspect: CrewReply?
+        var revision = 0
+    }
+    private var roots: [String: Root] = [:]
+    private var aliases: [String: String] = [:]
     private var read: (() async throws -> CrewReply)?
     private var pending: Task<Void, Never>?
     private var again = false
     private var generation = 0
-
+    private var activeRoot: String?
     private(set) var identity: [String]?
 
+    private func key(_ identity: [String]?) -> String? {
+        guard let path = identity?.last else { return nil }
+        let pathKey = WorkspaceFileWatcher.canonicalPath(path)
+        return aliases[pathKey] ?? pathKey
+    }
+
     func start(identity: [String]? = nil, read: @escaping () async throws -> CrewReply) {
-        stop()
+        generation += 1
+        pending?.cancel()
+        pending = nil
+        again = false
         self.identity = identity
+        activeRoot = key(identity)
+        self.read = read
         board = nil
         lastRead = nil
         message = nil
         crew = nil
-        self.read = read
-        refresh()
+        if let key = key(identity), let cached = roots[key]?.board {
+            publish(cached)
+        } else {
+            refresh()
+        }
     }
 
     func stop() {
         generation += 1
         pending?.cancel()
         pending = nil
-        again = false
         read = nil
-        watcher?.stop()
-        watcher = nil
-        watchedDirectories = []
-        watchedFiles = []
+        activeRoot = nil
+        again = false
+        for root in roots.values { root.watcher?.stop() }
+        roots = [:]
+        aliases = [:]
+    }
+
+    /// Resolve the existing ancestor too: Foundation can spell a missing /private path as
+    /// /tmp or /var, whereas FSEvents always uses the filesystem's canonical spelling.
+    private func canonicalFile(_ path: String) -> String {
+        var ancestor = path
+        var missing: [String] = []
+        while ancestor != "/" && !FileManager.default.fileExists(atPath: ancestor) {
+            missing.append((ancestor as NSString).lastPathComponent)
+            ancestor = (ancestor as NSString).deletingLastPathComponent
+        }
+        return missing.reversed().reduce(WorkspaceFileWatcher.canonicalPath(ancestor)) {
+            ($0 as NSString).appendingPathComponent($1)
+        }
+    }
+
+    /// Board and roster share canonical roots and continuous coverage, including worktrees.
+    /// Installing SinceNow coverage always requires a second read to close the initial gap.
+    private func cover(_ reply: CrewReply, requested: [String]?) -> (Root, Bool) {
+        let rootPath = WorkspaceFileWatcher.canonicalPath(reply.root)
+        if let path = requested?.last { aliases[WorkspaceFileWatcher.canonicalPath(path)] = rootPath }
+        let root = roots[rootPath] ?? Root()
+        roots[rootPath] = root
+        let manifest = canonicalFile((rootPath as NSString).appendingPathComponent(".herdr/crew.toml"))
+        var files = Set([manifest])
+        if let path = reply.board?.watchPath ?? reply.board?.path { files.insert(canonicalFile(path)) }
+        // An inspect response has no board; preserve the board's existing coverage.
+        if reply.board == nil || (reply.board?.state == .invalid && reply.board?.watchPath == nil && reply.board?.path == nil) {
+            files.formUnion(root.files)
+        }
+        let directories = Set(files.map { file in
+            var directory = URL(fileURLWithPath: file).deletingLastPathComponent()
+            while directory.path != rootPath && directory.path != "/"
+                    && !FileManager.default.fileExists(atPath: directory.path) {
+                directory.deleteLastPathComponent()
+            }
+            return directory.path
+        })
+        guard root.watcher == nil || root.files != files || root.directories != directories else { return (root, false) }
+        let replacingCoverage = root.watcher != nil
+        root.watcher?.stop()
+        root.files = files
+        root.directories = directories
+        root.board = nil
+        root.inspect = nil
+        root.revision += 1
+        let caseSensitive = (try? URL(fileURLWithPath: rootPath).resourceValues(forKeys: [.volumeSupportsCaseSensitiveNamesKey]).volumeSupportsCaseSensitiveNames) == true
+        root.watcher = WorkspaceFileWatcher(paths: Array(directories)) { [weak self, weak root] events in
+            guard let self, let root else { return }
+            let options: String.CompareOptions = caseSensitive ? [] : [.caseInsensitive]
+            guard events.contains(where: { event in
+                event.requiresRescan || root.files.contains { path in
+                    path.compare(event.path, options: options) == .orderedSame ||
+                        path.range(of: event.path + "/", options: options.union(.anchored)) != nil
+                }
+            }) else { return }
+            root.revision += 1
+            root.board = nil
+            root.inspect = nil
+            if events.contains(where: { event in
+                event.requiresRescan || manifest.compare(event.path, options: options) == .orderedSame ||
+                    manifest.range(of: event.path + "/", options: options.union(.anchored)) != nil
+            }) { self.manifestVersion += 1 }
+            if self.activeRoot == rootPath { self.refresh() }
+        }
+        if replacingCoverage { manifestVersion += 1 }
+        return (root, root.watcher != nil)
+    }
+
+    func inspect(identity: [String], read: () async throws -> CrewReply) async throws -> CrewReply {
+        try await Task.sleep(for: .milliseconds(75))
+        try Task.checkCancellation()
+        if let key = key(identity), let root = roots[key], root.watcher != nil, let cached = root.inspect { return cached }
+        while true {
+            let coverage = roots.filter { $0.value.watcher != nil }.mapValues { $0.revision }
+            let result = try await read()
+            try Task.checkCancellation()
+            let (root, changed) = cover(result, requested: identity)
+            let previous = coverage[WorkspaceFileWatcher.canonicalPath(result.root)]
+            if changed || (root.watcher != nil && previous != root.revision) { continue }
+            if root.watcher != nil { root.inspect = result }
+            return result
+        }
     }
 
     func refresh() {
         guard let read else { return }
         if pending != nil { again = true; return }
         let token = generation
+        let requested = identity
         pending = Task { [self] in
-            repeat {
-                again = false
-                do {
+            defer { if generation == token { pending = nil } }
+            do {
+                try await Task.sleep(for: .milliseconds(75))
+                repeat {
+                    again = false
+                    let coverage = roots.filter { $0.value.watcher != nil }.mapValues { $0.revision }
                     let result = try await read()
+                    try Task.checkCancellation()
                     guard generation == token else { return }
-                    guard let incoming = result.board else { throw WorkspaceFileError.message("Missing board response.") }
-                    crew = result.crew
-                    let manifest = URL(fileURLWithPath: result.root).appendingPathComponent(".herdr/crew.toml").path
-                    let files = Set([manifest, incoming.watchPath ?? incoming.path ?? board?.path].compactMap { $0 })
-                    if watchedFiles != files { again = true }
-                    watchedFiles = files
-                    // Watch the nearest existing parents, including when .herdr or a custom
-                    // board directory has not been created. Narrow the stream as they appear.
-                    let directories = Set(watchedFiles.map { file in
-                        var directory = URL(fileURLWithPath: file).deletingLastPathComponent()
-                        while directory.path != result.root && directory.path != "/"
-                                && !FileManager.default.fileExists(atPath: directory.path) {
-                            directory.deleteLastPathComponent()
-                        }
-                        return directory.path
-                    })
-                    if watchedDirectories != directories || watcher == nil {
-                        let caseSensitive = (try? URL(fileURLWithPath: result.root).resourceValues(forKeys: [.volumeSupportsCaseSensitiveNamesKey]).volumeSupportsCaseSensitiveNames) == true
-                        watcher = WorkspaceFileWatcher(paths: Array(directories)) { [weak self] events in
-                            guard let self else { return }
-                            if events.contains(where: { event in
-                                event.requiresRescan || manifest.compare(event.path, options: caseSensitive ? [] : [.caseInsensitive]) == .orderedSame
-                                    || manifest.hasPrefix(event.path + "/")
-                            }) { manifestVersion &+= 1 }
-                            if events.contains(where: { event in
-                                event.requiresRescan || self.watchedFiles.contains { path in
-                                    let options: String.CompareOptions = caseSensitive ? [] : [.caseInsensitive]
-                                    return path.compare(event.path, options: options) == .orderedSame
-                                        || path.range(of: event.path + "/", options: options.union(.anchored)) != nil
-                                }
-                            }) { refresh() }
-                        }
-                        watchedDirectories = directories
-                        // Close the gap between the initial read and installing the directory stream.
-                        again = watcher != nil
-                    }
-                    message = nil
-                    if incoming.state == .invalid {
-                        message = incoming.error ?? "Invalid board."
-                        if board?.state != .ready || (incoming.path != nil && incoming.path != board?.path) {
-                            board = nil
-                            lastRead = nil
-                        }
-                    } else {
-                        board = incoming
-                        lastRead = incoming.state == .ready ? Date() : nil
-                    }
-                    if watcher == nil { message = [message, "Automatic refresh unavailable."].compactMap { $0 }.joined(separator: " ") }
-                } catch {
-                    guard generation == token else { return }
-                    message = error.localizedDescription
-                }
-            } while again
-            pending = nil
+                    guard result.board != nil else { throw WorkspaceFileError.message("Missing board response.") }
+                    let (root, changed) = cover(result, requested: requested)
+                    let rootKey = WorkspaceFileWatcher.canonicalPath(result.root)
+                    let previous = coverage[rootKey]
+                    activeRoot = rootKey
+                    again = again || changed || (root.watcher != nil && previous != root.revision)
+                    // Only cache reads made entirely under unchanged, live coverage.
+                    if !again, root.watcher != nil { root.board = result }
+                    publish(result)
+                } while again
+            } catch {
+                guard generation == token, !Task.isCancelled else { return }
+                message = error.localizedDescription
+            }
+        }
+    }
+
+    private func publish(_ result: CrewReply) {
+        guard let incoming = result.board else { return }
+        crew = result.crew
+        message = nil
+        if incoming.state == .invalid {
+            message = incoming.error ?? "Invalid board."
+            if board?.state != .ready || (incoming.path != nil && incoming.path != board?.path) {
+                board = nil
+                lastRead = nil
+            }
+        } else {
+            board = incoming
+            lastRead = incoming.state == .ready ? Date() : nil
         }
     }
 }

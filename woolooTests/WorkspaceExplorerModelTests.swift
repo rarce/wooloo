@@ -1,3 +1,4 @@
+import os
 import XCTest
 import SwiftUI
 @testable import wooloo
@@ -15,7 +16,7 @@ final class WorkspaceExplorerModelTests: XCTestCase {
     /// The general pasteboard as the fake effects see it.
     private var pasteboardCount = 0
     private var pasteboardFiles: [String] = []
-    private var savedTrash: ((URL) throws -> URL)?
+    private var savedTrash: (@Sendable (URL) throws -> URL)?
 
     override func setUp() async throws {
         sandbox = try WorkspaceGitSandbox()
@@ -258,7 +259,7 @@ final class WorkspaceExplorerModelTests: XCTestCase {
         let repository = try await WorkspaceFiles.blocking(at: linked) { try WorkspaceFiles.repository(at: linked) }
         XCTAssertTrue(repository.branches.contains { $0.name == "external-branch" })
         try sandbox.write(["a.txt": "linked edit\n"], in: "linked")
-        try await waitUntil("Linked worktree edit appears") { model.listing?.changes.first?.stageState == .none }
+        try await waitUntil("Linked worktree edit appears") { model.listing?.changes.first?.stageState == WorkspaceFileChange.StageState.none }
         try await externalGit(["add", "a.txt"], at: linked)
         try await waitUntil("Private worktree index appears") { model.listing?.changes.first?.stageState == .all }
     }
@@ -383,14 +384,13 @@ final class WorkspaceExplorerModelTests: XCTestCase {
         let newRelease = DispatchSemaphore(value: 0)
         let previous = repo!
         let next = sandbox.location("other")
-        let lock = NSLock()
-        var newReads = 0
+        let newReads = OSAllocatedUnfairLock(initialState: 0)
         model.readListing = { location in
             if location.identity == previous.identity {
                 oldStarted.fulfill()
                 oldRelease.wait()
             } else {
-                let first = lock.withLock { newReads += 1; return newReads == 1 }
+                let first = newReads.withLock { $0 += 1; return $0 == 1 }
                 if first {
                     newStarted.fulfill()
                     newRelease.wait()
@@ -404,7 +404,7 @@ final class WorkspaceExplorerModelTests: XCTestCase {
         await fulfillment(of: [newStarted], timeout: 3)
         // A broken implementation may still serialize both locations. Release both gates in that
         // case so the regression reports its failed expectation instead of hanging during cleanup.
-        if lock.withLock({ newReads == 0 }) { newRelease.signal() }
+        if newReads.withLock({ $0 == 0 }) { newRelease.signal() }
         oldRelease.signal()
         await oldTask?.value
         let refresh = model.loadListing(at: next)
@@ -414,7 +414,7 @@ final class WorkspaceExplorerModelTests: XCTestCase {
         await refresh?.value
         XCTAssertEqual(model.listedIdentity, next.identity)
         XCTAssertEqual(model.listing?.files, ["other.txt"])
-        XCTAssertEqual(lock.withLock { newReads }, 2, "One current load and one coalesced follow-up")
+        XCTAssertEqual(newReads.withLock { $0 }, 2, "One current load and one coalesced follow-up")
         XCTAssertEqual(model.listingVersion, 2, "The obsolete result must not publish")
     }
 
@@ -484,6 +484,19 @@ final class WorkspaceExplorerModelTests: XCTestCase {
         XCTAssertEqual(model.listingVersion, 2)
     }
 
+    func testCachedListingPublicationDoesNotReloadGit() async throws {
+        let cache = WorkspaceListingCache()
+        model = WorkspaceExplorerModel(listingCache: cache)
+        await model.loadListing(at: repo, useCached: true)?.value
+        let gitToken = model.gitReloadToken
+        let version = model.listingVersion
+        XCTAssertNil(model.loadListing(at: repo, useCached: true))
+        XCTAssertEqual(model.gitReloadToken, gitToken)
+        XCTAssertGreaterThan(model.listingVersion, version)
+        await model.loadListing(at: repo)?.value
+        XCTAssertEqual(model.gitReloadToken, gitToken + 1)
+    }
+
     func testRevisitingRemoteSpaceRestoresFilesAndChangesWithoutReading() async throws {
         let cache = WorkspaceListingCache()
         let remote = WorkspaceFileLocation(machine: HerdrMachineProfile(id: "build", label: "Build", target: "build",
@@ -495,7 +508,7 @@ final class WorkspaceExplorerModelTests: XCTestCase {
             return WorkspaceFileListing(files: [change.path], changes: [change], hasGit: true, totalFiles: 1)
         }
         await model.loadListing(at: remote, useCached: true)?.value
-        model.readListing = WorkspaceFiles.listing
+        model.readListing = { try WorkspaceFiles.listing(at: $0) }
         await model.loadListing(at: repo, useCached: true)?.value
         XCTAssertTrue(model.listing?.files.contains("a.txt") == true, "The local Space has the same root and ID")
 
@@ -533,11 +546,10 @@ final class WorkspaceExplorerModelTests: XCTestCase {
         let started = expectation(description: "Slow read started")
         let release = DispatchSemaphore(value: 0)
         let reading = repo!
-        let lock = NSLock()
-        var reads = 0
+        let reads = OSAllocatedUnfairLock(initialState: 0)
         model.readListing = { location in
             // Only the first read of the new Space is slow; the refresh's follow-up read is not.
-            if location.identity == next.identity, lock.withLock({ reads += 1; return reads == 1 }) {
+            if location.identity == next.identity, reads.withLock({ $0 += 1; return $0 == 1 }) {
                 started.fulfill()
                 release.wait()
             }
@@ -575,7 +587,7 @@ final class WorkspaceExplorerModelTests: XCTestCase {
         XCTAssertFalse(model.isLoading, "Trying again keeps the error rather than a spinner")
         guard case .error = model.shown(for: other) else { return XCTFail("The error stays while trying again") }
         await retry?.value
-        model.readListing = WorkspaceFiles.listing
+        model.readListing = { try WorkspaceFiles.listing(at: $0) }
         await load(other)
         guard case .listing = model.shown(for: other) else { return XCTFail("A listing replaces the error") }
         XCTAssertNil(model.error)

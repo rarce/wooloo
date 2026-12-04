@@ -147,7 +147,7 @@ final class CoreConnectionTests: XCTestCase {
         try connection.open()
         defer { connection.close() }
         let attached = try connection.call("terminal.attach", ["terminal": "t1", "cols": 80, "rows": 24],
-                                           as: CoreAttachResult.self)
+                                           as: CoreAttachResult.self, presentation: true)
         server.send(Data("replay ".utf8), on: attached.channel)
         server.sendResize(cols: 100, rows: 30, on: attached.channel)
         server.send(Data("screen".utf8), on: attached.channel)
@@ -168,6 +168,7 @@ final class CoreConnectionTests: XCTestCase {
             order.append(String(decoding: data, as: UTF8.self))
             if received.count == 17 { more.fulfill() }
         }, onClose: {}, onResize: { order.append("\($0)x\($1)") })
+        XCTAssertEqual(connection.presentationBytesReceived, 13)
         XCTAssertEqual(order, ["replay ", "100x30", "screen"], "A resize applies between the bytes around it")
         let deadline = Date().addingTimeInterval(5)
         while (server.credits[attached.channel] ?? 0) < 13, Date() < deadline { usleep(10_000) }
@@ -175,6 +176,7 @@ final class CoreConnectionTests: XCTestCase {
         server.send(Data(" new".utf8), on: attached.channel)
         wait(for: [more], timeout: 5)
         XCTAssertEqual(String(decoding: received, as: UTF8.self), "replay screen new")
+        XCTAssertEqual(connection.presentationBytesReceived, received.count)
 
         let early = try connection.call("terminal.attach", ["terminal": "t1", "cols": 80, "rows": 24],
                                         as: CoreAttachResult.self)
@@ -1193,5 +1195,43 @@ private extension Data {
     func decodedResult() throws {
         struct Empty: Decodable {}
         _ = try CoreConnection.result(Empty.self, from: self)
+    }
+}
+
+extension CoreConnectionTests {
+    func testClosedGenerationCannotWriteInputCreditOrAutomaticReplies() throws {
+        let core = FakeCore()
+        core.terminals = [CoreTerminal(address: "t1")]
+        let server = core.connect()
+        let connection = CoreConnection(transport: server)
+        try connection.open()
+        defer { connection.close() }
+        let attached = try connection.call("terminal.attach", ["terminal": "t1"], as: CoreAttachResult.self)
+        let generation = try XCTUnwrap(connection.channelGeneration(attached.channel))
+        connection.discard(channel: attached.channel)
+        for kind: CoreFrameKind in [.data, .credit, .automaticInput] {
+            XCTAssertThrowsError(try connection.send(CoreFrame(channel: attached.channel, kind: kind, payload: Data([1])), ifActiveGeneration: generation))
+        }
+        XCTAssertFalse(server.recordedFrames().contains { $0.channel == attached.channel && $0.kind != .close })
+    }
+
+    func testAuxiliaryEventSubscriptionClosePreservesMainNotifications() throws {
+        let core = FakeCore()
+        let server = core.connect()
+        let connection = CoreConnection(transport: server)
+        try connection.open()
+        defer { connection.close() }
+        let main = try connection.call("events.subscribe", as: CoreSubscribeResult.self)
+        let channel = try XCTUnwrap(main.channel)
+        let received = expectation(description: "main receives restart after auxiliary close")
+        connection.route(channel: channel, onData: { data in
+            var lines = CoreEventLines()
+            if lines.append(data).contains(where: { $0.type == "restarted" }) { received.fulfill() }
+        }, onClose: {})
+        let auxiliary = try connection.call("events.subscribe", as: CoreSubscribeResult.self)
+        connection.discard(channel: try XCTUnwrap(auxiliary.channel))
+        server.emit(type: "restarted", terminal: "t1")
+        wait(for: [received], timeout: 2)
+        XCTAssertFalse(server.recordedFrames().contains { $0.channel == channel && $0.kind == .close })
     }
 }

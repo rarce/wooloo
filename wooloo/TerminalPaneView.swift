@@ -129,6 +129,7 @@ struct TerminalGrid {
 /// Core Text's glyphs for pieces of row text, so text shown before (after a tab switch, a
 /// resize or a split drag) is not shaped again. Shaping depends only on the text and its bold
 /// and italic ranges, never on colors or the theme.
+@MainActor
 final class TerminalShapeCache {
     struct Key: Hashable {
         /// UTF-16, as Core Text indexes it.
@@ -615,6 +616,7 @@ struct TerminalPaneView: NSViewRepresentable {
     }
 
     /// Theme colors resolved once per grid instead of once per cell.
+    @MainActor
     struct TerminalPalette {
         let theme: WoolooTheme
         private var foregrounds: [UInt32: CGColor] = [:]
@@ -1173,7 +1175,8 @@ final class HerdrTerminalTextView: NSTextView {
     var theme = WoolooTheme.named(WoolooTheme.fallbackID)!
     var surfaceFeed: HerdrSurfaceFeed?
     var onPresentSurface: ((HerdrSurface) -> Void)?
-    private var keyWindowObserver: NSObjectProtocol?
+    // Installed on the main actor; deinit only removes this thread-safe notification token.
+    private nonisolated(unsafe) var keyWindowObserver: NSObjectProtocol?
     /// With metrics on, records the screen's refreshes so a draw's time on screen can be estimated.
     private let vsyncRecorder = TerminalVsyncRecorder()
     private var lastPresentedAgentRevision: (bootID: String, revision: UInt64)?
@@ -1363,19 +1366,30 @@ final class HerdrTerminalTextView: NSTextView {
         return NSImage(cgImage: cgImage, size: NSSize(width: graphic.key.width, height: graphic.key.height))
     }
 
+    /// Opt-in diagnostic observer, also used by offscreen rendering tests.
+    var onPaint: (([String: String]) -> Void)?
+
     override func draw(_ dirtyRect: NSRect) {
+        let paintStart = TerminalPipelineMetrics.now()
+        defer {
+            let background = 0x0200_0000 | (theme.background & 0x00ff_ffff)
+            if let onPaint {
+                onPaint(TerminalPipelineMetrics.drawState(terminalGrid == nil ? nil : displaySurface,
+                    provisional: displaySurface != nil && (surface == nil || displaySurface?.bootID == TerminalTypingProbe.outgoingBoot),
+                    sentinel: TerminalTypingProbe.expectedSentinel, background: background))
+            }
+            TerminalPipelineMetrics.shared?.drawn(terminalGrid == nil ? nil : displaySurface,
+                                                   provisional: displaySurface != nil && (surface == nil || displaySurface?.bootID == TerminalTypingProbe.outgoingBoot),
+                                                   background: background, start: paintStart)
+        }
         guard let grid = terminalGrid, let context = NSGraphicsContext.current?.cgContext else {
             super.draw(dirtyRect)
             return
         }
-        let drawStart = TerminalPipelineMetrics.now()
         let signpost = TerminalPipelineMetrics.signposter.beginInterval("draw")
         defer {
             TerminalPipelineMetrics.signposter.endInterval("draw", signpost)
-            if let surface, let metrics = TerminalPipelineMetrics.shared {
-                metrics.drawn(surface, start: drawStart)
-                metrics.drawCommitted()
-            }
+            TerminalPipelineMetrics.shared?.drawCommitted()
             if let surface, let callback = onPresentSurface, NSApp.isActive,
                window?.isKeyWindow == true, !isHiddenOrHasHiddenAncestor,
                lastPresentedAgentRevision?.bootID != surface.bootID || lastPresentedAgentRevision?.revision != surface.projectionRevision {
@@ -2277,10 +2291,8 @@ final class HerdrTerminalTextView: NSTextView {
         }
         guard dragAutoscrollTimer == nil else { return }
         let timer = Timer(timeInterval: 0.05, repeats: true) { [weak self] timer in
-            MainActor.assumeIsolated {
-                guard let self else { timer.invalidate(); return }
-                self.performDragAutoscroll()
-            }
+            guard let self else { timer.invalidate(); return }
+            MainActor.assumeIsolated { self.performDragAutoscroll() }
         }
         RunLoop.main.add(timer, forMode: .common)
         dragAutoscrollTimer = timer

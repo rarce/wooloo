@@ -2299,3 +2299,79 @@ final class HerdrStoreTests: XCTestCase {
         }
     }
 }
+
+extension HerdrStoreTests {
+    func testOutOfOrderSnapshotsNeverReplaceNewerStateOrRepairSelection() throws {
+        let result = try XCTUnwrap(state.lock.withLock { state.snapshot()["result"] as? [String: Any] })
+        let object = try XCTUnwrap(result["snapshot"] as? [String: Any])
+        let a = try JSONDecoder().decode(HerdrSnapshot.self, from: JSONSerialization.data(withJSONObject: object))
+        var changed = object
+        changed["workspaces"] = [["workspace_id": "B", "label": "new", "active_tab_id": "B:t1"]]
+        changed["tabs"] = [["tab_id": "B:t1", "workspace_id": "B", "label": "B"]]
+        changed["panes"] = [["pane_id": "B:p1", "workspace_id": "B", "tab_id": "B:t1"]]
+        changed["focused_workspace_id"] = "B"
+        changed["focused_tab_id"] = "B:t1"
+        changed["focused_pane_id"] = "B:p1"
+        let b = try JSONDecoder().decode(HerdrSnapshot.self, from: JSONSerialization.data(withJSONObject: changed))
+        let first = HerdrSnapshotOrder.next()
+        let second = HerdrSnapshotOrder.next()
+        store.receive(b, order: second)
+        store.receive(a, order: first)
+        XCTAssertEqual(store.snapshot, b)
+        XCTAssertEqual(store.selectedWorkspaceID, "B")
+        XCTAssertEqual(store.selectedPaneID, "B:p1")
+        XCTAssertEqual(store.snapshotOrder, second)
+    }
+
+    func testLateTabCreationDoesNotFollowAfterDocumentNavigation() async throws {
+        await connect()
+        var documentRevision = 0
+        store.navigationContext = { "document-\(documentRevision)" }
+        let gate = DispatchSemaphore(value: 0)
+        state.update { $0.createGate = gate }
+        store.createTab()
+        await waitUntil("create dispatched") { server.requests.contains { $0.method == "tab.create" } }
+        documentRevision += 1
+        let selected = store.selectedTabID
+        gate.signal()
+        await waitUntil("new tab exists") { store.snapshot?.tabs.count == 3 }
+        XCTAssertEqual(store.selectedTabID, selected)
+    }
+}
+
+extension HerdrStoreTests {
+    func testDetachCompletionCannotFollowAfterDocumentOrPanelNavigation() async {
+        await connect()
+        var revision = 0
+        store.navigationContext = { "document-panel-\(revision)" }
+        let gate = DispatchSemaphore(value: 0)
+        state.update { $0.moveGate = gate }
+        var followed = false
+        XCTAssertTrue(store.detachPane("w1:p2", onFollow: { followed = true }))
+        await waitUntil("detach in flight") { server.requests.contains { $0.method == "pane.move" } }
+        revision += 1
+        gate.signal()
+        await waitUntil("detached pane reflected") { store.snapshot?.panes.first { $0.paneID == "w1:p2" }?.tabID == "w1:t-new" }
+        XCTAssertFalse(followed)
+        XCTAssertEqual(store.selectedTabID, "w1:t1")
+    }
+
+    func testPublishedSnapshotRetainsItsOriginOrderAcrossMainRunLoopDelivery() async throws {
+        let notifier = HerdrNotifier()
+        let pool = HerdrMetadataPool(notifier: notifier)
+        let destinations = HerdrDestinations(store: store, notifier: notifier, pool: pool)
+        destinations.start()
+        defer { destinations.stop(); notifier.reset() }
+        await waitUntil("connected") { store.isConnected }
+        let source = try XCTUnwrap(store.metadataSource)
+        let original = try XCTUnwrap(source.snapshot)
+        let first = HerdrSnapshotOrder.next()
+        let second = HerdrSnapshotOrder.next()
+        // Queue A then B without allowing the receive(on: RunLoop.main) consumer to run.
+        source.receive(original, order: first)
+        source.receive(original, order: second)
+        store.receive(original, order: first)
+        await waitUntil("consumer receives newest tuple") { store.snapshotOrder == second }
+        XCTAssertEqual(source.snapshotOrder, second)
+    }
+}

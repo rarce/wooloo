@@ -179,6 +179,13 @@ struct ContentCommands {
     /// An action's Herdr key binding in Mac notation, shown in the command palette.
     var bindingLabel: (String) -> String? = { _ in nil }
 
+    private func showTerminal() {
+        documents.transition(targetContextID: herdr.contextID, targetSpace: herdr.selectedWorkspaceID,
+                             intent: .showTerminal, legacyContextID: herdr.machine != nil ? herdr.legacyContextID : nil,
+                             machine: herdr.machine)
+        focusPanel(.main)
+    }
+
     /// Which commands apply now, for the menu bar and the command palette.
     var availability: WoolooCommandAvailability {
         let document = focusedDocumentID.flatMap(documents.document)
@@ -245,21 +252,19 @@ struct ContentCommands {
             guard effects.canCheckForUpdates() else { return }
             effects.checkForUpdates()
         case .newWorkspace:
-            documents.activeID = nil
             if let create = effects.createWorkspace { create() }
-            else { herdr.createWorkspace() }
+            else { herdr.createWorkspace { _ in showTerminal() } }
         case .newTab:
-            documents.activeID = nil
-            herdr.createTab()
+            herdr.createTab { showTerminal() }
         case .newUntitledFile: newUntitledFile()
         case .cycleTab(let delta):
             guard let tabID = HerdrCommand.tab(delta, from: herdr.selectedTabID, in: tabs.map(\.id)) else { return }
             herdr.select(tabID: tabID)
-            documents.activeID = nil
+            showTerminal()
         case .switchTab(let number):
             guard tabs.indices.contains(number - 1) else { return }
             herdr.select(tabID: tabs[number - 1].id)
-            documents.activeID = nil
+            showTerminal()
         case .toggleSidebar: window.showsSidebar.toggle()
         case .focusPane(let direction): herdr.focusPane(direction)
         case .splitPane(let direction): herdr.splitPane(direction)
@@ -604,9 +609,8 @@ struct ContentCommands {
         if let captured = window.closeConnection, captured.validStore !== herdr { return }
         if case .lastTab(let id, _) = window.closeTarget,
            herdr.session?.spaces.contains(where: { $0.id == id }) == true {
-            documents.activeID = nil
             herdr.select(workspaceID: id)
-            focusPanel(.main)
+            showTerminal()
         }
     }
 
@@ -615,7 +619,6 @@ struct ContentCommands {
         guard let herdr = window.closeConnection.map({ $0.validStore }) ?? Optional(self.herdr) else { return }
         switch window.closeTarget {
         case .workspace(let id, _), .lastTab(let id, _):
-            if herdr === self.herdr { documents.activeID = nil }
             herdr.closeWorkspace(id)
         case .tab(let id, _): herdr.closeTab(id)
         case .pane(let id): herdr.closePane(id)

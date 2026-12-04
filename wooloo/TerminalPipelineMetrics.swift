@@ -24,7 +24,7 @@ import QuartzCore
 /// shell process that `WorkspaceFiles` ran) and `span` (a user-visible operation such as
 /// loading the file list, from its start until its result is on screen). Times are nanoseconds
 /// since the first event's `start` line.
-final class TerminalPipelineMetrics {
+final class TerminalPipelineMetrics: @unchecked Sendable {
     static let shared: TerminalPipelineMetrics? = {
         guard let path = ProcessInfo.processInfo.environment["WOOLOO_METRICS_FILE"], !path.isEmpty else { return nil }
         return TerminalPipelineMetrics(path: path)
@@ -46,7 +46,8 @@ final class TerminalPipelineMetrics {
         case span(name: String, start: UInt64, end: UInt64, detail: String?)
         case delivered(boot: String, projection: UInt64, revision: UInt64, at: UInt64)
         case updated(revision: UInt64?, at: UInt64, duration: UInt64, layout: UInt64?)
-        case drawn(boot: String, projection: UInt64, revision: UInt64, at: UInt64, duration: UInt64, surface: HerdrSurface?)
+        case drawn(boot: String, projection: UInt64, revision: UInt64, at: UInt64, duration: UInt64, surface: HerdrSurface?, state: [String: String])
+        case record(name: String, at: UInt64, fields: [String: String])
         case configured(at: UInt64, font: String, size: CGFloat, theme: String, scale: CGFloat, refresh: Int)
         case committed(at: UInt64)
         case vsync(at: UInt64, target: UInt64)
@@ -76,6 +77,27 @@ final class TerminalPipelineMetrics {
                                                object: nil, queue: nil) { [weak self] _ in
             self?.queue.sync { self?.flush() }
         }
+    }
+
+    func record(_ name: String, fields: [String: String] = [:], at: UInt64 = now()) {
+        append(.record(name: name, at: at, fields: fields))
+    }
+
+    func interval(_ name: String, start: UInt64, end: UInt64) {
+        append(.span(name: name, start: start, end: end, detail: nil))
+    }
+
+    static func drawState(_ surface: HerdrSurface?, provisional: Bool, sentinel: String?, background: UInt32 = 0) -> [String: String] {
+        let text = surface.map { surface in
+            stride(from: 0, to: surface.cells.count, by: max(1, surface.width)).map { offset in
+                surface.cells[offset..<min(offset + surface.width, surface.cells.count)].map(\.symbol).joined()
+            }.joined(separator: "\n")
+        } ?? ""
+        let visible = surface.map { !$0.graphics.isEmpty || $0.cells.contains { cell in
+            !cell.symbol.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || (cell.background != 0 && cell.background != background)
+        } } ?? false
+        return ["text": text, "provisional": String(provisional), "visible": String(visible),
+                "sentinel": String(sentinel.map { !$0.isEmpty && text.contains($0) } ?? false)]
     }
 
     func received(_ surface: HerdrSurface, isPatch: Bool, bytes: Int, at: UInt64, decodeNanos: UInt64) {
@@ -135,16 +157,24 @@ final class TerminalPipelineMetrics {
         append(.updated(revision: revision, at: end, duration: end - start, layout: layoutNanos))
     }
 
-    func drawn(_ surface: HerdrSurface, start: UInt64) {
+    @MainActor
+    func drawn(_ surface: HerdrSurface?, provisional: Bool, background: UInt32, start: UInt64) {
         let end = Self.now()
+        var state = Self.drawState(surface, provisional: provisional,
+                                   sentinel: TerminalTypingProbe.expectedSentinel, background: background)
+        state["boot"] = surface?.bootID ?? ""
         lock.lock()
-        // Only the first draw of a revision needs a digest; redraws show the same cells.
-        let needsDigest = recordsDigests
-            && (digestedRevision?.boot != surface.bootID || digestedRevision?.projection != surface.projectionRevision
-                || digestedRevision?.revision != surface.revision)
-        if needsDigest { digestedRevision = (surface.bootID, surface.projectionRevision, surface.revision) }
-        events.append(.drawn(boot: surface.bootID, projection: surface.projectionRevision, revision: surface.revision, at: end,
-                             duration: end - start, surface: needsDigest ? surface : nil))
+        let needsDigest = recordsDigests && surface.map {
+            digestedRevision?.boot != $0.bootID || digestedRevision?.projection != $0.projectionRevision
+                || digestedRevision?.revision != $0.revision
+        } == true
+        if needsDigest, let surface {
+            digestedRevision = (surface.bootID, surface.projectionRevision, surface.revision)
+        }
+        events.append(.drawn(boot: surface?.bootID ?? "", projection: surface?.projectionRevision ?? 0,
+                             revision: surface?.revision ?? 0, at: end, duration: end - start,
+                             surface: needsDigest ? surface : nil, state: state))
+        events.append(.record(name: "paint", at: end, fields: state))
         lock.unlock()
     }
 
@@ -196,6 +226,13 @@ final class TerminalPipelineMetrics {
             "\"" + value.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"") + "\""
         }
         switch event {
+        case let .record(name, at, fields):
+            var object = fields
+            object["e"] = name
+            let data = try! JSONSerialization.data(withJSONObject: object, options: [.sortedKeys])
+            var line = String(decoding: data, as: UTF8.self)
+            line.removeLast()
+            return line + ",\"t\":\(time(at))}"
         case let .received(boot, projection, revision, size, isPatch, bytes, at, decode, cursor, graphics):
             return #"{"e":"recv","boot":\#(quoted(boot)),"proj":\#(projection),"rev":\#(revision),"cols":\#(size.0),"rows":\#(size.1),"patch":\#(isPatch),"bytes":\#(bytes),"t":\#(time(at)),"decode":\#(decode),"gfx":\#(graphics)\#(position(cursor))}"#
         case let .key(eventAt, at, cursor):
@@ -223,9 +260,10 @@ final class TerminalPipelineMetrics {
             return #"{"e":"commit","t":\#(time(at))}"#
         case let .vsync(at, target):
             return #"{"e":"vsync","t":\#(time(at)),"target":\#(time(target))}"#
-        case let .drawn(boot, projection, revision, at, duration, surface):
+        case let .drawn(boot, projection, revision, at, duration, surface, state):
             let digest = surface.map { #","digest":"\#(String($0.contentDigest, radix: 16))""# } ?? ""
-            return #"{"e":"draw","boot":\#(quoted(boot)),"proj":\#(projection),"rev":\#(revision),"t":\#(time(at)),"dur":\#(duration)\#(digest)}"#
+            let flags = #","provisional":\#(state["provisional"] ?? "false"),"visible":\#(state["visible"] ?? "false"),"sentinel":\#(state["sentinel"] ?? "false")"#
+            return #"{"e":"draw","boot":\#(quoted(boot)),"proj":\#(projection),"rev":\#(revision),"t":\#(time(at)),"dur":\#(duration)\#(digest)\#(flags)}"#
         }
     }
 }
@@ -259,7 +297,7 @@ final class TerminalVsyncRecorder: NSObject {
 ///
 /// Format: the 8 bytes `XHTRACE1`, then per frame a little-endian UInt64 uptime in nanoseconds,
 /// a little-endian UInt32 payload length and the payload without its socket length prefix.
-final class TerminalSurfaceTraceRecorder {
+final class TerminalSurfaceTraceRecorder: @unchecked Sendable {
     static let magic = Data("XHTRACE1".utf8)
 
     static let shared: TerminalSurfaceTraceRecorder? = {
@@ -407,7 +445,7 @@ enum TerminalTypingProbe {
                 MainActor.assumeIsolated { playMouse(kind) }
             }
         }
-        for kind in ["tabs", "resize"] {
+        for kind in ["tabs", "spaces", "resize", "reset-input"] {
             var uiToken: Int32 = 0
             notify_register_dispatch("dev.wooloo.ui-probe.\(kind)", &uiToken, .main) { _ in
                 MainActor.assumeIsolated { playUI(kind) }
@@ -415,6 +453,9 @@ enum TerminalTypingProbe {
         }
         #endif
     }
+
+    static var expectedSentinel: String?
+    static var outgoingBoot: String?
 
     private static var timer: DispatchSourceTimer?
 
@@ -431,6 +472,12 @@ enum TerminalTypingProbe {
                 }
                 window.setContentSize(NSSize(width: parts[0], height: parts[1]))
                 window.setFrameOrigin(NSPoint(x: 40, y: 40))
+                #if WOOLOO_PROBES
+                if ProcessInfo.processInfo.environment["WOOLOO_TYPING_PROBE"] == "1" {
+                    NSApp.activate(ignoringOtherApps: true)
+                    window.makeKeyAndOrderFront(nil)
+                }
+                #endif
             }
         }
     }
@@ -556,20 +603,68 @@ enum TerminalTypingProbe {
     /// Plays a window-level workload: 20 switches between the selected Space's first two tabs,
     /// or 16 content-size changes alternating between the current size and one 240×160 points
     /// smaller, each making Herdr send a complete surface of the new grid.
+    private static var uiIndices: [String: Int] = [:]
+
     private static func playUI(_ kind: String) {
+        let single = ProcessInfo.processInfo.environment["WOOLOO_PROBE_SINGLE_STEP"] == "1"
+        let isCoreProbe = !(ProcessInfo.processInfo.environment["WOOLOO_CORE_SESSION"] ?? "").isEmpty
+            || !(ProcessInfo.processInfo.environment["WOOLOO_CORE_E2E_MODE"] ?? "").isEmpty
+        let offset = single ? uiIndices[kind, default: 0] : 0
+        if single { uiIndices[kind] = offset + 1 }
         func record(_ timestamp: TimeInterval) {
             TerminalPipelineMetrics.shared?.mouseEvent(kind, eventAt: UInt64(timestamp * 1_000_000_000))
         }
         switch kind {
+        case "reset-input":
+            guard let store, let workspace = store.selectedWorkspaceID,
+                  let tabs = store.session?.tabs(in: workspace).map(\.id), tabs.count >= 2,
+                  let current = store.selectedTabID else { return }
+            #if WOOLOO_PROBES
+            (store.surfaceStream as? CoreTerminalPresentation)?.resetProbePromotion()
+            #endif
+            let other = current == tabs[0] ? tabs[1] : tabs[0]
+            store.select(tabID: other)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { store.select(tabID: current) }
         case "tabs":
             guard let store, let workspace = store.selectedWorkspaceID,
                   let tabs = store.session?.tabs(in: workspace).map(\.id),
                   tabs.count >= 2, let current = store.selectedTabID
             else { return NSLog("wooloo UI probe: the selected Space has fewer than two tabs") }
             let other = current == tabs[0] ? tabs[1] : tabs[0]
-            play(20, every: 0.3) { index, timestamp in
+            play(single ? 1 : 20, every: 0.3) { index, timestamp in
+                let index = index + offset
+                if isCoreProbe {
+                    let id = "tabs-\(index)"
+                    expectedSentinel = single ? "WOOLOO_SENTINEL_tabs_\(index)" : (index % 2 == 0 ? "WOOLOO_SENTINEL_a2" : "WOOLOO_SENTINEL_a1")
+                    outgoingBoot = target?.surface?.bootID
+                    TerminalPipelineMetrics.shared?.record("gesture-start", fields: ["id": id, "kind": kind, "backend": "core", "sentinel": expectedSentinel!, "outgoing_boot": target?.surface?.bootID ?? ""])
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.28) {
+                        TerminalPipelineMetrics.shared?.record("gesture-end", fields: ["id": id, "kind": kind])
+                        outgoingBoot = nil
+                    }
+                }
                 record(timestamp)
-                store.select(tabID: index % 2 == 0 ? other : current)
+                store.select(tabID: (isCoreProbe && single) || index % 2 == 0 ? other : current)
+            }
+        case "spaces":
+            guard let store, let spaces = store.session?.spaces.map(\.id),
+                  spaces.count >= 2, let current = store.selectedWorkspaceID
+            else { return NSLog("wooloo UI probe: fewer than two Spaces to switch between") }
+            let other = current == spaces[0] ? spaces[1] : spaces[0]
+            play(single ? 1 : 20, every: 0.4) { index, timestamp in
+                let index = index + offset
+                if isCoreProbe {
+                    let id = "spaces-\(index)"
+                    expectedSentinel = single ? "WOOLOO_SENTINEL_spaces_\(index)" : (index % 2 == 0 ? "WOOLOO_SENTINEL_b1" : "WOOLOO_SENTINEL_a1")
+                    outgoingBoot = target?.surface?.bootID
+                    TerminalPipelineMetrics.shared?.record("gesture-start", fields: ["id": id, "kind": kind, "backend": "core", "sentinel": expectedSentinel!, "outgoing_boot": target?.surface?.bootID ?? ""])
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.38) {
+                        TerminalPipelineMetrics.shared?.record("gesture-end", fields: ["id": id, "kind": kind])
+                        outgoingBoot = nil
+                    }
+                }
+                record(timestamp)
+                store.select(workspaceID: (isCoreProbe && single) || index % 2 == 0 ? other : current)
             }
         case "resize":
             guard let window = target?.window, let content = window.contentView else {
@@ -589,6 +684,8 @@ enum TerminalTypingProbe {
     private static func type(_ count: Int, every interval: TimeInterval) {
         let letters = Array("abcdefghijklmnopqrstuvwxyz")
         var typed = 0
+        let runID = UUID().uuidString
+        var expected = ""
         // A strict timer on its own queue keeps keys apart; the event then waits for the main
         // thread like a hardware event.
         let source = DispatchSource.makeTimerSource(flags: .strict, queue: DispatchQueue.global(qos: .userInteractive))
@@ -597,7 +694,13 @@ enum TerminalTypingProbe {
             let character = String(letters[typed % letters.count])
             let timestamp = ProcessInfo.processInfo.systemUptime
             typed += 1
+            expected += character
+            let needle = expected
+            let index = typed
             if typed >= count { source.cancel() }
+            let fields = ["id": "\(runID)-\(index)", "run": runID, "expected": needle,
+                          "mode": ProcessInfo.processInfo.environment["WOOLOO_CORE_E2E_MODE"] ?? "active"]
+            TerminalPipelineMetrics.shared?.record("key-start", fields: fields)
             DispatchQueue.main.async {
                 MainActor.assumeIsolated {
                     guard let view = target,
@@ -607,6 +710,12 @@ enum TerminalTypingProbe {
                                                        characters: character, charactersIgnoringModifiers: character,
                                                        isARepeat: false, keyCode: 0) else { return }
                     view.keyDown(with: event)
+                    TerminalPipelineMetrics.shared?.record("key-end", fields: fields)
+                    if index == count {
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 1) {
+                            TerminalPipelineMetrics.shared?.record("key-run-end", fields: ["run": runID])
+                        }
+                    }
                 }
             }
         }

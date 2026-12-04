@@ -1,3 +1,4 @@
+import os
 import XCTest
 @testable import wooloo
 
@@ -17,6 +18,20 @@ final class WorkspaceFilesIntegrationTests: XCTestCase {
         try WorkspaceFiles.listing(at: location).changes.reduce(into: [:]) {
             $0[$1.path] = String([$1.indexStatus, $1.worktreeStatus])
         }
+    }
+
+    func testWarmGitBarReusesRepositoryButReadsCurrentBranchStatus() throws {
+        let repo = try sandbox.repository("repo", files: ["a.txt": "one\n"])
+        WorkspaceFiles.forgetRecentResults(at: repo)
+        _ = try WorkspaceFiles.gitBar(at: repo)
+        // Change HEAD outside WorkspaceFiles: SharedLoads still holds the repository listing.
+        _ = try WorkspaceFiles.run("/usr/bin/git", ["-C", repo.root, "checkout", "-q", "-b", "changed"], limit: 4096)
+        let (bar, residual) = try WorkspaceProcessLog.collect { try WorkspaceFiles.gitBar(at: repo) }
+        XCTAssertEqual(bar.status.branch, "changed")
+        let (_, statusOnly) = try WorkspaceProcessLog.collect { _ = try WorkspaceFiles.branchStatus(at: repo) }
+        XCTAssertEqual(residual.count, statusOnly.count, "A warm SharedLoads hit runs only branchStatus")
+        XCTAssertGreaterThan(residual.count, 0)
+        print("PR3 warm git-bar branchStatus: \(residual.count) processes, \(Double(residual.reduce(0) { $0 + $1.nanos }) / 1_000_000) accumulated ms")
     }
 
     func testLocalBatchRunsIndependentReadsTogetherAndKeepsResultOrder() throws {
@@ -772,7 +787,7 @@ final class WorkspaceFilesIntegrationTests: XCTestCase {
     /// slow machine slows both.
     func testResultComesBackWhenTheCommandExits() throws {
         func medianMillis(withRunLoopSource: Bool) -> Double? {
-            var millis: [Double] = []
+            let millis = OSAllocatedUnfairLock(initialState: [Double]())
             let finished = DispatchSemaphore(value: 0)
             Thread {
                 let timer = Timer(timeInterval: 3_600, repeats: false) { _ in }
@@ -780,13 +795,13 @@ final class WorkspaceFilesIntegrationTests: XCTestCase {
                 for _ in 0..<15 {
                     let started = DispatchTime.now().uptimeNanoseconds
                     let output = try? WorkspaceFiles.run("/bin/sh", ["-c", "echo out"], limit: 1_000)
-                    millis.append(output == Data("out\n".utf8) ? Double(DispatchTime.now().uptimeNanoseconds - started) / 1e6 : .infinity)
+                    millis.withLock { $0.append(output == Data("out\n".utf8) ? Double(DispatchTime.now().uptimeNanoseconds - started) / 1e6 : .infinity) }
                 }
                 timer.invalidate()
                 finished.signal()
             }.start()
             guard finished.wait(timeout: .now() + 20) == .success else { return nil }
-            return millis.sorted()[millis.count / 2]
+            return millis.withLock { $0.sorted()[$0.count / 2] }
         }
         guard let plain = medianMillis(withRunLoopSource: false), let withSource = medianMillis(withRunLoopSource: true) else {
             return XCTFail("The commands did not finish")

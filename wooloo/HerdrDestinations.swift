@@ -110,7 +110,7 @@ final class HerdrDestinations: ObservableObject {
     private(set) var isRunning = false
     private var subscriptions: [ObjectIdentifier: AnyCancellable] = [:]
     private var catalogSubscription: AnyCancellable?
-    private var navigation = UUID()
+    private(set) var navigation = UUID()
     private var previousSelection: (space: String?, tab: String?, pane: String?)?
     @Published private(set) var terminalRequestID = UUID()
     private var terminalRequest: (context: String, pane: String)?
@@ -457,9 +457,11 @@ final class HerdrDestinations: ObservableObject {
     func createSpace(on store: HerdrStore, cwd: String? = nil, label: String? = nil) {
         guard stores.contains(where: { $0 === store }), store.destinationEnabled else { return }
         let intent = navigation
+        let mayFollow = store.navigationContext
+        let previousNavigation = mayFollow()
         let previousContext = (active.contextID, active.selectedWorkspaceID, active.selectedTabID, active.selectedPaneID)
         store.createWorkspace(cwd: cwd, label: label, selectOnOpen: false) { [weak self, weak store] id in
-            guard let self, let store, navigation == intent,
+            guard let self, let store, navigation == intent, mayFollow() == previousNavigation,
                   active.contextID == previousContext.0, active.selectedWorkspaceID == previousContext.1,
                   active.selectedTabID == previousContext.2, active.selectedPaneID == previousContext.3 else { return }
             select(store, workspaceID: id)
@@ -678,8 +680,7 @@ struct HerdrDestinationSection: View {
                               ?? "Drag to reorder Spaces, or drop a terminal tab to move it here")
                         .contextMenu {
                             Button("New Tab in Space", systemImage: "plus") {
-                                select(space.id)
-                                store.createTab()
+                                store.createTab(in: space.id) { select(space.id) }
                             }.disabled(!store.isConnected)
                             Button("Rename Space…", systemImage: "pencil") { rename(space) }
                                 .disabled(!store.isConnected)

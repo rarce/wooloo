@@ -49,6 +49,13 @@ final class CoreConnection: @unchecked Sendable {
     private let lock = NSLock()
     private let writeLock = NSLock()
     private var nextID = 1
+    private var channelGenerations: [UInt32: UUID] = [:]
+    private var retiredInputGenerations: Set<UUID> = []
+    func channelGeneration(_ channel: UInt32) -> UUID? { lock.withLock { channelGenerations[channel] } }
+    func retireInput(generation: UUID?) {
+        guard let generation else { return }
+        _ = lock.withLock { retiredInputGenerations.insert(generation) }
+    }
     private var replies: [Int: Data] = [:]
     private var waiting: [Int: DispatchSemaphore] = [:]
     private var streams: [UInt32: (Data) -> Void] = [:]
@@ -62,6 +69,31 @@ final class CoreConnection: @unchecked Sendable {
     private var early: [UInt32: EarlyStream] = [:]
     /// Streams closed before anyone routed them: what they still send is dropped.
     private var discarded: Set<UInt32> = []
+    private var presentationChannels: [UInt32: UUID] = [:]
+    private var streamBytes: [UInt32: Int] = [:]
+
+    private var presentationRequests: Set<Int> = []
+    private var measuredBytes = 0
+    private var drainedBytes = 0
+    var presentationBytesDrained: Int { lock.withLock { drainedBytes } }
+    func presentationGeneration(channel: UInt32) -> UUID? { lock.withLock { presentationChannels[channel] } }
+    func recordPresentationDrain(_ bytes: Int, channel: UInt32, generation: UUID?) {
+        lock.withLock { drainedBytes += bytes }
+        TerminalPipelineMetrics.shared?.record("pty-drained", fields: ["bytes": String(bytes), "channel": String(channel), "generation": generation?.uuidString ?? "unknown"])
+    }
+    var presentationBytesReceived: Int { lock.withLock { measuredBytes } }
+
+    /// Runs under the reader lock before waking the RPC caller. This also attributes any
+    /// EarlyStream bytes, without ever counting them again when route delivers them.
+    private func measurePresentation(channel: UInt32) {
+        let generation = UUID()
+        presentationChannels[channel] = generation
+        let bytes = streamBytes.removeValue(forKey: channel) ?? 0
+        measuredBytes += bytes
+        TerminalPipelineMetrics.shared?.record("pty-received", fields: [
+            "channel": String(channel), "generation": generation.uuidString, "bytes": String(bytes)])
+    }
+
     private var ended = false
     private var lastFrame = Date()
     private var leftover = Data()
@@ -138,7 +170,14 @@ final class CoreConnection: @unchecked Sendable {
             guard let object = try? JSONSerialization.jsonObject(with: frame.payload) as? [String: Any],
                   let id = object["id"] as? Int else { return }
             let semaphore = lock.withLock { () -> DispatchSemaphore? in
+                if let channel = Self.channel(in: frame.payload) {
+                    channelGenerations[channel] = UUID()
+                    discarded.remove(channel)
+                }
                 guard let semaphore = waiting.removeValue(forKey: id) else { return nil }
+                if presentationRequests.remove(id) != nil, let channel = Self.channel(in: frame.payload) {
+                    measurePresentation(channel: channel)
+                }
                 replies[id] = frame.payload
                 return semaphore
             }
@@ -150,14 +189,23 @@ final class CoreConnection: @unchecked Sendable {
             }
             semaphore.signal()
         case (_, .data):
-            let handler = lock.withLock { () -> ((Data) -> Void)? in
-                if let handler = streams[frame.channel] { return handler }
+            let (handler, generation) = lock.withLock { () -> (((Data) -> Void)?, UUID?) in
+                if let generation = presentationChannels[frame.channel] {
+                    measuredBytes += frame.payload.count
+                    TerminalPipelineMetrics.shared?.record("pty-received", fields: [
+                        "channel": String(frame.channel), "generation": generation.uuidString,
+                        "bytes": String(frame.payload.count)])
+                }
+                if streams[frame.channel] == nil, presentationChannels[frame.channel] == nil, !discarded.contains(frame.channel) {
+                    streamBytes[frame.channel, default: 0] += frame.payload.count
+                }
+                if let handler = streams[frame.channel] { return (handler, channelGenerations[frame.channel]) }
                 if !discarded.contains(frame.channel) { early[frame.channel, default: EarlyStream()].append(data: frame.payload) }
-                return nil
+                return (nil, nil)
             }
             guard let handler else { return }
             handler(frame.payload)
-            try send(.credit(frame.payload.count, channel: frame.channel))
+            if let generation { try? send(.credit(frame.payload.count, channel: frame.channel), ifActiveGeneration: generation) }
         case (_, .resize):
             guard frame.payload.count >= 4 else { return }
             let bytes = [UInt8](frame.payload.prefix(4))
@@ -171,14 +219,19 @@ final class CoreConnection: @unchecked Sendable {
             }
             resizer?(cols, rows)
         case (_, .close):
+            writeLock.lock()
             let closer = lock.withLock { () -> (() -> Void)? in
                 if discarded.remove(frame.channel) == nil, streams[frame.channel] == nil {
                     early[frame.channel, default: EarlyStream()].closed = true
                 }
+                channelGenerations[frame.channel] = nil
+                presentationChannels[frame.channel] = nil
+                streamBytes[frame.channel] = nil
                 streams[frame.channel] = nil
                 resizers[frame.channel] = nil
                 return closers.removeValue(forKey: frame.channel)
             }
+            writeLock.unlock()
             closer?()
         default:
             break
@@ -195,6 +248,10 @@ final class CoreConnection: @unchecked Sendable {
             streams = [:]
             resizers = [:]
             early = [:]
+            streamBytes = [:]
+            presentationChannels = [:]
+            presentationRequests = []
+            retiredInputGenerations = []
             discarded = []
             return (semaphores, closing)
         }
@@ -207,25 +264,91 @@ final class CoreConnection: @unchecked Sendable {
 
     /// Closes a stream that will never be routed, such as one whose attach failed after Core
     /// opened it, and drops what it sent or still sends.
-    func discard(channel: UInt32) {
+    @discardableResult
+    func discard(channel: UInt32, ifActiveGeneration generation: UUID? = nil) -> Data {
+        writeLock.lock()
+        defer { writeLock.unlock() }
+        var unroutedData = Data()
         let open = lock.withLock { () -> Bool in
-            // Core may have closed it already: then there is nothing left to drop or close.
-            if early.removeValue(forKey: channel)?.closed == true { return false }
-            if streams[channel] == nil { discarded.insert(channel) }
+            if let generation, channelGenerations[channel] != generation { return false }
+            let unrouted = early.removeValue(forKey: channel)
+            if presentationChannels[channel] != nil, let unrouted {
+                for event in unrouted.events {
+                    if case .data(let chunk) = event { unroutedData.append(chunk) }
+                }
+            }
+            let wasClosed = unrouted?.closed == true
+            let active = channelGenerations.removeValue(forKey: channel) != nil
+            presentationChannels[channel] = nil
+            streamBytes[channel] = nil
+            streams[channel] = nil
+            closers[channel] = nil
+            resizers[channel] = nil
+            discarded.insert(channel)
+            return active && !wasClosed
+        }
+        if open { try? transport.write(CoreFrame(channel: channel, kind: .close, payload: Data()).encoded()) }
+        return unroutedData
+    }
+
+    /// The generation check and write share the lock used by close/discard. A recycled
+    /// channel can never receive input or automatic replies extracted for its predecessor.
+    func send(_ frame: CoreFrame, ifActiveGeneration generation: UUID) throws {
+        let start = TerminalPipelineMetrics.now()
+        writeLock.lock()
+        defer { writeLock.unlock() }
+        let allowed = lock.withLock { () -> Bool in
+            guard channelGenerations[frame.channel] == generation else { return false }
+            if frame.kind == .data && retiredInputGenerations.contains(generation) { return false }
+            if frame.kind == .close {
+                channelGenerations[frame.channel] = nil
+                retiredInputGenerations.remove(generation)
+                streams[frame.channel] = nil; closers[frame.channel] = nil; resizers[frame.channel] = nil
+                presentationChannels[frame.channel] = nil
+                discarded.insert(frame.channel)
+            }
             return true
         }
-        if open { try? send(CoreFrame(channel: channel, kind: .close, payload: Data())) }
+        guard allowed else { throw CoreProtocolError.closed }
+        let acquired = TerminalPipelineMetrics.now()
+        let encoded = frame.encoded()
+        let encodedAt = TerminalPipelineMetrics.now()
+        try transport.write(encoded)
+        TerminalPipelineMetrics.shared?.interval("core-write-lock", start: start, end: acquired)
+        TerminalPipelineMetrics.shared?.interval("core-frame-encode", start: acquired, end: encodedAt)
+        TerminalPipelineMetrics.shared?.interval("core-write", start: encodedAt, end: TerminalPipelineMetrics.now())
     }
 
     func send(_ frame: CoreFrame) throws {
-        try writeLock.withLock { try transport.write(frame.encoded()) }
+        let start = TerminalPipelineMetrics.now()
+        writeLock.lock()
+        defer { writeLock.unlock() }
+        if frame.channel != 0 {
+            let valid = lock.withLock { () -> Bool in
+                if frame.kind == .close {
+                    channelGenerations[frame.channel] = nil
+                    streams[frame.channel] = nil; closers[frame.channel] = nil; resizers[frame.channel] = nil
+                    discarded.insert(frame.channel)
+                    return true
+                }
+                return channelGenerations[frame.channel] != nil
+            }
+            guard valid else { return }
+        }
+        let acquired = TerminalPipelineMetrics.now()
+        let encoded = frame.encoded()
+        let encodedAt = TerminalPipelineMetrics.now()
+        try transport.write(encoded)
+        TerminalPipelineMetrics.shared?.interval("core-write-lock", start: start, end: acquired)
+        TerminalPipelineMetrics.shared?.interval("core-frame-encode", start: acquired, end: encodedAt)
+        TerminalPipelineMetrics.shared?.interval("core-write", start: encodedAt, end: TerminalPipelineMetrics.now())
     }
 
     /// Calls `method` and decodes its result. A reply this build cannot read may still have
     /// opened a stream (`terminal.attach`, `events.subscribe`); nothing would read it, so it is closed.
     func call<Result: Decodable>(_ method: String, _ params: [String: Any] = [:], as type: Result.Type = Result.self,
-                                 timeout: TimeInterval = 10) throws -> Result {
-        let reply = try callRaw(method, params, timeout: timeout)
+                                 timeout: TimeInterval = 10, presentation: Bool = false) throws -> Result {
+        let reply = try callRaw(method, params, timeout: timeout, presentation: presentation)
         do {
             return try Self.result(type, from: reply)
         } catch {
@@ -235,24 +358,26 @@ final class CoreConnection: @unchecked Sendable {
     }
 
     /// Calls `method` and returns the whole reply.
-    func callRaw(_ method: String, _ params: [String: Any] = [:], timeout: TimeInterval = 10) throws -> Data {
+    func callRaw(_ method: String, _ params: [String: Any] = [:], timeout: TimeInterval = 10, presentation: Bool = false) throws -> Data {
         let semaphore = DispatchSemaphore(value: 0)
         let id = try lock.withLock { () throws -> Int in
             guard !ended else { throw CoreProtocolError.closed }
             defer { nextID += 1 }
             waiting[nextID] = semaphore
+            if presentation { presentationRequests.insert(nextID) }
             return nextID
         }
         let request: [String: Any] = ["jsonrpc": "2.0", "id": id, "method": method, "params": params]
         do {
             try send(CoreFrame(channel: 0, kind: .data, payload: JSONSerialization.data(withJSONObject: request)))
         } catch {
-            _ = lock.withLock { waiting.removeValue(forKey: id) }
+            lock.withLock { waiting[id] = nil; presentationRequests.remove(id) }
             throw error
         }
         let answered = semaphore.wait(timeout: .now() + timeout) == .success
         let reply = lock.withLock { () -> Data? in
             waiting[id] = nil
+            presentationRequests.remove(id)
             return replies.removeValue(forKey: id)
         }
         guard let reply else { throw answered ? CoreProtocolError.closed : CoreProtocolError.timedOut(method) }
@@ -266,6 +391,7 @@ final class CoreConnection: @unchecked Sendable {
     /// meanwhile is delivered now, in order, before anything newer.
     func route(channel: UInt32, onData: @escaping (Data) -> Void, onClose: @escaping () -> Void,
                onResize: ((Int, Int) -> Void)? = nil) {
+        let generation = channelGeneration(channel)
         // The handler goes in only once nothing is waiting, so the reader never hands
         // `onData` newer bytes before older ones.
         while true {
@@ -284,7 +410,7 @@ final class CoreConnection: @unchecked Sendable {
                 switch event {
                 case .data(let data):
                     onData(data)
-                    try? send(.credit(data.count, channel: channel))
+                    if !held.closed, let generation { try? send(.credit(data.count, channel: channel), ifActiveGeneration: generation) }
                 case .resize(let cols, let rows):
                     onResize?(cols, rows)
                 }
@@ -348,8 +474,12 @@ struct CoreEventLines {
         while let newline = buffer.firstIndex(of: 0x0a) {
             let line = Data(buffer[buffer.startIndex..<newline])
             buffer = Data(buffer[(newline + 1)...])
-            struct Notification: Decodable { let params: CoreEvent }
-            if let event = try? JSONDecoder().decode(Notification.self, from: line) { events.append(event.params) }
+            struct Notification: Decodable { let method: String?; let params: CoreEvent }
+            if let notification = try? JSONDecoder().decode(Notification.self, from: line) {
+                let event = notification.params
+                let kind = notification.method.flatMap { ["lost", "restarted", "finished", "missed"].contains($0) ? $0 : nil }
+                events.append(CoreEvent(seq: event.seq, type: event.type ?? kind, terminal: event.terminal, data: event.data))
+            }
         }
         return events
     }

@@ -363,7 +363,7 @@ struct CrewRosterPanel: View {
         .task(id: [retry, boardModel.manifestVersion, editing ? 1 : 0]) {
             guard !editing, let space else { return }
             do {
-                let incoming = try await space.read(.inspect)
+                let incoming = try await boardModel.inspect(identity: space.identity) { try await space.read(.inspect) }
                 try Task.checkCancellation()
                 manifest = incoming
                 terminals = []

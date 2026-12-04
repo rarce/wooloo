@@ -36,6 +36,41 @@ Core stage benchmarks, 200×60 grid, per frame, 2026-11-30, Mac16,5, macOS 26.6.
 | tab-switch-2k | 732.6 / 750.3 µs | 2271.5 µs | 2271.5 µs | 886.8 µs | 3961.6 µs (249 fps) |
 | tab-switch-10k | 1465.7 / 1485.8 µs | 2289.8 µs | 2289.8 µs | 885.2 µs | 4792.2 µs (206 fps) |
 
+## Core E2E protocol (Phase 0)
+
+`scripts/core-terminal-e2e.sh tabs spaces keys keys-under-load` runs active, observer and
+promotion variants separately. Set `WOOLOO_CORE_E2E_MODE=active|observer|promotion` for one
+variant. Each run uses private config, state and runtime directories in `/tmp/wce.XXXXXX`,
+unsets `HC_SOCKET`, checks the full holder socket path (103 bytes maximum) before startup,
+and checks socket ownership before control commands and shutdown. No default session is used.
+`terminal.send` prepares fixtures without introducing another viewer. Every switch destination
+receives a fresh sentinel while hidden, followed by two identical terminal reads before switching.
+Fixtures contain 20,000 bytes; terminals start at 129×50, before the app establishes its geometry.
+
+App-clock gesture IDs define all 20 samples, including the first and last. `draw` and `paint`
+include provisional, visible and sentinel flags, including the empty draw after `show(nil)`.
+`settled` requires the sentinel in rendered rows. `screen` uses the first current-content draw,
+not the provisional image. A visible provisional image followed by a blank frame is a failure.
+Keys match cumulative rendered text, allowing a later coalesced frame to acknowledge several
+keys. Promotion is reported separately from ordinary keys. Each key workload requires all
+100 emitted, handled and matched keys. `keys-under-load` starts and checks real workers
+(`WOOLOO_E2E_LOAD`, or 16 when unset/zero), then kills and reaps them.
+
+`pty-received` is attributed at the attach response to VT presentation channel generations;
+DATA is counted once in the connection reader, including EarlyStream. Event subscriptions and
+short input-only attaches are excluded. All VT drain sites emit `pty-drained` with that generation.
+Validation requires equality both globally and for every generation. Composition counts, dirty
+rows, estimated cell-storage bytes, presentation-thread CPU and app-tree RSS/CPU are retained
+in the run directory. Surface bytes describe composed cell storage, not PTY input bytes.
+
+The harness rejects incomplete series and blank flashes. To save a baseline after a successful
+run, use `python3 scripts/terminal-perf.py validate-core RUN/metrics.jsonl RUN/phases.jsonl
+--baseline-out docs/perf/core-e2e-observer-baseline.json` (on one command line). It requires
+schema version 2 and explicit mode metadata; `--baseline FILE` checks compatible metadata and
+reports latency ratios. No initial baseline has been fabricated: the long
+E2E and stage runs remain a separate measurement step. Core stage baseline support remains
+`scripts/core-terminal-bench.sh --save-baseline`.
+
 ## End to end: `scripts/terminal-e2e.sh`
 
 This script starts a dedicated `wooloo-perf` Herdr session and opens a Release build on it with `WOOLOO_METRICS_FILE` and `WOOLOO_SURFACE_TRACE` set. On exit, including a failed workload or interrupt, it closes the app and removes the Space created by that run. Existing Spaces are preserved, and the server is stopped only if the script started it. Cleanup failures make the run fail instead of silently leaving test Spaces behind.

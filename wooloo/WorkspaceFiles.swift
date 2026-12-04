@@ -23,6 +23,7 @@ struct HerdrMachineProfile: Codable, Hashable, Identifiable {
 }
 
 struct WorkspaceFileLocation: Codable, Hashable {
+    typealias Identity = String
     let machine: HerdrMachineProfile?
     let session: String
     let workspaceID: String
@@ -248,7 +249,11 @@ struct WorkspaceCommit: Identifiable, Sendable {
     let date: Date
 
     /// The current time for relative ages; snapshot tests fix it.
-    static var now: () -> Date = { Date() }
+    private static let nowStorage = OSAllocatedUnfairLock(initialState: { @Sendable in Date() })
+    static var now: @Sendable () -> Date {
+        get { nowStorage.withLock { $0 } }
+        set { nowStorage.withLock { $0 = newValue } }
+    }
 
     /// English relative age, e.g. "3 days ago".
     var relativeDate: String { relativeDate(relativeTo: Self.now()) }
@@ -256,17 +261,17 @@ struct WorkspaceCommit: Identifiable, Sendable {
     func relativeDate(relativeTo now: Date) -> String {
         let seconds = now.timeIntervalSince(date)
         if seconds >= 0 && seconds < 60 { return "just now" }
-        return Self.relativeFormatter.localizedString(for: date, relativeTo: now)
+        return Self.relativeFormatter.withLock { $0.localizedString(for: date, relativeTo: now) }
     }
 
     var absoluteDate: String { Self.absoluteFormatter.string(from: date) }
 
-    private static let relativeFormatter: RelativeDateTimeFormatter = {
+    private static let relativeFormatter = OSAllocatedUnfairLock(uncheckedState: {
         let formatter = RelativeDateTimeFormatter()
         formatter.locale = Locale(identifier: "en_US")
         formatter.unitsStyle = .full
         return formatter
-    }()
+    }())
 
     private static let absoluteFormatter: DateFormatter = {
         let formatter = DateFormatter()
@@ -457,7 +462,11 @@ enum WorkspaceFiles {
     static let maximumDiffBytes = 2_000_000
     /// Files the explorer lists; it builds their tree once per listing, so this bounds memory and load time only.
     /// Tests replace it.
-    static var maximumFiles = 200_000
+    private static let maximumFilesStorage = OSAllocatedUnfairLock(initialState: 200_000)
+    static var maximumFiles: Int {
+        get { maximumFilesStorage.withLock { $0 } }
+        set { maximumFilesStorage.withLock { $0 = newValue } }
+    }
     /// Entries read from one expanded ignored folder.
     static let maximumFolderEntries = 5_000
     /// Output read for a file listing: `maximumFiles` paths of about 150 bytes.
@@ -910,11 +919,15 @@ extension WorkspaceFiles {
     }
 
     /// Moves an item to the Trash and returns where it went. Tests replace it, so they leave the Trash alone.
-    static var trashItem: (URL) throws -> URL = { url in
+    private static let trashItemStorage = OSAllocatedUnfairLock(initialState: { @Sendable (url: URL) throws -> URL in
         var result: NSURL?
         try FileManager.default.trashItem(at: url, resultingItemURL: &result)
         guard let result else { throw WorkspaceFileError.message("\(url.lastPathComponent) was not moved to the Trash") }
         return result as URL
+    })
+    static var trashItem: @Sendable (URL) throws -> URL {
+        get { trashItemStorage.withLock { $0 } }
+        set { trashItemStorage.withLock { $0 = newValue } }
     }
 
     /// Puts an item moved to the Trash back at `path` in a local Space.

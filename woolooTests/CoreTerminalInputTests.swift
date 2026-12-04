@@ -1,4 +1,5 @@
 import AppKit
+import os
 import WoolooTerminalEngine
 import XCTest
 @testable import wooloo
@@ -6,6 +7,267 @@ import XCTest
 /// Mouse and wheel input in herdr-core panes, emulated in wooloo with libghostty-vt: reports
 /// for programs that ask for the mouse, client scrollback for those that do not.
 final class CoreTerminalInputTests: XCTestCase {
+    @MainActor
+    func testPresentationCountsEarlyRoutedAndResizeDrainsExcludingConcurrentSendInput() async throws {
+        let core = FakeCore()
+        core.terminals = [CoreTerminal(address: "t1", cols: 80, rows: 24)]
+        core.attachOutput = Data("early".utf8)
+        let backend = CoreSessionBackend(target: .local(hc: "/fake/hc", session: "wooloo-unit"),
+                                         makeTransport: { _ in core.connect() })
+        let presentation = CoreTerminalPresentation(backend: backend)
+        presentation.updateHost(theme: WoolooTheme.named(WoolooTheme.fallbackID)!, focused: false)
+        presentation.focus(tabID: "tab-t1")
+        let worker = Task.detached(priority: .userInitiated) {
+            try presentation.run(cols: 80, rows: 24, cellWidth: 8, cellHeight: 16,
+                                 onReady: {}, onSurface: { _ in }, onAgents: nil, onClipboard: nil)
+        }
+        defer { presentation.cancel() }
+        for _ in 0..<500 where presentation.ptyByteCounts.drained < 5 {
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        let server = try XCTUnwrap(core.lock.withLock { core.connections.first })
+        let channel = try XCTUnwrap(core.lock.withLock { server.attachChannels.first })
+        let input = Task.detached(priority: .userInitiated) { try backend.sendInput(to: "t1", text: "input", keys: []) }
+        server.send(Data("before resize".utf8), on: channel)
+        server.sendResize(cols: 100, rows: 30, on: channel)
+        server.send(Data("after resize".utf8), on: channel)
+        try await input.value
+        let expected = 5 + "before resize".utf8.count + "after resize".utf8.count
+        for _ in 0..<500 where presentation.ptyByteCounts.drained < expected {
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        XCTAssertEqual(presentation.ptyByteCounts.received, expected)
+        XCTAssertEqual(presentation.ptyByteCounts.drained, expected)
+        XCTAssertEqual(try backend.connection().presentationBytesReceived, 0,
+                       "The short input attach and events.subscribe have no VT consumer")
+        presentation.cancel()
+        try await worker.value
+    }
+
+    @MainActor
+    func testStructureCacheResolvesOtherKnownTabsWithoutRPCs() async throws {
+        let core = FakeCore()
+        core.terminals = [CoreTerminal(address: "t1"), CoreTerminal(address: "t2")]
+        let backend = CoreSessionBackend(target: .local(hc: "/fake/hc", session: "cache"),
+                                         makeTransport: { _ in core.connect() })
+        let presentation = CoreTerminalPresentation(backend: backend)
+        presentation.updateHost(theme: WoolooTheme.named(WoolooTheme.fallbackID)!, focused: false)
+        presentation.focus(tabID: "tab-t1")
+        let worker = Task.detached {
+            try presentation.run(cols: 80, rows: 24, cellWidth: 8, cellHeight: 16,
+                                 onReady: {}, onSurface: { _ in }, onAgents: nil, onClipboard: nil)
+        }
+        defer { presentation.cancel() }
+        for _ in 0..<200 where core.callsTo("terminal.attach").isEmpty {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        let reads = core.callsTo("doc.get").count
+        let lists = core.callsTo("terminal.list").count
+        presentation.focus(tabID: "tab-t2")
+        for _ in 0..<200 where !core.callsTo("terminal.attach").contains(where: { $0.params["terminal"] as? String == "t2" }) {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertTrue(core.callsTo("terminal.attach").contains { $0.params["terminal"] as? String == "t2" })
+        XCTAssertEqual(core.callsTo("doc.get").count, reads)
+        XCTAssertEqual(core.callsTo("terminal.list").count, lists)
+        presentation.cancel()
+        try await worker.value
+    }
+
+    @MainActor
+    func testTreeReadInvalidatedByEventCannotAttachItsStaleTerminal() async throws {
+        let core = FakeCore()
+        core.terminals = [CoreTerminal(address: "t1")]
+        core.heldReplies = ["terminal.list"]
+        let backend = CoreSessionBackend(target: .local(hc: "/fake/hc", session: "cache-race"),
+                                         makeTransport: { _ in core.connect() })
+        let presentation = CoreTerminalPresentation(backend: backend)
+        presentation.updateHost(theme: WoolooTheme.named(WoolooTheme.fallbackID)!, focused: false)
+        presentation.focus(tabID: "tab-t1")
+        let worker = Task.detached {
+            try presentation.run(cols: 80, rows: 24, cellWidth: 8, cellHeight: 16,
+                                 onReady: {}, onSurface: { _ in }, onAgents: nil, onClipboard: nil)
+        }
+        defer { presentation.cancel() }
+        for _ in 0..<200 where core.callsTo("terminal.list").isEmpty {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        let server = try XCTUnwrap(core.lock.withLock { core.connections.first })
+        core.update { $0.terminals = []; $0.heldReplies = [] }
+        server.emit(type: "missed", terminal: nil)
+        try await Task.sleep(for: .milliseconds(50))
+        server.releaseReplies()
+        for _ in 0..<200 where core.callsTo("terminal.list").count < 2 {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertGreaterThanOrEqual(core.callsTo("terminal.list").count, 2)
+        XCTAssertTrue(core.callsTo("terminal.attach").isEmpty)
+        presentation.cancel()
+        try await worker.value
+    }
+
+    @MainActor
+    func testTreeReadFromPreviousLayoutStoreIsDiscardedBeforeAttach() async throws {
+        let core = FakeCore()
+        core.terminals = [CoreTerminal(address: "t1")]
+        core.heldReplies = ["terminal.list"]
+        let mode = OSAllocatedUnfairLock(initialState: CoreLayoutStore.shared)
+        let backend = CoreSessionBackend(target: .local(hc: "/fake/hc", session: "cache-layout"),
+                                         layoutStore: { mode.withLock { $0 } },
+                                         makeTransport: { _ in core.connect() })
+        let presentation = CoreTerminalPresentation(backend: backend)
+        presentation.updateHost(theme: WoolooTheme.named(WoolooTheme.fallbackID)!, focused: false)
+        presentation.focus(tabID: "tab-t1")
+        let worker = Task.detached {
+            try presentation.run(cols: 80, rows: 24, cellWidth: 8, cellHeight: 16,
+                                 onReady: {}, onSurface: { _ in }, onAgents: nil, onClipboard: nil)
+        }
+        defer { presentation.cancel() }
+        for _ in 0..<200 where core.callsTo("terminal.list").isEmpty {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        let server = try XCTUnwrap(core.lock.withLock { core.connections.first })
+        mode.withLock { $0 = .wooloo }
+        core.update { $0.heldReplies = [] }
+        server.releaseReplies()
+        for _ in 0..<200 where core.callsTo("terminal.attach").isEmpty {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        let calls = core.lock.withLock { core.calls }
+        let currentRead = try XCTUnwrap(calls.firstIndex { $0.method == "doc.get" && $0.params["name"] as? String == CoreStructure.documentName })
+        let attach = try XCTUnwrap(calls.firstIndex { $0.method == "terminal.attach" })
+        XCTAssertLessThan(currentRead, attach, "The old layout must never reach arrange")
+        XCTAssertGreaterThanOrEqual(core.callsTo("terminal.list").count, 2)
+        presentation.cancel()
+        try await worker.value
+    }
+
+    /// Real presentation thread and fake wire; no scheduler or VT work is mocked.
+    @MainActor
+    func testInitialReplayCoalescesWithoutPublishingAnEmptySurface() async throws {
+        try await checkPresentationPacing(initialOutput: Data("first".utf8))
+    }
+
+    @MainActor
+    func testEmptyShellPaintsAfterTheInitialDeadline() async throws {
+        try await checkPresentationPacing(initialOutput: Data())
+    }
+
+    @MainActor
+    private func checkPresentationPacing(initialOutput: Data) async throws {
+        let core = FakeCore()
+        core.terminals = [CoreTerminal(address: "t1")]
+        core.attachOutput = initialOutput
+        let replayTail = initialOutput.isEmpty ? "" : "12345678"
+        core.attachOutputChunks = replayTail.utf8.map { Data([$0]) }
+        let backend = CoreSessionBackend(target: .local(hc: "/fake/hc", session: "pacing"),
+                                         makeTransport: { _ in core.connect() })
+        let presentation = CoreTerminalPresentation(backend: backend)
+        presentation.updateHost(theme: WoolooTheme.named(WoolooTheme.fallbackID)!, focused: false)
+        presentation.focus(tabID: "tab-t1")
+        let surfaces = OSAllocatedUnfairLock(initialState: [(TimeInterval, String)]())
+        let start = ProcessInfo.processInfo.systemUptime
+        let worker = Task.detached {
+            try presentation.run(cols: 80, rows: 24, cellWidth: 8, cellHeight: 16,
+                                 onReady: {}, onSurface: { surface in
+                surfaces.withLock { $0.append((ProcessInfo.processInfo.systemUptime,
+                                               surface.cells.map(\.symbol).joined())) }
+            }, onAgents: nil, onClipboard: nil)
+        }
+        defer { presentation.cancel() }
+        for _ in 0..<1000 where surfaces.withLock({ $0.isEmpty }) { try await Task.sleep(for: .milliseconds(1)) }
+        let first = try XCTUnwrap(surfaces.withLock { $0.first })
+        XCTAssertLessThan(first.0 - start, 0.2, "Empty shells must not wait for the 250 ms idle wake")
+        if initialOutput.isEmpty {
+            XCTAssertGreaterThanOrEqual(first.0 - start, 0.024)
+        } else {
+            XCTAssertTrue(first.1.contains("first" + replayTail), "Attach dirtiness cannot publish a blank first frame")
+        }
+        let server = try XCTUnwrap(core.lock.withLock { core.connections.first })
+        let channel = try XCTUnwrap(core.lock.withLock { server.attachChannels.first })
+        let sent = ProcessInfo.processInfo.systemUptime
+        server.send(Data("LAST".utf8), on: channel)
+        for _ in 0..<150 where !surfaces.withLock({ $0.last?.1.contains("LAST") == true }) {
+            try await Task.sleep(for: .milliseconds(1))
+        }
+        let last = try XCTUnwrap(surfaces.withLock { $0.last })
+        XCTAssertTrue(last.1.contains("LAST"))
+        XCTAssertLessThan(last.0 - sent, 0.1, "The last chunk needs its own compose deadline")
+        XCTAssertEqual(presentation.ptyByteCounts.received, initialOutput.count + replayTail.utf8.count + 4)
+        XCTAssertEqual(presentation.ptyByteCounts.drained, presentation.ptyByteCounts.received)
+        presentation.cancel()
+        try await worker.value
+    }
+
+    @MainActor
+    func testSplitSiblingCannotSpendInputPriorityAndVTRepliesAreNotPaced() async throws {
+        let core = FakeCore()
+        core.terminals = [CoreTerminal(address: "t1"), CoreTerminal(address: "t2")]
+        core.initialPaint = Data("\u{1b}[!p\u{1b}[?9001l".utf8)
+        let structure = CoreStructure(spaces: [.init(id: "s", name: "Split", tabs: [
+            .init(id: "split", name: nil, root: .split(.right, ratio: 0.5,
+                                                       first: .terminal("t1"), second: .terminal("t2")))])])
+        core.documents[CoreStructure.documentName] = (structure.encoded(over: nil), 1)
+        let backend = CoreSessionBackend(target: .local(hc: "/fake/hc", session: "split-pacing"),
+                                         layoutStore: { .wooloo }, makeTransport: { _ in core.connect() })
+        let presentation = CoreTerminalPresentation(backend: backend)
+        presentation.updateHost(theme: WoolooTheme.named(WoolooTheme.fallbackID)!, focused: true)
+        presentation.focus(tabID: "split")
+        let surfaces = OSAllocatedUnfairLock(initialState: [(TimeInterval, String)]())
+        let worker = Task.detached {
+            try presentation.run(cols: 80, rows: 24, cellWidth: 8, cellHeight: 16,
+                                 onReady: {}, onSurface: { surface in
+                surfaces.withLock { $0.append((ProcessInfo.processInfo.systemUptime, surface.cells.map(\.symbol).joined())) }
+            }, onAgents: nil, onClipboard: nil)
+        }
+        defer { presentation.cancel() }
+        for _ in 0..<1000 where surfaces.withLock({ $0.isEmpty }) { try await Task.sleep(for: .milliseconds(1)) }
+        let server = try XCTUnwrap(core.lock.withLock { core.connections.first })
+        let channels = core.lock.withLock { server.attachChannels }
+        XCTAssertEqual(channels.count, 2)
+        guard channels.count == 2 else { return }
+        let calls = core.callsTo("terminal.attach")
+        let targetIndex = try XCTUnwrap(calls.firstIndex { $0.params["terminal"] as? String == "t1" })
+        let target = channels[targetIndex], sibling = channels[1 - targetIndex]
+        XCTAssertTrue(presentation.sendInput(.text("x"), to: "t1"))
+        // The sibling gets there first, including a query requiring an immediate VT reply.
+        let before = surfaces.withLock { $0.count }
+        let queryAt = ProcessInfo.processInfo.systemUptime
+        server.send(Data("S\u{1b}[6n".utf8), on: sibling)
+        for _ in 0..<100 where !server.recordedFrames().contains(where: { $0.channel == sibling && $0.kind == .automaticInput }) {
+            try await Task.sleep(for: .milliseconds(1))
+        }
+        XCTAssertTrue(server.recordedFrames().contains { $0.channel == sibling && $0.kind == .automaticInput })
+        XCTAssertLessThan(ProcessInfo.processInfo.systemUptime - queryAt, 0.012,
+                          "VT replies must drain before the visual pacing deadline")
+        let beforeTarget = surfaces.withLock { $0 }
+        for index in before..<beforeTarget.count {
+            XCTAssertGreaterThanOrEqual(beforeTarget[index].0 - beforeTarget[index - 1].0, 0.014,
+                                        "Sibling output cannot use the target pane's priority")
+        }
+        let responseAt = ProcessInfo.processInfo.systemUptime
+        server.send(Data("TARGET".utf8), on: target)
+        for _ in 0..<100 where !surfaces.withLock({ $0.last?.1.contains("TARGET") == true }) {
+            try await Task.sleep(for: .milliseconds(1))
+        }
+        let response = try XCTUnwrap(surfaces.withLock { $0.last })
+        XCTAssertTrue(response.1.contains("TARGET"))
+        XCTAssertLessThan(response.0 - responseAt, 0.012, "The target response must bypass the 16 ms visual deadline")
+        // Sustained sibling output must return to pacing after the single target response.
+        for _ in 0..<30 {
+            // Several signals can outlive their shared inbox drain; these must not reset pacing.
+            for _ in 0..<3 { server.send(Data("s".utf8), on: sibling) }
+            try await Task.sleep(for: .milliseconds(1))
+        }
+        try await Task.sleep(for: .milliseconds(25))
+        let frames = surfaces.withLock { Array($0.dropFirst(before)) }
+        XCTAssertLessThan(frames.count, 12, "A pending key cannot uncap split composition for 50 ms")
+        XCTAssertEqual(presentation.ptyByteCounts.received, 2 * core.initialPaint!.count + 5 + 6 + 90)
+        XCTAssertEqual(presentation.ptyByteCounts.drained, presentation.ptyByteCounts.received)
+        presentation.cancel()
+        try await worker.value
+    }
+
     private func terminal(_ output: String = "") throws -> VTTerminal {
         let terminal = try VTTerminal(cols: 80, rows: 24)
         try terminal.resize(cols: 80, rows: 24, cellWidth: 8, cellHeight: 16)
@@ -360,5 +622,83 @@ final class TerminalFindBarFocusTests: XCTestCase {
         terminal.claimKeyboardFocusIfIdle()
         XCTAssertTrue(window.firstResponder === terminal, "Once given back, it claims the keyboard as before")
         XCTAssertNil(TerminalFindBar.releaseKeyboard(in: nil))
+    }
+}
+
+extension CoreTerminalInputTests {
+    func testInitialPaintScannerAcceptsAllTrailerFrameBoundaries() {
+        let paint = Data("\u{18}\u{1b}[!p\u{1b}[?2004l\u{1b}]2;title\u{1b}\\\u{1b}[>1u\u{1b}]8;;https://a\u{1b}\\x\u{1b}]8;;\u{1b}\\\u{1b}[0m\u{1b}[?9001h".utf8)
+        for split in 0...paint.count {
+            var scanner = CoreInitialPaintScanner()
+            scanner.append(paint.prefix(split))
+            scanner.append(paint.suffix(paint.count - split))
+            XCTAssertTrue(scanner.sawInitialPaintPreamble)
+            XCTAssertTrue(scanner.isComplete, "split at \(split)")
+        }
+    }
+
+    func testInitialPaintScannerIgnoresTrailerInsideOSCAndIsolatedLiveMode() {
+        var scanner = CoreInitialPaintScanner()
+        scanner.append(Data("\u{1b}[?9001h".utf8))
+        XCTAssertFalse(scanner.isComplete)
+        scanner.append(Data("\u{18}\u{1b}[!p\u{1b}]2;\u{1b}[?9001h\u{7}".utf8))
+        XCTAssertFalse(scanner.isComplete)
+        scanner.append(Data("\u{1b}[?9001l".utf8))
+        XCTAssertTrue(scanner.isComplete)
+    }
+
+    func testMailboxRejectsLateCompositionBeforeReplacingPendingSurface() throws {
+        let emulator = try VTTerminal(cols: 4, rows: 2)
+        let area = HerdrRect(x: 0, y: 0, width: 4, height: 2)
+        let a = CoreTerminalPresentation.composeForBenchmark(terminal: "A", emulator: emulator,
+                    grid: CoreTerminalPresentation.blankGrid(cols: 4, rows: 2), cursor: nil,
+                    area: area, bootID: "A", revision: 1)
+        let b = CoreTerminalPresentation.composeForBenchmark(terminal: "B", emulator: emulator,
+                    grid: CoreTerminalPresentation.blankGrid(cols: 4, rows: 2), cursor: nil,
+                    area: area, bootID: "B", revision: 1)
+        let mailbox = HerdrSurfaceMailbox()
+        XCTAssertTrue(mailbox.put(b, visualGeneration: 2))
+        XCTAssertFalse(mailbox.put(a, visualGeneration: 1))
+        XCTAssertEqual(mailbox.take(visualGeneration: 2)?.bootID, "B")
+        XCTAssertFalse(mailbox.put(a, visualGeneration: 1))
+        XCTAssertNil(mailbox.take(visualGeneration: 3))
+    }
+}
+
+extension CoreTerminalInputTests {
+    @MainActor
+    func testRemoteCloseRetainsInboxThroughTreeRemovalWithoutFurtherCredit() async throws {
+        let core = FakeCore()
+        core.terminals = [CoreTerminal(address: "t1", cols: 80, rows: 24)]
+        let backend = CoreSessionBackend(target: .local(hc: "/fake/hc", session: "wooloo-unit"), makeTransport: { _ in core.connect() })
+        let presentation = CoreTerminalPresentation(backend: backend)
+        presentation.updateHost(theme: WoolooTheme.named(WoolooTheme.fallbackID)!, focused: false)
+        presentation.focus(tabID: "tab-t1")
+        let worker = Task.detached {
+            try presentation.run(cols: 80, rows: 24, cellWidth: 8, cellHeight: 16,
+                                 onReady: {}, onSurface: { _ in }, onAgents: nil, onClipboard: nil)
+        }
+        defer { presentation.cancel() }
+        for _ in 0..<500 where !presentation.isReady { try await Task.sleep(for: .milliseconds(10)) }
+        let server = try XCTUnwrap(core.lock.withLock { core.connections.first })
+        let channel = try XCTUnwrap(core.lock.withLock { server.attachChannels.first })
+        core.update { $0.heldReplies.insert("doc.get") }
+        server.emit(type: "doc")
+        try await Task.sleep(for: .milliseconds(30))
+        let bytes = Data("last output before CLOSE".utf8)
+        server.send(bytes, on: channel)
+        server.closeChannel(channel)
+        core.update { $0.terminals = []; $0.heldReplies = [] }
+        server.releaseReplies()
+        for _ in 0..<500 where presentation.ptyByteCounts.drained < bytes.count {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertEqual(presentation.ptyByteCounts.received, bytes.count)
+        XCTAssertEqual(presentation.ptyByteCounts.drained, bytes.count)
+        let credited = core.lock.withLock { server.credits[channel] ?? 0 }
+        try await Task.sleep(for: .milliseconds(80))
+        XCTAssertEqual(core.lock.withLock { server.credits[channel] ?? 0 }, credited)
+        presentation.cancel()
+        try await worker.value
     }
 }
