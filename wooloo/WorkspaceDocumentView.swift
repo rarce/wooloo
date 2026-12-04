@@ -876,10 +876,14 @@ struct WorkspaceDocumentView: View {
     }
 
     private var indentationMenu: some View {
+        // Plain like the syntax picker beside it: a setting, not a state, so no accent.
         Menu { indentationControls } label: {
-            Text("\(indentUsesTabs ? "Tabs" : "Spaces"): \(indentWidth)")
+            HStack(spacing: 4) {
+                Text("\(indentUsesTabs ? "Tabs" : "Spaces"): \(indentWidth)")
+                Image(systemName: "chevron.down").font(.system(size: typography.tiny, weight: .semibold))
+            }
         }
-        .menuStyle(.borderlessButton).fixedSize()
+        .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize()
         .help("Indentation for all editors; existing text is preserved")
     }
 
