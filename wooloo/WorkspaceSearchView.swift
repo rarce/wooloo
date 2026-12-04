@@ -528,7 +528,7 @@ struct WorkspaceSearchView: View {
         let activeOccurrence = isActiveLine ? active?.occurrence : nil
         return HStack(alignment: .firstTextBaseline, spacing: 10) {
             Text("\(line.number)")
-                .foregroundStyle(.tertiary)
+                .dimForeground()
                 .frame(width: 44, alignment: .trailing)
             Text(highlighted(line, activeOccurrence: activeOccurrence))
                 .lineLimit(1)
