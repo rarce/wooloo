@@ -1,6 +1,6 @@
 {
   "schemaVersion": 2,
-  "generatedAt": "2026-12-04T17:41:00+00:00",
+  "generatedAt": "2026-12-04T17:41:17+00:00",
   "title": "Design System: wooloo",
   "extensions": {
     "colorMeta": {
@@ -356,12 +356,12 @@
       "css": ".ds-agents{background:#181825;padding:6px;width:240px;font-family:-apple-system,BlinkMacSystemFont,'SF Pro Text',system-ui,sans-serif;} .ds-agent{padding:5px 8px;border-radius:4px} .ds-agent:hover{background:rgba(69,71,90,.35)} .ds-meta{display:flex;align-items:center;gap:8px;color:#A6ADC8;font-size:12px} .ds-meta span:last-child{margin-left:auto} .ds-name{color:#CDD6F4;font-size:13px;font-weight:500;padding-left:13px} .ds-sum{color:#6C7086;font-size:12px;padding-left:13px} .ds-dot{width:5px;height:5px;border-radius:50%;display:inline-block} .ds-ring{width:5px;height:5px;border-radius:50%;border:1.25px solid #A6E3A1;box-sizing:border-box;display:inline-block}"
     },
     {
-      "name": "Segmented Switch",
+      "name": "Panel Tab Strip",
       "kind": "nav",
-      "refersTo": "palette-row-selected",
-      "description": "Files/Changes and History/Branches: plain buttons, Raised Surface on the selected one.",
-      "html": "<div class=\"ds-seg\"><button class=\"ds-seg-b ds-on\">Files</button><button class=\"ds-seg-b\">Changes</button></div>",
-      "css": ".ds-seg{display:flex;gap:4px;background:#181825;padding:6px;width:240px} .ds-seg-b{flex:1;height:28px;border:0;border-radius:5px;background:none;color:#CDD6F4;font-family:-apple-system,BlinkMacSystemFont,'SF Pro Text',system-ui,sans-serif;font-size:13px;cursor:pointer} .ds-seg-b:hover{background:rgba(69,71,90,.35)} .ds-on,.ds-on:hover{background:rgba(49,50,68,.85);font-weight:500} .ds-seg-b:focus-visible{outline:2px solid #89B4FA;outline-offset:1px}"
+      "refersTo": "",
+      "description": "Files/Changes, Issues/Pull Requests, Agents/Crew: icon + label, semibold with a 1pt accent underline when selected.",
+      "html": "<div class=\"ds-seg\"><button class=\"ds-seg-b ds-on\">Files</button><button class=\"ds-seg-b\">Changes (4)</button></div>",
+      "css": ".ds-seg{display:flex;background:#181825;width:260px;font-family:-apple-system,BlinkMacSystemFont,'SF Pro Text',system-ui,sans-serif;} .ds-seg-b{height:32px;padding:0 14px;border:0;background:none;color:#A6ADC8;font-size:12px;cursor:pointer;box-shadow:none} .ds-seg-b:hover{color:#CDD6F4} .ds-on{color:#CDD6F4;font-weight:600;box-shadow:inset 0 -1px 0 #89B4FA} .ds-seg-b:focus-visible{outline:2px solid #89B4FA;outline-offset:-2px}"
     },
     {
       "name": "Field",
