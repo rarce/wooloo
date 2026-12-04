@@ -207,7 +207,9 @@ Quiet until touched.
 SPACES, AGENTS, EXPLORER, REPOSITORY, HOST and QUOTAS use the uppercase Label style in secondary color, followed by an SF Symbol, with 8pt × 3pt padding. Actions for the section (add, filter, refresh) sit at the right edge as plain icon buttons.
 
 ### Tabs and segments
-Terminal and document tabs in the titlebar, and the Files/Changes and History/Branches switches, are plain buttons: an SF Symbol plus a label. The selected one gets a Raised Surface fill. A dirty document shows a 5pt Unsaved Peach dot.
+Terminal and document tabs in the titlebar are plain buttons with an SF Symbol and a label; a dirty document shows a 5pt Unsaved Peach dot.
+
+Switches between views inside a section (Files/Changes/History/Branches, Issues/Pull Requests, Agents/Crew) all use `PanelTabStrip`: an SF Symbol and a label per tab, secondary text at rest, and the selected tab in semibold primary text with a 1pt accent underline. Tabs that do not fit move to an "All tabs" overflow menu; the selected one always stays visible. Don't use a segmented picker for these.
 
 ### Buttons
 - **Plain** (the default, about 70 uses): icon or text buttons with no chrome, used in rows, bars and section headers.
