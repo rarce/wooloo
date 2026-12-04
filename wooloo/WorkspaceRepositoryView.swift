@@ -128,7 +128,7 @@ struct WorkspaceRepositoryView: View {
     private func heading(_ title: String) -> some View {
         Text(title.uppercased())
             .font(.system(size: typography.caption, weight: .semibold))
-            .foregroundStyle(.tertiary)
+            .dimForeground()
             .tracking(0.5)
             .padding(.horizontal, 11)
             .padding(.top, 10)
@@ -275,7 +275,7 @@ struct WorkspaceRepositoryView: View {
                 if !directory.isEmpty {
                     Text(directory)
                         .font(.system(size: typography.secondary))
-                        .foregroundStyle(.tertiary)
+                        .dimForeground()
                         .lineLimit(1)
                         .truncationMode(.head)
                 }
@@ -284,7 +284,7 @@ struct WorkspaceRepositoryView: View {
                     WorkspaceLineCountLabel(additions: additions, deletions: deletions)
                         .font(.system(size: typography.secondary, design: .monospaced))
                 } else {
-                    Text("binary").font(.system(size: typography.caption)).foregroundStyle(.tertiary)
+                    Text("binary").font(.system(size: typography.caption)).dimForeground()
                 }
             }
             .font(.system(size: typography.body))
