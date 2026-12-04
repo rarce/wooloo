@@ -66,8 +66,9 @@ struct WorkspaceBrowserView: View {
 
     var body: some View {
         Group {
-            // A collapsed GitHub panel leaves the available height to Explorer.
-            if githubCollapsed {
+            // A collapsed GitHub panel, or one that does not apply to this Space, leaves the
+            // available height to Explorer.
+            if githubFolded {
                 VStack(spacing: 0) {
                     explorerWithCrew.frame(maxHeight: .infinity)
                     Divider()
@@ -145,6 +146,11 @@ struct WorkspaceBrowserView: View {
         selectedHistoryCommit = nil
         historyPath = path
         explorerTab = "history"
+    }
+
+    private var githubFolded: Bool {
+        githubCollapsed || (githubModel.context == location.map(WorkspaceGitHubModel.contextKey)
+                            && githubModel.unavailableReason != nil)
     }
 
     private var github: some View {

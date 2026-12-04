@@ -3,6 +3,12 @@ import SwiftUI
 import XCTest
 @testable import wooloo
 
+private actor GitHubFailureBox {
+    private(set) var text: String
+    init(_ text: String) { self.text = text }
+    func set(_ text: String) { self.text = text }
+}
+
 private actor GitHubReadFixture {
     var requests: [String] = []
     var shouldFail = false
@@ -187,6 +193,39 @@ final class WorkspaceGitHubTests: XCTestCase {
         XCTAssertEqual(model.items, [])
         let requests = await fixture.requests
         XCTAssertTrue(requests.isEmpty)
+    }
+
+    /// A Space without a GitHub remote folds the section to its header; errors a retry can fix
+    /// (sign-in, missing gh) keep the panel open with its message and Retry.
+    func testOnlyConditionsRetryCannotFixMarkGitHubUnavailable() async {
+        let failure = GitHubFailureBox("WOOL_GH_NO_REMOTE")
+        let model = WorkspaceGitHubModel(loadRepository: { _ in throw WorkspaceFileError.message(await failure.text) },
+                                         loadItems: { _, _, _ in [] })
+        await model.load(location(), kind: .issues)
+        XCTAssertEqual(model.unavailableReason, "No GitHub remote")
+
+        await failure.set("gh auth login")
+        await model.load(location(), kind: .issues, refresh: true)
+        XCTAssertNil(model.unavailableReason)
+        XCTAssertNotNil(model.error)
+
+        XCTAssertEqual(WorkspaceGitHub.unavailableReason(for: WorkspaceFileError.message("WOOL_GH_NO_REPOSITORY")),
+                       "Not a Git repository")
+        XCTAssertEqual(WorkspaceGitHub.unavailableReason(for: WorkspaceFileError.message("none of the git remotes")),
+                       "Not on GitHub")
+        XCTAssertNil(WorkspaceGitHub.unavailableReason(for: WorkspaceFileError.message("WOOL_GH_MISSING")))
+    }
+
+    func testUnavailableReasonClearsForAnotherSpace() async {
+        let model = WorkspaceGitHubModel(loadRepository: { location in
+            if location.root == "/plain" { throw WorkspaceFileError.message("WOOL_GH_NO_REMOTE") }
+            return WorkspaceGitHubRepository(nameWithOwner: "team/app", url: "https://github.com/team/app", hasIssuesEnabled: true)
+        }, loadItems: { _, _, _ in [] })
+        await model.load(location("/plain"), kind: .issues)
+        XCTAssertNotNil(model.unavailableReason)
+        await model.load(location("/hosted"), kind: .issues)
+        XCTAssertNil(model.unavailableReason)
+        XCTAssertNil(model.error)
     }
 
     func testHostIdentitySeparatesCredentials() {
