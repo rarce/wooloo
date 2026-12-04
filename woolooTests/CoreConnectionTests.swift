@@ -1234,4 +1234,57 @@ extension CoreConnectionTests {
         wait(for: [received], timeout: 2)
         XCTAssertFalse(server.recordedFrames().contains { $0.channel == channel && $0.kind == .close })
     }
+
+    func testEarlyRemoteClosePreservesPresentationGenerationAndUnroutedData() throws {
+        let core = FakeCore()
+        core.terminals = [CoreTerminal(address: "t1")]
+        let server = core.connect()
+        let connection = CoreConnection(transport: server)
+        try connection.open()
+        defer { connection.close() }
+        let attached = try connection.call("terminal.attach", ["terminal": "t1"], as: CoreAttachResult.self, presentation: true)
+        server.send(Data("hello".utf8), on: attached.channel)
+        server.closeChannel(attached.channel)
+        let deadline = Date().addingTimeInterval(2)
+        while connection.channelGeneration(attached.channel) != nil && Date() < deadline {
+            Thread.sleep(forTimeInterval: 0.005)
+        }
+        let generation = try XCTUnwrap(connection.presentationGeneration(channel: attached.channel))
+        let dropped = connection.discard(channel: attached.channel)
+        XCTAssertEqual(dropped, Data("hello".utf8))
+        connection.recordPresentationDrain(dropped.count, channel: attached.channel, generation: generation)
+        XCTAssertEqual(connection.presentationBytesReceived, 5)
+        XCTAssertEqual(connection.presentationBytesDrained, 5)
+    }
+
+    func testRetireInputIsPrunedOnDiscardAndRemoteClose() throws {
+        let core = FakeCore()
+        core.terminals = [CoreTerminal(address: "t1")]
+        let server = core.connect()
+        let connection = CoreConnection(transport: server)
+        try connection.open()
+        defer { connection.close() }
+
+        let first = try connection.call("terminal.attach", ["terminal": "t1"], as: CoreAttachResult.self)
+        let firstGeneration = try XCTUnwrap(connection.channelGeneration(first.channel))
+        connection.retireInput(generation: firstGeneration)
+        XCTAssertEqual(connection.retiredInputGenerationCount, 1)
+        XCTAssertThrowsError(try connection.send(CoreFrame(channel: first.channel, kind: .data, payload: Data([1])), ifActiveGeneration: firstGeneration))
+        connection.discard(channel: first.channel, ifActiveGeneration: firstGeneration)
+        XCTAssertEqual(connection.retiredInputGenerationCount, 0)
+
+        let second = try connection.call("terminal.attach", ["terminal": "t1"], as: CoreAttachResult.self)
+        let secondGeneration = try XCTUnwrap(connection.channelGeneration(second.channel))
+        connection.retireInput(generation: secondGeneration)
+        XCTAssertEqual(connection.retiredInputGenerationCount, 1)
+        server.closeChannel(second.channel)
+        let deadline = Date().addingTimeInterval(2)
+        while connection.channelGeneration(second.channel) != nil && Date() < deadline {
+            Thread.sleep(forTimeInterval: 0.005)
+        }
+        XCTAssertEqual(connection.retiredInputGenerationCount, 0)
+
+        connection.retireInput(generation: secondGeneration)
+        XCTAssertEqual(connection.retiredInputGenerationCount, 0)
+    }
 }

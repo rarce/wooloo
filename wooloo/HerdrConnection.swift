@@ -355,9 +355,15 @@ final class HerdrSurfaceMailbox: @unchecked Sendable {
     func take(visualGeneration: UInt64? = nil) -> HerdrSurface? {
         lock.lock()
         defer { lock.unlock() }
+        if let expected = visualGeneration {
+            if newestGeneration > expected { return nil }
+            if newestGeneration < expected {
+                pending = nil
+                return nil
+            }
+        }
         let surface = pending
         pending = nil
-        guard visualGeneration.map({ $0 == newestGeneration }) ?? true else { return nil }
         return surface
     }
 }

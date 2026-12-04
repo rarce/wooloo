@@ -188,7 +188,7 @@ final class CrewBoardModel: ObservableObject {
                     again = again || changed || (root.watcher != nil && previous != root.revision)
                     // Only cache reads made entirely under unchanged, live coverage.
                     if !again, root.watcher != nil { root.board = result }
-                    publish(result)
+                    publish(result, watcherUnavailable: root.watcher == nil)
                 } while again
             } catch {
                 guard generation == token, !Task.isCancelled else { return }
@@ -197,7 +197,7 @@ final class CrewBoardModel: ObservableObject {
         }
     }
 
-    private func publish(_ result: CrewReply) {
+    private func publish(_ result: CrewReply, watcherUnavailable: Bool = false) {
         guard let incoming = result.board else { return }
         crew = result.crew
         message = nil
@@ -210,6 +210,9 @@ final class CrewBoardModel: ObservableObject {
         } else {
             board = incoming
             lastRead = incoming.state == .ready ? Date() : nil
+        }
+        if watcherUnavailable {
+            message = [message, "Automatic refresh unavailable."].compactMap { $0 }.joined(separator: " ")
         }
     }
 }

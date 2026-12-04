@@ -2374,4 +2374,19 @@ extension HerdrStoreTests {
         await waitUntil("consumer receives newest tuple") { store.snapshotOrder == second }
         XCTAssertEqual(source.snapshotOrder, second)
     }
+
+    func testSurfaceMailboxTakeDoesNotDropNewerGeneration() {
+        let mailbox = HerdrSurfaceMailbox()
+        let surface = HerdrSurface(visualGeneration: 2, bootID: "boot", projectionRevision: 1, revision: 1,
+                                   width: 0, height: 0, cells: HerdrCellRows([], width: 0),
+                                   cursor: nil, paneIDs: [], paneRects: [:], paneInnerRects: [:],
+                                   mouseReportingPaneIDs: [], splits: [], graphics: [])
+        XCTAssertTrue(mailbox.put(surface, visualGeneration: 2))
+        XCTAssertNil(mailbox.take(visualGeneration: 1))
+        XCTAssertEqual(mailbox.take(visualGeneration: 2)?.visualGeneration, 2)
+
+        XCTAssertTrue(mailbox.put(surface, visualGeneration: 2))
+        XCTAssertNil(mailbox.take(visualGeneration: 3))
+        XCTAssertNil(mailbox.take(visualGeneration: 2))
+    }
 }

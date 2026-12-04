@@ -49,6 +49,7 @@ final class CoreTerminalPresentation: TerminalPresentation, @unchecked Sendable 
     /// The largest terminal size taken from Core for an observer, as `HerdrStore.resizeSurface`
     /// caps the window's: another viewer can set any size a RESIZE frame holds.
     static let maxTerminalSide = 1000
+    private static let nonStructuralEventTypes: Set<String> = ["size", "title", "status", "turn", "keep", "foreground"]
 
     // Guarded by `lock`.
     private var connection: CoreConnection?
@@ -664,10 +665,9 @@ final class CoreTerminalPresentation: TerminalPresentation, @unchecked Sendable 
                     }
                 }
                 // Heartbeats and non-structural terminal metadata change no tree.
-                let nonStructural: Set<String> = ["size", "title", "status", "turn", "keep", "foreground"]
                 if events.contains(where: { event in
                     guard let type = event.type else { return false }
-                    return !nonStructural.contains(type)
+                    return !Self.nonStructuralEventTypes.contains(type)
                 }) { self.invalidateTree() }
             }
             self.wake.signal()

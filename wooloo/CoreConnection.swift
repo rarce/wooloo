@@ -52,9 +52,14 @@ final class CoreConnection: @unchecked Sendable {
     private var channelGenerations: [UInt32: UUID] = [:]
     private var retiredInputGenerations: Set<UUID> = []
     func channelGeneration(_ channel: UInt32) -> UUID? { lock.withLock { channelGenerations[channel] } }
+    var retiredInputGenerationCount: Int { lock.withLock { retiredInputGenerations.count } }
     func retireInput(generation: UUID?) {
         guard let generation else { return }
-        _ = lock.withLock { retiredInputGenerations.insert(generation) }
+        lock.withLock {
+            if channelGenerations.values.contains(generation) {
+                retiredInputGenerations.insert(generation)
+            }
+        }
     }
     private var replies: [Int: Data] = [:]
     private var waiting: [Int: DispatchSemaphore] = [:]
@@ -76,7 +81,9 @@ final class CoreConnection: @unchecked Sendable {
     private var measuredBytes = 0
     private var drainedBytes = 0
     var presentationBytesDrained: Int { lock.withLock { drainedBytes } }
-    func presentationGeneration(channel: UInt32) -> UUID? { lock.withLock { presentationChannels[channel] } }
+    func presentationGeneration(channel: UInt32) -> UUID? {
+        lock.withLock { presentationChannels[channel] ?? early[channel]?.presentationGeneration }
+    }
     func recordPresentationDrain(_ bytes: Int, channel: UInt32, generation: UUID?) {
         lock.withLock { drainedBytes += bytes }
         TerminalPipelineMetrics.shared?.record("pty-drained", fields: ["bytes": String(bytes), "channel": String(channel), "generation": generation?.uuidString ?? "unknown"])
@@ -88,6 +95,7 @@ final class CoreConnection: @unchecked Sendable {
     private func measurePresentation(channel: UInt32) {
         let generation = UUID()
         presentationChannels[channel] = generation
+        if early[channel] != nil { early[channel]?.presentationGeneration = generation }
         let bytes = streamBytes.removeValue(forKey: channel) ?? 0
         measuredBytes += bytes
         TerminalPipelineMetrics.shared?.record("pty-received", fields: [
@@ -223,8 +231,13 @@ final class CoreConnection: @unchecked Sendable {
             let closer = lock.withLock { () -> (() -> Void)? in
                 if discarded.remove(frame.channel) == nil, streams[frame.channel] == nil {
                     early[frame.channel, default: EarlyStream()].closed = true
+                    if let generation = presentationChannels[frame.channel] {
+                        early[frame.channel]?.presentationGeneration = generation
+                    }
                 }
-                channelGenerations[frame.channel] = nil
+                if let removed = channelGenerations.removeValue(forKey: frame.channel) {
+                    retiredInputGenerations.remove(removed)
+                }
                 presentationChannels[frame.channel] = nil
                 streamBytes[frame.channel] = nil
                 streams[frame.channel] = nil
@@ -272,13 +285,15 @@ final class CoreConnection: @unchecked Sendable {
         let open = lock.withLock { () -> Bool in
             if let generation, channelGenerations[channel] != generation { return false }
             let unrouted = early.removeValue(forKey: channel)
-            if presentationChannels[channel] != nil, let unrouted {
+            if (presentationChannels[channel] ?? unrouted?.presentationGeneration) != nil, let unrouted {
                 for event in unrouted.events {
                     if case .data(let chunk) = event { unroutedData.append(chunk) }
                 }
             }
             let wasClosed = unrouted?.closed == true
-            let active = channelGenerations.removeValue(forKey: channel) != nil
+            let removed = channelGenerations.removeValue(forKey: channel)
+            if let removed { retiredInputGenerations.remove(removed) }
+            let active = removed != nil
             presentationChannels[channel] = nil
             streamBytes[channel] = nil
             streams[channel] = nil
@@ -326,7 +341,9 @@ final class CoreConnection: @unchecked Sendable {
         if frame.channel != 0 {
             let valid = lock.withLock { () -> Bool in
                 if frame.kind == .close {
-                    channelGenerations[frame.channel] = nil
+                    if let removed = channelGenerations.removeValue(forKey: frame.channel) {
+                        retiredInputGenerations.remove(removed)
+                    }
                     streams[frame.channel] = nil; closers[frame.channel] = nil; resizers[frame.channel] = nil
                     discarded.insert(frame.channel)
                     return true
@@ -447,6 +464,7 @@ private struct EarlyStream {
 
     var events: [Event] = []
     var closed = false
+    var presentationGeneration: UUID?
 
     mutating func append(data: Data) {
         if case .data(var held)? = events.last {
