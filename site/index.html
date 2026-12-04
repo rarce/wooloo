@@ -40,6 +40,8 @@
   .hero p.lede { font-size: clamp(17px, 2.2vw, 20px); line-height: 1.55; color: var(--text-2); max-width: 36em; margin: 0 auto; }
   .actions { display: flex; flex-wrap: wrap; justify-content: center; align-items: flex-start; gap: 12px; margin: 22px 0 12px; }
   .download { display: flex; flex-direction: column; align-items: center; gap: 8px; }
+  .open-help { font-size: 14px; color: var(--text-2); text-decoration: underline; text-underline-offset: .18em; text-decoration-color: var(--line-hover); }
+  .open-help:hover { color: var(--text); }
   @media (max-width: 480px) { .download { flex: 1 1 100%; } .download .button { width: 100%; } }
   #mobile .actions { justify-content: flex-start; margin: 0; }
   .button.primary .icon-svg { margin-top: -2px; } /* The Apple glyph's leaf sits above its optical center. */
@@ -155,6 +157,7 @@
       <div class="download">
       <a class="button primary" href="https://github.com/rarce/wooloo/releases/latest" aria-describedby="release-status"><svg class="icon-svg" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M12.152 6.896c-.948 0-2.415-1.078-3.96-1.04-2.04.027-3.91 1.183-4.961 3.014-2.117 3.675-.546 9.103 1.519 12.09 1.013 1.454 2.208 3.09 3.792 3.039 1.52-.065 2.09-.987 3.935-.987 1.831 0 2.35.987 3.96.948 1.637-.026 2.676-1.48 3.676-2.948 1.156-1.688 1.636-3.325 1.662-3.415-.039-.013-3.182-1.221-3.22-4.857-.026-3.04 2.48-4.494 2.597-4.559-1.429-2.09-3.623-2.324-4.39-2.376-2-.156-3.675 1.09-4.61 1.09zM15.53 3.83c.843-1.012 1.4-2.427 1.245-3.83-1.207.052-2.662.805-3.532 1.818-.78.896-1.454 2.338-1.273 3.714 1.338.104 2.715-.688 3.559-1.701"/></svg>Download for macOS</a>
       <span class="status" id="release-status">Early preview · Not notarized yet</span>
+      <a class="open-help" href="#start">How to open it <span aria-hidden="true">↓</span></a>
       </div>
       <a class="button" href="https://github.com/rarce/wooloo"><svg class="icon-svg" aria-hidden="true" focusable="false"><use href="#gh"/></svg>View on GitHub</a>
     </div>
@@ -165,7 +168,7 @@
 
   <figure class="wrap shot">
     <video id="demo" src="demo.mp4" poster="demo-poster.jpg" width="1920" height="1200" controls muted loop playsinline preload="metadata" aria-label="A one-minute demo: Codex adds a feature in a Herdr pane, wooloo shows it finish, then the diff is reviewed, the README edited with a live preview, the changes staged and committed, and the tests run in a terminal"></video>
-    <figcaption>Recorded in wooloo 0.3.1 with the Codex CLI; a brief interruption from an unrelated performance test was cut. Sped-up parts are marked. <a href="main-window.png" class="zoom-open">See a full-size screenshot</a>.</figcaption>
+    <figcaption>Recorded in wooloo 0.3.1 with the Codex CLI; a brief interruption from an unrelated performance test was cut. Sped-up parts are marked. <a href="main-window.png" class="zoom-open" data-alt="The wooloo main window: Spaces and agents on the left, terminal panes in the middle, files and Git changes on the right">See a full-size screenshot</a>.</figcaption>
   </figure>
   <dialog class="zoom" id="zoom" aria-label="Screenshot at full size">
     <button type="button" class="close" id="zoom-close">Close</button>
@@ -356,7 +359,8 @@
         event.preventDefault();
         opener = link;
         image.src = link.href;
-        image.alt = link.querySelector('img').alt;
+        var thumb = link.querySelector('img');
+        image.alt = thumb ? thumb.alt : (link.dataset.alt || '');
         dialog.showModal();
         document.getElementById('zoom-close').focus();
       });

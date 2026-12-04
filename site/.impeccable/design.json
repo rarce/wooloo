@@ -1,6 +1,6 @@
 {
   "schemaVersion": 2,
-  "generatedAt": "2026-12-04T22:08:02+00:00",
+  "generatedAt": "2026-12-04T22:17:14+00:00",
   "title": "Design System: wooloo.dev",
   "extensions": {
     "colorMeta": {
@@ -421,7 +421,8 @@
       "**Don't** use Preview Amber for anything but preview status and cautions.",
       "**Don't** fill sections or headings with Window Blue.",
       "**Don't** use the app's exact theme tokens here by assumption; the site keeps its own sibling palette.",
-      "**Don't** set long text in SF Pro Rounded or in monospace."
+      "**Don't** set long text in SF Pro Rounded or in monospace.",
+      "**Don't** put a bar down one side of a box, or a kicker label above a heading. Takeaways in posts are an unboxed 19px line in Primary Text."
     ]
   }
 }
