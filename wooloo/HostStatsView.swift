@@ -7,7 +7,8 @@ struct HostStatsSection: View {
     @Environment(\.woolooTheme) private var theme
     @Environment(\.controlActiveState) private var activeState
     @StateObject private var monitor = HostStatsMonitor()
-    @AppStorage("HostStatsCollapsed") private var collapsed = false
+    // Collapsed by default: one line of meters leaves the sidebar to the agents.
+    @AppStorage("HostStatsCollapsed") private var collapsed = true
 
     let machine: HerdrMachineProfile?
     /// The selected Space's folder on that machine, for its volume's free space.

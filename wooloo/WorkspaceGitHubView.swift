@@ -115,6 +115,16 @@ enum WorkspaceGitHub {
         return decoder
     }
 
+    /// A short reason when GitHub cannot apply to this Space at all, so retrying cannot help
+    /// until the repository changes: shown in the section header instead of an empty panel.
+    static func unavailableReason(for error: Error) -> String? {
+        let text = error.localizedDescription.lowercased()
+        if text.contains("wool_gh_no_repository") { return "Not a Git repository" }
+        if text.contains("wool_gh_no_remote") { return "No GitHub remote" }
+        if text.contains("not a github") || text.contains("none of the git remotes") { return "Not on GitHub" }
+        return nil
+    }
+
     static func message(for error: Error, machine: String) -> String {
         let text = error.localizedDescription.lowercased()
         if text.contains("wool_gh_missing") { return "Install GitHub CLI (gh) on \(machine), then retry." }
@@ -139,6 +149,8 @@ final class WorkspaceGitHubModel: ObservableObject {
     @Published private(set) var repository: WorkspaceGitHubRepository?
     @Published private(set) var items: [WorkspaceGitHubItem]?
     @Published private(set) var error: String?
+    /// Set when GitHub does not apply to this Space (see `WorkspaceGitHub.unavailableReason`).
+    @Published private(set) var unavailableReason: String?
     @Published private(set) var isLoading = false
     @Published private(set) var kind: WorkspaceGitHubKind?
     @Published private(set) var context: String?
@@ -171,7 +183,8 @@ final class WorkspaceGitHubModel: ObservableObject {
         generation = request
         self.kind = kind
         let key = location.map(Self.contextKey)
-        if context != key { repository = nil; items = nil }
+        // Keep an unavailable reason while reloading the same Space so the section does not flash open.
+        if context != key { repository = nil; items = nil; unavailableReason = nil }
         context = key
         error = nil
         guard let location, let key else { isLoading = false; return }
@@ -190,6 +203,7 @@ final class WorkspaceGitHubModel: ObservableObject {
             if repositories.count >= 12, repositories[key] == nil { repositories.removeAll(); cache.removeAll() }
             repositories[key] = repo
             repository = repo
+            unavailableReason = nil
             if refresh && !includeItems {
                 // Totals refreshed without lists: fetch both lists again on expansion.
                 cache = cache.filter { !$0.key.hasPrefix(key + "|") }
@@ -205,6 +219,7 @@ final class WorkspaceGitHubModel: ObservableObject {
         } catch {
             guard !Task.isCancelled, generation == request else { return }
             self.error = WorkspaceGitHub.message(for: error, machine: location.machineLabel)
+            unavailableReason = WorkspaceGitHub.unavailableReason(for: error)
         }
     }
 }
@@ -235,20 +250,38 @@ struct WorkspaceGitHubView: View {
         }
     }
 
+    /// Why GitHub does not apply to the shown Space, if it does not; the section then stays a
+    /// single header line with the reason, and Refresh checks again.
+    private var unavailableReason: String? {
+        model.context == location.map(WorkspaceGitHubModel.contextKey) ? model.unavailableReason : nil
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 7) {
-                Button { isCollapsed.toggle() } label: {
-                    HStack(spacing: 7) {
-                        Image(systemName: isCollapsed ? "chevron.right" : "chevron.down")
-                            .font(.system(size: typography.tiny, weight: .semibold))
-                        Text("GITHUB").tracking(0.7)
+                if let unavailableReason {
+                    // Nothing to expand: a plain label, not a disabled (dimmed) toggle.
+                    Text("GITHUB").tracking(0.7)
+                        .font(.system(size: typography.secondary, weight: .semibold))
+                        .foregroundStyle(.secondary)
+                    Text(unavailableReason)
+                        .font(.system(size: typography.caption))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .help(model.error ?? unavailableReason)
+                } else {
+                    Button { isCollapsed.toggle() } label: {
+                        HStack(spacing: 7) {
+                            Image(systemName: isCollapsed ? "chevron.right" : "chevron.down")
+                                .font(.system(size: typography.tiny, weight: .semibold))
+                            Text("GITHUB").tracking(0.7)
+                        }
+                        .font(.system(size: typography.secondary, weight: .semibold))
+                        .foregroundStyle(.secondary)
                     }
-                    .font(.system(size: typography.secondary, weight: .semibold))
-                    .foregroundStyle(.secondary)
+                    .buttonStyle(.plain)
+                    .help(isCollapsed ? "Show GitHub" : "Hide GitHub")
                 }
-                .buttonStyle(.plain)
-                .help(isCollapsed ? "Show GitHub" : "Hide GitHub")
                 Spacer(minLength: 0)
                 ForEach(WorkspaceGitHubKind.allCases, id: \.rawValue) { kind in
                     if let count = count(kind) {
@@ -272,7 +305,7 @@ struct WorkspaceGitHubView: View {
             }
             .padding(.horizontal, 11)
             .frame(height: typography.metric(35))
-            if !isCollapsed {
+            if !isCollapsed && unavailableReason == nil {
                 Divider()
                 let showsDetail = selectedItem != nil
                 // Keep the list laid out so Back returns to its current scroll position.
