@@ -85,7 +85,7 @@ private struct CommandPalettePanel: View {
             if match.isRecent {
                 Text("recent")
                     .font(.system(size: typography.caption))
-                    .foregroundStyle(.tertiary)
+                    .dimForeground()
             }
             Spacer(minLength: 8)
             if let binding = match.binding {

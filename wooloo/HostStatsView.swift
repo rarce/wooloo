@@ -78,7 +78,7 @@ struct HostStatsSection: View {
         } else {
             Text(monitor.failure ?? "Reading…")
                 .font(.system(size: typography.secondary))
-                .foregroundStyle(.tertiary)
+                .dimForeground()
                 .lineLimit(1)
                 .padding(.horizontal, 8)
         }
@@ -88,7 +88,7 @@ struct HostStatsSection: View {
         if let failure = monitor.failure, monitor.stats == nil {
             Text(failure)
                 .font(.system(size: typography.secondary))
-                .foregroundStyle(.tertiary)
+                .dimForeground()
                 .lineLimit(2)
                 .padding(.horizontal, 8)
         } else if let stats = monitor.stats {
@@ -115,7 +115,7 @@ struct HostStatsSection: View {
         } else {
             Text("Reading…")
                 .font(.system(size: typography.secondary))
-                .foregroundStyle(.tertiary)
+                .dimForeground()
                 .padding(.horizontal, 8)
         }
     }

@@ -172,6 +172,10 @@ extension WoolooTheme {
     var text: Color { Self.color(herdr.text) }
     var subtext: Color { Self.color(herdr.subtext) }
     var muted: Color { Self.color(herdr.overlay0) }
+    /// Hints, empty states, metadata and placeholders: dimmer than `subtext` but readable.
+    /// Use `.dimForeground()`, which also follows Increase Contrast, instead of `.tertiary`
+    /// (about 2.2:1 on the sidebar in Catppuccin Mocha).
+    var dimText: Color { Self.dimTextColors[id] ?? Self.color(herdr.subtext) }
     var warning: Color { Self.color(herdr.peach) }
     var error: Color { Self.color(herdr.red) }
     var success: Color { Self.color(herdr.green) }
@@ -257,6 +261,47 @@ extension WoolooTheme {
     }
 
     private static let sourceEditorThemes = Dictionary(uniqueKeysWithValues: all.map { ($0.id, $0.makeSourceEditorTheme()) })
+
+    /// Body text needs 4.5:1 (WCAG AA) on every ground it appears on.
+    static let minimumTextContrast = 4.5
+
+    private static let dimTextColors = Dictionary(uniqueKeysWithValues: all.map {
+        ($0.id, Color(nsColor: $0.makeDimText()))
+    })
+
+    /// Starts from `overlay1`, which sits between `muted` and `subtext`, and moves it toward
+    /// the text color only as far as the sidebar panel and the content background require.
+    /// Some palettes (Solarized Light) put `overlay1` beyond the text color; then it is eased
+    /// back so dim text never outweighs normal text unless the 4.5:1 floor requires it.
+    func makeDimText() -> NSColor {
+        let groundColors = [herdr.panel, background].map { Self.nsColor($0) }
+        // The ground closest to the text in luminance is the one that limits contrast.
+        let groundColor = isDark
+            ? groundColors.max { EditorContrast.luminance($0) < EditorContrast.luminance($1) }!
+            : groundColors.min { EditorContrast.luminance($0) < EditorContrast.luminance($1) }!
+        let ground = EditorContrast.luminance(groundColor)
+        func luminance(for ratio: Double) -> Double {
+            isDark ? (ground + 0.05) * ratio - 0.05 : (ground + 0.05) / ratio - 0.05
+        }
+        let base = Self.nsColor(herdr.overlay1)
+        let text = Self.nsColor(herdr.text)
+        let baseRatio = Self.contrastRatio(base, groundColor)
+        if baseRatio < Self.minimumTextContrast {
+            let target = luminance(for: Self.minimumTextContrast)
+            let textReaches = Self.contrastRatio(text, groundColor) >= Self.minimumTextContrast
+            let endpoint = textReaches ? text : Self.nsColor(isDark ? 0xFFFFFF : 0x000000)
+            return EditorContrast.adjust(base, toward: endpoint, to: target)
+        }
+        let ceiling = max(Self.contrastRatio(text, groundColor), Self.minimumTextContrast)
+        guard baseRatio > ceiling else { return base }
+        return EditorContrast.adjust(base, toward: groundColor, to: luminance(for: ceiling))
+    }
+
+    /// WCAG contrast ratio between two colors, for tests and checks.
+    static func contrastRatio(_ first: NSColor, _ second: NSColor) -> Double {
+        let values = [EditorContrast.luminance(first), EditorContrast.luminance(second)].sorted()
+        return (values[1] + 0.05) / (values[0] + 0.05)
+    }
 
     private func makeSourceEditorTheme() -> EditorTheme {
         var theme = editorTheme
@@ -396,4 +441,20 @@ extension EnvironmentValues {
         get { self[WoolooThemeKey.self] }
         set { self[WoolooThemeKey.self] = newValue }
     }
+}
+
+/// The readable dim text style: `dimText`, or the full text color under Increase Contrast.
+private struct DimForeground: ViewModifier {
+    @Environment(\.woolooTheme) private var theme
+    @Environment(\.colorSchemeContrast) private var contrast
+
+    func body(content: Content) -> some View {
+        content.foregroundStyle(contrast == .increased ? theme.text : theme.dimText)
+    }
+}
+
+extension View {
+    /// For hints, empty states, metadata and placeholders. Keep `.tertiary` only for
+    /// separators and ornaments that carry no information.
+    func dimForeground() -> some View { modifier(DimForeground()) }
 }

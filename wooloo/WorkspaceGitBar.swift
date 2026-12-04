@@ -94,7 +94,7 @@ struct WorkspaceGitBar: View {
                 if model.message.isEmpty {
                     Text(plan.suggestion ?? "Commit message")
                         .font(font)
-                        .foregroundStyle(.tertiary)
+                        .dimForeground()
                         .padding(.leading, 5)
                         .allowsHitTesting(false)
                 }
@@ -711,7 +711,7 @@ struct WorkspaceBranchPickerPanel: View {
             if let detail {
                 Text(detail)
                     .font(.system(size: typography.caption))
-                    .foregroundStyle(.tertiary)
+                    .dimForeground()
                     .lineLimit(1)
                     .truncationMode(.middle)
             }

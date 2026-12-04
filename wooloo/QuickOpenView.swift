@@ -177,7 +177,7 @@ private struct QuickOpenPanel: View {
             Spacer(minLength: 0)
             Text(":\(match.item.symbol.line)")
                 .font(.system(size: typography.caption).monospacedDigit())
-                .foregroundStyle(.tertiary)
+                .dimForeground()
         }
         .padding(.horizontal, 8)
         .frame(height: rowHeight)
@@ -204,7 +204,7 @@ private struct QuickOpenPanel: View {
             Spacer(minLength: 0)
             Text(":\(match.symbol.line)")
                 .font(.system(size: typography.caption).monospacedDigit())
-                .foregroundStyle(.tertiary)
+                .dimForeground()
         }
         .padding(.horizontal, 8)
         .frame(height: rowHeight)
@@ -258,7 +258,7 @@ private struct QuickOpenPanel: View {
             if match.isRecent {
                 Image(systemName: "clock")
                     .font(.system(size: typography.caption))
-                    .foregroundStyle(.tertiary)
+                    .dimForeground()
                     .help("Opened recently")
             }
         }
