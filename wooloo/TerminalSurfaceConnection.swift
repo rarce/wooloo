@@ -8,6 +8,10 @@ import Foundation
 protocol TerminalSurfaceConnection: AnyObject, Sendable {
     /// Connected, and able to send.
     var isReady: Bool { get }
+    var inputError: String? { get }
+    var visualGeneration: UInt64 { get }
+    func discardPendingInput()
+    func setTerminalPanelVisible(_ visible: Bool)
     func cancel()
     func resize(cols: Int, rows: Int, cellWidth: Int, cellHeight: Int)
     /// The window's colours and focus, which programs read through terminal queries.
@@ -45,6 +49,10 @@ struct TerminalFindResult: Equatable, Sendable {
 }
 
 extension TerminalSurfaceConnection {
+    var inputError: String? { nil }
+    var visualGeneration: UInt64 { 0 }
+    func discardPendingInput() {}
+    func setTerminalPanelVisible(_ visible: Bool) {}
     func reconcileSelection(tabID: String, paneID: String?) {}
 
     @available(*, noasync, message: "Blocks its thread: call it inside BlockingWork.run")

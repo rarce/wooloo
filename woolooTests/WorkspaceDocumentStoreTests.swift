@@ -1383,3 +1383,21 @@ final class WorkspaceDocumentStoreTests: XCTestCase {
         XCTAssertNil(WorkspaceDocumentView.validatedLocalFilePath(for: remoteDoc))
     }
 }
+
+extension WorkspaceDocumentStoreTests {
+    func testAtomicTerminalTransitionPreservesOutgoingDocumentAndContextIdentity() async throws {
+        store.transition(targetContextID: "core:one", targetSpace: "A", intent: .restoreDocument)
+        let opened = await open("a.txt")
+        let document = try XCTUnwrap(opened)
+        XCTAssertEqual(store.activeID, document.id)
+        store.transition(targetContextID: "core:one", targetSpace: "B", intent: .showTerminal)
+        XCTAssertNil(store.activeID)
+        XCTAssertEqual(store.space, "core:one|B")
+        store.transition(targetContextID: "core:one", targetSpace: "A", intent: .restoreDocument)
+        XCTAssertEqual(store.activeID, document.id)
+        store.transition(targetContextID: "core:two", targetSpace: "A", intent: .restoreDocument)
+        XCTAssertNil(store.activeID)
+        store.transition(targetContextID: "core:one", targetSpace: "A", intent: .restoreDocument)
+        XCTAssertEqual(store.activeID, document.id)
+    }
+}

@@ -1,7 +1,7 @@
 import AppKit
 
 /// Files and folders chosen for deletion, waiting for confirmation.
-struct WorkspaceFileTarget {
+struct WorkspaceFileTarget: Sendable {
     let location: WorkspaceFileLocation
     let paths: [String]
     /// Whether the one item is a folder.
@@ -24,7 +24,7 @@ struct WorkspaceFileTarget {
 }
 
 /// A file or folder being named in the tree: a new one, or one being renamed.
-struct WorkspaceFileDraft {
+struct WorkspaceFileDraft: Sendable {
     let location: WorkspaceFileLocation
     /// The folder it is created in; "" is the Space root.
     let folder: String
@@ -35,7 +35,7 @@ struct WorkspaceFileDraft {
 }
 
 /// A file operation of the explorer that can be undone.
-enum WorkspaceFileEdit: Equatable {
+enum WorkspaceFileEdit: Equatable, Sendable {
     /// Items that appeared: new, pasted, duplicated or dropped. Undoing moves them to the Trash.
     case created([String])
     /// Items moved or renamed. Undoing moves them back.
@@ -52,19 +52,19 @@ enum WorkspaceFileEdit: Equatable {
     }
 }
 
-struct WorkspaceMove: Equatable {
+struct WorkspaceMove: Equatable, Sendable {
     let from: String
     let to: String
 }
 
-struct WorkspaceTrashedItem: Equatable {
+struct WorkspaceTrashedItem: Equatable, Sendable {
     let path: String
     /// Where the item is in the Trash.
     let trashPath: String
 }
 
 /// An undoable operation and the name menus give it, such as "Rename".
-struct WorkspaceUndoEntry {
+struct WorkspaceUndoEntry: Sendable {
     let name: String
     let edit: WorkspaceFileEdit
 }
@@ -157,6 +157,7 @@ final class WorkspaceExplorerModel: ObservableObject {
     @Published private(set) var listingVersion = 0
     /// Includes failed attempts so repository controls can retry independently of the tree.
     @Published private(set) var refreshVersion = 0
+    @Published private(set) var gitReloadToken = 0
     private var displayedSnapshot: WorkspaceListingCache.Snapshot?
     private var pendingReveal: WorkspaceActiveFile?
     /// What was read of expanded ignored or linked folders, by folder path, for the current listing.
@@ -187,7 +188,7 @@ final class WorkspaceExplorerModel: ObservableObject {
     private var foundLinkedFolders: [String: Set<String>] = [:]
     private var locationGeneration = 0
     /// Injectable so concurrency and SSH polling can be checked without a live server.
-    var readListing: (WorkspaceFileLocation) throws -> WorkspaceFileListing = WorkspaceFiles.listing
+    var readListing: @Sendable (WorkspaceFileLocation) throws -> WorkspaceFileListing = { try WorkspaceFiles.listing(at: $0) }
     private var watcher: WorkspaceFileWatcher?
     private var monitoringToken: UUID?
     private var monitoredLocation: WorkspaceFileLocation?
@@ -195,6 +196,7 @@ final class WorkspaceExplorerModel: ObservableObject {
     private var pendingRefresh: Task<Void, Never>?
     private var filesAnnouncement: Task<Void, Never>?
     private var needsRefresh = false
+    private var needsGitRefresh = false
     private var applicationIsActive = true
     /// Refreshes pause while the app is inactive; tests of a mounted browser turn this off, since
     /// the test host's activation can change at any moment.
@@ -244,7 +246,7 @@ final class WorkspaceExplorerModel: ObservableObject {
     /// Navigation can use a cached read immediately. The visible Space's watcher or SSH poll
     /// reconciles it. Edits and explicit refreshes always request a new read.
     @discardableResult
-    func loadListing(at location: WorkspaceFileLocation?, useCached: Bool = false) -> Task<Void, Never>? {
+    func loadListing(at location: WorkspaceFileLocation?, useCached: Bool = false, reloadGit: Bool = true) -> Task<Void, Never>? {
         guard !Task.isCancelled else { return nil }
         if self.location?.identity != location?.identity {
             locationGeneration += 1
@@ -254,6 +256,7 @@ final class WorkspaceExplorerModel: ObservableObject {
             listingTask = nil
             listingWorkerToken = nil
         }
+        if reloadGit, !useCached, self.location?.identity == location?.identity { gitReloadToken += 1 }
         self.location = location
         guard let location else { clearListing(); isLoading = false; return nil }
         if useCached, let snapshot = listingCache.snapshot(for: location.identity) {
@@ -277,7 +280,7 @@ final class WorkspaceExplorerModel: ObservableObject {
             while !Task.isCancelled {
                 let request = listingRequest
                 let generation = locationGeneration
-                await readAndPublishListing(at: location, generation: generation)
+                await readAndPublishListing(at: location, generation: generation, detectGitChanges: !reloadGit)
                 if request == listingRequest { break }
             }
         }
@@ -285,12 +288,13 @@ final class WorkspaceExplorerModel: ObservableObject {
         return task
     }
 
-    private func readAndPublishListing(at location: WorkspaceFileLocation, generation: Int) async {
+    private func readAndPublishListing(at location: WorkspaceFileLocation, generation: Int, detectGitChanges: Bool) async {
         let start = TerminalPipelineMetrics.now()
         let readStarted = ContinuousClock.now
+        let gitToken = gitReloadToken
         let created = tree.createdDirectories[location.identity] ?? []
         let expanded = tree.expandedFolders(in: "\(location.identity)|files")
-        let exists = { Self.folderExists($0, at: location) }
+        let exists: @Sendable (String) -> Bool = { Self.folderExists($0, at: location) }
         let readListing = readListing
         let foundFolders = foundLinkedFolders[location.identity] ?? []
         // The Files tree is built here too, so a large Space is not sorted on the main thread.
@@ -319,6 +323,10 @@ final class WorkspaceExplorerModel: ObservableObject {
 
         switch result {
         case .success(let (value, builtTree, kept, contents)):
+            if detectGitChanges, gitToken == gitReloadToken, listedIdentity == location.identity, let old = listing,
+               old.hasGit != value.hasGit || old.changes.map({ [$0.path, String($0.indexStatus), String($0.worktreeStatus), $0.originalPath ?? ""] }) != value.changes.map({ [$0.path, String($0.indexStatus), String($0.worktreeStatus), $0.originalPath ?? ""] }) {
+                gitReloadToken += 1
+            }
             let snapshot = WorkspaceListingCache.Snapshot(readStarted: readStarted, listing: value, filesTree: builtTree,
                                                          directories: kept, contents: contents)
             listingCache.store(snapshot, for: location.identity)
@@ -394,7 +402,7 @@ final class WorkspaceExplorerModel: ObservableObject {
         watcher?.stop()
         watcher = next
         // Reconcile edits made while discovering the metadata paths and installing the stream.
-        requestRefresh()
+        requestRefresh(reloadGit: false)
     }
 
     /// Whether some event is about the Space's files rather than Git's metadata.
@@ -425,16 +433,18 @@ final class WorkspaceExplorerModel: ObservableObject {
         pendingRefresh?.cancel()
         pendingRefresh = nil
         needsRefresh = false
+        needsGitRefresh = false
     }
 
     func setApplicationActive(_ active: Bool) {
         applicationIsActive = active || !pausesWhileInactive
-        if active { requestRefresh() }
+        if active { requestRefresh(reloadGit: false) }
     }
 
     /// A bounded batching window: continuous writes cannot postpone the refresh forever.
-    func requestRefresh() {
+    func requestRefresh(reloadGit: Bool = true) {
         guard monitoredLocation != nil else { return }
+        needsGitRefresh = needsGitRefresh || reloadGit
         needsRefresh = true
         guard applicationIsActive, draft == nil, pendingRefresh == nil else { return }
         pendingRefresh = Task { [weak self] in
@@ -449,7 +459,9 @@ final class WorkspaceExplorerModel: ObservableObject {
     func refreshIfNeeded() {
         guard needsRefresh, applicationIsActive, draft == nil, let location = monitoredLocation else { return }
         needsRefresh = false
-        loadListing(at: location)
+        let reloadGit = needsGitRefresh
+        needsGitRefresh = false
+        loadListing(at: location, reloadGit: reloadGit)
     }
 
     private func eventsAffectListing(_ events: [WorkspaceFileWatcher.Event], at location: WorkspaceFileLocation) -> Bool {
@@ -618,8 +630,8 @@ final class WorkspaceExplorerModel: ObservableObject {
 
     /// Runs a Git or file operation off the main thread, then reloads the listing unless told not to.
     @discardableResult
-    func runOperation<Value>(_ location: WorkspaceFileLocation, reloads: Bool = true,
-                             _ operation: @escaping () throws -> Value,
+    func runOperation<Value: Sendable>(_ location: WorkspaceFileLocation, reloads: Bool = true,
+                             _ operation: @escaping @Sendable () throws -> Value,
                              completion: @escaping (Value) -> Void = { _ in },
                              failure: @escaping () -> Void = {}) -> Task<Void, Never> {
         let task = Task {

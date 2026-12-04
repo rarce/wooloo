@@ -239,6 +239,7 @@ struct HerdrPaneScrollback: Equatable, Sendable {
 }
 
 struct HerdrSurface: Equatable {
+    var visualGeneration: UInt64 = 0
     let bootID: String
     let projectionRevision: UInt64
     var revision: UInt64

@@ -156,6 +156,14 @@ private struct DestinationContentView: View {
         .environment(\.woolooTypography, textScale)
         .tint(theme.accent)
         .task {
+            #if WOOLOO_PROBES
+            if let coreSession = ProcessInfo.processInfo.environment["WOOLOO_CORE_SESSION"], !coreSession.isEmpty {
+                destinations.configureInitialSession(coreSession, backend: .core)
+                destinations.start()
+                window.commandStore = destinations.active
+                return
+            }
+            #endif
             if let restorationID, !ProcessInfo.processInfo.arguments.contains("-HerdrLastSession") {
                 restorationID.wrappedValue = destinations.restoreWindow(restorationID.wrappedValue)
             }
@@ -216,14 +224,26 @@ private struct DestinationContentView: View {
 
     private var windowBehavior: some View {
         followingPanels(windowContent)
-        .onAppear {
+        .onAppear { [destinations, documentStore, window] in
             documentStore.permitsBackgroundAccess = { [weak destinations] location in
                 let context = location.machine?.contextID(session: location.session) ?? location.session
                 return destinations?.openedContextIDs.contains(context) == true
             }
-            destinations.onConnectionsChanged = { [weak documentStore] in documentStore?.connectionAccessChanged() }
-            destinations.onOpenTerminal = { [documentStore, window] in
-                documentStore.activeID = nil
+            let configureNavigation = { [weak destinations, weak documentStore, weak window] in
+                guard let destinations, let documentStore, let window else { return }
+                for store in destinations.stores {
+                    store.navigationContext = { [weak destinations, weak documentStore, weak window] in
+                        guard let destinations, let documentStore, let window else { return "closed" }
+                        return "\(destinations.navigation)|\(destinations.active.contextID)|\(documentStore.navigationRevision)|\(window.navigationRevision)|\(window.focusedPanel)"
+                    }
+                }
+                documentStore.connectionAccessChanged()
+            }
+            configureNavigation()
+            destinations.onConnectionsChanged = configureNavigation
+            destinations.onOpenTerminal = { [documentStore, window, destinations] in
+                let store = destinations.active
+                documentStore.transition(targetContextID: store.contextID, targetSpace: store.selectedWorkspaceID, intent: .showTerminal)
                 window.focusedPanel = .main
             }
             destinations.isTerminalVisible = { [documentStore, window] in
@@ -424,12 +444,10 @@ private struct DestinationContentView: View {
                                      },
                                      onNewTab: { [contextID = herdr.contextID] cwd in
                                          guard destinations.active === herdr, herdr.contextID == contextID else { return }
-                                         activeDocumentID = nil
-                                         herdr.createTab(cwd: cwd)
+                                         herdr.createTab(cwd: cwd) { transitionToTerminal() }
                                      },
                                      onNewSpace: { [contextID = herdr.contextID] cwd, label in
                                          guard destinations.active === herdr, herdr.contextID == contextID else { return }
-                                         activeDocumentID = nil
                                          destinations.createSpace(on: herdr, cwd: cwd, label: label)
                                      },
                                      onFindInFolder: { location, path in
@@ -497,7 +515,6 @@ private struct DestinationContentView: View {
                             sectionTitle("SPACES", icon: "square.stack")
                             Spacer()
                             Button {
-                                activeDocumentID = nil
                                 destinations.createSpace(on: herdr)
                             } label: {
                                 Image(systemName: "plus")
@@ -757,6 +774,11 @@ private struct DestinationContentView: View {
                 .onAppear { resizeSurface(to: geometry.size) }
                 .onChange(of: geometry.size) { _, size in resizeSurface(to: size) }
             }
+            .onAppear { herdr.isTerminalPanelVisible = true }
+            .onDisappear { herdr.isTerminalPanelVisible = false }
+            .overlay(alignment: .bottomLeading) {
+                if let error = herdr.inputError { Text(error).padding(8).background(theme.contentBackground) }
+            }
             .overlay(alignment: .topTrailing) {
                 if herdr.findsInTerminal {
                     TerminalFindBar(store: herdr, isPresented: window.showsTerminalFind, paneID: herdr.selectedPaneID,
@@ -997,10 +1019,7 @@ private struct DestinationContentView: View {
                     TerminalPaneTabDropView(accent: NSColor(theme.accent), canDetach: { pane in
                         herdr.selectedPanes.count > 1 && herdr.selectedPanes.contains { $0.id == pane }
                     }, detach: { pane in
-                        guard herdr.detachPane(pane) else { return false }
-                        activeDocumentID = nil
-                        commands.focusPanel(.main)
-                        return true
+                        herdr.detachPane(pane) { transitionToTerminal() }
                     })
                 }
                 .clipped()
@@ -1046,7 +1065,7 @@ private struct DestinationContentView: View {
             if !selectedTabs.isEmpty {
                 Section("Terminals") {
                     ForEach(selectedTabs) { tab in
-                        Button { herdr.select(tabID: tab.id); activeDocumentID = nil; commands.focusPanel(.main) } label: {
+                        Button { herdr.select(tabID: tab.id); transitionToTerminal() } label: {
                             Label(tabMenuTitle(tab.label, id: tab.id), systemImage: tabIsFocused(tab.id) ? "checkmark" : "terminal")
                         }
                         .accessibilityLabel(terminalTabAccessibilityLabel(tab) + ", " + tabAccessibilityState(tab.id))
@@ -1109,8 +1128,7 @@ private struct DestinationContentView: View {
         HStack(spacing: 0) {
             Button {
                 herdr.select(tabID: tab.id)
-                activeDocumentID = nil
-                commands.focusPanel(.main)
+                transitionToTerminal()
             } label: {
                 HStack(spacing: 5) {
                     Image(systemName: "terminal")
@@ -1141,8 +1159,7 @@ private struct DestinationContentView: View {
         .onMiddleClick { closeTerminalTab(tab) }
         .contextMenu {
             Button("New Tab", systemImage: "plus") {
-                activeDocumentID = nil
-                herdr.createTab()
+                herdr.createTab { transitionToTerminal() }
             }
             Button("Rename Tab…", systemImage: "pencil") {
                 commands.requestRenameTab(tab)
@@ -1569,9 +1586,7 @@ private struct DestinationContentView: View {
                                     session: herdr.sessionName, machine: herdr.machine)?.root
         }
         Button("New Tab in Space", systemImage: "plus") {
-            herdr.select(workspaceID: workspace.id)
-            activeDocumentID = nil
-            herdr.createTab()
+            herdr.createTab(in: workspace.id) { transitionToTerminal() }
         }
         if let root, herdr.isConnected, herdr.machine == nil, let backend = herdr.backend as? CoreSessionBackend {
             Button("Crew Board…", systemImage: "list.bullet.rectangle") {
@@ -1659,8 +1674,7 @@ private struct DestinationContentView: View {
 
     /// Focuses the Space already open on a worktree, or opens a new one there.
     private func openWorktree(path: String, repository: String?) {
-        activeDocumentID = nil
-        herdr.openWorktree(path, repository: repository)
+        herdr.openWorktree(path, repository: repository) { transitionToTerminal() }
     }
 
     private func focusAgent(_ agent: WoolooAgent) {
@@ -1670,7 +1684,7 @@ private struct DestinationContentView: View {
     @discardableResult private func focusPane(_ paneID: String) -> Bool {
         guard herdr.isConnected, let pane = herdr.session?.panes.first(where: { $0.id == paneID }) else { return false }
         herdr.select(workspaceID: pane.spaceID, tabID: pane.tabID, paneID: pane.id)
-        activeDocumentID = nil
+        transitionToTerminal()
         notifier.acknowledge(paneID: paneID, contextID: herdr.contextID)
         return true
     }
@@ -1703,16 +1717,19 @@ private struct DestinationContentView: View {
             && context.fileIdentity == location.identity
     }
 
+    private func transitionToTerminal() {
+        documentStore.transition(targetContextID: herdr.contextID, targetSpace: herdr.selectedWorkspaceID,
+                                 intent: .showTerminal, legacyContextID: herdr.machine != nil ? herdr.legacyContextID : nil,
+                                 machine: herdr.machine)
+        commands.focusPanel(.main)
+        herdr.isTerminalPanelVisible = true
+    }
+
     private func showSelectedSpace() {
-        let space = herdr.selectedWorkspaceID.map { "\(herdr.contextID)|\($0)" }
-        let legacy = herdr.machine != nil ? herdr.selectedWorkspaceID.map { "\(herdr.legacyContextID)|\($0)" } : nil
-        documentStore.showSpace(space, legacySpace: legacy, machine: herdr.machine)
-        if destinations.wantsTerminal {
-            documentStore.activeID = nil
-            window.focusedPanel = .main
-        } else {
-            window.focusedPanel = destinationPanels[herdr.contextID] ?? .main
-        }
+        documentStore.transition(targetContextID: herdr.contextID, targetSpace: herdr.selectedWorkspaceID,
+                                 intent: destinations.wantsTerminal ? .showTerminal : .restoreDocument,
+                                 legacyContextID: herdr.machine != nil ? herdr.legacyContextID : nil, machine: herdr.machine)
+        window.focusedPanel = destinations.wantsTerminal ? .main : destinationPanels[herdr.contextID] ?? .main
     }
 
     private func commitRename() {
@@ -1735,8 +1752,10 @@ private struct DestinationContentView: View {
     }
 
     private func resizeSurface(to size: CGSize) {
-        let cols = max(1, Int((size.width - 20) / TerminalPaneView.cellWidth))
-        let rows = max(1, Int((size.height - 18) / TerminalPaneView.cellHeight))
+        guard size.width.isFinite, size.height.isFinite, size.width > 20, size.height > 18 else { return }
+        let cols = Int((size.width - 20) / TerminalPaneView.cellWidth)
+        let rows = Int((size.height - 18) / TerminalPaneView.cellHeight)
+        guard cols > 0, rows > 0 else { return }
         herdr.resizeSurface(cols: cols, rows: rows,
                             cellWidth: Int(TerminalPaneView.cellWidth.rounded()),
                             cellHeight: Int(TerminalPaneView.cellHeight.rounded()))

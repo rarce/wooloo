@@ -393,7 +393,7 @@ final class ViewSnapshotTests: XCTestCase {
         try sandbox.write(["README.md": "two\n"], in: "repo")
         let changes = [WorkspaceFileChange(path: "README.md", indexStatus: " ", worktreeStatus: "M", originalPath: nil)]
         let model = WorkspaceGitBarModel()
-        let bar = WorkspaceGitBar(location: repo, reloadToken: 0, changes: changes, onChange: {},
+        let bar = WorkspaceGitBar(location: repo, reloadToken: 0, listingIdentity: repo.identity, changes: changes, onChange: {},
                                   onOpenWorktree: nil, onError: { XCTFail($0) }, model: model)
         let bitmap = render(bar, size: NSSize(width: 300, height: 150), settle: 2) {
             model.status != nil && model.repository != nil

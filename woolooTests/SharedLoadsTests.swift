@@ -1,3 +1,4 @@
+import os
 import XCTest
 @testable import wooloo
 
@@ -20,6 +21,21 @@ final class SharedLoadsTests: XCTestCase {
         let loads = SharedLoads<Int>(maxAge: 60)
         XCTAssertEqual(try loads.value(for: "a") { loads.forget("a"); return 1 }, 1)
         XCTAssertEqual(try loads.value(for: "a") { 2 }, 2)
+    }
+
+    func testWarmNavigationAcrossRootsPreservesBothLoadsUntilTheirOwnInvalidation() throws {
+        let loads = SharedLoads<Int>(maxAge: 60)
+        var calls = 0
+        func visit(_ key: String) throws -> Int {
+            try loads.value(for: key) { calls += 1; return calls }
+        }
+        XCTAssertEqual(try visit("A"), 1)
+        XCTAssertEqual(try visit("B"), 2)
+        XCTAssertEqual(try visit("A"), 1)
+        XCTAssertEqual(calls, 2)
+        loads.forget("B")
+        XCTAssertEqual(try visit("A"), 1)
+        XCTAssertEqual(try visit("B"), 3)
     }
 
     func testReusesRecentResult() throws {
@@ -74,7 +90,7 @@ final class SharedLoadsTests: XCTestCase {
 
     /// A caller that needs results read after it asked joins a running load but never reuses a finished one.
     func testCallerNotReusingFinishedResultsOnlyJoinsARunningLoad() throws {
-        let loads = SharedLoads<Int>(maxAge: 60)
+        let loads = ConcurrentLoads()
         _ = try loads.value(for: "a") { 1 }
         XCTAssertEqual(try loads.value(for: "a", reusingFinished: false) { 2 }, 2)
         XCTAssertEqual(try loads.value(for: "a") { 3 }, 2, "Its result is kept for others")
@@ -92,19 +108,27 @@ final class SharedLoadsTests: XCTestCase {
 
     /// Callers that ask while a load runs wait for it instead of starting their own.
     func testConcurrentCallersShareOneLoad() {
-        let loads = SharedLoads<Int>(maxAge: 60)
-        let lock = NSLock()
-        var calls = 0
-        var results = [Int](repeating: 0, count: 8)
+        let loads = ConcurrentLoads()
+        let state = OSAllocatedUnfairLock(initialState: (calls: 0, results: [Int](repeating: 0, count: 8)))
         DispatchQueue.concurrentPerform(iterations: 8) { index in
             let value = try? loads.value(for: "a") {
-                lock.lock(); calls += 1; lock.unlock()
+                state.withLock { $0.calls += 1 }
                 Thread.sleep(forTimeInterval: 0.05)
                 return 7
             }
-            lock.lock(); results[index] = value ?? -1; lock.unlock()
+            state.withLock { $0.results[index] = value ?? -1 }
         }
-        XCTAssertEqual(calls, 1)
-        XCTAssertEqual(results, [Int](repeating: 7, count: 8))
+        XCTAssertEqual(state.withLock { $0.calls }, 1)
+        XCTAssertEqual(state.withLock { $0.results }, [Int](repeating: 7, count: 8))
     }
+}
+
+/// SharedLoads protects its mutable state with NSCondition. Keep this assertion local to the
+/// concurrency tests rather than changing the production cache's unconstrained Value type.
+private final class ConcurrentLoads: @unchecked Sendable {
+    private let loads = SharedLoads<Int>(maxAge: 60)
+    func value(for key: String, reusingFinished: Bool = true, _ read: () throws -> Int) throws -> Int {
+        try loads.value(for: key, reusingFinished: reusingFinished, load: read)
+    }
+    func forget() { loads.forget() }
 }

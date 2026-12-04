@@ -359,10 +359,12 @@ final class ContentCommandsTests: XCTestCase {
         await connect()
         documents.activeID = "doc"
         commands.perform("new_tab")
-        XCTAssertNil(documents.activeID)
+        XCTAssertEqual(documents.activeID, "doc", "Keep the document until creation succeeds")
+        await waitUntil("tab opens terminal after success") { documents.activeID == nil }
         documents.activeID = "doc"
         commands.perform("new_workspace")
-        XCTAssertNil(documents.activeID)
+        XCTAssertEqual(documents.activeID, "doc", "Keep the document until creation succeeds")
+        await waitUntil("Space opens terminal after success") { documents.activeID == nil }
         await waitUntil("created") { !requests("tab.create").isEmpty && !requests("workspace.create").isEmpty }
         XCTAssertEqual(requests("tab.create").first?.params["workspace_id"] as? String, "w1")
     }
@@ -505,7 +507,7 @@ final class ContentCommandsTests: XCTestCase {
         window.closeTarget = .workspace("w1", "project")
         commands.commitClose()
         XCTAssertNil(window.closeTarget)
-        XCTAssertNil(documents.activeID, "Closing a Space shows the terminal")
+        XCTAssertEqual(documents.activeID, "doc", "Sending a close must preserve the document until a successful snapshot transition")
         await waitUntil("closed") {
             !requests("tab.close").isEmpty && !requests("pane.close").isEmpty && !requests("workspace.close").isEmpty
         }

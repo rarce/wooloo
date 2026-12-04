@@ -336,22 +336,32 @@ struct HerdrSurfaceLayout: Equatable {
 }
 
 /// Hands the newest surface from the stream thread to the main thread.
-final class HerdrSurfaceMailbox {
+final class HerdrSurfaceMailbox: @unchecked Sendable {
     private let lock = NSLock()
     private var pending: HerdrSurface?
+    private var newestGeneration: UInt64 = 0
 
     /// Keeps `surface` as the newest one; returns true when the main thread must be woken.
-    func put(_ surface: HerdrSurface) -> Bool {
+    func put(_ surface: HerdrSurface, visualGeneration: UInt64 = 0) -> Bool {
         lock.lock()
         defer { lock.unlock() }
+        guard visualGeneration >= newestGeneration else { return false }
+        newestGeneration = visualGeneration
         let wake = pending == nil
         pending = surface
         return wake
     }
 
-    func take() -> HerdrSurface? {
+    func take(visualGeneration: UInt64? = nil) -> HerdrSurface? {
         lock.lock()
         defer { lock.unlock() }
+        if let expected = visualGeneration {
+            if newestGeneration > expected { return nil }
+            if newestGeneration < expected {
+                pending = nil
+                return nil
+            }
+        }
         let surface = pending
         pending = nil
         return surface
@@ -407,11 +417,11 @@ final class HerdrStore: ObservableObject {
     private(set) var snapshot: HerdrSnapshot? {
         get { snapshotValue }
         set {
-            objectWillChange.send()
+            if !holdsSelectionPublish && unpublishedSelection == nil { objectWillChange.send() }
             snapshotValue = newValue
             sessionCache = nil
             if let newValue { cachedSnapshot = newValue }
-            publishedSnapshots.send(newValue)
+            publishedSnapshots.send((newValue, snapshotOrder))
         }
     }
     /// `snapshot` in the backend-neutral model (docs/proposals/herdr-core-backend.md), mapped
@@ -447,7 +457,7 @@ final class HerdrStore: ObservableObject {
     }
     private(set) var cachedSnapshot: HerdrSnapshot? { didSet { cachedSessionCache = nil } }
     private var snapshotValue: HerdrSnapshot?
-    private let publishedSnapshots = CurrentValueSubject<HerdrSnapshot?, Never>(nil)
+    private let publishedSnapshots = CurrentValueSubject<(snapshot: HerdrSnapshot?, order: UInt64), Never>((nil, 0))
     /// Each published snapshot, starting with the current one, like `@Published`'s publisher.
     /// Made once: SwiftUI's `onReceive` subscribes again to a publisher that is not the same,
     /// and this one replays its current value to every subscriber.
@@ -479,8 +489,24 @@ final class HerdrStore: ObservableObject {
     @Published private(set) var agentViewState: HerdrAgentViewState?
     @Published private var agentPrioritySort = false
     private var agentPresentation = HerdrAgentPresentation()
-    @Published var selectedWorkspaceID: String? {
-        didSet { if !repairingSelection, oldValue != selectedWorkspaceID { selectionRevision &+= 1 } }
+    var selectedWorkspaceID: String? {
+        get { selectedWorkspaceValue }
+        set {
+            selectionWillChange()
+            if !repairingSelection, selectedWorkspaceValue != newValue { selectionRevision &+= 1 }
+            selectedWorkspaceValue = newValue
+        }
+    }
+    private var selectedWorkspaceValue: String?
+    /// The window adds destination, document and panel revisions to local selection intent.
+    var navigationContext: @MainActor () -> String = { "" }
+    private func navigationGuard() -> @MainActor () -> Bool {
+        let revision = selectionRevision
+        let context = navigationContext()
+        return { [weak self] in
+            guard let self else { return false }
+            return self.selectionRevision == revision && self.navigationContext() == context
+        }
     }
     private var selectionRevision: UInt64 = 0
     private var repairingSelection = false
@@ -580,6 +606,10 @@ final class HerdrStore: ObservableObject {
     /// Tests use an isolated pasteboard, leaving the user's clipboard untouched.
     var clipboardPasteboard = NSPasteboard.general
 
+    var isTerminalPanelVisible = true {
+        didSet { surfaceStream?.setTerminalPanelVisible(isTerminalPanelVisible) }
+    }
+
     func updateTerminalHost(theme: WoolooTheme, focused: Bool) {
         terminalTheme = theme
         terminalFocused = focused
@@ -619,6 +649,7 @@ final class HerdrStore: ObservableObject {
             inputTask?.cancel()
             inputTask = nil
             pendingInput = []
+            surfaceStream?.discardPendingInput()
         }
     }
     func invalidatePendingActions() { actionEpoch = UUID() }
@@ -697,7 +728,7 @@ final class HerdrStore: ObservableObject {
         self.endpointTimeouts = endpointTimeouts
         self.sessionDefaults = sessionDefaults
         sessionName = sessionDefaults.string(forKey: Self.lastSessionKey) ?? Self.defaultSessionName
-        snapshotPublisher = publishedSnapshots.eraseToAnyPublisher()
+        snapshotPublisher = publishedSnapshots.map(\.snapshot).removeDuplicates().eraseToAnyPublisher()
         reloadAgentViewSettings()
         terminalFileLinks.context = { [weak self] paneID in
             guard let self else { return TerminalFileLinks.Context(cwd: nil, machine: nil) }
@@ -875,14 +906,14 @@ final class HerdrStore: ObservableObject {
         if backendKind == .tui, let source = metadataSource {
             source.start()
             let currentGeneration = generation
-            metadataSubscription = source.snapshotPublisher.combineLatest(source.$errorMessage)
+            metadataSubscription = source.publishedSnapshots.combineLatest(source.$errorMessage)
                 .receive(on: RunLoop.main)
                 .sink { [weak self] snapshot, error in
                     guard let self, generation == currentGeneration else { return }
                     self.errorMessage = error
                     self.isServerStopped = source.isServerStopped
-                    if let snapshot {
-                        receive(snapshot, order: source.snapshotOrder)
+                    if let value = snapshot.snapshot {
+                        receive(value, order: snapshot.order)
                     } else {
                         if self.snapshot != nil { actionEpoch = UUID() }
                         self.snapshot = nil
@@ -1008,6 +1039,7 @@ final class HerdrStore: ObservableObject {
                                     stream.resize(cols: store.surfaceCols, rows: store.surfaceRows,
                                                   cellWidth: store.cellWidth, cellHeight: store.cellHeight)
                                 }
+                                stream.setTerminalPanelVisible(store.isTerminalPanelVisible)
                                 if let focused = store.terminalFocused {
                                     stream.updateHost(theme: store.terminalTheme, focused: focused)
                                 } else if store.backendKind != .core {
@@ -1023,10 +1055,10 @@ final class HerdrStore: ObservableObject {
                         } onSurface: { newSurface in
                             // Surfaces that arrive while the main thread is busy replace each other,
                             // so it only ever shows the newest one.
-                            guard mailbox.put(newSurface) else { return }
+                            guard mailbox.put(newSurface, visualGeneration: newSurface.visualGeneration) else { return }
                             DispatchQueue.main.async {
                                 MainActor.assumeIsolated {
-                                    guard let latest = mailbox.take(), store.generation == currentGeneration, store.presentationEpoch == epoch,
+                                    guard let latest = mailbox.take(visualGeneration: stream.visualGeneration), store.generation == currentGeneration, store.presentationEpoch == epoch,
                                           store.surfaceStream === stream else { return }
                                     store.setSurface(latest)
                                     if store.surfaceError != nil { store.surfaceError = nil }
@@ -1056,7 +1088,8 @@ final class HerdrStore: ObservableObject {
                 } catch {
                     await MainActor.run {
                         guard store.generation == currentGeneration, store.presentationEpoch == epoch, store.surfaceStream === stream else { return }
-                        // Invalidate queued callbacks before clearing the last surface and projection.
+                        // Endpoint failures invalidate connection work, independently of visual boots.
+                        if store.backendKind == .core { store.actionEpoch = UUID() }
                         store.surfaceStream = nil
                         store.setSurface(nil)
                         store.resetAgentView()
@@ -1107,8 +1140,9 @@ final class HerdrStore: ObservableObject {
     }
 
     private func setSurface(_ surface: HerdrSurface?) {
+        setIfChanged(\.inputError, surfaceStream?.inputError)
         if let boot = surface?.bootID {
-            if let lastBootID, lastBootID != boot {
+            if backendKind == .tui, let lastBootID, lastBootID != boot {
                 actionEpoch = UUID()
                 pendingInput = []
             }
@@ -1124,9 +1158,7 @@ final class HerdrStore: ObservableObject {
         surfaceFeed.publish(surface, answersUser: completesSwitch)
         // The surface is drawn; the window shows the selection in the next turn, after this
         // turn's commit has put the surface on screen.
-        if showsTab, unpublishedSelection != nil {
-            DispatchQueue.main.async { [weak self] in self?.publishSelection() }
-        }
+
         let layout = surface.map { HerdrSurfaceLayout(bootID: $0.bootID, paneIDs: $0.paneIDs, popupTerminalID: $0.popup?.terminalID) }
         guard layout != surfaceLayout else { return }
         defer { markShownTurnSeen() }
@@ -1166,6 +1198,7 @@ final class HerdrStore: ObservableObject {
 
     /// The terminal view only calls this after drawing in the active window.
     func acknowledgeAgentSurface(_ surface: HerdrSurface) {
+        if surface.bootID == self.surface?.bootID { publishSelection() }
         if let state = agentPresentation.acknowledge(surface) { publishAgentView(state) }
     }
 
@@ -1211,12 +1244,16 @@ final class HerdrStore: ObservableObject {
     }
 
     func select(workspaceID: String, tabID: String? = nil, paneID: String? = nil) {
+        let stalePaneID = selectedPaneID
+        holdsSelectionPublish = true
         selectedWorkspaceID = workspaceID
         let tabs = snapshot?.tabs.filter { $0.workspaceID == workspaceID } ?? []
         let activeTabID = snapshot?.workspaces.first { $0.workspaceID == workspaceID }?.activeTabID
         selectedTabID = tabID ?? tabs.first { $0.tabID == activeTabID }?.tabID ?? tabs.first?.tabID
         selectedPaneID = paneID ?? preferredPane(in: selectedTabID)
-        beginSurfaceSwitch()
+        holdsSelectionPublish = false
+        if beginSurfaceSwitch() { deferSelectionPublish(stalePaneID: stalePaneID) }
+        else { objectWillChange.send() }
         // `tab.focus` also switches the workspace; sending `workspace.focus` first can race
         // and leave the surface on the workspace's previously active tab.
         if let selectedTabID {
@@ -1241,16 +1278,17 @@ final class HerdrStore: ObservableObject {
     /// `worktree.open` does: each checkout has one Space, and the Spaces of other checkouts keep
     /// their terminals and agents running. `repository` is the main checkout; without one (a bare
     /// repository), or when Herdr cannot open worktrees there, a plain Space opens in the checkout.
-    func openWorktree(_ checkout: String, repository: String?) {
+    func openWorktree(_ checkout: String, repository: String?, onOpened: @escaping @MainActor () -> Void = {}) {
         guard isConnected else { return }
         // Herdr also finds a Space opened in the checkout without `worktree.open`, so it is only
         // skipped when the snapshot already names the checkout's Space.
         if let open = snapshot?.workspaces.first(where: { $0.worktree?.checkoutPath == checkout }) {
             select(workspaceID: open.workspaceID)
+            onOpened()
             return
         }
         guard openingWorktrees.insert(checkout).inserted else { return }
-        openSpace(finished: { [weak self] in self?.openingWorktrees.remove(checkout) }) { backend in
+        openSpace(finished: { [weak self] in self?.openingWorktrees.remove(checkout) }, onOpened: { _ in onOpened() }) { backend in
             try backend.create(.worktreeSpace(checkout: checkout, repository: repository))
         }
     }
@@ -1265,6 +1303,7 @@ final class HerdrStore: ObservableObject {
         let reaching = BlockingWorkMachine(machine)
         let currentGeneration = generation
         let currentEpoch = actionEpoch
+        let mayFollow = navigationGuard()
         let requestToken = actionToken
         Task {
             // `finished` runs whenever this connection is still the store's, so a request that
@@ -1286,25 +1325,30 @@ final class HerdrStore: ObservableObject {
             guard actionEpoch == currentEpoch else { return }
             switch result {
             case .success(let (id, fresh, order)):
+                guard order >= snapshotOrder else { return }
+                snapshotOrder = order
+                let follows = mayFollow()
+                holdsSelectionPublish = follows && selectOnOpen
                 snapshot = fresh
-                snapshotOrder = max(snapshotOrder, order)
-                if selectOnOpen {
+                holdsSelectionPublish = false
+                if selectOnOpen && follows {
                     select(workspaceID: id)
                     freshSelection = (id, nil, order)
                 }
-                onOpened(id)
+                if follows || !selectOnOpen { onOpened(id) }
                 actionError = nil
             case .failure(let error): actionError = error.localizedDescription
             }
         }
     }
 
-    func createTab(cwd: String? = nil) {
-        guard isConnected, let workspaceID = selectedWorkspaceID else { return }
+    func createTab(cwd: String? = nil, in workspaceID: String? = nil, onCreated: @escaping @MainActor () -> Void = {}) {
+        guard isConnected, let workspaceID = workspaceID ?? selectedWorkspaceID else { return }
         let backend = self.backend
         let reaching = BlockingWorkMachine(machine)
         let currentGeneration = generation
         let currentEpoch = actionEpoch
+        let mayFollow = navigationGuard()
         let requestToken = actionToken
         Task {
             guard requestToken.isValid else { return }
@@ -1319,10 +1363,17 @@ final class HerdrStore: ObservableObject {
             guard generation == currentGeneration, actionEpoch == currentEpoch else { return }
             switch result {
             case .success(let (id, fresh, order)):
+                guard order >= snapshotOrder else { return }
+                snapshotOrder = order
+                let follows = mayFollow()
+                holdsSelectionPublish = follows
                 snapshot = fresh
-                snapshotOrder = max(snapshotOrder, order)
-                select(workspaceID: workspaceID, tabID: id)
-                freshSelection = (workspaceID, id, order)
+                holdsSelectionPublish = false
+                if follows {
+                    select(workspaceID: workspaceID, tabID: id)
+                    freshSelection = (workspaceID, id, order)
+                    onCreated()
+                }
                 actionError = nil
             case .failure(let error): actionError = error.localizedDescription
             }
@@ -1444,12 +1495,13 @@ final class HerdrStore: ObservableObject {
                               onlyPrepareIfLastTab tabID: String? = nil, followRevision: UInt64? = nil,
                               shouldFollow: @escaping () -> Bool = { true },
                               onFollow: @escaping (WoolooPane) -> Void = { _ in },
-                              action: @escaping (any SessionBackend, HerdrRequestToken, Bool) throws -> WoolooPane?) {
+                              action: @escaping @Sendable (any SessionBackend, HerdrRequestToken, Bool) throws -> WoolooPane?) {
         spaceMoveInFlight = true
         let backend = self.backend
         let reaching = BlockingWorkMachine(machine)
         let currentGeneration = generation
         let currentEpoch = actionEpoch
+        let mayFollow = navigationGuard()
         let token = actionToken
         Task {
             let preflight = await BlockingWork.run(priority: .userInitiated, reaching: reaching) {
@@ -1469,13 +1521,14 @@ final class HerdrStore: ObservableObject {
                 }
             } catch { result = .failure(error) }
             let fresh = await BlockingWork.run(priority: .userInitiated, reaching: reaching) {
-                try? { try token.check(); return try backend.snapshot() }()
+                try? { try token.check(); let order = HerdrSnapshotOrder.next(); return (try backend.snapshot(), order) }()
             }
             guard generation == currentGeneration, actionEpoch == currentEpoch else { return }
             spaceMoveInFlight = false
-            if let fresh {
+            if let (fresh, order) = fresh, order >= snapshotOrder {
+                snapshotOrder = order
                 snapshot = fresh
-                if case .success(let pane?) = result, followRevision == selectionRevision, shouldFollow(),
+                if case .success(let pane?) = result, followRevision == selectionRevision, mayFollow(), shouldFollow(),
                    fresh.panes.contains(where: { $0.paneID == pane.id && $0.tabID == pane.tabID && $0.workspaceID == pane.spaceID }) {
                     select(workspaceID: pane.spaceID, tabID: pane.tabID, paneID: pane.id)
                     onFollow(pane)
@@ -1494,6 +1547,7 @@ final class HerdrStore: ObservableObject {
     /// snapshot, read right after, replaces it.
     func moveTab(_ tabID: String, to insertIndex: Int) {
         guard isConnected, let current = snapshot, let moved = current.movingTab(tabID, to: insertIndex) else { return }
+        snapshotOrder = HerdrSnapshotOrder.next()
         snapshot = moved
         let backend = self.backend
         let reaching = BlockingWorkMachine(machine)
@@ -1509,9 +1563,10 @@ final class HerdrStore: ObservableObject {
                 }
             }
             // Read Herdr's order even when the move failed, to undo the one shown.
-            let fresh = await BlockingWork.run(priority: .userInitiated, reaching: reaching) { try? { try requestToken.check(); return try backend.snapshot() }() }
+            let fresh = await BlockingWork.run(priority: .userInitiated, reaching: reaching) { try? { try requestToken.check(); let order = HerdrSnapshotOrder.next(); return (try backend.snapshot(), order) }() }
             guard generation == currentGeneration, actionEpoch == currentEpoch else { return }
-            if let fresh {
+            if let (fresh, order) = fresh, order >= snapshotOrder {
+                snapshotOrder = order
                 snapshot = fresh
                 repairSelection()
             }
@@ -1550,10 +1605,10 @@ final class HerdrStore: ObservableObject {
     }
 
     @discardableResult
-    func detachPane(_ paneID: String) -> Bool {
+    func detachPane(_ paneID: String, onFollow: @escaping @MainActor () -> Void = {}) -> Bool {
         guard isConnected, let snapshot, let source = snapshot.panes.first(where: { $0.paneID == paneID }),
               snapshot.panes.filter({ $0.tabID == source.tabID }).count > 1 else { return false }
-        relocatePane(paneID, to: .newTab)
+        relocatePane(paneID, to: .newTab, onFollow: onFollow)
         return true
     }
 
@@ -1569,13 +1624,14 @@ final class HerdrStore: ObservableObject {
 
     /// Herdr refuses same-tab moves. Temporarily detach the pane, then insert it beside the
     /// target. Always refresh after a partial failure so the surviving terminal remains reachable.
-    private func relocatePane(_ paneID: String, to destination: PaneDestination) {
+    private func relocatePane(_ paneID: String, to destination: PaneDestination, onFollow: @escaping @MainActor () -> Void = {}) {
         let backend = self.backend
         let reaching = BlockingWorkMachine(machine)
         let originalTab = snapshot?.panes.first(where: { $0.paneID == paneID })?.tabID
         let originalSelection = selectedTabID
         let currentGeneration = generation
         let currentEpoch = actionEpoch
+        let mayFollow = navigationGuard()
         let requestToken = actionToken
         Task {
             guard requestToken.isValid else { return }
@@ -1585,18 +1641,20 @@ final class HerdrStore: ObservableObject {
                 }
             }
             // Read Herdr's layout even after a failure, which may follow a successful move.
-            let fresh = await BlockingWork.run(priority: .userInitiated, reaching: reaching) { try? { try requestToken.check(); return try backend.snapshot() }() }
+            let fresh = await BlockingWork.run(priority: .userInitiated, reaching: reaching) { try? { try requestToken.check(); let order = HerdrSnapshotOrder.next(); return (try backend.snapshot(), order) }() }
             guard generation == currentGeneration, actionEpoch == currentEpoch else { return }
-            if let fresh {
+            if let (fresh, order) = fresh, order >= snapshotOrder {
+                snapshotOrder = order
                 self.snapshot = fresh
                 let succeeded: Bool
                 if case .success = result { succeeded = true } else { succeeded = false }
-                if selectedTabID == originalSelection,
+                if mayFollow(), selectedTabID == originalSelection,
                    let moved = fresh.panes.first(where: { $0.paneID == paneID }),
                    succeeded || moved.tabID != originalTab {
                     selectedTabID = moved.tabID
                     selectedPaneID = paneID
                     sendPaneFocus(paneID)
+                    if succeeded { onFollow() }
                 }
                 repairSelection()
             }
@@ -1648,21 +1706,28 @@ final class HerdrStore: ObservableObject {
         let reaching = BlockingWorkMachine(machine)
         let currentGeneration = generation
         let currentEpoch = actionEpoch
+        let mayFollow = navigationGuard()
         let requestToken = actionToken
         Task {
             guard requestToken.isValid else { return }
             let result = await BlockingWork.run(priority: .userInitiated, reaching: reaching) {
-                Result { () throws -> HerdrSnapshot in
+                Result { () throws -> (HerdrSnapshot, UInt64) in
                     try requestToken.check()
                     try backend.perform(command)
-                    return try backend.snapshot()
+                    let order = HerdrSnapshotOrder.next()
+                    return (try backend.snapshot(), order)
                 }
             }
             guard generation == currentGeneration, actionEpoch == currentEpoch else { return }
             switch result {
-            case .success(let fresh):
+            case .success(let (fresh, order)):
+                guard order >= snapshotOrder else { return }
+                snapshotOrder = order
+                let follows = mayFollow() && command.followsServerFocus && fresh.focusedWorkspaceID != nil
+                holdsSelectionPublish = follows
                 snapshot = fresh
-                if command.followsServerFocus, let workspaceID = fresh.focusedWorkspaceID {
+                holdsSelectionPublish = false
+                if follows, let workspaceID = fresh.focusedWorkspaceID {
                     select(workspaceID: workspaceID, tabID: fresh.focusedTabID,
                            paneID: fresh.focusedPaneID)
                 } else {
@@ -1789,7 +1854,7 @@ final class HerdrStore: ObservableObject {
         guard findsInTerminal, let stream = surfaceStream, let paneID = selectedPaneID else { return nil }
         terminalFinds &+= 1
         let (request, ended) = (terminalFinds, terminalFindsEnded)
-        let result = try? await BlockingWork.run(priority: .userInitiated) { stream.find(query, in: paneID, older: older, request: UInt64(request)) }
+        let result = await BlockingWork.run(priority: .userInitiated) { stream.find(query, in: paneID, older: older, request: UInt64(request)) }
         guard terminalFinds == request else { return nil }
         // The search ended while this find was queued: it may have begun after `endFind`, so
         // its highlight and scroll go again.
@@ -1836,7 +1901,14 @@ final class HerdrStore: ObservableObject {
     }
 
     private func enqueueInput(_ input: PendingInput) {
-        guard inputReady else { return }
+        guard inputReady || (backendKind == .core && isConnected && surfaceStream != nil) else { return }
+        if backendKind == .core, let stream = surfaceStream {
+            // Preserve the resolved target: Core grants one immediate paint only when this
+            // pane receives its response, including input held through an active reattach.
+            let sent = stream.sendInput(input.event, to: input.paneID)
+            setIfChanged(\.inputError, stream.inputError ?? (sent ? nil : "Herdr endpoint input failed"))
+            return
+        }
         pendingInput.append(input)
         guard inputTask == nil else { return }
         let backend = self.backend
@@ -1898,12 +1970,15 @@ final class HerdrStore: ObservableObject {
 
     /// Takes a snapshot from the session's watcher, requested at `order`, and repairs the selection.
     func receive(_ newSnapshot: HerdrSnapshot, order: UInt64) {
+        guard order >= snapshotOrder else { return }
         if let fresh = freshSelection {
             guard order > fresh.order else { return }
             freshSelection = nil
         }
-        snapshotOrder = max(snapshotOrder, order)
+        snapshotOrder = order
+        let unchanged = snapshotValue == newSnapshot
         receive(newSnapshot)
+        if unchanged { publishedSnapshots.send((newSnapshot, order)) }
         repairSelection()
     }
 
@@ -1928,6 +2003,9 @@ final class HerdrStore: ObservableObject {
         } == true
         if onlyLayouts, !fileRootChanged, let surfaceLayout, !tabPanes.isEmpty, Set(surfaceLayout.paneIDs) == tabPanes {
             snapshotValue = newSnapshot
+            sessionCache = nil
+            cachedSnapshot = newSnapshot
+            publishedSnapshots.send((newSnapshot, snapshotOrder))
         } else {
             snapshot = newSnapshot
         }

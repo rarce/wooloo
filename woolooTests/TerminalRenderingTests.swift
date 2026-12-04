@@ -13,6 +13,29 @@ final class TerminalRenderingTests: XCTestCase {
         override var isKeyWindow: Bool { true }
     }
 
+    func testEveryPaintIncludesProvisionalBlankAndSentinelAfterShowNil() {
+        let view = TerminalRenderHarness.makeView(width: 40, height: 4)
+        let bitmap = TerminalRenderHarness.makeBitmap(for: view)
+        var model = SurfaceModel(width: 40, height: 4)
+        for (index, symbol) in "WOOLOO_SENTINEL".enumerated() {
+            model.cells[index] = HerdrCell(symbol: String(symbol), foreground: 0, background: 0, modifier: 0, skip: false)
+        }
+        var paints: [[String: String]] = []
+        view.onPaint = { paints.append($0) }
+        TerminalTypingProbe.expectedSentinel = "WOOLOO_SENTINEL"
+        defer { TerminalTypingProbe.expectedSentinel = nil }
+        view.show(model.surface)
+        view.surface = nil // Retained image while the current presentation is pending.
+        TerminalRenderHarness.draw(view, into: bitmap)
+        view.show(nil)
+        TerminalRenderHarness.draw(view, into: bitmap)
+        view.show(model.surface)
+        TerminalRenderHarness.draw(view, into: bitmap)
+        XCTAssertEqual(paints.map { $0["visible"] }, ["true", "false", "true"])
+        XCTAssertEqual(paints.map { $0["provisional"] }, ["true", "false", "false"])
+        XCTAssertEqual(paints.map { $0["sentinel"] }, ["true", "false", "true"])
+    }
+
     func testFocusedTerminalDoesNotCreateAnAppKitInsertionIndicator() {
         let view = TerminalRenderHarness.makeView(width: 20, height: 4)
         view.isEditable = true

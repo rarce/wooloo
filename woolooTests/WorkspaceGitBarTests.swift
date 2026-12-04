@@ -125,6 +125,47 @@ final class WorkspaceGitBarModelTests: XCTestCase {
         try sandbox.sh("git log --format=%s", in: "repo").trimmingCharacters(in: .newlines)
     }
 
+    func testNavigationImmediatelyBlocksOldForcePushAndBranchCreation() async throws {
+        let another = try sandbox.repository("another")
+        let oldBranch = try XCTUnwrap(model.localBranches.first { $0.name == "other" })
+        XCTAssertTrue(model.canMutate(at: repo.identity))
+        model.select(another)
+        XCTAssertNil(model.loadedLocationIdentity)
+        XCTAssertFalse(model.canMutate(at: another.identity))
+        var called = false
+        model.perform(.forcePush) { _ in called = true }
+        model.createBranch("must-not-exist") { _ in called = true }
+        model.switchBranch(oldBranch) { _ in called = true }
+        XCTAssertNil(model.running)
+        XCTAssertFalse(called)
+        await model.load(another)
+        XCTAssertTrue(model.canMutate(at: another.identity))
+        XCTAssertFalse(model.canMutate(at: repo.identity), "An old confirmation must stay invalid after B finishes loading")
+        XCTAssertFalse(model.localBranches.contains { $0.name == "must-not-exist" })
+    }
+
+    func testCommitRequiresListingFromTheLoadedSpace() async throws {
+        let another = try sandbox.repository("another")
+        await model.load(another)
+        XCTAssertTrue(model.canMutate(at: another.identity))
+        let stale = WorkspaceCommitPlan(changes: [], locationIdentity: repo.identity)
+        XCTAssertFalse(model.canCommit(stale))
+        model.commit(.amend, plan: stale) { _ in XCTFail("A stale listing must not commit") }
+        XCTAssertNil(model.running)
+        XCTAssertTrue(model.canCommit(WorkspaceCommitPlan(changes: [], locationIdentity: another.identity)))
+        XCTAssertFalse(model.canCommit(WorkspaceCommitPlan(changes: [])))
+    }
+
+    func testCancelledDebounceDoesNotLoadGitBar() async throws {
+        let unloaded = WorkspaceGitBarModel()
+        let task = Task { await unloaded.load(repo) }
+        await Task.yield()
+        task.cancel()
+        await task.value
+        XCTAssertNil(unloaded.loadedLocationIdentity)
+        XCTAssertNil(unloaded.status)
+    }
+
     func testLoadReadsBranchesAndStatus() {
         XCTAssertEqual(model.status?.branch, "main")
         XCTAssertEqual(model.localBranches.map(\.name).sorted(), ["main", "other"])
@@ -135,7 +176,7 @@ final class WorkspaceGitBarModelTests: XCTestCase {
     func testCommitUsesTheSuggestionAndClearsTheMessage() async throws {
         try sandbox.write(["a.txt": "two\n"], in: "repo")
         let plan = WorkspaceCommitPlan(changes: [WorkspaceFileChange(path: "a.txt", indexStatus: " ",
-                                                                     worktreeStatus: "M", originalPath: nil)])
+                                                                     worktreeStatus: "M", originalPath: nil)], locationIdentity: repo.identity)
         model.message = "   "
         let outcome = await run { model.commit(.tracked, plan: plan, finished: $0) }
         XCTAssertEqual(outcome, .some(nil))
@@ -146,7 +187,7 @@ final class WorkspaceGitBarModelTests: XCTestCase {
     /// A failed commit reports Git's error and keeps the typed message.
     func testFailedCommitKeepsTheMessage() async throws {
         model.message = "Nothing to commit"
-        let outcome = await run { model.commit(.tracked, plan: WorkspaceCommitPlan(changes: []), finished: $0) }
+        let outcome = await run { model.commit(.tracked, plan: WorkspaceCommitPlan(changes: [], locationIdentity: repo.identity), finished: $0) }
         XCTAssertNotNil(outcome ?? nil)
         XCTAssertEqual(model.message, "Nothing to commit")
         XCTAssertEqual(try log(), "Initial")
@@ -212,7 +253,7 @@ final class WorkspaceGitBarModelTests: XCTestCase {
         let another = try sandbox.repository("another")
         var called = false
         model.message = "Original message"
-        model.commit(.tracked, plan: WorkspaceCommitPlan(changes: [])) { _ in called = true }
+        model.commit(.tracked, plan: WorkspaceCommitPlan(changes: [], locationIdentity: repo.identity)) { _ in called = true }
         await model.load(another)
         model.message = "Other Space draft"
         await settle()
@@ -256,7 +297,7 @@ final class WorkspaceGitBarModelTests: XCTestCase {
         XCTAssertEqual(model.running, "Fetch…")
         model.switchBranch(other) { second = .some($0) }
         await settle()
-        XCTAssertNil(second)
+        XCTAssertNil(second as Any?)
         XCTAssertEqual(model.status?.branch, "main")
     }
 }

@@ -7,6 +7,7 @@ struct WorkspaceGitBar: View {
     @Environment(\.woolooTheme) private var theme
     let location: WorkspaceFileLocation
     let reloadToken: Int
+    var listingIdentity: WorkspaceFileLocation.Identity? = nil
     /// Working tree changes; non-nil shows the commit editor.
     let changes: [WorkspaceFileChange]?
     let onChange: () -> Void
@@ -31,10 +32,15 @@ struct WorkspaceGitBar: View {
                 commitEditor(changes)
                 Divider()
             }
-            statusRow
+            statusRow.id(location.identity)
         }
         .background(theme.sidebarBackground)
         .task(id: identity) { await model.load(location) }
+        .onChange(of: location.identity, initial: true) { _, _ in
+            model.select(location)
+            confirmsForcePush = false
+            showsBranchPicker = false
+        }
         .confirmationDialog("How should Sync integrate the diverged branches?", isPresented: Binding(
             get: { model.pendingSyncStrategy != nil },
             set: { if !$0 { model.pendingSyncStrategy = nil } }
@@ -49,6 +55,7 @@ struct WorkspaceGitBar: View {
         }
         .confirmationDialog("Force push this branch?", isPresented: $confirmsForcePush) {
             Button("Force Push", role: .destructive) { perform(.forcePush) }
+                .disabled(!model.canMutate(at: location.identity))
         } message: {
             Text("Remote commits not present locally will be overwritten, unless someone pushed since your last fetch.")
         }
@@ -73,7 +80,8 @@ struct WorkspaceGitBar: View {
     // MARK: Commit
 
     private func commitEditor(_ changes: [WorkspaceFileChange]) -> some View {
-        let plan = WorkspaceCommitPlan(changes: changes)
+        let coherent = model.canMutate(at: location.identity) && listingIdentity == location.identity
+        let plan = WorkspaceCommitPlan(changes: coherent ? changes : [], locationIdentity: listingIdentity)
         let mode = plan.defaultMode
         let font = typography.swiftUICodeFont
         let available = { (mode: WorkspaceCommitMode) in plan.isAvailable(mode, typed: model.message) }
@@ -121,6 +129,7 @@ struct WorkspaceGitBar: View {
         .padding(.horizontal, 9)
         .padding(.top, 8)
         .padding(.bottom, 7)
+        .disabled(!coherent || running != nil)
     }
 
     /// Reports an operation's failure, then lets the explorer refresh.
@@ -196,7 +205,7 @@ struct WorkspaceGitBar: View {
         }
         .buttonStyle(.plain)
         .fixedSize(horizontal: false, vertical: true)
-        .disabled(running != nil)
+        .disabled(running != nil || !model.canMutate(at: location.identity))
         .help(status.upstream.map { "Switch branch (tracking \($0))" } ?? "Switch branch")
         .contextMenu {
             Button("Copy Branch Name", systemImage: "doc.on.doc") { AppActions.copy(name) }
@@ -211,6 +220,7 @@ struct WorkspaceGitBar: View {
 
     private func choose(_ choice: WorkspaceBranchChoice) {
         showsBranchPicker = false
+        guard model.canMutate(at: location.identity) else { return }
         switch choice {
         case .branch(_, worktree: let tree?):
             // A deleted worktree still holds its branch until pruned; there is nothing to open.
@@ -240,6 +250,7 @@ struct WorkspaceGitBar: View {
     // MARK: Sync
 
     private func perform(_ action: WorkspaceGitSync) {
+        guard model.canMutate(at: location.identity) else { return }
         model.perform(action, finished: finished)
     }
 
@@ -309,17 +320,19 @@ struct WorkspaceGitBar: View {
         .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 5))
         .overlay(RoundedRectangle(cornerRadius: 5).stroke(Color.primary.opacity(0.14)))
         .fixedSize()
-        .disabled(running != nil)
+        .disabled(running != nil || !model.canMutate(at: location.identity))
     }
 }
 
 /// What the commit button offers for a set of working tree changes.
 struct WorkspaceCommitPlan {
+    let locationIdentity: WorkspaceFileLocation.Identity?
     let changes: [WorkspaceFileChange]
     let staged: [WorkspaceFileChange]
     let tracked: [WorkspaceFileChange]
 
-    init(changes: [WorkspaceFileChange]) {
+    init(changes: [WorkspaceFileChange], locationIdentity: WorkspaceFileLocation.Identity? = nil) {
+        self.locationIdentity = locationIdentity
         self.changes = changes
         staged = changes.filter { $0.indexStatus != " " && $0.indexStatus != "?" }
         tracked = changes.filter { $0.kind != .untracked }
@@ -415,7 +428,8 @@ final class WorkspaceGitBarModel: ObservableObject {
     @Published private(set) var running: String?
     @Published var message = ""
     @Published var pendingSyncStrategy: WorkspaceSyncTarget?
-    private var location: WorkspaceFileLocation?
+    private(set) var location: WorkspaceFileLocation?
+    @Published private(set) var loadedLocationIdentity: WorkspaceFileLocation.Identity?
     private var loadGeneration = 0
     private var locationGeneration = 0
 
@@ -468,21 +482,39 @@ final class WorkspaceGitBarModel: ObservableObject {
         (repository?.branches ?? []).filter { !$0.isRemote }
     }
 
-    func load(_ location: WorkspaceFileLocation) async {
-        loadGeneration += 1
-        let generation = loadGeneration
+    func canMutate(at identity: WorkspaceFileLocation.Identity) -> Bool {
+        location?.identity == identity && loadedLocationIdentity == identity
+    }
+
+    func canCommit(_ plan: WorkspaceCommitPlan) -> Bool {
+        guard let identity = location?.identity else { return false }
+        return canMutate(at: identity) && plan.locationIdentity == identity
+    }
+
+    func select(_ location: WorkspaceFileLocation) {
         if self.location?.identity != location.identity {
             locationGeneration += 1
+            loadGeneration += 1
+            loadedLocationIdentity = nil
             pendingSyncStrategy = nil
             message = ""
         }
         self.location = location
+    }
+
+    func load(_ location: WorkspaceFileLocation) async {
+        select(location)
+        loadGeneration += 1
+        let generation = loadGeneration
+        do { try await Task.sleep(for: .milliseconds(75)) } catch { return }
+        guard !Task.isCancelled, loadGeneration == generation else { return }
         let start = TerminalPipelineMetrics.now()
         defer { TerminalPipelineMetrics.spanShown("git-bar", start: start, detail: location.isLocal ? "local" : "ssh") }
         let result = await WorkspaceFiles.blocking(at: location, priority: .utility) {
             Result { try WorkspaceFiles.gitBar(at: location) }
         }
         guard !Task.isCancelled, loadGeneration == generation, location.identity == self.location?.identity else { return }
+        loadedLocationIdentity = location.identity
         switch result {
         case .success(let (status, repository)):
             self.status = status
@@ -495,8 +527,9 @@ final class WorkspaceGitBarModel: ObservableObject {
 
     /// Commits with the typed message or the plan's suggestion, and clears the message on success.
     func commit(_ mode: WorkspaceCommitMode, plan: WorkspaceCommitPlan, finished: @escaping (String?) -> Void) {
+        guard canCommit(plan) else { return }
         let text = plan.message(for: mode, typed: message)
-        run("Committing…", onSuccess: { [weak self] in self?.message = "" }, finished: finished) {
+        run("Committing…", listingIdentity: plan.locationIdentity, requiresListing: true, onSuccess: { [weak self] in self?.message = "" }, finished: finished) {
             try WorkspaceFiles.commit(message: text, mode: mode, at: $0)
         }
     }
@@ -524,9 +557,10 @@ final class WorkspaceGitBarModel: ObservableObject {
     }
 
     /// Runs one operation off the main thread, reports its error (nil on success), and reloads.
-    private func run(_ label: String, onSuccess: @escaping () -> Void = {}, finished: @escaping (String?) -> Void,
+    private func run(_ label: String, listingIdentity: WorkspaceFileLocation.Identity? = nil, requiresListing: Bool = false, onSuccess: @escaping () -> Void = {}, finished: @escaping (String?) -> Void,
                      _ operation: @escaping @Sendable (WorkspaceFileLocation) throws -> Void) {
-        guard running == nil, let location else { return }
+        guard running == nil, let location, canMutate(at: location.identity),
+              !requiresListing || listingIdentity == location.identity else { return }
         running = label
         let generation = locationGeneration
         Task {

@@ -383,8 +383,9 @@ final class CoreSessionBackend: SessionBackend, @unchecked Sendable {
             "terminal": paneID, "cols": max(terminal.cols, 1), "rows": max(terminal.rows, 1), "history": 0,
         ], as: CoreAttachResult.self)
         connection.route(channel: attached.channel, onData: { _ in }, onClose: {})
-        try connection.send(CoreFrame(channel: attached.channel, kind: .data, payload: Data(text.utf8)))
-        try connection.send(CoreFrame(channel: attached.channel, kind: .close, payload: Data()))
+        guard let generation = connection.channelGeneration(attached.channel) else { throw CoreProtocolError.closed }
+        try connection.send(CoreFrame(channel: attached.channel, kind: .data, payload: Data(text.utf8)), ifActiveGeneration: generation)
+        connection.discard(channel: attached.channel, ifActiveGeneration: generation)
     }
 
     // MARK: - Commands

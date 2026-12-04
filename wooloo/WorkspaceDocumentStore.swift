@@ -4,7 +4,8 @@ import Foundation
 /// and loading, saving and closing them. Each Space has its own tabs.
 @MainActor
 final class WorkspaceDocumentStore: ObservableObject {
-    private enum LoadedContents {
+    // Worker creates these values, then transfers exclusive ownership to the main actor.
+    private enum LoadedContents: @unchecked Sendable {
         case text(WorkspaceFileContents)
         case pdf(WorkspacePDF.Contents)
         case image(WorkspaceImage.Contents)
@@ -414,6 +415,16 @@ final class WorkspaceDocumentStore: ObservableObject {
         } else {
             activeID = activeBySpace[key].flatMap { id in visibleDocuments.first { $0.backupID == id }?.id }
         }
+    }
+
+    enum TransitionIntent { case showTerminal, restoreDocument }
+
+    func transition(targetContextID: String, targetSpace: String?, intent: TransitionIntent,
+                    legacyContextID: String? = nil, machine: HerdrMachineProfile? = nil) {
+        let key = targetSpace.map { "\(targetContextID)|\($0)" }
+        let legacy = legacyContextID.flatMap { context in targetSpace.map { "\(context)|\($0)" } }
+        showSpace(key, legacySpace: legacy, machine: machine)
+        if intent == .showTerminal { activeID = nil }
     }
 
     /// Opens a document, or activates it when it is already open. A preview replaces the

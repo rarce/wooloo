@@ -12,6 +12,7 @@ final class HerdrStoreCoreTests: XCTestCase {
 
     override func setUp() async throws {
         core = FakeCore()
+        core.initialPaint = Data("\u{18}\u{1b}[!p\u{1b}[?2004l\u{1b}[?9001l".utf8)
         core.terminals = [CoreTerminal(address: "t1", argv: ["/bin/zsh"], cols: 100, rows: 30, cwd: "/src/app")]
         core.screens["t1"] = "$ make\nok\n"
         savedFactory = HerdrStore.makeCoreBackend
@@ -111,7 +112,7 @@ final class HerdrStoreCoreTests: XCTestCase {
         store.updateTerminalHost(theme: WoolooTheme.named(WoolooTheme.fallbackID)!, focused: true)
         await waitUntil("active attach") { attachedServer() != nil }
         XCTAssertEqual(core.callsTo("terminal.attach").count, 1)
-        XCTAssertNil(core.callsTo("terminal.attach").first?.params["observe"])
+        XCTAssertEqual(core.callsTo("terminal.attach").first?.params["observe"] as? Bool, false)
     }
 
     func testTheTabChosenOnConnectGoesLive() async throws {
@@ -140,6 +141,9 @@ final class HerdrStoreCoreTests: XCTestCase {
         let (_, watching) = try XCTUnwrap(attachedServer())
         await waitUntil("surface") { store.surface?.paneIDs == ["t1"] }
         store.sendText("echo hi", to: "t1")
+        try await Task.sleep(for: .milliseconds(80))
+        XCTAssertFalse(core.connections.contains { $0.recordedFrames().contains { $0.kind == .data } })
+        store.updateTerminalHost(theme: theme, focused: true)
         await waitUntil("typed into the active stream") {
             self.core.connections.contains { server in
                 server.recordedFrames().contains {
@@ -147,7 +151,7 @@ final class HerdrStoreCoreTests: XCTestCase {
                 }
             }
         }
-        XCTAssertNil(core.callsTo("terminal.attach").last?.params["observe"])
+        XCTAssertEqual(core.callsTo("terminal.attach").last?.params["observe"] as? Bool, false)
     }
 
     /// Only the window in use sizes the terminal. A window resized in the background may be the
@@ -189,21 +193,21 @@ final class HerdrStoreCoreTests: XCTestCase {
 
         store.updateTerminalHost(theme: theme, focused: true)
         await waitUntil("active again") {
-            core.callsTo("terminal.attach").last?.params["observe"] == nil && core.callsTo("terminal.attach").count == 3
+            core.callsTo("terminal.attach").last?.params["observe"] as? Bool == false && core.callsTo("terminal.attach").count == 3
         }
         let last = try XCTUnwrap(core.callsTo("terminal.attach").last)
         XCTAssertEqual(last.params["cols"] as? Int, 50)
         XCTAssertEqual(last.params["rows"] as? Int, 12)
 
-        // Back in front without a resize: the stream stays, and sends its size again in case
-        // another window took the terminal meanwhile.
+        // Returning to the key window always takes an authoritative fresh paint.
         let current = try XCTUnwrap(core.lock.withLock { server.attachChannels.last })
         store.updateTerminalHost(theme: theme, focused: false)
         store.updateTerminalHost(theme: theme, focused: true)
-        await waitUntil("size sent again") {
-            server.recordedFrames().contains { $0.channel == current && $0.kind == .resize }
+        await waitUntil("authoritative attach") { core.callsTo("terminal.attach").count == 4 }
+        store.sendText("fresh", to: "t1")
+        await waitUntil("input on fresh stream") {
+            server.recordedFrames().contains { $0.channel != current && $0.kind == .data && $0.payload == Data("fresh".utf8) }
         }
-        XCTAssertEqual(core.callsTo("terminal.attach").count, 3, "Switching windows does not attach again")
     }
 
     /// A background window's active stream hears of no other size: when Core reports that
@@ -257,7 +261,7 @@ final class HerdrStoreCoreTests: XCTestCase {
         XCTAssertEqual(initialAttaches.count, 2)
         XCTAssertEqual(initialAttaches.first?.params["cols"] as? Int, initialAttaches.last?.params["cols"] as? Int)
         XCTAssertEqual(initialAttaches.first?.params["rows"] as? Int, initialAttaches.last?.params["rows"] as? Int)
-        XCTAssertTrue(initialAttaches.allSatisfy { $0.params["observe"] == nil })
+        XCTAssertTrue(initialAttaches.allSatisfy { $0.params["observe"] as? Bool == false })
 
         // Without a size event, resizing the background window must still leave the peer in charge.
         store.resizeSurface(cols: 50, rows: 12, cellWidth: 8, cellHeight: 16)
@@ -271,7 +275,7 @@ final class HerdrStoreCoreTests: XCTestCase {
         store.updateTerminalHost(theme: theme, focused: true)
         await waitUntil("resized window takes ownership once focused") {
             guard let attach = self.core.callsTo("terminal.attach").last else { return false }
-            return attach.params["observe"] == nil && attach.params["cols"] as? Int == 50
+            return attach.params["observe"] as? Bool == false && attach.params["cols"] as? Int == 50
                 && attach.params["rows"] as? Int == 12
         }
     }
@@ -299,12 +303,12 @@ final class HerdrStoreCoreTests: XCTestCase {
             server.recordedFrames().contains { $0.channel == observer && $0.kind == .close }
         }
         store.sendText("still active", to: "t1")
-        await waitUntil("input reaches the original stream") {
-            server.recordedFrames().contains { $0.channel == active && $0.kind == .data
+        await waitUntil("input reaches a fresh authoritative stream") {
+            server.recordedFrames().contains { $0.channel != active && $0.channel != observer && $0.kind == .data
                 && $0.payload == Data("still active".utf8) }
         }
-        XCTAssertFalse(server.recordedFrames().contains { $0.channel == active && $0.kind == .close })
-        XCTAssertEqual(core.callsTo("terminal.attach").count, 2)
+        XCTAssertTrue(server.recordedFrames().contains { $0.channel == active && $0.kind == .close })
+        XCTAssertEqual(core.callsTo("terminal.attach").count, 3)
     }
 
     func testSizeEventsRespectBackoffAfterARefusedResizeDemotion() async throws {
@@ -355,6 +359,10 @@ final class HerdrStoreCoreTests: XCTestCase {
     }
 
     func testReleaseOfASwallowedPressStaysLocalAfterPromotion() async throws {
+        core.initialPaintForAttach = { params in
+            let modes = params["observe"] as? Bool == false ? "\u{1b}[?1000h\u{1b}[?1006h" : ""
+            return Data("\u{18}\u{1b}[!p\(modes)\u{1b}[?9001l".utf8)
+        }
         let theme = WoolooTheme.named(WoolooTheme.fallbackID)!
         store.updateTerminalHost(theme: theme, focused: false)
         store.connect(toCore: "wooloo-ui-test")
@@ -380,6 +388,10 @@ final class HerdrStoreCoreTests: XCTestCase {
     /// kept and sent once the pane attaches actively.
     func testAClickBeforeTheActivationIsNotLost() async throws {
         core.terminals = [CoreTerminal(address: "t1", argv: ["/bin/zsh"], cols: 8, rows: 8, cwd: "/src/app")]
+        core.initialPaintForAttach = { params in
+            let modes = params["observe"] as? Bool == false ? "\u{1b}[?1000h\u{1b}[?1006h" : ""
+            return Data("\u{18}\u{1b}[!p\(modes)\u{1b}[?9001l".utf8)
+        }
         let theme = WoolooTheme.named(WoolooTheme.fallbackID)!
         store.requiresSurfaceForInput = true
         store.updateTerminalHost(theme: theme, focused: false)
@@ -395,12 +407,15 @@ final class HerdrStoreCoreTests: XCTestCase {
         await waitUntil("reporting") { store.surface.map { $0.cells.row(0).prefix(3).map(\.symbol).joined() } == "vim" }
         let press = Data("\u{1b}[<0;21;2M".utf8)
         store.sendMouse(HerdrMouseEvent(kind: .down(0), column: 20, row: 1, modifiers: 0, lines: 0), to: "t1")
+        try await Task.sleep(for: .milliseconds(80))
+        XCTAssertFalse(server.recordedFrames().contains { $0.kind == .data })
+        store.updateTerminalHost(theme: theme, focused: true)
         await waitUntil("the click reaches the active stream") {
             self.core.connections.contains { server in
                 server.recordedFrames().contains { $0.channel != watching && $0.kind == .data && $0.payload == press }
             }
         }
-        XCTAssertNil(core.callsTo("terminal.attach").last?.params["observe"])
+        XCTAssertEqual(core.callsTo("terminal.attach").last?.params["observe"] as? Bool, false)
     }
 
     /// A core that sends observers no RESIZE frames: the observer follows `size` events.
@@ -672,7 +687,7 @@ final class HerdrStoreCoreTests: XCTestCase {
         }
         XCTAssertNil(store.inputError)
         await waitUntil("active again") {
-            core.callsTo("terminal.attach").count == 2 && core.callsTo("terminal.attach").last?.params["observe"] == nil
+            core.callsTo("terminal.attach").count == 2 && core.callsTo("terminal.attach").last?.params["observe"] as? Bool == false
         }
         await waitUntil("old stream closed") {
             server.recordedFrames().contains { $0.channel == channel && $0.kind == .close }
@@ -821,4 +836,297 @@ final class HerdrStoreCoreTests: XCTestCase {
         HerdrCoreSupport.layoutStore = .shared
         await waitUntil("shared mode restored") { store.session?.spaces.map(\.id) == ["sp-app", CoreStructure.unfiledID] }
     }
+    private func startTerminal(focused: Bool = true) async {
+        store.requiresSurfaceForInput = true
+        store.updateTerminalHost(theme: WoolooTheme.named(WoolooTheme.fallbackID)!, focused: focused)
+        store.connect(toCore: "wooloo-ui-test")
+        store.setPresentationActive(true)
+        await waitUntil("surface") { store.surface?.paneIDs.contains("t1") == true }
+    }
+
+    func testPasteTextAndKeyWaitForSplitInitialPaintTrailer() async throws {
+        core.initialPaint = nil
+        await startTerminal()
+        let (server, channel) = try XCTUnwrap(attachedServer())
+        store.sendPaste("abc", to: "t1")
+        store.sendText("IME", to: "t1")
+        store.sendKey("enter", to: "t1")
+        server.send(Data("\u{18}\u{1b}[!p\u{1b}[?2004l\u{1b}]2;title\u{1b}\\\u{1b}[>1u\u{1b}]8;;https://example.com\u{1b}\\link\u{1b}]8;;\u{1b}\\\u{1b}[?2004h\u{1b}[?90".utf8), on: channel)
+        try await Task.sleep(for: .milliseconds(30))
+        XCTAssertFalse(server.recordedFrames().contains { $0.kind == .data })
+        server.send(Data("01h\u{1b}]7501;test\u{7}".utf8), on: channel)
+        await waitUntil("FIFO drained") { server.recordedFrames().filter { $0.kind == .data }.count == 3 }
+        XCTAssertEqual(server.recordedFrames().filter { $0.kind == .data }.map(\.payload),
+                       [Data("\u{1b}[200~abc\u{1b}[201~".utf8), Data("IME".utf8), Data([13])])
+        XCTAssertNil(store.inputError)
+    }
+
+    func testHistoryOverflowOpensReplacementBeforeClosingAtLargeSize() async throws {
+        core.initialPaintLimit = 4 * 1024 * 1024
+        core.initialPaintForAttach = { params in
+            params["history"] as? Int == 0 ? Data("\u{18}\u{1b}[!p\u{1b}[?9001l".utf8) : Data(repeating: 65, count: 4 * 1024 * 1024 + 1)
+        }
+        store.resizeSurface(cols: 450, rows: 360, cellWidth: 8, cellHeight: 16)
+        await startTerminal()
+        let (server, original) = try XCTUnwrap(attachedServer())
+        store.sendPaste("safe", to: "t1")
+        await waitUntil("history zero replacement") { core.callsTo("terminal.attach").contains { $0.params["history"] as? Int == 0 } }
+        await waitUntil("paste on replacement") { server.recordedFrames().contains { $0.kind == .data } }
+        let calls = core.callsTo("terminal.attach")
+        XCTAssertGreaterThan(core.lock.withLock { core.droppedPaintBytes }, 4 * 1024 * 1024)
+        XCTAssertEqual(calls.map { $0.params["cols"] as? Int }, [450, 450])
+        XCTAssertEqual(calls.map { $0.params["rows"] as? Int }, [360, 360])
+        XCTAssertFalse(server.recordedFrames().contains { $0.channel == original && $0.kind == .data })
+        XCTAssertTrue(server.recordedFrames().contains { $0.channel == original && $0.kind == .close })
+        let trace = core.lock.withLock { core.trace }
+        let replacement = try XCTUnwrap(trace.firstIndex(of: "call:terminal.attach:0"))
+        let close = try XCTUnwrap(trace.firstIndex(of: "frame:\(original):close"))
+        XCTAssertLessThan(replacement, close)
+        XCTAssertNil(store.inputError)
+    }
+
+    func testDoublePaintFailureDiscardsFIFOAndIsVisibleOnLiveSurface() async throws {
+        core.initialPaint = nil
+        await startTerminal()
+        store.sendPaste("never", to: "t1")
+        store.sendKey("enter", to: "t1")
+        await waitUntil("visible error") { store.inputError != nil }
+        XCTAssertTrue(store.showsLiveSurface)
+        let (server, channel) = try XCTUnwrap(attachedServer())
+        server.send(Data("\u{18}\u{1b}[!p\u{1b}[?9001h".utf8), on: channel)
+        store.sendText("also discarded", to: "t1")
+        try await Task.sleep(for: .milliseconds(80))
+        XCTAssertFalse(server.recordedFrames().contains { $0.kind == .data })
+        XCTAssertNotNil(store.inputError)
+        XCTAssertEqual(core.callsTo("terminal.attach").count, 2)
+    }
+
+    func testIsolated9001DoesNotReleasePasteWithoutPreamble() async throws {
+        core.initialPaint = Data("\u{1b}[?9001h".utf8)
+        await startTerminal()
+        store.sendPaste("never", to: "t1")
+        await waitUntil("paint aborted") { store.inputError != nil }
+        XCTAssertFalse(core.connections.contains { $0.recordedFrames().contains { $0.kind == .data } })
+    }
+
+    func testHiddenTerminalReleasesFocusAndNeverWritesQueuedInput() async throws {
+        await startTerminal()
+        let (server, channel) = try XCTUnwrap(attachedServer())
+        store.isTerminalPanelVisible = false
+        store.sendPaste("held", to: "t1")
+        await waitUntil("closed") { server.recordedFrames().contains { $0.channel == channel && $0.kind == .close } }
+        XCTAssertTrue(server.recordedFrames().contains { $0.channel == channel && $0.kind == .focus && $0.payload == Data([0]) })
+        XCTAssertFalse(server.recordedFrames().contains { $0.kind == .data })
+        let count = core.callsTo("terminal.attach").count
+        try await Task.sleep(for: .milliseconds(250))
+        XCTAssertEqual(core.callsTo("terminal.attach").count, count)
+        store.isTerminalPanelVisible = true
+        await waitUntil("input resumes once") { server.recordedFrames().filter { $0.kind == .data }.count == 1 }
+        XCTAssertFalse(server.recordedFrames().contains { $0.channel == channel && $0.kind == .data })
+    }
+
+    func testInvalidGeometryPreservesLastValidTerminalSize() async throws {
+        store.resizeSurface(cols: 120, rows: 40, cellWidth: 8, cellHeight: 16)
+        store.resizeSurface(cols: 0, rows: 0, cellWidth: 8, cellHeight: 16)
+        await startTerminal()
+        XCTAssertEqual(core.callsTo("terminal.attach").last?.params["cols"] as? Int, 120)
+        XCTAssertEqual(core.callsTo("terminal.attach").last?.params["rows"] as? Int, 40)
+    }
+
+    func testTabVisualIdentityDoesNotInvalidateConnectionActions() async throws {
+        core.terminals.append(CoreTerminal(address: "t2", cols: 80, rows: 24))
+        await startTerminal()
+        let epoch = store.actionEpoch
+        let firstBoot = store.surface?.bootID
+        store.select(tabID: "tab-t2")
+        await waitUntil("new tab surface") { store.surface?.paneIDs == ["t2"] }
+        XCTAssertNotEqual(store.surface?.bootID, firstBoot)
+        XCTAssertEqual(store.actionEpoch, epoch)
+    }
+
+    func testDelayedRestartInvalidatesQueuedPasteWithoutLosingMainSubscription() async throws {
+        await startTerminal()
+        let (server, oldChannel) = try XCTUnwrap(attachedServer())
+        store.isTerminalPanelVisible = false
+        store.sendPaste("old shell", to: "t1")
+        core.lock.withLock { server.holdsEvents = true }
+        server.emit(type: "restarted", terminal: "t1")
+        store.isTerminalPanelVisible = true
+        await waitUntil("auxiliary seq query") { core.callsTo("events.subscribe").count >= 3 }
+        try await Task.sleep(for: .milliseconds(80))
+        XCTAssertFalse(server.recordedFrames().contains { $0.kind == .data })
+        server.releaseEvents()
+        try await Task.sleep(for: .milliseconds(50))
+        XCTAssertFalse(server.recordedFrames().contains { $0.kind == .data })
+        store.sendText("fresh shell", to: "t1")
+        await waitUntil("new input once") { server.recordedFrames().filter { $0.kind == .data }.count == 1 }
+        XCTAssertFalse(server.recordedFrames().contains { $0.channel == oldChannel && $0.kind == .data })
+        let main = try XCTUnwrap(core.lock.withLock { server.eventsChannel })
+        XCTAssertFalse(server.recordedFrames().contains { $0.channel == main && $0.kind == .close })
+    }
+
+    func testTenReplayChunksRestorePasteModeBeforeFIFOIsEncoded() async throws {
+        core.initialPaint = nil
+        await startTerminal()
+        let (server, channel) = try XCTUnwrap(attachedServer())
+        store.sendPaste("abc", to: "t1")
+        store.sendKey("enter", to: "t1")
+        server.send(Data("\u{18}\u{1b}[!p\u{1b}[?2004l".utf8), on: channel)
+        for _ in 0..<8 { server.send(Data(repeating: 65, count: 16 * 1024), on: channel) }
+        XCTAssertFalse(server.recordedFrames().contains { $0.kind == .data })
+        server.send(Data("\u{1b}[?2004h\u{1b}[?9001l\u{1b}]7501;ready\u{7}".utf8), on: channel)
+        await waitUntil("paste and enter") { server.recordedFrames().filter { $0.kind == .data }.count == 2 }
+        XCTAssertEqual(server.recordedFrames().filter { $0.kind == .data }.map(\.payload),
+                       [Data("\u{1b}[200~abc\u{1b}[201~".utf8), Data([13])])
+    }
+
+    func testActiveAttachInFlightIsClosedAfterNavigatingAwayWithoutInputOrResize() async throws {
+        core.terminals += [CoreTerminal(address: "t2", cols: 120, rows: 40), CoreTerminal(address: "t3", cols: 120, rows: 40)]
+        await startTerminal()
+        let (server, _) = try XCTUnwrap(attachedServer())
+        core.update { core in
+            core.holdReplyIf = { $0.method == "terminal.attach" && $0.params["terminal"] as? String == "t2" && $0.params["observe"] as? Bool == false }
+        }
+        store.select(tabID: "tab-t2")
+        store.sendPaste("for B only", to: "t2")
+        await waitUntil("B active RPC") { core.callsTo("terminal.attach").last?.params["terminal"] as? String == "t2" }
+        let stale = try XCTUnwrap(core.lock.withLock { server.attachChannels.last })
+        store.select(tabID: "tab-t3")
+        core.update { $0.holdReplyIf = nil }
+        server.releaseReplies()
+        await waitUntil("C shown") { store.surface?.paneIDs == ["t3"] }
+        XCTAssertTrue(server.recordedFrames().contains { $0.channel == stale && $0.kind == .close })
+        XCTAssertFalse(server.recordedFrames().contains { $0.channel == stale && ($0.kind == .data || $0.kind == .resize || ($0.kind == .focus && $0.payload == Data([1]))) })
+        store.sendText("C", to: "t3")
+        await waitUntil("C input") { server.recordedFrames().contains { $0.kind == .data && $0.payload == Data("C".utf8) } }
+        store.select(tabID: "tab-t2")
+        await waitUntil("B reopens and drains its own FIFO") { server.recordedFrames().contains { $0.kind == .data && $0.payload == Data("for B only".utf8) } }
+    }
+
+    func testAuthoritativePaintAtMatchingSizeAfterSilentExternalResizeRoundTrip() async throws {
+        core.terminals = [CoreTerminal(address: "t1", cols: 80, rows: 24)]
+        core.initialPaintForAttach = { params in
+            let text = params["observe"] as? Bool == false ? String(repeating: " ", count: 99) + "X" : ""
+            return Data(("\u{18}\u{1b}[!p" + text + "\u{1b}[?9001l").utf8)
+        }
+        await startTerminal(focused: false)
+        let (server, observing) = try XCTUnwrap(attachedServer())
+        // Another viewer silently takes 120x40, writes X at column 100, then returns to 80x24.
+        // No size event reaches this observer; the attach result alone cannot establish freshness.
+        core.update { $0.terminals = [CoreTerminal(address: "t1", cols: 120, rows: 40)] }
+        core.update { $0.terminals = [CoreTerminal(address: "t1", cols: 80, rows: 24)] }
+        store.updateTerminalHost(theme: WoolooTheme.named(WoolooTheme.fallbackID)!, focused: true)
+        await waitUntil("fresh paint X") { store.surface?.cells[19, 1].symbol == "X" }
+        XCTAssertEqual(store.surface?.cursor?.x, 20)
+        XCTAssertEqual(store.surface?.cursor?.y, 1)
+        XCTAssertEqual(core.callsTo("terminal.attach").last?.params["cols"] as? Int, 80)
+        XCTAssertTrue(server.recordedFrames().contains { $0.channel == observing && $0.kind == .close })
+    }
+
+    func testAuthoritativePaintUsesTargetWidthWhenExternalSizeDiverges() async throws {
+        core.terminals = [CoreTerminal(address: "t1", cols: 120, rows: 40)]
+        core.initialPaintForAttach = { params in
+            let text = params["observe"] as? Bool == false ? String(repeating: "A", count: 120) + String(repeating: "B", count: 40) + "END" : ""
+            return Data(("\u{18}\u{1b}[!p" + text + "\u{1b}[?9001l").utf8)
+        }
+        await startTerminal(focused: false)
+        store.updateTerminalHost(theme: WoolooTheme.named(WoolooTheme.fallbackID)!, focused: true)
+        await waitUntil("fresh target-width paint") { store.surface?.cursor?.x == 3 && store.surface?.cursor?.y == 2 }
+        XCTAssertEqual(store.surface?.cells.row(2).prefix(3).map(\.symbol).joined(), "END")
+        XCTAssertEqual(core.callsTo("terminal.attach").last?.params["cols"] as? Int, 80)
+        XCTAssertEqual(core.callsTo("terminal.attach").last?.params["rows"] as? Int, 24)
+    }
+
+    func testReturningToKeyWindowAuthoritativelyAttachesEveryVisibleSplitPane() async throws {
+        await startTerminal()
+        store.splitPane("right")
+        await waitUntil("split") { store.surface?.paneIDs == ["t1", "t2"] }
+        let before = core.callsTo("terminal.attach").count
+        let theme = WoolooTheme.named(WoolooTheme.fallbackID)!
+        store.updateTerminalHost(theme: theme, focused: false)
+        store.updateTerminalHost(theme: theme, focused: true)
+        await waitUntil("both authoritative attaches") { core.callsTo("terminal.attach").count == before + 2 }
+        let latest = Array(core.callsTo("terminal.attach").suffix(2))
+        XCTAssertEqual(Set(latest.compactMap { $0.params["terminal"] as? String }), ["t1", "t2"])
+        XCTAssertTrue(latest.allSatisfy { $0.params["observe"] as? Bool == false })
+        let (server, _) = try XCTUnwrap(attachedServer())
+        let channels = core.lock.withLock { Array(server.attachChannels.suffix(2)) }
+        await waitUntil("focus frames") { channels.allSatisfy { ch in server.recordedFrames().contains { $0.channel == ch && $0.kind == .focus } } }
+        let focused = store.selectedPaneID
+        for (call, channel) in zip(latest, channels) {
+            let lastFocus = server.recordedFrames().last { $0.channel == channel && $0.kind == .focus }
+            XCTAssertEqual(lastFocus?.payload, Data([call.params["terminal"] as? String == focused ? 1 : 0]))
+        }
+    }
+
+    func testAllContinuityBreakEventsDiscardRetainedPaneFIFO() async throws {
+        await startTerminal()
+        let (server, _) = try XCTUnwrap(attachedServer())
+        for type in ["lost", "restarted", "finished", "missed"] {
+            let subscriptions = core.callsTo("events.subscribe").count
+            store.isTerminalPanelVisible = false
+            store.sendPaste("discard \(type)", to: "t1")
+            core.lock.withLock { server.holdsEvents = true }
+            server.emit(type: type, terminal: type == "missed" ? nil : "t1")
+            store.isTerminalPanelVisible = true
+            await waitUntil("seq query for \(type)") { core.callsTo("events.subscribe").count > subscriptions }
+            server.releaseEvents()
+            try await Task.sleep(for: .milliseconds(40))
+            XCTAssertFalse(server.recordedFrames().contains { $0.kind == .data && String(decoding: $0.payload, as: UTF8.self).contains("discard") })
+            store.sendText("fresh \(type)", to: "t1")
+            await waitUntil("current input after \(type)") { server.recordedFrames().contains { $0.kind == .data && $0.payload == Data("fresh \(type)".utf8) } }
+        }
+    }
+
+    func testObserverProbeInFlightNeverPromotesHiddenPaneAndKeepsItsFIFO() async throws {
+        core.terminals += [CoreTerminal(address: "t2", cols: 120, rows: 40), CoreTerminal(address: "t3", cols: 120, rows: 40)]
+        await startTerminal()
+        let (server, _) = try XCTUnwrap(attachedServer())
+        store.select(tabID: "tab-t2")
+        await waitUntil("warm B") { store.surface?.paneIDs == ["t2"] }
+        store.select(tabID: "tab-t1")
+        await waitUntil("A restored") { store.surface?.paneIDs == ["t1"] }
+        let activeBefore = core.callsTo("terminal.attach").filter { $0.params["terminal"] as? String == "t2" && $0.params["observe"] as? Bool == false }.count
+        let theme = WoolooTheme.named(WoolooTheme.fallbackID)!
+        store.updateTerminalHost(theme: theme, focused: false)
+        core.update { core in
+            core.holdReplyIf = { $0.method == "terminal.attach" && $0.params["terminal"] as? String == "t2" && $0.params["observe"] as? Bool == true }
+        }
+        store.select(tabID: "tab-t2")
+        store.sendPaste("B FIFO", to: "t2")
+        await waitUntil("B observer probe in flight") { core.callsTo("terminal.attach").last?.params["terminal"] as? String == "t2" }
+        let probe = try XCTUnwrap(core.lock.withLock { server.attachChannels.last })
+        store.select(tabID: "tab-t3")
+        core.update { $0.holdReplyIf = nil }
+        server.releaseReplies()
+        await waitUntil("C shown") { store.surface?.paneIDs == ["t3"] }
+        XCTAssertEqual(core.callsTo("terminal.attach").filter { $0.params["terminal"] as? String == "t2" && $0.params["observe"] as? Bool == false }.count, activeBefore)
+        XCTAssertFalse(server.recordedFrames().contains { $0.channel == probe && ($0.kind == .data || $0.kind == .resize || ($0.kind == .focus && $0.payload == Data([1]))) })
+        store.select(tabID: "tab-t2")
+        await waitUntil("B reopens in background") { store.surface?.paneIDs == ["t2"] }
+        XCTAssertEqual(core.callsTo("terminal.attach").last?.params["observe"] as? Bool, true)
+        XCTAssertFalse(server.recordedFrames().contains { $0.kind == .data && $0.payload == Data("B FIFO".utf8) })
+        store.updateTerminalHost(theme: theme, focused: true)
+        await waitUntil("B FIFO resumes") { server.recordedFrames().contains { $0.kind == .data && $0.payload == Data("B FIFO".utf8) } }
+    }
+
+    func testTabSwitchReusesCachedTreeAcrossSelectAndFocus() async throws {
+        core.terminals += [CoreTerminal(address: "t2", cols: 120, rows: 40), CoreTerminal(address: "t3", cols: 120, rows: 40)]
+        await startTerminal()
+        let listsBeforeSwitch = core.callsTo("terminal.list").count
+        let docsBeforeSwitch = core.callsTo("doc.get").count
+        store.select(tabID: "tab-t2")
+        await waitUntil("tab-t2 shown") { store.surface?.paneIDs == ["t2"] }
+        store.select(tabID: "tab-t1")
+        await waitUntil("tab-t1 restored") { store.surface?.paneIDs == ["t1"] }
+        XCTAssertEqual(core.callsTo("terminal.list").count, listsBeforeSwitch)
+        XCTAssertEqual(core.callsTo("doc.get").count, docsBeforeSwitch)
+
+        core.terminals += [CoreTerminal(address: "t4", cols: 120, rows: 40)]
+        store.surfaceStream?.reconcileSelection(tabID: "tab-t4", paneID: "t4")
+        await waitUntil("unknown tab triggers tree read") { store.surface?.paneIDs == ["t4"] }
+        XCTAssertGreaterThan(core.callsTo("terminal.list").count, listsBeforeSwitch)
+        XCTAssertGreaterThan(core.callsTo("doc.get").count, docsBeforeSwitch)
+    }
+
 }

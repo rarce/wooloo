@@ -42,6 +42,134 @@ final class CoreStructureTests: XCTestCase {
     }
 
     @MainActor
+    func testCrewColdCoverageRevalidatesAndWarmContinuousReturnDoesNot() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        func reply(_ path: String = "first.json") throws -> CrewReply {
+            let payload: [String: Any] = ["version": 1, "root": root.path, "crew": "fixture",
+                "supported": true, "roles": [], "warnings": [], "instances": [], "actions": [],
+                "board": ["state": "missing", "watchPath": root.appendingPathComponent(path).path]]
+            return try JSONDecoder().decode(CrewReply.self, from: JSONSerialization.data(withJSONObject: payload))
+        }
+        let model = CrewBoardModel()
+        defer { model.stop() }
+        let identity = ["local", "A", root.path]
+        var boards = 0
+        var inspections = 0
+        let first = try reply()
+        model.start(identity: identity) { boards += 1; return first }
+        try await Task.sleep(for: .milliseconds(250))
+        XCTAssertEqual(boards, 2, "Cold SinceNow coverage needs exactly one revalidation")
+        _ = try await model.inspect(identity: identity) { inspections += 1; return first }
+        XCTAssertEqual(inspections, 1, "Board has already installed continuous coverage")
+        model.start(identity: ["local", "B", root.path]) { boards += 1; return first }
+        model.start(identity: identity) { boards += 1; return first }
+        _ = try await model.inspect(identity: identity) { inspections += 1; return first }
+        XCTAssertEqual(boards, 2)
+        XCTAssertEqual(inspections, 1)
+        let changed = try reply("second.json")
+        model.start(identity: identity) { boards += 1; return changed }
+        model.refresh()
+        try await Task.sleep(for: .milliseconds(250))
+        XCTAssertEqual(boards, 4, "Changing watchPath, even within the same directory, revalidates once")
+    }
+
+    @MainActor
+    func testCrewReturningAcrossDistinctRootsKeepsContinuousCoverage() async throws {
+        let parent = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let a = parent.appendingPathComponent("A"), b = parent.appendingPathComponent("B")
+        let linked = a.appendingPathComponent("linked")
+        try FileManager.default.createDirectory(at: a, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: b, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: linked, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: parent) }
+        func reply(_ root: URL) throws -> CrewReply {
+            try JSONDecoder().decode(CrewReply.self, from: JSONSerialization.data(withJSONObject:
+                ["version": 1, "root": root.path, "crew": root.lastPathComponent, "supported": true,
+                 "roles": [], "warnings": [], "instances": [], "actions": [], "board": ["state": "noManifest"]]))
+        }
+        let model = CrewBoardModel()
+        defer { model.stop() }
+        let first = try reply(a), second = try reply(b)
+        var readsA = 0, readsB = 0
+        model.start(identity: ["local", "A", a.path]) { readsA += 1; return first }
+        try await Task.sleep(for: .milliseconds(250))
+        model.start(identity: ["local", "B", b.path]) { readsB += 1; return second }
+        try await Task.sleep(for: .milliseconds(250))
+        model.start(identity: ["local", "A", a.path]) { readsA += 1; return first }
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertEqual(readsA, 2)
+        XCTAssertEqual(readsB, 2)
+        XCTAssertEqual(model.crew, "A")
+        model.start(identity: ["local", "linked", linked.path]) { readsA += 1; return first }
+        try await Task.sleep(for: .milliseconds(250))
+        XCTAssertEqual(readsA, 3, "A newly resolved worktree uses continuous canonical coverage without a revalidation")
+        model.start(identity: ["local", "A", a.path]) { readsA += 1; return first }
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertEqual(readsA, 3)
+        model.stop()
+        model.start(identity: ["local", "A", a.path]) { readsA += 1; return first }
+        try await Task.sleep(for: .milliseconds(250))
+        XCTAssertEqual(readsA, 5, "Stopped coverage requires a fresh read and one revalidation")
+    }
+
+    @MainActor
+    func testCrewVisibleRosterAndBoardBurstLaunchesNeitherOperation() async throws {
+        let model = CrewBoardModel()
+        defer { model.stop() }
+        var boards = 0
+        var inspections = 0
+        for index in 0..<4 {
+            let identity = ["local", "\(index)", "/private/tmp/crew-burst-\(index)"]
+            model.start(identity: identity) {
+                boards += 1
+                throw CancellationError()
+            }
+            let roster = Task {
+                try await model.inspect(identity: identity) {
+                    inspections += 1
+                    throw CancellationError()
+                }
+            }
+            try await Task.sleep(for: .milliseconds(10))
+            roster.cancel()
+            _ = try? await roster.value
+        }
+        model.stop()
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertEqual(boards, 0)
+        XCTAssertEqual(inspections, 0)
+    }
+
+    @MainActor
+    func testCrewInspectColdCoverageClosesManifestRace() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let model = CrewBoardModel()
+        defer { model.stop() }
+        var calls = 0
+        let reply = try JSONDecoder().decode(CrewReply.self, from: JSONSerialization.data(withJSONObject:
+            ["version": 1, "root": root.path, "crew": "fixture", "supported": true, "roles": [],
+             "warnings": [], "instances": [], "actions": []]))
+        let inspected = try await model.inspect(identity: ["local", "A", root.path]) {
+            calls += 1
+            if calls == 1 {
+                let directory = root.appendingPathComponent(".herdr")
+                try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+                try "version = 1".write(to: directory.appendingPathComponent("crew.toml"), atomically: true, encoding: .utf8)
+                return reply
+            }
+            return try JSONDecoder().decode(CrewReply.self, from: JSONSerialization.data(withJSONObject:
+                ["version": 1, "root": root.path, "crew": "after-manifest", "supported": true, "roles": [],
+                 "warnings": [], "instances": [], "actions": []]))
+        }
+        XCTAssertEqual(calls, 2)
+        XCTAssertEqual(inspected.crew, "after-manifest", "The manifest created before SinceNow coverage must be observed")
+    }
+
+    @MainActor
     func testCrewBoardWatchesAtomicReplacementsAndKeepsLastValidRead() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         let folder = root.appendingPathComponent("tasks")
