@@ -37,6 +37,8 @@ jobs:
         run: |
           mkdir _site
           cp -R site/. _site/
+          # Impeccable's design notes for the site live beside it but are not part of it.
+          rm -rf _site/DESIGN.md _site/.impeccable
           cp docs/images/main-window.png docs/images/social-preview.png docs/images/demo.mp4 docs/images/demo-poster.jpg _site/
           cp wooloo/Assets.xcassets/AppIcon.appiconset/icon-256.png _site/icon.png
 

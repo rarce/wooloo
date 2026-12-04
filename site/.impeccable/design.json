@@ -1,0 +1,427 @@
+{
+  "schemaVersion": 2,
+  "generatedAt": "2026-12-04T22:08:02+00:00",
+  "title": "Design System: wooloo.dev",
+  "extensions": {
+    "colorMeta": {
+      "accent": {
+        "role": "primary",
+        "displayName": "Window Blue",
+        "canonical": "#8AADF4",
+        "oklch": "oklch(75.0% 0.110 263.8)",
+        "tonalRamp": [
+          "#020921",
+          "#132347",
+          "#2A406F",
+          "#435F9B",
+          "#6381C0",
+          "#89A5DC",
+          "#B2C9F8",
+          "#DCEFFF"
+        ]
+      },
+      "accent-hover": {
+        "role": "primary",
+        "displayName": "Hover Blue",
+        "canonical": "#A6C0F7",
+        "oklch": "oklch(80.8% 0.083 264.9)",
+        "tonalRamp": [
+          "#040A1C",
+          "#18243F",
+          "#314165",
+          "#4B608D",
+          "#6C82B1",
+          "#91A5CF",
+          "#B8C9ED",
+          "#E1EFFF"
+        ]
+      },
+      "accent-ink": {
+        "role": "primary",
+        "displayName": "Ink",
+        "canonical": "#11111B",
+        "oklch": "oklch(18.3% 0.020 284.2)",
+        "tonalRamp": [
+          "#0B0B0F",
+          "#24242B",
+          "#41414A",
+          "#60606C",
+          "#81818E",
+          "#A3A4AF",
+          "#C8C8D2",
+          "#EDEEF5"
+        ]
+      },
+      "warn": {
+        "role": "tertiary",
+        "displayName": "Preview Amber",
+        "canonical": "#EED49F",
+        "oklch": "oklch(87.9% 0.074 84.8)",
+        "tonalRamp": [
+          "#120900",
+          "#302306",
+          "#503F1A",
+          "#735E30",
+          "#967F51",
+          "#B6A37B",
+          "#D8C7A7",
+          "#FAEDD3"
+        ]
+      },
+      "bg": {
+        "role": "neutral",
+        "displayName": "Night Ground",
+        "canonical": "#11111B",
+        "oklch": "oklch(18.3% 0.020 284.2)",
+        "tonalRamp": [
+          "#0B0B0F",
+          "#24242B",
+          "#41414A",
+          "#60606C",
+          "#81818E",
+          "#A3A4AF",
+          "#C8C8D2",
+          "#EDEEF5"
+        ]
+      },
+      "bg-raised": {
+        "role": "neutral",
+        "displayName": "Raised Panel",
+        "canonical": "#181824",
+        "oklch": "oklch(21.5% 0.023 284.3)",
+        "tonalRamp": [
+          "#0A0B10",
+          "#24242C",
+          "#41414C",
+          "#5F606E",
+          "#80818F",
+          "#A3A4B0",
+          "#C8C8D3",
+          "#EDEEF6"
+        ]
+      },
+      "bg-hover": {
+        "role": "neutral",
+        "displayName": "Hover Panel",
+        "canonical": "#202030",
+        "oklch": "oklch(25.1% 0.030 284.0)",
+        "tonalRamp": [
+          "#0A0A11",
+          "#24242E",
+          "#40414E",
+          "#5F5F71",
+          "#808093",
+          "#A3A3B4",
+          "#C7C8D6",
+          "#EDEDF8"
+        ]
+      },
+      "line": {
+        "role": "neutral",
+        "displayName": "Hairline",
+        "canonical": "#2A2A3C",
+        "oklch": "oklch(29.3% 0.033 284.2)",
+        "tonalRamp": [
+          "#0A0A12",
+          "#24242F",
+          "#40404F",
+          "#5F5F72",
+          "#808094",
+          "#A3A3B5",
+          "#C7C8D7",
+          "#EDEDF9"
+        ]
+      },
+      "line-strong": {
+        "role": "neutral",
+        "displayName": "Strong Line",
+        "canonical": "#3A3A52",
+        "oklch": "oklch(35.9% 0.041 284.1)",
+        "tonalRamp": [
+          "#0A0A13",
+          "#232332",
+          "#404053",
+          "#5E5F77",
+          "#7F8099",
+          "#A2A3B9",
+          "#C7C7DA",
+          "#ECEDFC"
+        ]
+      },
+      "line-hover": {
+        "role": "neutral",
+        "displayName": "Hover Line",
+        "canonical": "#4A4A66",
+        "oklch": "oklch(42.1% 0.046 284.2)",
+        "tonalRamp": [
+          "#0A0A14",
+          "#232333",
+          "#3F4055",
+          "#5E5E79",
+          "#7F7F9C",
+          "#A2A2BC",
+          "#C6C7DC",
+          "#ECEDFE"
+        ]
+      },
+      "text": {
+        "role": "neutral",
+        "displayName": "Primary Text",
+        "canonical": "#F4F4F8",
+        "oklch": "oklch(96.8% 0.005 286.3)",
+        "tonalRamp": [
+          "#0B0B0C",
+          "#252527",
+          "#424244",
+          "#616164",
+          "#828285",
+          "#A5A5A7",
+          "#C9C9CB",
+          "#EEEEF0"
+        ]
+      },
+      "text-2": {
+        "role": "neutral",
+        "displayName": "Secondary Text",
+        "canonical": "#C4C4D4",
+        "oklch": "oklch(82.5% 0.022 285.9)",
+        "tonalRamp": [
+          "#0B0B10",
+          "#24242C",
+          "#41414B",
+          "#60606D",
+          "#81818F",
+          "#A4A4B0",
+          "#C8C8D2",
+          "#EDEEF6"
+        ]
+      },
+      "text-3": {
+        "role": "neutral",
+        "displayName": "Tertiary Text",
+        "canonical": "#9A9AB2",
+        "oklch": "oklch(69.4% 0.035 285.5)",
+        "tonalRamp": [
+          "#0A0A12",
+          "#242430",
+          "#404050",
+          "#5F5F73",
+          "#808095",
+          "#A3A3B6",
+          "#C7C7D7",
+          "#EDEDFA"
+        ]
+      }
+    },
+    "typographyMeta": {
+      "display": {
+        "displayName": "Display",
+        "purpose": "Hero headline; blog titles go larger."
+      },
+      "headline": {
+        "displayName": "Headline",
+        "purpose": "Section headings."
+      },
+      "title": {
+        "displayName": "Title",
+        "purpose": "Card and feature-area headings."
+      },
+      "lede": {
+        "displayName": "Lede",
+        "purpose": "The sentence under a headline."
+      },
+      "body": {
+        "displayName": "Body",
+        "purpose": "Running text."
+      },
+      "label": {
+        "displayName": "Label",
+        "purpose": "Meta lists, captions, footer, breadcrumbs."
+      },
+      "code": {
+        "displayName": "Code",
+        "purpose": "Commands, inline code and blog mono labels."
+      }
+    },
+    "shadows": [
+      {
+        "name": "window-lift",
+        "value": "0 30px 80px rgba(0,0,0,0.55)",
+        "purpose": "Hero screenshot or video and the sticky tour screenshot."
+      },
+      {
+        "name": "phone-lift",
+        "value": "0 24px 60px rgba(0,0,0,0.5)",
+        "purpose": "Android screenshots."
+      },
+      {
+        "name": "icon-lift",
+        "value": "0 10px 30px rgba(0,0,0,0.45)",
+        "purpose": "The app icon in the hero."
+      },
+      {
+        "name": "spotlight",
+        "value": "0 0 0 200vmax rgba(9,9,16,0.62)",
+        "purpose": "Dims the tour screenshot around the described area."
+      }
+    ],
+    "motion": [
+      {
+        "name": "control-ease",
+        "value": "0.15s (background-color, border-color)",
+        "purpose": "Button hover."
+      },
+      {
+        "name": "spotlight-glide",
+        "value": "0.45s cubic-bezier(.3,.7,.2,1)",
+        "purpose": "Tour spotlight moving between parts of the window."
+      },
+      {
+        "name": "tour-dim",
+        "value": "color 0.3s",
+        "purpose": "Inactive tour areas dimming."
+      }
+    ],
+    "breakpoints": [
+      {
+        "name": "phone",
+        "value": "480px"
+      },
+      {
+        "name": "tablet",
+        "value": "720px"
+      },
+      {
+        "name": "tour",
+        "value": "960px"
+      },
+      {
+        "name": "three-up",
+        "value": "1000px"
+      },
+      {
+        "name": "toc",
+        "value": "1050px"
+      }
+    ]
+  },
+  "components": [
+    {
+      "name": "Primary Button",
+      "kind": "button",
+      "refersTo": "button-primary",
+      "description": "The one primary action per view, such as Download for macOS.",
+      "html": "<a class=\"ds-btn ds-btn-primary\" href=\"#\">Download for macOS</a>",
+      "css": ".ds-btn{display:inline-flex;align-items:center;justify-content:center;gap:9px;min-height:48px;padding:0 22px;border-radius:12px;font-weight:600;font-size:16px;line-height:1;text-decoration:none;font-family:-apple-system,BlinkMacSystemFont,'SF Pro Text','Helvetica Neue',Arial,sans-serif;transition:background-color .15s,border-color .15s} .ds-btn-primary{background:#8AADF4;color:#11111B;border:1px solid #8AADF4} .ds-btn-primary:hover{background:#A6C0F7;border-color:#A6C0F7} .ds-btn:active{transform:translateY(1px)} .ds-btn:focus-visible{outline:2px solid #8AADF4;outline-offset:3px}"
+    },
+    {
+      "name": "Secondary Button",
+      "kind": "button",
+      "refersTo": "button-secondary",
+      "description": "Every other button: View on GitHub, Join the Android test.",
+      "html": "<a class=\"ds-btn2\" href=\"#\">View on GitHub</a>",
+      "css": ".ds-btn2{display:inline-flex;align-items:center;min-height:48px;padding:0 22px;border-radius:12px;font-weight:600;font-size:16px;line-height:1;text-decoration:none;font-family:-apple-system,BlinkMacSystemFont,'SF Pro Text','Helvetica Neue',Arial,sans-serif;background:#181824;color:#F4F4F8;border:1px solid #3A3A52;transition:background-color .15s,border-color .15s} .ds-btn2:hover{background:#202030;border-color:#4A4A66} .ds-btn2:active{transform:translateY(1px)} .ds-btn2:focus-visible{outline:2px solid #8AADF4;outline-offset:3px}"
+    },
+    {
+      "name": "Header Navigation",
+      "kind": "nav",
+      "refersTo": "nav-link",
+      "description": "Lowercase brand on the left, quiet text links on the right.",
+      "html": "<header class=\"ds-top\"><a class=\"ds-brand\" href=\"#\">wooloo</a><nav><a href=\"#\">Features</a><a href=\"#\">Get started</a><a href=\"#\" aria-current=\"page\">Blog</a></nav></header>",
+      "css": ".ds-top{display:flex;align-items:center;justify-content:space-between;gap:16px;padding:18px 16px;background:#11111B;width:560px} .ds-brand{color:#F4F4F8;font:700 19px/1 ui-rounded,'SF Pro Rounded',-apple-system,sans-serif;text-decoration:none} .ds-top nav{display:flex;gap:4px;font-size:15px;font-family:-apple-system,BlinkMacSystemFont,'SF Pro Text','Helvetica Neue',Arial,sans-serif;} .ds-top nav a{padding:6px 10px;border-radius:8px;color:#C4C4D4;text-decoration:none} .ds-top nav a:hover,.ds-top nav [aria-current]{color:#F4F4F8;background:#181824} .ds-top a:focus-visible{outline:2px solid #8AADF4;outline-offset:3px}"
+    },
+    {
+      "name": "Status Pill",
+      "kind": "chip",
+      "refersTo": "status-pill",
+      "description": "Preview status under the download button; amber means caution.",
+      "html": "<span class=\"ds-status\">Early preview · Not notarized yet</span>",
+      "css": ".ds-status{display:inline-block;padding:3px 10px;border-radius:999px;border:1px solid rgba(238,212,159,.45);color:#EED49F;font-size:13px;line-height:1.5;font-family:-apple-system,BlinkMacSystemFont,'SF Pro Text','Helvetica Neue',Arial,sans-serif;}"
+    },
+    {
+      "name": "Card",
+      "kind": "card",
+      "refersTo": "card",
+      "description": "Flat raised panel with a hairline: the privacy and data cards.",
+      "html": "<div class=\"ds-card\"><h3>No telemetry in the app</h3><p>The wooloo app has no analytics. It talks to Herdr on your Mac and the services you set up.</p></div>",
+      "css": ".ds-card{background:#181824;border:1px solid #2A2A3C;border-radius:14px;padding:24px 26px 26px;width:300px} .ds-card h3{margin:0 0 10px;font-size:19px;line-height:1.3;letter-spacing:-.01em;color:#F4F4F8;font-family:ui-rounded,'SF Pro Rounded',-apple-system,BlinkMacSystemFont,sans-serif;} .ds-card p{margin:0;color:#C4C4D4;font-size:15.5px;line-height:1.6;font-family:-apple-system,BlinkMacSystemFont,'SF Pro Text','Helvetica Neue',Arial,sans-serif;}"
+    },
+    {
+      "name": "Code Block with Copy",
+      "kind": "custom",
+      "refersTo": "code-block",
+      "description": "A command with a pinned Copy button; wraps instead of scrolling under it.",
+      "html": "<div class=\"ds-cmd\"><pre>xattr -dr com.apple.quarantine /Applications/wooloo.app</pre><button class=\"ds-copy\">Copy</button></div>",
+      "css": ".ds-cmd{position:relative;width:460px} .ds-cmd pre{margin:0;background:#181824;border:1px solid #2A2A3C;border-radius:10px;padding:14px 84px 14px 16px;white-space:pre-wrap;overflow-wrap:anywhere;font-size:14px;line-height:1.5;color:#F4F4F8;font-family:ui-monospace,'SF Mono',Menlo,monospace;} .ds-copy{position:absolute;top:7px;right:7px;height:32px;padding:0 12px;border-radius:7px;border:1px solid #3A3A52;background:#202030;color:#C4C4D4;font:500 13px/1 -apple-system,BlinkMacSystemFont,sans-serif;cursor:pointer} .ds-copy:hover{color:#F4F4F8;border-color:#4A4A66} .ds-copy:focus-visible{outline:2px solid #8AADF4;outline-offset:3px}"
+    },
+    {
+      "name": "Numbered Steps",
+      "kind": "custom",
+      "refersTo": "",
+      "description": "Real sequences only: circular Rounded numbers beside Secondary Text.",
+      "html": "<ol class=\"ds-steps\"><li>Download the latest release and drag wooloo.app to Applications.</li><li>Open it once, then choose Open Anyway in Privacy &amp; Security.</li></ol>",
+      "css": ".ds-steps{list-style:none;counter-reset:s;padding:0;margin:0;width:460px;color:#C4C4D4;font-size:17px;line-height:1.6;font-family:-apple-system,BlinkMacSystemFont,'SF Pro Text','Helvetica Neue',Arial,sans-serif;} .ds-steps li{counter-increment:s;position:relative;padding-left:46px;min-height:30px} .ds-steps li+li{margin-top:22px} .ds-steps li::before{content:counter(s);position:absolute;left:0;top:-1px;width:30px;height:30px;border-radius:50%;display:grid;place-items:center;background:#181824;border:1px solid #3A3A52;color:#F4F4F8;font:600 14px/1 ui-rounded,'SF Pro Rounded',-apple-system,sans-serif}"
+    },
+    {
+      "name": "Tour Minimap",
+      "kind": "custom",
+      "refersTo": "",
+      "description": "Signature: a tiny map of the window with the described part in Window Blue.",
+      "html": "<div class=\"ds-map\"><i></i><i class=\"on\"></i><i></i><i></i></div>",
+      "css": ".ds-map{display:grid;grid-template-columns:16fr 65fr 19fr;grid-template-rows:45fr 55fr;gap:2px;width:60px;height:38px;padding:3px;border:1px solid #3A3A52;border-radius:6px} .ds-map i{background:#2A2A3C;border-radius:2px} .ds-map i:nth-child(1),.ds-map i:nth-child(2){grid-row:1/3} .ds-map i.on{background:#8AADF4}"
+    }
+  ],
+  "narrative": {
+    "northStar": "The Window, Shown Plainly",
+    "overview": "**Creative North Star: \"The Window, Shown Plainly\"**\n\nThe site exists to show the real wooloo window. The screenshot and the demo video are the hero of every page that has them; everything the site draws itself (header, buttons, cards, steps) stays flat, dark and quiet so the product reads first. Copy is short and exact, in the same plain voice as the app: it says what the app does, what it connects to and what it does not include.\n\nThe palette is a sibling of the app's Catppuccin theme, not a copy of it: a deeper ground (#11111B), one periwinkle blue for links and the one primary action, and one amber reserved for preview and caution. Headings are set in SF Pro Rounded, which gives the page the soft Apple voice of the app's icon; body text is SF Pro Text at a comfortable 17px. Depth exists only under product imagery.\n\nDensity follows the reader: the home page is a single centered column that widens into grids for features and cards; the blog is an editorial column with a sticky table of contents on wide screens.",
+    "keyCharacteristics": [
+      "Product screenshots and video are the only imagery and the only lifted elements.",
+      "One blue for links, focus and the primary action; one amber for \"early preview\" and cautions.",
+      "SF Pro Rounded headings over SF Pro Text body, on a near-black ground.",
+      "Hairline borders (#2A2A3C) and a raised fill (#181824) instead of shadows for site UI.",
+      "Links in running text are underlined, so they are never told apart by color alone."
+    ],
+    "rules": [
+      {
+        "name": "The One Blue Rule",
+        "body": "Window Blue marks what you can act on or where focus is: links, the primary button, focus rings, the spotlight. It never fills a section, a card or a heading.",
+        "section": "colors"
+      },
+      {
+        "name": "The Amber Means Caution Rule",
+        "body": "Preview Amber appears only where the reader should be careful: the preview status and caution notes.",
+        "section": "colors"
+      },
+      {
+        "name": "The Rounded Heading Rule",
+        "body": "SF Pro Rounded is for headings, the brand name and step numbers only; everything a reader reads at length is SF Pro Text.",
+        "section": "typography"
+      },
+      {
+        "name": "The Balanced Text Rule",
+        "body": "Headings use `text-wrap: balance`, paragraphs and list items `text-wrap: pretty`.",
+        "section": "typography"
+      },
+      {
+        "name": "The Window Leads Rule",
+        "body": "Only the product (its screenshots, video and icon) casts a shadow. Anything the site draws itself stays flat.",
+        "section": "elevation"
+      }
+    ],
+    "dos": [
+      "**Do** let the product screenshot or video carry the page; give it the Window lift and a Hairline border.",
+      "**Do** use Window Blue for links, focus and the single primary action per view.",
+      "**Do** underline links inside paragraphs and list items (45% blue underline, offset 0.18em).",
+      "**Do** write the product name in lowercase, \"wooloo\", and keep the independence note (\"not affiliated with or endorsed by Herdr, Anthropic or OpenAI\") in the footer.",
+      "**Do** keep every text tone at or above 4.5:1 on Night Ground, Raised Panel and Hover Panel.",
+      "**Do** turn off transitions and smooth scrolling under `prefers-reduced-motion`."
+    ],
+    "donts": [
+      "**Don't** add shadows to cards, buttons or other site UI; depth belongs to product imagery.",
+      "**Don't** use Preview Amber for anything but preview status and cautions.",
+      "**Don't** fill sections or headings with Window Blue.",
+      "**Don't** use the app's exact theme tokens here by assumption; the site keeps its own sibling palette.",
+      "**Don't** set long text in SF Pro Rounded or in monospace."
+    ]
+  }
+}
