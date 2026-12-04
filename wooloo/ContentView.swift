@@ -553,10 +553,13 @@ private struct DestinationContentView: View {
                             Spacer()
                             if !showCrew { agentFilters }
                         }
-                        Picker("Agents section", selection: $showCrew) {
-                            Text("Agents").tag(false)
-                            Text("Crew").tag(true)
-                        }.pickerStyle(.segmented).labelsHidden()
+                        // The same switch as Files/Changes and Issues/Pull Requests.
+                        PanelTabStrip(tabs: PanelTab.agents, selection: Binding(
+                            get: { showCrew ? "crew" : "agents" },
+                            set: { showCrew = $0 == "crew" }
+                        ))
+                        .accessibilityElement(children: .contain)
+                        .accessibilityLabel("Agents section")
                         if showCrew {
                             CrewRosterPanel(space: selectedCrew, unavailable: crewUnavailable,
                                             editing: crewSpace != nil, boardModel: crewBoard, manage: openCrew, focus: focusPane)
