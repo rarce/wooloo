@@ -1,0 +1,35 @@
+{
+  "detector": {
+    "ignoreRules": [],
+    "ignoreFiles": [],
+    "ignoreValues": [
+      {
+        "rule": "broken-image",
+        "value": "*",
+        "files": [
+          "site/index.html"
+        ],
+        "createdAt": "2026-12-04T22:08:10.010Z",
+        "reason": "Claude: the <img> in the zoom <dialog> gets its src from script when a screenshot link is opened; it is never shown without one (critique 2026-12-04)"
+      },
+      {
+        "rule": "cramped-padding",
+        "value": "*",
+        "files": [
+          "site/blog/ade-vs-ide-agentic-development/index.html"
+        ],
+        "createdAt": "2026-12-04T22:08:10.034Z",
+        "reason": "Claude: .table-scroll is a bordered scroll frame with no padding on purpose; its th/td cells have 16px padding (critique 2026-12-04)"
+      },
+      {
+        "rule": "cramped-padding",
+        "value": "*",
+        "files": [
+          "site/blog/herdr-core-vs-herdr-tui/index.html"
+        ],
+        "createdAt": "2026-12-04T22:08:10.059Z",
+        "reason": "Claude: .table-scroll is a bordered scroll frame with no padding on purpose; its th/td cells have 16px padding (critique 2026-12-04)"
+      }
+    ]
+  }
+}
