@@ -13,6 +13,13 @@ final class DocumentFindTests: XCTestCase {
         return model
     }
 
+    func testIconButtonsSpeakTheirTooltipWithoutTheShortcut() {
+        XCTAssertEqual(SpokenName.fromHelp("Next Match (⌘G)"), "Next Match")
+        XCTAssertEqual(SpokenName.fromHelp("Show or hide replace (⌥⌘F)"), "Show or hide replace")
+        XCTAssertEqual(SpokenName.fromHelp("Select All Matches"), "Select All Matches")
+        XCTAssertEqual(SpokenName.fromHelp("Match (a) here"), "Match (a) here")
+    }
+
     func testMatchesAndNavigationWrapAround() {
         let find = model("foo")
         find.update(text: "foo bar foo baz foo", target: .source, anchor: nil)

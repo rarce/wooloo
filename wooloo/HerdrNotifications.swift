@@ -468,6 +468,8 @@ struct HerdrToastStack: View {
                                 .foregroundStyle(.secondary)
                         }
                         .buttonStyle(.plain)
+                        .help("Dismiss")
+                        .accessibilityLabel("Dismiss \(toast.title)")
                     }
                     .padding(10)
                     .frame(width: 280, alignment: .leading)

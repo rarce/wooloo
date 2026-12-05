@@ -302,6 +302,7 @@ struct WorkspaceGitHubView: View {
                 .buttonStyle(.plain)
                 .disabled(model.isLoading || location == nil)
                 .help("Refresh GitHub")
+                .accessibilityLabel("Refresh GitHub")
             }
             .padding(.horizontal, 11)
             .frame(height: typography.metric(35))

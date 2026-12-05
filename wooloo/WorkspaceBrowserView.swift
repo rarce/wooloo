@@ -221,6 +221,8 @@ struct WorkspaceBrowserView: View {
                     }
                     .buttonStyle(.plain)
                     .help(model.modifiedOnly ? "Showing modified files; click to show all" : "Show modified files only")
+                    .accessibilityLabel("Modified Files Only")
+                    .accessibilityAddTraits(model.modifiedOnly ? .isSelected : [])
                 }
                 Button { refresh() } label: {
                     Image(systemName: "arrow.clockwise")
@@ -228,6 +230,7 @@ struct WorkspaceBrowserView: View {
                 }
                 .buttonStyle(.plain)
                 .help("Refresh Explorer")
+                .accessibilityLabel("Refresh Explorer")
             }
             .padding(.horizontal, 11)
             .frame(height: typography.metric(35))

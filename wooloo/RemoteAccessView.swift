@@ -61,6 +61,7 @@ struct RemoteAccessConnectionView: View {
                 }
                 .buttonStyle(.borderless)
                 .help("Copy")
+                .accessibilityLabel("Copy \(title)")
             }
         }
     }

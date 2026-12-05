@@ -371,6 +371,8 @@ struct WorkspaceSearchView: View {
         }
         .buttonStyle(.plain)
         .help(help)
+        .accessibilityLabel(SpokenName.fromHelp(help))
+        .accessibilityAddTraits(isOn.wrappedValue ? .isSelected : [])
     }
 
     private func iconButton(_ symbol: String, help: String, active: Bool = false,
@@ -385,6 +387,8 @@ struct WorkspaceSearchView: View {
         }
         .buttonStyle(.plain)
         .help(help)
+        .accessibilityLabel(SpokenName.fromHelp(help))
+        .accessibilityAddTraits(active ? .isSelected : [])
     }
 
     private func labeledButton(_ title: String, symbol: String, help: String, active: Bool,

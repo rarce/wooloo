@@ -50,6 +50,7 @@ struct TerminalFindBar: View, FindNavigation {
         } actions: {
             Button { close() } label: { Image(systemName: "xmark") }
                 .help("Close (Escape)")
+                .accessibilityLabel("Close Find")
         }
         .buttonStyle(.borderless)
         .padding(.horizontal, 10)
