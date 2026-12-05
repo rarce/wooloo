@@ -39,6 +39,9 @@
 .prose section h2 { font-size: clamp(26px, 3.3vw, 34px); line-height: 1.2; margin: 0 0 20px; }
 .prose h3 { font-size: 22px; line-height: 1.3; margin: 30px 0 14px; }
 .prose li + li { margin-top: 10px; }
+/* Inline code in running text stays light and in one piece. */
+.prose code { border: 0; background: rgba(244, 244, 248, 0.07); white-space: nowrap; }
+.architecture .stack-title code { text-transform: none; letter-spacing: 0; background: none; padding: 0; }
 .prose ul, .prose ol { padding-left: 24px; margin: 0 0 24px; }
 .prose .takeaway { font-size: 19px; line-height: 1.55; color: var(--text); margin: 32px 0; max-width: 38em; }
 .post-figure { margin: 30px 0; }
@@ -74,6 +77,17 @@ th, td { text-align: left; vertical-align: top; padding: 16px; border-top: 1px s
 thead th { color: var(--text); background: var(--bg-raised); }
 tbody th { color: var(--text); width: 22%; font-weight: 600; }
 td a, th a { text-decoration: underline; text-underline-offset: .18em; }
+/* On a phone each row becomes a block with labeled cells, so no column is out of sight. */
+@media (max-width: 600px) {
+  .table-scroll table { min-width: 0; }
+  .table-scroll thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
+  .table-scroll tbody, .table-scroll tr, .table-scroll tbody th, .table-scroll td { display: block; width: auto; }
+  .table-scroll tbody th { padding-bottom: 4px; }
+  .table-scroll td { border-top: 0; padding-top: 8px; }
+  .table-scroll td::before { content: attr(data-label); display: block; color: var(--text-3); font-size: 13px; font-weight: 600; margin-bottom: 2px; }
+  .table-scroll tr { border-top: 1px solid var(--line); }
+  .table-scroll tbody th { border-top: 0; }
+}
 .small { font-size: 14px; color: var(--text-3); }
 .author-card { border-top: 1px solid var(--line); padding-top: 24px; margin-top: 48px; }
 .prose .author-card p { margin-bottom: 8px; }

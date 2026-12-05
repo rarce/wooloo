@@ -228,6 +228,9 @@ jobs:
           else
             make_latest=false
           fi
+          # The same archive without a version, so releases/latest/download/wooloo.zip always
+          # downloads the newest app (the website's Download button links there).
+          cp "build/release/$archive" build/release/wooloo.zip
           gh release create "$GITHUB_REF_NAME" "build/release/$archive" build/release/appcast.xml \
-            "build/release/wooloo-$VERSION.dSYM.zip" \
+            "build/release/wooloo-$VERSION.dSYM.zip" build/release/wooloo.zip \
             --verify-tag --title "wooloo $VERSION" --notes-file build/release/body.md --latest="$make_latest"
