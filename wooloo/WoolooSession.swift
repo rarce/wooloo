@@ -132,6 +132,19 @@ struct WoolooAgent: Hashable, Identifiable, Sendable {
     var id: String { paneID }
 }
 
+/// The agents list as the sidebar shows it: agents waiting on a person (blocked, Herdr's highest
+/// attention) first, under "Needs you", then the rest. Each group keeps the order it was given
+/// (pins first, then the backend's or the Herdr view's order); filters have already applied.
+struct AgentListGroups: Equatable {
+    let needsYou: [WoolooAgent]
+    let others: [WoolooAgent]
+
+    init(_ agents: [WoolooAgent]) {
+        needsYou = agents.filter { $0.state == .blocked }
+        others = agents.filter { $0.state != .blocked }
+    }
+}
+
 struct WoolooTabLayout: Hashable, Sendable {
     struct Pane: Hashable, Sendable {
         let paneID: String

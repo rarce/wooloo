@@ -142,4 +142,21 @@ final class WoolooSessionTests: XCTestCase {
         XCTAssertEqual(try snapshot().session(backend: backend, capabilities: open).tabSpaceMoveRefusal("w1:t1", to: "w2"),
                        "This server cannot move tabs between Spaces.")
     }
+
+    /// Blocked agents lead under "Needs you"; both groups keep the order they were given,
+    /// so pins stay first in each.
+    func testBlockedAgentsLeadTheListInTheirOwnOrder() {
+        func agent(_ id: String, _ state: AgentState, pinned: Bool = false) -> WoolooAgent {
+            WoolooAgent(paneID: id, spaceID: "w1", tabID: "w1:t1", kind: "claude", name: id, detail: nil,
+                        state: state, statusLabel: "", progress: 0, pinned: pinned)
+        }
+        let groups = AgentListGroups([agent("pinned", .working, pinned: true), agent("a", .working),
+                                      agent("b", .blocked), agent("c", .done), agent("d", .blocked),
+                                      agent("e", .error)])
+        XCTAssertEqual(groups.needsYou.map(\.paneID), ["b", "d"])
+        XCTAssertEqual(groups.others.map(\.paneID), ["pinned", "a", "c", "e"])
+        let calm = AgentListGroups([agent("a", .working), agent("c", .idle)])
+        XCTAssertEqual(calm.needsYou, [], "Without a blocked agent the list is unchanged")
+        XCTAssertEqual(calm.others.map(\.paneID), ["a", "c"])
+    }
 }

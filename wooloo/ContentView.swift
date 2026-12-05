@@ -1471,86 +1471,104 @@ private struct DestinationContentView: View {
                 .padding(.horizontal, 8)
                 .padding(.vertical, 3)
         }
-        ForEach(agents) { agent in
-            Button {
-                focusAgent(agent)
-            } label: {
-                VStack(alignment: .leading, spacing: 2) {
-                    HStack(spacing: 7) {
-                        AgentStatusDot(state: agent.state)
-                        Text(agentLocation(agent))
-                            .lineLimit(1)
-                        Spacer(minLength: 0)
-                        Text(agent.statusLabel)
-                            .lineLimit(1)
-                    }
-                    .font(.system(size: typography.secondary))
+        let groups = AgentListGroups(agents)
+        if !groups.needsYou.isEmpty {
+            // What waits on a person comes first; the rest keeps its order below.
+            VStack(alignment: .leading, spacing: 3) {
+                Text("Needs you")
+                    .font(.system(size: typography.caption, weight: .semibold))
                     .foregroundStyle(.secondary)
-                    HStack(spacing: 5) {
-                        if agent.pinned {
-                            Image(systemName: "pin.fill")
-                                .font(.system(size: typography.caption))
-                                .foregroundStyle(.secondary)
-                                .accessibilityLabel("Pinned")
-                        }
-                        Text(agent.name)
-                            .font(.system(size: typography.body, weight: .medium))
-                            .lineLimit(1)
-                        if let alert = notifier.attention(for: agent.paneID, contextID: herdr.contextID) {
-                            Label(alert.label, systemImage: alert.icon)
-                                .font(.system(size: typography.caption, weight: .semibold))
-                                .foregroundStyle(alert == .request ? theme.warning : theme.success)
-                                .padding(.horizontal, 5)
-                                .frame(height: 15)
-                                .background((alert == .request ? theme.warning : theme.success).opacity(0.16),
-                                            in: Capsule())
-                        }
-                    }
-                    .padding(.leading, 13)
-                    if let detail = agent.detail {
-                        // A blocked agent's detail is usually its question: show it at full strength.
-                        Text(detail)
-                            .font(.system(size: typography.secondary))
-                            .foregroundStyle(agent.state == .blocked ? theme.text : theme.subtext)
-                            .lineLimit(1)
-                            .padding(.leading, 13)
-                    }
-                }
-                .sidebarRow(selected: agent.paneID == herdr.selectedPaneID,
-                            height: agent.detail == nil ? 44 : 59)
+                    .padding(.horizontal, 8)
+                    .padding(.top, 5)
+                    .accessibilityAddTraits(.isHeader)
+                ForEach(groups.needsYou) { agentRow($0) }
             }
-            .buttonStyle(.plain)
-            .help(agentTooltip(agent))
-            .contextMenu {
-                Button("Focus Pane", systemImage: "scope") { focusAgent(agent) }
-                Button("Focus and Zoom", systemImage: "arrow.up.left.and.arrow.down.right") {
-                    focusAgent(agent)
-                    herdr.zoomPane()
+            .padding(.bottom, groups.others.isEmpty ? 0 : 6)
+            .accessibilityElement(children: .contain)
+            .accessibilityLabel("Agents that need you")
+        }
+        ForEach(groups.others) { agentRow($0) }
+    }
+
+    private func agentRow(_ agent: WoolooAgent) -> some View {
+        Button {
+            focusAgent(agent)
+        } label: {
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(spacing: 7) {
+                    AgentStatusDot(state: agent.state)
+                    Text(agentLocation(agent))
+                        .lineLimit(1)
+                    Spacer(minLength: 0)
+                    Text(agent.statusLabel)
+                        .lineLimit(1)
                 }
-                Divider()
-                Button("Rename Agent…", systemImage: "pencil") {
-                    window.renameText = agent.name
-                    window.renameTarget = .agent(agent.paneID)
-                }
-                Button("Copy Agent Name", systemImage: "doc.on.doc") {
-                    AppActions.copy(agent.name)
-                }
-                if herdr.backendKind == .core {
-                    // herdr-core labels every client shares (herdr-app's labels.md).
-                    Divider()
-                    Button(agent.pinned ? "Unpin Agent" : "Pin Agent",
-                           systemImage: agent.pinned ? "pin.slash" : "pin") {
-                        herdr.setAgentPinned(agent.paneID, !agent.pinned)
+                .font(.system(size: typography.secondary))
+                .foregroundStyle(.secondary)
+                HStack(spacing: 5) {
+                    if agent.pinned {
+                        Image(systemName: "pin.fill")
+                            .font(.system(size: typography.caption))
+                            .foregroundStyle(.secondary)
+                            .accessibilityLabel("Pinned")
                     }
-                    Button("Mark as Unread", systemImage: "envelope.badge") {
-                        herdr.markAgentUnread(agent.paneID)
+                    Text(agent.name)
+                        .font(.system(size: typography.body, weight: .medium))
+                        .lineLimit(1)
+                    if let alert = notifier.attention(for: agent.paneID, contextID: herdr.contextID) {
+                        Label(alert.label, systemImage: alert.icon)
+                            .font(.system(size: typography.caption, weight: .semibold))
+                            .foregroundStyle(alert == .request ? theme.warning : theme.success)
+                            .padding(.horizontal, 5)
+                            .frame(height: 15)
+                            .background((alert == .request ? theme.warning : theme.success).opacity(0.16),
+                                        in: Capsule())
                     }
-                    .disabled(agent.state != .idle)
                 }
+                .padding(.leading, 13)
+                if let detail = agent.detail {
+                    // A blocked agent's detail is usually its question: show it at full strength.
+                    Text(detail)
+                        .font(.system(size: typography.secondary))
+                        .foregroundStyle(agent.state == .blocked ? theme.text : theme.subtext)
+                        .lineLimit(1)
+                        .padding(.leading, 13)
+                }
+            }
+            .sidebarRow(selected: agent.paneID == herdr.selectedPaneID,
+                        height: agent.detail == nil ? 44 : 59)
+        }
+        .buttonStyle(.plain)
+        .help(agentTooltip(agent))
+        .contextMenu {
+            Button("Focus Pane", systemImage: "scope") { focusAgent(agent) }
+            Button("Focus and Zoom", systemImage: "arrow.up.left.and.arrow.down.right") {
+                focusAgent(agent)
+                herdr.zoomPane()
+            }
+            Divider()
+            Button("Rename Agent…", systemImage: "pencil") {
+                window.renameText = agent.name
+                window.renameTarget = .agent(agent.paneID)
+            }
+            Button("Copy Agent Name", systemImage: "doc.on.doc") {
+                AppActions.copy(agent.name)
+            }
+            if herdr.backendKind == .core {
+                // herdr-core labels every client shares (herdr-app's labels.md).
                 Divider()
-                Button("Close Pane…", systemImage: "xmark.square", role: .destructive) {
-                    commands.requestClosePane(agent.paneID)
+                Button(agent.pinned ? "Unpin Agent" : "Pin Agent",
+                       systemImage: agent.pinned ? "pin.slash" : "pin") {
+                    herdr.setAgentPinned(agent.paneID, !agent.pinned)
                 }
+                Button("Mark as Unread", systemImage: "envelope.badge") {
+                    herdr.markAgentUnread(agent.paneID)
+                }
+                .disabled(agent.state != .idle)
+            }
+            Divider()
+            Button("Close Pane…", systemImage: "xmark.square", role: .destructive) {
+                commands.requestClosePane(agent.paneID)
             }
         }
     }
