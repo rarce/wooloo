@@ -347,9 +347,16 @@ struct CrewStatusPanel: View {
             Button {
                 disclosure[key] = !expanded
             } label: {
-                Label("CREW STATUS", systemImage: expanded ? "chevron.down" : "chevron.right")
-                    .font(.system(size: typography.caption, weight: .semibold)).frame(maxWidth: .infinity, alignment: .leading)
-                    .contentShape(Rectangle())
+                // Same section label as GITHUB and EXPLORER beside it.
+                HStack(spacing: 7) {
+                    Image(systemName: expanded ? "chevron.down" : "chevron.right")
+                        .font(.system(size: typography.tiny, weight: .semibold))
+                    Text("CREW STATUS").tracking(0.7)
+                }
+                .font(.system(size: typography.secondary, weight: .semibold))
+                .foregroundStyle(.secondary)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .contentShape(Rectangle())
             }.buttonStyle(.plain).accessibilityValue(expanded ? "Expanded" : "Collapsed")
             if expanded {
                 ScrollView {
