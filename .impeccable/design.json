@@ -1,6 +1,6 @@
 {
   "schemaVersion": 2,
-  "generatedAt": "2026-12-04T17:41:17+00:00",
+  "generatedAt": "2026-12-05T12:20:55+00:00",
   "title": "Design System: wooloo",
   "extensions": {
     "colorMeta": {
@@ -308,7 +308,7 @@
       {
         "name": "paper-light",
         "value": "0 0 12px rgba(0,0,0,0.08), 0 1px 2px rgba(0,0,0,0.06)",
-        "purpose": "Markdown preview page in light themes."
+        "purpose": "Markdown preview page in light themes: a 1px contact shadow plus a 12pt blur at 8%."
       }
     ],
     "motion": [
@@ -359,7 +359,7 @@
       "name": "Panel Tab Strip",
       "kind": "nav",
       "refersTo": "",
-      "description": "Files/Changes, Issues/Pull Requests, Agents/Crew: icon + label, semibold with a 1pt accent underline when selected.",
+      "description": "Files/Changes, Issues/Pull Requests, Agents/Crew: icon + label, semibold with a 1pt accent underline when selected; tabs that do not fit move to an All tabs menu, and the selected one stays visible.",
       "html": "<div class=\"ds-seg\"><button class=\"ds-seg-b ds-on\">Files</button><button class=\"ds-seg-b\">Changes (4)</button></div>",
       "css": ".ds-seg{display:flex;background:#181825;width:260px;font-family:-apple-system,BlinkMacSystemFont,'SF Pro Text',system-ui,sans-serif;} .ds-seg-b{height:32px;padding:0 14px;border:0;background:none;color:#A6ADC8;font-size:12px;cursor:pointer;box-shadow:none} .ds-seg-b:hover{color:#CDD6F4} .ds-on{color:#CDD6F4;font-weight:600;box-shadow:inset 0 -1px 0 #89B4FA} .ds-seg-b:focus-visible{outline:2px solid #89B4FA;outline-offset:-2px}"
     },
