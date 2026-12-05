@@ -154,6 +154,7 @@ struct WorkspaceRepositoryView: View {
                 }
                 .buttonStyle(.plain)
                 .help("Show the whole history")
+                .accessibilityLabel("Show the Whole History")
             }
             .font(.system(size: typography.secondary))
             .foregroundStyle(.secondary)
@@ -330,6 +331,7 @@ struct WorkspaceRepositoryView: View {
                 }
                 .buttonStyle(.plain)
                 .help("Add worktree")
+                .accessibilityLabel("Add Worktree")
                 .padding(.trailing, 11)
                 .disabled(listing.branches.isEmpty)
             }
@@ -356,6 +358,7 @@ struct WorkspaceRepositoryView: View {
                         }
                         .buttonStyle(.plain)
                         .help("Remove worktree")
+                        .accessibilityLabel("Remove Worktree \(tree.branch ?? (tree.path as NSString).lastPathComponent)")
                     }
                 }
                 .padding(.horizontal, 11)

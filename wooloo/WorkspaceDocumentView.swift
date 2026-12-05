@@ -707,7 +707,7 @@ struct WorkspaceDocumentView: View {
                     }
                     ForEach(structureChain) { symbol in
                         if documentFolder != nil || symbol.id != structureChain.first?.id {
-                            Image(systemName: "chevron.right").font(.system(size: 8))
+                            Image(systemName: "chevron.right").font(.system(size: typography.tiny))
                                 .foregroundStyle(.tertiary)
                         }
                         Menu {

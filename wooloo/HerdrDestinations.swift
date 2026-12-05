@@ -627,13 +627,16 @@ struct HerdrDestinationSection: View {
                         HerdrAttentionBadge(requests: marks.requests, done: marks.done)
                     }
                     Image(systemName: store.isConnected ? "circle.fill" : "exclamationmark.circle")
-                        .font(.system(size: 7))
+                        .font(.system(size: max(6, typography.tiny - 2)))
                         .foregroundStyle(store.isConnected ? theme.accent : theme.warning)
                         .help(store.isConnected ? "Connected" : store.errorMessage ?? "Connecting")
+                        .accessibilityLabel(store.isConnected ? "Connected" : "Not connected")
+                        .accessibilityValue(store.isConnected ? "" : store.errorMessage ?? "Connecting")
                     if offersCreate {
                         Button(action: create) { Image(systemName: "plus") }
                             .buttonStyle(.plain).disabled(!store.isConnected)
                             .help("New Space on \(store.machine?.label ?? "Local") · \(store.sessionName)")
+                            .accessibilityLabel("New Space on \(store.machine?.label ?? "Local") · \(store.sessionName)")
                     }
                 }
                 .font(.system(size: typography.secondary, weight: .medium))

@@ -523,6 +523,7 @@ private struct DestinationContentView: View {
                             }
                             .buttonStyle(.plain)
                             .help("New Space")
+                            .accessibilityLabel("New Space")
                             .disabled(!herdr.isConnected)
                         }
                         ForEach(destinations.stores, id: \.contextID) { store in
@@ -599,7 +600,8 @@ private struct DestinationContentView: View {
                 } label: {
                     Image(systemName: "gearshape")
                         .frame(width: 29, height: typography.metric(29))
-                }.buttonStyle(.plain).help("Herdr settings").disabled(!destinations.canAccessActiveDestination)
+                }.buttonStyle(.plain).help("Herdr settings").accessibilityLabel("Herdr Settings")
+                .disabled(!destinations.canAccessActiveDestination)
             }
         }
         .background(sidebarBackground)
@@ -682,6 +684,8 @@ private struct DestinationContentView: View {
             }
             .buttonStyle(.plain)
             .help(window.showsFilesSidebar ? "Hide Files and Changes" : "Show Files and Changes")
+            .accessibilityLabel("Files and Changes Sidebar")
+            .accessibilityValue(window.showsFilesSidebar ? "Shown" : "Hidden")
         }
         .font(.system(size: typography.secondary, design: .monospaced))
         .foregroundStyle(.secondary)
@@ -872,6 +876,7 @@ private struct DestinationContentView: View {
             }
             .buttonStyle(.plain)
             .help("Show in Main Panel")
+            .accessibilityLabel("Show in Main Panel")
             Button { commands.closePanel(content) } label: {
                 Image(systemName: "xmark")
                     .font(.system(size: typography.tiny))
@@ -880,6 +885,7 @@ private struct DestinationContentView: View {
             }
             .buttonStyle(.plain)
             .help("Close Split (the tab stays open)")
+            .accessibilityLabel("Close Split")
         }
         .font(.system(size: typography.body))
         .padding(.leading, 9)
@@ -1461,6 +1467,8 @@ private struct DestinationContentView: View {
         }
         .buttonStyle(.plain)
         .accessibilityIdentifier("agents-space-filter")
+        .accessibilityLabel("Agents in Selected Space Only")
+        .accessibilityAddTraits(agentsInSelectedSpaceOnly ? .isSelected : [])
         .help(agentsInSelectedSpaceOnly ? "Show Agents in All Spaces"
                                         : "Show Agents in Selected Space Only")
     }

@@ -3,6 +3,15 @@ import Markdown
 import MarkdownView
 import SwiftUI
 
+/// VoiceOver names for icon-only controls, taken from their tooltips.
+enum SpokenName {
+    /// The tooltip without its trailing shortcut hint: "Next Match (⌘G)" is spoken "Next Match".
+    static func fromHelp(_ help: String) -> String {
+        guard help.hasSuffix(")"), let open = help.range(of: " (", options: .backwards) else { return help }
+        return String(help[..<open.lowerBound])
+    }
+}
+
 /// A match in rendered Markdown: a range of one `Text` or `InlineCode` node.
 struct MarkdownFindMatch {
     let key: String
@@ -237,6 +246,7 @@ struct FindNavigationRow<Model: FindNavigation, Fields: View, Actions: View>: Vi
         .keyboardShortcut(shortcuts ? KeyboardShortcut("g", modifiers: delta > 0 ? .command : [.command, .shift]) : nil)
         .disabled(!model.canMoveMatch)
         .help(help)
+        .accessibilityLabel(SpokenName.fromHelp(help))
     }
 }
 
@@ -265,6 +275,7 @@ struct DocumentFindBar: View {
                         model.showsReplace.toggle()
                         if model.showsReplace { focusedField = .replace }
                     }
+                    .accessibilityValue(model.showsReplace ? "Expanded" : "Collapsed")
                 }
                 field("Find", text: $model.options.query, focus: .query)
                     .onSubmit { model.move(1) }
@@ -337,6 +348,8 @@ struct DocumentFindBar: View {
         }
         .buttonStyle(.plain)
         .help(help)
+        .accessibilityLabel(SpokenName.fromHelp(help))
+        .accessibilityAddTraits(isOn.wrappedValue ? .isSelected : [])
     }
 
     private func iconButton(_ symbol: String, help: String, action: @escaping () -> Void) -> some View {
@@ -349,5 +362,6 @@ struct DocumentFindBar: View {
         }
         .buttonStyle(.plain)
         .help(help)
+        .accessibilityLabel(SpokenName.fromHelp(help))
     }
 }
