@@ -531,6 +531,7 @@ private struct DestinationContentView: View {
                                 active: store === herdr, grouped: true,
                                 manage: { window.showsSessionPicker = true },
                                 remove: { Task { await removeConnection(store) } },
+                                offersCreate: destinations.stores.count > 1,
                                 select: { destinations.select(store, workspaceID: $0) },
                                 create: { destinations.createSpace(on: store) },
                                 rename: { space in
@@ -656,6 +657,11 @@ private struct DestinationContentView: View {
             Text(destinations.canAccessActiveDestination ? "\(herdr.machine?.label ?? "Local") · \(herdr.sessionName)" : "No active connection")
                 .lineLimit(1)
                 .help(herdr.machine?.target ?? "This Mac")
+            // Session, then the Space inside it: a path, not one phrase.
+            Image(systemName: "chevron.right")
+                .font(.system(size: typography.tiny, weight: .semibold))
+                .foregroundStyle(.tertiary)
+                .accessibilityHidden(true)
             Text(selectedWorkspace?.label ?? "Herdr")
                 .lineLimit(1)
             if shortcutPrefixActive {

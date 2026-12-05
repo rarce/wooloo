@@ -565,6 +565,8 @@ struct HerdrDestinationSection: View {
     let grouped: Bool
     var manage: () -> Void = {}
     var remove: () -> Void = {}
+    /// Off when this is the only connection: the SPACES header's "+" already creates here.
+    var offersCreate = true
     let select: (String) -> Void
     let create: () -> Void
     let rename: (WoolooSpace) -> Void
@@ -628,9 +630,11 @@ struct HerdrDestinationSection: View {
                         .font(.system(size: 7))
                         .foregroundStyle(store.isConnected ? theme.accent : theme.warning)
                         .help(store.isConnected ? "Connected" : store.errorMessage ?? "Connecting")
-                    Button(action: create) { Image(systemName: "plus") }
-                        .buttonStyle(.plain).disabled(!store.isConnected)
-                        .help("New Space on \(store.machine?.label ?? "Local") · \(store.sessionName)")
+                    if offersCreate {
+                        Button(action: create) { Image(systemName: "plus") }
+                            .buttonStyle(.plain).disabled(!store.isConnected)
+                            .help("New Space on \(store.machine?.label ?? "Local") · \(store.sessionName)")
+                    }
                 }
                 .font(.system(size: typography.secondary, weight: .medium))
                 .padding(.vertical, 4)
@@ -752,14 +756,21 @@ private struct SpaceWorkingIndicator: View {
     @State private var spinning = false
 
     var body: some View {
-        Circle()
-            .trim(from: 0, to: 0.72)
-            .stroke(theme.agentStateColor(.working), style: StrokeStyle(lineWidth: 1.5, lineCap: .round))
-            .frame(width: 7, height: 7)
-            .rotationEffect(.degrees(spinning && !reduceMotion ? 360 : 0))
-            .animation(reduceMotion ? nil : .linear(duration: 0.9).repeatForever(autoreverses: false), value: spinning)
-            .onAppear { spinning = true }
-            .accessibilityElement(children: .ignore)
-            .accessibilityLabel("Working")
+        Group {
+            if reduceMotion {
+                // A still open arc reads as the letter "C": show Herdr's working dot instead.
+                Circle().fill(theme.agentStateColor(.working))
+            } else {
+                Circle()
+                    .trim(from: 0, to: 0.72)
+                    .stroke(theme.agentStateColor(.working), style: StrokeStyle(lineWidth: 1.5, lineCap: .round))
+                    .rotationEffect(.degrees(spinning ? 360 : 0))
+                    .animation(.linear(duration: 0.9).repeatForever(autoreverses: false), value: spinning)
+                    .onAppear { spinning = true }
+            }
+        }
+        .frame(width: 7, height: 7)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("Working")
     }
 }
