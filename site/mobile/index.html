@@ -26,7 +26,7 @@
 <link rel="stylesheet" href="../style.css">
 <style>
   .wrap { max-width: 960px; }
-  p, li { overflow-wrap: anywhere; }
+  p, li { overflow-wrap: break-word; }
 
   .hero { text-align: center; padding-top: 20px; }
   .hero img.icon { width: 64px; height: 64px; border-radius: 16px; box-shadow: 0 10px 30px rgba(0, 0, 0, 0.45); }
@@ -38,8 +38,8 @@
   .phones { display: flex; justify-content: center; gap: 16px; margin: 40px 0 0; padding: 0; list-style: none; }
   .phones img { display: block; width: 100%; height: auto; border-radius: 14px; border: 1px solid var(--line); box-shadow: 0 24px 60px rgba(0, 0, 0, 0.5); }
   .phones li { flex: 0 1 240px; }
-  /* The third screenshot is left out on phones; its <picture> serves a blank pixel there, so it isn't downloaded. */
-  @media (max-width: 640px) { .phones li:nth-child(3) { display: none; } }
+  /* The first screenshot is left out on phones, keeping the terminal; its <picture> serves a blank pixel there, so it isn't downloaded. */
+  @media (max-width: 640px) { .phones li:nth-child(1) { display: none; } }
 
   section p.intro { color: var(--text-2); max-width: 38em; margin: 0 0 8px; }
   ul.features { color: var(--text-2); padding-left: 18px; max-width: 40em; margin: 18px 0 0; }
@@ -47,6 +47,8 @@
   ul.features li::marker { color: var(--text-3); }
 
   ol.steps strong { color: var(--text); }
+  .step-action { margin-top: 12px; }
+  @media (max-width: 480px) { .step-action .button { width: 100%; } }
   .note + .note { margin-top: 14px; }
   .intro + .note { margin-top: 16px; }
 </style>
@@ -69,9 +71,9 @@
       <a class="button" href="https://github.com/rarce/wooloo-android">Source on GitHub</a>
     </div>
     <ul class="phones" role="list">
-      <li><img src="session.jpg" width="540" height="1212" alt="A machine with its CPU, memory and disk, and three spaces: api blocked, web done, infra idle"></li>
+      <li><picture><source media="(max-width: 640px)" srcset="data:image/gif;base64,R0lGODlhAQABAAAAACH5BAEKAAEALAAAAAABAAEAAAICTAEAOw=="><img src="session.jpg" width="540" height="1212" alt="A machine with its CPU, memory and disk, and three spaces: api blocked, web done, infra idle"></picture></li>
       <li><img src="space.jpg" width="540" height="1212" alt="The api space: Claude is blocked waiting to run a migration and Codex is working, with the tab layout below"></li>
-      <li><picture><source media="(max-width: 640px)" srcset="data:image/gif;base64,R0lGODlhAQABAAAAACH5BAEKAAEALAAAAAABAAEAAAICTAEAOw=="><img src="terminal.jpg" width="540" height="1212" alt="Claude Code's terminal asking for permission, with one-tap answers 1, 2 and 3 and a key bar"></picture></li>
+      <li><img src="terminal.jpg" width="540" height="1212" alt="Claude Code's terminal asking for permission, with one-tap answers 1, 2 and 3 and a key bar"></picture></li>
     </ul>
   </div>
 
@@ -96,9 +98,12 @@
       <p class="intro">You need Android 8.0 or later and Google Play. To use it for real, you need Herdr 0.9 or later on a computer you can reach over SSH, such as a Mac running <a href="../">wooloo</a>.</p>
       <p class="note">If the Play links say the app isn't available, give Google Play a little while to add you after joining the group, then try again.</p>
       <ol class="steps" role="list">
-        <li><strong>Join the testers group</strong> with the Google account you use on your phone: open <a href="https://groups.google.com/g/wooloo-mobile-testers">wooloo-mobile-testers</a> and choose <strong>Join group</strong>. Members can't see each other's addresses.</li>
-        <li><strong>Become a tester</strong> with that same account at <a href="https://play.google.com/apps/testing/dev.wooloo.mobile">play.google.com/apps/testing/dev.wooloo.mobile</a>.</li>
-        <li><strong>Install it</strong> from <a href="https://play.google.com/store/apps/details?id=dev.wooloo.mobile">Google Play</a> on your phone. It can take a few minutes after you opt in to show up.</li>
+        <li><strong>Join the testers group</strong> with the Google account you use on your phone: open the wooloo-mobile-testers group and choose <strong>Join group</strong>. Members can't see each other's addresses.
+          <div class="step-action"><a class="button primary" href="https://groups.google.com/g/wooloo-mobile-testers">Open the testers group</a></div></li>
+        <li><strong>Become a tester</strong> with that same account on the Google Play testing page.
+          <div class="step-action"><a class="button" href="https://play.google.com/apps/testing/dev.wooloo.mobile">Become a tester</a></div></li>
+        <li><strong>Install it</strong> from Google Play on your phone. It can take a few minutes after you opt in to show up.
+          <div class="step-action"><a class="button" href="https://play.google.com/store/apps/details?id=dev.wooloo.mobile">Open in Google Play</a></div></li>
         <li><strong>Keep it installed for 14 days</strong> and open it now and then. Report problems or ideas on <a href="https://github.com/rarce/wooloo-android/issues">GitHub</a>.</li>
       </ol>
     </div>

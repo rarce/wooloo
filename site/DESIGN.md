@@ -208,7 +208,7 @@ A night-dark Catppuccin family with one cool accent and one warm caution, every 
 - **Lede** (400, clamp(17px, 2.2vw, 20px), 1.55): the sentence under a headline, in Secondary Text, max 34–41em.
 - **Body** (400, 17px, 1.6): running text; cards and lists drop to 15.5–16px. Prose columns stay under 760px.
 - **Label** (400, 13–14px): meta lists, captions, footer, breadcrumbs.
-- **Code** (14px, 1.5): commands, inline code (0.88em with a raised fill and hairline), blog mono labels (600, 12–13px, uppercase, 0.05–0.09em).
+- **Code** (14px, 1.5): commands, inline code (0.88em with a raised fill and hairline; in blog prose a lighter fill without the hairline), blog mono labels (600, 12–13px, uppercase, 0.05–0.09em).
 
 ### Named Rules
 **The Rounded Heading Rule.** SF Pro Rounded is for headings, the brand name and step numbers only; everything a reader reads at length is SF Pro Text.
@@ -217,7 +217,7 @@ A night-dark Catppuccin family with one cool accent and one warm caution, every 
 
 ## Layout
 
-One centered container (max 1120px; 960px on the Android page, 720px on the privacy page) with 16px side padding, 32px from 720px up. Sections are separated by 88px of top padding and announced by a Headline. The hero is centered text over the full-width screenshot; features, cards and links turn into two columns at 720px and three at 1000px (16px gaps). The features tour becomes a two-column sticky layout from 960px, where the screenshot stays in view while the text areas scroll. Blog posts use a 230px sticky table of contents beside the prose from 1050px.
+One centered container (max 1120px; 960px on the Android page, 720px on the privacy page) with 16px side padding, 32px from 720px up. Sections are separated by 88px of top padding and announced by a Headline. The home hero is only the headline, lede, actions and a one-line meta row over the full-width video, so the window starts in the first viewport (the header already carries the icon); features, cards and links turn into two columns at 720px and three at 1000px (16px gaps). The features tour becomes a two-column sticky layout from 960px, where the screenshot stays in view while the text areas scroll. Blog posts use a 230px sticky table of contents beside the prose from 1050px.
 
 Narrow screens drop optional navigation (Features, Android, Privacy, the GitHub label) instead of wrapping, and buttons in the hero become full width under 480px.
 
@@ -228,7 +228,7 @@ Site UI is flat: cards, code blocks, notes and buttons sit on the ground with a 
 ### Shadow Vocabulary
 - **Window lift** (`box-shadow: 0 30px 80px rgba(0, 0, 0, 0.55)`): the hero screenshot or video and the sticky tour screenshot.
 - **Phone lift** (`box-shadow: 0 24px 60px rgba(0, 0, 0, 0.5)`): Android screenshots.
-- **Icon lift** (`box-shadow: 0 10px 30px rgba(0, 0, 0, 0.45)`): the app icon in the hero.
+- **Icon lift** (`box-shadow: 0 10px 30px rgba(0, 0, 0, 0.45)`): the app icon in the Android page hero.
 - **Spotlight** (`box-shadow: 0 0 0 200vmax rgba(9, 9, 16, 0.62)` with a 2px Window Blue border): dims the tour screenshot around the area being described.
 
 ### Named Rules
@@ -265,13 +265,13 @@ Calm and solid, 48px tall, made to be tapped.
 Commands sit in a Raised Panel block (10px corners, 14px mono). A Copy button (32px, Hover Panel, Strong Line border, 13px) pins to the top right; the command wraps under it instead of scrolling on narrow screens.
 
 ### Numbered Steps
-Real sequences ("Get started") are an ordered list with 30px circular numbers in Rounded semibold on Raised Panel with a Strong Line border, 46px text indent and 22px between steps.
+Real sequences ("Get started") are an ordered list with 30px circular numbers in Rounded semibold on Raised Panel with a Strong Line border, 46px text indent and 22px between steps. A step whose action leaves the page carries a button (Download in Get started, the three Google Play steps on the Android page) instead of an inline link; the home page ends on Get started.
 
 ### Feature Tour (signature)
-Each feature area has a tiny wireframe minimap of the window (sidebar, terminal, files, Git) with its part in Window Blue. From 960px the screenshot is sticky beside the text, a blue-bordered spotlight glides between parts (0.45s, cubic-bezier(.3, .7, .2, 1)) and inactive areas dim to Tertiary Text. Reduced motion turns the movement off.
+Each feature area has a tiny wireframe minimap of the window (sidebar, terminal, files, Git) with its part in Window Blue. From 960px the screenshot is sticky beside the text, a blue-bordered spotlight glides between parts (0.45s, cubic-bezier(.3, .7, .2, 1)) and inactive areas dim to Tertiary Text. Reduced motion turns the movement off. Below 960px, where the sticky screenshot is hidden, each area shows its own crop of the window under its minimap.
 
 ### Blog Editorial
-Breadcrumb, display title, lede, a meta line (author, date, topic in Tertiary Text), then a TL;DR box, cover figure and the prose column with a sticky table of contents (12px corners, hairline). Diagrams are Raised Panel blocks (14px) with mono labels; tables scroll horizontally inside a hairline frame.
+Breadcrumb, display title, lede, a meta line (author, date, topic in Tertiary Text), then a TL;DR box, cover figure and the prose column with a sticky table of contents (12px corners, hairline). Diagrams are Raised Panel blocks (14px) with mono labels; tables sit in a hairline frame and, below 600px, turn each row into a block whose cells are labeled with their column. Inline code in prose is a light fill with no border and does not break across lines.
 
 ## Do's and Don'ts
 

@@ -29,14 +29,10 @@
   @media (max-width: 520px) { header.top { gap: 8px; } .top nav a { padding: 6px 7px; } .top nav .github span, .top nav .nav-features { display: none; } }
   /* Android and Privacy are sections further down, so narrow headers leave them out instead of overflowing. */
   @media (max-width: 700px) { .top nav .nav-privacy, .top nav .nav-android { display: none; } }
-  /* On a phone the header already shows the icon. */
-  @media (max-width: 480px) { .hero img.icon { display: none; } .hero h1 { margin-top: 4px; } }
 
   .hero { text-align: center; padding: 20px 16px 24px; }
   @media (min-width: 720px) { .hero { padding: 28px 32px 28px; } }
-  .hero img.icon { width: 60px; height: 60px; border-radius: 14px; box-shadow: 0 10px 30px rgba(0, 0, 0, 0.45); }
-  .hero h1 { font-size: clamp(32px, 5vw, 52px); line-height: 1.06; letter-spacing: -0.025em; margin: 14px 0 12px; font-weight: 700; }
-  .hero p.herdr { font-size: 15.5px; color: var(--text-3); max-width: 44em; margin: 10px auto 0; }
+  .hero h1 { font-size: clamp(32px, 5vw, 52px); line-height: 1.06; letter-spacing: -0.025em; margin: 8px 0 12px; font-weight: 700; }
   .hero p.lede { font-size: clamp(17px, 2.2vw, 20px); line-height: 1.55; color: var(--text-2); max-width: 36em; margin: 0 auto; }
   .actions { display: flex; flex-wrap: wrap; justify-content: center; align-items: flex-start; gap: 12px; margin: 22px 0 12px; }
   .download { display: flex; flex-direction: column; align-items: center; gap: 8px; }
@@ -45,7 +41,7 @@
   @media (max-width: 480px) { .download { flex: 1 1 100%; } .download .button { width: 100%; } }
   #mobile .actions { justify-content: flex-start; margin: 0; }
   .button.primary .icon-svg { margin-top: -2px; } /* The Apple glyph's leaf sits above its optical center. */
-  ul.meta { display: flex; flex-wrap: wrap; justify-content: center; gap: 4px 20px; list-style: none; margin: 0 auto; padding: 0; color: var(--text-3); font-size: 14px; max-width: 40em; }
+  ul.meta { display: flex; flex-wrap: wrap; justify-content: center; gap: 4px 20px; list-style: none; margin: 0 auto; padding: 0; color: var(--text-3); font-size: 14px; max-width: 48em; }
 
   .shot { margin: 8px auto 0; }
   .shot > a { display: block; border-radius: 12px; }
@@ -86,8 +82,15 @@
   .area[data-area="files"] .minimap i:nth-child(3),
   .area[data-area="git"] .minimap i:nth-child(4) { background: var(--accent); }
   .tour-shot { display: none; }
+  /* Below 960px the sticky screenshot is hidden, so each area shows its own part of the window. */
+  .area-shot { display: block; max-width: 34em; margin: 16px 0 0; border: 1px solid var(--line); border-radius: 10px; background: #0e0f12 url(main-window.png) no-repeat; }
+  .area[data-area="agents"] .area-shot { aspect-ratio: 4 / 5; max-width: 22em; background-size: 649% auto; background-position: 0.5% 27%; }
+  .area[data-area="terminal"] .area-shot { aspect-ratio: 16 / 10; background-size: 156% auto; background-position: 45.8% 0; }
+  .area[data-area="files"] .area-shot { aspect-ratio: 4 / 3; background-size: 541% auto; background-position: 99.5% 0; }
+  .area[data-area="git"] .area-shot { aspect-ratio: 4 / 3; background-size: 541% auto; background-position: 99.5% 58%; }
 
   @media (min-width: 960px) {
+    .area-shot { display: none; }
     .tour { grid-template-columns: minmax(0, 5fr) minmax(0, 7fr); gap: 56px; align-items: start; }
     .area { padding: 9vh 0; }
     .area:first-child { padding-top: 4vh; }
@@ -123,6 +126,7 @@
   /* The command wraps instead of scrolling under the Copy button on narrow screens. */
   .command.has-copy pre { padding-right: 84px; white-space: pre-wrap; overflow-wrap: anywhere; }
   .copy { position: absolute; top: 7px; right: 7px; height: 32px; padding: 0 12px; border-radius: 7px; border: 1px solid var(--line-strong); background: var(--bg-hover); color: var(--text-2); font: 500 13px/1 -apple-system, BlinkMacSystemFont, sans-serif; cursor: pointer; }
+  .step-action { margin-top: 14px; }
   .copy:hover { color: var(--text); border-color: var(--line-hover); }
 
   ul.links { list-style: none; padding: 0; margin: 0; display: grid; gap: 10px 24px; grid-template-columns: 1fr; max-width: 46em; }
@@ -149,13 +153,11 @@
 
 <main id="main" tabindex="-1">
   <div class="wrap hero">
-    <img class="icon" src="icon.png" alt="The wooloo icon: a sheep peeking out of a window">
     <h1>A native macOS home<br>for your coding agents</h1>
     <p class="lede">Watch your agent sessions, open the files they change, review the Git diff and edit it, all in one native Mac window.</p>
-    <p class="herdr">Sessions are kept by <a href="https://herdr.dev/">Herdr</a>, which is included: they keep running when you close wooloo, and stay available from Herdr's own terminal UI.</p>
     <div class="actions">
       <div class="download">
-      <a class="button primary" href="https://github.com/rarce/wooloo/releases/latest" aria-describedby="release-status"><svg class="icon-svg" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M12.152 6.896c-.948 0-2.415-1.078-3.96-1.04-2.04.027-3.91 1.183-4.961 3.014-2.117 3.675-.546 9.103 1.519 12.09 1.013 1.454 2.208 3.09 3.792 3.039 1.52-.065 2.09-.987 3.935-.987 1.831 0 2.35.987 3.96.948 1.637-.026 2.676-1.48 3.676-2.948 1.156-1.688 1.636-3.325 1.662-3.415-.039-.013-3.182-1.221-3.22-4.857-.026-3.04 2.48-4.494 2.597-4.559-1.429-2.09-3.623-2.324-4.39-2.376-2-.156-3.675 1.09-4.61 1.09zM15.53 3.83c.843-1.012 1.4-2.427 1.245-3.83-1.207.052-2.662.805-3.532 1.818-.78.896-1.454 2.338-1.273 3.714 1.338.104 2.715-.688 3.559-1.701"/></svg>Download for macOS</a>
+      <a class="button primary" href="https://github.com/rarce/wooloo/releases/latest/download/wooloo.zip" aria-describedby="release-status"><svg class="icon-svg" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M12.152 6.896c-.948 0-2.415-1.078-3.96-1.04-2.04.027-3.91 1.183-4.961 3.014-2.117 3.675-.546 9.103 1.519 12.09 1.013 1.454 2.208 3.09 3.792 3.039 1.52-.065 2.09-.987 3.935-.987 1.831 0 2.35.987 3.96.948 1.637-.026 2.676-1.48 3.676-2.948 1.156-1.688 1.636-3.325 1.662-3.415-.039-.013-3.182-1.221-3.22-4.857-.026-3.04 2.48-4.494 2.597-4.559-1.429-2.09-3.623-2.324-4.39-2.376-2-.156-3.675 1.09-4.61 1.09zM15.53 3.83c.843-1.012 1.4-2.427 1.245-3.83-1.207.052-2.662.805-3.532 1.818-.78.896-1.454 2.338-1.273 3.714 1.338.104 2.715-.688 3.559-1.701"/></svg>Download for macOS</a>
       <span class="status" id="release-status">Early preview · Not notarized yet</span>
       <a class="open-help" href="#start">How to open it <span aria-hidden="true">↓</span></a>
       </div>
@@ -178,11 +180,12 @@
   <section id="features">
     <div class="wrap">
       <h2>Everything around the agent, in one window</h2>
-      <p class="intro">Herdr keeps owning the processes, layout and terminal state, so the same sessions stay available from the Herdr TUI. wooloo renders them natively and sends your input back.</p>
+      <p class="intro">Sessions are kept by <a href="https://herdr.dev/">Herdr</a>, which is included: it owns the processes, layout and terminal state, so sessions keep running when you close wooloo and stay available from Herdr's own terminal UI. wooloo renders them natively and sends your input back.</p>
       <div class="tour">
         <div class="areas">
           <article class="area" data-area="agents">
             <span class="minimap" aria-hidden="true"><i></i><i></i><i></i><i></i></span>
+            <span class="area-shot" aria-hidden="true"></span>
             <h3>Your agents, on the left</h3>
             <ul>
               <li>See every agent with its Space, task and status: working, blocked, idle or done.</li>
@@ -193,6 +196,7 @@
           </article>
           <article class="area" data-area="terminal">
             <span class="minimap" aria-hidden="true"><i></i><i></i><i></i><i></i></span>
+            <span class="area-shot" aria-hidden="true"></span>
             <h3>Live terminals in the middle</h3>
             <ul>
               <li>Herdr's panes, drawn natively with Core Text at Herdr's frame rate.</li>
@@ -203,6 +207,7 @@
           </article>
           <article class="area" data-area="files">
             <span class="minimap" aria-hidden="true"><i></i><i></i><i></i><i></i></span>
+            <span class="area-shot" aria-hidden="true"></span>
             <h3>Files and an editor, on the right</h3>
             <ul>
               <li>Browse local or SSH Spaces with Git status colors, drag and drop, and undo.</li>
@@ -221,6 +226,7 @@
           </article>
           <article class="area" data-area="git">
             <span class="minimap" aria-hidden="true"><i></i><i></i><i></i><i></i></span>
+            <span class="area-shot" aria-hidden="true"></span>
             <h3>Git, below the files</h3>
             <ul>
               <li>Stage changes, write the message and commit from the Changes tree.</li>
@@ -266,21 +272,6 @@
     </div>
   </section>
 
-  <section id="start">
-    <div class="wrap">
-      <h2>Get started</h2>
-      <ol class="steps" role="list">
-        <li>Download the latest <code>wooloo-&lt;version&gt;.zip</code> from <a href="https://github.com/rarce/wooloo/releases/latest">GitHub Releases</a>, unzip it and drag <code>wooloo.app</code> to Applications in Finder.</li>
-        <li>Open it once. Then go to System Settings → Privacy &amp; Security, click <strong>Open Anyway</strong>, confirm with <strong>Open Anyway</strong> again and enter your password or use Touch ID. Or remove the quarantine flag:
-          <div class="command"><pre><code>xattr -dr com.apple.quarantine /Applications/wooloo.app</code></pre></div>
-        </li>
-        <li>In the setup window, keep <strong>Use included Herdr</strong>, then <strong>Choose Folder…</strong> and pick a project folder. wooloo opens it with a terminal.</li>
-        <li>In that terminal, start an agent CLI you already have, such as <code>claude</code> or <code>codex</code>. It appears in the Agents list, and the files it changes show up in the explorer and the Changes tree.</li>
-      </ol>
-      <p class="note">Agent CLIs, their accounts and their subscriptions are separate from wooloo: install and sign in to each agent on its own. wooloo is an early preview and not notarized yet, so macOS warns on the first launch. You can also <a href="https://github.com/rarce/wooloo#build-and-run">build it from source</a>.</p>
-    </div>
-  </section>
-
   <section id="mobile">
     <div class="wrap">
       <h2>Your agents on your phone</h2>
@@ -298,15 +289,26 @@
         <li><a href="blog/herdr-core-vs-herdr-tui/">herdr-core vs Herdr TUI: two backends, two roadmaps</a>, on the wooloo blog</li>
         <li><a href="blog/ade-vs-ide-agentic-development/">ADE vs IDE: from writing code to shaping software</a>, on the wooloo blog</li>
         <li><a href="https://github.com/rarce/wooloo/releases/latest">Latest release</a> and its notes</li>
-        <li><a href="https://github.com/rarce/wooloo">Source code</a>, MIT licensed</li>
-        <li><a href="https://github.com/rarce/wooloo#privacy">Privacy</a>: what the app connects to</li>
-        <li><a href="https://github.com/rarce/wooloo#agent-quotas">Quotas</a>: what it reads and sends</li>
-        <li><a href="https://github.com/rarce/wooloo#remote-access">Remote Access</a>: what is exposed and checked</li>
         <li><a href="https://github.com/rarce/wooloo/blob/main/SECURITY.md">Security</a>: reporting and supported versions</li>
         <li><a href="https://github.com/rarce/wooloo/blob/main/TODO.md">Known issues and plans</a></li>
-        <li><a href="mobile/">wooloo mobile</a>, the Android app, in testing</li>
-        <li><a href="https://herdr.dev/">Herdr</a>, the session server wooloo includes</li>
       </ul>
+    </div>
+  </section>
+
+  <section id="start">
+    <div class="wrap">
+      <h2>Get started</h2>
+      <ol class="steps" role="list">
+        <li>Download <code>wooloo.zip</code>, unzip it and drag <code>wooloo.app</code> to Applications in Finder. Earlier versions and release notes are on <a href="https://github.com/rarce/wooloo/releases">GitHub Releases</a>.
+          <div class="step-action"><a class="button primary" href="https://github.com/rarce/wooloo/releases/latest/download/wooloo.zip"><svg class="icon-svg" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M12.152 6.896c-.948 0-2.415-1.078-3.96-1.04-2.04.027-3.91 1.183-4.961 3.014-2.117 3.675-.546 9.103 1.519 12.09 1.013 1.454 2.208 3.09 3.792 3.039 1.52-.065 2.09-.987 3.935-.987 1.831 0 2.35.987 3.96.948 1.637-.026 2.676-1.48 3.676-2.948 1.156-1.688 1.636-3.325 1.662-3.415-.039-.013-3.182-1.221-3.22-4.857-.026-3.04 2.48-4.494 2.597-4.559-1.429-2.09-3.623-2.324-4.39-2.376-2-.156-3.675 1.09-4.61 1.09zM15.53 3.83c.843-1.012 1.4-2.427 1.245-3.83-1.207.052-2.662.805-3.532 1.818-.78.896-1.454 2.338-1.273 3.714 1.338.104 2.715-.688 3.559-1.701"/></svg>Download for macOS</a></div>
+        </li>
+        <li>Open it once. Then go to System Settings → Privacy &amp; Security, click <strong>Open Anyway</strong>, confirm with <strong>Open Anyway</strong> again and enter your password or use Touch ID. Or remove the quarantine flag:
+          <div class="command"><pre><code>xattr -dr com.apple.quarantine /Applications/wooloo.app</code></pre></div>
+        </li>
+        <li>In the setup window, keep <strong>Use included Herdr</strong>, then <strong>Choose Folder…</strong> and pick a project folder. wooloo opens it with a terminal.</li>
+        <li>In that terminal, start an agent CLI you already have, such as <code>claude</code> or <code>codex</code>. It appears in the Agents list, and the files it changes show up in the explorer and the Changes tree.</li>
+      </ol>
+      <p class="note">Agent CLIs, their accounts and their subscriptions are separate from wooloo: install and sign in to each agent on its own. wooloo is an early preview and not notarized yet, so macOS warns on the first launch. You can also <a href="https://github.com/rarce/wooloo#build-and-run">build it from source</a>.</p>
     </div>
   </section>
 </main>
