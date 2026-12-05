@@ -533,7 +533,8 @@ final class HerdrStoreCoreTests: XCTestCase {
         await waitUntil("first pane") { store.surface?.paneIDs == ["t1"] }
         store.splitPane("right")
         await waitUntil("both panes") { store.surface?.paneIDs == ["t1", "t2"] }
-        XCTAssertEqual(store.selectedPaneID, "t2", "The window follows the new pane")
+        // The watcher's snapshot can show both panes before the split's own result selects one.
+        await waitUntil("The window follows the new pane") { store.selectedPaneID == "t2" }
         let surface = try XCTUnwrap(store.surface)
         let left = try XCTUnwrap(surface.paneRects["t1"]), right = try XCTUnwrap(surface.paneRects["t2"])
         XCTAssertEqual(left.x + left.width + 1, right.x, "One column of border between them")
@@ -576,6 +577,53 @@ final class HerdrStoreCoreTests: XCTestCase {
                                          live: ["t1", "t2"], idPrefix: "").first?.tabs.first?.root
             } == .split(.right, ratio: 0.25, first: .terminal("t1"), second: .terminal("t2"))
         }
+    }
+
+    /// The split's event brings the watcher a snapshot read after the split's own one; shown first,
+    /// it must not cost the split its focus on the new pane.
+    func testASplitFollowsTheNewPaneWhenTheWatchersSnapshotComesFirst() async throws {
+        store.updateTerminalHost(theme: WoolooTheme.named(WoolooTheme.fallbackID)!, focused: true)
+        store.connect(toCore: "wooloo-ui-test")
+        store.setPresentationActive(true)
+        await waitUntil("connected") { store.isConnected }
+        store.select(workspaceID: CoreStructure.unfiledID, tabID: "tab-t1", paneID: "t1")
+        await waitUntil("first pane") { store.surface?.paneIDs == ["t1"] }
+        let core: FakeCore = self.core
+        // Every connection that follows events waits, and so does the snapshot the split reads
+        // once it has written the arrangement: a `terminal.list` after its `doc.set`.
+        let runs = core.callsTo("terminal.run").count
+        func readsAfterWrite(_ methods: [String]) -> Bool {
+            guard let write = methods.lastIndex(of: "doc.set"), let run = methods.lastIndex(of: "terminal.run") else { return false }
+            return write > run
+        }
+        let followers = core.lock.withLock { () -> [FakeCoreServer] in
+            let followers = core.connections.filter { $0.eventsChannel != nil }
+            for server in followers { server.holdsEvents = true }
+            core.holdReplyIf = { [unowned core] call in
+                call.method == "terminal.list" && core.calls.filter { $0.method == "terminal.run" }.count > runs
+                    && readsAfterWrite(core.calls.map(\.method))
+            }
+            return followers
+        }
+        XCTAssertFalse(followers.isEmpty)
+        store.splitPane("right")
+        // The split runs on a connection of its own: the one that started the new terminal.
+        await waitUntil("the split reads its snapshot") {
+            core.lock.withLock {
+                core.connections.contains { server in
+                    let methods = server.methods
+                    guard methods.contains("terminal.run"), readsAfterWrite(methods),
+                          let write = methods.lastIndex(of: "doc.set") else { return false }
+                    return methods[(write + 1)...].contains("terminal.list")
+                }
+            }
+        }
+        core.update { $0.holdReplyIf = nil }
+        for server in followers { server.releaseEvents() }
+        await waitUntil("the watcher's snapshot is shown") { store.snapshot?.panes.contains { $0.paneID == "t2" } == true }
+        XCTAssertEqual(store.selectedPaneID, "t1", "The split's own result has not come yet")
+        for server in core.lock.withLock({ core.connections }) { server.releaseReplies() }
+        await waitUntil("The window follows the new pane") { store.selectedPaneID == "t2" }
     }
 
     /// When the shown tab goes away, the window moves to another tab and its remembered pane:

@@ -368,11 +368,7 @@ final class CoreTerminalPresentation: TerminalPresentation, @unchecked Sendable 
             if let paneID, focusedPane != paneID { focusedPane = paneID; dirty = true }
             if let paneID {
                 let knownInCurrent = tab?.id == tabID && tab?.root.terminals.contains(paneID) == true
-                let knownInCached = cachedStructure.flatMap { cached -> Bool in
-                    guard let loc = cached.structure.tab(tabID) else { return false }
-                    return cached.structure.spaces[loc.space].tabs[loc.tab].root.terminals.contains(paneID)
-                } == true
-                if !knownInCurrent && !knownInCached {
+                if !knownInCurrent && !cachedTab(tabID, contains: paneID) {
                     invalidateTree()
                 }
             }
@@ -391,9 +387,15 @@ final class CoreTerminalPresentation: TerminalPresentation, @unchecked Sendable 
     func focus(paneID: String) -> Bool {
         let known = lock.withLock { () -> Bool in
             guard tab?.root.terminals.contains(paneID) == true else {
-                // A pane this tab does not show yet, such as one just split off: read the tree,
-                // which focuses it if it is there.
-                invalidateTree()
+                if let wantedTab, cachedTab(wantedTab, contains: paneID) {
+                    // A tab just selected whose tree is not installed yet: the cached tree has the
+                    // pane, so install it from there instead of reading the tree again.
+                    needsTree = true
+                } else {
+                    // A pane this tab does not show yet, such as one just split off: read the tree,
+                    // which focuses it if it is there.
+                    invalidateTree()
+                }
                 focusedPane = paneID
                 return false
             }
@@ -676,6 +678,12 @@ final class CoreTerminalPresentation: TerminalPresentation, @unchecked Sendable 
             self.lock.withLock { self.eventsOpen = false; self.pendingInputByPane = [:]; self.invalidateTree() }
             self.wake.signal()
         })
+    }
+
+    /// Called only with lock held. Whether the cached tree shows `paneID` in `tabID`.
+    private func cachedTab(_ tabID: String, contains paneID: String) -> Bool {
+        guard let cached = cachedStructure, let loc = cached.structure.tab(tabID) else { return false }
+        return cached.structure.spaces[loc.space].tabs[loc.tab].root.terminals.contains(paneID)
     }
 
     /// Called only with lock held. Selection changes can reuse the structure; mutations cannot.

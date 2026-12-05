@@ -75,10 +75,9 @@
   </nav>
   <article>
     <header class="post-header">
-      <span class="eyebrow">Development workflows · 01</span>
       <h1>ADE vs IDE: from writing code to shaping software</h1>
       <p class="lede">Coding agents change what we need from a development environment. Here is how to think about the workflow, where the alternatives fit, and why wooloo puts review and supervision at the center.</p>
-      <div class="post-meta"><span>By <a href="https://github.com/rarce" rel="author">Roberto Arce</a></span><time datetime="2026-11-06">November 6, 2026</time></div>
+      <div class="post-meta"><span>By <a href="https://github.com/rarce" rel="author">Roberto Arce</a></span><time datetime="2026-11-06">November 6, 2026</time><span>Development workflows</span></div>
       <aside class="post-summary" aria-labelledby="tldr">
         <h2 id="tldr">TL;DR</h2>
         <ul>
@@ -144,17 +143,17 @@
         <section id="alternatives">
           <h2>Open-source and commercial ADE alternatives</h2>
           <p>Several tools support parts of this loop. The comparisons below describe their documented approaches, rather than a benchmark or a ranking. Start with the handoff you need help with: organizing terminals, isolating tasks, reviewing changes or running work away from your desktop.</p>
-          <div class="table-scroll" tabindex="0" role="region" aria-label="Alternatives comparison; scroll horizontally on small screens">
+          <div class="table-scroll" tabindex="0" role="region" aria-label="Alternatives comparison">
             <table>
               <caption>Alternatives by workflow and distribution model</caption>
               <thead><tr><th scope="col">Tool</th><th scope="col">Workflow emphasis</th><th scope="col">Source and service model</th></tr></thead>
               <tbody>
-                <tr><th scope="row"><a href="https://github.com/manaflow-ai/cmux">cmux</a></th><td>A macOS terminal with vertical tabs and notifications for following several coding agents.</td><td>Open-source desktop under GPL-3.0-or-later; server components have separate BSL terms. Check the repository's license scope.</td></tr>
-                <tr><th scope="row"><a href="https://github.com/generalaction/emdash">Emdash</a></th><td>An agent workspace for running multiple coding agents in parallel with your chosen providers.</td><td>Open source under Apache-2.0. Agent access and provider costs are separate.</td></tr>
-                <tr><th scope="row"><a href="https://github.com/ParadevAI/Paradev">Paradev (formerly Superset)</a></th><td>CLI agents, terminals, code review and browser previews together in a workspace.</td><td>The current repository lists MIT licensing and a free desktop app, with optional services on top.</td></tr>
-                <tr><th scope="row"><a href="https://www.conductor.build/docs/concepts/git-worktrees">Conductor</a></th><td>A task workspace around a Git worktree, with agent execution, review and integration; also offers cloud workspaces.</td><td>A commercial product with free local and paid cloud/team offerings. Check its <a href="https://www.conductor.build/docs/cloud/faq">current plans</a> and agent requirements.</td></tr>
-                <tr><th scope="row"><a href="https://docs.warp.dev/">Warp</a></th><td>A terminal-centered agent environment, with agent tooling and cloud execution options.</td><td>Offers free and paid services. Its <a href="https://www.warp.dev/pricing">pricing page</a> separates included features and usage allowances.</td></tr>
-                <tr><th scope="row"><a href="https://cursor.com/docs/agent/overview">Cursor</a></th><td>Agent work close to the editor: codebase exploration, file edits and terminal commands.</td><td>A commercial editor and agent product; useful when direct editing and agent work belong in the same loop.</td></tr>
+                <tr><th scope="row"><a href="https://github.com/manaflow-ai/cmux">cmux</a></th><td data-label="Workflow emphasis">A macOS terminal with vertical tabs and notifications for following several coding agents.</td><td data-label="Source and service model">Open-source desktop under GPL-3.0-or-later; server components have separate BSL terms. Check the repository's license scope.</td></tr>
+                <tr><th scope="row"><a href="https://github.com/generalaction/emdash">Emdash</a></th><td data-label="Workflow emphasis">An agent workspace for running multiple coding agents in parallel with your chosen providers.</td><td data-label="Source and service model">Open source under Apache-2.0. Agent access and provider costs are separate.</td></tr>
+                <tr><th scope="row"><a href="https://github.com/ParadevAI/Paradev">Paradev (formerly Superset)</a></th><td data-label="Workflow emphasis">CLI agents, terminals, code review and browser previews together in a workspace.</td><td data-label="Source and service model">The current repository lists MIT licensing and a free desktop app, with optional services on top.</td></tr>
+                <tr><th scope="row"><a href="https://www.conductor.build/docs/concepts/git-worktrees">Conductor</a></th><td data-label="Workflow emphasis">A task workspace around a Git worktree, with agent execution, review and integration; also offers cloud workspaces.</td><td data-label="Source and service model">A commercial product with free local and paid cloud/team offerings. Check its <a href="https://www.conductor.build/docs/cloud/faq">current plans</a> and agent requirements.</td></tr>
+                <tr><th scope="row"><a href="https://docs.warp.dev/">Warp</a></th><td data-label="Workflow emphasis">A terminal-centered agent environment, with agent tooling and cloud execution options.</td><td data-label="Source and service model">Offers free and paid services. Its <a href="https://www.warp.dev/pricing">pricing page</a> separates included features and usage allowances.</td></tr>
+                <tr><th scope="row"><a href="https://cursor.com/docs/agent/overview">Cursor</a></th><td data-label="Workflow emphasis">Agent work close to the editor: codebase exploration, file edits and terminal commands.</td><td data-label="Source and service model">A commercial editor and agent product; useful when direct editing and agent work belong in the same loop.</td></tr>
               </tbody>
             </table>
           </div>

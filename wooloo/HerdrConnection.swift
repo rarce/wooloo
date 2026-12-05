@@ -1325,9 +1325,17 @@ final class HerdrStore: ObservableObject {
             guard actionEpoch == currentEpoch else { return }
             switch result {
             case .success(let (id, fresh, order)):
-                guard order >= snapshotOrder else { return }
-                snapshotOrder = order
                 let follows = mayFollow()
+                // A newer snapshot already shown stays; the new Space is still selected if it has it.
+                guard order >= snapshotOrder else {
+                    if shows(workspaceID: id) {
+                        if selectOnOpen && follows { select(workspaceID: id) }
+                        if follows || !selectOnOpen { onOpened(id) }
+                    }
+                    actionError = nil
+                    return
+                }
+                snapshotOrder = order
                 holdsSelectionPublish = follows && selectOnOpen
                 snapshot = fresh
                 holdsSelectionPublish = false
@@ -1363,9 +1371,17 @@ final class HerdrStore: ObservableObject {
             guard generation == currentGeneration, actionEpoch == currentEpoch else { return }
             switch result {
             case .success(let (id, fresh, order)):
-                guard order >= snapshotOrder else { return }
-                snapshotOrder = order
                 let follows = mayFollow()
+                // A newer snapshot already shown stays; the new tab is still selected if it has it.
+                guard order >= snapshotOrder else {
+                    if follows, shows(workspaceID: workspaceID, tabID: id) {
+                        select(workspaceID: workspaceID, tabID: id)
+                        onCreated()
+                    }
+                    actionError = nil
+                    return
+                }
+                snapshotOrder = order
                 holdsSelectionPublish = follows
                 snapshot = fresh
                 holdsSelectionPublish = false
@@ -1721,9 +1737,19 @@ final class HerdrStore: ObservableObject {
             guard generation == currentGeneration, actionEpoch == currentEpoch else { return }
             switch result {
             case .success(let (fresh, order)):
-                guard order >= snapshotOrder else { return }
-                snapshotOrder = order
                 let follows = mayFollow() && command.followsServerFocus && fresh.focusedWorkspaceID != nil
+                // The action's own event can bring a snapshot read after this one, which may
+                // already be shown: it stays, but the window still follows the focus the action
+                // moved (a split's new pane) while that snapshot holds it.
+                guard order >= snapshotOrder else {
+                    if follows, let workspaceID = fresh.focusedWorkspaceID,
+                       shows(workspaceID: workspaceID, tabID: fresh.focusedTabID, paneID: fresh.focusedPaneID) {
+                        select(workspaceID: workspaceID, tabID: fresh.focusedTabID, paneID: fresh.focusedPaneID)
+                    }
+                    actionError = nil
+                    return
+                }
+                snapshotOrder = order
                 holdsSelectionPublish = follows
                 snapshot = fresh
                 holdsSelectionPublish = false
@@ -2016,6 +2042,16 @@ final class HerdrStore: ObservableObject {
     /// makes SwiftUI update every view that observes the store.
     private func setIfChanged<Value: Equatable>(_ keyPath: ReferenceWritableKeyPath<HerdrStore, Value>, _ value: Value) {
         if self[keyPath: keyPath] != value { self[keyPath: keyPath] = value }
+    }
+
+    /// Whether the snapshot shown has this Space, and the tab and pane in it when given.
+    private func shows(workspaceID: String, tabID: String? = nil, paneID: String? = nil) -> Bool {
+        guard let snapshot, snapshot.workspaces.contains(where: { $0.workspaceID == workspaceID }) else { return false }
+        if let tabID, !snapshot.tabs.contains(where: { $0.tabID == tabID && $0.workspaceID == workspaceID }) { return false }
+        if let paneID, !snapshot.panes.contains(where: { $0.paneID == paneID && (tabID == nil || $0.tabID == tabID) }) {
+            return false
+        }
+        return true
     }
 
     private func repairSelection() {
