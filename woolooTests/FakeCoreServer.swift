@@ -142,6 +142,8 @@ final class FakeCoreServer: CoreTransport, @unchecked Sendable {
     private(set) var attachChannels: [UInt32] = []
 
     private var withheld: [Data] = []
+    /// The methods called on this connection, in order.
+    private(set) var methods: [String] = []
 
     /// Sends the replies `FakeCore.heldReplies` kept back.
     func releaseReplies() {
@@ -195,6 +197,7 @@ final class FakeCoreServer: CoreTransport, @unchecked Sendable {
         let method = request["method"] as? String ?? ""
         let params = request["params"] as? [String: Any] ?? [:]
         core.calls.append(FakeCore.Call(method: method, params: params))
+        methods.append(method)
         core.trace.append("call:\(method):\(params["history"] ?? "")")
         var errorKind = "refused"
         let result: Any?
