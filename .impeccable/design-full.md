@@ -223,7 +223,7 @@ Search, commit and branch fields use a Raised Surface fill at 60% or `primary` a
 Quick Open, the command palette, the terminal find bar and toasts use an 8pt radius, a hairline stroke and a shadow from the Palette or Toast lift. Toasts use `.regularMaterial`; palettes and the find bar use Panel Shade.
 
 ### Agent status mark (signature)
-A 5pt dot in the agent's state hue, drawn before the Space or agent name. It becomes a ring once a finished agent has been seen, and a faint dot when the state is unknown. Agent rows stack `space · tab` and a right-aligned state word in secondary text, the agent name in body, and the agent's summary in secondary color.
+A 5pt dot in the agent's state hue, drawn before the Space or agent name. It becomes a ring once a finished agent has been seen, and a faint dot when the state is unknown. Agent rows stack `space · tab` and a right-aligned state word in secondary text, the agent name in body, and the agent's summary in secondary color. Blocked agents, Herdr's highest attention, list first under a "Needs you" caption (caption semibold, secondary); the rest keep their order below, separated by spacing alone. With no blocked agent the label does not appear.
 
 ### Metrics
 HOST and QUOTAS show labels in caption semibold, values in the code font, and thin rounded bars filled with the accent or a quota hue.
