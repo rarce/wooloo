@@ -174,10 +174,10 @@ Density follows the reader: the home page is a single centered column that widen
 A night-dark Catppuccin family with one cool accent and one warm caution, every text tone above 5.8:1 on every ground.
 
 ### Primary
-- **Window Blue** (accent): links, the primary "Download for macOS" button, focus rings, the tour's spotlight and minimap highlight, small mono labels in the blog. **Hover Blue** (accent-hover) is its hover state; **Ink** (accent-ink) is text on a blue fill (8.4:1).
+- **Window Blue** (accent): links, the primary "Download for macOS" button, focus rings, the tour's spotlight and minimap highlight, mono labels in blog diagrams. **Hover Blue** (accent-hover) is its hover state; **Ink** (accent-ink) is text on a blue fill (8.4:1).
 
 ### Tertiary
-- **Preview Amber** (warn): the "Early preview · Not notarized yet" pill (with a 45% amber border) and the side rule of caution notes. Nothing else.
+- **Preview Amber** (warn): the "Early preview · Not notarized yet" pill (with a 45% amber border) and the 45% amber border of caution notes. Nothing else: neutral or good news never wears amber.
 
 ### Neutral
 - **Night Ground** (bg): the page.
@@ -236,7 +236,7 @@ Site UI is flat: cards, code blocks, notes and buttons sit on the ground with a 
 
 ## Shapes
 
-Soft, consistent corners that grow with the size of the thing: 6px for inline code, 8px for nav links and small controls, 10px for code blocks and post figures, 12px for buttons and screenshots, 14px for cards and blog images, and full pills for status. Borders are 1px hairlines; step numbers are 30px circles. Caution notes, the post TL;DR and takeaways currently use a 3px rule on the left edge with the opposite corners rounded (under review in the site critique).
+Soft, consistent corners that grow with the size of the thing: 6px for inline code, 8px for nav links and small controls, 10px for code blocks and post figures, 12px for buttons and screenshots, 14px for cards and blog images, and full pills for status. Borders are 1px hairlines; step numbers are 30px circles. Boxes are closed all round: caution notes have a 10px radius and a faint amber hairline, the post TL;DR a 12px radius and a strong hairline. No box gets a bar down one side; meaning comes from a label (the TL;DR heading) or the border's color.
 
 ## Components
 
@@ -271,7 +271,7 @@ Real sequences ("Get started") are an ordered list with 30px circular numbers in
 Each feature area has a tiny wireframe minimap of the window (sidebar, terminal, files, Git) with its part in Window Blue. From 960px the screenshot is sticky beside the text, a blue-bordered spotlight glides between parts (0.45s, cubic-bezier(.3, .7, .2, 1)) and inactive areas dim to Tertiary Text. Reduced motion turns the movement off.
 
 ### Blog Editorial
-Breadcrumb, mono kicker, display title, lede, author and date, then a TL;DR box, cover figure and the prose column with a sticky table of contents (12px corners, hairline). Diagrams are Raised Panel blocks (14px) with mono labels; tables scroll horizontally inside a hairline frame.
+Breadcrumb, display title, lede, a meta line (author, date, topic in Tertiary Text), then a TL;DR box, cover figure and the prose column with a sticky table of contents (12px corners, hairline). Diagrams are Raised Panel blocks (14px) with mono labels; tables scroll horizontally inside a hairline frame.
 
 ## Do's and Don'ts
 
@@ -289,3 +289,4 @@ Breadcrumb, mono kicker, display title, lede, author and date, then a TL;DR box,
 - **Don't** fill sections or headings with Window Blue.
 - **Don't** use the app's exact theme tokens here by assumption; the site keeps its own sibling palette.
 - **Don't** set long text in SF Pro Rounded or in monospace.
+- **Don't** put a bar down one side of a box, or a kicker label above a heading. Takeaways in posts are an unboxed 19px line in Primary Text.
