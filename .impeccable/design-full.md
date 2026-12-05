@@ -204,7 +204,7 @@ Quiet until touched.
 - **Hover:** Hover Surface at 35%.
 
 ### Section labels
-SPACES, AGENTS, EXPLORER, REPOSITORY, HOST and QUOTAS use the uppercase Label style in secondary color, followed by an SF Symbol, with 8pt × 3pt padding. Actions for the section (add, filter, refresh) sit at the right edge as plain icon buttons.
+SPACES, AGENTS, EXPLORER, REPOSITORY, HOST and QUOTAS use the uppercase Label style in secondary color, followed by an SF Symbol, with 8pt × 3pt padding. Actions for the section (add, filter, refresh) sit at the right edge as plain icon buttons. A collapsible section (HOST, QUOTAS, GITHUB, CREW STATUS) puts its disclosure chevron first, at the tiny size, so every disclosure in the window opens from the left; the right edge stays for actions.
 
 ### Tabs and segments
 Terminal and document tabs in the titlebar are plain buttons with an SF Symbol and a label; a dirty document shows a 5pt Unsaved Peach dot.

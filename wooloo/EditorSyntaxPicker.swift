@@ -1,6 +1,7 @@
 import SwiftUI
 
 struct EditorSyntaxPicker: View {
+    @Environment(\.woolooTypography) private var typography
     let detected: EditorSyntax
     let path: String
     @Binding var selection: String?
@@ -24,7 +25,7 @@ struct EditorSyntaxPicker: View {
         } label: {
             HStack(spacing: 4) {
                 Text(selected?.name ?? "Auto: \(detected.name)")
-                Image(systemName: "chevron.down").font(.system(size: 8, weight: .semibold))
+                Image(systemName: "chevron.down").font(.system(size: typography.tiny, weight: .semibold))
             }
         }
         .buttonStyle(.plain)

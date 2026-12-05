@@ -136,16 +136,17 @@ struct SidebarSectionToggle: View {
         Button {
             collapsed.toggle()
         } label: {
-            HStack(spacing: 8) {
+            // Chevron leading, like GITHUB, CREW STATUS and the session rows.
+            HStack(spacing: 7) {
+                Image(systemName: collapsed ? "chevron.right" : "chevron.down")
+                    .font(.system(size: typography.tiny, weight: .semibold))
+                    .accessibilityHidden(true)
                 Text(title)
                     .font(.system(size: typography.secondary, weight: .semibold))
                     .tracking(0.7)
                 Image(systemName: systemImage)
                     .font(.system(size: typography.secondary))
                 Spacer(minLength: 0)
-                Image(systemName: collapsed ? "chevron.right" : "chevron.down")
-                    .font(.system(size: typography.caption, weight: .semibold))
-                    .frame(width: 23)
             }
             .foregroundStyle(.secondary)
             .padding(.leading, 8)
@@ -153,6 +154,7 @@ struct SidebarSectionToggle: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .accessibilityValue(collapsed ? "Collapsed" : "Expanded")
         .help(collapsed ? "Show \(help)" : "Hide \(help)")
     }
 }

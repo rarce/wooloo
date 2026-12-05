@@ -198,6 +198,10 @@ private struct AgentQuotaList: View {
                 else { collapsedProviders.insert(provider) }
             } label: {
                 HStack(spacing: 7) {
+                    Image(systemName: isCollapsed ? "chevron.right" : "chevron.down")
+                        .font(.system(size: typography.tiny, weight: .semibold))
+                        .foregroundStyle(.secondary)
+                        .accessibilityHidden(true)
                     Circle()
                         .fill(state.failure == nil ? theme.success : state.quota == nil ? theme.error : theme.warning)
                         .frame(width: 6, height: 6)
@@ -221,10 +225,6 @@ private struct AgentQuotaList: View {
                                 .lineLimit(1)
                         }
                     }
-                    Image(systemName: isCollapsed ? "chevron.right" : "chevron.down")
-                        .font(.system(size: typography.caption, weight: .semibold))
-                        .foregroundStyle(.secondary)
-                        .accessibilityHidden(true)
                 }
                 .frame(minHeight: typography.metric(20))
                 .contentShape(Rectangle())
