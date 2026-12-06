@@ -615,6 +615,7 @@ struct WorkspaceBrowserView: View {
                     Text(change.statusLabel)
                         .font(.system(size: typography.caption, weight: .semibold))
                         .foregroundStyle(statusColor(change.kind))
+                        .accessibilityHidden(true)
                 } else if let kind {
                     Circle()
                         .fill(statusColor(kind).opacity(0.8))
@@ -655,7 +656,7 @@ struct WorkspaceBrowserView: View {
                 delegate: ExplorerDropDelegate(row: node.path, folder: dropFolder, location: location, model: model))
         .help((node.symbolicLink.flatMap { $0.target.isEmpty ? nil : node.path + " → " + $0.target } ?? node.path)
               + (isIgnored ? " (ignored by Git)" : ""))
-        .accessibilityValue(node.isDirectory ? (isExpanded ? "Expanded" : "Collapsed") : "File")
+        .accessibilityValue(treeRowValue(node, isExpanded: isExpanded, kind: kind, isIgnored: isIgnored))
         .contextMenu {
             let targets = model.menuTargets(node.path, in: location)
             if targets.count > 1 {
@@ -904,6 +905,16 @@ struct WorkspaceBrowserView: View {
         if location.isLocal {
             Button("Reveal in Finder", systemImage: "folder") { AppActions.reveal(location.absolutePath(path)) }
         }
+    }
+
+    /// What VoiceOver says after a row's name: folder state or "File", then the Git status the
+    /// row shows only as a color or a letter.
+    private func treeRowValue(_ node: WorkspaceTreeNode, isExpanded: Bool,
+                              kind: WorkspaceFileChange.Kind?, isIgnored: Bool) -> String {
+        var parts = [node.isDirectory ? (isExpanded ? "Expanded" : "Collapsed") : "File"]
+        if let kind { parts.append(node.isDirectory ? "Contains changes" : kind.spokenName) }
+        if isIgnored { parts.append("Ignored by Git") }
+        return parts.joined(separator: ", ")
     }
 
     /// A checkbox that stages the file or everything under the folder, or unstages it when all of it is staged.
