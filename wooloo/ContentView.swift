@@ -738,9 +738,16 @@ private struct DestinationContentView: View {
             // The panel counts as shown whatever it shows, the live surface or not: a herdr-core
             // presentation attaches no terminal while it is hidden, so tying this to the live
             // surface left a connection returned to without surface and terminals for good.
-            ZStack { terminalsPanel }
-                .onAppear { herdr.isTerminalPanelVisible = true }
-                .onDisappear { herdr.isTerminalPanelVisible = false }
+            // It also measures the terminals before the first surface, so they attach at the
+            // panel's current size rather than the one they had when the window left them.
+            GeometryReader { geometry in
+                ZStack { terminalsPanel }
+                    .frame(width: geometry.size.width, height: geometry.size.height)
+                    .onAppear { resizeSurface(to: geometry.size) }
+                    .onChange(of: geometry.size) { _, size in resizeSurface(to: size) }
+            }
+            .onAppear { herdr.isTerminalPanelVisible = true }
+            .onDisappear { herdr.isTerminalPanelVisible = false }
         case .search, .document:
             VStack(spacing: 0) {
                 if panel != .main {
@@ -791,8 +798,6 @@ private struct DestinationContentView: View {
                                                    toRow: endRow, column: endColumn)
                     }
                 )
-                .onAppear { resizeSurface(to: geometry.size) }
-                .onChange(of: geometry.size) { _, size in resizeSurface(to: size) }
             }
             .overlay(alignment: .bottomLeading) {
                 if let error = herdr.inputError { Text(error).padding(8).background(theme.contentBackground) }

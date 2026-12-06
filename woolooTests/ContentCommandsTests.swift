@@ -46,6 +46,28 @@ final class ContentCommandsTests: XCTestCase {
         await waitUntil("file contexts received") { herdr.snapshot?.workspaces.first?.workspaceID == locations.first?.workspaceID }
     }
 
+    /// A window returning to a connection has no live surface yet, and a herdr-core
+    /// presentation attaches no terminal while the panel counts as hidden. The panel must count
+    /// as shown, and report its size, before the first surface, or neither ever comes (wooloo
+    /// 0.3.28 after switching to another connection and back).
+    func testTerminalPanelCountsAsShownAndSizedBeforeTheFirstSurface() async throws {
+        await connect()
+        herdr.isTerminalPanelVisible = false
+        // The size the window had when it left this connection, wider than this window's panel.
+        herdr.resizeSurface(cols: 400, rows: 100, cellWidth: 8, cellHeight: 16)
+        let host = NSHostingView(rootView: ContentView(herdr: herdr, documents: documents, window: window, search: search))
+        let nativeWindow = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1000, height: 650), styleMask: .borderless,
+                                    backing: .buffered, defer: false)
+        nativeWindow.isReleasedWhenClosed = false
+        nativeWindow.contentView = host
+        nativeWindow.orderFront(nil)
+        defer { nativeWindow.close() }
+        host.layoutSubtreeIfNeeded()
+        await waitUntil("panel shown without a surface") { herdr.isTerminalPanelVisible }
+        XCTAssertNil(herdr.surfaceLayout, "No live surface: the panel shows the pane text")
+        await waitUntil("panel measured without a surface") { herdr.surfaceCols < 400 }
+    }
+
     func testHiddenSidebarTracksSpaceAndRootAndKeepsOtherWindowsIndependent() async throws {
         let other = try sandbox.repository("other", files: ["a.txt": "other\n"])
         await connect()

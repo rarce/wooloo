@@ -27,6 +27,9 @@ Measure every change with `scripts/terminal-bench.sh` and `scripts/terminal-e2e.
 
 The [herdr-core migration status](docs/herdr-core.md#migration-status) tracks desktop validation, window attachment gaps and the Herdroid migration.
 
+- [ ] Make the terminal panel the only writer of `HerdrStore.isTerminalPanelVisible`. `transitionToTerminal()` (`ContentView`) also sets it to `true`; if the main panel then still shows a document or Search, no `onDisappear` follows, and a herdr-core presentation attaches and focuses terminals nobody sees.
+- [ ] Count visible terminal panels per store instead of one `Bool`, if a store can be the active destination of two windows (for example one from `HerdrMetadataPool`). Then a window that puts a document in its main panel would mark the store hidden for the other window too, and that window's herdr-core terminals would detach and take no input.
+
 ## Testing
 
 - [ ] Check by hand in the app, against an isolated Herdr session, what PRs #27–#33 and #36 changed but could not drive here (no Accessibility permission): ⌃⌘G and ⌥⌘↑/↓ over CJK, emoji and tabs; the find bar's ⌘G with ⌘U; View > Wrap Lines and its checkmark; the scroll position after a tab switch or relaunch, wrapped and not; resizing, a sidebar and Markdown's split view with wrapping on; a 2 MB minified file with wrapping on; a font or line height change, also with a wrapped document scrolled into a long line (#36); the explorer's "Showing the first N files found" hint on a large remote folder outside Git.

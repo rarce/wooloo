@@ -712,7 +712,7 @@ final class HerdrStore: ObservableObject {
     /// confirms the popup closed. The JSON pane fallback cannot address a popup.
     private var popupBlocksPaneInput = false
     private var inputTask: Task<Void, Never>?
-    private var surfaceCols = 80
+    private(set) var surfaceCols = 80
     private var surfaceRows = 24
     private var cellWidth = 8
     private var cellHeight = 16
