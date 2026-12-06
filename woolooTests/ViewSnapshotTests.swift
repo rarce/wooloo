@@ -1124,6 +1124,7 @@ final class ViewSnapshotTests: XCTestCase {
     /// host stats. `documents` opens editor tabs at the selected Space's location beforehand.
     private func renderMainWindow(size: NSSize = NSSize(width: 1280, height: 800),
                                   documents: ((WorkspaceFileLocation) -> WorkspaceDocumentStore)? = nil,
+                                  liveSurface: Bool = true, configure: (HerdrStore) -> Void = { _ in },
                                   ready: @escaping () -> Bool = { true }) throws -> NSBitmapImageRep {
         let (sandbox, repo) = try snapshotRepository()
         defer { sandbox.tearDown() }
@@ -1188,10 +1189,11 @@ final class ViewSnapshotTests: XCTestCase {
         // The terminal area of the window with both sidebars at their default widths.
         let columns = Int((size.width - 206 - 244 - 2 - 20) / TerminalPaneView.cellWidth)
         let lines = Int((size.height - 35 - 31 - 2 - 18) / TerminalPaneView.cellHeight)
-        let endpoint = try FakeSurfaceEndpoint(path: store.clientSocketPath,
-                                               afterHello: [Self.terminalFrame(width: columns, height: lines)])
-        defer { endpoint.stop() }
+        let endpoint = try liveSurface ? FakeSurfaceEndpoint(path: store.clientSocketPath,
+                                                             afterHello: [Self.terminalFrame(width: columns, height: lines)]) : nil
+        defer { endpoint?.stop() }
         defer { store.stop() }
+        configure(store)
 
         let decoded = try JSONDecoder().decode(HerdrSnapshot.self, from: JSONSerialization.data(withJSONObject: snapshot))
         let location = try XCTUnwrap(WorkspaceFiles.location(snapshot: decoded, workspaceID: "w1",
@@ -1202,7 +1204,7 @@ final class ViewSnapshotTests: XCTestCase {
         let bitmap = render(window, size: size, settle: 5) {
             guard let host = rendered else { return false }
             hideCarets(in: host)
-            return store.isConnected && store.surfaceLayout?.paneIDs.count == 2
+            return store.isConnected && (!liveSurface || store.surfaceLayout?.paneIDs.count == 2)
                 && !containsProgressIndicator(host) && ready()
         }
         XCTAssertEqual(store.selectedTabID, "w1:t1")
@@ -1260,6 +1262,20 @@ final class ViewSnapshotTests: XCTestCase {
         }, ready: { [unowned self] in highlightedEditor() != nil })
         try assertSnapshot(bitmap, named: "main-window-editor")
         try skipIfRecorded()
+    }
+
+    /// A window returning to a connection has no live surface yet, and a herdr-core
+    /// presentation attaches no terminal while the panel counts as hidden. The panel must count
+    /// as shown before the first surface, or neither ever comes (wooloo 0.3.28 after switching
+    /// to another connection and back).
+    func testTerminalPanelCountsAsShownBeforeTheFirstSurface() throws {
+        var shown: HerdrStore?
+        _ = try renderMainWindow(liveSurface: false, configure: { store in
+            store.isTerminalPanelVisible = false
+            shown = store
+        }, ready: { shown?.isTerminalPanelVisible == true })
+        XCTAssertEqual(shown?.isTerminalPanelVisible, true)
+        XCTAssertNil(shown?.surfaceLayout, "No live surface: the panel shows the pane text")
     }
 
     /// The editing window at the narrowest width ContentView allows, with both sidebars open.
