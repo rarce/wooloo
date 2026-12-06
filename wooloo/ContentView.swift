@@ -1315,8 +1315,9 @@ private struct DestinationContentView: View {
             .padding(.horizontal, 10)
             .frame(height: typography.metric(26))
             .background(barBackground)
-            .contentShape(Rectangle())
-            .onTapGesture { herdr.selectedPaneID = pane.id }
+            .pickerRow(selected: herdr.selectedPaneID == pane.id) { herdr.selectedPaneID = pane.id }
+            .accessibilityLabel("Pane \(pane.id)")
+            .accessibilityValue([herdr.inputError, pane.cwd].compactMap { $0 }.joined(separator: ", "))
             .contextMenu {
                 Button("Split Right", systemImage: "rectangle.split.2x1") {
                     herdr.selectedPaneID = pane.id

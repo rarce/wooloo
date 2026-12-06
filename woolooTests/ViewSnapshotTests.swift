@@ -1122,7 +1122,8 @@ final class ViewSnapshotTests: XCTestCase {
     /// snapshot repository and its worktree, agents in four states, a tab split between a shell
     /// and an agent from the binary client endpoint, the explorer and repository panel, and fixed
     /// host stats. `documents` opens editor tabs at the selected Space's location beforehand.
-    private func renderMainWindow(documents: ((WorkspaceFileLocation) -> WorkspaceDocumentStore)? = nil,
+    private func renderMainWindow(size: NSSize = NSSize(width: 1280, height: 800),
+                                  documents: ((WorkspaceFileLocation) -> WorkspaceDocumentStore)? = nil,
                                   ready: @escaping () -> Bool = { true }) throws -> NSBitmapImageRep {
         let (sandbox, repo) = try snapshotRepository()
         defer { sandbox.tearDown() }
@@ -1184,9 +1185,9 @@ final class ViewSnapshotTests: XCTestCase {
             }
         }
         defer { server.stop() }
-        // The terminal area of a 1280-point window with both sidebars at their default widths.
-        let columns = Int((1280 - 206 - 244 - 2 - 20) / TerminalPaneView.cellWidth)
-        let lines = Int((800 - 35 - 31 - 2 - 18) / TerminalPaneView.cellHeight)
+        // The terminal area of the window with both sidebars at their default widths.
+        let columns = Int((size.width - 206 - 244 - 2 - 20) / TerminalPaneView.cellWidth)
+        let lines = Int((size.height - 35 - 31 - 2 - 18) / TerminalPaneView.cellHeight)
         let endpoint = try FakeSurfaceEndpoint(path: store.clientSocketPath,
                                                afterHello: [Self.terminalFrame(width: columns, height: lines)])
         defer { endpoint.stop() }
@@ -1198,7 +1199,7 @@ final class ViewSnapshotTests: XCTestCase {
         let window = ContentView(herdr: store, documents: documents?(location))
             // Offscreen windows are never key; the HOST section samples only in an active window.
             .environment(\.controlActiveState, .key)
-        let bitmap = render(window, size: NSSize(width: 1280, height: 800), settle: 5) {
+        let bitmap = render(window, size: size, settle: 5) {
             guard let host = rendered else { return false }
             hideCarets(in: host)
             return store.isConnected && store.surfaceLayout?.paneIDs.count == 2
@@ -1258,6 +1259,19 @@ final class ViewSnapshotTests: XCTestCase {
             return documents
         }, ready: { [unowned self] in highlightedEditor() != nil })
         try assertSnapshot(bitmap, named: "main-window-editor")
+        try skipIfRecorded()
+    }
+
+    /// The editing window at the narrowest width ContentView allows, with both sidebars open.
+    func testMainWindowAtMinimumWidth() throws {
+        try skipWithoutTerminalFont()
+        let bitmap = try renderMainWindow(size: NSSize(width: 850, height: 480), documents: { location in
+            let documents = WorkspaceDocumentStore()
+            documents.open(.file, path: "README.md", at: location)
+            documents.open(.file, path: "Sources/App/Greeting.swift", at: location)
+            return documents
+        }, ready: { [unowned self] in highlightedEditor() != nil })
+        try assertSnapshot(bitmap, named: "main-window-narrow")
         try skipIfRecorded()
     }
 }

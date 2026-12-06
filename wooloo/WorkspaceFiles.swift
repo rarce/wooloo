@@ -109,6 +109,18 @@ struct WorkspaceFileChange: Identifiable {
             }
         }
 
+        /// The status as VoiceOver says it, where the list shows a letter or a color.
+        var spokenName: String {
+            switch self {
+            case .modified: return "Modified"
+            case .untracked: return "Untracked"
+            case .added: return "Added"
+            case .deleted: return "Deleted"
+            case .renamed: return "Renamed"
+            case .conflicted: return "Conflicted"
+            }
+        }
+
         /// Which change colors a folder holding several: conflicts, then deletions, then
         /// modifications, then new files, as in Zed.
         var folderPriority: Int {
