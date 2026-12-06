@@ -853,6 +853,8 @@ struct WorkspaceDocumentView: View {
                     }
                 } label: { Image(systemName: "ellipsis.circle") }
                 .menuStyle(.borderlessButton).fixedSize()
+                .help("Encoding, line endings and editing options")
+                .accessibilityLabel("Editor Options")
             } else if showsSource {
                 indentationMenu
                 Button { wrapsLines.toggle() } label: {

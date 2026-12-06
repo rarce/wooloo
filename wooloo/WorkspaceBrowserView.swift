@@ -923,6 +923,8 @@ struct WorkspaceBrowserView: View {
         .buttonStyle(.plain)
         .padding(.trailing, 6)
         .help(state == .all ? "Unstage \(name)" : "Stage \(name)")
+        .accessibilityLabel("Stage \(name)")
+        .accessibilityValue(state == .all ? "Staged" : (state == .partial ? "Partially staged" : "Not staged"))
     }
 
     // MARK: File operations

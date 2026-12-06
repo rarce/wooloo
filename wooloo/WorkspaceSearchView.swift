@@ -552,6 +552,9 @@ struct WorkspaceSearchView: View {
             model.activeMatch = index
         }
         .help(line.matches.isEmpty ? "" : "Double-click to open at this match")
+        .accessibilityElement(children: .combine)
+        .accessibilityAddTraits(isActiveLine ? [.isButton, .isSelected] : .isButton)
+        .accessibilityAction { open(line, file: file, occurrence: activeOccurrence ?? 0) }
     }
 
     private func open(_ line: WorkspaceSearchLine, file: WorkspaceSearchFile, occurrence: Int) {
