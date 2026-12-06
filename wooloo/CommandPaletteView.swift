@@ -60,8 +60,7 @@ private struct CommandPalettePanel: View {
                 LazyVStack(spacing: 0) {
                     ForEach(Array(model.results.enumerated()), id: \.element.item.action) { index, match in
                         row(match, selected: index == model.selection)
-                            .contentShape(Rectangle())
-                            .onTapGesture {
+                            .pickerRow(selected: index == model.selection) {
                                 model.selection = index
                                 onRun()
                             }

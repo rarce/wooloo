@@ -95,8 +95,7 @@ private struct QuickOpenPanel: View {
                     ForEach(Array(model.symbolResults.enumerated()), id: \.element.symbol.symbol.id) { index, match in
                         symbolRow(match, selected: index == model.selection)
                             .id(Self.symbolRowID(match))
-                            .contentShape(Rectangle())
-                            .onTapGesture {
+                            .pickerRow(selected: index == model.selection) {
                                 model.selection = index
                                 onOpen()
                             }
@@ -104,16 +103,14 @@ private struct QuickOpenPanel: View {
                     ForEach(Array(model.workspaceSymbolResults.enumerated()), id: \.element.item.id) { index, match in
                         workspaceSymbolRow(match, selected: index == model.selection)
                             .id(Self.workspaceSymbolRowID(match))
-                            .contentShape(Rectangle())
-                            .onTapGesture {
+                            .pickerRow(selected: index == model.selection) {
                                 model.selection = index
                                 onOpen()
                             }
                     }
                     ForEach(Array(model.results.enumerated()), id: \.element.path) { index, match in
                         row(match, selected: index == model.selection)
-                            .contentShape(Rectangle())
-                            .onTapGesture {
+                            .pickerRow(selected: index == model.selection) {
                                 model.selection = index
                                 onOpen()
                             }
@@ -121,8 +118,7 @@ private struct QuickOpenPanel: View {
                     if let path = model.createPath {
                         createRow(path, selected: model.selectedCreatePath != nil)
                             .id(Self.createRowID)
-                            .contentShape(Rectangle())
-                            .onTapGesture {
+                            .pickerRow(selected: model.selectedCreatePath != nil) {
                                 model.selection = model.results.count
                                 onOpen()
                             }

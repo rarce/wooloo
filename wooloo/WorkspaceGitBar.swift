@@ -112,6 +112,7 @@ struct WorkspaceGitBar: View {
                 }
                 .buttonStyle(.plain)
                 .help(expandsEditor ? "Shrink message editor" : "Expand message editor")
+                .accessibilityLabel(expandsEditor ? "Shrink Message Editor" : "Expand Message Editor")
             }
             .frame(height: expandsEditor ? 220 : 84)
 
@@ -673,8 +674,7 @@ struct WorkspaceBranchPickerPanel: View {
                 LazyVStack(spacing: 0) {
                     ForEach(Array(rows.enumerated()), id: \.element.id) { index, row in
                         rowView(row, selected: index == selection)
-                            .contentShape(Rectangle())
-                            .onTapGesture {
+                            .pickerRow(selected: index == selection) {
                                 selection = index
                                 submit(rows)
                             }

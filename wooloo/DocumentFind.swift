@@ -12,6 +12,18 @@ enum SpokenName {
     }
 }
 
+extension View {
+    /// A picker row chosen by click or Return: one VoiceOver button that says whether it is the
+    /// highlighted row and runs `action` when pressed, since a tap gesture alone is not a button.
+    func pickerRow(selected: Bool, action: @escaping () -> Void) -> some View {
+        contentShape(Rectangle())
+            .onTapGesture(perform: action)
+            .accessibilityElement(children: .combine)
+            .accessibilityAddTraits(selected ? [.isButton, .isSelected] : .isButton)
+            .accessibilityAction { action() }
+    }
+}
+
 /// A match in rendered Markdown: a range of one `Text` or `InlineCode` node.
 struct MarkdownFindMatch {
     let key: String
