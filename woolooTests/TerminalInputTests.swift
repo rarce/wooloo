@@ -417,6 +417,27 @@ final class TerminalMouseTests: XCTestCase {
         view.mouseUp(with: event(.leftMouseUp, end.0, end.1, flags: flags))
     }
 
+    /// herdr-core terminals pass for Ghostty, so Copy without a selection goes to the program,
+    /// as in Ghostty 1.2+; Codex then copies its own selection. Elsewhere it does nothing.
+    func testCopyWithoutASelectionSendsCommandCWhereTheTerminalForwardsIt() {
+        show(splitTextSurface())
+        var keys: [String] = []
+        view.sendKey = { key, _ in keys.append(key) }
+        let copy = NSMenuItem(title: "Copy", action: #selector(NSText.copy(_:)), keyEquivalent: "c")
+        XCTAssertFalse(view.validateUserInterfaceItem(copy))
+        XCTAssertNil(copied())
+        XCTAssertEqual(keys, [])
+
+        view.forwardsCopyShortcut = true
+        XCTAssertTrue(view.validateUserInterfaceItem(copy))
+        XCTAssertNil(copied(), "The program copies, not wooloo")
+        XCTAssertEqual(keys, ["cmd+c"])
+
+        drag(from: (0, 0), to: (6, 1))
+        XCTAssertEqual(copied(), "left 0\nleft 1", "A selection of wooloo's own is copied as before")
+        XCTAssertEqual(keys, ["cmd+c"])
+    }
+
     func testCopyPutsTheSelectionOnTheClipboardWithoutTrailingBlanks() {
         show(splitTextSurface())
         drag(from: (0, 0), to: (6, 1))

@@ -796,7 +796,8 @@ private struct DestinationContentView: View {
                         herdr.selectedTerminalText(in: paneID, generation: generation,
                                                    fromRow: startRow, column: startColumn,
                                                    toRow: endRow, column: endColumn)
-                    }
+                    },
+                    forwardsCopyShortcut: herdr.backendKind == .core
                 )
             }
             .overlay(alignment: .bottomLeading) {

@@ -133,6 +133,10 @@ public final class VTTerminal {
     public var onReply: ((Data) -> Void)?
     /// The title the program set.
     public var onTitle: ((String) -> Void)?
+    /// Text the program put on the system clipboard (OSC 52, OSC 1337 Copy or OSC 5522), at
+    /// most `maximumClipboardBytes`. Without it the terminal refuses clipboard writes.
+    public var onClipboard: ((String) -> Void)?
+    public static let maximumClipboardBytes = 1024 * 1024
 
     public private(set) var cols: Int
     public private(set) var rows: Int
@@ -171,6 +175,20 @@ public final class VTTerminal {
         }
         _ = ghostty_terminal_set(terminal, GHOSTTY_TERMINAL_OPT_TITLE_CHANGED,
                                  unsafeBitCast(titleChanged, to: UnsafeRawPointer.self))
+        let clipboardWrite: GhosttyTerminalClipboardWriteFn = { _, userdata, write in
+            guard let write else { return }
+            var reply = GhosttyClipboardWriteReply()
+            reply.size = MemoryLayout<GhosttyClipboardWriteReply>.size
+            reply.result = GHOSTTY_CLIPBOARD_WRITE_RESULT_UNSUPPORTED
+            defer { write.pointee.reply?(write, &reply) }
+            guard let userdata else { return }
+            let owner = Unmanaged<VTTerminal>.fromOpaque(userdata).takeUnretainedValue()
+            guard let text = VTTerminal.clipboardText(write.pointee), let onClipboard = owner.onClipboard else { return }
+            onClipboard(text)
+            reply.result = GHOSTTY_CLIPBOARD_WRITE_RESULT_SUCCESS
+        }
+        _ = ghostty_terminal_set(terminal, GHOSTTY_TERMINAL_OPT_CLIPBOARD_WRITE,
+                                 unsafeBitCast(clipboardWrite, to: UnsafeRawPointer.self))
     }
 
     deinit {
@@ -848,6 +866,17 @@ public final class VTTerminal {
             ghostty_focus_encode(gained ? GHOSTTY_FOCUS_GAINED : GHOSTTY_FOCUS_LOST, out.baseAddress, out.count, &written)
         }
         return result == GHOSTTY_SUCCESS ? Data(output.prefix(written)) : Data()
+    }
+
+    /// The plain text of a write to the standard clipboard; nil for another destination, a clear,
+    /// no text representation, or text that is not UTF-8 or is over the limit.
+    static func clipboardText(_ write: GhosttyClipboardWrite) -> String? {
+        guard write.location == GHOSTTY_CLIPBOARD_LOCATION_STANDARD, let contents = write.contents else { return nil }
+        let representations = UnsafeBufferPointer(start: contents, count: write.contents_len)
+        let plain = representations.first { $0.mime.string.lowercased().hasPrefix("text/plain") }
+        guard let data = plain?.data, data.len <= maximumClipboardBytes else { return nil }
+        guard let ptr = data.ptr, data.len > 0 else { return "" }
+        return String(bytes: UnsafeBufferPointer(start: ptr, count: data.len), encoding: .utf8)
     }
 
     /// Splits `ctrl+alt+x` into a key, modifiers and the text the key types.

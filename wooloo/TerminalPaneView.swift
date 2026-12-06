@@ -245,6 +245,9 @@ struct TerminalPaneView: NSViewRepresentable {
     var openFileLink: ((TerminalFileReference, String, WorkspaceTerminalPath) -> Void)? = nil
     /// Reads plain text from a pane's client scrollback (start inclusive, end column exclusive).
     var readSelectedText: ((String, UInt64, Int, Int, Int, Int) -> String?)? = nil
+    /// Copy without a selection sends ⌘C to the program. herdr-core terminals tell programs
+    /// they run in Ghostty, which does this, so Codex leaves the copying to ⌘C there.
+    var forwardsCopyShortcut = false
 
     func makeNSView(context: Context) -> NSScrollView {
         let scrollView = NSScrollView()
@@ -276,6 +279,7 @@ struct TerminalPaneView: NSViewRepresentable {
         view.fileLinks = fileLinks
         view.openFileLink = openFileLink
         view.readSelectedText = readSelectedText
+        view.forwardsCopyShortcut = forwardsCopyShortcut
         view.onPresentSurface = onPresentSurface
         view.sendPopupInput = sendPopupInput
         view.closePopup = closePopup
@@ -330,6 +334,7 @@ struct TerminalPaneView: NSViewRepresentable {
         view.fileLinks = fileLinks
         view.openFileLink = openFileLink
         view.readSelectedText = readSelectedText
+        view.forwardsCopyShortcut = forwardsCopyShortcut
         view.onPresentSurface = onPresentSurface
         view.sendPopupInput = sendPopupInput
         view.closePopup = closePopup
@@ -1209,6 +1214,8 @@ final class HerdrTerminalTextView: NSTextView {
     var selectPane: ((String) -> Void)?
     var paneID = ""
     /// Where Copy writes and Paste reads; tests use their own so they leave the clipboard alone.
+    /// See `TerminalPaneView.forwardsCopyShortcut`.
+    var forwardsCopyShortcut = false
     var pasteboard = NSPasteboard.general
     var shortcutMap = HerdrShortcutMap(document: HerdrConfigDocument(text: ""))
     var onShortcut: ((String) -> Void)?
@@ -1954,6 +1961,11 @@ final class HerdrTerminalTextView: NSTextView {
     }
 
     override func copy(_ sender: Any?) {
+        if terminalGrid != nil, !hasCellSelection, forwardsCopyShortcut {
+            // As in Ghostty: the program gets ⌘C, encoded only under the kitty keyboard protocol.
+            if !popupInput(.key("cmd+c")) { sendKey?("cmd+c", paneID) }
+            return
+        }
         if terminalGrid != nil {
             // The text captured when the selection was made, not what the screen shows now.
             selectedSnapshot = selectedSnapshot ?? selectedCellText()
@@ -1970,7 +1982,7 @@ final class HerdrTerminalTextView: NSTextView {
 
     /// The grid selection is not a TextKit range, so NSTextView alone would disable Copy.
     override func validateUserInterfaceItem(_ item: NSValidatedUserInterfaceItem) -> Bool {
-        if item.action == #selector(copy(_:)), terminalGrid != nil { return hasCellSelection }
+        if item.action == #selector(copy(_:)), terminalGrid != nil { return hasCellSelection || forwardsCopyShortcut }
         // NSTextView would check the general pasteboard, not the one Paste reads.
         if item.action == #selector(paste(_:)) { return pasteboard.string(forType: .string) != nil }
         return super.validateUserInterfaceItem(item)
