@@ -603,6 +603,7 @@ struct WorkspaceDocumentView: View {
                 }
                 .toggleStyle(.button)
                 .help("Show the preview as a white document page instead of in the theme's colors")
+                .accessibilityLabel("Document Page Style")
             }
         }
         if document.diffPatches.count > 1 {

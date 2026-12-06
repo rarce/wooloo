@@ -158,6 +158,8 @@ struct RemoteAccessIndicator: View {
             }
             .buttonStyle(.plain)
             .help(help)
+            .accessibilityLabel("Remote Access")
+            .accessibilityValue(help)
         }
     }
 

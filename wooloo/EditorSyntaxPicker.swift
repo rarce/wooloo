@@ -110,6 +110,7 @@ struct EditorSyntaxPicker: View {
                                     associationsJSON = SyntaxAssociation.encode(associations.filter { $0.id != rule.id })
                                 } label: { Image(systemName: "trash") }
                                 .help("Remove association for \(rule.pattern)")
+                                .accessibilityLabel("Remove Association for \(rule.pattern)")
                             }
                         }
                         if associations.isEmpty { Text("No custom associations").foregroundStyle(.secondary) }

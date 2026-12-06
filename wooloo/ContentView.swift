@@ -656,6 +656,8 @@ private struct DestinationContentView: View {
             }
             .buttonStyle(.plain)
             .help(window.showsSidebar ? "Hide sidebar" : "Show sidebar")
+            .accessibilityLabel("Sidebar")
+            .accessibilityValue(window.showsSidebar ? "Shown" : "Hidden")
             Text(destinations.canAccessActiveDestination ? "\(herdr.machine?.label ?? "Local") · \(herdr.sessionName)" : "No active connection")
                 .lineLimit(1)
                 .help(herdr.machine?.target ?? "This Mac")
