@@ -96,6 +96,8 @@ final class CoreTerminalPresentation: TerminalPresentation, @unchecked Sendable 
     private var probePromoted = false
     #endif
     private var isTerminalPanelVisible = true
+    /// Clipboard writes from the programs this window types into, set by `run`.
+    private var onClipboard: ((String) -> Void)?
     private var pendingDrainClosed: [(attachment: Attachment, discardAt: TimeInterval)] = []
     private func retire(_ attachment: Attachment) {
         pendingDrainClosed.append((attachment, ProcessInfo.processInfo.systemUptime + 0.5))
@@ -213,6 +215,7 @@ final class CoreTerminalPresentation: TerminalPresentation, @unchecked Sendable 
             self.rows = max(rows, 1)
             self.cellWidth = max(cellWidth, 1)
             self.cellHeight = max(cellHeight, 1)
+            self.onClipboard = onClipboard
             return !cancelled
         }
         guard proceed else { connection.close(); return }
@@ -220,6 +223,7 @@ final class CoreTerminalPresentation: TerminalPresentation, @unchecked Sendable 
             connection.close()
             lock.withLock {
                 self.connection = nil
+                self.onClipboard = nil
                 for attachment in attachments.values where !attachment.inbox.isEmpty { attachment.writePTY(attachment.inbox) }
                 for entry in pendingDrainClosed where !entry.attachment.inbox.isEmpty { entry.attachment.writePTY(entry.attachment.inbox) }
                 invalidateTree()
@@ -422,6 +426,12 @@ final class CoreTerminalPresentation: TerminalPresentation, @unchecked Sendable 
         return shown
     }
 
+    /// Called while the emulator parses output, under `lock`; an attach that was not installed
+    /// parses without it, so it has no clipboard.
+    private func copyToClipboard(_ text: String) {
+        onClipboard?(text)
+    }
+
     func sendInput(_ event: HerdrInputEvent, to paneID: String) -> Bool {
         // `accepted`: the pane is attached and took the event, even when it has nothing to send,
         // such as a drag the program's mouse mode does not report.
@@ -440,6 +450,13 @@ final class CoreTerminalPresentation: TerminalPresentation, @unchecked Sendable 
                 return (nil, nil, nil, nil, true, true, lockEnd)
             }
             guard !attachment.initialPaintAborted else { return (nil, nil, nil, nil, false, false, lockEnd) }
+            // ⌘C without a selection encodes only under the kitty keyboard protocol, as in
+            // Ghostty. Without it the program gets nothing: the key neither waits for nor starts
+            // an active attach, and the screen stays where it is.
+            if case .key(let name) = event, name.hasPrefix("cmd+"), attachment.initialModesReady,
+               attachment.emulator.encodeKey(name)?.isEmpty != false {
+                return (nil, nil, nil, nil, true, false, lockEnd)
+            }
             if event.isTyped && (attachment.observing || !attachment.initialModesReady || windowFocused != true ||
                 !isTerminalPanelVisible || tab?.id != wantedTab || attachment.barrierSeq > lastEventSeq ||
                 pendingInputByPane[paneID]?.isEmpty == false) {
@@ -506,7 +523,8 @@ final class CoreTerminalPresentation: TerminalPresentation, @unchecked Sendable 
                 return deliver(input.bytes, accepted: true, redraw: input.scrolled)
             case .text(let text): bytes = Data(text.utf8)
             case .paste(let text): bytes = emulator.encodePaste(text)
-            case .key(let name): bytes = emulator.encodeKey(name)
+            case .key(let name):
+                bytes = emulator.encodeKey(name)
             }
             if attachment.observing {
                 TerminalPipelineMetrics.shared?.record("core-promotion")
@@ -984,6 +1002,9 @@ final class CoreTerminalPresentation: TerminalPresentation, @unchecked Sendable 
                 guard let channelGeneration else { return }
                 try? connection?.send(CoreFrame(channel: channel, kind: automatic ? .automaticInput : .data, payload: reply), ifActiveGeneration: channelGeneration)
             }
+            // A program copies through the terminal (OSC 52), as Codex does with Copy on select.
+            // Only the active viewer copies: an observer is a window in the background.
+            emulator.onClipboard = { [weak self] text in self?.copyToClipboard(text) }
         }
         // Without RESIZE frames confirmed by both sides, an observer follows `size` events.
         let followsSizeEvents = observe && !(offersResizes && result.resizeNotifications == true)
@@ -1011,6 +1032,7 @@ final class CoreTerminalPresentation: TerminalPresentation, @unchecked Sendable 
         }
         report(installed ? "ok" : "discarded", channel: channel, cols: installed ? cols : 0, rows: installed ? rows : 0)
         guard installed else {
+            emulator.onClipboard = nil
             let dropped = connection.discard(channel: channel)
             if !dropped.isEmpty {
                 emulator.write(dropped)

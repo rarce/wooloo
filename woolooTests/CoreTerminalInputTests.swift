@@ -199,6 +199,43 @@ final class CoreTerminalInputTests: XCTestCase {
         try await worker.value
     }
 
+    /// Codex's Copy on select writes OSC 52; the window that types into the terminal copies it,
+    /// a window that only observes it does not.
+    @MainActor
+    func testActiveViewerCopiesWhatTheProgramWritesToTheClipboard() async throws {
+        for focused in [false, true] {
+            let core = FakeCore()
+            core.terminals = [CoreTerminal(address: "t1")]
+            let backend = CoreSessionBackend(target: .local(hc: "/fake/hc", session: "clipboard"),
+                                             makeTransport: { _ in core.connect() })
+            let presentation = CoreTerminalPresentation(backend: backend)
+            presentation.updateHost(theme: WoolooTheme.named(WoolooTheme.fallbackID)!, focused: focused)
+            presentation.focus(tabID: "tab-t1")
+            let copied = OSAllocatedUnfairLock(initialState: [String]())
+            let worker = Task.detached {
+                try presentation.run(cols: 80, rows: 24, cellWidth: 8, cellHeight: 16,
+                                     onReady: {}, onSurface: { _ in }, onAgents: nil,
+                                     onClipboard: { text in copied.withLock { $0.append(text) } })
+            }
+            defer { presentation.cancel() }
+            var channel: UInt32?
+            for _ in 0..<500 where channel == nil {
+                channel = core.lock.withLock { core.connections.first?.attachChannels.first }
+                if channel == nil { try await Task.sleep(nanoseconds: 10_000_000) }
+            }
+            let server = try XCTUnwrap(core.lock.withLock { core.connections.first })
+            let payload = "\u{1b}]52;c;\(Data("selected".utf8).base64EncodedString())\u{07}DONE"
+            server.send(Data(payload.utf8), on: try XCTUnwrap(channel))
+            for _ in 0..<500 where presentation.ptyByteCounts.drained < payload.utf8.count {
+                try await Task.sleep(nanoseconds: 10_000_000)
+            }
+            XCTAssertEqual(presentation.ptyByteCounts.drained, payload.utf8.count)
+            XCTAssertEqual(copied.withLock { $0 }, focused ? ["selected"] : [], focused ? "Active viewer" : "Observer")
+            presentation.cancel()
+            try await worker.value
+        }
+    }
+
     @MainActor
     func testSplitSiblingCannotSpendInputPriorityAndVTRepliesAreNotPaced() async throws {
         let core = FakeCore()
@@ -287,6 +324,44 @@ final class CoreTerminalInputTests: XCTestCase {
         XCTAssertEqual(emulator.encodeKey("ctrl+c"), Data([3]))
         emulator.write(Data("\u{1b}[>1u".utf8))
         XCTAssertEqual(text(emulator.encodeKey("ctrl+c")), "\u{1b}[99;5u")
+    }
+
+    /// As in Ghostty: ⌘C reaches a program only under the kitty keyboard protocol.
+    func testCommandCEncodesOnlyUnderTheKittyKeyboardProtocol() throws {
+        let emulator = try terminal()
+        XCTAssertEqual(emulator.encodeKey("cmd+c"), Data())
+        emulator.write(Data("\u{1b}[>1u".utf8))
+        XCTAssertEqual(text(emulator.encodeKey("cmd+c")), "\u{1b}[99;9u")
+    }
+
+    func testProgramsCopyToTheStandardClipboard() throws {
+        let emulator = try terminal()
+        var copied: [String] = []
+        let osc52 = { (target: String, text: String) in
+            "\u{1b}]52;\(target);\(Data(text.utf8).base64EncodedString())\u{07}"
+        }
+        emulator.write(Data(osc52("c", "no handler").utf8))
+        emulator.onClipboard = { copied.append($0) }
+        emulator.write(Data(osc52("c", "señal ✓").utf8))
+        emulator.write(Data(osc52("p", "primary").utf8))
+        emulator.write(Data("\u{1b}]52;c;?\u{07}".utf8))
+        emulator.write(Data(osc52("c", "").utf8))
+        XCTAssertEqual(copied, ["señal ✓"], "Only text for the standard clipboard; reads, clears and empty writes are not copies")
+    }
+
+    func testClipboardWritesPreferUTF8Text() {
+        let latin1 = "café".data(using: .isoLatin1)
+        let utf8 = Data("café".utf8)
+        XCTAssertEqual(VTTerminal.plainText(in: [("text/plain;charset=iso-8859-1", latin1),
+                                                 ("text/plain; charset=UTF-8", utf8)]), "café",
+                       "UTF-8 wins over an encoding listed first")
+        XCTAssertEqual(VTTerminal.plainText(in: [("text/html", Data("<b>x</b>".utf8)), ("text/plain", utf8)]), "café")
+        XCTAssertEqual(VTTerminal.plainText(in: [("text/plain;charset=us-ascii", Data("ok".utf8))]), "ok",
+                       "Another charset still counts when it decodes as UTF-8")
+        XCTAssertNil(VTTerminal.plainText(in: [("text/plain;charset=iso-8859-1", latin1)]))
+        XCTAssertNil(VTTerminal.plainText(in: [("text/plain", Data())]), "An empty write leaves the clipboard alone")
+        XCTAssertNil(VTTerminal.plainText(in: [("text/plain", nil)]), "Over the limit")
+        XCTAssertNil(VTTerminal.plainText(in: [("image/png", Data([1, 2]))]))
     }
 
     func testReportsFollowTheProgramsMouseMode() throws {

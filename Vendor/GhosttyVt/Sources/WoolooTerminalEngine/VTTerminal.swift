@@ -133,6 +133,10 @@ public final class VTTerminal {
     public var onReply: ((Data) -> Void)?
     /// The title the program set.
     public var onTitle: ((String) -> Void)?
+    /// Text the program put on the system clipboard (OSC 52, OSC 1337 Copy or OSC 5522), at
+    /// most `maximumClipboardBytes`. Without it the terminal refuses clipboard writes.
+    public var onClipboard: ((String) -> Void)?
+    public static let maximumClipboardBytes = 1024 * 1024
 
     public private(set) var cols: Int
     public private(set) var rows: Int
@@ -171,6 +175,25 @@ public final class VTTerminal {
         }
         _ = ghostty_terminal_set(terminal, GHOSTTY_TERMINAL_OPT_TITLE_CHANGED,
                                  unsafeBitCast(titleChanged, to: UnsafeRawPointer.self))
+        let clipboardWrite: GhosttyTerminalClipboardWriteFn = { _, userdata, write in
+            guard let write else { return }
+            var reply = GhosttyClipboardWriteReply()
+            reply.size = MemoryLayout<GhosttyClipboardWriteReply>.size
+            reply.result = GHOSTTY_CLIPBOARD_WRITE_RESULT_UNSUPPORTED
+            defer { write.pointee.reply?(write, &reply) }
+            guard let userdata else { return }
+            let owner = Unmanaged<VTTerminal>.fromOpaque(userdata).takeUnretainedValue()
+            guard let text = VTTerminal.clipboardText(write.pointee), let onClipboard = owner.onClipboard else { return }
+            onClipboard(text)
+            reply.result = GHOSTTY_CLIPBOARD_WRITE_RESULT_SUCCESS
+        }
+        _ = ghostty_terminal_set(terminal, GHOSTTY_TERMINAL_OPT_CLIPBOARD_WRITE,
+                                 unsafeBitCast(clipboardWrite, to: UnsafeRawPointer.self))
+        // OSC 5522 writes buffer up to this before the callback; OSC 52 is bounded by its sequence.
+        var clipboardLimit = Self.maximumClipboardBytes
+        _ = withUnsafePointer(to: &clipboardLimit) {
+            ghostty_terminal_set(terminal, GHOSTTY_TERMINAL_OPT_CLIPBOARD_WRITE_MAX_BYTES, UnsafeRawPointer($0))
+        }
     }
 
     deinit {
@@ -848,6 +871,36 @@ public final class VTTerminal {
             ghostty_focus_encode(gained ? GHOSTTY_FOCUS_GAINED : GHOSTTY_FOCUS_LOST, out.baseAddress, out.count, &written)
         }
         return result == GHOSTTY_SUCCESS ? Data(output.prefix(written)) : Data()
+    }
+
+    /// The plain text of a write to the standard clipboard; nil for another destination or a clear.
+    static func clipboardText(_ write: GhosttyClipboardWrite) -> String? {
+        guard write.location == GHOSTTY_CLIPBOARD_LOCATION_STANDARD, let contents = write.contents else { return nil }
+        let representations = UnsafeBufferPointer(start: contents, count: write.contents_len).map { representation in
+            let data = representation.data
+            let bytes = data.ptr.flatMap { ptr in
+                data.len <= maximumClipboardBytes ? Data(UnsafeBufferPointer(start: ptr, count: data.len)) : nil
+            }
+            return (mime: representation.mime.string, data: bytes)
+        }
+        return plainText(in: representations)
+    }
+
+    /// The text to copy from a clipboard write's representations: the first `text/plain` in UTF-8
+    /// or without a charset, else the first other `text/plain` that decodes as UTF-8. Nil when
+    /// none has text, so an empty write leaves the clipboard alone. A nil `data` is over the limit.
+    public static func plainText(in representations: [(mime: String, data: Data?)]) -> String? {
+        let plain = representations.compactMap { representation -> (utf8: Bool, data: Data?)? in
+            let mime = representation.mime.lowercased().filter { !$0.isWhitespace }
+            guard mime.hasPrefix("text/plain") else { return nil }
+            let utf8 = mime == "text/plain" || mime.contains("charset=utf-8") || mime.contains("charset=\"utf-8\"")
+            return (utf8, representation.data)
+        }
+        for candidate in plain.filter({ $0.utf8 }) + plain.filter({ !$0.utf8 }) {
+            guard let data = candidate.data, !data.isEmpty, let text = String(data: data, encoding: .utf8) else { continue }
+            return text
+        }
+        return nil
     }
 
     /// Splits `ctrl+alt+x` into a key, modifiers and the text the key types.
