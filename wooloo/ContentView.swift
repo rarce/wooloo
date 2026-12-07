@@ -48,6 +48,8 @@ private struct DestinationContentView: View {
     @StateObject private var chrome = IntegratedWindowChrome()
     @State private var tabContentWidth: CGFloat = 0
     @State private var boardSpace: CrewSpace?
+    @State private var firstRequestOffscreen = false
+    @State private var agentNavigationNotice: String?
     @State private var showCrew = false
     @State private var crewDisclosure: [[String]: Bool] = [:]
     @State private var previewCrew = false
@@ -508,68 +510,32 @@ private struct DestinationContentView: View {
 
     private var sidebar: some View {
         VStack(alignment: .leading, spacing: 0) {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 13) {
-                    VStack(alignment: .leading, spacing: 3) {
-                        HStack(spacing: 0) {
-                            sectionTitle("SPACES", icon: "square.stack")
-                            Spacer()
-                            Button {
-                                destinations.createSpace(on: herdr)
-                            } label: {
-                                Image(systemName: "plus")
-                                    .font(.system(size: typography.secondary, weight: .semibold))
-                                    .frame(width: 23, height: typography.metric(20))
-                            }
-                            .buttonStyle(.plain)
-                            .help("New Space")
-                            .accessibilityLabel("New Space")
-                            .disabled(!herdr.isConnected)
-                        }
-                        ForEach(destinations.stores, id: \.contextID) { store in
-                            HerdrDestinationSection(store: store, notifier: notifier,
-                                spaceDrag: window.spaceDrag, tabDrag: window.tabDrag,
-                                active: store === herdr, grouped: true,
-                                manage: { window.showsSessionPicker = true },
-                                remove: { Task { await removeConnection(store) } },
-                                offersCreate: destinations.stores.count > 1,
-                                select: { destinations.select(store, workspaceID: $0) },
-                                create: { destinations.createSpace(on: store) },
-                                rename: { space in
-                                    window.renameText = space.label
-                                    window.renameTarget = .workspace(space.id)
-                                    window.renameConnection = HerdrActionConnection(store)
-                                }, close: { space in
-                                    window.closeTarget = .workspace(space.id, space.label)
-                                    window.closeConnection = HerdrActionConnection(store)
-                                })
-                        }
-                        if let error = destinations.catalogError {
-                            Text(error).font(.caption).foregroundStyle(theme.warning)
-                        }
+            let groups = AgentListGroups(herdr.visibleAgents(inSelectedSpaceOnly: agentsInSelectedSpaceOnly,
+                                                             followHerdrView: followsHerdrAgentView))
+            ScrollViewReader { proxy in
+                ScrollView { sidebarSections(groups) }
+                if !showCrew, firstRequestOffscreen, let first = groups.needsYou.first {
+                    Button {
+                        proxy.scrollTo(first.paneID, anchor: .top)
+                    } label: {
+                        Label("Needs you (\(groups.needsYou.count))", systemImage: "scope")
+                            .font(.system(size: typography.secondary, weight: .semibold))
+                            .padding(.horizontal, 10)
+                            .frame(minHeight: typography.metric(24))
                     }
-
-                    VStack(alignment: .leading, spacing: 3) {
-                        HStack(spacing: 0) {
-                            sectionTitle("AGENTS", icon: "sparkles")
-                            Spacer()
-                            if !showCrew { agentFilters }
-                        }
-                        // The same switch as Files/Changes and Issues/Pull Requests.
-                        PanelTabStrip(tabs: PanelTab.agents, selection: Binding(
-                            get: { showCrew ? "crew" : "agents" },
-                            set: { showCrew = $0 == "crew" }
-                        ))
-                        .accessibilityElement(children: .contain)
-                        .accessibilityLabel("Agents section")
-                        if showCrew {
-                            CrewRosterPanel(space: selectedCrew, unavailable: crewUnavailable,
-                                            editing: crewSpace != nil, boardModel: crewBoard, manage: openCrew, focus: focusPane)
-                                .id(selectedCrew?.identity)
-                        } else { agentRows }
-                    }
+                    .buttonStyle(.plain)
+                    .help("Scroll to the first agent waiting for you")
                 }
-                .padding(7)
+            }
+            if let agentNavigationNotice {
+                Text(agentNavigationNotice)
+                    .font(.system(size: typography.secondary))
+                    .foregroundStyle(theme.text)
+                    .padding(8)
+                    .task(id: agentNavigationNotice) {
+                        try? await Task.sleep(for: .seconds(6))
+                        if !Task.isCancelled { self.agentNavigationNotice = nil }
+                    }
             }
 
             if destinations.canAccessActiveDestination {
@@ -605,6 +571,70 @@ private struct DestinationContentView: View {
             }
         }
         .background(sidebarBackground)
+    }
+
+    private func sidebarSections(_ groups: AgentListGroups) -> some View {
+        VStack(alignment: .leading, spacing: 13) {
+            VStack(alignment: .leading, spacing: 3) {
+                HStack(spacing: 0) {
+                    sectionTitle("SPACES", icon: "square.stack")
+                    Spacer()
+                    Button {
+                        destinations.createSpace(on: herdr)
+                    } label: {
+                        Image(systemName: "plus")
+                            .font(.system(size: typography.secondary, weight: .semibold))
+                            .frame(width: 23, height: typography.metric(20))
+                    }
+                    .buttonStyle(.plain)
+                    .help("New Space")
+                    .accessibilityLabel("New Space")
+                    .disabled(!herdr.isConnected)
+                }
+                ForEach(destinations.stores, id: \.contextID) { store in
+                    HerdrDestinationSection(store: store, notifier: notifier,
+                        spaceDrag: window.spaceDrag, tabDrag: window.tabDrag,
+                        active: store === herdr, grouped: true,
+                        manage: { window.showsSessionPicker = true },
+                        remove: { Task { await removeConnection(store) } },
+                        offersCreate: destinations.stores.count > 1,
+                        select: { destinations.select(store, workspaceID: $0) },
+                        create: { destinations.createSpace(on: store) },
+                        rename: { space in
+                            window.renameText = space.label
+                            window.renameTarget = .workspace(space.id)
+                            window.renameConnection = HerdrActionConnection(store)
+                        }, close: { space in
+                            window.closeTarget = .workspace(space.id, space.label)
+                            window.closeConnection = HerdrActionConnection(store)
+                        })
+                }
+                if let error = destinations.catalogError {
+                    Text(error).font(.caption).foregroundStyle(theme.warning)
+                }
+            }
+
+            VStack(alignment: .leading, spacing: 3) {
+                HStack(spacing: 0) {
+                    sectionTitle("AGENTS", icon: "sparkles")
+                    Spacer()
+                    if !showCrew { agentFilters }
+                }
+                // The same switch as Files/Changes and Issues/Pull Requests.
+                PanelTabStrip(tabs: PanelTab.agents, selection: Binding(
+                    get: { showCrew ? "crew" : "agents" },
+                    set: { showCrew = $0 == "crew" }
+                ))
+                .accessibilityElement(children: .contain)
+                .accessibilityLabel("Agents section")
+                if showCrew {
+                    CrewRosterPanel(space: selectedCrew, unavailable: crewUnavailable,
+                                    editing: crewSpace != nil, boardModel: crewBoard, manage: openCrew, focus: focusPane)
+                        .id(selectedCrew?.identity)
+                } else { agentRows(groups) }
+            }
+        }
+        .padding(7)
     }
 
     private func loadMachines() { catalog.refresh() }
@@ -1485,19 +1515,27 @@ private struct DestinationContentView: View {
                                         : "Show Agents in Selected Space Only")
     }
 
-    @ViewBuilder private var agentRows: some View {
-        let agents = herdr.visibleAgents(inSelectedSpaceOnly: agentsInSelectedSpaceOnly,
-                                         followHerdrView: followsHerdrAgentView)
-        if agents.isEmpty {
-            Text(followsHerdrAgentView && herdr.agentViewState?.view != nil
+    @ViewBuilder private func agentRows(_ groups: AgentListGroups) -> some View {
+        if groups.needsYou.isEmpty && groups.others.isEmpty {
+            let filtersByView = followsHerdrAgentView && herdr.agentViewState?.view?.filter != nil
+            Text(filtersByView
                  ? (agentsInSelectedSpaceOnly ? "No agents match this view in this Space" : "No agents match this view")
                  : (agentsInSelectedSpaceOnly ? "No agents in this Space" : "No agents"))
                 .font(.system(size: typography.body))
                 .dimForeground()
                 .padding(.horizontal, 8)
                 .padding(.vertical, 3)
+            if (agentsInSelectedSpaceOnly || filtersByView),
+               !herdr.visibleAgents(inSelectedSpaceOnly: false, followHerdrView: false).isEmpty {
+                Button("Show all agents in this connection") {
+                    agentsInSelectedSpaceOnly = false
+                    if filtersByView { followsHerdrAgentView = false }
+                }
+                .buttonStyle(.link)
+                .font(.system(size: typography.secondary))
+                .padding(.horizontal, 8)
+            }
         }
-        let groups = AgentListGroups(agents)
         if !groups.needsYou.isEmpty {
             // What waits on a person comes first; the rest keeps its order below.
             VStack(alignment: .leading, spacing: 3) {
@@ -1507,7 +1545,18 @@ private struct DestinationContentView: View {
                     .padding(.horizontal, 8)
                     .padding(.top, 5)
                     .accessibilityAddTraits(.isHeader)
-                ForEach(groups.needsYou) { agentRow($0) }
+                ForEach(groups.needsYou) { agent in
+                    if agent.id == groups.needsYou.first?.id {
+                        agentRow(agent)
+                            .id(agent.paneID)
+                            .onGeometryChange(for: Bool.self) { geometry in
+                                guard let viewport = geometry.bounds(of: .scrollView) else { return false }
+                                return !viewport.intersects(CGRect(origin: .zero, size: geometry.size))
+                            } action: { firstRequestOffscreen = $0 }
+                    } else {
+                        agentRow(agent)
+                    }
+                }
             }
             .padding(.bottom, groups.others.isEmpty ? 0 : 6)
             .accessibilityElement(children: .contain)
@@ -1557,7 +1606,8 @@ private struct DestinationContentView: View {
                     Text(detail)
                         .font(.system(size: typography.secondary))
                         .foregroundStyle(agent.state == .blocked ? theme.text : theme.subtext)
-                        .lineLimit(1)
+                        .lineLimit(agent.state == .blocked ? 2 : 1)
+                        .fixedSize(horizontal: false, vertical: true)
                         .padding(.leading, 13)
                 }
             }
@@ -1569,8 +1619,7 @@ private struct DestinationContentView: View {
         .contextMenu {
             Button("Focus Pane", systemImage: "scope") { focusAgent(agent) }
             Button("Focus and Zoom", systemImage: "arrow.up.left.and.arrow.down.right") {
-                focusAgent(agent)
-                herdr.zoomPane()
+                if focusAgent(agent) { herdr.zoomPane() }
             }
             Divider()
             Button("Rename Agent…", systemImage: "pencil") {
@@ -1725,8 +1774,15 @@ private struct DestinationContentView: View {
         herdr.openWorktree(path, repository: repository) { transitionToTerminal() }
     }
 
-    private func focusAgent(_ agent: WoolooAgent) {
-        focusPane(agent.paneID)
+    @discardableResult private func focusAgent(_ agent: WoolooAgent) -> Bool {
+        if focusPane(agent.paneID) {
+            agentNavigationNotice = nil
+            return true
+        }
+        agentNavigationNotice = herdr.isConnected
+            ? "The pane for \(agent.name) is no longer available."
+            : "Disconnected. Open Connections to return to \(agent.name)."
+        return false
     }
 
     @discardableResult private func focusPane(_ paneID: String) -> Bool {
@@ -1745,6 +1801,7 @@ private struct DestinationContentView: View {
         if old.destinationID != new.destinationID {
             destinationPanels[old.destinationID] = window.focusedPanel
             window.commandStore = herdr
+            agentNavigationNotice = nil
             followsHerdrAgentView = true
         }
         if old.destinationID != new.destinationID || old.space != new.space || documentStore.space != new.space {

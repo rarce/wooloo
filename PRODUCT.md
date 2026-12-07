@@ -24,7 +24,7 @@ A native Herdr client: an agent development environment (ADE), not an IDE with a
 
 - Long sessions with several agents running in parallel in split panes across Spaces; alerts (sounds, toasts, notifications, unread marks) bring attention back to the pane that needs it.
 - Local Herdr sessions and SSH machines saved in Herdr; one window chooses one connection. Sessions are also reachable from the Herdr TUI and from the companion Android app (wooloo mobile) over SSH or a Cloudflare Tunnel.
-- Herdr's `config.toml` is shared configuration: theme, shortcuts (prefix `ctrl+b` and direct bindings) and notifications are read from and written back to it.
+- **Wooloo · This Mac** stores the theme, shortcuts and notification settings in the local Herdr configuration. Changes apply to every wooloo window on this Mac, including windows connected over SSH. The theme spans the interface, editor and terminals.
 - Optional herdr-core (the server behind the official Herdr app) sessions and Claude Code crews ("Manage Crew…", "Crew Board…") in local Spaces.
 
 ## Capabilities and Constraints
@@ -32,7 +32,7 @@ A native Herdr client: an agent development environment (ADE), not an IDE with a
 - Terminal: live surfaces over Herdr's binary client endpoint drawn with Core Text at Herdr's frame rate; typing, paste, mouse reporting, split resizing, selection, links, OSC 52 copy.
 - Files and editor: Zed-style explorer, Go to File (⌘P), command palette (⇧⌘P), editor tabs on CodeEditSourceEditor, Markdown/Mermaid, notebook, image and PDF previews, project search and replace.
 - Git: Changes tree with staging, branch bar, commit editor, unified/split diffs, history, branches, worktrees.
-- Settings edit Herdr's config with validation, conflict checks and reload, locally or over SSH; one theme spans interface, editor and terminals.
+- **Herdr · the selected host** edits terminal defaults, worktree settings, server settings and Advanced TOML for the selected local or SSH account. Preferences keeps the account, host, config path and session fixed while open. Saving validates the config and checks for external edits. Sessions using that path share the saved file, but wooloo requests a reload only for the displayed session.
 - Terminal and typing latency is a hard constraint: surfaces bypass SwiftUI, and terminal or rendering changes are measured against the perf baselines in `docs/perf/`.
 - Status: early preview (0.x), not notarized; signed with wooloo's own certificate; updates through Sparkle from GitHub releases.
 - Terminology: Space, tab, pane, agent, session, Crew; "this Mac" vs "the selected host".
