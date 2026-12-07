@@ -49,7 +49,14 @@ private struct DestinationContentView: View {
     @State private var tabContentWidth: CGFloat = 0
     @State private var boardSpace: CrewSpace?
     @State private var firstRequestOffscreen = false
-    @State private var agentNavigationNotice: String?
+    private struct AgentNavigationNotice {
+        let id = UUID()
+        let message: String
+    }
+    @State private var agentNavigationNotice: AgentNavigationNotice?
+    @FocusState private var keyboardFocusedAgent: String?
+    @AccessibilityFocusState(for: .voiceOver) private var voiceOverFocusedAgent: String?
+    @State private var focusAfterFilterReset = false
     @State private var showCrew = false
     @State private var crewDisclosure: [[String]: Bool] = [:]
     @State private var previewCrew = false
@@ -513,10 +520,18 @@ private struct DestinationContentView: View {
             let groups = AgentListGroups(herdr.visibleAgents(inSelectedSpaceOnly: agentsInSelectedSpaceOnly,
                                                              followHerdrView: followsHerdrAgentView))
             ScrollViewReader { proxy in
+                let firstVisiblePane = (groups.needsYou.first ?? groups.others.first)?.paneID
                 ScrollView { sidebarSections(groups) }
+                    .onChange(of: focusAfterFilterReset) { _, requested in
+                        guard requested else { return }
+                        focusAfterFilterReset = false
+                        if let firstVisiblePane {
+                            moveFocusToAgentRow(firstVisiblePane, using: proxy)
+                        }
+                    }
                 if !showCrew, firstRequestOffscreen, let first = groups.needsYou.first {
                     Button {
-                        proxy.scrollTo(first.paneID, anchor: .top)
+                        moveFocusToAgentRow(first.paneID, using: proxy)
                     } label: {
                         Label("Needs you (\(groups.needsYou.count))", systemImage: "scope")
                             .font(.system(size: typography.secondary, weight: .semibold))
@@ -528,11 +543,11 @@ private struct DestinationContentView: View {
                 }
             }
             if let agentNavigationNotice {
-                Text(agentNavigationNotice)
+                Text(agentNavigationNotice.message)
                     .font(.system(size: typography.secondary))
                     .foregroundStyle(theme.text)
                     .padding(8)
-                    .task(id: agentNavigationNotice) {
+                    .task(id: agentNavigationNotice.id) {
                         try? await Task.sleep(for: .seconds(6))
                         if !Task.isCancelled { self.agentNavigationNotice = nil }
                     }
@@ -1528,6 +1543,7 @@ private struct DestinationContentView: View {
             if (agentsInSelectedSpaceOnly || filtersByView),
                !herdr.visibleAgents(inSelectedSpaceOnly: false, followHerdrView: false).isEmpty {
                 Button("Show all agents in this connection") {
+                    focusAfterFilterReset = true
                     agentsInSelectedSpaceOnly = false
                     if filtersByView { followsHerdrAgentView = false }
                 }
@@ -1548,7 +1564,6 @@ private struct DestinationContentView: View {
                 ForEach(groups.needsYou) { agent in
                     if agent.id == groups.needsYou.first?.id {
                         agentRow(agent)
-                            .id(agent.paneID)
                             .onGeometryChange(for: Bool.self) { geometry in
                                 guard let viewport = geometry.bounds(of: .scrollView) else { return false }
                                 return !viewport.intersects(CGRect(origin: .zero, size: geometry.size))
@@ -1615,6 +1630,10 @@ private struct DestinationContentView: View {
                         height: agent.detail == nil ? 44 : 59)
         }
         .buttonStyle(.plain)
+        .id(agent.paneID)
+        .focused($keyboardFocusedAgent, equals: agent.paneID)
+        .accessibilityFocused($voiceOverFocusedAgent, equals: agent.paneID)
+        .accessibilityAddTraits(agent.paneID == herdr.selectedPaneID ? .isSelected : [])
         .help(agentTooltip(agent))
         .contextMenu {
             Button("Focus Pane", systemImage: "scope") { focusAgent(agent) }
@@ -1774,14 +1793,22 @@ private struct DestinationContentView: View {
         herdr.openWorktree(path, repository: repository) { transitionToTerminal() }
     }
 
+    private func moveFocusToAgentRow(_ paneID: String, using proxy: ScrollViewProxy) {
+        proxy.scrollTo(paneID, anchor: .top)
+        keyboardFocusedAgent = paneID
+        voiceOverFocusedAgent = paneID
+    }
+
     @discardableResult private func focusAgent(_ agent: WoolooAgent) -> Bool {
         if focusPane(agent.paneID) {
             agentNavigationNotice = nil
             return true
         }
-        agentNavigationNotice = herdr.isConnected
+        let message = herdr.isConnected
             ? "The pane for \(agent.name) is no longer available."
             : "Disconnected. Open Connections to return to \(agent.name)."
+        agentNavigationNotice = AgentNavigationNotice(message: message)
+        AccessibilityNotification.Announcement(message).post()
         return false
     }
 
