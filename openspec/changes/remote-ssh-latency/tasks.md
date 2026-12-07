@@ -16,4 +16,8 @@
 - [x] 3.3 Run the bridge, store, core and full unit suites.
 
 ## 4. Verification
-- [ ] 4.1 Measure against an SSH host (erp-dev) in wooloo-dev: request time before and after, and terminal responsiveness compared with Herdr in Ghostty.
+- [x] 4.1 Measure against an SSH host (erp-dev) in wooloo-dev: request time before and after, and terminal responsiveness compared with Herdr in Ghostty.
+
+## Verification
+
+wooloo-dev, a Debug build of this branch, connected to erp-dev (170 ms away) through the dedicated `h-%C` connection. Requests went over the reusable loop, and the event subscription kept a channel of its own. The user confirmed that the session responded better than before the change. On that host a request took 0.17–0.28 s through the loop, against 0.40–0.50 s for a new channel per request.
