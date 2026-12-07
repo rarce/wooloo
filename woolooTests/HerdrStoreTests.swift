@@ -1562,10 +1562,16 @@ final class HerdrStoreTests: XCTestCase {
         sock = socket.socket(socket.AF_UNIX)
         try:
             sock.connect(path)
+            sources = [0, sock]
             while True:
-                ready, _, _ = select.select([0, sock], [], [])
+                ready, _, _ = select.select(sources, [], [])
                 for source in ready:
                     data = os.read(0, 65536) if source == 0 else sock.recv(65536)
+                    # Like Herdr's bridge, the end of input only half-closes: the answer still comes.
+                    if not data and source == 0:
+                        sock.shutdown(socket.SHUT_WR)
+                        sources = [sock]
+                        continue
                     if not data: sys.exit(0)
                     if source == 0: sock.sendall(data)
                     else:
