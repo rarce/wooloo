@@ -55,11 +55,13 @@ final class WoolooHostProfilesTests: XCTestCase {
         XCTAssertEqual(WoolooHostProfiles.load(at: url), [])
     }
 
-    func testCoreSSHArgumentsReuseAMasterWithoutBecomingOne() {
+    func testCoreSSHArgumentsUseTheCompressedHerdrConnection() {
         let host = HerdrMachineProfile(id: "wooloo-1", label: "Box", target: "ssh://dev@box:2222", session: "agents", enabled: true)
         let args = HerdrRemoteBridge.coreArguments(host, session: "agents")
-        XCTAssertFalse(args.contains("ControlMaster=auto"))
-        if WorkspaceFiles.sshControlDirectory != nil { XCTAssertTrue(args.contains("ControlMaster=no")) }
+        XCTAssertTrue(args.contains("Compression=yes"))
+        if let directory = WorkspaceFiles.sshControlDirectory {
+            XCTAssertTrue(args.contains("ControlPath=\(directory)/h-%C"), "Never the master file and Git commands share")
+        }
         XCTAssertTrue(args.contains("ServerAliveInterval=10"))
         XCTAssertEqual(args[args.firstIndex(of: "-p")! + 1], "2222")
         XCTAssertEqual(args[args.count - 2], "dev@box")

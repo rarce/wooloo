@@ -1,5 +1,6 @@
 import Darwin
 import Foundation
+import os
 import XCTest
 @testable import wooloo
 
@@ -88,6 +89,113 @@ final class HerdrRemoteBridgeTests: XCTestCase {
             let client = try Client(path: path)
             XCTAssertTrue(try client.readToEOF().isEmpty)
         }
+    }
+
+    func testRequestsReuseOneRemoteLoop() throws {
+        let bridge = try HerdrRemoteBridge(machine: machine, sshExecutable: fakeRemote())
+        defer { bridge.stop() }
+        let pids = try (0..<3).map { _ in try answer(bridge, "session.snapshot")["pid"] as? Int }
+        XCTAssertEqual(Set(pids).count, 1, "One loop answers every request in turn")
+        XCTAssertEqual(channels(), ["loop"], "No channel of its own per request, and the login noise is skipped")
+    }
+
+    func testHerdrErrorAnswersPassUnchanged() throws {
+        let bridge = try HerdrRemoteBridge(machine: machine, sshExecutable: fakeRemote())
+        defer { bridge.stop() }
+        XCTAssertThrowsError(try HerdrSocket.request(path: bridge.apiPath, method: "refuse")) { error in
+            guard case HerdrSocketError.refused(let code, let message) = error else { return XCTFail("\(error)") }
+            XCTAssertEqual(code, "denied")
+            XCTAssertEqual(message, "refused here")
+        }
+    }
+
+    func testRequestsBeyondTheIdleLoopsGetChannelsOfTheirOwn() throws {
+        let bridge = try HerdrRemoteBridge(machine: machine, sshExecutable: fakeRemote())
+        defer { bridge.stop() }
+        let path = bridge.apiPath
+        let results = OSAllocatedUnfairLock(initialState: [Bool]())
+        DispatchQueue.concurrentPerform(iterations: 4) { _ in
+            let ok = (try? HerdrSocket.request(path: path, method: "slow")) != nil
+            results.withLock { $0.append(ok) }
+        }
+        XCTAssertEqual(results.withLock { $0 }, [true, true, true, true])
+        let used = channels()
+        XCTAssertLessThanOrEqual(used.filter { $0 == "loop" }.count, HerdrRemoteBridge.requestChannelLimit)
+        XCTAssertTrue(used.contains("dedicated"), "No request waits for a busy loop")
+    }
+
+    func testALostRequestIsNotResentAndItsLoopIsReplaced() throws {
+        let bridge = try HerdrRemoteBridge(machine: machine, sshExecutable: fakeRemote())
+        defer { bridge.stop() }
+        XCTAssertThrowsError(try HerdrSocket.request(path: bridge.apiPath, method: "die"))
+        XCTAssertEqual(channels(), ["loop"], "A request that may have run is never sent again")
+        XCTAssertEqual(try answer(bridge, "ping")["method"] as? String, "ping")
+        XCTAssertEqual(channels(), ["loop", "loop"])
+    }
+
+    func testEventSubscriptionsKeepAChannelOfTheirOwn() throws {
+        let bridge = try HerdrRemoteBridge(machine: machine, sshExecutable: fakeRemote())
+        defer { bridge.stop() }
+        XCTAssertEqual(try answer(bridge, "events.subscribe")["dedicated"] as? Bool, true)
+        XCTAssertEqual(channels(), ["dedicated"])
+    }
+
+    func testRequestLoopArgumentsUseTheCompressedHerdrConnection() {
+        let args = HerdrRemoteBridge.arguments(machine, command: nil)
+        XCTAssertTrue(args.contains("Compression=yes"))
+        if let directory = WorkspaceFiles.sshControlDirectory {
+            XCTAssertTrue(args.contains("ControlPath=\(directory)/h-%C"))
+        }
+        XCTAssertTrue(args.last?.contains(HerdrRemoteRequestChannel.banner) == true)
+        XCTAssertTrue(args.last?.contains("remote-api-bridge 2>/dev/null") == true)
+    }
+
+    private func answer(_ bridge: HerdrRemoteBridge, _ method: String) throws -> [String: Any] {
+        let line = try HerdrSocket.request(path: bridge.apiPath, method: method)
+        let object = try XCTUnwrap(JSONSerialization.jsonObject(with: line) as? [String: Any])
+        return try XCTUnwrap(object["result"] as? [String: Any])
+    }
+
+    private func channels() -> [String] {
+        let text = (try? String(contentsOf: root.appendingPathComponent("channels.log"), encoding: .utf8)) ?? ""
+        return text.split(separator: "\n").map(String.init)
+    }
+
+    /// A host whose request loop answers each line with its method and its process, as Herdr
+    /// would through `remote-api-bridge`; a dedicated API channel answers one request.
+    private func fakeRemote() throws -> String {
+        let executable = root.appendingPathComponent("ssh-\(UUID().uuidString).py")
+        let log = root.appendingPathComponent("channels.log").path
+        let script = """
+        #!/usr/bin/python3
+        import json, os, sys, time
+        os.set_blocking(0, True)
+        os.set_blocking(1, True)
+        banner = \(String(reflecting: HerdrRemoteRequestChannel.banner))
+        def answer(request, extra):
+            method = request['method']
+            if method == 'refuse':
+                reply = {'id': request['id'], 'error': {'code': 'denied', 'message': 'refused here'}}
+            else:
+                reply = {'id': request['id'], 'result': dict(method=method, pid=os.getpid(), **extra)}
+            sys.stdout.write(json.dumps(reply) + '\\n')
+            sys.stdout.flush()
+        loop = banner in sys.argv[-1]
+        with open(\(String(reflecting: log)), 'a') as f: f.write(('loop' if loop else 'dedicated') + '\\n')
+        if loop:
+            sys.stdout.write('Welcome to the host\\n' + banner + '\\n')
+            sys.stdout.flush()
+            for line in sys.stdin:
+                request = json.loads(line)
+                if request['method'] == 'die': sys.exit(0)
+                if request['method'] == 'slow': time.sleep(1)
+                answer(request, {})
+        else:
+            answer(json.loads(sys.stdin.readline()), {'dedicated': True})
+        """
+        try script.write(to: executable, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: executable.path)
+        return executable.path
     }
 
     /// The real bridge still creates a Process per accepted socket and supplies its SSH arguments.
