@@ -1123,6 +1123,8 @@ final class ViewSnapshotTests: XCTestCase {
     /// and an agent from the binary client endpoint, the explorer and repository panel, and fixed
     /// host stats. `documents` opens editor tabs at the selected Space's location beforehand.
     private func renderMainWindow(size: NSSize = NSSize(width: 1280, height: 800),
+                                  agentsInSelectedSpaceOnly: Bool = false,
+                                  configureSnapshot: (inout [String: Any]) -> Void = { _ in },
                                   documents: ((WorkspaceFileLocation) -> WorkspaceDocumentStore)? = nil,
                                   ready: @escaping () -> Bool = { true }) throws -> NSBitmapImageRep {
         let (sandbox, repo) = try snapshotRepository()
@@ -1154,7 +1156,7 @@ final class ViewSnapshotTests: XCTestCase {
         let defaults = UserDefaults.standard
         let values: [String: Any] = [
             "HerdrLastSession": "work", "SidebarWidth": 206.0, "FilesSidebarWidth": 244.0,
-            "AgentsInSelectedSpaceOnly": false, "HostStatsCollapsed": false, "GitHubCollapsed": false,
+            "AgentsInSelectedSpaceOnly": agentsInSelectedSpaceOnly, "HostStatsCollapsed": false, "GitHubCollapsed": false,
             "AgentQuotasCollapsed": true,
             AgentQuotaConsent.storageKey: AgentQuotaConsent(machines: [AgentQuotaConsent.key(for: nil)]).stored,
             WoolooTypography.baseKey: WoolooTypography.defaultBase, WoolooTypography.codeKey: WoolooTypography.defaultCode,
@@ -1176,7 +1178,8 @@ final class ViewSnapshotTests: XCTestCase {
         }
         let store = HerdrStore()
         XCTAssertEqual(store.sessionName, "work")
-        let snapshot = Self.herdrSnapshot(repo: repo.root, docs: sandbox.path("repo-docs"))
+        var snapshot = Self.herdrSnapshot(repo: repo.root, docs: sandbox.path("repo-docs"))
+        configureSnapshot(&snapshot)
         let server = try FakeHerdrServer(path: store.socketPath) { method, _ in
             switch method {
             case "session.snapshot": return ["result": ["snapshot": snapshot]]
@@ -1240,6 +1243,29 @@ final class ViewSnapshotTests: XCTestCase {
             Spacer()
         }.padding(10)
         try assertSnapshot(render(view, size: NSSize(width: 246, height: 340)), named: "destination-groups")
+        try skipIfRecorded()
+    }
+
+    func testAgentSidebarShowsRequestDetailsAndOffersToResetAnEmptyFilter() throws {
+        try skipWithoutTerminalFont()
+        for spaceOnly in [false, true] {
+            let bitmap = try renderMainWindow(agentsInSelectedSpaceOnly: spaceOnly, configureSnapshot: { snapshot in
+                // The selected Space has no agents. Two requests in the other Space share a prefix.
+                var panes = snapshot["panes"] as? [[String: Any]] ?? []
+                panes.append(["pane_id": "w2:p2", "workspace_id": "w2", "tab_id": "w2:t1"])
+                snapshot["panes"] = panes
+                snapshot["agents"] = ["README.md", "LICENSE"].enumerated().map { index, file in
+                    ["pane_id": "w2:p\(index + 1)", "workspace_id": "w2", "tab_id": "w2:t1",
+                     "agent": "codex", "agent_status": "blocked", "title": "Allow the changes to \(file)?"]
+                }
+            })
+            // Compare only the agent list and its controls.
+            let image = try XCTUnwrap(bitmap.cgImage)
+            let scale = CGFloat(image.width) / 1280
+            let region = CGRect(x: 0, y: 158 * scale, width: 206 * scale, height: 330 * scale)
+            let sidebar = NSBitmapImageRep(cgImage: try XCTUnwrap(image.cropping(to: region)))
+            try assertSnapshot(sidebar, named: spaceOnly ? "agents-empty-filter" : "agents-blocked-details")
+        }
         try skipIfRecorded()
     }
 
