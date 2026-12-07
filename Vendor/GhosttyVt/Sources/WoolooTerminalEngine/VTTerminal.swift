@@ -189,6 +189,11 @@ public final class VTTerminal {
         }
         _ = ghostty_terminal_set(terminal, GHOSTTY_TERMINAL_OPT_CLIPBOARD_WRITE,
                                  unsafeBitCast(clipboardWrite, to: UnsafeRawPointer.self))
+        // OSC 5522 writes buffer up to this before the callback; OSC 52 is bounded by its sequence.
+        var clipboardLimit = Self.maximumClipboardBytes
+        _ = withUnsafePointer(to: &clipboardLimit) {
+            ghostty_terminal_set(terminal, GHOSTTY_TERMINAL_OPT_CLIPBOARD_WRITE_MAX_BYTES, UnsafeRawPointer($0))
+        }
     }
 
     deinit {
@@ -868,15 +873,34 @@ public final class VTTerminal {
         return result == GHOSTTY_SUCCESS ? Data(output.prefix(written)) : Data()
     }
 
-    /// The plain text of a write to the standard clipboard; nil for another destination, a clear,
-    /// no text representation, or text that is not UTF-8 or is over the limit.
+    /// The plain text of a write to the standard clipboard; nil for another destination or a clear.
     static func clipboardText(_ write: GhosttyClipboardWrite) -> String? {
         guard write.location == GHOSTTY_CLIPBOARD_LOCATION_STANDARD, let contents = write.contents else { return nil }
-        let representations = UnsafeBufferPointer(start: contents, count: write.contents_len)
-        let plain = representations.first { $0.mime.string.lowercased().hasPrefix("text/plain") }
-        guard let data = plain?.data, data.len <= maximumClipboardBytes else { return nil }
-        guard let ptr = data.ptr, data.len > 0 else { return "" }
-        return String(bytes: UnsafeBufferPointer(start: ptr, count: data.len), encoding: .utf8)
+        let representations = UnsafeBufferPointer(start: contents, count: write.contents_len).map { representation in
+            let data = representation.data
+            let bytes = data.ptr.flatMap { ptr in
+                data.len <= maximumClipboardBytes ? Data(UnsafeBufferPointer(start: ptr, count: data.len)) : nil
+            }
+            return (mime: representation.mime.string, data: bytes)
+        }
+        return plainText(in: representations)
+    }
+
+    /// The text to copy from a clipboard write's representations: the first `text/plain` in UTF-8
+    /// or without a charset, else the first other `text/plain` that decodes as UTF-8. Nil when
+    /// none has text, so an empty write leaves the clipboard alone. A nil `data` is over the limit.
+    public static func plainText(in representations: [(mime: String, data: Data?)]) -> String? {
+        let plain = representations.compactMap { representation -> (utf8: Bool, data: Data?)? in
+            let mime = representation.mime.lowercased().filter { !$0.isWhitespace }
+            guard mime.hasPrefix("text/plain") else { return nil }
+            let utf8 = mime == "text/plain" || mime.contains("charset=utf-8") || mime.contains("charset=\"utf-8\"")
+            return (utf8, representation.data)
+        }
+        for candidate in plain.filter({ $0.utf8 }) + plain.filter({ !$0.utf8 }) {
+            guard let data = candidate.data, !data.isEmpty, let text = String(data: data, encoding: .utf8) else { continue }
+            return text
+        }
+        return nil
     }
 
     /// Splits `ctrl+alt+x` into a key, modifiers and the text the key types.

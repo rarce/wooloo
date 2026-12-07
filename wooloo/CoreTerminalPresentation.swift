@@ -450,6 +450,13 @@ final class CoreTerminalPresentation: TerminalPresentation, @unchecked Sendable 
                 return (nil, nil, nil, nil, true, true, lockEnd)
             }
             guard !attachment.initialPaintAborted else { return (nil, nil, nil, nil, false, false, lockEnd) }
+            // ⌘C without a selection encodes only under the kitty keyboard protocol, as in
+            // Ghostty. Without it the program gets nothing: the key neither waits for nor starts
+            // an active attach, and the screen stays where it is.
+            if case .key(let name) = event, name.hasPrefix("cmd+"), attachment.initialModesReady,
+               attachment.emulator.encodeKey(name)?.isEmpty != false {
+                return (nil, nil, nil, nil, true, false, lockEnd)
+            }
             if event.isTyped && (attachment.observing || !attachment.initialModesReady || windowFocused != true ||
                 !isTerminalPanelVisible || tab?.id != wantedTab || attachment.barrierSeq > lastEventSeq ||
                 pendingInputByPane[paneID]?.isEmpty == false) {
@@ -518,11 +525,6 @@ final class CoreTerminalPresentation: TerminalPresentation, @unchecked Sendable 
             case .paste(let text): bytes = emulator.encodePaste(text)
             case .key(let name):
                 bytes = emulator.encodeKey(name)
-                // ⌘C without a selection encodes only under the kitty keyboard protocol, as in
-                // Ghostty. Without it the program gets nothing, and the screen stays where it is.
-                if name.hasPrefix("cmd+"), bytes?.isEmpty != false, !attachment.observing {
-                    return (nil, nil, nil, nil, true, false, lockEnd)
-                }
             }
             if attachment.observing {
                 TerminalPipelineMetrics.shared?.record("core-promotion")

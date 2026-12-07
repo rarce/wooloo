@@ -345,7 +345,23 @@ final class CoreTerminalInputTests: XCTestCase {
         emulator.write(Data(osc52("c", "señal ✓").utf8))
         emulator.write(Data(osc52("p", "primary").utf8))
         emulator.write(Data("\u{1b}]52;c;?\u{07}".utf8))
-        XCTAssertEqual(copied, ["señal ✓"], "Only text for the standard clipboard; reads are not writes")
+        emulator.write(Data(osc52("c", "").utf8))
+        XCTAssertEqual(copied, ["señal ✓"], "Only text for the standard clipboard; reads, clears and empty writes are not copies")
+    }
+
+    func testClipboardWritesPreferUTF8Text() {
+        let latin1 = "café".data(using: .isoLatin1)
+        let utf8 = Data("café".utf8)
+        XCTAssertEqual(VTTerminal.plainText(in: [("text/plain;charset=iso-8859-1", latin1),
+                                                 ("text/plain; charset=UTF-8", utf8)]), "café",
+                       "UTF-8 wins over an encoding listed first")
+        XCTAssertEqual(VTTerminal.plainText(in: [("text/html", Data("<b>x</b>".utf8)), ("text/plain", utf8)]), "café")
+        XCTAssertEqual(VTTerminal.plainText(in: [("text/plain;charset=us-ascii", Data("ok".utf8))]), "ok",
+                       "Another charset still counts when it decodes as UTF-8")
+        XCTAssertNil(VTTerminal.plainText(in: [("text/plain;charset=iso-8859-1", latin1)]))
+        XCTAssertNil(VTTerminal.plainText(in: [("text/plain", Data())]), "An empty write leaves the clipboard alone")
+        XCTAssertNil(VTTerminal.plainText(in: [("text/plain", nil)]), "Over the limit")
+        XCTAssertNil(VTTerminal.plainText(in: [("image/png", Data([1, 2]))]))
     }
 
     func testReportsFollowTheProgramsMouseMode() throws {

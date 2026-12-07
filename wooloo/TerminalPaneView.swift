@@ -1213,9 +1213,9 @@ final class HerdrTerminalTextView: NSTextView {
     }
     var selectPane: ((String) -> Void)?
     var paneID = ""
-    /// Where Copy writes and Paste reads; tests use their own so they leave the clipboard alone.
     /// See `TerminalPaneView.forwardsCopyShortcut`.
     var forwardsCopyShortcut = false
+    /// Where Copy writes and Paste reads; tests use their own so they leave the clipboard alone.
     var pasteboard = NSPasteboard.general
     var shortcutMap = HerdrShortcutMap(document: HerdrConfigDocument(text: ""))
     var onShortcut: ((String) -> Void)?
@@ -2410,7 +2410,8 @@ final class HerdrTerminalTextView: NSTextView {
 
     override func menu(for event: NSEvent) -> NSMenu? {
         let menu = NSMenu()
-        menu.addItem(standardItem("Copy", #selector(copy(_:)), enabled: hasCellSelection || selectedRange().length > 0))
+        menu.addItem(standardItem("Copy", #selector(copy(_:)), enabled: hasCellSelection || selectedRange().length > 0 ||
+                                       (terminalGrid != nil && forwardsCopyShortcut)))
         menu.addItem(standardItem("Paste", #selector(paste(_:)),
                                   enabled: pasteboard.string(forType: .string) != nil))
         menu.addItem(standardItem("Select All", #selector(selectAll(_:)), enabled: true))
