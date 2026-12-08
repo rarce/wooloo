@@ -18,6 +18,7 @@ final class ContentCommandsTests: XCTestCase {
                                       ["pane_id": "w1:p3", "workspace_id": "w1", "tab_id": "w1:t3"]]
         /// The pane's directory `pane.get` answers, after a `cd` the snapshot has not seen.
         var paneDirectory = "/tmp/project"
+        var agents: [[String: Any]] = []
 
         func update(_ change: (State) -> Void) {
             lock.withLock { change(self) }
@@ -28,7 +29,7 @@ final class ContentCommandsTests: XCTestCase {
                 "workspaces": workspaces,
                 "tabs": tabs,
                 "panes": panes,
-                "agents": [], "layouts": [],
+                "agents": agents, "layouts": [],
                 "focused_workspace_id": "w1", "focused_tab_id": "w1:t1", "focused_pane_id": "w1:p1"
             ] as [String: Any]]]
         }
@@ -180,6 +181,7 @@ final class ContentCommandsTests: XCTestCase {
     private var copied: [String] = []
     private var revealed: [String] = []
     private var beeps = 0
+    private var focusedAgents: [String] = []
     private var appConfigReloads = 0
     private var updateChecks = 0
     private var canCheckForUpdates = true
@@ -229,6 +231,10 @@ final class ContentCommandsTests: XCTestCase {
                         explorerLocation: repo,
                         effects: ContentCommandEffects(
                             reloadAppConfig: { self.appConfigReloads += 1 },
+                            focusAgent: {
+                                self.focusedAgents.append($0.paneID)
+                                return true
+                            },
                             forgetRecentFileResults: { self.fileResultsForgotten += 1 },
                             toggleLineWrapping: { self.lineWrappingToggles += 1 },
                             copy: { self.copied.append($0) },
@@ -236,6 +242,50 @@ final class ContentCommandsTests: XCTestCase {
                             beep: { self.beeps += 1 },
                             canCheckForUpdates: { self.canCheckForUpdates },
                             checkForUpdates: { self.updateChecks += 1 }))
+    }
+
+    /// Next Agent Needing You goes through every waiting agent of the connection in the
+    /// sidebar's order, wrapping around, and applies only while one waits.
+    func testNextWaitingAgentCyclesThroughBlockedAgents() async throws {
+        await connect()
+        let item = try XCTUnwrap(WoolooCommandItem.named("next_waiting_agent"))
+        XCTAssertFalse(item.isAvailable(commands.availability), "No agent waits yet")
+        commands.perform("next_waiting_agent")
+        XCTAssertEqual(beeps, 1)
+        XCTAssertEqual(focusedAgents, [])
+
+        state.update { state in
+            state.agents = ["w1:p1": "working", "w1:p2": "blocked", "w1:p3": "blocked"].sorted { $0.key < $1.key }.map {
+                ["pane_id": $0.key, "workspace_id": "w1", "tab_id": "w1:t" + $0.key.suffix(1),
+                 "agent": "claude", "display_agent": "Claude", "agent_status": $0.value]
+            }
+        }
+        server.emit(["event": "pane.agent_status_changed"])
+        await waitUntil("agents received") { herdr.session?.agents.count == 3 }
+        XCTAssertTrue(item.isAvailable(commands.availability))
+
+        commands.perform("next_waiting_agent")
+        XCTAssertEqual(focusedAgents, ["w1:p2"], "From a pane that does not wait, the first request")
+        herdr.select(workspaceID: "w1", tabID: "w1:t3", paneID: "w1:p3")
+        commands.perform("next_waiting_agent")
+        XCTAssertEqual(focusedAgents, ["w1:p2", "w1:p2"], "After the last request it wraps to the first")
+    }
+
+    func testNextFinishedAgentOpensAgentsReadyToReview() async throws {
+        await connect()
+        let item = try XCTUnwrap(WoolooCommandItem.named("next_finished_agent"))
+        XCTAssertFalse(item.isAvailable(commands.availability), "Nothing finished yet")
+        state.update { state in
+            state.agents = ["w1:p1": "working", "w1:p2": "done", "w1:p3": "blocked"].sorted { $0.key < $1.key }.map {
+                ["pane_id": $0.key, "workspace_id": "w1", "tab_id": "w1:t" + $0.key.suffix(1),
+                 "agent": "claude", "display_agent": "Claude", "agent_status": $0.value]
+            }
+        }
+        server.emit(["event": "pane.agent_status_changed"])
+        await waitUntil("agents received") { herdr.session?.agents.count == 3 }
+        XCTAssertTrue(item.isAvailable(commands.availability))
+        commands.perform("next_finished_agent")
+        XCTAssertEqual(focusedAgents, ["w1:p2"], "Only the finished agent, not the waiting one")
     }
 
     private func waitUntil(_ description: String, _ condition: () -> Bool) async {

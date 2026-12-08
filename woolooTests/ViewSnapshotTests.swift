@@ -1301,6 +1301,22 @@ final class ViewSnapshotTests: XCTestCase {
         try skipIfRecorded()
     }
 
+    /// Why a jump to an agent failed, at the sidebar's default width: a pane that closed, and a
+    /// dropped connection with its way back.
+    func testAgentNavigationNotice() throws {
+        let notices = VStack(spacing: 0) {
+            AgentNavigationNoticeView(message: "The pane for codex is no longer available.", disconnected: false,
+                                      showConnections: {}, dismiss: {})
+            Divider()
+            AgentNavigationNoticeView(message: "Disconnected. Reconnect to return to codex.", disconnected: true,
+                                      showConnections: {}, dismiss: {})
+            Spacer(minLength: 0)
+        }
+        .background(Self.theme.sidebarBackground)
+        try assertSnapshot(render(notices, size: NSSize(width: 206, height: 140)), named: "agents-navigation-notice")
+        try skipIfRecorded()
+    }
+
     func testMainWindow() throws {
         try skipWithoutTerminalFont()
         try assertSnapshot(renderMainWindow(), named: "main-window")

@@ -230,13 +230,20 @@ struct WorkspaceGitHubView: View {
     let location: WorkspaceFileLocation?
     @Binding var isCollapsed: Bool
     @StateObject var model = WorkspaceGitHubModel()
+    /// Explorer's explicit refresh count.
+    var refreshVersion = 0
     @State var selectedTab = "issues"
     @State private var reload = 0
     @State private var appliedReload = 0
+    @State private var appliedRefresh = 0
     @State private var selectedItem: WorkspaceGitHubItem?
 
     private var kind: WorkspaceGitHubKind { WorkspaceGitHubKind(rawValue: selectedTab) ?? .issues }
-    private var loadKey: String { "\(location.map(WorkspaceGitHubModel.contextKey) ?? "none")|\(selectedTab)|\(isCollapsed)|\(reload)" }
+    /// Explorer's refresh checks again a Space GitHub did not apply to, which may have a remote now.
+    private var loadKey: String {
+        "\(location.map(WorkspaceGitHubModel.contextKey) ?? "none")|\(selectedTab)|\(isCollapsed)|\(reload)"
+            + (unavailableReason != nil ? "|\(refreshVersion)" : "")
+    }
 
     private func count(_ kind: WorkspaceGitHubKind) -> Int? {
         guard model.context == location.map(WorkspaceGitHubModel.contextKey) else { return nil }
@@ -329,8 +336,9 @@ struct WorkspaceGitHubView: View {
         .onChange(of: location.map(WorkspaceGitHubModel.contextKey)) { _, _ in selectedItem = nil }
         .onChange(of: model.repository?.url) { _, _ in selectedItem = nil }
         .task(id: loadKey) {
-            let forceRefresh = reload != appliedReload
+            let forceRefresh = reload != appliedReload || (unavailableReason != nil && refreshVersion != appliedRefresh)
             appliedReload = reload
+            appliedRefresh = refreshVersion
             await model.load(location, kind: kind, refresh: forceRefresh, includeItems: !isCollapsed)
         }
     }

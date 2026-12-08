@@ -52,6 +52,8 @@ private struct DestinationContentView: View {
     private struct AgentNavigationNotice {
         let id = UUID()
         let message: String
+        /// The connection dropped: the notice offers Connections.
+        var disconnected = false
     }
     @State private var agentNavigationNotice: AgentNavigationNotice?
     @FocusState private var keyboardFocusedAgent: String?
@@ -480,9 +482,9 @@ private struct DestinationContentView: View {
                                      },
                                      commandTarget: window.explorer,
                                      spaces: herdr.session?.spaces ?? [],
-                                     crewStatus: CrewStatusPanel(model: crewBoard, space: selectedCrew,
+                                     crewStatus: crewApplies ? CrewStatusPanel(model: crewBoard, space: selectedCrew,
                                          unavailable: crewUnavailable, manage: { openCrew(false, nil) },
-                                         board: { boardSpace = selectedCrew }, disclosure: $crewDisclosure))
+                                         board: { boardSpace = selectedCrew }, disclosure: $crewDisclosure) : nil)
                     .frame(width: filesSidebarWidth)
             }
         }
@@ -520,7 +522,7 @@ private struct DestinationContentView: View {
             let groups = AgentListGroups(herdr.visibleAgents(inSelectedSpaceOnly: agentsInSelectedSpaceOnly,
                                                              followHerdrView: followsHerdrAgentView))
             ScrollViewReader { proxy in
-                let firstVisiblePane = (groups.needsYou.first ?? groups.others.first)?.paneID
+                let firstVisiblePane = (groups.needsYou.first ?? groups.readyToReview.first ?? groups.others.first)?.paneID
                 ScrollView { sidebarSections(groups) }
                     .onChange(of: focusAfterFilterReset) { _, requested in
                         guard requested else { return }
@@ -529,29 +531,32 @@ private struct DestinationContentView: View {
                             moveFocusToAgentRow(firstVisiblePane, using: proxy)
                         }
                     }
-                if !showCrew, firstRequestClipped, let first = groups.needsYou.first {
+                if !showsCrew, firstRequestClipped, let first = groups.needsYou.first {
+                    Divider()
                     Button {
                         moveFocusToAgentRow(first.paneID, using: proxy)
                     } label: {
-                        Label("Needs you (\(groups.needsYou.count))", systemImage: "scope")
-                            .font(.system(size: typography.secondary, weight: .semibold))
-                            .padding(.horizontal, 10)
-                            .frame(minHeight: typography.metric(24))
+                        // The rows' own blocked mark, so it reads as the way to them.
+                        HStack(spacing: 7) {
+                            AgentStatusDot(state: .blocked)
+                            Text("Needs you · \(groups.needsYou.count)")
+                                .font(.system(size: typography.secondary, weight: .semibold))
+                                .foregroundStyle(theme.text)
+                        }
+                        .sidebarRow(selected: false, height: 27)
                     }
                     .buttonStyle(.plain)
-                    .help("Move focus to the first agent waiting for you")
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 2)
+                    .help("Show the first agent waiting for you. ⌥⌘J opens the next one.")
                     .accessibilityHint("Moves focus to the first request in the agent list.")
                 }
             }
             if let agentNavigationNotice {
-                Text(agentNavigationNotice.message)
-                    .font(.system(size: typography.secondary))
-                    .foregroundStyle(theme.text)
-                    .padding(8)
-                    .task(id: agentNavigationNotice.id) {
-                        try? await Task.sleep(for: .seconds(6))
-                        if !Task.isCancelled { self.agentNavigationNotice = nil }
-                    }
+                AgentNavigationNoticeView(message: agentNavigationNotice.message,
+                                          disconnected: agentNavigationNotice.disconnected,
+                                          showConnections: { window.showsSessionPicker = true },
+                                          dismiss: { self.agentNavigationNotice = nil })
             }
 
             if destinations.canAccessActiveDestination {
@@ -626,24 +631,27 @@ private struct DestinationContentView: View {
                         })
                 }
                 if let error = destinations.catalogError {
-                    Text(error).font(.caption).foregroundStyle(theme.warning)
+                    Text(error).font(.system(size: typography.caption)).foregroundStyle(theme.warning)
                 }
             }
 
             VStack(alignment: .leading, spacing: 3) {
                 HStack(spacing: 0) {
-                    sectionTitle("AGENTS", icon: "sparkles")
+                    // The Agents tab below carries the icon.
+                    sectionTitle("AGENTS", icon: nil)
                     Spacer()
-                    if !showCrew { agentFilters }
+                    if !showsCrew { agentFilters }
                 }
-                // The same switch as Files/Changes and Issues/Pull Requests.
-                PanelTabStrip(tabs: PanelTab.agents, selection: Binding(
-                    get: { showCrew ? "crew" : "agents" },
-                    set: { showCrew = $0 == "crew" }
-                ))
-                .accessibilityElement(children: .contain)
-                .accessibilityLabel("Agents section")
-                if showCrew {
+                // The same switch as Files/Changes and Issues/Pull Requests, where Crew can run.
+                if crewApplies {
+                    PanelTabStrip(tabs: PanelTab.agents, selection: Binding(
+                        get: { showCrew ? "crew" : "agents" },
+                        set: { showCrew = $0 == "crew" }
+                    ))
+                    .accessibilityElement(children: .contain)
+                    .accessibilityLabel("Agents section")
+                }
+                if showsCrew {
                     CrewRosterPanel(space: selectedCrew, unavailable: crewUnavailable,
                                     editing: crewSpace != nil, boardModel: crewBoard, manage: openCrew, focus: focusPane)
                         .id(selectedCrew?.identity)
@@ -735,7 +743,7 @@ private struct DestinationContentView: View {
             .accessibilityLabel("Files and Changes Sidebar")
             .accessibilityValue(window.showsFilesSidebar ? "Shown" : "Hidden")
         }
-        .font(.system(size: typography.secondary, design: .monospaced))
+        .font(.system(size: typography.secondary))
         .foregroundStyle(.secondary)
         .padding(.horizontal, 7)
         .frame(height: typography.metric(29))
@@ -1469,6 +1477,7 @@ private struct DestinationContentView: View {
                             shortcutStore.reload()
                             themes.reload()
                         }, previousContext: { destinations.goBack() },
+                        focusAgent: { focusAgent($0) },
                         createWorkspace: { destinations.createSpace(on: herdr) },
                         isCurrentDestination: { [contextID = herdr.contextID] in
                             destinations.canAccessActiveDestination && destinations.active === herdr && herdr.contextID == contextID
@@ -1536,8 +1545,82 @@ private struct DestinationContentView: View {
                                         : "Show Agents in Selected Space Only")
     }
 
+    /// Heads the requests: as strong as the section titles, since it is the queue the window
+    /// exists for. It counts the rows below and, apart, the requests the filters hide, which
+    /// Next Agent Needing You (⌥⌘J) also reaches.
+    /// The inbox groups above the other agents: requests first, then finished work to review.
+    private enum AgentGroup {
+        case needsYou, readyToReview
+
+        var state: AgentState { self == .needsYou ? .blocked : .done }
+        var title: String { self == .needsYou ? "Needs you" : "Ready to review" }
+        var shortcut: String { self == .needsYou ? "⌥⌘J" : "⇧⌥⌘J" }
+        var command: String { self == .needsYou ? "Next Agent Needing You" : "Next Finished Agent" }
+        var spokenShortcut: String {
+            self == .needsYou ? "Option-Command-J opens the next agent waiting for you."
+                : "Shift-Option-Command-J opens the next finished agent."
+        }
+        var containerLabel: String { self == .needsYou ? "Agents that need you" : "Agents ready to review" }
+        func agents(_ groups: AgentListGroups) -> [WoolooAgent] {
+            self == .needsYou ? groups.needsYou : groups.readyToReview
+        }
+    }
+
+    /// Heads a group as strongly as the section titles. It counts the rows below and, apart,
+    /// those the Space filter or Herdr's view hides, which the group's command also reaches.
+    private func groupHeader(_ group: AgentGroup, listed: Int, elsewhere: Int) -> some View {
+        let title = listed > 0 ? "\(group.title) · \(listed)" : group.title
+        let hidden = elsewhere > 0 ? (listed > 0 ? "+\(elsewhere) elsewhere" : "\(elsewhere) elsewhere") : nil
+        func row(shortcut: Bool) -> some View {
+            HStack(spacing: 7) {
+                AgentStatusDot(state: group.state)
+                Text(title)
+                    .font(.system(size: typography.secondary, weight: .semibold))
+                    .foregroundStyle(theme.text)
+                if let hidden {
+                    Text(hidden)
+                        .font(.system(size: typography.caption))
+                        .foregroundStyle(.secondary)
+                }
+                Spacer(minLength: 0)
+                if shortcut {
+                    Text(group.shortcut)
+                        .font(.system(size: typography.caption))
+                        .foregroundStyle(.secondary)
+                        .help(group.command)
+                }
+            }
+            .lineLimit(1)
+        }
+        return ViewThatFits(in: .horizontal) {
+            row(shortcut: true)
+            row(shortcut: false)
+        }
+        .padding(.horizontal, 8)
+        .padding(.top, 5)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(["\(group.title), \(listed)", elsewhere > 0 ? "\(elsewhere) more elsewhere" : nil]
+            .compactMap { $0 }.joined(separator: ", "))
+        .accessibilityHint(group.spokenShortcut)
+        .accessibilityAddTraits(.isHeader)
+    }
+
+    /// Agents of a group in this connection that the Space filter or Herdr's view leaves out.
+    private func hiddenCount(_ group: AgentGroup, listed groups: AgentListGroups, all: AgentListGroups) -> Int {
+        max(0, group.agents(all).count - group.agents(groups).count)
+    }
+
     @ViewBuilder private func agentRows(_ groups: AgentListGroups) -> some View {
-        if groups.needsYou.isEmpty && groups.others.isEmpty {
+        let all = AgentListGroups(herdr.visibleAgents(inSelectedSpaceOnly: false, followHerdrView: false))
+        let waitingElsewhere = hiddenCount(.needsYou, listed: groups, all: all)
+        let finishedElsewhere = hiddenCount(.readyToReview, listed: groups, all: all)
+        if groups.needsYou.isEmpty && waitingElsewhere > 0 {
+            groupHeader(.needsYou, listed: 0, elsewhere: waitingElsewhere)
+        }
+        if groups.readyToReview.isEmpty && finishedElsewhere > 0 {
+            groupHeader(.readyToReview, listed: 0, elsewhere: finishedElsewhere)
+        }
+        if groups.isEmpty {
             let filtersByView = followsHerdrAgentView && herdr.agentViewState?.view?.filter != nil
             Text(filtersByView
                  ? (agentsInSelectedSpaceOnly ? "No agents match this view in this Space" : "No agents match this view")
@@ -1546,12 +1629,16 @@ private struct DestinationContentView: View {
                 .dimForeground()
                 .padding(.horizontal, 8)
                 .padding(.vertical, 3)
-            if (agentsInSelectedSpaceOnly || filtersByView),
-               !herdr.visibleAgents(inSelectedSpaceOnly: false, followHerdrView: false).isEmpty {
-                Button("Show all agents in this connection") {
+            if (agentsInSelectedSpaceOnly || filtersByView), !all.isEmpty {
+                Button {
                     focusAfterFilterReset = true
                     agentsInSelectedSpaceOnly = false
                     if filtersByView { followsHerdrAgentView = false }
+                } label: {
+                    // Wrapped lines start at the left edge, like the message above.
+                    Text("Show all agents in this connection")
+                        .multilineTextAlignment(.leading)
+                        .frame(maxWidth: .infinity, alignment: .leading)
                 }
                 .buttonStyle(.link)
                 .font(.system(size: typography.secondary))
@@ -1559,14 +1646,9 @@ private struct DestinationContentView: View {
             }
         }
         if !groups.needsYou.isEmpty {
-            // What waits on a person comes first; the rest keeps its order below.
+            // What waits on a person comes first, then finished work; the rest keeps its order.
             VStack(alignment: .leading, spacing: 3) {
-                Text("Needs you")
-                    .font(.system(size: typography.caption, weight: .semibold))
-                    .foregroundStyle(.secondary)
-                    .padding(.horizontal, 8)
-                    .padding(.top, 5)
-                    .accessibilityAddTraits(.isHeader)
+                groupHeader(.needsYou, listed: groups.needsYou.count, elsewhere: waitingElsewhere)
                 ForEach(groups.needsYou) { agent in
                     if agent.id == groups.needsYou.first?.id {
                         agentRow(agent)
@@ -1579,9 +1661,18 @@ private struct DestinationContentView: View {
                     }
                 }
             }
+            .padding(.bottom, groups.readyToReview.isEmpty && groups.others.isEmpty ? 0 : 6)
+            .accessibilityElement(children: .contain)
+            .accessibilityLabel(AgentGroup.needsYou.containerLabel)
+        }
+        if !groups.readyToReview.isEmpty {
+            VStack(alignment: .leading, spacing: 3) {
+                groupHeader(.readyToReview, listed: groups.readyToReview.count, elsewhere: finishedElsewhere)
+                ForEach(groups.readyToReview) { agentRow($0) }
+            }
             .padding(.bottom, groups.others.isEmpty ? 0 : 6)
             .accessibilityElement(children: .contain)
-            .accessibilityLabel("Agents that need you")
+            .accessibilityLabel(AgentGroup.readyToReview.containerLabel)
         }
         ForEach(groups.others) { agentRow($0) }
     }
@@ -1627,6 +1718,8 @@ private struct DestinationContentView: View {
                         .padding(.leading, 13)
                 }
             }
+            // Only rows taller than their minimum, such as a two-line question, gain space.
+            .padding(.vertical, 3)
             .sidebarRow(selected: agent.paneID == herdr.selectedPaneID,
                         height: agent.detail == nil ? 44 : 59)
         }
@@ -1684,6 +1777,10 @@ private struct DestinationContentView: View {
         else { return nil }
         return CrewSpace(id: space.id, label: space.label, root: space.root, context: space.context, backend: backend)
     }
+
+    /// Crew runs only in Spaces of a local herdr-core session; elsewhere its tab and status stay hidden.
+    private var crewApplies: Bool { herdr.isConnected && herdr.machine == nil && herdr.backendKind == .core }
+    private var showsCrew: Bool { showCrew && crewApplies }
 
     private var crewUnavailable: String {
         if !herdr.isConnected { return "Connect to a local Core session to use Crew." }
@@ -1808,8 +1905,8 @@ private struct DestinationContentView: View {
         }
         let message = herdr.isConnected
             ? "The pane for \(agent.name) is no longer available."
-            : "Disconnected. Open Connections to return to \(agent.name)."
-        agentNavigationNotice = AgentNavigationNotice(message: message)
+            : "Disconnected. Reconnect to return to \(agent.name)."
+        agentNavigationNotice = AgentNavigationNotice(message: message, disconnected: !herdr.isConnected)
         AccessibilityNotification.Announcement(message).post()
         return false
     }
@@ -1904,11 +2001,12 @@ private struct DestinationContentView: View {
         } else if managesRuntime && herdr.machine == nil && herdr.isServerStopped {
             VStack(spacing: 8) {
                 Image(systemName: "power")
-                    .font(.system(size: 24, weight: .light))
+                    .font(.system(size: typography.metric(24), weight: .light))
                 Text("The \(herdr.sessionName) session is not running")
-                    .font(.headline)
+                    .font(.system(size: typography.heading, weight: .semibold))
+                    .foregroundStyle(theme.text)
                 Text("Start its Herdr server, or choose another session in the sidebar.")
-                    .font(.subheadline)
+                    .font(.system(size: typography.body))
                     .multilineTextAlignment(.center)
                     .frame(maxWidth: 440)
                 Button {
@@ -1929,14 +2027,14 @@ private struct DestinationContentView: View {
                 .padding(.top, 4)
                 if let error = runtime.serverStartError {
                     Text(error)
-                        .font(.caption)
-                        .foregroundStyle(.red)
+                        .font(.system(size: typography.caption))
+                        .foregroundStyle(theme.error)
                         .multilineTextAlignment(.center)
                         .frame(maxWidth: 440)
                         .textSelection(.enabled)
                 }
                 Text(herdr.socketPath)
-                    .font(.caption.monospaced())
+                    .font(.system(size: typography.caption, design: .monospaced))
                     .textSelection(.enabled)
             }
             .foregroundStyle(.secondary)
@@ -1949,13 +2047,13 @@ private struct DestinationContentView: View {
     private func emptyState(_ message: String) -> some View {
         VStack(spacing: 8) {
             Image(systemName: "network")
-                .font(.system(size: 24, weight: .light))
+                .font(.system(size: typography.metric(24), weight: .light))
             Text(message)
-                .font(.subheadline)
+                .font(.system(size: typography.body))
                 .multilineTextAlignment(.center)
                 .frame(maxWidth: 440)
             Text(herdr.socketPath)
-                .font(.caption.monospaced())
+                .font(.system(size: typography.caption, design: .monospaced))
                 .textSelection(.enabled)
         }
         .foregroundStyle(.secondary)
@@ -1963,13 +2061,15 @@ private struct DestinationContentView: View {
     }
 
     /// Matches the EXPLORER and GITHUB headers of the files sidebar.
-    private func sectionTitle(_ title: String, icon: String) -> some View {
+    private func sectionTitle(_ title: String, icon: String?) -> some View {
         HStack(spacing: 8) {
             Text(title)
                 .font(.system(size: typography.secondary, weight: .semibold))
                 .tracking(0.7)
-            Image(systemName: icon)
-                .font(.system(size: typography.secondary))
+            if let icon {
+                Image(systemName: icon)
+                    .font(.system(size: typography.secondary))
+            }
         }
         .foregroundStyle(.secondary)
         .padding(.horizontal, 8)
@@ -1979,8 +2079,9 @@ private struct DestinationContentView: View {
     private func agentLocation(_ agent: WoolooAgent) -> String {
         let workspace = herdr.session?.spaces.first { $0.id == agent.spaceID }?.label
             ?? agent.spaceID ?? "Space"
-        let tab = herdr.session?.tabs.first { $0.id == agent.tabID }?.label
-        return tab.map { "\(workspace) · \($0)" } ?? workspace
+        let tabs = agent.spaceID.map { herdr.session?.tabs(in: $0) ?? [] } ?? []
+        let tab = tabs.first { $0.id == agent.tabID }?.label
+        return AgentLocation.text(space: workspace, tab: tab, tabsInSpace: tabs.count)
     }
 
     private func agentTooltip(_ agent: WoolooAgent, location: String) -> String {
@@ -2183,14 +2284,15 @@ struct AgentAttentionBadge: View {
     @Environment(\.woolooTheme) private var theme
 
     var body: some View {
-        let color = alert == .request ? theme.warning : theme.success
-        Label(alert.label, systemImage: alert.icon)
-            .font(.system(size: typography.caption, weight: .semibold))
-            .foregroundStyle(color)
-            .fixedSize()
-            .padding(.horizontal, 5)
-            .padding(.vertical, 1)
-            .background(color.opacity(0.16), in: Capsule())
+        // The icon in the agent dots' hue for the same state; the word stays readable text.
+        let color = theme.agentStateColor(alert == .request ? .blocked : .done)
+        Label {
+            Text(alert.label).foregroundStyle(theme.subtext)
+        } icon: {
+            Image(systemName: alert.icon).foregroundStyle(color)
+        }
+        .font(.system(size: typography.caption, weight: .semibold))
+        .fixedSize()
     }
 }
 
@@ -2215,6 +2317,50 @@ struct AgentStatusDot: View {
             }
         }
         .frame(width: 6, height: 6)
+    }
+}
+
+/// Why the sidebar could not open an agent's pane. It stays until dismissed or the next agent
+/// opens, so it can be read at any pace, and offers Connections when the connection dropped.
+struct AgentNavigationNoticeView: View {
+    let message: String
+    let disconnected: Bool
+    let showConnections: () -> Void
+    let dismiss: () -> Void
+    @Environment(\.woolooTheme) private var theme
+    @Environment(\.woolooTypography) private var typography
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 7) {
+            Image(systemName: "exclamationmark.triangle.fill")
+                .foregroundStyle(theme.warning)
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 4) {
+                Text(message)
+                    .foregroundStyle(theme.text)
+                    .fixedSize(horizontal: false, vertical: true)
+                if disconnected {
+                    Button("Connections…", action: showConnections)
+                        .buttonStyle(.link)
+                }
+            }
+            Spacer(minLength: 0)
+            Button(action: dismiss) {
+                Image(systemName: "xmark")
+                    .font(.system(size: typography.caption, weight: .semibold))
+                    .foregroundStyle(.secondary)
+                    .frame(width: 16, height: 16)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .help("Dismiss")
+            .accessibilityLabel("Dismiss")
+        }
+        .font(.system(size: typography.secondary))
+        .padding(.horizontal, 15)
+        .padding(.vertical, 8)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .accessibilityElement(children: .contain)
     }
 }
 

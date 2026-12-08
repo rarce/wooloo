@@ -22,6 +22,10 @@ struct WoolooCommandAvailability: Equatable {
     var canCheckForUpdates = false
     /// The keyboard is in a terminal whose screen and scrollback wooloo can search (herdr-core).
     var findsInTerminal = false
+    /// An agent in this connection waits on a person.
+    var hasWaitingAgent = false
+    /// An agent in this connection finished and has not been seen.
+    var hasFinishedAgent = false
 }
 
 /// Actions of the open file's editor that the command palette offers. The document view runs
@@ -190,6 +194,10 @@ struct WoolooCommandItem: Identifiable, Equatable {
         case updates
         /// A searchable terminal has the keyboard; otherwise ⌘F stays with the editor.
         case terminalFind
+        /// An agent in this connection waits on a person.
+        case waitingAgent
+        /// An agent in this connection finished and has not been seen.
+        case finishedAgent
     }
 
     let action: String
@@ -226,6 +234,8 @@ struct WoolooCommandItem: Identifiable, Equatable {
         case .tabs(let count): return availability.isConnected && availability.hasSpace && availability.tabCount >= count
         case .updates: return availability.canCheckForUpdates
         case .terminalFind: return availability.isConnected && availability.findsInTerminal
+        case .waitingAgent: return availability.isConnected && availability.hasWaitingAgent
+        case .finishedAgent: return availability.isConnected && availability.hasFinishedAgent
         }
     }
 
@@ -304,6 +314,10 @@ struct WoolooCommandItem: Identifiable, Equatable {
         .init("focus_pane_down", "Pane", "Focus Pane Down", KeyboardShortcut(.downArrow, modifiers: [.command, .option]),
               requires: .pane),
         .init("close_pane", "Pane", "Close Pane…", requires: .pane),
+        .init("next_waiting_agent", "Pane", "Next Agent Needing You", KeyboardShortcut("j", modifiers: [.command, .option]),
+              requires: .waitingAgent),
+        .init("next_finished_agent", "Pane", "Next Finished Agent", KeyboardShortcut("j", modifiers: [.command, .option, .shift]),
+              requires: .finishedAgent),
         .init("find_in_terminal", "Pane", "Find in Terminal…", KeyboardShortcut("f", modifiers: .command),
               requires: .terminalFind),
         .init("copy_pane_cwd", "Pane", "Copy Working Directory", requires: .pane),

@@ -95,7 +95,7 @@ struct HerdrConnectionsView: View {
             HStack {
                 VStack(alignment: .leading, spacing: 3) {
                     Text("Connections").font(.title2.bold())
-                    Text("Herdr TUI and herdr-core").foregroundStyle(.secondary)
+                    Text("Herdr sessions on this Mac and on your SSH machines").foregroundStyle(.secondary)
                 }
                 Spacer()
                 Button(machinesTab ? "Add Machine…" : "Add Session…", systemImage: "plus") {
@@ -220,9 +220,17 @@ struct HerdrConnectionsView: View {
                 Text(failure).font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
             }
             if let store = opened(connection) {
+                // What the session needs first: start it when stopped, show it when another
+                // connection is in front. Removing comes last.
                 VStack(alignment: .leading, spacing: 8) {
-                    Button("Show in This Window") { destinations.select(store); dismiss() }
-                        .disabled(!store.destinationEnabled)
+                    if connection.machine == nil, nativeSession(connection)?.isVerifiedStopped == true {
+                        Button("Start and Connect") { open(connection, start: true) }
+                            .buttonStyle(.borderedProminent)
+                    }
+                    if store !== destinations.active {
+                        Button("Show in This Window") { destinations.select(store); dismiss() }
+                            .disabled(!store.destinationEnabled)
+                    }
                     Button("Remove from This Window", systemImage: "xmark") {
                         operation = true
                         Task { await closeConnection(store); operation = false }
@@ -230,9 +238,6 @@ struct HerdrConnectionsView: View {
                 }
                 Text("Removing closes only this window's connection. Herdr keeps the session and its data.")
                     .font(.caption).foregroundStyle(.secondary)
-                if connection.machine == nil, nativeSession(connection)?.isVerifiedStopped == true {
-                    Button("Start and Connect") { open(connection, start: true) }
-                }
             } else if connection.backendKind == .core {
                 let current = connection.machine?.enabledProfile(in: machines)
                 Button("Open in This Window") {

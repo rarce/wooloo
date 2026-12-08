@@ -586,11 +586,27 @@ struct HerdrDestinationSection: View {
     /// The connection's Spaces, or the last known ones while it is disconnected.
     private var spaces: [WoolooSpace] { store.displaySession?.spaces ?? [] }
 
-    private var workingSpaceIDs: Set<String> {
-        guard let session = store.session else { return [] }
-        var ids = Set(session.spaces.filter { $0.state == .working }.map(\.id))
-        ids.formUnion(session.agents.filter { $0.state == .working }.compactMap(\.spaceID))
-        return ids
+    /// Each Space's mark, the most urgent of Herdr's aggregate and its agents' states, so a
+    /// Space with a waiting agent never reads as only busy.
+    private var spaceStates: [String: AgentState] {
+        guard let session = store.displaySession else { return [:] }
+        let agents = Dictionary(grouping: session.agents.filter { $0.spaceID != nil }, by: { $0.spaceID! })
+        var states: [String: AgentState] = [:]
+        for space in session.spaces {
+            let candidates = [space.state].compactMap { $0 } + (agents[space.id]?.map(\.state) ?? [])
+            if let state = AgentState.mostUrgent(candidates) { states[space.id] = state }
+        }
+        return states
+    }
+
+    /// The row's state and alerts in words: its dot and badge draw them only as marks.
+    private func spaceAccessibilityValue(_ space: WoolooSpace, state: AgentState?) -> String {
+        guard store.isConnected else { return "disconnected" }
+        let marks = notifier.attentionCount(inWorkspace: space.id, session: store.displaySession,
+                                            contextID: store.contextID)
+        return [(state ?? space.state)?.spokenName,
+                HerdrAttentionBadge.spokenCounts(requests: marks.requests, done: marks.done)]
+            .compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: ", ")
     }
 
     @ViewBuilder private var hostActions: some View {
@@ -616,8 +632,11 @@ struct HerdrDestinationSection: View {
                     .buttonStyle(.plain)
                     .help(store.errorMessage ?? "Expand or collapse Spaces")
                     if collapsed {
-                        if store.isConnected, !workingSpaceIDs.isEmpty {
-                            SpaceWorkingIndicator()
+                        if store.isConnected, let state = AgentState.mostUrgent(spaceStates.values),
+                           state == .working {
+                            // Requests and finished agents show in the badge beside it.
+                            AgentStatusDot(state: .working)
+                                .accessibilityLabel("Working")
                         }
                         let marks = spaces.reduce((requests: 0, done: 0)) { sum, space in
                             let count = notifier.attentionCount(inWorkspace: space.id,
@@ -626,12 +645,15 @@ struct HerdrDestinationSection: View {
                         }
                         HerdrAttentionBadge(requests: marks.requests, done: marks.done)
                     }
-                    Image(systemName: store.isConnected ? "circle.fill" : "exclamationmark.circle")
-                        .font(.system(size: max(6, typography.tiny - 2)))
-                        .foregroundStyle(store.isConnected ? theme.accent : theme.warning)
-                        .help(store.isConnected ? "Connected" : store.errorMessage ?? "Connecting")
-                        .accessibilityLabel(store.isConnected ? "Connected" : "Not connected")
-                        .accessibilityValue(store.isConnected ? "" : store.errorMessage ?? "Connecting")
+                    // Silent while connected; a mark only when something is wrong.
+                    if !store.isConnected {
+                        Image(systemName: "exclamationmark.circle")
+                            .font(.system(size: typography.caption))
+                            .foregroundStyle(theme.warning)
+                            .help(store.errorMessage ?? "Connecting")
+                            .accessibilityLabel("Not connected")
+                            .accessibilityValue(store.errorMessage ?? "Connecting")
+                    }
                     if offersCreate {
                         Button(action: create) { Image(systemName: "plus") }
                             .buttonStyle(.plain).disabled(!store.isConnected)
@@ -644,13 +666,13 @@ struct HerdrDestinationSection: View {
                 .contextMenu { if spaces.isEmpty { hostActions } }
             }
             if !collapsed || !grouped {
-                let working = workingSpaceIDs
+                let states = spaceStates
                 if !store.isConnected {
                     Text(store.displaySession == nil ? "Connecting…" : "Disconnected · last known Spaces")
-                        .font(.caption).foregroundStyle(.secondary)
+                        .font(.system(size: typography.caption)).foregroundStyle(.secondary)
                     if store.errorMessage != nil {
                         Button("Reconnect") { store.stop(); store.start() }.buttonStyle(.plain)
-                            .font(.caption).disabled(!store.destinationEnabled)
+                            .font(.system(size: typography.caption)).disabled(!store.destinationEnabled)
                     }
                 }
                 ForEach(spaces) { space in
@@ -659,11 +681,9 @@ struct HerdrDestinationSection: View {
                     HStack(spacing: 4) {
                         Button { select(space.id) } label: {
                             HStack(spacing: 7) {
-                                if store.isConnected && working.contains(space.id) && space.state?.needsAttention != true {
-                                    SpaceWorkingIndicator()
-                                } else {
-                                    AgentStatusDot(state: space.state)
-                                }
+                                // Herdr's own mark: a dot while working, as in its sidebar.
+                                // Disconnected, the last known state may be stale: the faint mark.
+                                AgentStatusDot(state: store.isConnected ? states[space.id] ?? space.state : nil)
                                 Text(space.label).lineLimit(1)
                                 Spacer(minLength: 0)
                                 if let git = store.workspaceGitStatuses[space.id] {
@@ -682,6 +702,7 @@ struct HerdrDestinationSection: View {
                             .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
+                        .accessibilityValue(spaceAccessibilityValue(space, state: states[space.id]))
                         .onDrag { spaceDrag.begin(space.id, store: store) }
                         .help(tabDrag.draggedTerminalTab.flatMap { store.tabSpaceMoveRefusal($0, to: space.id) }
                               ?? "Drag to reorder Spaces, or drop a terminal tab to move it here")
@@ -725,12 +746,13 @@ struct HerdrDestinationSection: View {
                     .font(.system(size: typography.emphasis, weight: .medium))
                     .sidebarRow(selected: active && store.selectedWorkspaceID == space.id)
                     .modifier(SpaceDropModifier(store: store, spaces: spaceDrag, tabs: tabDrag, workspaceID: space.id))
-                    .opacity(store.isConnected ? 1 : 0.5)
+                    // Dimmed text, not transparency, keeps the names above the contrast floor.
+                    .modifier(DisconnectedDim(disconnected: !store.isConnected))
                 }
                 if tabDrag.isDraggingTerminalTab,
                    tabDrag.spaceConnection?.validStore === store {
                     Label("Drop terminal tab here for a new Space", systemImage: "plus.square.dashed")
-                        .font(.caption)
+                        .font(.system(size: typography.caption))
                         .foregroundStyle(.secondary)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .padding(.vertical, 8)
@@ -741,7 +763,7 @@ struct HerdrDestinationSection: View {
                               ?? "Move a single-pane terminal tab into a new Space")
                 }
                 if let error = store.actionError {
-                    Text(error).font(.caption).foregroundStyle(theme.warning)
+                    Text(error).font(.system(size: typography.caption)).foregroundStyle(theme.warning)
                 }
             }
         }
@@ -753,27 +775,10 @@ struct HerdrDestinationSection: View {
     }
 }
 
-private struct SpaceWorkingIndicator: View {
-    @Environment(\.woolooTheme) private var theme
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var spinning = false
+private struct DisconnectedDim: ViewModifier {
+    let disconnected: Bool
 
-    var body: some View {
-        Group {
-            if reduceMotion {
-                // A still open arc reads as the letter "C": show Herdr's working dot instead.
-                Circle().fill(theme.agentStateColor(.working))
-            } else {
-                Circle()
-                    .trim(from: 0, to: 0.72)
-                    .stroke(theme.agentStateColor(.working), style: StrokeStyle(lineWidth: 1.5, lineCap: .round))
-                    .rotationEffect(.degrees(spinning ? 360 : 0))
-                    .animation(.linear(duration: 0.9).repeatForever(autoreverses: false), value: spinning)
-                    .onAppear { spinning = true }
-            }
-        }
-        .frame(width: 7, height: 7)
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel("Working")
+    func body(content: Content) -> some View {
+        if disconnected { content.dimForeground() } else { content }
     }
 }

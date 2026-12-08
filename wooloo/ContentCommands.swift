@@ -148,6 +148,8 @@ struct ContentCommandEffects {
     /// Reads wooloo's shortcut map and themes again from Herdr's config.
     var reloadAppConfig: () -> Void = {}
     var previousContext: () -> Void = {}
+    /// Opens an agent's pane as its sidebar row does; false when the pane is gone.
+    var focusAgent: @MainActor (WoolooAgent) -> Bool = { _ in false }
     var createWorkspace: (() -> Void)?
     var isCurrentDestination: () -> Bool = { true }
     var forgetRecentFileResults: () -> Void = { WorkspaceFiles.forgetRecentResults() }
@@ -201,7 +203,15 @@ struct ContentCommands {
                                          explorerActions: Set(ExplorerFileCommand.paletteCommands
                                              .filter(window.explorer.isAvailable).map(\.paletteAction)),
                                          canCheckForUpdates: effects.canCheckForUpdates(),
-                                         findsInTerminal: herdr.findsInTerminal && focusedDocumentID == nil)
+                                         findsInTerminal: herdr.findsInTerminal && focusedDocumentID == nil,
+                                         hasWaitingAgent: !waitingAgents.needsYou.isEmpty,
+                                         hasFinishedAgent: !waitingAgents.readyToReview.isEmpty)
+    }
+
+    /// Every agent of this connection, whatever the sidebar's filters show: a request elsewhere
+    /// still waits.
+    private var waitingAgents: AgentListGroups {
+        AgentListGroups(herdr.visibleAgents(inSelectedSpaceOnly: false, followHerdrView: false))
     }
 
     private func acceptsFileAction(at location: WorkspaceFileLocation?) -> Bool {
@@ -278,6 +288,18 @@ struct ContentCommands {
             effects.forgetRecentFileResults()
             window.fileRefreshVersion += 1
         case .previousContext: effects.previousContext()
+        case .nextWaitingAgent:
+            guard herdr.isConnected, let agent = waitingAgents.nextWaiting(after: herdr.selectedPaneID),
+                  effects.focusAgent(agent) else {
+                effects.beep()
+                return
+            }
+        case .nextFinishedAgent:
+            guard herdr.isConnected, let agent = waitingAgents.nextFinished(after: herdr.selectedPaneID),
+                  effects.focusAgent(agent) else {
+                effects.beep()
+                return
+            }
         case .switchSession:
             window.showsSidebar = true
             window.requestedSessionName = herdr.machine == nil ? herdr.sessionName : herdr.lastLocalSessionName

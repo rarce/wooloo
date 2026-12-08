@@ -122,6 +122,9 @@ private struct WoolooCommands: Commands {
         }
 
         CommandMenu("Pane") {
+            item("next_waiting_agent")
+            item("next_finished_agent")
+            Divider()
             item("split_vertical")
             item("split_horizontal")
             item("zoom")

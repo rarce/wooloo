@@ -21,7 +21,8 @@ struct HostStatsSection: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 3) {
             SidebarSectionToggle(title: "HOST", systemImage: "gauge.with.dots.needle.33percent",
-                                 help: "Host Stats", collapsed: $collapsed)
+                                 help: "Host Stats", collapsed: $collapsed,
+                                 warning: monitor.failure.map { "Host stats are not updating: \($0)" })
             if collapsed {
                 summary
             } else {
@@ -40,9 +41,7 @@ struct HostStatsSection: View {
 
     private var header: some View {
         HStack(spacing: 7) {
-            Circle()
-                .fill(monitor.failure != nil ? theme.error : monitor.stats == nil ? Color.secondary : theme.success)
-                .frame(width: 6, height: 6)
+            // Nothing while sampling works; the title carries a warning when it stops.
             Image(systemName: machine == nil ? "desktopcomputer" : "network")
                 .font(.system(size: typography.secondary))
                 .foregroundStyle(.secondary)
@@ -64,7 +63,14 @@ struct HostStatsSection: View {
 
     @ViewBuilder private var summary: some View {
         if let stats = monitor.stats {
-            VStack(spacing: 3) {
+            VStack(alignment: .leading, spacing: 3) {
+                if monitor.failure != nil {
+                    // The meters below are the last reading, not the host now.
+                    Text("Last reading; not updating")
+                        .font(.system(size: typography.caption))
+                        .foregroundStyle(theme.warning)
+                        .lineLimit(1)
+                }
                 HStack(spacing: 10) {
                     SidebarMiniMeter(label: "CPU", fraction: stats.cpuUsage)
                     SidebarMiniMeter(label: "MEM", fraction: stats.memoryFraction)
@@ -125,12 +131,15 @@ struct HostStatsSection: View {
 /// A sidebar section's collapsing title row, shared by HOST and QUOTAS.
 struct SidebarSectionToggle: View {
     @Environment(\.woolooTypography) private var typography
+    @Environment(\.woolooTheme) private var theme
 
     let title: String
     let systemImage: String
     /// What the section shows, for the tooltip: "Show …" / "Hide …".
     let help: String
     @Binding var collapsed: Bool
+    /// A problem with the section's data, marked beside its title even while collapsed.
+    var warning: String? = nil
 
     var body: some View {
         Button {
@@ -146,6 +155,13 @@ struct SidebarSectionToggle: View {
                     .tracking(0.7)
                 Image(systemName: systemImage)
                     .font(.system(size: typography.secondary))
+                if let warning {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .font(.system(size: typography.caption))
+                        .foregroundStyle(theme.warning)
+                        .help(warning)
+                        .accessibilityLabel(warning)
+                }
                 Spacer(minLength: 0)
             }
             .foregroundStyle(.secondary)
@@ -213,7 +229,13 @@ struct SidebarMiniMeter: View {
     let fraction: Double?
     var minimumBarWidth: CGFloat? = nil
 
-    private var percent: String { fraction.map { "\(Int(($0 * 100).rounded()))" } ?? "–" }
+    private var percent: String { fraction.map { "\(Int(($0 * 100).rounded()))%" } ?? "–" }
+    /// The unit a size smaller, so collapsed summaries still fit on one line.
+    private var percentText: Text {
+        guard let fraction else { return Text("–") }
+        return Text("\(Int((fraction * 100).rounded()))")
+            + Text("%").font(.system(size: typography.caption, design: .monospaced))
+    }
 
     var body: some View {
         HStack(spacing: 4) {
@@ -232,13 +254,13 @@ struct SidebarMiniMeter: View {
             }
             .frame(minWidth: minimumBarWidth, idealWidth: minimumBarWidth)
             .frame(height: 4)
-            Text(percent)
+            percentText
                 .font(.system(size: typography.secondary, design: .monospaced))
                 .foregroundStyle(.secondary)
                 .fixedSize()
         }
         .frame(minHeight: typography.metric(18))
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel(fraction == nil ? label : "\(label) \(percent)%")
+        .accessibilityLabel(fraction == nil ? label : "\(label) \(percent)")
     }
 }

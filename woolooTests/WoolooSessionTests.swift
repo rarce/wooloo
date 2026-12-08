@@ -154,9 +154,45 @@ final class WoolooSessionTests: XCTestCase {
                                       agent("b", .blocked), agent("c", .done), agent("d", .blocked),
                                       agent("e", .error)])
         XCTAssertEqual(groups.needsYou.map(\.paneID), ["b", "d"])
-        XCTAssertEqual(groups.others.map(\.paneID), ["pinned", "a", "c", "e"])
+        XCTAssertEqual(groups.readyToReview.map(\.paneID), ["c"], "Finished agents come next, in their order")
+        XCTAssertEqual(groups.others.map(\.paneID), ["pinned", "a", "e"])
+        XCTAssertEqual(groups.nextFinished(after: "c")?.paneID, "c", "A single finished agent wraps to itself")
+        XCTAssertNil(AgentListGroups([agent("a", .working)]).nextFinished(after: nil))
         let calm = AgentListGroups([agent("a", .working), agent("c", .idle)])
         XCTAssertEqual(calm.needsYou, [], "Without a blocked agent the list is unchanged")
         XCTAssertEqual(calm.others.map(\.paneID), ["a", "c"])
+
+        XCTAssertEqual(groups.nextWaiting(after: "a")?.paneID, "b", "From an agent that does not wait: the first")
+        XCTAssertEqual(groups.nextWaiting(after: nil)?.paneID, "b")
+        XCTAssertEqual(groups.nextWaiting(after: "b")?.paneID, "d")
+        XCTAssertEqual(groups.nextWaiting(after: "d")?.paneID, "b", "Wraps around")
+        XCTAssertNil(calm.nextWaiting(after: "a"))
+    }
+
+    /// A Space shows its most urgent agent, so one waiting agent outranks others at work.
+    func testMostUrgentStateRanksWaitingOverWorkingOverDone() {
+        XCTAssertEqual(AgentState.mostUrgent([.working, .blocked, .done]), .blocked)
+        XCTAssertEqual(AgentState.mostUrgent([.done, .working, .idle]), .working)
+        XCTAssertEqual(AgentState.mostUrgent([.idle, .done]), .done)
+        XCTAssertEqual(AgentState.mostUrgent([.error, .working]), .error)
+        XCTAssertNil(AgentState.mostUrgent([.unknown, .other("paused")]))
+        XCTAssertNil(AgentState.mostUrgent([AgentState]()))
+    }
+
+    /// A Space with one tab is named alone; Herdr's numbered tabs read as "tab 2".
+    func testAgentLocationNamesTabsOnlyWhenTheyHelp() {
+        XCTAssertEqual(AgentLocation.text(space: "wooloo", tab: "1", tabsInSpace: 1), "wooloo")
+        XCTAssertEqual(AgentLocation.text(space: "wooloo", tab: "2", tabsInSpace: 3), "wooloo · tab 2")
+        XCTAssertEqual(AgentLocation.text(space: "wooloo", tab: "server", tabsInSpace: 2), "wooloo · server")
+        XCTAssertEqual(AgentLocation.text(space: "wooloo", tab: nil, tabsInSpace: 2), "wooloo")
+    }
+
+    /// Space rows and badges say in words what their marks draw.
+    func testSpokenStateAndAlertCounts() {
+        XCTAssertEqual(AgentState.blocked.spokenName, "needs you")
+        XCTAssertEqual(AgentState.done.spokenName, "done")
+        XCTAssertEqual(HerdrAttentionBadge.spokenCounts(requests: 2, done: 1), "2 requests, 1 finished")
+        XCTAssertEqual(HerdrAttentionBadge.spokenCounts(requests: 1, done: 0), "1 request")
+        XCTAssertEqual(HerdrAttentionBadge.spokenCounts(requests: 0, done: 0), "")
     }
 }
