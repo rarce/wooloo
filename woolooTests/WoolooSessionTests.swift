@@ -158,5 +158,11 @@ final class WoolooSessionTests: XCTestCase {
         let calm = AgentListGroups([agent("a", .working), agent("c", .idle)])
         XCTAssertEqual(calm.needsYou, [], "Without a blocked agent the list is unchanged")
         XCTAssertEqual(calm.others.map(\.paneID), ["a", "c"])
+
+        XCTAssertEqual(groups.nextWaiting(after: "a")?.paneID, "b", "From an agent that does not wait: the first")
+        XCTAssertEqual(groups.nextWaiting(after: nil)?.paneID, "b")
+        XCTAssertEqual(groups.nextWaiting(after: "b")?.paneID, "d")
+        XCTAssertEqual(groups.nextWaiting(after: "d")?.paneID, "b", "Wraps around")
+        XCTAssertNil(calm.nextWaiting(after: "a"))
     }
 }

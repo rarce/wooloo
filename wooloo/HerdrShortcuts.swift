@@ -67,6 +67,8 @@ enum HerdrCommand: Equatable {
     case copyPaneDirectory, revealPaneDirectory
     /// Find in the selected terminal's screen and scrollback (herdr-core connections).
     case findInTerminal
+    /// Opens the pane of the next agent waiting on a person, wrapping around.
+    case nextWaitingAgent
 
     init?(action: String) {
         switch action {
@@ -108,6 +110,7 @@ enum HerdrCommand: Equatable {
         case "copy_pane_cwd": self = .copyPaneDirectory
         case "reveal_pane_cwd": self = .revealPaneDirectory
         case "find_in_terminal": self = .findInTerminal
+        case "next_waiting_agent": self = .nextWaitingAgent
         default:
             if let command = EditorCommand(rawValue: action) {
                 self = .editor(command)

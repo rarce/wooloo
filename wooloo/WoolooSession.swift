@@ -143,6 +143,14 @@ struct AgentListGroups: Equatable {
         needsYou = agents.filter { $0.state == .blocked }
         others = agents.filter { $0.state != .blocked }
     }
+
+    /// The waiting agent after the pane `current` in "Needs you" order, wrapping around; the
+    /// first one when `current` is not waiting. Nil when no agent waits.
+    func nextWaiting(after current: String?) -> WoolooAgent? {
+        guard !needsYou.isEmpty else { return nil }
+        guard let index = needsYou.firstIndex(where: { $0.paneID == current }) else { return needsYou.first }
+        return needsYou[(index + 1) % needsYou.count]
+    }
 }
 
 struct WoolooTabLayout: Hashable, Sendable {

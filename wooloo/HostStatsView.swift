@@ -213,7 +213,13 @@ struct SidebarMiniMeter: View {
     let fraction: Double?
     var minimumBarWidth: CGFloat? = nil
 
-    private var percent: String { fraction.map { "\(Int(($0 * 100).rounded()))" } ?? "–" }
+    private var percent: String { fraction.map { "\(Int(($0 * 100).rounded()))%" } ?? "–" }
+    /// The unit a size smaller, so collapsed summaries still fit on one line.
+    private var percentText: Text {
+        guard let fraction else { return Text("–") }
+        return Text("\(Int((fraction * 100).rounded()))")
+            + Text("%").font(.system(size: typography.caption, design: .monospaced))
+    }
 
     var body: some View {
         HStack(spacing: 4) {
@@ -232,13 +238,13 @@ struct SidebarMiniMeter: View {
             }
             .frame(minWidth: minimumBarWidth, idealWidth: minimumBarWidth)
             .frame(height: 4)
-            Text(percent)
+            percentText
                 .font(.system(size: typography.secondary, design: .monospaced))
                 .foregroundStyle(.secondary)
                 .fixedSize()
         }
         .frame(minHeight: typography.metric(18))
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel(fraction == nil ? label : "\(label) \(percent)%")
+        .accessibilityLabel(fraction == nil ? label : "\(label) \(percent)")
     }
 }

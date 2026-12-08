@@ -52,6 +52,8 @@ private struct DestinationContentView: View {
     private struct AgentNavigationNotice {
         let id = UUID()
         let message: String
+        /// The connection dropped: the notice offers Connections.
+        var disconnected = false
     }
     @State private var agentNavigationNotice: AgentNavigationNotice?
     @FocusState private var keyboardFocusedAgent: String?
@@ -530,28 +532,28 @@ private struct DestinationContentView: View {
                         }
                     }
                 if !showCrew, firstRequestClipped, let first = groups.needsYou.first {
+                    Divider()
                     Button {
                         moveFocusToAgentRow(first.paneID, using: proxy)
                     } label: {
-                        Label("Needs you (\(groups.needsYou.count))", systemImage: "scope")
-                            .font(.system(size: typography.secondary, weight: .semibold))
-                            .padding(.horizontal, 10)
-                            .frame(minHeight: typography.metric(24))
+                        // The rows' own blocked mark, so it reads as the way to them.
+                        HStack(spacing: 7) {
+                            AgentStatusDot(state: .blocked)
+                            Text("Needs you (\(groups.needsYou.count))")
+                                .font(.system(size: typography.secondary, weight: .semibold))
+                                .foregroundStyle(theme.text)
+                        }
+                        .sidebarRow(selected: false, height: 27)
                     }
                     .buttonStyle(.plain)
-                    .help("Move focus to the first agent waiting for you")
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 2)
+                    .help("Show the first agent waiting for you. ⌥⌘J opens the next one.")
                     .accessibilityHint("Moves focus to the first request in the agent list.")
                 }
             }
             if let agentNavigationNotice {
-                Text(agentNavigationNotice.message)
-                    .font(.system(size: typography.secondary))
-                    .foregroundStyle(theme.text)
-                    .padding(8)
-                    .task(id: agentNavigationNotice.id) {
-                        try? await Task.sleep(for: .seconds(6))
-                        if !Task.isCancelled { self.agentNavigationNotice = nil }
-                    }
+                agentNavigationNoticeView(agentNavigationNotice)
             }
 
             if destinations.canAccessActiveDestination {
@@ -632,7 +634,8 @@ private struct DestinationContentView: View {
 
             VStack(alignment: .leading, spacing: 3) {
                 HStack(spacing: 0) {
-                    sectionTitle("AGENTS", icon: "sparkles")
+                    // The Agents tab below carries the icon.
+                    sectionTitle("AGENTS", icon: nil)
                     Spacer()
                     if !showCrew { agentFilters }
                 }
@@ -1469,6 +1472,7 @@ private struct DestinationContentView: View {
                             shortcutStore.reload()
                             themes.reload()
                         }, previousContext: { destinations.goBack() },
+                        focusAgent: { focusAgent($0) },
                         createWorkspace: { destinations.createSpace(on: herdr) },
                         isCurrentDestination: { [contextID = herdr.contextID] in
                             destinations.canAccessActiveDestination && destinations.active === herdr && herdr.contextID == contextID
@@ -1548,10 +1552,15 @@ private struct DestinationContentView: View {
                 .padding(.vertical, 3)
             if (agentsInSelectedSpaceOnly || filtersByView),
                !herdr.visibleAgents(inSelectedSpaceOnly: false, followHerdrView: false).isEmpty {
-                Button("Show all agents in this connection") {
+                Button {
                     focusAfterFilterReset = true
                     agentsInSelectedSpaceOnly = false
                     if filtersByView { followsHerdrAgentView = false }
+                } label: {
+                    // Wrapped lines start at the left edge, like the message above.
+                    Text("Show all agents in this connection")
+                        .multilineTextAlignment(.leading)
+                        .frame(maxWidth: .infinity, alignment: .leading)
                 }
                 .buttonStyle(.link)
                 .font(.system(size: typography.secondary))
@@ -1795,6 +1804,42 @@ private struct DestinationContentView: View {
         herdr.openWorktree(path, repository: repository) { transitionToTerminal() }
     }
 
+    /// Stays until dismissed or the next agent opens, so it can be read at any pace.
+    private func agentNavigationNoticeView(_ notice: AgentNavigationNotice) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 7) {
+            Image(systemName: "exclamationmark.triangle.fill")
+                .foregroundStyle(theme.warning)
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 4) {
+                Text(notice.message)
+                    .foregroundStyle(theme.text)
+                    .fixedSize(horizontal: false, vertical: true)
+                if notice.disconnected {
+                    Button("Connections…") { window.showsSessionPicker = true }
+                        .buttonStyle(.link)
+                }
+            }
+            Spacer(minLength: 0)
+            Button {
+                agentNavigationNotice = nil
+            } label: {
+                Image(systemName: "xmark")
+                    .font(.system(size: typography.caption, weight: .semibold))
+                    .foregroundStyle(.secondary)
+                    .frame(width: 16, height: 16)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .help("Dismiss")
+            .accessibilityLabel("Dismiss")
+        }
+        .font(.system(size: typography.secondary))
+        .padding(.horizontal, 15)
+        .padding(.vertical, 8)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .accessibilityElement(children: .contain)
+    }
+
     private func moveFocusToAgentRow(_ paneID: String, using proxy: ScrollViewProxy) {
         proxy.scrollTo(paneID, anchor: .top)
         keyboardFocusedAgent = paneID
@@ -1808,8 +1853,8 @@ private struct DestinationContentView: View {
         }
         let message = herdr.isConnected
             ? "The pane for \(agent.name) is no longer available."
-            : "Disconnected. Open Connections to return to \(agent.name)."
-        agentNavigationNotice = AgentNavigationNotice(message: message)
+            : "Disconnected. Reconnect to return to \(agent.name)."
+        agentNavigationNotice = AgentNavigationNotice(message: message, disconnected: !herdr.isConnected)
         AccessibilityNotification.Announcement(message).post()
         return false
     }
@@ -1963,13 +2008,15 @@ private struct DestinationContentView: View {
     }
 
     /// Matches the EXPLORER and GITHUB headers of the files sidebar.
-    private func sectionTitle(_ title: String, icon: String) -> some View {
+    private func sectionTitle(_ title: String, icon: String?) -> some View {
         HStack(spacing: 8) {
             Text(title)
                 .font(.system(size: typography.secondary, weight: .semibold))
                 .tracking(0.7)
-            Image(systemName: icon)
-                .font(.system(size: typography.secondary))
+            if let icon {
+                Image(systemName: icon)
+                    .font(.system(size: typography.secondary))
+            }
         }
         .foregroundStyle(.secondary)
         .padding(.horizontal, 8)
