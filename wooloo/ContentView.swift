@@ -48,8 +48,15 @@ private struct DestinationContentView: View {
     @StateObject private var chrome = IntegratedWindowChrome()
     @State private var tabContentWidth: CGFloat = 0
     @State private var boardSpace: CrewSpace?
-    @State private var firstRequestOffscreen = false
-    @State private var agentNavigationNotice: String?
+    @State private var firstRequestClipped = false
+    private struct AgentNavigationNotice {
+        let id = UUID()
+        let message: String
+    }
+    @State private var agentNavigationNotice: AgentNavigationNotice?
+    @FocusState private var keyboardFocusedAgent: String?
+    @AccessibilityFocusState(for: .voiceOver) private var voiceOverFocusedAgent: String?
+    @State private var focusAfterFilterReset = false
     @State private var showCrew = false
     @State private var crewDisclosure: [[String]: Bool] = [:]
     @State private var previewCrew = false
@@ -513,10 +520,18 @@ private struct DestinationContentView: View {
             let groups = AgentListGroups(herdr.visibleAgents(inSelectedSpaceOnly: agentsInSelectedSpaceOnly,
                                                              followHerdrView: followsHerdrAgentView))
             ScrollViewReader { proxy in
+                let firstVisiblePane = (groups.needsYou.first ?? groups.others.first)?.paneID
                 ScrollView { sidebarSections(groups) }
-                if !showCrew, firstRequestOffscreen, let first = groups.needsYou.first {
+                    .onChange(of: focusAfterFilterReset) { _, requested in
+                        guard requested else { return }
+                        focusAfterFilterReset = false
+                        if let firstVisiblePane {
+                            moveFocusToAgentRow(firstVisiblePane, using: proxy)
+                        }
+                    }
+                if !showCrew, firstRequestClipped, let first = groups.needsYou.first {
                     Button {
-                        proxy.scrollTo(first.paneID, anchor: .top)
+                        moveFocusToAgentRow(first.paneID, using: proxy)
                     } label: {
                         Label("Needs you (\(groups.needsYou.count))", systemImage: "scope")
                             .font(.system(size: typography.secondary, weight: .semibold))
@@ -524,15 +539,16 @@ private struct DestinationContentView: View {
                             .frame(minHeight: typography.metric(24))
                     }
                     .buttonStyle(.plain)
-                    .help("Scroll to the first agent waiting for you")
+                    .help("Move focus to the first agent waiting for you")
+                    .accessibilityHint("Moves focus to the first request in the agent list.")
                 }
             }
             if let agentNavigationNotice {
-                Text(agentNavigationNotice)
+                Text(agentNavigationNotice.message)
                     .font(.system(size: typography.secondary))
                     .foregroundStyle(theme.text)
                     .padding(8)
-                    .task(id: agentNavigationNotice) {
+                    .task(id: agentNavigationNotice.id) {
                         try? await Task.sleep(for: .seconds(6))
                         if !Task.isCancelled { self.agentNavigationNotice = nil }
                     }
@@ -1476,10 +1492,15 @@ private struct DestinationContentView: View {
 
     @ViewBuilder private var agentFilters: some View {
         if let state = herdr.agentViewState, let label = state.label {
+            let scope = agentsInSelectedSpaceOnly
+                ? "Showing agents in the selected Space."
+                : "Showing all agents in this connection."
+            let viewStatus = state.unavailable ? "Herdr view unavailable. " + scope
+                : (followsHerdrAgentView ? "Following Herdr’s view." : scope)
             Menu {
                 if let source = state.view?.source { Text("View from \(source)") }
                 if state.unavailable {
-                    Text("This Herdr view is unavailable. Showing all agents.")
+                    Text(viewStatus)
                 } else {
                     Toggle("Follow Herdr View", isOn: $followsHerdrAgentView)
                 }
@@ -1492,9 +1513,9 @@ private struct DestinationContentView: View {
             }
             .menuStyle(.borderlessButton)
             .fixedSize(horizontal: false, vertical: true)
-            .help(state.unavailable ? "Herdr's agent view could not be applied. The Space filter still applies."
-                  : "\(label) — \(state.view?.source ?? "Herdr"). \(followsHerdrAgentView ? "Following Herdr's view." : "Showing all agents in this window.")")
+            .help("\(label) — \(state.view?.source ?? "Herdr"). \(viewStatus)")
             .accessibilityLabel("Herdr Agent View: \(label)")
+            .accessibilityValue(viewStatus)
             .accessibilityIdentifier("herdr-agent-view")
         }
         Button {
@@ -1528,6 +1549,7 @@ private struct DestinationContentView: View {
             if (agentsInSelectedSpaceOnly || filtersByView),
                !herdr.visibleAgents(inSelectedSpaceOnly: false, followHerdrView: false).isEmpty {
                 Button("Show all agents in this connection") {
+                    focusAfterFilterReset = true
                     agentsInSelectedSpaceOnly = false
                     if filtersByView { followsHerdrAgentView = false }
                 }
@@ -1548,11 +1570,10 @@ private struct DestinationContentView: View {
                 ForEach(groups.needsYou) { agent in
                     if agent.id == groups.needsYou.first?.id {
                         agentRow(agent)
-                            .id(agent.paneID)
                             .onGeometryChange(for: Bool.self) { geometry in
                                 guard let viewport = geometry.bounds(of: .scrollView) else { return false }
-                                return !viewport.intersects(CGRect(origin: .zero, size: geometry.size))
-                            } action: { firstRequestOffscreen = $0 }
+                                return AgentRequestVisibility.isClipped(rowHeight: geometry.size.height, viewport: viewport)
+                            } action: { firstRequestClipped = $0 }
                     } else {
                         agentRow(agent)
                     }
@@ -1566,13 +1587,14 @@ private struct DestinationContentView: View {
     }
 
     private func agentRow(_ agent: WoolooAgent) -> some View {
-        Button {
+        let location = agentLocation(agent)
+        return Button {
             focusAgent(agent)
         } label: {
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 7) {
                     AgentStatusDot(state: agent.state)
-                    Text(agentLocation(agent))
+                    Text(location)
                         .lineLimit(1)
                     Spacer(minLength: 0)
                     Text(agent.statusLabel)
@@ -1591,13 +1613,7 @@ private struct DestinationContentView: View {
                         .font(.system(size: typography.body, weight: .medium))
                         .lineLimit(1)
                     if let alert = notifier.attention(for: agent.paneID, contextID: herdr.contextID) {
-                        Label(alert.label, systemImage: alert.icon)
-                            .font(.system(size: typography.caption, weight: .semibold))
-                            .foregroundStyle(alert == .request ? theme.warning : theme.success)
-                            .padding(.horizontal, 5)
-                            .frame(height: 15)
-                            .background((alert == .request ? theme.warning : theme.success).opacity(0.16),
-                                        in: Capsule())
+                        AgentAttentionBadge(alert: alert)
                     }
                 }
                 .padding(.leading, 13)
@@ -1615,7 +1631,12 @@ private struct DestinationContentView: View {
                         height: agent.detail == nil ? 44 : 59)
         }
         .buttonStyle(.plain)
-        .help(agentTooltip(agent))
+        .id(agent.paneID)
+        .focused($keyboardFocusedAgent, equals: agent.paneID)
+        .accessibilityFocused($voiceOverFocusedAgent, equals: agent.paneID)
+        .accessibilityAddTraits(agent.paneID == herdr.selectedPaneID ? .isSelected : [])
+        .help(agentTooltip(agent, location: location))
+        .accessibilityHint("Opens this agent’s terminal pane.")
         .contextMenu {
             Button("Focus Pane", systemImage: "scope") { focusAgent(agent) }
             Button("Focus and Zoom", systemImage: "arrow.up.left.and.arrow.down.right") {
@@ -1774,14 +1795,22 @@ private struct DestinationContentView: View {
         herdr.openWorktree(path, repository: repository) { transitionToTerminal() }
     }
 
+    private func moveFocusToAgentRow(_ paneID: String, using proxy: ScrollViewProxy) {
+        proxy.scrollTo(paneID, anchor: .top)
+        keyboardFocusedAgent = paneID
+        voiceOverFocusedAgent = paneID
+    }
+
     @discardableResult private func focusAgent(_ agent: WoolooAgent) -> Bool {
         if focusPane(agent.paneID) {
             agentNavigationNotice = nil
             return true
         }
-        agentNavigationNotice = herdr.isConnected
+        let message = herdr.isConnected
             ? "The pane for \(agent.name) is no longer available."
             : "Disconnected. Open Connections to return to \(agent.name)."
+        agentNavigationNotice = AgentNavigationNotice(message: message)
+        AccessibilityNotification.Announcement(message).post()
         return false
     }
 
@@ -1954,8 +1983,8 @@ private struct DestinationContentView: View {
         return tab.map { "\(workspace) · \($0)" } ?? workspace
     }
 
-    private func agentTooltip(_ agent: WoolooAgent) -> String {
-        var lines = [agent.name, agentLocation(agent), agent.statusLabel]
+    private func agentTooltip(_ agent: WoolooAgent, location: String) -> String {
+        var lines = [agent.name, location, agent.statusLabel]
         if let detail = agent.detail { lines.append(detail) }
         return lines.joined(separator: "\n")
     }
@@ -2135,6 +2164,33 @@ final class ResizeHandleView: NSView {
         guard dragStart != nil else { return }
         dragStart = nil
         onDragEnd()
+    }
+}
+
+enum AgentRequestVisibility {
+    // The viewport is expressed in row-local coordinates. In a very short window,
+    // showing as much of the row as fits is sufficient to dismiss the shortcut.
+    static func isClipped(rowHeight: CGFloat, viewport: CGRect) -> Bool {
+        guard rowHeight > 0, viewport.height > 0 else { return true }
+        let visibleHeight = min(rowHeight, viewport.maxY) - max(0, viewport.minY)
+        return visibleHeight < min(rowHeight, viewport.height) - 0.5
+    }
+}
+
+struct AgentAttentionBadge: View {
+    let alert: HerdrAlertKind
+    @Environment(\.woolooTypography) private var typography
+    @Environment(\.woolooTheme) private var theme
+
+    var body: some View {
+        let color = alert == .request ? theme.warning : theme.success
+        Label(alert.label, systemImage: alert.icon)
+            .font(.system(size: typography.caption, weight: .semibold))
+            .foregroundStyle(color)
+            .fixedSize()
+            .padding(.horizontal, 5)
+            .padding(.vertical, 1)
+            .background(color.opacity(0.16), in: Capsule())
     }
 }
 

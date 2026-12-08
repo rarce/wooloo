@@ -1246,6 +1246,38 @@ final class ViewSnapshotTests: XCTestCase {
         try skipIfRecorded()
     }
 
+    func testRequestShortcutStaysAvailableUntilTheRowFits() {
+        func clipped(_ y: CGFloat, height: CGFloat = 100) -> Bool {
+            AgentRequestVisibility.isClipped(rowHeight: 60, viewport: CGRect(x: 0, y: y, width: 160, height: height))
+        }
+        XCTAssertTrue(clipped(-99))
+        XCTAssertTrue(clipped(59))
+        XCTAssertTrue(clipped(-41))
+        XCTAssertTrue(clipped(1))
+        XCTAssertFalse(clipped(-40))
+        XCTAssertFalse(clipped(0))
+        XCTAssertFalse(clipped(0, height: 40))
+        XCTAssertTrue(clipped(-10, height: 40))
+    }
+
+    func testAgentAttentionBadgeGrowsAtMaximumTextSizeInBothAppearances() throws {
+        for id in ["catppuccin", "catppuccin-latte"] {
+            let theme = try XCTUnwrap(WoolooTheme.named(id))
+            for alert in [HerdrAlertKind.request, .done] {
+                func size(at base: CGFloat) -> CGSize {
+                    NSHostingView(rootView: AgentAttentionBadge(alert: alert)
+                        .environment(\.woolooTypography, WoolooTypography(base: base))
+                        .environment(\.woolooTheme, theme)
+                        .preferredColorScheme(theme.colorScheme)).fittingSize
+                }
+                let normal = size(at: WoolooTypography.defaultBase)
+                let large = size(at: WoolooTypography.baseRange.upperBound)
+                XCTAssertGreaterThan(large.height, normal.height)
+                XCTAssertGreaterThan(large.width, normal.width)
+            }
+        }
+    }
+
     func testAgentSidebarShowsRequestDetailsAndOffersToResetAnEmptyFilter() throws {
         try skipWithoutTerminalFont()
         for spaceOnly in [false, true] {
