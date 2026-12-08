@@ -553,7 +553,10 @@ private struct DestinationContentView: View {
                 }
             }
             if let agentNavigationNotice {
-                agentNavigationNoticeView(agentNavigationNotice)
+                AgentNavigationNoticeView(message: agentNavigationNotice.message,
+                                          disconnected: agentNavigationNotice.disconnected,
+                                          showConnections: { window.showsSessionPicker = true },
+                                          dismiss: { self.agentNavigationNotice = nil })
             }
 
             if destinations.canAccessActiveDestination {
@@ -1636,6 +1639,8 @@ private struct DestinationContentView: View {
                         .padding(.leading, 13)
                 }
             }
+            // Only rows taller than their minimum, such as a two-line question, gain space.
+            .padding(.vertical, 3)
             .sidebarRow(selected: agent.paneID == herdr.selectedPaneID,
                         height: agent.detail == nil ? 44 : 59)
         }
@@ -1802,42 +1807,6 @@ private struct DestinationContentView: View {
     /// Focuses the Space already open on a worktree, or opens a new one there.
     private func openWorktree(path: String, repository: String?) {
         herdr.openWorktree(path, repository: repository) { transitionToTerminal() }
-    }
-
-    /// Stays until dismissed or the next agent opens, so it can be read at any pace.
-    private func agentNavigationNoticeView(_ notice: AgentNavigationNotice) -> some View {
-        HStack(alignment: .firstTextBaseline, spacing: 7) {
-            Image(systemName: "exclamationmark.triangle.fill")
-                .foregroundStyle(theme.warning)
-                .accessibilityHidden(true)
-            VStack(alignment: .leading, spacing: 4) {
-                Text(notice.message)
-                    .foregroundStyle(theme.text)
-                    .fixedSize(horizontal: false, vertical: true)
-                if notice.disconnected {
-                    Button("Connections…") { window.showsSessionPicker = true }
-                        .buttonStyle(.link)
-                }
-            }
-            Spacer(minLength: 0)
-            Button {
-                agentNavigationNotice = nil
-            } label: {
-                Image(systemName: "xmark")
-                    .font(.system(size: typography.caption, weight: .semibold))
-                    .foregroundStyle(.secondary)
-                    .frame(width: 16, height: 16)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .help("Dismiss")
-            .accessibilityLabel("Dismiss")
-        }
-        .font(.system(size: typography.secondary))
-        .padding(.horizontal, 15)
-        .padding(.vertical, 8)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .accessibilityElement(children: .contain)
     }
 
     private func moveFocusToAgentRow(_ paneID: String, using proxy: ScrollViewProxy) {
@@ -2262,6 +2231,50 @@ struct AgentStatusDot: View {
             }
         }
         .frame(width: 6, height: 6)
+    }
+}
+
+/// Why the sidebar could not open an agent's pane. It stays until dismissed or the next agent
+/// opens, so it can be read at any pace, and offers Connections when the connection dropped.
+struct AgentNavigationNoticeView: View {
+    let message: String
+    let disconnected: Bool
+    let showConnections: () -> Void
+    let dismiss: () -> Void
+    @Environment(\.woolooTheme) private var theme
+    @Environment(\.woolooTypography) private var typography
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 7) {
+            Image(systemName: "exclamationmark.triangle.fill")
+                .foregroundStyle(theme.warning)
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 4) {
+                Text(message)
+                    .foregroundStyle(theme.text)
+                    .fixedSize(horizontal: false, vertical: true)
+                if disconnected {
+                    Button("Connections…", action: showConnections)
+                        .buttonStyle(.link)
+                }
+            }
+            Spacer(minLength: 0)
+            Button(action: dismiss) {
+                Image(systemName: "xmark")
+                    .font(.system(size: typography.caption, weight: .semibold))
+                    .foregroundStyle(.secondary)
+                    .frame(width: 16, height: 16)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .help("Dismiss")
+            .accessibilityLabel("Dismiss")
+        }
+        .font(.system(size: typography.secondary))
+        .padding(.horizontal, 15)
+        .padding(.vertical, 8)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .accessibilityElement(children: .contain)
     }
 }
 
