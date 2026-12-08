@@ -204,7 +204,8 @@ struct ContentCommands {
                                              .filter(window.explorer.isAvailable).map(\.paletteAction)),
                                          canCheckForUpdates: effects.canCheckForUpdates(),
                                          findsInTerminal: herdr.findsInTerminal && focusedDocumentID == nil,
-                                         hasWaitingAgent: !waitingAgents.needsYou.isEmpty)
+                                         hasWaitingAgent: !waitingAgents.needsYou.isEmpty,
+                                         hasFinishedAgent: !waitingAgents.readyToReview.isEmpty)
     }
 
     /// Every agent of this connection, whatever the sidebar's filters show: a request elsewhere
@@ -289,6 +290,12 @@ struct ContentCommands {
         case .previousContext: effects.previousContext()
         case .nextWaitingAgent:
             guard herdr.isConnected, let agent = waitingAgents.nextWaiting(after: herdr.selectedPaneID),
+                  effects.focusAgent(agent) else {
+                effects.beep()
+                return
+            }
+        case .nextFinishedAgent:
+            guard herdr.isConnected, let agent = waitingAgents.nextFinished(after: herdr.selectedPaneID),
                   effects.focusAgent(agent) else {
                 effects.beep()
                 return

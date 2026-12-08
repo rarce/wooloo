@@ -161,23 +161,43 @@ struct WoolooAgent: Hashable, Identifiable, Sendable {
 }
 
 /// The agents list as the sidebar shows it: agents waiting on a person (blocked, Herdr's highest
-/// attention) first, under "Needs you", then the rest. Each group keeps the order it was given
-/// (pins first, then the backend's or the Herdr view's order); filters have already applied.
+/// attention) first, under "Needs you", then finished agents nobody has looked at yet (done),
+/// under "Ready to review", then the rest. Each group keeps the order it was given (pins first,
+/// then the backend's or the Herdr view's order); filters have already applied.
 struct AgentListGroups: Equatable {
     let needsYou: [WoolooAgent]
+    let readyToReview: [WoolooAgent]
     let others: [WoolooAgent]
 
     init(_ agents: [WoolooAgent]) {
         needsYou = agents.filter { $0.state == .blocked }
-        others = agents.filter { $0.state != .blocked }
+        readyToReview = agents.filter { $0.state == .done }
+        others = agents.filter { $0.state != .blocked && $0.state != .done }
     }
+
+    var isEmpty: Bool { needsYou.isEmpty && readyToReview.isEmpty && others.isEmpty }
 
     /// The waiting agent after the pane `current` in "Needs you" order, wrapping around; the
     /// first one when `current` is not waiting. Nil when no agent waits.
-    func nextWaiting(after current: String?) -> WoolooAgent? {
-        guard !needsYou.isEmpty else { return nil }
-        guard let index = needsYou.firstIndex(where: { $0.paneID == current }) else { return needsYou.first }
-        return needsYou[(index + 1) % needsYou.count]
+    func nextWaiting(after current: String?) -> WoolooAgent? { Self.next(in: needsYou, after: current) }
+
+    /// The same for finished agents, in "Ready to review" order.
+    func nextFinished(after current: String?) -> WoolooAgent? { Self.next(in: readyToReview, after: current) }
+
+    private static func next(in agents: [WoolooAgent], after current: String?) -> WoolooAgent? {
+        guard !agents.isEmpty else { return nil }
+        guard let index = agents.firstIndex(where: { $0.paneID == current }) else { return agents.first }
+        return agents[(index + 1) % agents.count]
+    }
+}
+
+/// Where an agent runs, as its sidebar row names it.
+enum AgentLocation {
+    /// The Space alone when it has one tab; otherwise the tab too, with Herdr's numbered tab
+    /// names read as "tab 2" rather than a bare "2".
+    static func text(space: String, tab: String?, tabsInSpace: Int) -> String {
+        guard let tab, !tab.isEmpty, tabsInSpace > 1 else { return space }
+        return tab.allSatisfy(\.isNumber) ? "\(space) · tab \(tab)" : "\(space) · \(tab)"
     }
 }
 

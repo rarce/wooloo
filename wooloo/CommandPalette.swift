@@ -24,6 +24,8 @@ struct WoolooCommandAvailability: Equatable {
     var findsInTerminal = false
     /// An agent in this connection waits on a person.
     var hasWaitingAgent = false
+    /// An agent in this connection finished and has not been seen.
+    var hasFinishedAgent = false
 }
 
 /// Actions of the open file's editor that the command palette offers. The document view runs
@@ -194,6 +196,8 @@ struct WoolooCommandItem: Identifiable, Equatable {
         case terminalFind
         /// An agent in this connection waits on a person.
         case waitingAgent
+        /// An agent in this connection finished and has not been seen.
+        case finishedAgent
     }
 
     let action: String
@@ -231,6 +235,7 @@ struct WoolooCommandItem: Identifiable, Equatable {
         case .updates: return availability.canCheckForUpdates
         case .terminalFind: return availability.isConnected && availability.findsInTerminal
         case .waitingAgent: return availability.isConnected && availability.hasWaitingAgent
+        case .finishedAgent: return availability.isConnected && availability.hasFinishedAgent
         }
     }
 
@@ -311,6 +316,8 @@ struct WoolooCommandItem: Identifiable, Equatable {
         .init("close_pane", "Pane", "Close Pane…", requires: .pane),
         .init("next_waiting_agent", "Pane", "Next Agent Needing You", KeyboardShortcut("j", modifiers: [.command, .option]),
               requires: .waitingAgent),
+        .init("next_finished_agent", "Pane", "Next Finished Agent", KeyboardShortcut("j", modifiers: [.command, .option, .shift]),
+              requires: .finishedAgent),
         .init("find_in_terminal", "Pane", "Find in Terminal…", KeyboardShortcut("f", modifiers: .command),
               requires: .terminalFind),
         .init("copy_pane_cwd", "Pane", "Copy Working Directory", requires: .pane),

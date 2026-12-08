@@ -645,12 +645,15 @@ struct HerdrDestinationSection: View {
                         }
                         HerdrAttentionBadge(requests: marks.requests, done: marks.done)
                     }
-                    Image(systemName: store.isConnected ? "circle.fill" : "exclamationmark.circle")
-                        .font(.system(size: max(6, typography.tiny - 2)))
-                        .foregroundStyle(store.isConnected ? theme.accent : theme.warning)
-                        .help(store.isConnected ? "Connected" : store.errorMessage ?? "Connecting")
-                        .accessibilityLabel(store.isConnected ? "Connected" : "Not connected")
-                        .accessibilityValue(store.isConnected ? "" : store.errorMessage ?? "Connecting")
+                    // Silent while connected; a mark only when something is wrong.
+                    if !store.isConnected {
+                        Image(systemName: "exclamationmark.circle")
+                            .font(.system(size: typography.caption))
+                            .foregroundStyle(theme.warning)
+                            .help(store.errorMessage ?? "Connecting")
+                            .accessibilityLabel("Not connected")
+                            .accessibilityValue(store.errorMessage ?? "Connecting")
+                    }
                     if offersCreate {
                         Button(action: create) { Image(systemName: "plus") }
                             .buttonStyle(.plain).disabled(!store.isConnected)

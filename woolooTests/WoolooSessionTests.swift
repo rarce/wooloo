@@ -154,7 +154,10 @@ final class WoolooSessionTests: XCTestCase {
                                       agent("b", .blocked), agent("c", .done), agent("d", .blocked),
                                       agent("e", .error)])
         XCTAssertEqual(groups.needsYou.map(\.paneID), ["b", "d"])
-        XCTAssertEqual(groups.others.map(\.paneID), ["pinned", "a", "c", "e"])
+        XCTAssertEqual(groups.readyToReview.map(\.paneID), ["c"], "Finished agents come next, in their order")
+        XCTAssertEqual(groups.others.map(\.paneID), ["pinned", "a", "e"])
+        XCTAssertEqual(groups.nextFinished(after: "c")?.paneID, "c", "A single finished agent wraps to itself")
+        XCTAssertNil(AgentListGroups([agent("a", .working)]).nextFinished(after: nil))
         let calm = AgentListGroups([agent("a", .working), agent("c", .idle)])
         XCTAssertEqual(calm.needsYou, [], "Without a blocked agent the list is unchanged")
         XCTAssertEqual(calm.others.map(\.paneID), ["a", "c"])
@@ -174,6 +177,14 @@ final class WoolooSessionTests: XCTestCase {
         XCTAssertEqual(AgentState.mostUrgent([.error, .working]), .error)
         XCTAssertNil(AgentState.mostUrgent([.unknown, .other("paused")]))
         XCTAssertNil(AgentState.mostUrgent([AgentState]()))
+    }
+
+    /// A Space with one tab is named alone; Herdr's numbered tabs read as "tab 2".
+    func testAgentLocationNamesTabsOnlyWhenTheyHelp() {
+        XCTAssertEqual(AgentLocation.text(space: "wooloo", tab: "1", tabsInSpace: 1), "wooloo")
+        XCTAssertEqual(AgentLocation.text(space: "wooloo", tab: "2", tabsInSpace: 3), "wooloo · tab 2")
+        XCTAssertEqual(AgentLocation.text(space: "wooloo", tab: "server", tabsInSpace: 2), "wooloo · server")
+        XCTAssertEqual(AgentLocation.text(space: "wooloo", tab: nil, tabsInSpace: 2), "wooloo")
     }
 
     /// Space rows and badges say in words what their marks draw.

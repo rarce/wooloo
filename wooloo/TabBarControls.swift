@@ -441,7 +441,7 @@ struct PanelTab: Identifiable, Equatable {
         PanelTab(id: "prs", title: "Pull Requests", icon: "arrow.triangle.pull")
     ]
     static let agents = [
-        PanelTab(id: "agents", title: "Agents", icon: "sparkles"),
+        PanelTab(id: "agents", title: "Agents", icon: "terminal"),
         PanelTab(id: "crew", title: "Crew", icon: "person.3")
     ]
 }
@@ -457,8 +457,23 @@ struct PanelTabStrip: View {
         return ceil((tab.displayTitle as NSString).size(withAttributes: [.font: font]).width) + 38
     }
 
+    /// An unselected tab shown as its icon, and its count, when the titles do not all fit.
+    private func compactWidth(_ tab: PanelTab) -> CGFloat {
+        guard let count = tab.count else { return 30 }
+        let font = NSFont.systemFont(ofSize: typography.caption)
+        return ceil((count.formatted() as NSString).size(withAttributes: [.font: font]).width) + 36
+    }
+
+    /// Whether the unselected tabs show as icons: the titles do not all fit, but the selected
+    /// title and every other icon do, so no tab moves into the overflow menu.
+    func isCompact(in width: CGFloat) -> Bool {
+        guard tabs.reduce(0, { $0 + self.width($1) }) > width,
+              let active = tabs.first(where: { $0.id == selection }) ?? tabs.first else { return false }
+        return self.width(active) + tabs.filter { $0.id != active.id }.reduce(0, { $0 + compactWidth($1) }) <= width
+    }
+
     func visibleTabs(in width: CGFloat) -> [PanelTab] {
-        guard tabs.reduce(0, { $0 + self.width($1) }) > width else { return tabs }
+        guard tabs.reduce(0, { $0 + self.width($1) }) > width, !isCompact(in: width) else { return tabs }
         guard let active = tabs.first(where: { $0.id == selection }) ?? tabs.first else { return [] }
         var remaining = width - 30 - self.width(active)
         var visible = Set([active.id])
@@ -474,13 +489,26 @@ struct PanelTabStrip: View {
     var body: some View {
         GeometryReader { geometry in
             let visible = visibleTabs(in: geometry.size.width)
+            let compact = isCompact(in: geometry.size.width)
             HStack(spacing: 0) {
                 ForEach(visible) { tab in
+                    let iconOnly = compact && selection != tab.id
                     Button { selection = tab.id } label: {
-                        Label(tab.displayTitle, systemImage: tab.icon)
+                        Group {
+                            if iconOnly {
+                                HStack(spacing: 3) {
+                                    Image(systemName: tab.icon)
+                                    if let count = tab.count {
+                                        Text(count.formatted()).font(.system(size: typography.caption)).monospacedDigit()
+                                    }
+                                }
+                            } else {
+                                Label(tab.displayTitle, systemImage: tab.icon)
+                            }
+                        }
                             .font(.system(size: typography.secondary, weight: selection == tab.id ? .semibold : .regular))
                             .foregroundStyle(selection == tab.id ? Color.primary : .secondary)
-                            .frame(width: width(tab), height: typography.metric(32))
+                            .frame(width: iconOnly ? compactWidth(tab) : width(tab), height: typography.metric(32))
                             .background(selection == tab.id ? theme.barBackground : .clear)
                             .overlay(alignment: .bottom) {
                                 if selection == tab.id { theme.accent.frame(height: 1) }
@@ -488,6 +516,8 @@ struct PanelTabStrip: View {
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
+                    .help(iconOnly ? tab.displayTitle : "")
+                    .accessibilityLabel(tab.displayTitle)
                     .accessibilityAddTraits(selection == tab.id ? .isSelected : [])
                 }
                 Spacer(minLength: 0)

@@ -69,6 +69,8 @@ enum HerdrCommand: Equatable {
     case findInTerminal
     /// Opens the pane of the next agent waiting on a person, wrapping around.
     case nextWaitingAgent
+    /// Opens the pane of the next agent that finished and has not been seen, wrapping around.
+    case nextFinishedAgent
 
     init?(action: String) {
         switch action {
@@ -111,6 +113,7 @@ enum HerdrCommand: Equatable {
         case "reveal_pane_cwd": self = .revealPaneDirectory
         case "find_in_terminal": self = .findInTerminal
         case "next_waiting_agent": self = .nextWaitingAgent
+        case "next_finished_agent": self = .nextFinishedAgent
         default:
             if let command = EditorCommand(rawValue: action) {
                 self = .editor(command)

@@ -271,6 +271,23 @@ final class ContentCommandsTests: XCTestCase {
         XCTAssertEqual(focusedAgents, ["w1:p2", "w1:p2"], "After the last request it wraps to the first")
     }
 
+    func testNextFinishedAgentOpensAgentsReadyToReview() async throws {
+        await connect()
+        let item = try XCTUnwrap(WoolooCommandItem.named("next_finished_agent"))
+        XCTAssertFalse(item.isAvailable(commands.availability), "Nothing finished yet")
+        state.update { state in
+            state.agents = ["w1:p1": "working", "w1:p2": "done", "w1:p3": "blocked"].sorted { $0.key < $1.key }.map {
+                ["pane_id": $0.key, "workspace_id": "w1", "tab_id": "w1:t" + $0.key.suffix(1),
+                 "agent": "claude", "display_agent": "Claude", "agent_status": $0.value]
+            }
+        }
+        server.emit(["event": "pane.agent_status_changed"])
+        await waitUntil("agents received") { herdr.session?.agents.count == 3 }
+        XCTAssertTrue(item.isAvailable(commands.availability))
+        commands.perform("next_finished_agent")
+        XCTAssertEqual(focusedAgents, ["w1:p2"], "Only the finished agent, not the waiting one")
+    }
+
     private func waitUntil(_ description: String, _ condition: () -> Bool) async {
         for _ in 0..<300 where !condition() { try? await Task.sleep(nanoseconds: 10_000_000) }
         XCTAssertTrue(condition(), description)

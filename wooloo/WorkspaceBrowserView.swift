@@ -68,7 +68,12 @@ struct WorkspaceBrowserView: View {
         Group {
             // A collapsed GitHub panel, or one that does not apply to this Space, leaves the
             // available height to Explorer.
-            if githubFolded {
+            if !githubApplies {
+                VStack(spacing: 0) {
+                    explorerWithCrew.frame(maxHeight: .infinity)
+                    github.frame(height: 0).clipped().hidden().accessibilityHidden(true)
+                }
+            } else if githubFolded {
                 VStack(spacing: 0) {
                     explorerWithCrew.frame(maxHeight: .infinity)
                     Divider()
@@ -148,13 +153,20 @@ struct WorkspaceBrowserView: View {
         explorerTab = "history"
     }
 
+    /// GitHub cannot apply to this Space (no repository, no GitHub remote): the section stays
+    /// out of view, still loaded so a refresh can bring it back.
+    private var githubApplies: Bool {
+        !(githubModel.context == location.map(WorkspaceGitHubModel.contextKey) && githubModel.unavailableReason != nil)
+    }
+
     private var githubFolded: Bool {
         githubCollapsed || (githubModel.context == location.map(WorkspaceGitHubModel.contextKey)
                             && githubModel.unavailableReason != nil)
     }
 
     private var github: some View {
-        WorkspaceGitHubView(location: location, isCollapsed: $githubCollapsed, model: githubModel)
+        WorkspaceGitHubView(location: location, isCollapsed: $githubCollapsed, model: githubModel,
+                            refreshVersion: refreshVersion)
     }
 
     private var repository: some View {

@@ -237,9 +237,15 @@ final class WorkspaceGitHubTests: XCTestCase {
 
     func testOverflowKeepsActiveTabAndWideStripShowsAllTabs() {
         let strip = PanelTabStrip(tabs: PanelTab.explorer, selection: .constant("branches"))
-        let narrow = strip.visibleTabs(in: 200)
+        // Too narrow for every title: the others shrink to icons before any leaves the strip.
+        XCTAssertTrue(strip.isCompact(in: 200))
+        XCTAssertEqual(strip.visibleTabs(in: 200), PanelTab.explorer)
+        // Too narrow even for icons: the active tab stays, others move to the menu.
+        let narrow = strip.visibleTabs(in: 120)
+        XCTAssertFalse(strip.isCompact(in: 120))
         XCTAssertTrue(narrow.contains { $0.id == "branches" })
         XCTAssertLessThan(narrow.count, 4)
+        XCTAssertFalse(strip.isCompact(in: 560))
         XCTAssertEqual(strip.visibleTabs(in: 560), PanelTab.explorer)
     }
 
