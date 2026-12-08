@@ -175,4 +175,13 @@ final class WoolooSessionTests: XCTestCase {
         XCTAssertNil(AgentState.mostUrgent([.unknown, .other("paused")]))
         XCTAssertNil(AgentState.mostUrgent([AgentState]()))
     }
+
+    /// Space rows and badges say in words what their marks draw.
+    func testSpokenStateAndAlertCounts() {
+        XCTAssertEqual(AgentState.blocked.spokenName, "needs you")
+        XCTAssertEqual(AgentState.done.spokenName, "done")
+        XCTAssertEqual(HerdrAttentionBadge.spokenCounts(requests: 2, done: 1), "2 requests, 1 finished")
+        XCTAssertEqual(HerdrAttentionBadge.spokenCounts(requests: 1, done: 0), "1 request")
+        XCTAssertEqual(HerdrAttentionBadge.spokenCounts(requests: 0, done: 0), "")
+    }
 }

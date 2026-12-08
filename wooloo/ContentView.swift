@@ -539,7 +539,7 @@ private struct DestinationContentView: View {
                         // The rows' own blocked mark, so it reads as the way to them.
                         HStack(spacing: 7) {
                             AgentStatusDot(state: .blocked)
-                            Text("Needs you (\(groups.needsYou.count))")
+                            Text("Needs you · \(groups.needsYou.count)")
                                 .font(.system(size: typography.secondary, weight: .semibold))
                                 .foregroundStyle(theme.text)
                         }
@@ -1543,7 +1543,57 @@ private struct DestinationContentView: View {
                                         : "Show Agents in Selected Space Only")
     }
 
+    /// Heads the requests: as strong as the section titles, since it is the queue the window
+    /// exists for. It counts the rows below and, apart, the requests the filters hide, which
+    /// Next Agent Needing You (⌥⌘J) also reaches.
+    private func needsYouHeader(listed: Int, elsewhere: Int) -> some View {
+        let title = listed > 0 ? "Needs you · \(listed)" : "Needs you"
+        let hidden = elsewhere > 0 ? (listed > 0 ? "+\(elsewhere) elsewhere" : "\(elsewhere) elsewhere") : nil
+        func row(shortcut: Bool) -> some View {
+            HStack(spacing: 7) {
+                AgentStatusDot(state: .blocked)
+                Text(title)
+                    .font(.system(size: typography.secondary, weight: .semibold))
+                    .foregroundStyle(theme.text)
+                if let hidden {
+                    Text(hidden)
+                        .font(.system(size: typography.caption))
+                        .foregroundStyle(.secondary)
+                }
+                Spacer(minLength: 0)
+                if shortcut {
+                    Text("⌥⌘J")
+                        .font(.system(size: typography.caption))
+                        .foregroundStyle(.secondary)
+                        .help("Next Agent Needing You")
+                }
+            }
+            .lineLimit(1)
+        }
+        return ViewThatFits(in: .horizontal) {
+            row(shortcut: true)
+            row(shortcut: false)
+        }
+        .padding(.horizontal, 8)
+        .padding(.top, 5)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(["Needs you, \(listed)", elsewhere > 0 ? "\(elsewhere) more elsewhere" : nil]
+            .compactMap { $0 }.joined(separator: ", "))
+        .accessibilityHint("Option-Command-J opens the next agent waiting for you.")
+        .accessibilityAddTraits(.isHeader)
+    }
+
+    /// Requests of this connection that the Space filter or Herdr's view leaves out of the list.
+    private func requestsElsewhere(listed groups: AgentListGroups) -> Int {
+        let all = AgentListGroups(herdr.visibleAgents(inSelectedSpaceOnly: false, followHerdrView: false))
+        return max(0, all.needsYou.count - groups.needsYou.count)
+    }
+
     @ViewBuilder private func agentRows(_ groups: AgentListGroups) -> some View {
+        let waitingElsewhere = requestsElsewhere(listed: groups)
+        if groups.needsYou.isEmpty && waitingElsewhere > 0 {
+            needsYouHeader(listed: 0, elsewhere: waitingElsewhere)
+        }
         if groups.needsYou.isEmpty && groups.others.isEmpty {
             let filtersByView = followsHerdrAgentView && herdr.agentViewState?.view?.filter != nil
             Text(filtersByView
@@ -1573,24 +1623,7 @@ private struct DestinationContentView: View {
         if !groups.needsYou.isEmpty {
             // What waits on a person comes first; the rest keeps its order below.
             VStack(alignment: .leading, spacing: 3) {
-                // As strong as the section titles: it is the queue the window exists for.
-                HStack(spacing: 7) {
-                    AgentStatusDot(state: .blocked)
-                    Text("Needs you · \(groups.needsYou.count)")
-                        .font(.system(size: typography.secondary, weight: .semibold))
-                        .foregroundStyle(theme.text)
-                    Spacer(minLength: 0)
-                    Text("⌥⌘J")
-                        .font(.system(size: typography.caption))
-                        .foregroundStyle(.secondary)
-                        .help("Next Agent Needing You")
-                }
-                .padding(.horizontal, 8)
-                .padding(.top, 5)
-                .accessibilityElement(children: .ignore)
-                .accessibilityLabel("Needs you, \(groups.needsYou.count)")
-                .accessibilityHint("Option-Command-J opens the next agent waiting for you.")
-                .accessibilityAddTraits(.isHeader)
+                needsYouHeader(listed: groups.needsYou.count, elsewhere: waitingElsewhere)
                 ForEach(groups.needsYou) { agent in
                     if agent.id == groups.needsYou.first?.id {
                         agentRow(agent)

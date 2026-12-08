@@ -502,6 +502,15 @@ struct HerdrAttentionBadge: View {
             if requests > 0 { mark(requests, icon: "bell.fill", color: theme.agentStateColor(.blocked)) }
             if done > 0 { mark(done, icon: "checkmark", color: theme.agentStateColor(.done)) }
         }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(Self.spokenCounts(requests: requests, done: done))
+        .accessibilityHidden(requests == 0 && done == 0)
+    }
+
+    /// "2 requests, 1 finished", for VoiceOver.
+    static func spokenCounts(requests: Int, done: Int) -> String {
+        [requests > 0 ? "\(requests) \(requests == 1 ? "request" : "requests")" : nil,
+         done > 0 ? "\(done) finished" : nil].compactMap { $0 }.joined(separator: ", ")
     }
 
     private func mark(_ count: Int, icon: String, color: Color) -> some View {

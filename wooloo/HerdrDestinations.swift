@@ -599,6 +599,16 @@ struct HerdrDestinationSection: View {
         return states
     }
 
+    /// The row's state and alerts in words: its dot and badge draw them only as marks.
+    private func spaceAccessibilityValue(_ space: WoolooSpace, state: AgentState?) -> String {
+        guard store.isConnected else { return "disconnected" }
+        let marks = notifier.attentionCount(inWorkspace: space.id, session: store.displaySession,
+                                            contextID: store.contextID)
+        return [(state ?? space.state)?.spokenName,
+                HerdrAttentionBadge.spokenCounts(requests: marks.requests, done: marks.done)]
+            .compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: ", ")
+    }
+
     @ViewBuilder private var hostActions: some View {
         Button("Connections…", action: manage)
         Button("Remove Host from This Window", systemImage: "xmark", action: remove)
@@ -669,7 +679,8 @@ struct HerdrDestinationSection: View {
                         Button { select(space.id) } label: {
                             HStack(spacing: 7) {
                                 // Herdr's own mark: a dot while working, as in its sidebar.
-                                AgentStatusDot(state: store.isConnected ? states[space.id] ?? space.state : space.state)
+                                // Disconnected, the last known state may be stale: the faint mark.
+                                AgentStatusDot(state: store.isConnected ? states[space.id] ?? space.state : nil)
                                 Text(space.label).lineLimit(1)
                                 Spacer(minLength: 0)
                                 if let git = store.workspaceGitStatuses[space.id] {
@@ -688,6 +699,7 @@ struct HerdrDestinationSection: View {
                             .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
+                        .accessibilityValue(spaceAccessibilityValue(space, state: states[space.id]))
                         .onDrag { spaceDrag.begin(space.id, store: store) }
                         .help(tabDrag.draggedTerminalTab.flatMap { store.tabSpaceMoveRefusal($0, to: space.id) }
                               ?? "Drag to reorder Spaces, or drop a terminal tab to move it here")
@@ -731,7 +743,8 @@ struct HerdrDestinationSection: View {
                     .font(.system(size: typography.emphasis, weight: .medium))
                     .sidebarRow(selected: active && store.selectedWorkspaceID == space.id)
                     .modifier(SpaceDropModifier(store: store, spaces: spaceDrag, tabs: tabDrag, workspaceID: space.id))
-                    .opacity(store.isConnected ? 1 : 0.5)
+                    // Dimmed text, not transparency, keeps the names above the contrast floor.
+                    .modifier(DisconnectedDim(disconnected: !store.isConnected))
                 }
                 if tabDrag.isDraggingTerminalTab,
                    tabDrag.spaceConnection?.validStore === store {
@@ -759,3 +772,10 @@ struct HerdrDestinationSection: View {
     }
 }
 
+private struct DisconnectedDim: ViewModifier {
+    let disconnected: Bool
+
+    func body(content: Content) -> some View {
+        if disconnected { content.dimForeground() } else { content }
+    }
+}

@@ -59,6 +59,19 @@ enum AgentState: Hashable, Sendable {
     /// Whether a person is needed: the states that raise an attention alert.
     var needsAttention: Bool { self == .blocked || self == .error }
 
+    /// The state in words, for VoiceOver where only its mark is drawn.
+    var spokenName: String {
+        switch self {
+        case .working: return "working"
+        case .blocked: return "needs you"
+        case .error: return "error"
+        case .done: return "done"
+        case .idle: return "idle"
+        case .unknown: return "unknown"
+        case .other(let value): return value
+        }
+    }
+
     /// The state a group of agents shows, such as a Space: one that needs a person, then one
     /// at work, then one finished and unseen, then one idle. Nil for no known state.
     static func mostUrgent<States: Sequence>(_ states: States) -> AgentState? where States.Element == AgentState {
