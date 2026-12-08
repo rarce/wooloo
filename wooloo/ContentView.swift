@@ -631,7 +631,7 @@ private struct DestinationContentView: View {
                         })
                 }
                 if let error = destinations.catalogError {
-                    Text(error).font(.caption).foregroundStyle(theme.warning)
+                    Text(error).font(.system(size: typography.caption)).foregroundStyle(theme.warning)
                 }
             }
 
@@ -1573,12 +1573,24 @@ private struct DestinationContentView: View {
         if !groups.needsYou.isEmpty {
             // What waits on a person comes first; the rest keeps its order below.
             VStack(alignment: .leading, spacing: 3) {
-                Text("Needs you")
-                    .font(.system(size: typography.caption, weight: .semibold))
-                    .foregroundStyle(.secondary)
-                    .padding(.horizontal, 8)
-                    .padding(.top, 5)
-                    .accessibilityAddTraits(.isHeader)
+                // As strong as the section titles: it is the queue the window exists for.
+                HStack(spacing: 7) {
+                    AgentStatusDot(state: .blocked)
+                    Text("Needs you · \(groups.needsYou.count)")
+                        .font(.system(size: typography.secondary, weight: .semibold))
+                        .foregroundStyle(theme.text)
+                    Spacer(minLength: 0)
+                    Text("⌥⌘J")
+                        .font(.system(size: typography.caption))
+                        .foregroundStyle(.secondary)
+                        .help("Next Agent Needing You")
+                }
+                .padding(.horizontal, 8)
+                .padding(.top, 5)
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel("Needs you, \(groups.needsYou.count)")
+                .accessibilityHint("Option-Command-J opens the next agent waiting for you.")
+                .accessibilityAddTraits(.isHeader)
                 ForEach(groups.needsYou) { agent in
                     if agent.id == groups.needsYou.first?.id {
                         agentRow(agent)
@@ -1918,11 +1930,12 @@ private struct DestinationContentView: View {
         } else if managesRuntime && herdr.machine == nil && herdr.isServerStopped {
             VStack(spacing: 8) {
                 Image(systemName: "power")
-                    .font(.system(size: 24, weight: .light))
+                    .font(.system(size: typography.metric(24), weight: .light))
                 Text("The \(herdr.sessionName) session is not running")
-                    .font(.headline)
+                    .font(.system(size: typography.heading, weight: .semibold))
+                    .foregroundStyle(theme.text)
                 Text("Start its Herdr server, or choose another session in the sidebar.")
-                    .font(.subheadline)
+                    .font(.system(size: typography.body))
                     .multilineTextAlignment(.center)
                     .frame(maxWidth: 440)
                 Button {
@@ -1943,14 +1956,14 @@ private struct DestinationContentView: View {
                 .padding(.top, 4)
                 if let error = runtime.serverStartError {
                     Text(error)
-                        .font(.caption)
-                        .foregroundStyle(.red)
+                        .font(.system(size: typography.caption))
+                        .foregroundStyle(theme.error)
                         .multilineTextAlignment(.center)
                         .frame(maxWidth: 440)
                         .textSelection(.enabled)
                 }
                 Text(herdr.socketPath)
-                    .font(.caption.monospaced())
+                    .font(.system(size: typography.caption, design: .monospaced))
                     .textSelection(.enabled)
             }
             .foregroundStyle(.secondary)
@@ -1963,13 +1976,13 @@ private struct DestinationContentView: View {
     private func emptyState(_ message: String) -> some View {
         VStack(spacing: 8) {
             Image(systemName: "network")
-                .font(.system(size: 24, weight: .light))
+                .font(.system(size: typography.metric(24), weight: .light))
             Text(message)
-                .font(.subheadline)
+                .font(.system(size: typography.body))
                 .multilineTextAlignment(.center)
                 .frame(maxWidth: 440)
             Text(herdr.socketPath)
-                .font(.caption.monospaced())
+                .font(.system(size: typography.caption, design: .monospaced))
                 .textSelection(.enabled)
         }
         .foregroundStyle(.secondary)
@@ -2199,14 +2212,15 @@ struct AgentAttentionBadge: View {
     @Environment(\.woolooTheme) private var theme
 
     var body: some View {
-        let color = alert == .request ? theme.warning : theme.success
-        Label(alert.label, systemImage: alert.icon)
-            .font(.system(size: typography.caption, weight: .semibold))
-            .foregroundStyle(color)
-            .fixedSize()
-            .padding(.horizontal, 5)
-            .padding(.vertical, 1)
-            .background(color.opacity(0.16), in: Capsule())
+        // The icon in the agent dots' hue for the same state; the word stays readable text.
+        let color = theme.agentStateColor(alert == .request ? .blocked : .done)
+        Label {
+            Text(alert.label).foregroundStyle(theme.subtext)
+        } icon: {
+            Image(systemName: alert.icon).foregroundStyle(color)
+        }
+        .font(.system(size: typography.caption, weight: .semibold))
+        .fixedSize()
     }
 }
 

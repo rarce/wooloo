@@ -165,4 +165,14 @@ final class WoolooSessionTests: XCTestCase {
         XCTAssertEqual(groups.nextWaiting(after: "d")?.paneID, "b", "Wraps around")
         XCTAssertNil(calm.nextWaiting(after: "a"))
     }
+
+    /// A Space shows its most urgent agent, so one waiting agent outranks others at work.
+    func testMostUrgentStateRanksWaitingOverWorkingOverDone() {
+        XCTAssertEqual(AgentState.mostUrgent([.working, .blocked, .done]), .blocked)
+        XCTAssertEqual(AgentState.mostUrgent([.done, .working, .idle]), .working)
+        XCTAssertEqual(AgentState.mostUrgent([.idle, .done]), .done)
+        XCTAssertEqual(AgentState.mostUrgent([.error, .working]), .error)
+        XCTAssertNil(AgentState.mostUrgent([.unknown, .other("paused")]))
+        XCTAssertNil(AgentState.mostUrgent([AgentState]()))
+    }
 }

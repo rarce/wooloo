@@ -58,6 +58,21 @@ enum AgentState: Hashable, Sendable {
 
     /// Whether a person is needed: the states that raise an attention alert.
     var needsAttention: Bool { self == .blocked || self == .error }
+
+    /// The state a group of agents shows, such as a Space: one that needs a person, then one
+    /// at work, then one finished and unseen, then one idle. Nil for no known state.
+    static func mostUrgent<States: Sequence>(_ states: States) -> AgentState? where States.Element == AgentState {
+        func rank(_ state: AgentState) -> Int {
+            switch state {
+            case .blocked, .error: return 4
+            case .working: return 3
+            case .done: return 2
+            case .idle: return 1
+            case .unknown, .other: return 0
+            }
+        }
+        return states.filter { rank($0) > 0 }.max { rank($0) < rank($1) }
+    }
 }
 
 /// What a backend supports, read by command availability instead of hard-coded TUI rules.

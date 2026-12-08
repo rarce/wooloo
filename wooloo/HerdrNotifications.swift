@@ -498,20 +498,24 @@ struct HerdrAttentionBadge: View {
 
     var body: some View {
         HStack(spacing: 3) {
-            if requests > 0 { pill(requests, icon: "bell.fill", color: theme.warning) }
-            if done > 0 { pill(done, icon: "checkmark", color: theme.success) }
+            // The hues of the agent dots: the same states, the same colors.
+            if requests > 0 { mark(requests, icon: "bell.fill", color: theme.agentStateColor(.blocked)) }
+            if done > 0 { mark(done, icon: "checkmark", color: theme.agentStateColor(.done)) }
         }
     }
 
-    private func pill(_ count: Int, icon: String, color: Color) -> some View {
+    private func mark(_ count: Int, icon: String, color: Color) -> some View {
         HStack(spacing: 2) {
-            Image(systemName: icon).font(.system(size: typography.tiny, weight: .bold))
-            if count > 1 { Text("\(count)").font(.system(size: typography.caption, weight: .semibold)) }
+            Image(systemName: icon)
+                .font(.system(size: typography.tiny, weight: .semibold))
+                .foregroundStyle(color)
+            if count > 1 {
+                Text("\(count)")
+                    .font(.system(size: typography.caption, weight: .semibold))
+                    .foregroundStyle(theme.text)
+            }
         }
-        .foregroundStyle(color)
-        .padding(.horizontal, 4)
-        .frame(height: 14)
-        .background(color.opacity(0.16), in: Capsule())
+        .frame(minHeight: typography.metric(14))
     }
 }
 
