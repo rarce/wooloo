@@ -225,7 +225,7 @@ enum HostProcessList {
         """ : "") + "\nexit 0\n"
     }
 
-    private struct Stat {
+    private struct StatEntry {
         var pid: Int
         var ppid: Int
         var name: String
@@ -235,14 +235,14 @@ enum HostProcessList {
 
     /// One line of `/proc/<pid>/stat`: `pid (name) state ppid … utime stime … rss …`. The name
     /// may hold spaces and parentheses, so the fields count from its last closing one.
-    private static func stat(_ line: Substring) -> Stat? {
+    private static func parseStat(_ line: Substring) -> StatEntry? {
         guard let open = line.firstIndex(of: "("), let close = line.lastIndex(of: ")"), open < close,
               let pid = Int(line[..<open].trimmingCharacters(in: .whitespaces)) else { return nil }
         let fields = line[line.index(after: close)...].split(separator: " ")
         // state(3) ppid(4) … utime(14) stime(15) … rss(24), counted from field 3.
         guard fields.count > 21, let ppid = Int(fields[1]), let user = UInt64(fields[11]),
               let system = UInt64(fields[12]), let rss = Int64(fields[21]) else { return nil }
-        return Stat(pid: pid, ppid: ppid, name: String(line[line.index(after: open)..<close]),
+        return StatEntry(pid: pid, ppid: ppid, name: String(line[line.index(after: open)..<close]),
                     ticks: user + system, rssPages: UInt64(max(0, rss)))
     }
 
@@ -276,14 +276,14 @@ enum HostProcessList {
         var clock = 100.0
         var pageSize: UInt64 = 4096
         var start: Double?, end: Double?
-        var before: [Int: Stat] = [:]
-        var after: [Stat] = []
+        var before: [Int: StatEntry] = [:]
+        var after: [StatEntry] = []
         var listed: [HostProcess] = []
         var pmon: [Substring] = []
         var reportsGPU = false
         for line in output.split(separator: "\n", omittingEmptySubsequences: true) {
-            if line.hasPrefix("A "), let stat = stat(line.dropFirst(2)) { before[stat.pid] = stat; continue }
-            if line.hasPrefix("B "), let stat = stat(line.dropFirst(2)) { after.append(stat); continue }
+            if line.hasPrefix("A "), let entry = parseStat(line.dropFirst(2)) { before[entry.pid] = entry; continue }
+            if line.hasPrefix("B "), let entry = parseStat(line.dropFirst(2)) { after.append(entry); continue }
             if line.hasPrefix("P "), let process = psLine(line.dropFirst(2)) { listed.append(process); continue }
             if line.hasPrefix("G ") { pmon.append(line.dropFirst(2)); continue }
             guard let equals = line.firstIndex(of: "=") else { continue }
@@ -302,10 +302,10 @@ enum HostProcessList {
         case "linux":
             guard !after.isEmpty else { return nil }
             let elapsed = start.flatMap { start in end.map { $0 - start } }.flatMap { $0 > 0.01 ? $0 : nil } ?? 0.5
-            listed = after.map { stat in
-                let used = before[stat.pid].map { stat.ticks >= $0.ticks ? stat.ticks - $0.ticks : 0 } ?? 0
-                return HostProcess(pid: stat.pid, ppid: stat.ppid, name: stat.name, path: nil,
-                                   cpu: Double(used) / clock / elapsed * 100, rss: stat.rssPages * pageSize)
+            listed = after.map { entry in
+                let used = before[entry.pid].map { entry.ticks >= $0.ticks ? entry.ticks - $0.ticks : 0 } ?? 0
+                return HostProcess(pid: entry.pid, ppid: entry.ppid, name: entry.name, path: nil,
+                                   cpu: Double(used) / clock / elapsed * 100, rss: entry.rssPages * pageSize)
             }
         case "darwin":
             guard !listed.isEmpty else { return nil }
@@ -393,7 +393,7 @@ enum HostDiskUsage {
         return """
             LC_ALL=C; export LC_ALL
             d=\(folder)
-            f=$(mktemp) || exit 1
+            f=$(mktemp "${TMPDIR:-/tmp}/wooloo-du.XXXXXX") || exit 1
             trap 'rm -f "$f"' EXIT
             t=""; command -v timeout >/dev/null 2>&1 && t="timeout 45"
             $t du -k -x -d 3 -- "$d" >"$f" 2>/dev/null
@@ -565,12 +565,14 @@ final class HostDetailModel: ObservableObject {
     var zoomed: FlameNode? { chain.last }
 
     /// Starts reading, or keeps going. A changed target (another GPU list) is taken up at once.
-    func start(_ target: HostDetailTarget? = nil) {
+    /// DISK, which measures once, does not measure again for a reading it has unless `force`.
+    func start(_ target: HostDetailTarget? = nil, force: Bool = false) {
         if let target, target != self.target {
             self.target = target
             if metric == .gpu, !target.hasNVIDIA { reading = HostDetailProbe.gpuLevel(target) }
         }
         guard task == nil else { return }
+        if metric == .disk, reading != nil, !force { return }
         generation += 1
         let current = generation
         if metric == .gpu, !self.target.hasNVIDIA {
@@ -599,7 +601,7 @@ final class HostDetailModel: ObservableObject {
     /// Measures again: DISK's Refresh.
     func refresh() {
         stop()
-        start()
+        start(force: true)
     }
 
     private func finish(_ current: Int) {
@@ -627,7 +629,7 @@ final class HostDetailModel: ObservableObject {
     // MARK: Zoom
 
     /// Zooms into a frame of the graph drawn now.
-    func zoom(into frame: FlameFrame) {
+    func zoomIn(_ frame: FlameFrame) {
         guard frame.canZoom else { return }
         zoom += frame.path
     }
@@ -641,6 +643,19 @@ final class HostDetailModel: ObservableObject {
 }
 
 // MARK: Colors
+
+enum FlameLabel {
+    /// `text` cut with an ellipsis to fit `width` points set in a font of `fontSize`, judged by
+    /// an average glyph width; "" when not even a letter fits.
+    static func fit(_ text: String, width: Double, fontSize: Double) -> String {
+        let glyph = max(1, fontSize * 0.58)
+        let room = Int((width - 8) / glyph)
+        guard room >= 1 else { return "" }
+        if text.count <= room { return text }
+        guard room >= 2 else { return "" }
+        return String(text.prefix(room - 1)) + "…"
+    }
+}
 
 /// Colors of flame graph frames, as RGB values the theme's palette gives.
 enum FlameColors {

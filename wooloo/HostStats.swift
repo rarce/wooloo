@@ -57,6 +57,12 @@ struct HostStats: Equatable {
         return min(1, Double(total - min(free, total)) / Double(total))
     }
 
+    /// What DISK's tooltip says: "120 GB free of 500 GB".
+    var diskHelp: String? {
+        guard let free = sample.diskFree, let total = sample.diskTotal, total > 0 else { return nil }
+        return "\(Self.bytesText(free)) free of \(Self.bytesText(total))"
+    }
+
     static func uptimeText(_ seconds: TimeInterval) -> String {
         let minutes = Int(seconds) / 60
         let days = minutes / 1440, hours = minutes / 60 % 24, rest = minutes % 60
