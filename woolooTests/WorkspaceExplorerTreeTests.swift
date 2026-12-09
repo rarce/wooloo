@@ -257,6 +257,16 @@ final class WorkspaceExplorerTests: XCTestCase {
         XCTAssertEqual(afterFinder.paths, ["/Users/me/Desktop/f.txt"], "Finder's files win over a remote copy too")
         XCTAssertNil(afterFinder.machineID)
 
+        // Text or a path copied since leaves no files on the pasteboard: the explorer's copy stays.
+        let afterText = WorkspaceExplorer.pasteSources(clipboard: remoteCopy, location: remote, pasteboardChangeCount: 10,
+                                                       pasteboardFiles: { [] })
+        XCTAssertEqual(afterText.paths, ["/r/b.txt"])
+        XCTAssertEqual(afterText.machineID, "dev")
+        let localAfterText = WorkspaceExplorer.pasteSources(clipboard: copied, location: local, pasteboardChangeCount: 6,
+                                                            pasteboardFiles: { [] })
+        XCTAssertEqual(localAfterText.paths, ["/r/a.txt"])
+        XCTAssertTrue(localAfterText.move)
+
         let nothing = WorkspaceExplorer.pasteSources(clipboard: nil, location: remote, pasteboardChangeCount: 1, pasteboardFiles: { [] })
         XCTAssertEqual(nothing.paths, [])
     }
