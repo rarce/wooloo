@@ -36,6 +36,9 @@ struct HostStatsSection: View {
         }
         .onAppear { update(wantedTarget) }
         .onChange(of: wantedTarget) { _, target in update(target) }
+        // A popover must not reopen by itself when its meter comes back.
+        .onChange(of: collapsed) { _, _ in openDetail = nil }
+        .onChange(of: monitor.stats == nil) { _, missing in if missing { openDetail = nil } }
         .onDisappear { monitor.stop() }
     }
 
