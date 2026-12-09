@@ -1556,12 +1556,54 @@ final class WorkspaceFilesRemoteTests: XCTestCase {
         }
     }
 
-    func testArchiveListingsMustHoldOnlyTheItem() throws {
-        XCTAssertNoThrow(try WorkspaceFiles.validateArchiveEntries("./a b/\n./a b/c\n./a b/.hidden\n", name: "a b"))
-        XCTAssertNoThrow(try WorkspaceFiles.validateArchiveEntries("a.txt\n", name: "a.txt"))
-        for bad in ["", "../a.txt\n", "/etc/passwd\n", "./a.txt\n./b.txt\n", "./a.txt/../../x\n", "./b/a.txt\n", "./a.txt\n/a.txt\n", ".\n"] {
+    func testArchiveListingsRefuseOnlyPathsThatLeaveTheFolder() throws {
+        XCTAssertNoThrow(try WorkspaceFiles.validateArchiveEntries("./a b/\n./a b/c\n./a b/.hidden\n./caf\\303\\251.txt\n./x..y/z\n",
+                                                                   name: "a b"))
+        XCTAssertNoThrow(try WorkspaceFiles.validateArchiveEntries("", name: "a.txt"), "What is unpacked is checked after")
+        for bad in ["../a.txt\n", "/etc/passwd\n", "./a.txt/../../x\n", "./a.txt\n/a.txt\n", "a.txt/..\n"] {
             XCTAssertThrowsError(try WorkspaceFiles.validateArchiveEntries(bad, name: "a.txt"), bad)
         }
+    }
+
+    /// An app started from Finder has no LANG, and tar then lists and unpacks non-ASCII names badly.
+    func testNamesWithAccentsAndCJKCharactersAreCopiedWithoutALocale() throws {
+        let names = ["café.txt", "日本語.txt", "データ"]
+        try sandbox.write(["café.txt": "c\n", "日本語.txt": "j\n", "データ/メモ.md": "m\n"], in: "box")
+        try sandbox.write(["keep.txt": "k\n"], in: "mac")
+        let saved = ["LANG", "LC_ALL", "LC_CTYPE"].map { ($0, getenv($0).map { String(cString: $0) }) }
+        for (key, _) in saved { unsetenv(key) }
+        defer { for (key, value) in saved { if let value { setenv(key, value, 1) } else { unsetenv(key) } } }
+
+        let results = try WorkspaceFiles.exportItems(names.map { sandbox.path("box/" + $0) }, from: machine,
+                                                     into: sandbox.path("mac"))
+        XCTAssertEqual(results, names.map { sandbox.path("mac/" + $0) })
+        XCTAssertEqual(try sandbox.read("café.txt", in: "mac"), "c\n")
+        XCTAssertEqual(try sandbox.read("日本語.txt", in: "mac"), "j\n")
+        XCTAssertEqual(try sandbox.read("データ/メモ.md", in: "mac"), "m\n")
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: sandbox.path("mac")).sorted(), (names + ["keep.txt"]).sorted())
+        // Again: the names are taken, and get copy names.
+        XCTAssertEqual(try WorkspaceFiles.exportItems([sandbox.path("box/café.txt")], from: machine, into: sandbox.path("mac")),
+                       [sandbox.path("mac/café copy.txt")])
+    }
+
+    /// An archive that makes `a.txt` a link out of the folder and then holds `a.txt/x` must not
+    /// write through it.
+    func testExportDoesNotWriteThroughASymbolicLinkOfTheArchive() throws {
+        try sandbox.write(["outside/keep": "k\n"], in: "hostile")
+        try sandbox.write(["w/b/x": "evil\n"], in: "hostile")
+        try FileManager.default.createSymbolicLink(atPath: sandbox.path("hostile/w/a.txt"),
+                                                   withDestinationPath: sandbox.path("hostile/outside"))
+        try sandbox.write(["a.txt": "remote\n"], in: "box")
+        try sandbox.write(["keep.txt": "k\n"], in: "mac")
+        // ./a.txt (the link), then ./a.txt (the folder b renamed) and ./a.txt/x.
+        try sandbox.write(["shims/tar": "#!/bin/sh\ncd \(WorkspaceFiles.quote(sandbox.path("hostile/w"))) && "
+                           + "exec /usr/bin/tar -c -f - -s '|^./b|./a.txt|' ./a.txt ./b\n"], in: ".")
+        try sandbox.sh("chmod 755 shims/tar")
+        _ = try? WorkspaceFiles.exportItems([sandbox.path("box/a.txt")], from: machine, into: sandbox.path("mac"))
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: sandbox.path("hostile/outside")), ["keep"],
+                       "Nothing was written through the link")
+        let left = try FileManager.default.contentsOfDirectory(atPath: sandbox.path("mac")).sorted()
+        XCTAssertTrue(left == ["keep.txt"] || left == ["a.txt", "keep.txt"], "Only the item, or nothing: \(left)")
     }
 
     func testPasteAcrossMachinesCopiesFromAndToThisMac() async throws {

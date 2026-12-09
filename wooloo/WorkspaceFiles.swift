@@ -1089,21 +1089,27 @@ extension WorkspaceFiles {
             } catch WorkspaceFileError.message("Output is too large") {
                 throw WorkspaceFileError.message("\(name) is too large to copy from \(machine.label)")
             }
-            // What the archive holds is checked before anything is unpacked: only the item itself.
+            // Paths that could leave the folder are refused before anything is unpacked. An app
+            // started from Finder has no LANG, and tar then lists non-ASCII names as \ooo, so
+            // both run in a UTF-8 locale; what the archive holds is checked after unpacking.
+            let utf8 = ["LC_ALL": "en_US.UTF-8"]
             let entries: Data
             do {
-                entries = try run("/usr/bin/tar", ["-t", "-f", "-"], input: archive, limit: 16_000_000, timeout: 120, label: "tar")
+                entries = try run("/usr/bin/tar", ["-t", "-f", "-"], environment: utf8, input: archive, limit: 16_000_000,
+                                  timeout: 120, label: "tar")
             } catch WorkspaceFileError.message("Output is too large") {
                 throw WorkspaceFileError.message("\(name) has too many files to copy from \(machine.label)")
             }
             try validateArchiveEntries(String(decoding: entries, as: UTF8.self), name: name)
             let staging = try makeTemporaryDirectory(in: directory, prefix: ".wooloo-export.")
             defer { try? files.removeItem(atPath: staging) }
-            _ = try run("/usr/bin/tar", ["-x", "-f", "-", "-C", staging], input: archive, limit: 4_000, timeout: 300, label: "untar")
-            let extracted = staging + "/" + name
-            guard (try? files.attributesOfItem(atPath: extracted)) != nil else {
-                throw WorkspaceFileError.message("\(name) could not be copied from \(machine.label)")
+            _ = try run("/usr/bin/tar", ["-x", "-f", "-", "-C", staging], environment: utf8, input: archive, limit: 4_000,
+                        timeout: 300, label: "untar")
+            // Only the item itself may have come out, and nothing beside it.
+            guard (try? files.contentsOfDirectory(atPath: staging)) == [name] else {
+                throw WorkspaceFileError.message("\(name) could not be copied from \(machine.label): its archive holds other items")
             }
+            let extracted = staging + "/" + name
             var placed: String?
             for candidate in copyNames(for: name, includingOriginal: true) {
                 let destination = directory + "/" + candidate
@@ -1123,19 +1129,14 @@ extension WorkspaceFiles {
         return results
     }
 
-    /// Refuses an archive listing (`tar -t`) with anything but `name` and what is inside it:
-    /// absolute paths, `..`, or other top-level entries, which could land outside the folder.
+    /// Refuses an archive listing (`tar -t`) with a path that is absolute or has a `..`
+    /// component, which could land outside the folder it is unpacked in.
     static func validateArchiveEntries(_ listing: String, name: String) throws {
-        var count = 0
         for entry in listing.split(separator: "\n", omittingEmptySubsequences: true) {
-            var components = entry.split(separator: "/", omittingEmptySubsequences: true).map(String.init)
-            while components.first == "." { components.removeFirst() }
-            guard !entry.hasPrefix("/"), !components.contains(".."), components.first == name else {
+            guard !entry.hasPrefix("/"), !entry.split(separator: "/").contains("..") else {
                 throw WorkspaceFileError.message("\(name) cannot be copied: its archive holds an unexpected path")
             }
-            count += 1
         }
-        guard count > 0 else { throw WorkspaceFileError.message("\(name) could not be copied: its archive is empty") }
     }
 
     /// Creates a folder with a unique name inside `directory` and returns its path.
@@ -1172,10 +1173,21 @@ extension WorkspaceFiles {
             return exported.map { directory.isEmpty ? ($0 as NSString).lastPathComponent
                                                     : directory + "/" + ($0 as NSString).lastPathComponent }
         case (.some(let machine), .some):
-            let staging = try makeTemporaryDirectory(in: transferStagingRoot, prefix: "wooloo-transfer.")
-            defer { try? FileManager.default.removeItem(atPath: staging) }
-            let exported = try await blocking(on: machine) { try exportItems(sources, from: machine, into: staging) }
-            return try await blocking(at: location) { try importItems(exported, into: directory, at: location) }
+            // Made and removed on a thread of BlockingWork, not the cooperative pool, and removed
+            // whatever happens, also when this task was cancelled, hence the detached task.
+            let staging = try await blocking(on: nil) { try makeTemporaryDirectory(in: transferStagingRoot, prefix: "wooloo-transfer.") }
+            let removeStaging = {
+                await Task.detached { _ = try? await blocking(on: nil) { try FileManager.default.removeItem(atPath: staging) } }.value
+            }
+            do {
+                let exported = try await blocking(on: machine) { try exportItems(sources, from: machine, into: staging) }
+                let results = try await blocking(at: location) { try importItems(exported, into: directory, at: location) }
+                await removeStaging()
+                return results
+            } catch {
+                await removeStaging()
+                throw error
+            }
         case (nil, nil):
             return try await blocking(at: location) { try paste(sources, into: directory, move: false, at: location) }
         }
