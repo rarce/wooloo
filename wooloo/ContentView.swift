@@ -76,9 +76,7 @@ private struct DestinationContentView: View {
     private var explorerMachine: HerdrMachineProfile? { herdr.machine }
     private var quotaProvidersInSelectedSpace: Set<AgentProvider> {
         guard herdr.selectedWorkspaceID != nil else { return [] }
-        return Set(herdr.visibleAgents(inSelectedSpaceOnly: true, followHerdrView: false).compactMap { agent in
-            agent.kind.flatMap(AgentProvider.init(agentKind:))
-        })
+        return AgentProvider.providers(of: herdr.visibleAgents(inSelectedSpaceOnly: true, followHerdrView: false))
     }
     @StateObject private var documentStore = WorkspaceDocumentStore()
     private var documents: [WorkspaceDocument] { documentStore.visibleDocuments }

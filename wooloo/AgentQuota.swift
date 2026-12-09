@@ -6,8 +6,24 @@ import Security
 enum AgentProvider: String, CaseIterable, Identifiable {
     case claude, codex, agy
 
+    /// The provider of an agent as a backend names it. Herdr's TUI says `claude`, but Herdr Core
+    /// keeps what the program reports through OSC 7501, and Claude Code reports `claude-code`;
+    /// so case, a path, spaces or underscores, and the usual product names are tolerated.
     init?(agentKind: String) {
-        self.init(rawValue: agentKind == "antigravity" ? "agy" : agentKind)
+        var name = agentKind.trimmingCharacters(in: .whitespaces).lowercased()
+        if let slash = name.lastIndex(of: "/") { name = String(name[name.index(after: slash)...]) }
+        name = name.replacingOccurrences(of: "_", with: "-").replacingOccurrences(of: " ", with: "-")
+        switch name {
+        case "claude", "claude-code": self = .claude
+        case "codex", "codex-cli": self = .codex
+        case "agy", "antigravity": self = .agy
+        default: return nil
+        }
+    }
+
+    /// The providers of the agents of a Space, whose quotas the sidebar shows.
+    static func providers(of agents: [WoolooAgent]) -> Set<AgentProvider> {
+        Set(agents.compactMap { $0.kind.flatMap(AgentProvider.init(agentKind:)) })
     }
 
     var id: String { rawValue }
