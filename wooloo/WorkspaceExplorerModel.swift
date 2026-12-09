@@ -176,9 +176,11 @@ final class WorkspaceExplorerModel: ObservableObject {
     @Published var operationError: String?
     /// Something that worked, but not as one might expect, such as a cut that only copied.
     @Published var notice: String?
-    /// What a transfer between machines is doing, such as "Downloading…", while one runs.
+    /// What a transfer between machines is doing, such as "Downloading…", while one runs: the
+    /// latest of those running, and how many more there are.
     @Published private(set) var transferStatus: String?
-    private var transfers = 0
+    private var runningTransfers: [(id: Int, status: String)] = []
+    private var transferCounter = 0
     @Published private(set) var clipboard: WorkspaceFileClipboard?
     /// A file or folder being named in place in the tree, before it is created.
     @Published var draft: WorkspaceFileDraft?
@@ -690,12 +692,14 @@ final class WorkspaceExplorerModel: ObservableObject {
     func runTransfer<Value: Sendable>(_ location: WorkspaceFileLocation, status: String, action: String, reloads: Bool = true,
                                       _ operation: @escaping @Sendable () async throws -> Value,
                                       completion: @escaping (Value) -> Void = { _ in }) -> Task<Void, Never> {
-        transfers += 1
-        transferStatus = status
+        transferCounter += 1
+        let id = transferCounter
+        runningTransfers.append((id, status))
+        showTransfers()
         let task = Task {
             defer {
-                transfers -= 1
-                if transfers == 0 { transferStatus = nil }
+                runningTransfers.removeAll { $0.id == id }
+                showTransfers()
             }
             do {
                 completion(try await operation())
@@ -708,6 +712,12 @@ final class WorkspaceExplorerModel: ObservableObject {
         }
         lastOperation = task
         return task
+    }
+
+    private func showTransfers() {
+        guard let latest = runningTransfers.last else { transferStatus = nil; return }
+        let more = runningTransfers.count - 1
+        transferStatus = more > 0 ? "\(latest.status) and \(more) more" : latest.status
     }
 
     /// "notes.md" for one item, "3 items" for more.
@@ -938,7 +948,7 @@ final class WorkspaceExplorerModel: ObservableObject {
             pasteboardFiles: effects.pasteboardFiles
         )
         guard !sources.isEmpty else {
-            operationError = "Nothing to paste. Copy or cut a file on \(location.machineLabel) first."
+            operationError = "Nothing to paste. Copy or cut a file first."
             return nil
         }
         if sourceID != location.machine?.id {
@@ -960,11 +970,8 @@ final class WorkspaceExplorerModel: ObservableObject {
     /// Copies items of this Mac, or of another SSH machine, into a Space on a different machine.
     private func pasteFromOtherMachine(_ sources: [String], move: Bool, sourceID: String?, into directory: String,
                                        in location: WorkspaceFileLocation) -> Task<Void, Never>? {
-        let machine = sourceID == nil ? nil : clipboard?.machine
-        guard sourceID == nil || machine?.id == sourceID else {
-            operationError = "Nothing to paste. Copy or cut a file on \(location.machineLabel) first."
-            return nil
-        }
+        let used = clipboard
+        let machine = sourceID == nil ? nil : used?.machine
         let destination = location.isLocal ? "this Mac" : location.machineLabel
         let items = Self.describe(sources)
         return runTransfer(location, status: "Copying \(items) to \(destination)…", action: "copy \(items) to \(destination)") {
@@ -972,12 +979,14 @@ final class WorkspaceExplorerModel: ObservableObject {
         } completion: {
             self.placePasted($0, in: location)
             self.record("Paste", .created($0), at: location)
-            // Nothing is deleted on the other machine. The cut becomes a copy, so this is said once.
-            if move, let clipboard = self.clipboard {
-                self.clipboard = WorkspaceFileClipboard(machineID: clipboard.machineID, paths: clipboard.paths, isCut: false,
-                                                        changeCount: clipboard.changeCount, machine: clipboard.machine)
-                self.notice = "Copied to \(destination); the originals were kept."
+            guard move else { return }
+            // Nothing is deleted on the other machine, and this is said once: the cut becomes a
+            // copy, unless something was copied meanwhile, which stays as it is.
+            if let used, self.clipboard == used {
+                self.clipboard = WorkspaceFileClipboard(machineID: used.machineID, paths: used.paths, isCut: false,
+                                                        changeCount: used.changeCount, machine: used.machine)
             }
+            self.notice = "Copied to \(destination); the originals were kept."
         }
     }
 

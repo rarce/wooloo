@@ -1450,7 +1450,7 @@ final class WorkspaceExplorerModelTests: XCTestCase {
         await load()
         XCTAssertTrue(perform(.paste, on: nil))
         await settle()
-        XCTAssertEqual(model.operationError, "Nothing to paste. Copy or cut a file on Local first.")
+        XCTAssertEqual(model.operationError, "Nothing to paste. Copy or cut a file first.")
     }
 
     // MARK: Between machines
@@ -1489,6 +1489,54 @@ final class WorkspaceExplorerModelTests: XCTestCase {
         XCTAssertNil(model.notice)
         XCTAssertNil(model.operationError)
         XCTAssertTrue(exists("src/a copy.txt"))
+    }
+
+    /// Text copied since, such as a path, leaves no files on the pasteboard and does not take the
+    /// SSH copy away; files copied in Finder do.
+    func testASSHCopyStillPastesAfterTextWasCopiedButNotAfterFinderFiles() async throws {
+        let remote = try remoteSpace()
+        model.copyItems(["a.txt"], in: remote, cut: false)
+        pasteboardCount += 1
+        XCTAssertEqual(pasteboardFiles, [])
+        await model.paste(into: "src", in: remote)?.value
+        XCTAssertNil(model.operationError)
+        XCTAssertEqual(try sandbox.read("src/a.txt", in: "box"), "remote\n", "Pasted on the same machine")
+
+        try sandbox.write(["f.txt": "f\n"], in: "elsewhere")
+        pasteboardFiles = [sandbox.path("elsewhere/f.txt")]
+        pasteboardCount += 1
+        await model.paste(into: "", in: remote)?.value
+        XCTAssertEqual(try sandbox.read("f.txt", in: "box"), "f\n", "Finder's files win")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: sandbox.path("box/a copy.txt")))
+    }
+
+    /// A cut that finishes after something else was copied leaves that copy as the clipboard.
+    func testACutDoesNotReplaceAClipboardCopiedWhileItRan() async throws {
+        let remote = try remoteSpace()
+        model.copyItems(["a.txt"], in: remote, cut: true)
+        let task = model.paste(into: "src", in: repo)
+        model.copyItems(["src/main.swift"], in: repo, cut: false)
+        let newer = model.clipboard
+        await task?.value
+        XCTAssertEqual(model.clipboard, newer)
+        XCTAssertEqual(model.clipboard?.paths, [repo.absolutePath("src/main.swift")])
+        XCTAssertEqual(model.notice, "Copied to this Mac; the originals were kept.", "Said either way")
+        XCTAssertEqual(try sandbox.read("a.txt", in: "box"), "remote\n")
+    }
+
+    func testOverlappingTransfersShowTheLatestAndHowManyMoreRun() async {
+        let (first, finishFirst) = AsyncStream<Void>.makeStream()
+        let (second, finishSecond) = AsyncStream<Void>.makeStream()
+        let one = model.runTransfer(repo, status: "Copying one…", action: "copy one", reloads: false) { for await _ in first { break } }
+        XCTAssertEqual(model.transferStatus, "Copying one…")
+        let two = model.runTransfer(repo, status: "Copying two…", action: "copy two", reloads: false) { for await _ in second { break } }
+        XCTAssertEqual(model.transferStatus, "Copying two… and 1 more")
+        finishSecond.yield()
+        await two.value
+        XCTAssertEqual(model.transferStatus, "Copying one…", "The later one finished first")
+        finishFirst.yield()
+        await one.value
+        XCTAssertNil(model.transferStatus)
     }
 
     func testAnItemOfThisMacIsPastedOnAMachineAndFilesFromFinderToo() async throws {
