@@ -397,6 +397,39 @@ final class AgentQuotaTests: XCTestCase {
         return AgentQuotaActivation(defaults: defaults, monitorFor: monitors.monitor(for:))
     }
 
+    // MARK: Which quotas a Space shows
+
+    /// Herdr Core keeps what the program reports through OSC 7501, and Claude Code reports
+    /// `app=claude-code`, where Herdr's TUI says `claude`. The Space's quotas follow either.
+    func testAClaudeSessionOnCoreSelectsTheClaudeQuota() {
+        let structure = CoreStructure(spaces: [.init(id: "s1", name: "api", folder: "/src/api",
+                                                     tabs: [.init(id: "a", name: nil, root: .terminal("t1"))])])
+        func providers(reporting app: String?) -> Set<AgentProvider> {
+            let terminals = [CoreTerminal(address: "t1", argv: ["claude"], cols: 80, rows: 24, cwd: "/src/api",
+                                          status: CoreStatus(state: "working", app: app, msg: nil, title: nil), turn: 1)]
+            let snapshot = CoreSessionBackend.snapshot(of: structure.reconciled(with: terminals), terminals: terminals,
+                                                       core: nil, focus: (space: "s1", tab: "a", pane: "t1"))
+            return AgentProvider.providers(of: snapshot.agents.map(\.woolooAgent))
+        }
+        XCTAssertEqual(providers(reporting: "claude-code"), [.claude])
+        XCTAssertEqual(providers(reporting: "claude"), [.claude])
+        XCTAssertEqual(providers(reporting: nil), [], "A report without an app names no provider")
+        XCTAssertEqual(providers(reporting: "review"), [], "Other programs select nothing")
+    }
+
+    func testProvidersAreRecognisedFromTheNamesProgramsReport() {
+        let names: [(String, AgentProvider?)] = [
+            ("claude", .claude), ("claude-code", .claude), ("Claude Code", .claude), ("CLAUDE_CODE", .claude),
+            ("/usr/local/bin/claude", .claude),
+            ("codex", .codex), ("codex-cli", .codex), ("Codex", .codex), ("/opt/homebrew/bin/codex", .codex),
+            ("agy", .agy), ("antigravity", .agy), ("Antigravity", .agy),
+            ("gemini", nil), ("claudette", nil), ("", nil), ("review", nil),
+        ]
+        for (name, provider) in names {
+            XCTAssertEqual(AgentProvider(agentKind: name), provider, name)
+        }
+    }
+
     @MainActor
     func testCollapsedQuotaMetersStackAtDefaultSidebarWidth() {
         let defaults = consentDefaults()

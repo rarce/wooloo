@@ -106,6 +106,25 @@ final class HerdrNotificationSettingsTests: XCTestCase {
         setenv("HERDR_DISABLE_SOUND", "1", 1)
         XCTAssertFalse(settings.playsSound(for: "claude"))
     }
+
+    /// Core reports the app a program names, and Claude Code names itself "claude-code".
+    func testSoundOverridesApplyToTheNamesCoreReports() {
+        unsetenv("HERDR_DISABLE_SOUND")
+        var settings = HerdrNotificationSettings()
+        settings.agentSounds = ["claude": "off", "codex": "off", "my-agent": "off"]
+        XCTAssertFalse(settings.playsSound(for: "claude-code"))
+        XCTAssertFalse(settings.playsSound(for: "Claude Code"))
+        XCTAssertFalse(settings.playsSound(for: "codex-cli"))
+        XCTAssertFalse(settings.playsSound(for: "my-agent"), "An unknown name still matches exactly")
+        XCTAssertTrue(settings.playsSound(for: "my-agent-2"))
+        XCTAssertTrue(settings.playsSound(for: "gemini"))
+        settings.agentSounds = ["claude": "on"]
+        settings.soundEnabled = false
+        XCTAssertTrue(settings.playsSound(for: "claude-code"))
+        XCTAssertFalse(settings.playsSound(for: nil))
+        XCTAssertEqual(AgentProvider.canonicalKind("Antigravity"), "antigravity")
+        XCTAssertEqual(AgentProvider.canonicalKind("/bin/Claude"), "claude")
+    }
 }
 
 /// `HerdrNotifier` turns agent status changes into attention marks and toasts.

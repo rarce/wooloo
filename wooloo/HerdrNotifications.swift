@@ -65,7 +65,8 @@ struct HerdrNotificationSettings {
 
     func playsSound(for agent: String?) -> Bool {
         guard ProcessInfo.processInfo.environment["HERDR_DISABLE_SOUND"] == nil else { return false }
-        let name = agent?.lowercased() ?? ""
+        // Core agents report their own names, such as "claude-code" for Herdr's "claude".
+        let name = agent.map(AgentProvider.canonicalKind) ?? ""
         switch agentSounds[name] {
         case "on": return true
         case "off": return false
