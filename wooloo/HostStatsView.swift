@@ -1,7 +1,9 @@
 import SwiftUI
 
-/// The sidebar's HOST section: the machine the explorer points at and its CPU, memory, disk
-/// GPU and uptime; collapsed, CPU, memory and GPU. It samples only while its window is active.
+/// The sidebar's HOST section: the machine the explorer points at and its CPU, memory, GPU,
+/// disk and uptime; collapsed, CPU and MEM on one row and GPU (the busiest) and DISK, the used
+/// part of the Space's volume, on the next. It samples only while its window is active.
+/// Each meter is a button that opens a popover with a flame graph of what it measures.
 struct HostStatsSection: View {
     @Environment(\.woolooTypography) private var typography
     @Environment(\.woolooTheme) private var theme
@@ -9,6 +11,8 @@ struct HostStatsSection: View {
     @StateObject private var monitor = HostStatsMonitor()
     // Collapsed by default: one line of meters leaves the sidebar to the agents.
     @AppStorage("HostStatsCollapsed") private var collapsed = true
+    /// The meter whose flame graph is open.
+    @State private var openDetail: MeterKey?
 
     let machine: HerdrMachineProfile?
     /// The selected Space's folder on that machine, for its volume's free space.
@@ -32,7 +36,44 @@ struct HostStatsSection: View {
         }
         .onAppear { update(wantedTarget) }
         .onChange(of: wantedTarget) { _, target in update(target) }
+        // A popover must not reopen by itself when its meter comes back.
+        .onChange(of: collapsed) { _, _ in openDetail = nil }
+        .onChange(of: monitor.stats == nil) { _, missing in if missing { openDetail = nil } }
         .onDisappear { monitor.stop() }
+    }
+
+    /// Which meter: its metric, and for a GPU which one.
+    private struct MeterKey: Hashable {
+        let metric: HostMetric
+        var gpu: String?
+    }
+
+    private var detailTarget: HostDetailTarget {
+        HostDetailTarget(machine: machine, directory: directory,
+                         hostname: monitor.stats?.sample.hostname ?? machine?.label ?? "Local",
+                         gpus: monitor.stats?.sample.gpus ?? [])
+    }
+
+    /// A meter as a button that shows its flame graph in a popover beside it. `value` is what
+    /// the meter reads, for VoiceOver.
+    private func meterButton<Meter: View>(_ metric: HostMetric, gpu: String? = nil, value: String,
+                                          @ViewBuilder _ meter: () -> Meter) -> some View {
+        let key = MeterKey(metric: metric, gpu: gpu)
+        return Button { openDetail = key } label: {
+            meter().contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(metric.accessibilityAction)
+        .accessibilityValue(value)
+        .popover(isPresented: Binding(get: { openDetail == key },
+                                      set: { if !$0, openDetail == key { openDetail = nil } }),
+                 arrowEdge: .trailing) {
+            HostDetailView(metric: metric, target: detailTarget, isActive: activeState != .inactive)
+        }
+    }
+
+    private static func percentText(_ fraction: Double?) -> String {
+        fraction.map { "\(Int(($0 * 100).rounded())) percent" } ?? "unknown"
     }
 
     private func update(_ target: HostStatsMonitor.Target?) {
@@ -72,12 +113,30 @@ struct HostStatsSection: View {
                         .lineLimit(1)
                 }
                 HStack(spacing: 10) {
-                    SidebarMiniMeter(label: "CPU", fraction: stats.cpuUsage)
-                    SidebarMiniMeter(label: "MEM", fraction: stats.memoryFraction)
+                    meterButton(.cpu, value: Self.percentText(stats.cpuUsage)) {
+                        SidebarMiniMeter(label: "CPU", fraction: stats.cpuUsage)
+                    }
+                    meterButton(.memory, value: Self.percentText(stats.memoryFraction)) {
+                        SidebarMiniMeter(label: "MEM", fraction: stats.memoryFraction)
+                    }
                 }
-                if let busiest = stats.sample.gpus.max(by: { $0.fraction < $1.fraction }) {
-                    SidebarMiniMeter(label: "GPU", fraction: busiest.fraction)
-                        .help("Busiest GPU: \(busiest.name)")
+                let busiest = stats.sample.gpus.max(by: { $0.fraction < $1.fraction })
+                if busiest != nil || stats.diskUsedFraction != nil {
+                    HStack(spacing: 10) {
+                        if let busiest {
+                            // One meter for all GPUs, so its graph shows them all.
+                            meterButton(.gpu, value: Self.percentText(busiest.fraction)) {
+                                SidebarMiniMeter(label: "GPU", fraction: busiest.fraction)
+                            }
+                            .help("Busiest GPU: \(busiest.name)")
+                        }
+                        if let used = stats.diskUsedFraction {
+                            meterButton(.disk, value: Self.percentText(used) + " used") {
+                                SidebarMiniMeter(label: "DISK", fraction: used)
+                            }
+                            .help(stats.diskHelp ?? "Disk")
+                        }
+                    }
                 }
             }
             .padding(.horizontal, 8)
@@ -100,21 +159,30 @@ struct HostStatsSection: View {
                 .padding(.horizontal, 8)
         } else if let stats = monitor.stats {
             VStack(alignment: .leading, spacing: 5) {
-                SidebarMeter(label: "CPU", fraction: stats.cpuUsage,
-                             value: (stats.cpuUsage.map { "\(Int(($0 * 100).rounded()))%" } ?? "…")
-                                 + (stats.sample.cpuCount.map { " / \($0) cores" } ?? ""))
+                meterButton(.cpu, value: Self.percentText(stats.cpuUsage)) {
+                    SidebarMeter(label: "CPU", fraction: stats.cpuUsage,
+                                 value: (stats.cpuUsage.map { "\(Int(($0 * 100).rounded()))%" } ?? "…")
+                                     + (stats.sample.cpuCount.map { " / \($0) cores" } ?? ""))
+                }
                 ForEach(Array(stats.sample.gpus.enumerated()), id: \.element.id) { index, gpu in
-                    SidebarMeter(label: stats.sample.gpus.count == 1 ? "GPU" : "GPU\(index)",
-                                 fraction: gpu.fraction, value: "\(Int((gpu.fraction * 100).rounded()))%")
-                        .help(gpu.name)
+                    meterButton(.gpu, gpu: gpu.id, value: Self.percentText(gpu.fraction)) {
+                        SidebarMeter(label: stats.sample.gpus.count == 1 ? "GPU" : "GPU\(index)",
+                                     fraction: gpu.fraction, value: "\(Int((gpu.fraction * 100).rounded()))%")
+                    }
+                    .help(gpu.name)
                 }
                 if let used = stats.sample.memoryUsed, let total = stats.sample.memoryTotal {
-                    SidebarMeter(label: "MEM", fraction: stats.memoryFraction,
-                                 value: "\(HostStats.bytesText(used)) / \(HostStats.bytesText(total))")
+                    meterButton(.memory, value: "\(HostStats.bytesText(used)) of \(HostStats.bytesText(total))") {
+                        SidebarMeter(label: "MEM", fraction: stats.memoryFraction,
+                                     value: "\(HostStats.bytesText(used)) / \(HostStats.bytesText(total))")
+                    }
                 }
                 if let free = stats.sample.diskFree {
-                    SidebarMeter(label: "DISK", fraction: stats.diskUsedFraction,
-                                 value: "\(HostStats.bytesText(free)) free")
+                    meterButton(.disk, value: "\(HostStats.bytesText(free)) free") {
+                        SidebarMeter(label: "DISK", fraction: stats.diskUsedFraction,
+                                     value: "\(HostStats.bytesText(free)) free")
+                    }
+                    .help(stats.diskHelp ?? "Disk")
                 }
             }
             .padding(.horizontal, 8)
