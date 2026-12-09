@@ -98,6 +98,32 @@ struct WorkspaceExplorerEffects {
         (NSPasteboard.general.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL])?
             .map(\.path) ?? []
     }
+    /// Asks for the folder downloads go to; nil when cancelled.
+    var chooseDownloadFolder: (_ machine: String) -> String? = { machine in
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = false
+        panel.canChooseDirectories = true
+        panel.canCreateDirectories = true
+        panel.allowsMultipleSelection = false
+        panel.prompt = "Download"
+        panel.message = "Choose where to download the items from \(machine)."
+        panel.directoryURL = FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask).first
+        return panel.runModal() == .OK ? panel.url?.path : nil
+    }
+    /// Asks for the files and folders of this Mac to upload; empty when cancelled.
+    var chooseUploads: (_ machine: String) -> [String] = { machine in
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = true
+        panel.allowsMultipleSelection = true
+        panel.prompt = "Upload"
+        panel.message = "Choose the files and folders to upload to \(machine)."
+        return panel.runModal() == .OK ? panel.urls.map(\.path) : []
+    }
+    /// Shows downloaded items in Finder.
+    var revealDownloads: ([String]) -> Void = { paths in
+        NSWorkspace.shared.activateFileViewerSelecting(paths.map { URL(fileURLWithPath: $0) })
+    }
 }
 
 /// Successful reads shared by explorer windows for the lifetime of the app.
@@ -148,6 +174,13 @@ final class WorkspaceExplorerModel: ObservableObject {
     @Published var modifiedOnly = false
     @Published var tree = WorkspaceExplorerTree()
     @Published var operationError: String?
+    /// Something that worked, but not as one might expect, such as a cut that only copied.
+    @Published var notice: String?
+    /// What a transfer between machines is doing, such as "Downloading…", while one runs: the
+    /// latest of those running, and how many more there are.
+    @Published private(set) var transferStatus: String?
+    private var runningTransfers: [(id: Int, status: String)] = []
+    private var transferCounter = 0
     @Published private(set) var clipboard: WorkspaceFileClipboard?
     /// A file or folder being named in place in the tree, before it is created.
     @Published var draft: WorkspaceFileDraft?
@@ -651,6 +684,47 @@ final class WorkspaceExplorerModel: ObservableObject {
         return task
     }
 
+    /// Like `runOperation` for transfers, whose steps reach different machines, so `operation`
+    /// is asynchronous and starts each step with `WorkspaceFiles.blocking`. `status`, such as
+    /// "Uploading 2 items to devbox…", shows in `transferStatus` while it runs; a failure is
+    /// reported as "Couldn't <action>: <reason>".
+    @discardableResult
+    func runTransfer<Value: Sendable>(_ location: WorkspaceFileLocation, status: String, action: String, reloads: Bool = true,
+                                      _ operation: @escaping @Sendable () async throws -> Value,
+                                      completion: @escaping (Value) -> Void = { _ in }) -> Task<Void, Never> {
+        transferCounter += 1
+        let id = transferCounter
+        runningTransfers.append((id, status))
+        showTransfers()
+        let task = Task {
+            defer {
+                runningTransfers.removeAll { $0.id == id }
+                showTransfers()
+            }
+            do {
+                completion(try await operation())
+            } catch {
+                operationError = "Couldn't \(action): \(error.localizedDescription)"
+            }
+            if reloads, self.location?.identity == location.identity {
+                await loadListing(at: location)?.value
+            }
+        }
+        lastOperation = task
+        return task
+    }
+
+    private func showTransfers() {
+        guard let latest = runningTransfers.last else { transferStatus = nil; return }
+        let more = runningTransfers.count - 1
+        transferStatus = more > 0 ? "\(latest.status) and \(more) more" : latest.status
+    }
+
+    /// "notes.md" for one item, "3 items" for more.
+    private static func describe(_ paths: [String]) -> String {
+        paths.count == 1 ? (paths[0] as NSString).lastPathComponent : "\(paths.count) items"
+    }
+
     /// The stage checkbox of a file or folder ("" is the root): unstages it when all of it is
     /// staged, and stages it otherwise.
     @discardableResult
@@ -712,6 +786,7 @@ final class WorkspaceExplorerModel: ObservableObject {
         guard !path.isEmpty || command.appliesToRoot else { return false }
         switch command {
         case .reveal, .openInDefaultApp: return location.isLocal
+        case .download, .upload: return !location.isLocal
         case .undo: return undoName(at: location) != nil
         case .redo: return redoName(at: location) != nil
         default: return true
@@ -746,6 +821,8 @@ final class WorkspaceExplorerModel: ObservableObject {
         case .cut, .copy: copyItems(paths, in: location, cut: command == .cut)
         case .duplicate: duplicate(paths, in: location)
         case .paste: paste(into: folder, in: location)
+        case .download: download(paths, in: location)
+        case .upload: upload(into: folder, in: location)
         case .copyPath: effects.copy(path.isEmpty ? absolute : paths.map(location.absolutePath).joined(separator: "\n"))
         case .copyRelativePath: effects.copy(paths.joined(separator: "\n"))
         case .rename: startRename(path, isDirectory: isDirectory, at: location)
@@ -854,23 +931,28 @@ final class WorkspaceExplorerModel: ObservableObject {
 
     func copyItems(_ paths: [String], in location: WorkspaceFileLocation, cut: Bool) {
         let absolute = paths.map(location.absolutePath)
-        // Local items also go on the general pasteboard, so Finder can paste them.
-        let changeCount = location.isLocal ? effects.putFilesOnPasteboard(absolute) : 0
+        // Local items also go on the general pasteboard, so Finder can paste them. Remote ones
+        // write nothing, but take the count as it stands: files copied elsewhere afterwards
+        // change it and then win over this clipboard.
+        let changeCount = location.isLocal ? effects.putFilesOnPasteboard(absolute) : effects.pasteboardChangeCount()
         clipboard = WorkspaceFileClipboard(machineID: location.machine?.id, paths: absolute,
-                                           isCut: cut, changeCount: changeCount)
+                                           isCut: cut, changeCount: changeCount, machine: location.machine)
     }
 
-    /// Pastes what the explorer copied or cut on this machine, or, in a local Space, files
-    /// copied in Finder since then.
+    /// Pastes what the explorer copied or cut, or else the files copied in Finder since then.
+    /// Items of another machine are copied here, and a cut leaves its originals where they are.
     @discardableResult
     func paste(into directory: String, in location: WorkspaceFileLocation) -> Task<Void, Never>? {
-        let (sources, move) = WorkspaceExplorer.pasteSources(
+        let (sources, move, sourceID) = WorkspaceExplorer.pasteSources(
             clipboard: clipboard, location: location, pasteboardChangeCount: effects.pasteboardChangeCount(),
             pasteboardFiles: effects.pasteboardFiles
         )
         guard !sources.isEmpty else {
-            operationError = "Nothing to paste. Copy or cut a file on \(location.machineLabel) first."
+            operationError = "Nothing to paste. Copy or cut a file first."
             return nil
+        }
+        if sourceID != location.machine?.id {
+            return pasteFromOtherMachine(sources, move: move, sourceID: sourceID, into: directory, in: location)
         }
         return runOperation(location) { try WorkspaceFiles.paste(sources, into: directory, move: move, at: location) } completion: {
             // A cut from this Space can be moved back; one from elsewhere cannot.
@@ -882,6 +964,61 @@ final class WorkspaceExplorerModel: ObservableObject {
             self.placePasted($0, in: location)
             if !move { self.record("Paste", .created($0), at: location) }
             if let moved { self.record("Move", .moved(moved), at: location) }
+        }
+    }
+
+    /// Copies items of this Mac, or of another SSH machine, into a Space on a different machine.
+    private func pasteFromOtherMachine(_ sources: [String], move: Bool, sourceID: String?, into directory: String,
+                                       in location: WorkspaceFileLocation) -> Task<Void, Never>? {
+        let used = clipboard
+        let machine = sourceID == nil ? nil : used?.machine
+        let destination = location.isLocal ? "this Mac" : location.machineLabel
+        let items = Self.describe(sources)
+        return runTransfer(location, status: "Copying \(items) to \(destination)…", action: "copy \(items) to \(destination)") {
+            try await WorkspaceFiles.copyAcrossMachines(sources, from: machine, into: directory, at: location)
+        } completion: {
+            self.placePasted($0, in: location)
+            self.record("Paste", .created($0), at: location)
+            guard move else { return }
+            // Nothing is deleted on the other machine, and this is said once: the cut becomes a
+            // copy, unless something was copied meanwhile, which stays as it is.
+            if let used, self.clipboard == used {
+                self.clipboard = WorkspaceFileClipboard(machineID: used.machineID, paths: used.paths, isCut: false,
+                                                        changeCount: used.changeCount, machine: used.machine)
+            }
+            self.notice = "Copied to \(destination); the originals were kept."
+        }
+    }
+
+    /// Copies SSH items to a folder of this Mac chosen in a panel, and shows them in Finder.
+    @discardableResult
+    func download(_ paths: [String], in location: WorkspaceFileLocation) -> Task<Void, Never>? {
+        guard let machine = location.machine, !paths.isEmpty,
+              let folder = effects.chooseDownloadFolder(machine.label) else { return nil }
+        let sources = paths.map(location.absolutePath)
+        let items = Self.describe(paths)
+        let destination = (folder as NSString).lastPathComponent
+        return runTransfer(location, status: "Downloading \(items) to \(destination)…",
+                           action: "download \(items) from \(machine.label)", reloads: false) {
+            try await WorkspaceFiles.blocking(on: machine) { try WorkspaceFiles.exportItems(sources, from: machine, into: folder) }
+        } completion: {
+            self.effects.revealDownloads($0)
+        }
+    }
+
+    /// Copies files and folders of this Mac, chosen in a panel, into `folder` of an SSH Space.
+    @discardableResult
+    func upload(into folder: String, in location: WorkspaceFileLocation) -> Task<Void, Never>? {
+        guard let machine = location.machine else { return nil }
+        let files = effects.chooseUploads(machine.label)
+        guard !files.isEmpty else { return nil }
+        let items = Self.describe(files)
+        return runTransfer(location, status: "Uploading \(items) to \(machine.label)…",
+                           action: "upload \(items) to \(machine.label)") {
+            try await WorkspaceFiles.blocking(at: location) { try WorkspaceFiles.importItems(files, into: folder, at: location) }
+        } completion: {
+            self.placePasted($0, in: location)
+            self.record("Upload", .created($0), at: location)
         }
     }
 
@@ -1096,6 +1233,17 @@ final class WorkspaceExplorerModel: ObservableObject {
     @discardableResult
     func importFiles(_ paths: [String], into folder: String, in location: WorkspaceFileLocation) -> Task<Void, Never>? {
         guard !paths.isEmpty, dropAction(of: nil, into: folder, copy: true) != nil else { return nil }
+        // An SSH machine takes a while: its transfer shows what it does.
+        if let machine = location.machine {
+            let items = Self.describe(paths)
+            return runTransfer(location, status: "Copying \(items) to \(machine.label)…",
+                               action: "copy \(items) to \(machine.label)") {
+                try await WorkspaceFiles.blocking(at: location) { try WorkspaceFiles.importItems(paths, into: folder, at: location) }
+            } completion: {
+                self.placePasted($0, in: location)
+                self.record("Copy", .created($0), at: location)
+            }
+        }
         return runOperation(location) { try WorkspaceFiles.importItems(paths, into: folder, at: location) } completion: {
             self.placePasted($0, in: location)
             self.record("Copy", .created($0), at: location)

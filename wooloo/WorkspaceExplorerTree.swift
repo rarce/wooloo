@@ -152,14 +152,18 @@ struct WorkspaceExplorerTree {
     }
 }
 
-/// What the explorer copied or cut, to paste on the same machine.
-struct WorkspaceFileClipboard {
+/// What the explorer copied or cut, to paste on this machine or, as a copy, on another one.
+struct WorkspaceFileClipboard: Equatable {
     /// nil for this Mac.
     let machineID: String?
     let paths: [String]
     let isCut: Bool
-    /// The general pasteboard's change count after a local copy; copying anything else later replaces this.
+    /// The general pasteboard's change count at the copy: after the explorer put local files
+    /// there, or as it stood for a remote copy, which writes nothing. A later change of the
+    /// count means something else was copied; see `WorkspaceExplorer.pasteSources`.
     let changeCount: Int
+    /// The machine the paths are on; nil for this Mac. Kept to read the files from another machine.
+    var machine: HerdrMachineProfile?
 }
 
 /// Decisions of the Files and Changes trees that do not depend on the view.
@@ -274,14 +278,20 @@ enum WorkspaceExplorer {
         folder.isEmpty ? name : folder + "/" + name
     }
 
-    /// What a paste copies or moves: the explorer's own clipboard when it was filled on this
-    /// machine and, locally, nothing was copied since; otherwise files copied in Finder.
+    /// What a paste copies or moves, and the machine those absolute paths are on (nil for this
+    /// Mac). The explorer's own clipboard wins, on any machine, while the general pasteboard
+    /// is as it was at the copy, and also when it holds no files, as after copying a path or
+    /// text in a terminal. Files copied in Finder since then win, since only they say that
+    /// something else was copied. The explorer records the pasteboard's change count at each
+    /// of its copies, remote ones included.
     static func pasteSources(clipboard: WorkspaceFileClipboard?, location: WorkspaceFileLocation,
-                             pasteboardChangeCount: Int, pasteboardFiles: () -> [String]) -> (paths: [String], move: Bool) {
-        if let clipboard, clipboard.machineID == location.machine?.id,
-           !location.isLocal || clipboard.changeCount == pasteboardChangeCount {
-            return (clipboard.paths, clipboard.isCut)
+                             pasteboardChangeCount: Int, pasteboardFiles: () -> [String])
+        -> (paths: [String], move: Bool, machineID: String?) {
+        if let clipboard, clipboard.changeCount == pasteboardChangeCount {
+            return (clipboard.paths, clipboard.isCut, clipboard.machineID)
         }
-        return location.isLocal ? (pasteboardFiles(), false) : ([], false)
+        let files = pasteboardFiles()
+        if let clipboard, files.isEmpty { return (clipboard.paths, clipboard.isCut, clipboard.machineID) }
+        return (files, false, nil)
     }
 }

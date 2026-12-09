@@ -1485,6 +1485,192 @@ final class WorkspaceFilesRemoteTests: XCTestCase {
         XCTAssertThrowsError(try WorkspaceFiles.importItems([sandbox.path("mac/a.txt")], into: "../out", at: repo))
     }
 
+    private let otherMachine = HerdrMachineProfile(id: "dev2", label: "Second box", target: "ssh://dev@second.test:2222",
+                                                   session: "default", enabled: true)
+
+    func testItemsOfTheMachineAreCopiedToThisMac() throws {
+        try sandbox.write(["-notes/todo.txt": "todo\n", "-notes/deep/x.txt": "x\n", "a.txt": "remote\n"], in: "box")
+        try sandbox.write(["a.txt": "mine\n"], in: "mac")
+        let results = try WorkspaceFiles.exportItems([sandbox.path("box/-notes"), sandbox.path("box/a.txt")],
+                                                     from: machine, into: sandbox.path("mac"))
+        XCTAssertEqual(results, [sandbox.path("mac/-notes"), sandbox.path("mac/a copy.txt")], "A taken name gets a copy name")
+        XCTAssertEqual(try sandbox.read("-notes/deep/x.txt", in: "mac"), "x\n")
+        XCTAssertEqual(try sandbox.read("a copy.txt", in: "mac"), "remote\n")
+        XCTAssertEqual(try sandbox.read("a.txt", in: "mac"), "mine\n")
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: sandbox.path("mac")).sorted(),
+                       ["-notes", "a copy.txt", "a.txt"], "The unpacking folder is removed")
+        XCTAssertEqual(try sandbox.read("a.txt", in: "box"), "remote\n", "The originals stay")
+        XCTAssertEqual(try invocations().count, 2)
+
+        let again = try WorkspaceFiles.exportItems([sandbox.path("box/a.txt/")], from: machine, into: sandbox.path("mac/"))
+        XCTAssertEqual(again, [sandbox.path("mac/a copy 2.txt")])
+    }
+
+    func testExportRefusesBadSourcesAndDestinationsAndLeavesNothingBehind() throws {
+        try sandbox.write(["a.txt": "remote\n"], in: "box")
+        try sandbox.write(["keep.txt": "k\n"], in: "mac")
+        for source in ["a.txt", "/", "", sandbox.path("box/missing.txt"), sandbox.path("box/..")] {
+            XCTAssertThrowsError(try WorkspaceFiles.exportItems([source], from: machine, into: sandbox.path("mac")), source)
+        }
+        XCTAssertThrowsError(try WorkspaceFiles.exportItems([sandbox.path("box/a.txt")], from: machine, into: sandbox.path("nowhere")))
+        XCTAssertThrowsError(try WorkspaceFiles.exportItems([sandbox.path("box/a.txt")], from: machine, into: "mac"))
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: sandbox.path("mac")), ["keep.txt"])
+    }
+
+    func testExportRefusesAnItemOverTheSizeLimit() throws {
+        try sandbox.write(["big.bin": String(repeating: "0123456789", count: 10_000)], in: "box")
+        try sandbox.write(["small.txt": "s\n"], in: "box")
+        try sandbox.write(["keep.txt": "k\n"], in: "mac")
+        let saved = WorkspaceFiles.maximumImportBytes
+        WorkspaceFiles.maximumImportBytes = 30_000
+        defer { WorkspaceFiles.maximumImportBytes = saved }
+        XCTAssertThrowsError(try WorkspaceFiles.exportItems([sandbox.path("box/big.bin")], from: machine, into: sandbox.path("mac"))) {
+            XCTAssertEqual($0.localizedDescription, "big.bin is too large to copy from Dev box")
+        }
+        XCTAssertEqual(try WorkspaceFiles.exportItems([sandbox.path("box/small.txt")], from: machine, into: sandbox.path("mac")),
+                       [sandbox.path("mac/small.txt")])
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: sandbox.path("mac")).sorted(), ["keep.txt", "small.txt"])
+    }
+
+    /// A machine that sends an archive with other paths than the item asked for must not write
+    /// outside the destination, or anything but the item.
+    func testExportRefusesAnArchiveWithPathsOutsideTheItem() throws {
+        try sandbox.write(["inner/x.txt": "x\n", "outside.txt": "evil\n", "abs.txt": "evil\n"], in: "hostile")
+        try sandbox.write(["a.txt": "remote\n", "b.txt": "b\n"], in: "box")
+        try sandbox.write(["keep.txt": "k\n"], in: "dest/deep")
+        // The folder the fake machine's tar runs in, and its arguments.
+        let archives = [
+            ("hostile/inner", "-P -f - ../outside.txt"),
+            ("hostile", "-P -f - \(WorkspaceFiles.quote(sandbox.path("hostile/abs.txt")))"),
+            ("box", "-f - ./a.txt ./b.txt"),
+            ("box", "-P -f - ./a.txt ../hostile/outside.txt"),
+        ]
+        for (folder, arguments) in archives {
+            try sandbox.write(["shims/tar": "#!/bin/sh\ncd \(WorkspaceFiles.quote(sandbox.path(folder))) && exec /usr/bin/tar -c \(arguments)\n"],
+                              in: ".")
+            try sandbox.sh("chmod 755 shims/tar")
+            XCTAssertThrowsError(try WorkspaceFiles.exportItems([sandbox.path("box/a.txt")], from: machine,
+                                                                into: sandbox.path("dest/deep")), arguments)
+            XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: sandbox.path("dest/deep")), ["keep.txt"], arguments)
+            XCTAssertFalse(FileManager.default.fileExists(atPath: sandbox.path("dest/outside.txt")), arguments)
+        }
+    }
+
+    func testArchiveListingsRefuseOnlyPathsThatLeaveTheFolder() throws {
+        XCTAssertNoThrow(try WorkspaceFiles.validateArchiveEntries("./a b/\n./a b/c\n./a b/.hidden\n./caf\\303\\251.txt\n./x..y/z\n",
+                                                                   name: "a b"))
+        XCTAssertNoThrow(try WorkspaceFiles.validateArchiveEntries("", name: "a.txt"), "What is unpacked is checked after")
+        for bad in ["../a.txt\n", "/etc/passwd\n", "./a.txt/../../x\n", "./a.txt\n/a.txt\n", "a.txt/..\n"] {
+            XCTAssertThrowsError(try WorkspaceFiles.validateArchiveEntries(bad, name: "a.txt"), bad)
+        }
+    }
+
+    /// An app started from Finder has no LANG, and tar then lists and unpacks non-ASCII names badly.
+    func testNamesWithAccentsAndCJKCharactersAreCopiedWithoutALocale() throws {
+        let names = ["café.txt", "日本語.txt", "データ"]
+        try sandbox.write(["café.txt": "c\n", "日本語.txt": "j\n", "データ/メモ.md": "m\n"], in: "box")
+        try sandbox.write(["keep.txt": "k\n"], in: "mac")
+        let keys: [String] = ["LANG", "LC_ALL", "LC_CTYPE"]
+        let saved: [(String, String?)] = keys.map { key in (key, getenv(key).map { String(cString: $0) }) }
+        for (key, _) in saved { unsetenv(key) }
+        defer { for (key, value) in saved { if let value { setenv(key, value, 1) } else { unsetenv(key) } } }
+
+        let results = try WorkspaceFiles.exportItems(names.map { sandbox.path("box/" + $0) }, from: machine,
+                                                     into: sandbox.path("mac"))
+        XCTAssertEqual(results, names.map { sandbox.path("mac/" + $0) })
+        XCTAssertEqual(try sandbox.read("café.txt", in: "mac"), "c\n")
+        XCTAssertEqual(try sandbox.read("日本語.txt", in: "mac"), "j\n")
+        XCTAssertEqual(try sandbox.read("データ/メモ.md", in: "mac"), "m\n")
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: sandbox.path("mac")).sorted(), (names + ["keep.txt"]).sorted())
+        // Again: the names are taken, and get copy names.
+        XCTAssertEqual(try WorkspaceFiles.exportItems([sandbox.path("box/café.txt")], from: machine, into: sandbox.path("mac")),
+                       [sandbox.path("mac/café copy.txt")])
+    }
+
+    /// An archive that makes `a.txt` a link out of the folder and then holds `a.txt/x` must not
+    /// write through it.
+    func testExportDoesNotWriteThroughASymbolicLinkOfTheArchive() throws {
+        try sandbox.write(["outside/keep": "k\n"], in: "hostile")
+        try sandbox.write(["w/b/x": "evil\n"], in: "hostile")
+        try FileManager.default.createSymbolicLink(atPath: sandbox.path("hostile/w/a.txt"),
+                                                   withDestinationPath: sandbox.path("hostile/outside"))
+        try sandbox.write(["a.txt": "remote\n"], in: "box")
+        try sandbox.write(["keep.txt": "k\n"], in: "mac")
+        // Without recursion the archive holds the link `./a.txt` and `./a.txt/x` (renamed from
+        // `./b/x`), and no entry for a folder `a.txt`, so unpacking has to go through the link.
+        try sandbox.write(["shims/tar": "#!/bin/sh\ncd \(WorkspaceFiles.quote(sandbox.path("hostile/w"))) && "
+                           + "exec /usr/bin/tar -c -n -f - -s '|^./b/x|./a.txt/x|' ./a.txt ./b/x\n"], in: ".")
+        try sandbox.sh("chmod 755 shims/tar")
+        XCTAssertThrowsError(try WorkspaceFiles.exportItems([sandbox.path("box/a.txt")], from: machine, into: sandbox.path("mac")))
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: sandbox.path("hostile/outside")), ["keep"],
+                       "Nothing was written through the link")
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: sandbox.path("mac")), ["keep.txt"])
+    }
+
+    func testPasteAcrossMachinesCopiesFromAndToThisMac() async throws {
+        try sandbox.write(["a.txt": "mine\n", "dir/f.txt": "f\n"], in: "mac")
+        try sandbox.write(["a.txt": "remote\n"], in: "box")
+        try sandbox.write(["keep.txt": "k\n"], in: "box/sub")
+        // This Mac to a machine.
+        let up = try await WorkspaceFiles.copyAcrossMachines([sandbox.path("mac/a.txt"), sandbox.path("mac/dir")], from: nil,
+                                                             into: "sub", at: remote("box"))
+        XCTAssertEqual(up, ["sub/a.txt", "sub/dir"])
+        XCTAssertEqual(try sandbox.read("sub/dir/f.txt", in: "box"), "f\n")
+        // A machine to a Space on this Mac, in a folder, with a free name.
+        let down = try await WorkspaceFiles.copyAcrossMachines([sandbox.path("box/a.txt")], from: machine, into: "dir",
+                                                               at: sandbox.location("mac"))
+        XCTAssertEqual(down, ["dir/a.txt"])
+        let again = try await WorkspaceFiles.copyAcrossMachines([sandbox.path("box/a.txt")], from: machine, into: "",
+                                                                at: sandbox.location("mac"))
+        XCTAssertEqual(again, ["a copy.txt"], "The Space's own a.txt is taken")
+        XCTAssertEqual(try sandbox.read("a copy.txt", in: "mac"), "remote\n")
+
+        // A linked folder cannot take the items out of the Space.
+        try sandbox.write(["x": "x\n"], in: "outside")
+        try FileManager.default.createSymbolicLink(atPath: sandbox.path("mac/link"), withDestinationPath: sandbox.path("outside"))
+        do {
+            _ = try await WorkspaceFiles.copyAcrossMachines([sandbox.path("box/a.txt")], from: machine, into: "link",
+                                                            at: sandbox.location("mac"))
+            XCTFail("The link leads out of the Space")
+        } catch {
+            XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: sandbox.path("outside")), ["x"])
+        }
+        do {
+            _ = try await WorkspaceFiles.copyAcrossMachines([sandbox.path("box/a.txt")], from: machine, into: "../up",
+                                                            at: sandbox.location("mac"))
+            XCTFail("A path above the Space")
+        } catch {}
+    }
+
+    func testPasteBetweenTwoMachinesRelaysThroughATemporaryFolderOnThisMac() async throws {
+        let staging = sandbox.path("staging")
+        try FileManager.default.createDirectory(atPath: staging, withIntermediateDirectories: true)
+        let saved = WorkspaceFiles.transferStagingRoot
+        WorkspaceFiles.transferStagingRoot = staging + "/"
+        defer { WorkspaceFiles.transferStagingRoot = saved }
+        try sandbox.write(["-notes/todo.txt": "todo\n", "a.txt": "from a\n"], in: "box")
+        try sandbox.write(["a.txt": "taken\n"], in: "other")
+        let target = remote("other", machine: otherMachine)
+
+        let results = try await WorkspaceFiles.copyAcrossMachines([sandbox.path("box/-notes"), sandbox.path("box/a.txt")],
+                                                                  from: machine, into: "", at: target)
+        XCTAssertEqual(results, ["-notes", "a copy.txt"])
+        XCTAssertEqual(try sandbox.read("-notes/todo.txt", in: "other"), "todo\n")
+        XCTAssertEqual(try sandbox.read("a copy.txt", in: "other"), "from a\n")
+        XCTAssertEqual(try sandbox.read("a.txt", in: "other"), "taken\n")
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: staging), [], "The relay folder is removed")
+        let targets = try invocations().map { $0.last ?? "" }
+        XCTAssertTrue(targets.contains { $0.contains("tar -c") }, "Read from the first machine")
+        XCTAssertTrue(targets.contains { $0.contains("wooloo-import") }, "Written to the second")
+
+        do {
+            _ = try await WorkspaceFiles.copyAcrossMachines([sandbox.path("box/missing.txt")], from: machine, into: "", at: target)
+            XCTFail("The item is missing")
+        } catch {
+            XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: staging), [], "Also removed after a failure")
+        }
+    }
+
     /// A repository with staged, unstaged, untracked and ignored files, a second branch and a worktree.
     private func busyRepository() throws {
         try sandbox.repository("repo", files: ["a.txt": "one\n", "b.txt": "two\n", ".gitignore": "build/\n"])

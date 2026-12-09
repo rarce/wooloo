@@ -17,6 +17,10 @@ Measure every change with `scripts/terminal-bench.sh` and `scripts/terminal-e2e.
 
 - [ ] Ask Herdr to send popup titles as cells (or with their widths), as it sends pane surfaces, so wooloo no longer repeats ratatui's title layout and the `unicode-width` and `unicode-segmentation` tables, and must regenerate them when Herdr updates those crates. A reviewed [protocol proposal draft](docs/herdr-popup-title-cells.md) specifies server-owned cells, spans, clipping and compatibility. It has not been submitted upstream; retain the fallback until Herdr supports it.
 
+## Explorer
+
+- [ ] Stream transfers between this Mac and SSH machines above 256 MB. Pasting between machines, Download and Upload hold each item's tar archive in memory and refuse one over `WorkspaceFiles.maximumImportBytes` (256 MB). Streaming `tar` between the two processes through a pipe, with progress and cancellation, would lift the cap; an SSH-to-SSH paste would then pipe one `ssh` into the other instead of staging a temporary folder on this Mac.
+
 ## Go to File and command palette
 
 - [x] Symbol search across the Space (⇧⌘T, or `#` in Go to File; ⌘T stays New Tab) via `WorkspaceSymbolIndexer`; ⇧⌘O and `@` search only the focused file's outline symbols.

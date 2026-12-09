@@ -122,7 +122,7 @@ typealias ExplorerCommandTarget = PaletteCommandTarget<ExplorerFileCommand>
 extension ExplorerFileCommand {
     /// The explorer commands the palette lists; moving through rows stays on the keys.
     static let paletteCommands: [Self] = [
-        .newFile, .newFolder, .rename, .duplicate, .cut, .copy, .paste, .copyPath, .copyRelativePath,
+        .newFile, .newFolder, .rename, .duplicate, .cut, .copy, .paste, .download, .upload, .copyPath, .copyRelativePath,
         .reveal, .openInDefaultApp, .trash, .delete, .findInFolder, .collapseAll, .undo, .redo
     ]
 
@@ -140,6 +140,8 @@ extension ExplorerFileCommand {
         case .cut: return "explorer_cut"
         case .copy: return "explorer_copy"
         case .paste: return "explorer_paste"
+        case .download: return "explorer_download"
+        case .upload: return "explorer_upload"
         case .copyPath: return "explorer_copy_path"
         case .copyRelativePath: return "explorer_copy_relative_path"
         case .reveal: return "explorer_reveal"
@@ -163,6 +165,8 @@ extension ExplorerFileCommand {
         case .cut: return "Cut"
         case .copy: return "Copy"
         case .paste: return "Paste"
+        case .download: return "Download…"
+        case .upload: return "Upload…"
         case .copyPath: return "Copy Path"
         case .copyRelativePath: return "Copy Relative Path"
         case .reveal: return "Reveal in Finder"
