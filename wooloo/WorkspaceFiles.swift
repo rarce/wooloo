@@ -1175,7 +1175,8 @@ extension WorkspaceFiles {
         case (.some(let machine), .some):
             // Made and removed on a thread of BlockingWork, not the cooperative pool, and removed
             // whatever happens, also when this task was cancelled, hence the detached task.
-            let staging = try await blocking(on: nil) { try makeTemporaryDirectory(in: transferStagingRoot, prefix: "wooloo-transfer.") }
+            let stagingRoot = transferStagingRoot
+            let staging = try await blocking(on: nil) { try makeTemporaryDirectory(in: stagingRoot, prefix: "wooloo-transfer.") }
             let removeStaging = {
                 await Task.detached { _ = try? await blocking(on: nil) { try FileManager.default.removeItem(atPath: staging) } }.value
             }

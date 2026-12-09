@@ -1595,15 +1595,15 @@ final class WorkspaceFilesRemoteTests: XCTestCase {
                                                    withDestinationPath: sandbox.path("hostile/outside"))
         try sandbox.write(["a.txt": "remote\n"], in: "box")
         try sandbox.write(["keep.txt": "k\n"], in: "mac")
-        // ./a.txt (the link), then ./a.txt (the folder b renamed) and ./a.txt/x.
+        // Without recursion the archive holds the link `./a.txt` and `./a.txt/x` (renamed from
+        // `./b/x`), and no entry for a folder `a.txt`, so unpacking has to go through the link.
         try sandbox.write(["shims/tar": "#!/bin/sh\ncd \(WorkspaceFiles.quote(sandbox.path("hostile/w"))) && "
-                           + "exec /usr/bin/tar -c -f - -s '|^./b|./a.txt|' ./a.txt ./b\n"], in: ".")
+                           + "exec /usr/bin/tar -c -n -f - -s '|^./b/x|./a.txt/x|' ./a.txt ./b/x\n"], in: ".")
         try sandbox.sh("chmod 755 shims/tar")
-        _ = try? WorkspaceFiles.exportItems([sandbox.path("box/a.txt")], from: machine, into: sandbox.path("mac"))
+        XCTAssertThrowsError(try WorkspaceFiles.exportItems([sandbox.path("box/a.txt")], from: machine, into: sandbox.path("mac")))
         XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: sandbox.path("hostile/outside")), ["keep"],
                        "Nothing was written through the link")
-        let left = try FileManager.default.contentsOfDirectory(atPath: sandbox.path("mac")).sorted()
-        XCTAssertTrue(left == ["keep.txt"] || left == ["a.txt", "keep.txt"], "Only the item, or nothing: \(left)")
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: sandbox.path("mac")), ["keep.txt"])
     }
 
     func testPasteAcrossMachinesCopiesFromAndToThisMac() async throws {
