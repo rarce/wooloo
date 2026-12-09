@@ -1,3 +1,4 @@
+import Combine
 import XCTest
 @testable import wooloo
 
@@ -16,11 +17,9 @@ final class HostDetailTests: XCTestCase {
         P   300     1   0.0   4096 /usr/sbin/cfprefsd
         """
 
-    /// One line of `/proc/<pid>/stat`: fields 3 to 24, of which the parser reads ppid, utime, stime and rss.
+    /// One snapshot line as the script prints it: `pid ppid utime stime rss name`.
     private static func stat(_ pid: Int, _ name: String, ppid: Int, utime: Int, stime: Int, rss: Int) -> String {
-        var fields = ["S", "\(ppid)"] + Array(repeating: "0", count: 9)
-        fields += ["\(utime)", "\(stime)", "0", "0", "20", "0", "1", "0", "100", "123456", "\(rss)"]
-        return "\(pid) (\(name)) " + fields.joined(separator: " ")
+        "\(pid) \(ppid) \(utime) \(stime) \(rss) \(name)"
     }
 
     private static let linuxOutput: String = {
@@ -105,7 +104,7 @@ final class HostDetailTests: XCTestCase {
 
     func testLinuxParsingRejectsOutputWithoutASecondSnapshotOrWithBrokenLines() {
         XCTAssertNil(HostProcessList.parse("kind=linux\nclk=100\nt0=1.0\n"))
-        let broken = Self.linuxOutput + "\nB 999 (short) S 1 2 3\nB not a stat line"
+        let broken = Self.linuxOutput + "\nB 999 1 2\nB not a stat line"
         XCTAssertEqual(HostProcessList.parse(broken)?.processes.count, 5, "Broken lines are skipped")
     }
 
@@ -145,6 +144,10 @@ final class HostDetailTests: XCTestCase {
         XCTAssertTrue(partial.isPartial)
         XCTAssertEqual(partial.root.children.map(\.detail), ["/a/b/c/d"], "Its parents were cut from the list")
         XCTAssertEqual(partial.root.value, 100 * 1024)
+        for code in [124, 137, 143] {
+            XCTAssertEqual(HostDiskUsage.parse("100\t/a\nrc=\(code)\n")?.isPartial, true, "rc=\(code)")
+        }
+        XCTAssertEqual(HostDiskUsage.parse("100\t/a\nrc=1\n")?.isPartial, false, "Unreadable folders are not a cut-short run")
         XCTAssertNil(HostDiskUsage.parse("rc=0\n"))
         XCTAssertNil(HostDiskUsage.parse("garbage\nnot\tnumber\n"))
         // A child can total more than its folder, as with files changing while du runs.
@@ -159,6 +162,7 @@ final class HostDetailTests: XCTestCase {
         let processes = HostProcessList.script(includeGPU: false)
         XCTAssertTrue(processes.contains("/proc/[0-9]*/stat"))
         XCTAssertTrue(processes.contains("sleep 0.5"))
+        XCTAssertTrue(processes.contains("awk -v tag="), "The host cuts each line down to six fields")
         XCTAssertTrue(processes.contains("ps -A -o pid=,ppid=,pcpu=,rss=,comm="))
         XCTAssertFalse(processes.contains("nvidia-smi"))
         XCTAssertTrue(HostProcessList.script(includeGPU: true).contains("nvidia-smi pmon -c 1 -s u"))
@@ -166,7 +170,11 @@ final class HostDetailTests: XCTestCase {
         XCTAssertTrue(disk.contains("du -k -x -d 3 --"))
         XCTAssertTrue(disk.contains("'/srv/it'\\''s here'"), "The folder is quoted")
         XCTAssertTrue(disk.contains("head -n 4000"), "The output is bounded")
-        XCTAssertTrue(disk.contains("timeout 45"))
+        XCTAssertTrue(disk.contains("sleep 45 & s=$!"), "A watcher stops du, as macOS has no timeout")
+        XCTAssertTrue(disk.contains(") >/dev/null 2>&1 &"), "Its output must not hold the caller's pipe")
+        XCTAssertTrue(disk.contains("trap 'exit 143' TERM INT HUP"))
+        XCTAssertLessThan(HostDiskUsage.measuringLimit, 60, "Under the time the caller allows")
+        XCTAssertTrue(HostDiskUsage.script(directory: nil, limit: 3).contains("sleep 3 & s=$!"))
         XCTAssertTrue(HostDiskUsage.script(directory: nil).contains("d=\"$HOME\""))
     }
 
@@ -188,6 +196,66 @@ final class HostDetailTests: XCTestCase {
         XCTAssertEqual(usage.root.children.map(\.name), ["a"])
         XCTAssertGreaterThanOrEqual(usage.root.value, 200_000)
         XCTAssertEqual(usage.root.children.first?.children.map(\.name), ["b"])
+    }
+
+    /// A directory for one test's temporary files, and a `du` that writes a line, records its pid
+    /// and then sleeps, as a `du` of a huge folder would.
+    private func slowDu() throws -> (shims: String, temp: String, pidFile: String) {
+        let root = NSTemporaryDirectory() + "wooloo-hostdetail-\(UUID().uuidString)"
+        let shims = root + "/shims", temp = root + "/tmp"
+        try FileManager.default.createDirectory(atPath: shims, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(atPath: temp, withIntermediateDirectories: true)
+        let pidFile = root + "/du.pid"
+        let script = "#!/bin/sh\necho $$ > \(WorkspaceFiles.quote(pidFile))\nfor a; do last=$a; done\n"
+            + "printf '100\\t%s\\n' \"$last\"\nexec sleep 60\n"
+        try script.write(toFile: shims + "/du", atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: shims + "/du")
+        addTeardownBlock { try? FileManager.default.removeItem(atPath: root) }
+        return (shims, temp, pidFile)
+    }
+
+    private func processIsGone(_ pid: pid_t) -> Bool {
+        for _ in 0..<100 {
+            if kill(pid, 0) != 0 { return true }
+            Thread.sleep(forTimeInterval: 0.02)
+        }
+        return false
+    }
+
+    /// macOS has no `timeout`: the script's own watcher ends a slow `du`, and what it measured so
+    /// far comes back as a partial result, with no `du` left running and no temporary file.
+    func testASlowDuIsStoppedByTheScriptAndLeavesNothingBehind() throws {
+        let fixture = try slowDu()
+        let started = Date()
+        let output = String(decoding: try WorkspaceFiles.run(
+            "/bin/sh", ["-c", HostDiskUsage.script(directory: "/srv/proj", limit: 1)],
+            environment: ["PATH": fixture.shims + ":" + (ProcessInfo.processInfo.environment["PATH"] ?? "/usr/bin:/bin"),
+                          "TMPDIR": fixture.temp],
+            limit: 1_000_000, timeout: 20, label: "du-test"), as: UTF8.self)
+        XCTAssertLessThan(Date().timeIntervalSince(started), 10, "Stopped by the watcher, not by the caller's timeout")
+        XCTAssertTrue(output.hasSuffix("rc=143\n"), output)
+        let usage = try XCTUnwrap(HostDiskUsage.parse(output))
+        XCTAssertTrue(usage.isPartial)
+        XCTAssertEqual(usage.root.detail, "/srv/proj")
+        let pid = try XCTUnwrap(pid_t(String(contentsOfFile: fixture.pidFile, encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines)))
+        XCTAssertTrue(processIsGone(pid), "du is not left running")
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: fixture.temp), [], "The temporary file is removed")
+    }
+
+    /// When the caller's own timeout ends the script, its trap still stops `du` and removes the file.
+    func testAScriptStoppedByItsCallerStopsDuAndRemovesItsFile() throws {
+        let fixture = try slowDu()
+        XCTAssertThrowsError(try WorkspaceFiles.run(
+            "/bin/sh", ["-c", HostDiskUsage.script(directory: "/srv/proj", limit: 30)],
+            environment: ["PATH": fixture.shims + ":" + (ProcessInfo.processInfo.environment["PATH"] ?? "/usr/bin:/bin"),
+                          "TMPDIR": fixture.temp],
+            limit: 1_000_000, timeout: 1, label: "du-test"))
+        let pid = try XCTUnwrap(pid_t(String(contentsOfFile: fixture.pidFile, encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines)))
+        XCTAssertTrue(processIsGone(pid), "du is not left running")
+        for _ in 0..<100 where !((try? FileManager.default.contentsOfDirectory(atPath: fixture.temp)) ?? ["x"]).isEmpty {
+            Thread.sleep(forTimeInterval: 0.02)
+        }
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: fixture.temp), [])
     }
 
     // MARK: Trees
@@ -502,6 +570,73 @@ final class HostDetailTests: XCTestCase {
         model.start(HostDetailTarget(machine: nil, directory: nil, hostname: "mini",
                                      gpus: [GPUUsage(id: "mac-0", name: "Apple GPU", fraction: 0.9)]))
         XCTAssertEqual(model.reading?.root.children.map(\.value), [90], "A new sample of the GPUs shows at once")
+    }
+
+    /// A sample that changes nothing publishes nothing, and one that changes the graph publishes once.
+    @MainActor
+    func testALiveSamplePublishesOnlyWhatChanged() async throws {
+        let calls = Locked(0)
+        let changing = Locked(false)
+        let saved = HostDetailProbe.execute
+        HostDetailProbe.execute = { _, _, _, _ in
+            let call = calls.withLock { $0 += 1; return $0 }
+            let output = Self.macOutput.replacingOccurrences(of: "12.5", with: changing.value ? "\(call).5" : "12.5")
+            return Data(output.utf8)
+        }
+        defer { HostDetailProbe.execute = saved }
+        let model = HostDetailModel(metric: .cpu, target: target, interval: .milliseconds(10))
+        let published = Locked(0)
+        let subscription = model.objectWillChange.sink { published.withLock { $0 += 1 } }
+        defer { subscription.cancel() }
+        model.start()
+        try await waitUntil("the first graph") { model.reading != nil && !model.isMeasuring && calls.value >= 2 }
+        // Unchanged data: nothing is published, the spinner stays off.
+        let quiet = (published.value, calls.value)
+        try await waitUntil("more samples") { calls.value >= quiet.1 + 4 }
+        XCTAssertEqual(published.value, quiet.0, "Four identical samples published nothing")
+        XCTAssertFalse(model.isMeasuring)
+        // Changing data: one publication per changed sample.
+        changing.value = true
+        let before = (published.value, calls.value)
+        try await waitUntil("changing samples") { calls.value >= before.1 + 4 }
+        model.stop()
+        let samples = calls.value - before.1
+        XCTAssertGreaterThan(published.value, before.0)
+        XCTAssertLessThanOrEqual(published.value - before.0, samples + 1, "At most one publication a sample")
+    }
+
+    /// Another folder or machine under an open popover starts over: no old graph, no old zoom.
+    @MainActor
+    func testAnotherFolderClearsTheGraphAndTheZoomAndMeasuresAgain() async throws {
+        let saved = HostDetailProbe.execute
+        HostDetailProbe.execute = { _, script, _, _ in
+            let other = script.contains("/srv/other")
+            return Data((other ? "70\t/srv/other\n20\t/srv/other/x\nrc=0\n" : Self.gnuDu).utf8)
+        }
+        defer { HostDetailProbe.execute = saved }
+        let model = HostDetailModel(metric: .disk, target: target)
+        model.start()
+        try await waitUntil("the first folder") { model.reading != nil && !model.isMeasuring }
+        let frames = FlameLayout.frames(for: try XCTUnwrap(model.zoomed))
+        model.zoomIn(try XCTUnwrap(frames.first { $0.name == "src" }))
+        XCTAssertFalse(model.zoom.isEmpty)
+
+        // The GPUs and the host name change with every sample and are not a move.
+        var sameFolder = target
+        sameFolder.hostname = "renamed"
+        model.start(sameFolder)
+        XCTAssertNotNil(model.reading)
+        XCTAssertFalse(model.zoom.isEmpty)
+
+        var other = target
+        other.directory = "/srv/other"
+        model.start(other)
+        XCTAssertNil(model.reading, "The old folder's graph is gone at once")
+        XCTAssertEqual(model.zoom, [])
+        XCTAssertNil(model.error)
+        try await waitUntil("the other folder") { model.reading?.root.detail == "/srv/other" }
+        XCTAssertEqual(model.reading?.root.value, 70 * 1024)
+        model.stop()
     }
 
     // MARK: Colors, labels, text

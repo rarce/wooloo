@@ -199,19 +199,30 @@ struct HostProcessReading: Equatable, Sendable {
 enum HostProcessList {
     /// Prints what the parser reads: on Linux two snapshots of every `/proc/<pid>/stat`, half a
     /// second apart, since `ps`'s %cpu there is an average over the process's life; on macOS
-    /// `ps`. With `includeGPU`, NVIDIA's per-process usage too.
+    /// `ps`. With `includeGPU`, NVIDIA's per-process usage too. Each snapshot line is cut down on
+    /// the host to `<A|B> pid ppid utime stime rss comm`: the name comes last, taken between the
+    /// first "(" and the last ")" of the line, so spaces and parentheses in it do no harm.
     static func script(includeGPU: Bool) -> String {
         """
         LC_ALL=C; export LC_ALL
         if [ -r /proc/stat ]; then
+          snap() {
+            cat /proc/[0-9]*/stat 2>/dev/null | awk -v tag="$1" '{
+              o = index($0, "("); c = 0
+              for (k = length($0); k > o; k--) if (substr($0, k, 1) == ")") { c = k; break }
+              if (o == 0 || c == 0) next
+              if (split(substr($0, c + 2), f, " ") < 22) next
+              print tag, substr($0, 1, o - 2), f[2], f[12], f[13], f[22], substr($0, o + 1, c - o - 1)
+            }'
+          }
           echo "kind=linux"
           echo "clk=$(getconf CLK_TCK)"
           echo "page=$(getconf PAGESIZE)"
           echo "t0=$(cut -d ' ' -f 1 /proc/uptime)"
-          cat /proc/[0-9]*/stat 2>/dev/null | sed 's/^/A /'
+          snap A
           sleep 0.5
           echo "t1=$(cut -d ' ' -f 1 /proc/uptime)"
-          cat /proc/[0-9]*/stat 2>/dev/null | sed 's/^/B /'
+          snap B
         else
           echo "kind=darwin"
           ps -A -o pid=,ppid=,pcpu=,rss=,comm= | sed 's/^/P /'
@@ -233,17 +244,15 @@ enum HostProcessList {
         var rssPages: UInt64
     }
 
-    /// One line of `/proc/<pid>/stat`: `pid (name) state ppid … utime stime … rss …`. The name
-    /// may hold spaces and parentheses, so the fields count from its last closing one.
+    /// One snapshot line the script printed: `pid ppid utime stime rss name`, the name last and
+    /// with whatever spaces it holds.
     private static func parseStat(_ line: Substring) -> StatEntry? {
-        guard let open = line.firstIndex(of: "("), let close = line.lastIndex(of: ")"), open < close,
-              let pid = Int(line[..<open].trimmingCharacters(in: .whitespaces)) else { return nil }
-        let fields = line[line.index(after: close)...].split(separator: " ")
-        // state(3) ppid(4) … utime(14) stime(15) … rss(24), counted from field 3.
-        guard fields.count > 21, let ppid = Int(fields[1]), let user = UInt64(fields[11]),
-              let system = UInt64(fields[12]), let rss = Int64(fields[21]) else { return nil }
-        return StatEntry(pid: pid, ppid: ppid, name: String(line[line.index(after: open)..<close]),
-                    ticks: user + system, rssPages: UInt64(max(0, rss)))
+        let fields = line.split(separator: " ", maxSplits: 5, omittingEmptySubsequences: true)
+        guard fields.count >= 5, let pid = Int(fields[0]), let ppid = Int(fields[1]), let user = UInt64(fields[2]),
+              let system = UInt64(fields[3]), let rss = Int64(fields[4]) else { return nil }
+        let name = fields.count > 5 ? String(fields[5]) : ""
+        return StatEntry(pid: pid, ppid: ppid, name: name.isEmpty ? "pid \(pid)" : name,
+                         ticks: user + system, rssPages: UInt64(max(0, rss)))
     }
 
     /// One line of `ps -o pid=,ppid=,pcpu=,rss=,comm=`; the command comes last, with its spaces.
@@ -386,19 +395,37 @@ enum HostProcessList {
 // MARK: Disk
 
 enum HostDiskUsage {
+    /// How long `du` runs before the script stops it, well under the 60 s the caller allows.
+    static let measuringLimit = 45
+
     /// Measures a folder with `du -k -x -d 3`, which GNU and BSD `du` both take, then keeps the
-    /// 4,000 largest entries, so the output stays small. `du` is stopped after 45 seconds where
-    /// `timeout` exists; `rc=` tells the parser how it ended.
-    static func script(directory: String?) -> String {
+    /// 4,000 largest entries, so the output stays small. macOS has no `timeout`, so a watcher in
+    /// the script stops `du` after `limit` seconds, and is itself stopped, `sleep` and all, when
+    /// `du` ends first; `rc=` tells the parser how it ended (143 for
+    /// a `du` stopped by the watcher). The watcher's output goes to /dev/null, or its `sleep`
+    /// would hold the caller's pipe open. The temporary file and both helpers are cleaned up on
+    /// every way out, including when the script itself is told to stop.
+    static func script(directory: String?, limit: Int = measuringLimit) -> String {
         let folder = directory.map(WorkspaceFiles.quote) ?? "\"$HOME\""
         return """
             LC_ALL=C; export LC_ALL
             d=\(folder)
             f=$(mktemp "${TMPDIR:-/tmp}/wooloo-du.XXXXXX") || exit 1
-            trap 'rm -f "$f"' EXIT
-            t=""; command -v timeout >/dev/null 2>&1 && t="timeout 45"
-            $t du -k -x -d 3 -- "$d" >"$f" 2>/dev/null
+            p=""; w=""
+            cleanup() {
+              [ -n "$w" ] && kill $w >/dev/null 2>&1
+              [ -n "$p" ] && kill $p >/dev/null 2>&1
+              rm -f "$f"
+            }
+            trap cleanup EXIT
+            trap 'exit 143' TERM INT HUP
+            du -k -x -d 3 -- "$d" >"$f" 2>/dev/null &
+            p=$!
+            ( sleep \(limit) & s=$!; trap 'kill $s; exit 0' TERM; wait $s && kill $p ) >/dev/null 2>&1 &
+            w=$!
+            wait $p
             rc=$?
+            kill $w >/dev/null 2>&1; w=""; p=""
             sort -rn "$f" | head -n 4000
             echo "rc=$rc"
             exit 0
@@ -410,7 +437,8 @@ enum HostDiskUsage {
         var entries: [(path: String, bytes: Double)] = []
         var partial = false
         for line in output.split(separator: "\n", omittingEmptySubsequences: true) {
-            if line.hasPrefix("rc=") { partial = line == "rc=124" || line == "rc=137"; continue }
+            // 143 is `du` ended by the script's watcher; 124 and 137 by a `timeout` or a kill.
+            if line.hasPrefix("rc=") { partial = ["rc=124", "rc=137", "rc=143"].contains(line); continue }
             guard let tab = line.firstIndex(of: "\t"), let kilobytes = Double(line[..<tab]), kilobytes >= 0 else { continue }
             // BSD `du` prints "dir//sub" for a folder given as "dir/".
             var path = String(line[line.index(after: tab)...])
@@ -571,7 +599,15 @@ final class HostDetailModel: ObservableObject {
     /// DISK, which measures once, does not measure again for a reading it has unless `force`.
     func start(_ target: HostDetailTarget? = nil, force: Bool = false) {
         if let target, target != self.target {
+            // Another folder or machine: nothing of the old graph applies.
+            let moved = target.machine != self.target.machine || target.directory != self.target.directory
             self.target = target
+            if moved {
+                stop()
+                reading = nil
+                error = nil
+                zoom = []
+            }
             if metric == .gpu, !target.hasNVIDIA { reading = HostDetailProbe.gpuLevel(target) }
         }
         guard task == nil else { return }
@@ -611,21 +647,24 @@ final class HostDetailModel: ObservableObject {
         if generation == current { task = nil }
     }
 
+    /// Each assignment of a published value publishes, so a sample that changes nothing assigns
+    /// nothing; and only a reading that is awaited, or DISK's, shows a spinner.
     private func load(worker: BlockingWorker) async {
         let target = target, metric = metric
         let current = generation
-        isMeasuring = true
+        if (metric == .disk || reading == nil), !isMeasuring { isMeasuring = true }
         let result = await WorkspaceFiles.blocking(on: target.machine, priority: .utility, worker: worker) {
             Result { try HostDetailProbe.read(metric, target: target) }
         }
         guard generation == current, !Task.isCancelled else { return }
-        isMeasuring = false
+        if isMeasuring { isMeasuring = false }
         switch result {
         case .success(let next):
             if next != reading { reading = next }
-            error = nil
+            if error != nil { error = nil }
         case .failure(let failure):
-            error = failure.localizedDescription
+            let message = failure.localizedDescription
+            if error != message { error = message }
         }
     }
 
