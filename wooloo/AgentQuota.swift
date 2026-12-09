@@ -21,6 +21,17 @@ enum AgentProvider: String, CaseIterable, Identifiable {
         }
     }
 
+    /// The name Herdr's TUI gives an agent, for a name a program reports on Core: `claude-code`
+    /// becomes `claude`. Names of other agents, including ones wooloo does not know, are only
+    /// lowercased, so they keep matching exactly.
+    static func canonicalKind(_ kind: String) -> String {
+        switch AgentProvider(agentKind: kind) {
+        case .claude: return "claude"
+        case .codex: return "codex"
+        case .agy, nil: return kind.lowercased()
+        }
+    }
+
     /// The providers of the agents of a Space, whose quotas the sidebar shows.
     static func providers(of agents: [WoolooAgent]) -> Set<AgentProvider> {
         Set(agents.compactMap { $0.kind.flatMap(AgentProvider.init(agentKind:)) })
