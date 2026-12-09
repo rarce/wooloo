@@ -116,7 +116,7 @@ enum FlameLayout {
             frames.append(FlameFrame(id: node.id, depth: depth, x: x, width: width, name: node.name, detail: node.detail,
                                      value: node.value, fractionOfTotal: node.value / total, isOther: node.isOther,
                                      path: path, hasChildren: !node.children.isEmpty))
-            guard depth < maxDepth, node.value > 0 else { continue }
+            guard depth < maxDepth, node.value > 0, !node.isOther else { continue }
             var cursor = x
             for child in folded(node.children, below: threshold, parent: node.id) {
                 let childWidth = width * child.value / node.value
@@ -303,7 +303,8 @@ enum HostProcessList {
             guard !after.isEmpty else { return nil }
             let elapsed = start.flatMap { start in end.map { $0 - start } }.flatMap { $0 > 0.01 ? $0 : nil } ?? 0.5
             listed = after.map { entry in
-                let used = before[entry.pid].map { entry.ticks >= $0.ticks ? entry.ticks - $0.ticks : 0 } ?? 0
+                // A process new in the second snapshot has used all its time within the interval.
+                let used = before[entry.pid].map { entry.ticks >= $0.ticks ? entry.ticks - $0.ticks : 0 } ?? entry.ticks
                 return HostProcess(pid: entry.pid, ppid: entry.ppid, name: entry.name, path: nil,
                                    cpu: Double(used) / clock / elapsed * 100, rss: entry.rssPages * pageSize)
             }
@@ -411,7 +412,9 @@ enum HostDiskUsage {
         for line in output.split(separator: "\n", omittingEmptySubsequences: true) {
             if line.hasPrefix("rc=") { partial = line == "rc=124" || line == "rc=137"; continue }
             guard let tab = line.firstIndex(of: "\t"), let kilobytes = Double(line[..<tab]), kilobytes >= 0 else { continue }
+            // BSD `du` prints "dir//sub" for a folder given as "dir/".
             var path = String(line[line.index(after: tab)...])
+            while path.contains("//") { path = path.replacingOccurrences(of: "//", with: "/") }
             while path.count > 1, path.hasSuffix("/") { path.removeLast() }
             entries.append((path, kilobytes * 1024))
         }
@@ -662,9 +665,9 @@ enum FlameColors {
     /// A hue of its own for each metric, from the theme's palette.
     static func base(for metric: HostMetric, palette: WoolooTheme.HerdrPalette) -> UInt32 {
         switch metric {
-        case .cpu: return palette.blue
+        case .cpu: return palette.teal
         case .memory: return palette.mauve
-        case .disk: return palette.teal
+        case .disk: return palette.yellow
         case .gpu: return palette.green
         }
     }
