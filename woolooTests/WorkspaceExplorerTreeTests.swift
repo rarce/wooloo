@@ -219,8 +219,8 @@ final class WorkspaceExplorerTests: XCTestCase {
         XCTAssertEqual(WorkspaceExplorer.path(of: "new.txt", in: "src"), "src/new.txt")
     }
 
-    /// The explorer's own copy wins while nothing else was copied; after that, Finder's files do.
-    /// On an SSH machine only the explorer's copy from that machine counts.
+    /// The explorer's own copy wins, on any machine, while the general pasteboard is as it was at
+    /// the copy; once something else was copied, such as files in Finder, those win.
     func testPasteSources() {
         let local = WorkspaceFileLocation(machine: nil, session: "s", workspaceID: "w", workspaceLabel: "w", root: "/r")
         let machine = HerdrMachineProfile(id: "dev", label: "Dev", target: "dev", session: "s", enabled: true)
@@ -231,18 +231,33 @@ final class WorkspaceExplorerTests: XCTestCase {
         let own = WorkspaceExplorer.pasteSources(clipboard: copied, location: local, pasteboardChangeCount: 5, pasteboardFiles: finder)
         XCTAssertEqual(own.paths, ["/r/a.txt"])
         XCTAssertTrue(own.move)
+        XCTAssertNil(own.machineID)
 
         let later = WorkspaceExplorer.pasteSources(clipboard: copied, location: local, pasteboardChangeCount: 6, pasteboardFiles: finder)
         XCTAssertEqual(later.paths, ["/Users/me/Desktop/f.txt"])
         XCTAssertFalse(later.move, "Files from Finder are copied, never moved")
+        XCTAssertNil(later.machineID, "Finder's files are on this Mac")
 
         let onRemote = WorkspaceExplorer.pasteSources(clipboard: copied, location: remote, pasteboardChangeCount: 5, pasteboardFiles: finder)
-        XCTAssertEqual(onRemote.paths, [], "A local copy does not paste on another machine")
+        XCTAssertEqual(onRemote.paths, ["/r/a.txt"], "A copy of this Mac pastes on a machine too")
+        XCTAssertNil(onRemote.machineID)
 
-        let remoteCopy = WorkspaceFileClipboard(machineID: "dev", paths: ["/r/b.txt"], isCut: false, changeCount: 0)
+        let remoteCopy = WorkspaceFileClipboard(machineID: "dev", paths: ["/r/b.txt"], isCut: false, changeCount: 9)
         let sameMachine = WorkspaceExplorer.pasteSources(clipboard: remoteCopy, location: remote, pasteboardChangeCount: 9,
                                                          pasteboardFiles: finder)
-        XCTAssertEqual(sameMachine.paths, ["/r/b.txt"], "The pasteboard does not track remote copies")
+        XCTAssertEqual(sameMachine.paths, ["/r/b.txt"])
+        XCTAssertEqual(sameMachine.machineID, "dev")
         XCTAssertFalse(sameMachine.move)
+        let toThisMac = WorkspaceExplorer.pasteSources(clipboard: remoteCopy, location: local, pasteboardChangeCount: 9,
+                                                       pasteboardFiles: finder)
+        XCTAssertEqual(toThisMac.machineID, "dev", "The caller copies it over from that machine")
+
+        let afterFinder = WorkspaceExplorer.pasteSources(clipboard: remoteCopy, location: remote, pasteboardChangeCount: 10,
+                                                         pasteboardFiles: finder)
+        XCTAssertEqual(afterFinder.paths, ["/Users/me/Desktop/f.txt"], "Finder's files win over a remote copy too")
+        XCTAssertNil(afterFinder.machineID)
+
+        let nothing = WorkspaceExplorer.pasteSources(clipboard: nil, location: remote, pasteboardChangeCount: 1, pasteboardFiles: { [] })
+        XCTAssertEqual(nothing.paths, [])
     }
 }

@@ -1453,6 +1453,174 @@ final class WorkspaceExplorerModelTests: XCTestCase {
         XCTAssertEqual(model.operationError, "Nothing to paste. Copy or cut a file on Local first.")
     }
 
+    // MARK: Between machines
+
+    private let box = HerdrMachineProfile(id: "box", label: "Box", target: "ssh://dev@example.test", session: "default", enabled: true)
+
+    /// A Space on an SSH machine whose commands the fake `ssh` runs here, on a repository in the sandbox.
+    private func remoteSpace() throws -> WorkspaceFileLocation {
+        try sandbox.repository("box", files: ["a.txt": "remote\n", "src/main.swift": "print(2)\n"])
+        try sandbox.write(["bin/ssh": "#!/bin/sh\nfor command; do :; done\ncd '\(sandbox.base)'\nexec /bin/sh -c \"$command\"\n"], in: ".")
+        try sandbox.sh("chmod 755 bin/ssh")
+        WorkspaceFiles.sshExecutable = sandbox.path("bin/ssh")
+        addTeardownBlock { WorkspaceFiles.sshExecutable = "/usr/bin/ssh" }
+        return WorkspaceFileLocation(machine: box, session: "default", workspaceID: "box", workspaceLabel: "box",
+                                     root: sandbox.path("box"))
+    }
+
+    func testACutPastedOnAnotherMachineCopiesAndKeepsTheOriginals() async throws {
+        let remote = try remoteSpace()
+        model.copyItems(["a.txt"], in: remote, cut: true)
+        XCTAssertEqual(model.clipboard?.machineID, "box")
+        let paste = model.paste(into: "src", in: repo)
+        XCTAssertEqual(model.transferStatus, "Copying a.txt to this Mac…")
+        await paste?.value
+        XCTAssertNil(model.transferStatus)
+        XCTAssertEqual(try sandbox.read("src/a.txt", in: "repo"), "remote\n")
+        XCTAssertEqual(try sandbox.read("a.txt", in: "box"), "remote\n", "No cross-machine delete")
+        XCTAssertEqual(model.operationError, "Copied to this Mac; the originals were kept.")
+        XCTAssertEqual(model.clipboard?.isCut, false, "It is said once")
+        XCTAssertEqual(model.tree.selected, files + "|src/a.txt")
+        XCTAssertEqual(model.undoName(at: repo), "Paste")
+
+        model.operationError = nil
+        await model.paste(into: "src", in: repo)?.value
+        XCTAssertNil(model.operationError)
+        XCTAssertTrue(exists("src/a copy.txt"))
+    }
+
+    func testAnItemOfThisMacIsPastedOnAMachineAndFilesFromFinderToo() async throws {
+        let remote = try remoteSpace()
+        try sandbox.write(["outside.txt": "x\n"], in: "elsewhere")
+        model.copyItems(["a.txt"], in: repo, cut: false)
+        await model.paste(into: "src", in: remote)?.value
+        XCTAssertEqual(try sandbox.read("src/a.txt", in: "box"), "one\n")
+        XCTAssertEqual(model.undoName(at: remote), "Paste")
+        XCTAssertNil(model.operationError)
+
+        pasteboardFiles = [sandbox.path("elsewhere/outside.txt")]
+        pasteboardCount += 1
+        await model.paste(into: "", in: remote)?.value
+        XCTAssertEqual(try sandbox.read("outside.txt", in: "box"), "x\n", "Finder's files win over the explorer's copy")
+        XCTAssertEqual(model.tree.selected, "\(remote.identity)|files|outside.txt")
+    }
+
+    func testCopyingOnAMachineTakesThePasteboardCountWithoutWritingIt() async throws {
+        let remote = try remoteSpace()
+        pasteboardCount = 7
+        model.copyItems(["a.txt"], in: remote, cut: false)
+        XCTAssertEqual(model.clipboard?.changeCount, 7)
+        XCTAssertEqual(pasteboardCount, 7)
+        XCTAssertEqual(pasteboardFiles, [])
+    }
+
+    func testTransferFailureNamesTheActionAndClearsTheActivity() async throws {
+        let remote = try remoteSpace()
+        model.copyItems(["missing.txt"], in: remote, cut: false)
+        let paste = model.paste(into: "", in: repo)
+        XCTAssertEqual(model.transferStatus, "Copying missing.txt to this Mac…")
+        await paste?.value
+        XCTAssertNil(model.transferStatus)
+        XCTAssertTrue(model.operationError?.hasPrefix("Couldn't copy missing.txt to this Mac: ") == true, model.operationError ?? "")
+        XCTAssertNil(model.undoName(at: repo))
+    }
+
+    func testDownloadCopiesToTheChosenFolderAndRevealsIt() async throws {
+        let remote = try remoteSpace()
+        let downloads = sandbox.path("downloads")
+        try FileManager.default.createDirectory(atPath: downloads, withIntermediateDirectories: true)
+        try sandbox.write(["a.txt": "mine\n"], in: "downloads")
+        var revealedDownloads: [[String]] = []
+        var asked: [String] = []
+        model.effects.chooseDownloadFolder = { asked.append($0); return downloads }
+        model.effects.revealDownloads = { revealedDownloads.append($0) }
+
+        let task = model.download(["a.txt", "src"], in: remote)
+        XCTAssertEqual(model.transferStatus, "Downloading 2 items to downloads…")
+        await task?.value
+        XCTAssertNil(model.transferStatus)
+        XCTAssertEqual(asked, ["Box"])
+        XCTAssertEqual(try sandbox.read("a copy.txt", in: "downloads"), "remote\n", "A taken name gets a copy name")
+        XCTAssertEqual(try sandbox.read("src/main.swift", in: "downloads"), "print(2)\n")
+        XCTAssertEqual(revealedDownloads, [[downloads + "/a copy.txt", downloads + "/src"]])
+        XCTAssertNil(model.operationError)
+        XCTAssertEqual(try sandbox.read("a.txt", in: "box"), "remote\n")
+
+        model.effects.chooseDownloadFolder = { _ in nil }
+        XCTAssertNil(model.download(["a.txt"], in: remote), "A cancelled panel does nothing")
+        XCTAssertNil(model.download(["a.txt"], in: repo), "Only SSH Spaces download")
+
+        model.effects.chooseDownloadFolder = { _ in downloads }
+        await model.download(["nope.txt"], in: remote)?.value
+        XCTAssertNil(model.transferStatus)
+        XCTAssertTrue(model.operationError?.hasPrefix("Couldn't download nope.txt from Box: ") == true, model.operationError ?? "")
+        XCTAssertEqual(revealedDownloads.count, 1)
+    }
+
+    func testUploadCopiesChosenFilesIntoTheFolderAndCanBeUndone() async throws {
+        let remote = try remoteSpace()
+        try sandbox.write(["up/one.txt": "1\n", "up/dir/two.txt": "2\n"], in: "elsewhere")
+        var asked: [String] = []
+        model.effects.chooseUploads = { asked.append($0); return [sandbox.path("elsewhere/up/one.txt"), sandbox.path("elsewhere/up/dir")] }
+
+        let task = model.upload(into: "src", in: remote)
+        XCTAssertEqual(model.transferStatus, "Uploading 2 items to Box…")
+        await task?.value
+        XCTAssertNil(model.transferStatus)
+        XCTAssertEqual(asked, ["Box"])
+        XCTAssertEqual(try sandbox.read("src/one.txt", in: "box"), "1\n")
+        XCTAssertEqual(try sandbox.read("src/dir/two.txt", in: "box"), "2\n")
+        XCTAssertEqual(model.undoName(at: remote), "Upload")
+        XCTAssertEqual(model.tree.selected, "\(remote.identity)|files|src/dir")
+
+        model.effects.chooseUploads = { _ in [] }
+        XCTAssertNil(model.upload(into: "", in: remote), "A cancelled panel does nothing")
+        XCTAssertNil(model.upload(into: "", in: repo), "Only SSH Spaces upload")
+        model.effects.chooseUploads = { _ in [sandbox.path("elsewhere/gone.txt")] }
+        await model.upload(into: "", in: remote)?.value
+        XCTAssertNil(model.transferStatus)
+        XCTAssertTrue(model.operationError?.hasPrefix("Couldn't upload gone.txt to Box: ") == true, model.operationError ?? "")
+    }
+
+    func testDroppedFilesOnAMachineShowTheirActivity() async throws {
+        let remote = try remoteSpace()
+        try sandbox.write(["dropped.txt": "d\n"], in: "elsewhere")
+        let task = model.importFiles([sandbox.path("elsewhere/dropped.txt")], into: "", in: remote)
+        XCTAssertEqual(model.transferStatus, "Copying dropped.txt to Box…")
+        await task?.value
+        XCTAssertNil(model.transferStatus)
+        XCTAssertEqual(try sandbox.read("dropped.txt", in: "box"), "d\n")
+    }
+
+    func testDownloadAndUploadApplyOnlyToSSHSpaces() async throws {
+        await load()
+        model.tree.selected = files + "|a.txt"
+        XCTAssertFalse(model.canPerform(.download))
+        XCTAssertFalse(model.canPerform(.upload))
+        XCTAssertFalse(model.perform(.upload))
+
+        let remote = try remoteSpace()
+        await load(remote)
+        let identity = model.treeIdentity(remote)
+        model.tree.selected = identity + "|a.txt"
+        XCTAssertTrue(model.canPerform(.download))
+        XCTAssertTrue(model.canPerform(.upload))
+        model.tree.selected = nil
+        XCTAssertFalse(model.canPerform(.download), "Nothing selected to download")
+        XCTAssertTrue(model.canPerform(.upload), "The Space root takes uploads")
+        model.showsChanges = true
+        XCTAssertFalse(model.canPerform(.upload), "Not in the Changes tree")
+        model.showsChanges = false
+
+        var uploads = 0
+        model.effects.chooseUploads = { _ in uploads += 1; return [] }
+        model.tree.selected = identity + "|src/main.swift"
+        XCTAssertTrue(model.perform(.upload))
+        XCTAssertEqual(uploads, 1)
+        XCTAssertTrue(ExplorerFileCommand.paletteCommands.contains(.download))
+        XCTAssertEqual(ExplorerFileCommand(paletteAction: "explorer_upload"), .upload)
+    }
+
     func testPastingAnEmptyFolderKeepsItInTheTree() async throws {
         try FileManager.default.createDirectory(atPath: sandbox.path("repo/empty"), withIntermediateDirectories: true)
         await load()

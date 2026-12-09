@@ -262,7 +262,7 @@ final class WorkspaceFileOperationHelperTests: XCTestCase {
         XCTAssertEqual(commands(try key("z", .command, code: 6)), [.undo])
         XCTAssertEqual(commands(try key("Z", [.command, .shift], code: 6)), [.redo])
 
-        let shortcuts = ExplorerFileCommand.allCases.map { "\($0.shortcut.key.character)|\($0.shortcut.modifiers.rawValue)" }
+        let shortcuts = ExplorerFileCommand.allCases.compactMap(\.shortcut).map { "\($0.key.character)|\($0.modifiers.rawValue)" }
         XCTAssertEqual(Set(shortcuts).count, shortcuts.count)
     }
 

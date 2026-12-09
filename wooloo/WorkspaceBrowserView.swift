@@ -365,6 +365,20 @@ struct WorkspaceBrowserView: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             }
 
+            if let status = model.transferStatus {
+                Divider()
+                HStack(spacing: 6) {
+                    ProgressView().controlSize(.small)
+                    Text(status).lineLimit(1)
+                    Spacer(minLength: 0)
+                }
+                .font(.system(size: typography.body))
+                .dimForeground()
+                .padding(.horizontal, 10)
+                .padding(.vertical, 5)
+                .accessibilityElement(children: .combine)
+            }
+
             if let location, model.listing?.hasGit == true {
                 Divider()
                 WorkspaceGitBar(location: location, reloadToken: model.gitReloadToken,
@@ -467,6 +481,9 @@ struct WorkspaceBrowserView: View {
                 .keyboardShortcut(ExplorerFileCommand.newFolder.shortcut)
             Button("Paste", systemImage: "doc.on.clipboard") { model.paste(into: "", in: location) }
                 .keyboardShortcut(ExplorerFileCommand.paste.shortcut)
+            if !location.isLocal {
+                Button("Upload…", systemImage: "square.and.arrow.up") { model.upload(into: "", in: location) }
+            }
             Divider()
         }
         Button("Open in New Tab", systemImage: "terminal") { onNewTab(location.root) }
@@ -767,6 +784,9 @@ struct WorkspaceBrowserView: View {
                 .keyboardShortcut(ExplorerFileCommand.copy.shortcut)
             Button("Duplicate", systemImage: "plus.square.on.square") { model.duplicate(paths, in: location) }
                 .keyboardShortcut(ExplorerFileCommand.duplicate.shortcut)
+            if !location.isLocal {
+                Button("Download…", systemImage: "square.and.arrow.down") { model.download(paths, in: location) }
+            }
             Divider()
         }
         Button("Copy Paths", systemImage: "doc.on.doc") {
@@ -836,6 +856,11 @@ struct WorkspaceBrowserView: View {
             .keyboardShortcut(ExplorerFileCommand.duplicate.shortcut)
         Button("Paste", systemImage: "doc.on.clipboard") { model.paste(into: folder, in: location) }
             .keyboardShortcut(ExplorerFileCommand.paste.shortcut)
+        if !location.isLocal {
+            Divider()
+            Button("Download…", systemImage: "square.and.arrow.down") { model.download([node.path], in: location) }
+            Button("Upload…", systemImage: "square.and.arrow.up") { model.upload(into: folder, in: location) }
+        }
         Divider()
         Button("Copy Path", systemImage: "doc.on.doc") { AppActions.copy(location.absolutePath(node.path)) }
             .keyboardShortcut(ExplorerFileCommand.copyPath.shortcut)
@@ -996,12 +1021,23 @@ struct WorkspaceBrowserView: View {
         theme.vcs(kind)
     }
 
-    /// Shows whether the explorer browses this Mac or an SSH machine.
+    /// Shows whether the explorer browses this Mac or an SSH machine: an icon for this Mac, and
+    /// the machine's name beside it for an SSH one, since that is where files go and come from.
     private var machineIcon: some View {
-        Image(systemName: machine == nil ? "desktopcomputer" : "network")
-            .font(.system(size: typography.secondary))
-            .foregroundStyle(machine == nil ? Color.secondary : theme.accent)
-            .help(machine.map { "SSH · \($0.label)" } ?? "Local")
+        HStack(spacing: 4) {
+            Image(systemName: machine == nil ? "desktopcomputer" : "network")
+                .foregroundStyle(machine == nil ? Color.secondary : theme.accent)
+            if let machine {
+                Text(machine.label)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+            }
+        }
+        .font(.system(size: typography.secondary))
+        .help(machine.map { "SSH · \($0.label)" } ?? "Local")
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(machine.map { "SSH \($0.label)" } ?? "This Mac")
     }
 
     private func refresh() {
@@ -1159,11 +1195,14 @@ enum ExplorerFileCommand: CaseIterable {
     case newFile, newFolder, reveal, openInDefaultApp, cut, copy, duplicate, paste
     case copyPath, copyRelativePath, rename, trash, trashAsking, delete, findInFolder
     case undo, redo
+    /// Copy items of an SSH Space to this Mac, or files of this Mac into it.
+    case download, upload
     case selectNext, selectPrevious, extendNext, extendPrevious, collapse, expand, collapseAll, open, openPreview, deselect
 
-    /// The key shown in menus.
-    var shortcut: KeyboardShortcut {
+    /// The key shown in menus; nil for commands only menus and the palette offer.
+    var shortcut: KeyboardShortcut? {
         switch self {
+        case .download, .upload: return nil
         case .newFile: return KeyboardShortcut("n", modifiers: .command)
         case .newFolder: return KeyboardShortcut("n", modifiers: [.command, .option])
         case .reveal: return KeyboardShortcut("r", modifiers: [.command, .option])
@@ -1205,7 +1244,7 @@ enum ExplorerFileCommand: CaseIterable {
 
     /// Commands that make sense with nothing selected, on the Space root.
     var appliesToRoot: Bool {
-        [.newFile, .newFolder, .reveal, .openInDefaultApp, .paste, .copyPath, .findInFolder, .undo, .redo,
+        [.newFile, .newFolder, .reveal, .openInDefaultApp, .paste, .copyPath, .findInFolder, .undo, .redo, .upload,
          .selectNext, .selectPrevious, .extendNext, .extendPrevious, .collapse, .expand, .collapseAll].contains(self)
     }
 
@@ -1217,7 +1256,7 @@ enum ExplorerFileCommand: CaseIterable {
     }
 
     func matches(_ event: NSEvent) -> Bool {
-        ([shortcut] + alternates).contains { Self.shortcut($0, matches: event) }
+        ((shortcut.map { [$0] } ?? []) + alternates).contains { Self.shortcut($0, matches: event) }
     }
 
     private static func shortcut(_ shortcut: KeyboardShortcut, matches event: NSEvent) -> Bool {

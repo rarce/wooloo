@@ -1014,8 +1014,8 @@ extension WorkspaceFiles {
         return results
     }
 
-    /// The most a drop from Finder sends to an SSH machine at once.
-    static let maximumImportBytes = 256_000_000
+    /// The most one item takes between this Mac and an SSH machine, in a drop from Finder, a paste or a download; tests lower it.
+    static var maximumImportBytes = 256_000_000
 
     /// Copies files and folders of this Mac, such as ones dropped from Finder, into `directory`
     /// ("" is the Space root) and returns their new Space-relative paths; a name already taken
@@ -1053,6 +1053,132 @@ extension WorkspaceFiles {
             results.append(String(prefix.dropFirst(2)) + String(decoding: output, as: UTF8.self))
         }
         return results
+    }
+
+    /// Where items relayed between two machines wait on this Mac; tests replace it.
+    static var transferStagingRoot = NSTemporaryDirectory()
+
+    /// Copies files and folders of an SSH machine, given by absolute paths there, into
+    /// `localDirectory` on this Mac and returns their absolute paths here; a name already taken
+    /// gets a free "name copy" one. Each item comes as a tar archive over the shared connection
+    /// and is unpacked in a fresh folder inside `localDirectory`, which is removed again; only
+    /// the item itself is moved out of it. Call it inside `blocking(on: machine)`.
+    @available(*, noasync, message: "Blocks its thread: call it inside WorkspaceFiles.blocking")
+    static func exportItems(_ sources: [String], from machine: HerdrMachineProfile,
+                            into localDirectory: String) throws -> [String] {
+        defer { forgetRecentResults() }
+        let files = FileManager.default
+        let directory = localDirectory.count > 1 && localDirectory.hasSuffix("/") ? String(localDirectory.dropLast()) : localDirectory
+        var isDirectory: ObjCBool = false
+        guard directory.hasPrefix("/"), files.fileExists(atPath: directory, isDirectory: &isDirectory), isDirectory.boolValue else {
+            throw WorkspaceFileError.message("The destination folder does not exist")
+        }
+        var results: [String] = []
+        for source in sources {
+            guard source.hasPrefix("/"), source != "/", !source.contains("\0"), !source.contains("\n") else {
+                throw WorkspaceFileError.message("Invalid source path")
+            }
+            let source = source.count > 1 && source.hasSuffix("/") ? String(source.dropLast()) : source
+            let name = (source as NSString).lastPathComponent
+            try validateName(name)
+            let archive: Data
+            do {
+                archive = try ssh(machine, "cd \(quote((source as NSString).deletingLastPathComponent)) || exit 3\n"
+                                  + "COPYFILE_DISABLE=1 tar -c -f - \(quote("./" + name))",
+                                  limit: maximumImportBytes, timeout: 300, label: "export")
+            } catch WorkspaceFileError.message("Output is too large") {
+                throw WorkspaceFileError.message("\(name) is too large to copy from \(machine.label)")
+            }
+            // What the archive holds is checked before anything is unpacked: only the item itself.
+            let entries: Data
+            do {
+                entries = try run("/usr/bin/tar", ["-t", "-f", "-"], input: archive, limit: 16_000_000, timeout: 120, label: "tar")
+            } catch WorkspaceFileError.message("Output is too large") {
+                throw WorkspaceFileError.message("\(name) has too many files to copy from \(machine.label)")
+            }
+            try validateArchiveEntries(String(decoding: entries, as: UTF8.self), name: name)
+            let staging = try makeTemporaryDirectory(in: directory, prefix: ".wooloo-export.")
+            defer { try? files.removeItem(atPath: staging) }
+            _ = try run("/usr/bin/tar", ["-x", "-f", "-", "-C", staging], input: archive, limit: 4_000, timeout: 300, label: "untar")
+            let extracted = staging + "/" + name
+            guard (try? files.attributesOfItem(atPath: extracted)) != nil else {
+                throw WorkspaceFileError.message("\(name) could not be copied from \(machine.label)")
+            }
+            var placed: String?
+            for candidate in copyNames(for: name, includingOriginal: true) {
+                let destination = directory + "/" + candidate
+                guard (try? files.attributesOfItem(atPath: destination)) == nil else { continue }
+                do {
+                    try files.moveItem(atPath: extracted, toPath: destination)
+                    placed = destination
+                    break
+                } catch {
+                    // Taken since the check; try the next name.
+                    if (try? files.attributesOfItem(atPath: destination)) == nil { throw error }
+                }
+            }
+            guard let placed else { throw WorkspaceFileError.message("No free name for the copy") }
+            results.append(placed)
+        }
+        return results
+    }
+
+    /// Refuses an archive listing (`tar -t`) with anything but `name` and what is inside it:
+    /// absolute paths, `..`, or other top-level entries, which could land outside the folder.
+    static func validateArchiveEntries(_ listing: String, name: String) throws {
+        var count = 0
+        for entry in listing.split(separator: "\n", omittingEmptySubsequences: true) {
+            var components = entry.split(separator: "/", omittingEmptySubsequences: true).map(String.init)
+            while components.first == "." { components.removeFirst() }
+            guard !entry.hasPrefix("/"), !components.contains(".."), components.first == name else {
+                throw WorkspaceFileError.message("\(name) cannot be copied: its archive holds an unexpected path")
+            }
+            count += 1
+        }
+        guard count > 0 else { throw WorkspaceFileError.message("\(name) could not be copied: its archive is empty") }
+    }
+
+    /// Creates a folder with a unique name inside `directory` and returns its path.
+    private static func makeTemporaryDirectory(in directory: String, prefix: String) throws -> String {
+        let base = directory.count > 1 && directory.hasSuffix("/") ? String(directory.dropLast()) : directory
+        var template = Array((base + "/" + prefix + "XXXXXX").utf8CString)
+        guard mkdtemp(&template) != nil else {
+            throw WorkspaceFileError.message("Could not create a temporary folder in \(base)")
+        }
+        return String(decoding: template.dropLast().map { UInt8(bitPattern: $0) }, as: UTF8.self)
+    }
+
+    /// Copies files and folders of another machine (nil is this Mac) into `directory` ("" is the
+    /// root) of `location`, whose machine must differ, and returns their new Space-relative paths.
+    /// Between two SSH machines the items wait in a temporary folder on this Mac, removed again
+    /// whatever happens. Each step is counted against the machine it reaches.
+    static func copyAcrossMachines(_ sources: [String], from source: HerdrMachineProfile?, into directory: String,
+                                   at location: WorkspaceFileLocation) async throws -> [String] {
+        if !directory.isEmpty { try validateRelativePath(directory) }
+        switch (source, location.machine) {
+        case (nil, .some):
+            return try await blocking(at: location) { try importItems(sources, into: directory, at: location) }
+        case (.some(let machine), nil):
+            let target = location.absolutePath(directory)
+            let exported = try await blocking(on: machine) { () -> [String] in
+                // A linked folder must not take the items out of the Space.
+                let root = URL(fileURLWithPath: location.root).resolvingSymlinksInPath().path
+                let resolved = URL(fileURLWithPath: target).resolvingSymlinksInPath().path
+                guard resolved == root || resolved.hasPrefix(root + "/") else {
+                    throw WorkspaceFileError.message("Path is outside the selected Space")
+                }
+                return try exportItems(sources, from: machine, into: target)
+            }
+            return exported.map { directory.isEmpty ? ($0 as NSString).lastPathComponent
+                                                    : directory + "/" + ($0 as NSString).lastPathComponent }
+        case (.some(let machine), .some):
+            let staging = try makeTemporaryDirectory(in: transferStagingRoot, prefix: "wooloo-transfer.")
+            defer { try? FileManager.default.removeItem(atPath: staging) }
+            let exported = try await blocking(on: machine) { try exportItems(sources, from: machine, into: staging) }
+            return try await blocking(at: location) { try importItems(exported, into: directory, at: location) }
+        case (nil, nil):
+            return try await blocking(at: location) { try paste(sources, into: directory, move: false, at: location) }
+        }
     }
 
     /// Names tried for a copy: "a.txt", then "a copy.txt", "a copy 2.txt" and so on.
