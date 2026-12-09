@@ -1478,13 +1478,15 @@ final class WorkspaceExplorerModelTests: XCTestCase {
         XCTAssertNil(model.transferStatus)
         XCTAssertEqual(try sandbox.read("src/a.txt", in: "repo"), "remote\n")
         XCTAssertEqual(try sandbox.read("a.txt", in: "box"), "remote\n", "No cross-machine delete")
-        XCTAssertEqual(model.operationError, "Copied to this Mac; the originals were kept.")
+        XCTAssertEqual(model.notice, "Copied to this Mac; the originals were kept.")
+        XCTAssertNil(model.operationError, "It is not a failure")
         XCTAssertEqual(model.clipboard?.isCut, false, "It is said once")
         XCTAssertEqual(model.tree.selected, files + "|src/a.txt")
         XCTAssertEqual(model.undoName(at: repo), "Paste")
 
-        model.operationError = nil
+        model.notice = nil
         await model.paste(into: "src", in: repo)?.value
+        XCTAssertNil(model.notice)
         XCTAssertNil(model.operationError)
         XCTAssertTrue(exists("src/a copy.txt"))
     }

@@ -138,6 +138,13 @@ struct WorkspaceBrowserView: View {
                   initial: true) { _, reveal in
             model.revealActiveFile(reveal.file)
         }
+        .alert("Copied, Originals Kept", isPresented: Binding(
+            get: { model.notice != nil }, set: { if !$0 { model.notice = nil } }
+        )) {
+            Button("OK") { model.notice = nil }
+        } message: {
+            Text(model.notice ?? "")
+        }
         .alert("Operation failed", isPresented: Binding(
             get: { model.operationError != nil }, set: { if !$0 { model.operationError = nil } }
         )) {

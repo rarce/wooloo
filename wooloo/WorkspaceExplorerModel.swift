@@ -174,6 +174,8 @@ final class WorkspaceExplorerModel: ObservableObject {
     @Published var modifiedOnly = false
     @Published var tree = WorkspaceExplorerTree()
     @Published var operationError: String?
+    /// Something that worked, but not as one might expect, such as a cut that only copied.
+    @Published var notice: String?
     /// What a transfer between machines is doing, such as "Downloading…", while one runs.
     @Published private(set) var transferStatus: String?
     private var transfers = 0
@@ -974,7 +976,7 @@ final class WorkspaceExplorerModel: ObservableObject {
             if move, let clipboard = self.clipboard {
                 self.clipboard = WorkspaceFileClipboard(machineID: clipboard.machineID, paths: clipboard.paths, isCut: false,
                                                         changeCount: clipboard.changeCount, machine: clipboard.machine)
-                self.operationError = "Copied to \(destination); the originals were kept."
+                self.notice = "Copied to \(destination); the originals were kept."
             }
         }
     }
