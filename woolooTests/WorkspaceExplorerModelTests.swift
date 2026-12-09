@@ -1611,7 +1611,7 @@ final class WorkspaceExplorerModelTests: XCTestCase {
         let remote = try remoteSpace()
         try sandbox.write(["up/one.txt": "1\n", "up/dir/two.txt": "2\n"], in: "elsewhere")
         var asked: [String] = []
-        model.effects.chooseUploads = { asked.append($0); return [sandbox.path("elsewhere/up/one.txt"), sandbox.path("elsewhere/up/dir")] }
+        model.effects.chooseUploads = { asked.append($0); return [self.sandbox.path("elsewhere/up/one.txt"), self.sandbox.path("elsewhere/up/dir")] }
 
         let task = model.upload(into: "src", in: remote)
         XCTAssertEqual(model.transferStatus, "Uploading 2 items to Box…")
@@ -1626,7 +1626,7 @@ final class WorkspaceExplorerModelTests: XCTestCase {
         model.effects.chooseUploads = { _ in [] }
         XCTAssertNil(model.upload(into: "", in: remote), "A cancelled panel does nothing")
         XCTAssertNil(model.upload(into: "", in: repo), "Only SSH Spaces upload")
-        model.effects.chooseUploads = { _ in [sandbox.path("elsewhere/gone.txt")] }
+        model.effects.chooseUploads = { _ in [self.sandbox.path("elsewhere/gone.txt")] }
         await model.upload(into: "", in: remote)?.value
         XCTAssertNil(model.transferStatus)
         XCTAssertTrue(model.operationError?.hasPrefix("Couldn't upload gone.txt to Box: ") == true, model.operationError ?? "")

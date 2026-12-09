@@ -1570,7 +1570,8 @@ final class WorkspaceFilesRemoteTests: XCTestCase {
         let names = ["café.txt", "日本語.txt", "データ"]
         try sandbox.write(["café.txt": "c\n", "日本語.txt": "j\n", "データ/メモ.md": "m\n"], in: "box")
         try sandbox.write(["keep.txt": "k\n"], in: "mac")
-        let saved = ["LANG", "LC_ALL", "LC_CTYPE"].map { ($0, getenv($0).map { String(cString: $0) }) }
+        let keys: [String] = ["LANG", "LC_ALL", "LC_CTYPE"]
+        let saved: [(String, String?)] = keys.map { key in (key, getenv(key).map { String(cString: $0) }) }
         for (key, _) in saved { unsetenv(key) }
         defer { for (key, value) in saved { if let value { setenv(key, value, 1) } else { unsetenv(key) } } }
 
