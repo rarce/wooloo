@@ -421,7 +421,7 @@ enum HostDiskUsage {
             trap 'exit 143' TERM INT HUP
             du -k -x -d 3 -- "$d" >"$f" 2>/dev/null &
             p=$!
-            ( sleep \(limit) & s=$!; trap 'kill $s; exit 0' TERM; wait $s && kill $p ) >/dev/null 2>&1 &
+            ( trap 'kill $s 2>/dev/null; exit 0' TERM; sleep \(limit) & s=$!; wait $s && kill $p ) >/dev/null 2>&1 &
             w=$!
             wait $p
             rc=$?
