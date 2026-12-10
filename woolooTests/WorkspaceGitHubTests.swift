@@ -134,6 +134,21 @@ final class WorkspaceGitHubTests: XCTestCase {
         XCTAssertEqual(model.context, WorkspaceGitHubModel.contextKey(location("/fast")))
     }
 
+    func testListContinuationRequiresMoreOpenItemsAndPreservesRepositoryHost() throws {
+        let repository = WorkspaceGitHubRepository(nameWithOwner: "team/app", url: "https://git.example.org/team/app",
+                                                  hasIssuesEnabled: true, issues: .init(totalCount: 50),
+                                                  pullRequests: .init(totalCount: 126))
+        XCTAssertNil(repository.truncatedTotal(for: .issues, showing: 50))
+        XCTAssertNil(repository.truncatedTotal(for: .prs, showing: 0))
+        XCTAssertEqual(repository.truncatedTotal(for: .prs, showing: 50), 126)
+        for (kind, path, query) in [(WorkspaceGitHubKind.issues, "issues", "is:issue is:open"), (.prs, "pulls", "is:pr is:open")] {
+            let url = try XCTUnwrap(repository.openListURL(kind))
+            XCTAssertEqual(url.host, "git.example.org")
+            XCTAssertEqual(url.path, "/team/app/" + path)
+            XCTAssertEqual(URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems, [URLQueryItem(name: "q", value: query)])
+        }
+    }
+
     func testCollapsedPanelLoadsBothTotalsWithoutFetchingLists() async throws {
         let fixture = GitHubReadFixture()
         let repository = try JSONDecoder().decode(WorkspaceGitHubRepository.self, from: Data("""

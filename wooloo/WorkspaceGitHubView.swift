@@ -12,6 +12,18 @@ struct WorkspaceGitHubRepository: Decodable, Equatable, Sendable {
     var issues: Count? = nil
     var pullRequests: Count? = nil
 
+    func truncatedTotal(for kind: WorkspaceGitHubKind, showing shown: Int) -> Int? {
+        guard shown == WorkspaceGitHubKind.listLimit, let total = count(kind), total > shown else { return nil }
+        return total
+    }
+
+    func openListURL(_ kind: WorkspaceGitHubKind) -> URL? {
+        guard let base = URL(string: url), base.scheme == "https", base.host != nil else { return nil }
+        let path = kind == .issues ? "issues" : "pulls"
+        let query = kind == .issues ? "is:issue is:open" : "is:pr is:open"
+        return base.appendingPathComponent(path).appending(queryItems: [URLQueryItem(name: "q", value: query)])
+    }
+
     func count(_ kind: WorkspaceGitHubKind) -> Int? {
         kind == .issues ? (hasIssuesEnabled ? issues?.totalCount : 0) : pullRequests?.totalCount
     }
@@ -50,6 +62,7 @@ struct WorkspaceGitHubDetail: Decodable, Sendable {
 
 enum WorkspaceGitHubKind: String, CaseIterable, Sendable {
     case issues, prs
+    static let listLimit = 50
     var noun: String { self == .issues ? "issues" : "pull requests" }
     var icon: String { self == .issues ? "circle.dotted" : "arrow.triangle.pull" }
     private var subcommand: String { self == .issues ? "issue" : "pr" }
@@ -59,7 +72,7 @@ enum WorkspaceGitHubKind: String, CaseIterable, Sendable {
     }
 
     var arguments: [String] {
-        [subcommand, "list", "--state", "open", "--limit", "50", "--json", itemFields]
+        [subcommand, "list", "--state", "open", "--limit", String(Self.listLimit), "--json", itemFields]
     }
 
     func detailArguments(_ number: Int) -> [String] {
@@ -291,7 +304,7 @@ struct WorkspaceGitHubView: View {
                 }
                 Spacer(minLength: 0)
                 ForEach(WorkspaceGitHubKind.allCases, id: \.rawValue) { kind in
-                    if let count = count(kind) {
+                    if isCollapsed, let count = count(kind) {
                         Label(count.formatted(), systemImage: kind.icon)
                             .font(.system(size: typography.caption))
                             .monospacedDigit()
@@ -345,7 +358,7 @@ struct WorkspaceGitHubView: View {
 
     private var list: some View {
         VStack(alignment: .leading, spacing: 0) {
-            PanelTabStrip(tabs: tabs, selection: $selectedTab)
+            PanelTabStrip(tabs: tabs, selection: $selectedTab, prefersTitles: true)
             Divider()
             if model.context == location.map(WorkspaceGitHubModel.contextKey), let repository = model.repository {
                 Text(repository.nameWithOwner)
@@ -384,10 +397,17 @@ struct WorkspaceGitHubView: View {
                         ScrollView {
                             LazyVStack(alignment: .leading, spacing: 0) {
                                 ForEach(items) { item in row(item) }
-                                if items.count == 50 {
-                                    Text("Showing the first 50 \(kind.noun)")
-                                        .font(.system(size: typography.caption)).foregroundStyle(.secondary)
-                                        .padding(11)
+                                if let repository = model.repository,
+                                   let total = repository.truncatedTotal(for: kind, showing: items.count) {
+                                    VStack(alignment: .leading, spacing: 4) {
+                                        Text("\(items.count) of \(total) open \(kind.noun)")
+                                            .foregroundStyle(.secondary)
+                                        if let url = repository.openListURL(kind) {
+                                            Link("View all on GitHub", destination: url)
+                                        }
+                                    }
+                                    .font(.system(size: typography.caption))
+                                    .padding(11)
                                 }
                             }
                         }
@@ -433,7 +453,7 @@ private struct WorkspaceGitHubItemMetadata: View {
     var body: some View {
         WorkspaceRevisionMetadata(reference: "#\(item.number)", author: item.author?.login,
                                   relativeDate: item.createdAt?.formatted(.relative(presentation: .named, unitsStyle: .abbreviated).locale(locale)),
-                                  absoluteDate: item.createdAt?.formatted(Date.FormatStyle(date: .abbreviated, time: .shortened).locale(locale)),
+                                  absoluteDate: item.createdAt.map { "Opened " + $0.formatted(Date.FormatStyle(date: .abbreviated, time: .shortened).locale(locale)) },
                                   isDraft: item.isDraft == true)
     }
 }

@@ -491,15 +491,19 @@ struct WorkspaceRevisionMetadata: View {
     var body: some View {
         HStack(spacing: 5) {
             Text(reference).foregroundStyle(theme.accent).fixedSize()
+            if isDraft {
+                Text("·").accessibilityHidden(true)
+                Text("Draft").fontWeight(.medium).fixedSize()
+            }
             if let author, !author.isEmpty {
                 Text("·").accessibilityHidden(true)
                 Text(author).lineLimit(1)
             }
-            if isDraft { Text("Draft").fixedSize() }
             Spacer(minLength: 0)
             if let relativeDate {
                 Text(relativeDate).lineLimit(1).fixedSize()
                     .help(absoluteDate ?? relativeDate)
+                    .accessibilityLabel(absoluteDate ?? relativeDate)
             }
         }
         .font(.system(size: typography.caption))
