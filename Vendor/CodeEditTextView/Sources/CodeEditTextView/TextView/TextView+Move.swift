@@ -10,6 +10,15 @@ import Foundation
 extension TextView {
     fileprivate func updateAfterMove() {
         unmarkTextIfNeeded()
+        // moveSelections already positioned the cursor views and invalidated the display.
+        if let scrollView, selectionManager.textSelections.count == 1,
+           let selection = selectionManager.textSelections.first,
+           layoutManager.canRevealWithoutLayout(at: selectionManager.activeOffset(for: selection)),
+           let caret = selectionManager.activeCaretRect(for: selection) {
+            let clip = scrollView.contentView.bounds
+            if caret.origin.x >= clip.minX + edgeInsets.left, caret.origin.x + 2 <= clip.maxX,
+               caret.minY >= clip.minY, caret.maxY <= clip.maxY { return }
+        }
         scrollSelectionToVisible()
     }
 

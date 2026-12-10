@@ -1420,6 +1420,43 @@ final class EditorMultiCursorTests: XCTestCase {
         XCTAssertLessThan(rect.origin.x, clip.maxX)
     }
 
+    func testDoubleClickOnTrailingHalfSelectsCompleteIdentifier() throws {
+        let text = "cafe\u{301}_name.next"
+        let spy = ControllerSpy()
+        let (_, view) = try makeEditor(text: text, spy: spy)
+        let word = (text as NSString).range(of: "cafe\u{301}_name")
+        let rect = try XCTUnwrap(view.layoutManager.rectForOffset(NSMaxRange(word) - 1))
+        let point = view.convert(CGPoint(x: rect.maxX - 1, y: rect.midY), to: nil)
+        let event = try XCTUnwrap(NSEvent.mouseEvent(with: .leftMouseDown, location: point,
+            modifierFlags: [], timestamp: 0, windowNumber: window?.windowNumber ?? 0,
+            context: nil, eventNumber: 0, clickCount: 2, pressure: 1))
+        view.mouseDown(with: event)
+        XCTAssertEqual(selectedRanges(view), [word])
+        view.mouseUp(with: mouse(.leftMouseUp, at: 0, in: view, flags: [], timestamp: 1))
+        try XCTUnwrap(spy.controller).setCursorPositions([CursorPosition(range: word)])
+        view.keyDown(with: navigationKey(NSLeftArrowFunctionKey, code: kVK_LeftArrow, flags: [.command, .shift]))
+        XCTAssertEqual(selectedRanges(view), [range(0)])
+        view.keyDown(with: navigationKey(NSRightArrowFunctionKey, code: kVK_RightArrow, flags: [.command, .shift]))
+        XCTAssertEqual(selectedRanges(view), [range(0, text.utf16.count)])
+    }
+
+    func testShiftDownAdvancesOneVisualRowInsideLastWrappedLine() throws {
+        let (_, view) = try makeEditor(text: String(repeating: "abc def ", count: 60),
+                                       wrapLines: true, width: 240)
+        let rows = displayRows(view)
+        XCTAssertGreaterThan(rows.count, 3)
+        let anchor = rows[0].location + 1
+        view.selectionManager.setSelectedRange(range(anchor))
+        view.keyDown(with: navigationKey(NSDownArrowFunctionKey, code: kVK_DownArrow, flags: .shift))
+        let selection = try XCTUnwrap(selectedRanges(view).first)
+        XCTAssertEqual(selection.location, anchor)
+        XCTAssertTrue(NSLocationInRange(NSMaxRange(selection), rows[1]))
+        view.keyDown(with: navigationKey(NSUpArrowFunctionKey, code: kVK_UpArrow, flags: [.command, .shift]))
+        XCTAssertEqual(selectedRanges(view), [range(0, anchor)])
+        view.keyDown(with: navigationKey(NSDownArrowFunctionKey, code: kVK_DownArrow, flags: [.command, .shift]))
+        XCTAssertEqual(selectedRanges(view), [range(anchor, view.string.utf16.count - anchor)])
+    }
+
     func testHomeAndEndMoveEveryCursorToPhysicalLineBoundsAndExtendFromItsAnchor() throws {
         let text = "  abc\r\n\tdef\n    🧑🏽‍💻"
         let (_, view) = try makeEditor(text: text, wrapLines: true)

@@ -78,7 +78,9 @@ extension TextSelectionManager {
             target = horizontalLineBoundary(
                 from: startLocation, forward: direction == .forward, visual: destination == .visualLine, affinity: affinity
             )
-        } else if affinity != nil, destination == .character, direction == .up || direction == .down,
+        } else if destination == .document {
+            target = (direction == .up ? 0 : (textStorage?.length ?? startLocation), nil)
+        } else if (affinity != nil || layoutManager?.wrapLines == true), destination == .character, direction == .up || direction == .down,
                   let origin = activeCaretRect(for: selection) {
             target = verticalTarget(from: origin, up: direction == .up, suggestedX: selection.suggestedXPos)
         } else {
@@ -90,7 +92,7 @@ extension TextSelectionManager {
             selection.range = NSRange(location: min(anchor, target.offset), length: abs(anchor - target.offset))
             selection.pivot = anchor
             selection.visualCaret = target.caret
-            if direction != .up && direction != .down {
+            if destination == .document || (direction != .up && direction != .down) {
                 selection.suggestedXPos = activeCaretRect(for: selection)?.origin.x
             }
             return

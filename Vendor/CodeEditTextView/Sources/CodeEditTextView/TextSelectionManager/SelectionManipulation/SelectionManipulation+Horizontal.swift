@@ -24,7 +24,7 @@ package extension TextSelectionManager {
         delta: Int,
         decomposeCharacters: Bool = false
     ) -> NSRange {
-        guard let string = textStorage?.string as NSString? else { return NSRange(location: offset, length: 0) }
+        guard let string = textStorage?.mutableString else { return NSRange(location: offset, length: 0) }
 
         switch destination {
         case .character:
@@ -131,7 +131,7 @@ package extension TextSelectionManager {
         from offset: Int, forward: Bool, visual: Bool, affinity: TextSelection.VisualCaret? = nil
     ) -> (offset: Int, caret: TextSelection.VisualCaret?) {
         guard let layoutManager, let line = layoutManager.textLineForOffset(offset),
-              let string = textStorage?.string as NSString?, !line.range.isEmpty else {
+              let string = textStorage?.mutableString, !line.range.isEmpty else {
             return (offset, nil)
         }
         let end = LineEnding.contentEnd(of: line.range, in: string)
