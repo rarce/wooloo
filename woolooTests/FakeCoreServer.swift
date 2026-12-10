@@ -22,6 +22,7 @@ final class FakeCore: @unchecked Sendable {
     var initialPaint: Data?
     var initialPaintForAttach: (([String: Any]) -> Data?)?
     var greeting: [String] = []
+    var handshakeFrames: [CoreFrame] = []
     /// Answers to calls by method; a nil answer is a JSON-RPC error.
     var overrides: [String: ([String: Any]) -> Any?] = [:]
     var calls: [Call] = []
@@ -173,6 +174,7 @@ final class FakeCoreServer: CoreTransport, @unchecked Sendable {
             ]
             enqueue(try JSONSerialization.data(withJSONObject: ["jsonrpc": "2.0", "id": request["id"] ?? 0,
                                                                 "result": hello]) + Data([0x0a]))
+            for frame in core.handshakeFrames { enqueue(frame.encoded()) }
             framed = true
             decoder.append(incoming)
             incoming = Data()

@@ -247,19 +247,21 @@ final class CoreTerminalPresentation: TerminalPresentation, @unchecked Sendable 
             _ = wake.wait(timeout: deadline)
             if lock.withLock({ cancelled }) { return }
             if connection.isClosed || lock.withLock({ !eventsOpen }) { throw CoreProtocolError.closed }
-            let cpuStart = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)
-            guard try readTreeIfNeeded(on: connection) else {
+            try autoreleasepool {
+                let cpuStart = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)
+                guard try readTreeIfNeeded(on: connection) else {
+                    if let surface = drain() { onSurface(surface) }
+                    return
+                }
+                writeRatioIfDue()
+                try arrange(on: connection)
                 if let surface = drain() { onSurface(surface) }
-                continue
+                try recoverInitialPaint(on: connection)
+                let channels = lock.withLock { attachments.map { ($0.key, $0.value.channel) } }
+                for (terminal, channel) in channels { sendHeldInput(terminal, channel: channel, on: connection) }
+                TerminalPipelineMetrics.shared?.record("core-cpu", fields: [
+                    "nanos": String(clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID) - cpuStart)])
             }
-            writeRatioIfDue()
-            try arrange(on: connection)
-            if let surface = drain() { onSurface(surface) }
-            try recoverInitialPaint(on: connection)
-            let channels = lock.withLock { attachments.map { ($0.key, $0.value.channel) } }
-            for (terminal, channel) in channels { sendHeldInput(terminal, channel: channel, on: connection) }
-            TerminalPipelineMetrics.shared?.record("core-cpu", fields: [
-                "nanos": String(clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID) - cpuStart)])
         }
     }
 
