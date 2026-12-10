@@ -139,9 +139,16 @@ pub fn run() -> Result<(), Fail> {
     let roles: Vec<_> = c
         .roles
         .iter()
-        .map(|r| json!({"name":r.name,"agent":r.kind.as_str(),"prompt":r.prompt,"checkout":if r.worktree { c.worktree_path(&r.name) } else { Some(root.clone()) }}))
+        .map(|r| {
+            let (model, effort) = init::options_model_effort(&r.agent());
+            json!({"name":r.name,"agent":r.kind.as_str(),"prompt":r.prompt,"model":model,"effort":effort,
+                   "checkout":if r.worktree { c.worktree_path(&r.name) } else { Some(root.clone()) }})
+        })
         .collect();
     let mut reply = json!({"version":1,"root":root,"crew":space,"exists":true,"revision":revision,"writer":c.board.writer,"supported":supported,"roles":roles,"actions":[],"warnings":[],"instances":[]});
+    reply["topology"] = json!(if c.is_tree() { "Tree" } else { "Tabs" });
+    reply["memory"] = json!(if c.uses_wiki_memory() { "Wiki" } else { "JSON" });
+    reply["workers"] = json!(c.codex_workers.iter().map(|w| w.name.as_str()).collect::<Vec<_>>());
     if matches!(req.operation, Operation::Plan | Operation::Start) {
         if !supported {
             return Err(Fail::run(
@@ -270,10 +277,19 @@ fn read_board(root: &Path) -> Result<Value, String> {
             .collect::<Vec<_>>()
             .join("\n")
     })?;
-    if config.uses_wiki_memory() {
-        return Ok(json!({"state":"wiki"}));
+    let wiki = config.uses_wiki_memory();
+    let directory = if wiki {
+        memory::resolve(root, &memory::BaseEnv::from_process())?.decision.dir
+    } else {
+        root.to_path_buf()
+    };
+    let configured = if wiki { directory.join("now.md") } else { config.board_path() };
+    if wiki && !directory.exists() {
+        // First up pins the wiki in Git. Watch that file while its data directory is absent.
+        let pin = git::common_dir(root)?.join(memory::PIN_FILE);
+        return Ok(json!({"state":"wiki","path":configured,"watchPath":pin}));
     }
-    let configured = config.board_path();
+    let root = directory.as_path();
     let path = match files::validate(root, &configured, files::Kind::File) {
         Ok(path) => path,
         Err(error) => {
@@ -291,20 +307,7 @@ fn read_board(root: &Path) -> Result<Value, String> {
         }
     };
     let mut board = json!({"path":path,"writer":config.board.writer});
-    use std::io::Read;
-    const MAX_BOARD_BYTES: u64 = 4 * 1024 * 1024;
-    let read = std::fs::File::open(&path).and_then(|file| {
-        let mut bytes = Vec::new();
-        file.take(MAX_BOARD_BYTES + 1).read_to_end(&mut bytes)?;
-        if bytes.len() as u64 > MAX_BOARD_BYTES {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::InvalidData,
-                "Board exceeds the 4 MiB limit.",
-            ));
-        }
-        Ok(bytes)
-    });
-    let bytes = match read {
+    let bytes = match read_board_bytes(&path) {
         Ok(bytes) => bytes,
         Err(e) => {
             board["state"] = json!(if e.kind() == std::io::ErrorKind::NotFound {
@@ -316,7 +319,19 @@ fn read_board(root: &Path) -> Result<Value, String> {
             return Ok(board);
         }
     };
-    match board::model::load(&bytes, &config) {
+    let status = if wiki {
+        let log = files::validate(root, &root.join("log.md"), files::Kind::File)?;
+        let recent = match read_board_bytes(&log) {
+            Ok(bytes) => Some(bytes),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+            Err(e) => return Err(e.to_string()),
+        };
+        board["activityPath"] = json!(log);
+        board::model::load_markdown(&bytes, recent.as_deref(), &config, &TimeZone::system())
+    } else {
+        board::model::load(&bytes, &config)
+    };
+    match status {
         Ok(status) => {
             board["state"] = json!("ready");
             board["content"] = json!({
@@ -336,4 +351,20 @@ fn read_board(root: &Path) -> Result<Value, String> {
         }
     }
     Ok(board)
+}
+
+fn read_board_bytes(path: &Path) -> std::io::Result<Vec<u8>> {
+    use std::io::Read;
+    const MAX_BOARD_BYTES: u64 = 4 * 1024 * 1024;
+    std::fs::File::open(path).and_then(|file| {
+        let mut bytes = Vec::new();
+        file.take(MAX_BOARD_BYTES + 1).read_to_end(&mut bytes)?;
+        if bytes.len() as u64 > MAX_BOARD_BYTES {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "Board exceeds the 4 MiB limit.",
+            ));
+        }
+        Ok(bytes)
+    })
 }

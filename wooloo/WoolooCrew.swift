@@ -9,6 +9,7 @@ struct CrewReply: Decodable, Sendable {
         let agent: String
         let prompt: String?
         let checkout: String?
+        let model, effort: String?
     }
     struct Action: Decodable, Sendable {
         let role: String
@@ -26,6 +27,8 @@ struct CrewReply: Decodable, Sendable {
     }
     let skill: Skill?
     let board: CrewBoard?
+    let topology, memory: String?
+    let workers: [String]?
     let instances: [Instance]
     let exists: Bool?
     let revision: String?
@@ -39,6 +42,22 @@ struct CrewReply: Decodable, Sendable {
     let steps: [String]?
     let actions: [Action]
     let warnings: [String]
+
+    func workerNames(for prompt: String) -> [String] {
+        var names = workers ?? []
+        // Older generated tree manifests describe native workers only in the coordinator prompt.
+        for line in prompt.split(separator: "\n") where line.hasPrefix("- ") && line.hasSuffix("):") {
+            let declaration = line.dropFirst(2)
+            if let marker = declaration.range(of: " (task_name: ") ?? declaration.range(of: " (TypeName: ") {
+                let name = String(declaration[..<marker.lowerBound])
+                if !names.contains(name) && !names.contains(name.replacingOccurrences(of: "-", with: "_")) {
+                    names.append(name)
+                }
+            }
+        }
+        return names
+    }
+
 }
 
 struct CrewDraft: Equatable, Sendable {
@@ -69,6 +88,21 @@ struct CrewDraft: Equatable, Sendable {
     }
 }
 
+enum CrewRoleSymbol {
+    static func name(for role: String) -> String {
+        var parts = role.lowercased().split { $0 == "-" || $0 == "_" }.map(String.init)
+        while let last = parts.last, Int(last) != nil || last == "a" || last == "b" { parts.removeLast() }
+        switch parts.last {
+        case "lead", "leader", "coordinator": return "flag"
+        case "review", "reviewer": return "checkmark.bubble"
+        case "dev", "developer", "implementer": return "chevron.left.forwardslash.chevron.right"
+        case "design", "designer": return "paintpalette"
+        case "research", "researcher": return "magnifyingglass"
+        default: return "person"
+        }
+    }
+}
+
 enum CrewRuntime {
     /// Prompts retain the exact executable they were generated with across app moves and updates.
     static func executable(from bundleHelper: URL, in support: URL) throws -> URL {
@@ -89,6 +123,48 @@ enum CrewRuntime {
 }
 
 extension CoreSessionBackend {
+    func openCrewUp(root: String, space: String, helper: URL) async throws -> String {
+        let manifest = try await crew(.inspect, root: root, space: space, helper: helper)
+        return try await BlockingWork.run {
+            let connection = try self.connectedCrewSession()
+            let executable = try CrewRuntime.executable(
+                from: helper.deletingLastPathComponent().appendingPathComponent("herdr-crew-up"),
+                in: HerdrRuntimePaths.supportRoot)
+            let existing = try self.mutate { structure, terminals in
+                try structure.claimCrew(manifest.crew, in: space, terminals: terminals)
+                return terminals.first { $0.state == "live" && !$0.address.contains("/")
+                    && $0.labels["wooloo.crew.up"] == manifest.crew }?.address
+            }
+            if let existing { return existing }
+            // Keep diagnostics visible after up exits. All project-controlled arguments are positional.
+            let script = #"""
+            "$1" --root "$2" up --no-attach
+            printf '\nPress Return to close this terminal.'
+            read -r answer
+            """#
+            let args = ["/usr/bin/env", "-u", "HC_SOCKET", "HC_SESSION=" + self.target.arguments[2],
+                        "CREW_HOST=herdr-core", "CREW_HERDR_APP_BIN=/usr/bin/false", "CREW_HC_BIN=" + self.target.executable,
+                        "CREW_HC_SPACE=" + manifest.crew, "/bin/sh", "-c", script, "crew-up",
+                        executable.path, manifest.root]
+            let tab = HerdrAppStructure.newTabID()
+            let labels = [CoreStructure.spaceLabel: space, "wooloo.crew.up": manifest.crew,
+                          HerdrAppStructure.spaceLabel: space, HerdrAppStructure.tabLabel: tab]
+            let params: [String: Any] = ["argv": args, "name": "up-" + manifest.crew, "cwd": manifest.root,
+                                         "labels": labels, "no_parent": true]
+            let address = try connection.call("terminal.run", params, as: CoreTerminal.self).address
+            try self.mutate { structure, _ in
+                guard let destination = structure.spaces.firstIndex(where: { $0.id == space }) else { return }
+                if let (s, t) = structure.tab(of: address) {
+                    let old = structure.spaces[s].tabs[t]
+                    guard old.root == .terminal(address), !old.explicitlyFiled else { return }
+                    structure.spaces[s].tabs.remove(at: t)
+                }
+                structure.spaces[destination].tabs.append(.init(id: tab, name: "Crew up", root: .terminal(address)))
+            }
+            return address
+        }
+    }
+
     /// Phase 1 entry point for the Space controls. The caller supplies the pinned helper.
     func crew(_ operation: CrewOperation, root: String, space: String, helper: URL, draft: CrewDraft? = nil,
               revision: String? = nil, preview: String? = nil, runtimeRoot: URL = HerdrRuntimePaths.supportRoot) async throws -> CrewReply {

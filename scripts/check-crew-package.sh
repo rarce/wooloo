@@ -6,8 +6,10 @@ app=$(cd "${1:?usage: check-crew-package.sh APP}" && pwd)
 helper="$app/Contents/Helpers/herdr-crew"
 for arch in arm64 x86_64; do
     lipo "$helper" -verify_arch "$arch"
+    lipo "$app/Contents/Helpers/herdr-crew-up" -verify_arch "$arch"
 done
 codesign --verify --strict --all-architectures "$helper"
+codesign --verify --strict --all-architectures "$app/Contents/Helpers/herdr-crew-up"
 codesign --verify --deep --strict --all-architectures "$app"
 cmp "$root/Vendor/herdr-crew/LICENSE" "$app/Contents/Resources/Licenses/herdr-crew/LICENSE"
 fixture=$(mktemp -d)
