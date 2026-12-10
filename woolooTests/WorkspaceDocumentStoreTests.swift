@@ -1358,6 +1358,8 @@ final class WorkspaceDocumentStoreTests: XCTestCase {
         let document = try XCTUnwrap(opened)
         try sandbox.write(["a.txt": String(repeating: "x", count: 1_100_000)], in: "repo")
         await checkDisk()
+        // A reload of a read file does not mark it loading, so settling does not wait for it.
+        await wait("The reload fails") { store.documents[0].error != nil }
         XCTAssertEqual(store.documents[0].errorBannerMessage,
                        "a.txt was not reloaded: it is now larger than \(size(WorkspaceFiles.maximumFileBytes)), the most wooloo opens for editing.")
         XCTAssertEqual(store.documents[0].errorAction, .tryAgain)
