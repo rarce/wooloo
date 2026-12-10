@@ -143,11 +143,13 @@ final class ViewSnapshotTests: XCTestCase {
         }, focus: { _ in false })
         let bitmap = render(view, size: NSSize(width: 700, height: 480), settle: 2) { operations.contains(.plan) }
         XCTAssertEqual(operations, [.inspect, .plan])
+        try assertSnapshot(bitmap, named: "crew-startup-plan")
         let attachment = XCTAttachment(data: try XCTUnwrap(bitmap.representation(using: .png, properties: [:])),
                                        uniformTypeIdentifier: "public.png")
         attachment.name = "crew-startup-plan.png"
         attachment.lifetime = .keepAlways
         add(attachment)
+        try skipIfRecorded()
     }
 
     func testCrewManagementStates() throws {
