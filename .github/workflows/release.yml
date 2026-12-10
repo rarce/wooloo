@@ -95,7 +95,7 @@ jobs:
       - name: Package
         run: |
           app=build/DerivedData/Build/Products/Release/wooloo.app
-          for binary in "$app/Contents/MacOS/wooloo" "$app/Contents/Helpers/herdr" "$app/Contents/Helpers/herdr-crew"; do
+          for binary in "$app/Contents/MacOS/wooloo" "$app/Contents/Helpers/herdr" "$app/Contents/Helpers/herdr-crew" "$app/Contents/Helpers/herdr-crew-up"; do
             archs=$(lipo -archs "$binary")
             # One check per architecture: lipo lists them in either order, one space apart.
             if [[ " $archs " != *" arm64 "* || " $archs " != *" x86_64 "* ]]; then

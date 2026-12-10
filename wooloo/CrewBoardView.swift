@@ -16,7 +16,7 @@ struct CrewBoard: Decodable, Sendable {
         let recent: [Activity]
     }
     let state: State
-    let path, watchPath, writer, error: String?
+    let path, watchPath, activityPath, writer, error: String?
     let content: Content?
 }
 
@@ -106,6 +106,7 @@ final class CrewBoardModel: ObservableObject {
         let manifest = canonicalFile((rootPath as NSString).appendingPathComponent(".herdr/crew.toml"))
         var files = Set([manifest])
         if let path = reply.board?.watchPath ?? reply.board?.path { files.insert(canonicalFile(path)) }
+        if let log = reply.board?.activityPath { files.insert(canonicalFile(log)) }
         // An inspect response has no board; preserve the board's existing coverage.
         if reply.board == nil || (reply.board?.state == .invalid && reply.board?.watchPath == nil && reply.board?.path == nil) {
             files.formUnion(root.files)
@@ -224,6 +225,7 @@ struct CrewBoardView: View {
     @Environment(\.dismiss) private var dismiss
     @State private var terminals: [CoreTerminal] = []
     @State private var terminalError: String?
+    @State private var detailed = true
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -233,6 +235,12 @@ struct CrewBoardView: View {
                     Text(space.label).foregroundStyle(.secondary)
                 }
                 Spacer()
+                if model.board?.state == .ready {
+                    Picker("Board detail", selection: $detailed) {
+                        Text("Compact").tag(false)
+                        Text("Detailed").tag(true)
+                    }.pickerStyle(.segmented).labelsHidden().fixedSize()
+                }
                 Button("Refresh", systemImage: "arrow.clockwise") { model.refresh() }
                 Button("Done") { dismiss() }.keyboardShortcut(.cancelAction)
             }
@@ -244,42 +252,51 @@ struct CrewBoardView: View {
                         if let date = model.lastRead { Text("Last valid read: \(date.formatted(date: .abbreviated, time: .standard))") }
                     }
                     if let board = model.board {
-                        if let path = board.path { Text(path).font(.caption).foregroundStyle(.secondary) }
                         switch board.state {
                         case .ready:
                             if let content = board.content {
-                                Text("Updated by \(board.writer ?? "") · \(content.updatedAt)").font(.caption)
-                                Divider()
                                 Text("Pending decisions").font(.headline)
                                 let owner = content.owner
                                 if owner.urgent.isEmpty && owner.beforeMain.isEmpty && owner.optional.isEmpty { Text("No pending decisions.") }
                                 items("Urgent", owner.urgent)
-                                items("Before main", owner.beforeMain)
-                                items("Optional", owner.optional)
+                                if detailed {
+                                    items("Before main", owner.beforeMain)
+                                    items("Optional", owner.optional)
+                                } else if !owner.beforeMain.isEmpty || !owner.optional.isEmpty {
+                                    Text("Before main: \(owner.beforeMain.count) · Optional: \(owner.optional.count)").font(.caption)
+                                }
                                 ForEach(content.sessions, id: \.role) { role in
                                     Divider()
-                                    Text(role.role).font(.headline)
-                                    Text("Declared state: \(role.state)").font(.caption)
-                                    if let date = role.updatedAt { Text(date).font(.caption).foregroundStyle(.secondary) }
-                                    Text(role.now)
-                                    items("Next", role.next)
-                                    if let note = role.note { Text(note).foregroundStyle(.secondary) }
+                                    HStack {
+                                        Label(role.role, systemImage: CrewRoleSymbol.name(for: role.role)).font(.headline)
+                                        Spacer()
+                                        Text(role.state.capitalized).font(.subheadline)
+                                            .accessibilityLabel("Declared state: " + role.state)
+                                    }
+                                    Text("Now · " + role.now)
+                                    if detailed {
+                                        items("Next", role.next)
+                                        if let note = role.note { Text("Note · " + note).italic() }
+                                        if let date = role.updatedAt { Text(date).font(.caption).foregroundStyle(.secondary) }
+                                    }
                                 }
-                                if !content.recent.isEmpty {
+                                if detailed && !content.recent.isEmpty {
                                     Divider()
                                     Text("Recent activity").font(.headline)
                                     ForEach(Array(content.recent.enumerated()), id: \.offset) { _, entry in
                                         Text("\(entry.at) · \(entry.text)")
                                     }
                                 }
+                                Text("Updated by \(board.writer ?? "") · \(content.updatedAt)").font(.caption)
+                                if detailed, let path = board.path { Text(path).font(.caption).foregroundStyle(.secondary) }
                             }
                         case .missing: Text("The crew board has not been created yet.")
                         case .noManifest: Text("This Space has no crew manifest.")
-                        case .wiki: Text("This crew uses a wiki board. Open its wiki to view tasks.")
+                        case .wiki: Text("Waiting for the crew wiki board.")
                         case .invalid: EmptyView()
                         }
                     } else if model.message == nil { ProgressView() }
-                    if model.crew != nil {
+                    if detailed && model.crew != nil {
                         Divider()
                         Text("Core terminals").font(.headline)
                         if let terminalError { Text(terminalError).foregroundStyle(.secondary) }
@@ -354,6 +371,10 @@ struct CrewStatusPanel: View {
                         Image(systemName: expanded ? "chevron.down" : "chevron.right")
                             .font(.system(size: typography.tiny, weight: .semibold))
                         Text("CREW STATUS").tracking(0.7)
+                        if !expanded, current, let blocked = model.board?.content?.sessions.filter({ $0.state == "blocked" }).count, blocked > 0 {
+                            Label(blocked.formatted(), systemImage: "pause.circle")
+                                .accessibilityLabel("\(blocked) blocked roles")
+                        }
                         if !expanded, current, let urgent = model.board?.content?.owner.urgent.count, urgent > 0 {
                             Label(urgent.formatted(), systemImage: "exclamationmark.circle")
                                 .foregroundStyle(theme.warning)
@@ -395,10 +416,12 @@ struct CrewStatusPanel: View {
                                         }.buttonStyle(.plain).help("Review pending decisions in the crew board")
                                         Divider()
                                     }
-                                    ForEach(Array(content.sessions.prefix(3).enumerated()), id: \.offset) { _, role in
+                                    let prioritized = content.sessions.filter { $0.state == "blocked" }
+                                        + content.sessions.filter { $0.state != "blocked" }
+                                    ForEach(prioritized.prefix(3), id: \.role) { role in
                                         VStack(alignment: .leading) {
                                             HStack(alignment: .firstTextBaseline, spacing: 6) {
-                                                Text(role.role).fontWeight(.semibold)
+                                                Label(role.role, systemImage: CrewRoleSymbol.name(for: role.role)).fontWeight(.semibold)
                                                 Spacer(minLength: 0)
                                                 Text(role.state).font(.system(size: typography.caption)).foregroundStyle(.secondary)
                                             }
@@ -412,7 +435,7 @@ struct CrewStatusPanel: View {
                             case .missing:
                                 Text("Waiting for the crew board.")
                             case .wiki:
-                                Text("This crew uses a wiki board.")
+                                Text("Waiting for the crew wiki board.")
                             case .invalid, nil:
                                 if model.message == nil { ProgressView().controlSize(.small) }
                             }

@@ -124,6 +124,8 @@ done < "$task_list" | sort -t "$(printf '\t')" -k1,1nr -k2,2 | cut -f2 | uniq > 
 while IFS= read -r task_item; do
     if [ "$task_item" = "$task_app/Contents/Helpers/herdr" ]; then
         task_sign --identifier "$task_helper_identifier" --preserve-metadata=entitlements,flags,runtime "$task_item"
+    elif [ "$task_item" = "$task_app/Contents/Helpers/herdr-crew-up" ]; then
+        task_sign --identifier dev.wooloo.herdr-crew-up --preserve-metadata=entitlements,flags,runtime "$task_item"
     elif [ "$task_item" = "$task_app/Contents/Helpers/herdr-crew" ]; then
         task_sign --identifier dev.wooloo.herdr-crew --preserve-metadata=entitlements,flags,runtime "$task_item"
     else

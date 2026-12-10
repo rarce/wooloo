@@ -4,6 +4,14 @@ import XCTest
 /// wooloo's arrangement of herdr-core terminals: the `wooloo` document, reconciliation with the
 /// terminals Core reports, pane trees and their layout.
 final class CoreStructureTests: XCTestCase {
+    func testCrewSymbolsRecognizePresetRolesAndExtraInstances() {
+        let roles = ["lead", "reviewer", "dev", "designer", "research", "custom"]
+        XCTAssertEqual(Set(roles.map { CrewRoleSymbol.name(for: $0) }).count, roles.count)
+        XCTAssertEqual(CrewRoleSymbol.name(for: "my-project-dev-a-2"), CrewRoleSymbol.name(for: "developer"))
+        XCTAssertEqual(CrewRoleSymbol.name(for: "my-project-research-b"), CrewRoleSymbol.name(for: "research"))
+        XCTAssertEqual(CrewRoleSymbol.name(for: "my-project-leader"), CrewRoleSymbol.name(for: "lead"))
+    }
+
     func testCrewRuntimeKeepsLaunchedVersionsExecutableAcrossBundleMovesAndUpdates() throws {
         let fm = FileManager.default
         let temp = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)

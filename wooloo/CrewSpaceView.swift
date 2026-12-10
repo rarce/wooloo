@@ -11,8 +11,11 @@ struct CrewSpace: Identifiable {
     func liveTerminals(crew: String) async throws -> [CoreTerminal] {
         try await BlockingWork.run {
             let records = try backend.connectedCrewSession().call("terminal.list",
-                ["labels": ["herdr.space": crew]], as: CoreListResult.self).terminals
-            return records.filter { !$0.address.contains("/") && $0.state == "live" && $0.labels["crew.tab"] != nil }
+                [:], as: CoreListResult.self).terminals
+            return records.filter { terminal in
+                (terminal.labels["crew.project"] ?? terminal.labels["herdr.space"]) == crew
+                    && !terminal.address.contains("/") && terminal.state == "live" && terminal.labels["crew.tab"] != nil
+            }
         }
     }
 
@@ -38,6 +41,7 @@ struct CrewSpaceView: View {
     @FocusState private var nameFocused: Bool
     @State private var selected: UUID?
     @State private var preview: CrewReply?
+    @State private var manualSetup = false
     @State private var skill: CrewReply.Skill?
     @State private var busy = false
     @State private var message: String?
@@ -84,6 +88,27 @@ struct CrewSpaceView: View {
                             }
                         }.padding().frame(maxWidth: .infinity, alignment: .leading)
                     }
+                } else if manifest.exists == false && !manualSetup {
+                    VStack(alignment: .leading, spacing: 12) {
+                        Label("Configure and start a crew", systemImage: "person.3").font(.headline)
+                        Text("Choose a workflow in the Herdr Crew setup assistant. Review the roles, agent and checkout settings before saving and starting sessions.")
+                        Grid(alignment: .leading, horizontalSpacing: 20, verticalSpacing: 8) {
+                            ForEach([("Solo", ["dev"]), ("Review", ["lead", "dev", "reviewer"]),
+                                     ("Parallel", ["lead", "dev-a", "dev-b", "reviewer"]),
+                                     ("Research", ["lead", "research-a", "research-b"])], id: \.0) { workflow, roles in
+                                GridRow {
+                                    Text(workflow).fontWeight(.medium)
+                                    HStack {
+                                        ForEach(roles, id: \.self) { role in
+                                            Label(role, systemImage: CrewRoleSymbol.name(for: role))
+                                        }
+                                    }.foregroundStyle(.secondary)
+                                }
+                            }
+                        }
+                        Spacer()
+                        Button("Define roles manually…") { manualSetup = true }
+                    }.padding().frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
                 } else {
                     HStack(spacing: 0) {
                         VStack(alignment: .leading, spacing: 0) {
@@ -95,6 +120,7 @@ struct CrewSpaceView: View {
                             List(selection: $selected) {
                                 ForEach(draft.roles) { role in
                                     HStack {
+                                        Image(systemName: CrewRoleSymbol.name(for: role.name)).accessibilityHidden(true)
                                         Text(role.name.isEmpty ? "Unnamed role" : role.name)
                                         Spacer()
                                         if draft.writer == role.id {
@@ -118,19 +144,35 @@ struct CrewSpaceView: View {
                         Divider()
                         ScrollView {
                             VStack(alignment: .leading, spacing: 12) {
-                                if !editable { Label("This crew is available for inspection only.", systemImage: "eye") }
+                                if let topology = manifest.topology {
+                                    Text([topology, manifest.memory.map { $0 + " memory" }].compactMap { $0 }.joined(separator: " · "))
+                                        .font(.subheadline.weight(.medium))
+                                }
+                                if !editable { Label("Edit this configuration in herdr-crew.", systemImage: "eye") }
                                 if let roleIndex {
                                     let role = draft.roles[roleIndex]
                                     Text("Role name").font(.headline)
-                                    TextField("Role name", text: field(\.name, id: role.id))
-                                        .focused($nameFocused).disabled(!editable)
+                                    if editable {
+                                        TextField("Role name", text: field(\.name, id: role.id)).focused($nameFocused)
+                                    } else { Label(role.name, systemImage: CrewRoleSymbol.name(for: role.name)).textSelection(.enabled) }
                                     if let facts = manifest.roles.first(where: { $0.name == role.original }) {
-                                        Text([facts.agent, facts.checkout].compactMap { $0 }.joined(separator: " · "))
+                                        Text([facts.agent, facts.model, facts.effort, facts.checkout].compactMap { $0 }.joined(separator: " · "))
                                             .font(.callout).foregroundStyle(.secondary).textSelection(.enabled)
                                     }
+                                    if manifest.topology == "Tree" {
+                                        let workers = manifest.workerNames(for: role.prompt)
+                                        if !workers.isEmpty {
+                                            Text("Native workers").font(.headline)
+                                            ForEach(workers, id: \.self) { name in
+                                                Label(name, systemImage: CrewRoleSymbol.name(for: name))
+                                            }
+                                        }
+                                    }
                                     Text("Instructions").font(.headline)
-                                    TextEditor(text: field(\.prompt, id: role.id)).font(.body)
-                                        .frame(minHeight: 84).border(.separator).disabled(!editable)
+                                    if editable {
+                                        TextEditor(text: field(\.prompt, id: role.id)).font(.body)
+                                            .frame(minHeight: 84).border(.separator)
+                                    } else { Text(role.prompt).textSelection(.enabled) }
                                     if draft.writer == role.id {
                                         Label("Updates the shared board", systemImage: "list.clipboard")
                                     } else if editable {
@@ -165,7 +207,7 @@ struct CrewSpaceView: View {
                 Spacer()
                 Button("Done") { discard(.close) }.keyboardShortcut(.cancelAction)
                 if connected && editable {
-                    if dirty || manifest?.exists == false {
+                    if dirty || (manifest?.exists == false && manualSetup) {
                         Button(manifest?.exists == false ? "Create Crew" : "Save Changes") { perform(.save) }
                             .buttonStyle(.borderedProminent)
                             .disabled(draft?.roles.isEmpty != false)
@@ -174,10 +216,15 @@ struct CrewSpaceView: View {
                         if preview?.preview != nil {
                             Button("Start or Recover") { perform(.start) }.buttonStyle(.borderedProminent)
                         }
-                    } else {
+                    } else if manifest?.exists == true {
                         Button("Crew Skill…") { perform(.skill) }
-                        Button("Preview startup…") { perform(.plan) }.buttonStyle(.borderedProminent)
+                        Button("Preview startup…") { perform(.plan) }
                     }
+                }
+                if connected, let manifest, !dirty, preview == nil, manifest.exists == true || !manualSetup {
+                    Button(manifest.exists == true ? "Bring crew up…" : "Open setup assistant…") {
+                        Task { await openUp() }
+                    }.buttonStyle(.borderedProminent)
                 }
             }.padding()
         }
@@ -280,6 +327,23 @@ struct CrewSpaceView: View {
         draft?.roles.swapAt(i, i + delta)
     }
 
+    @MainActor private func openUp() async {
+        guard connected, !busy else { return }
+        busy = true
+        defer { busy = false }
+        let generation = connectionGeneration
+        do {
+            let helper = Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/herdr-crew")
+            let address = try await space.backend.openCrewUp(root: space.root, space: space.id, helper: helper)
+            for _ in 0..<30 {
+                guard connected, generation == connectionGeneration else { return }
+                if focus(address) { dismiss(); return }
+                try await Task.sleep(for: .milliseconds(100))
+            }
+            message = "Crew setup is open in terminal " + address + "."
+        } catch { message = error.localizedDescription }
+    }
+
     private func perform(_ operation: CrewOperation) { Task { await run(operation) } }
 
     @MainActor private func run(_ operation: CrewOperation) async {
@@ -341,7 +405,9 @@ struct CrewRosterPanel: View {
                     } else {
                         ForEach(manifest.roles, id: \.name) { role in
                             HStack {
-                                Button(role.name) { manage(false, role.name) }.buttonStyle(.plain)
+                                Button { manage(false, role.name) } label: {
+                                    Label(role.name, systemImage: CrewRoleSymbol.name(for: role.name))
+                                }.buttonStyle(.plain)
                                 Spacer()
                                 if role.name == manifest.writer {
                                     Text("Board writer").font(.caption).foregroundStyle(.secondary)
@@ -366,7 +432,7 @@ struct CrewRosterPanel: View {
                         Button("Manage crew…") { manage(false, nil) }
                         if manifest.supported {
                             Button("Preview startup…") { manage(true, nil) }
-                        } else { Text("Available for inspection only.") }
+                        }
                     }
                 } else if problem == nil { ProgressView().controlSize(.small) }
                 if let problem {

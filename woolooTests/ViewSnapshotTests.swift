@@ -157,9 +157,15 @@ final class ViewSnapshotTests: XCTestCase {
         let space = CrewSpace(id: "example", label: "Example project", root: root, context: "local",
                               backend: CoreSessionBackend(target: .local(hc: "/unused", session: "snapshot")))
         for state in ["create", "roles", "inspect"] {
-            let roles = state == "create" ? [] : [["name": "lead", "agent": state == "inspect" ? "codex" : "claude",
-                                                    "prompt": "Coordinate the project and keep the board current.", "checkout": root]]
+            let names = state == "create" ? [] : state == "inspect" ? ["lead"] : ["lead", "dev-a", "dev-b", "reviewer"]
+            let roles = names.map { name in
+                ["name": name, "agent": state == "inspect" ? "codex" : "claude",
+                 "model": state == "inspect" ? "gpt-6.2-sol" : "sonnet",
+                 "prompt": "Coordinate the project and keep the board current.", "checkout": root]
+            }
             let payload: [String: Any] = ["version": 1, "root": root, "crew": "example", "writer": "lead",
+                                          "topology": state == "inspect" ? "Tree" : "Tabs", "memory": "JSON",
+                                          "workers": state == "inspect" ? ["dev", "reviewer"] : [],
                                           "roles": roles, "supported": state != "inspect", "exists": state != "create",
                                           "instances": [], "actions": [], "warnings": []]
             let reply = try JSONDecoder().decode(CrewReply.self, from: JSONSerialization.data(withJSONObject: payload))
