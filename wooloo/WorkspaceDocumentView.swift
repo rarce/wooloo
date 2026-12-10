@@ -103,6 +103,11 @@ struct WorkspaceDocument: Identifiable {
     /// True when the file could not be opened as UTF-8 text because it is binary.
     var isBinary = false
     var error: String?
+    var errorSource = WorkspaceDocumentErrorSource.load
+    /// The banner about `error` was closed. The error stays, so a failed reload is not retried.
+    var isErrorDismissed = false
+    /// Set when the last read found the file over the byte limit.
+    var oversizedFile: WorkspaceOversizedFile?
     var reveal: WorkspaceDocumentReveal? {
         didSet { if reveal != nil, markdownMode == .preview { markdownMode = .source } }
     }
@@ -254,9 +259,12 @@ struct WorkspaceDocumentView: View {
     @AppStorage("EditorIndentWidth") private var storedIndentWidth = 4
     @State private var showsGoToLine = false
     @State private var goToLineInput = ""
+    @State private var confirmsDiscard = false
     private var indentWidth: Int { min(max(storedIndentWidth, 1), 8) }
+    /// Editable and with text to work on.
+    private var showsTextControls: Bool { document.isEditable && !document.failedToOpen }
     private var showsSource: Bool {
-        document.isEditable && !document.isLoading &&
+        showsTextControls && !document.isLoading &&
         (!document.supportsPreview || document.markdownMode != .preview)
     }
 
@@ -292,7 +300,11 @@ struct WorkspaceDocumentView: View {
                 diskBanner(notice)
                 Divider()
             }
-            if document.isEditable && find.isVisible {
+            if let message = document.errorBannerMessage {
+                errorBanner(message)
+                Divider()
+            }
+            if showsTextControls && find.isVisible {
                 DocumentFindBar(model: find, allowsReplace: findTarget == .source,
                                 onReplace: replaceCurrentMatch, onReplaceAll: replaceAllMatches,
                                 onSelectAll: selectAllMatches, onClose: closeFind)
@@ -303,12 +315,8 @@ struct WorkspaceDocumentView: View {
                 ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if document.isBinary && document.kind == .file && !document.isUntitled {
                 binaryFileView
-            } else if let error = document.error, document.version == nil, !document.isUntitled {
-                Text(error)
-                    .font(.system(size: typography.emphasis))
-                    .foregroundStyle(theme.warning)
-                    .padding(16)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            } else if document.failedToOpen {
+                loadFailureView
             } else if document.kind == .file {
                 GeometryReader { geometry in
                     HStack(spacing: 0) {
@@ -449,7 +457,6 @@ struct WorkspaceDocumentView: View {
     }
 
     private var binaryFileView: some View {
-        let absolutePath = document.location.absolutePath(document.path)
         let defaultApp = Self.validatedLocalFilePath(for: document).flatMap(defaultAppName)
         return VStack(spacing: 12) {
             Image(systemName: document.icon)
@@ -471,18 +478,7 @@ struct WorkspaceDocumentView: View {
                         .multilineTextAlignment(.center)
                 }
                 HStack(spacing: 8) {
-                    if let defaultApp {
-                        Button("Open in \(defaultApp)", systemImage: "arrow.up.forward.app") {
-                            openInDefaultApp()
-                        }
-                        .buttonStyle(.borderedProminent)
-                        .accessibilityIdentifier("binary-open-default-app")
-                    }
-                    Button("Reveal in Finder", systemImage: "folder") {
-                        AppActions.reveal(absolutePath)
-                    }
-                    .buttonStyle(.bordered)
-                    .accessibilityIdentifier("binary-reveal-in-finder")
+                    localFileButtons(defaultApp: defaultApp, prominent: true, identifier: "binary")
                 }
                 .padding(.top, 4)
             } else {
@@ -496,15 +492,62 @@ struct WorkspaceDocumentView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
+    /// Open in the default application and Reveal in Finder, for a file on this Mac.
+    @ViewBuilder
+    private func localFileButtons(defaultApp: String?, prominent: Bool, identifier: String) -> some View {
+        if let defaultApp {
+            let open = Button("Open in \(defaultApp)", systemImage: "arrow.up.forward.app") { openInDefaultApp() }
+                .accessibilityIdentifier("\(identifier)-open-default-app")
+            if prominent { open.buttonStyle(.borderedProminent) } else { open.buttonStyle(.bordered) }
+        }
+        Button("Reveal in Finder", systemImage: "folder") {
+            AppActions.reveal(document.location.absolutePath(document.path))
+        }
+        .buttonStyle(.bordered)
+        .accessibilityIdentifier("\(identifier)-reveal-in-finder")
+    }
+
+    private var loadFailureView: some View {
+        let defaultApp = Self.validatedLocalFilePath(for: document).flatMap(defaultAppName)
+        // Another application is the way out of a file too large; anything else is worth retrying.
+        let opensFiles = document.kind == .file && document.location.isLocal
+        let opensElsewhere = opensFiles && document.oversizedFile != nil && defaultApp != nil
+        let actions = Group {
+            if opensFiles {
+                localFileButtons(defaultApp: defaultApp, prominent: opensElsewhere, identifier: "failed")
+            }
+            let retry = Button("Try Again", systemImage: "arrow.clockwise", action: onReload)
+                .accessibilityIdentifier("failed-try-again")
+            if opensElsewhere { retry.buttonStyle(.bordered) } else { retry.buttonStyle(.borderedProminent) }
+        }
+        return VStack(spacing: 12) {
+            Image(systemName: document.icon)
+                .font(.system(size: typography.metric(28), weight: .light))
+                .foregroundStyle(.secondary)
+                .accessibilityHidden(true)
+            Text(document.loadFailureHeadline)
+                .font(.system(size: typography.emphasis, weight: .medium))
+                .foregroundStyle(.primary)
+                .multilineTextAlignment(.center)
+            if let detail = document.loadFailureDetail {
+                Text(detail)
+                    .font(.system(size: typography.body))
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+                    .textSelection(.enabled)
+            }
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 8) { actions }.fixedSize()
+                VStack(spacing: 8) { actions }
+            }
+            .padding(.top, 4)
+        }
+        .padding(24)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
     private var fileContents: some View {
         VStack(spacing: 0) {
-            if let error = document.error {
-                Text(error)
-                    .font(.system(size: typography.body))
-                    .foregroundStyle(theme.warning)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(8)
-            }
             if document.isPDF, let pdf = document.pdf {
                 PDFPreviewView(model: pdf, focusRequest: document.focusRequest,
                                onFocus: { document.focusRequest = nil })
@@ -535,12 +578,10 @@ struct WorkspaceDocumentView: View {
             toolbarRow(compact: false)
             toolbarRow(compact: true)
             HStack(spacing: 8) {
-                if document.isEditable && !document.isLoading {
-                    structureBar.frame(minWidth: 24, maxWidth: .infinity)
-                } else { Spacer(minLength: 0) }
+                structureBar.frame(minWidth: showsOutlineButton ? 24 : 0, maxWidth: .infinity)
                 Menu {
                     toolbarControls(compact: true)
-                    if !document.isLoading && (document.isEditable || document.isPDF) {
+                    if !document.isLoading && (showsTextControls || document.isPDF) {
                         Button("Find in Document") { run(.find) }
                     }
                 } label: {
@@ -560,13 +601,11 @@ struct WorkspaceDocumentView: View {
 
     private func toolbarRow(compact: Bool) -> some View {
         HStack(spacing: 8) {
-            if document.isEditable && !document.isLoading {
-                structureBar
-                    .frame(minWidth: compact ? 24 : 80, maxWidth: .infinity)
-                    .layoutPriority(-1)
-            } else {
-                Spacer(minLength: 0)
-            }
+            // The ideal width is fixed, so a long path truncates instead of collapsing the controls.
+            structureBar
+                .frame(minWidth: showsOutlineButton ? (compact ? 24 : 80) : 0,
+                       idealWidth: showsOutlineButton ? (compact ? 24 : 120) : 0, maxWidth: .infinity)
+                .layoutPriority(-1)
             if compact {
                 toolbarControls(compact: true)
                     .pickerStyle(.menu)
@@ -574,7 +613,7 @@ struct WorkspaceDocumentView: View {
                 toolbarControls(compact: false)
                     .pickerStyle(.segmented)
             }
-            if !document.isLoading && (document.isEditable || document.isPDF) {
+            if !document.isLoading && (showsTextControls || document.isPDF) {
                 Button { run(.find) } label: { Image(systemName: "magnifyingglass") }
                     .buttonStyle(.plain)
                     .accessibilityLabel("Find in Document")
@@ -586,7 +625,7 @@ struct WorkspaceDocumentView: View {
 
     @ViewBuilder
     private func toolbarControls(compact: Bool) -> some View {
-        if document.isEditable && document.supportsPreview {
+        if showsTextControls && document.supportsPreview {
             Picker("View", selection: $document.markdownMode) {
                 ForEach(MarkdownDisplayMode.allCases) { mode in
                     Label(mode.rawValue, systemImage: mode.icon).tag(mode)
@@ -683,50 +722,21 @@ struct WorkspaceDocumentView: View {
               : "\(document.location.machineLabel) · \(document.location.workspaceLabel) · \(document.location.absolutePath(document.path))")
     }
 
-    private var documentFolder: String? {
-        guard !document.isUntitled else { return nil }
-        let folder = (document.path as NSString).deletingLastPathComponent
-        return folder.isEmpty || folder == "." ? nil : folder
-    }
+    private var showsOutlineButton: Bool { document.isEditable && !document.isLoading }
 
     private var structureBar: some View {
         HStack(spacing: 6) {
-            Button {
-                showsOutline.toggle()
-            } label: {
-                Image(systemName: "list.bullet.indent")
-                    .foregroundStyle(showsOutline ? theme.accent : .secondary)
-            }
-            .accessibilityLabel(showsOutline ? "Hide Outline" : "Show Outline")
-            .help("Show or hide the file outline")
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 6) {
-                    if let folder = documentFolder {
-                        Text(folder)
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1).fixedSize()
-                    }
-                    ForEach(structureChain) { symbol in
-                        if documentFolder != nil || symbol.id != structureChain.first?.id {
-                            Image(systemName: "chevron.right").font(.system(size: typography.tiny))
-                                .foregroundStyle(.tertiary)
-                        }
-                        Menu {
-                            Button("Go to \(symbol.name)") { navigateToSymbol(symbol) }
-                            if !symbol.children.isEmpty {
-                                Divider()
-                                ForEach(symbol.children) { child in
-                                    Button(child.name) { navigateToSymbol(child) }
-                                }
-                            }
-                        } label: {
-                            Text(symbol.name).lineLimit(1).fixedSize()
-                        }
-                        .help("Navigate within \(symbol.name)")
-                        .accessibilityIdentifier("editor.breadcrumb.\(symbol.name)")
-                    }
+            if showsOutlineButton {
+                Button {
+                    showsOutline.toggle()
+                } label: {
+                    Image(systemName: "list.bullet.indent")
+                        .foregroundStyle(showsOutline ? theme.accent : .secondary)
                 }
+                .accessibilityLabel(showsOutline ? "Hide Outline" : "Show Outline")
+                .help("Show or hide the file outline")
             }
+            breadcrumbs
         }
         .menuStyle(.borderlessButton)
         .menuIndicator(.hidden)
@@ -734,6 +744,71 @@ struct WorkspaceDocumentView: View {
         .font(.system(size: typography.secondary))
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Breadcrumbs")
+    }
+
+    /// Folder, file and symbols. As room runs out the folder truncates, then goes, and then the
+    /// symbols scroll, showing the innermost; the file name is the last to give way.
+    private var breadcrumbs: some View {
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 6) {
+                if let folder = document.breadcrumbFolder {
+                    folderName(folder).fixedSize()
+                    breadcrumbSeparator
+                }
+                fileName.fixedSize()
+                symbolCrumbs.fixedSize()
+            }
+            HStack(spacing: 6) {
+                if let folder = document.breadcrumbFolder {
+                    folderName(folder).frame(minWidth: typography.metric(32), idealWidth: typography.metric(32),
+                                             alignment: .leading)
+                    breadcrumbSeparator
+                }
+                fileName.fixedSize()
+                symbolCrumbs.fixedSize()
+            }
+            HStack(spacing: 6) {
+                fileName.layoutPriority(1)
+                ScrollView(.horizontal, showsIndicators: false) { symbolCrumbs }
+                    .defaultScrollAnchor(.trailing)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private func folderName(_ folder: String) -> some View {
+        Text(folder).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle).help(folder)
+    }
+
+    private var fileName: some View {
+        Text(document.title).lineLimit(1).truncationMode(.middle).help(document.displayPath)
+    }
+
+    private var breadcrumbSeparator: some View {
+        Image(systemName: "chevron.right").font(.system(size: typography.tiny))
+            .foregroundStyle(.tertiary)
+            .accessibilityHidden(true)
+    }
+
+    private var symbolCrumbs: some View {
+        HStack(spacing: 6) {
+            ForEach(structureChain) { symbol in
+                breadcrumbSeparator
+                Menu {
+                    Button("Go to \(symbol.name)") { navigateToSymbol(symbol) }
+                    if !symbol.children.isEmpty {
+                        Divider()
+                        ForEach(symbol.children) { child in
+                            Button(child.name) { navigateToSymbol(child) }
+                        }
+                    }
+                } label: {
+                    Text(symbol.name).lineLimit(1).fixedSize()
+                }
+                .help("Navigate within \(symbol.name)")
+                .accessibilityIdentifier("editor.breadcrumb.\(symbol.name)")
+            }
+        }
     }
 
     private var outlinePanel: some View {
@@ -815,6 +890,7 @@ struct WorkspaceDocumentView: View {
 
     private var documentStatus: String {
         if document.kind != .file { return document.kind == .commit ? "Commit diff" : "Git diff" }
+        if document.failedToOpen { return "Not opened" }
         if document.isImage { return "\(document.image?.contents.format ?? "Image") · Read only" }
         if document.isPDF { return "PDF · Read only" }
         if document.isBinary { return "Binary · Read only" }
@@ -838,12 +914,12 @@ struct WorkspaceDocumentView: View {
                 if !compact, selected > 0 { Text("\(selected) selected") }
                 if !compact, cursorPositions.count > 1 { Text("\(cursorPositions.count) cursors") }
             }
-            if !compact, document.isEditable {
+            if !compact, showsTextControls {
                 Text("UTF-8").help("Files are read and saved as UTF-8")
                 Text(document.metadata.lineEndings).help("Detected line endings; content is preserved")
             }
-            if !compact, !document.isReadOnly { syntaxPicker }
-            if compact, document.isEditable {
+            if !compact, !document.isReadOnly, !document.failedToOpen { syntaxPicker }
+            if compact, showsTextControls {
                 Menu {
                     Text("UTF-8 · \(document.metadata.lineEndings)")
                     if showsSource {
@@ -865,7 +941,7 @@ struct WorkspaceDocumentView: View {
                 .accessibilityLabel("Wrap Lines")
                 .accessibilityValue(wrapsLines ? "On" : "Off")
             }
-            if compact, !document.isReadOnly { syntaxPicker }
+            if compact, !document.isReadOnly, !document.failedToOpen { syntaxPicker }
         }
         .fixedSize(horizontal: true, vertical: false)
     }
@@ -1090,25 +1166,37 @@ struct WorkspaceDocumentView: View {
     }
 
     private func diskBanner(_ notice: String) -> some View {
-        HStack(spacing: 8) {
-            Image(systemName: "exclamationmark.triangle.fill")
-                .foregroundStyle(theme.warning)
-            Text(notice)
-                .lineLimit(2)
-                .frame(maxWidth: .infinity, alignment: .leading)
+        DocumentBanner(message: notice) {
             if case .changed = document.diskState {
                 Button("Compare", action: onCompareDisk)
+                    .buttonStyle(.borderedProminent)
                     .help("Compare a snapshot of your buffer with the file on disk")
-                Button("Reload", action: onReload)
+                Button("Discard Mine and Reload", role: .destructive) { confirmsDiscard = true }
                     .help("Read the file again, discarding your unsaved edits")
                 Button("Keep Mine", action: onKeepEdits)
                     .help("Keep your edits; saving overwrites the file on disk")
             }
         }
-        .font(.system(size: typography.body))
-        .padding(.horizontal, 12)
-        .padding(.vertical, 6)
-        .background(theme.warning.opacity(0.12))
+        .confirmationDialog("Discard your edits to \(document.title)?", isPresented: $confirmsDiscard,
+                            titleVisibility: .visible) {
+            Button("Discard Mine and Reload", role: .destructive, action: onReload)
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("The file is read again from disk, replacing your unsaved edits.")
+        }
+    }
+
+    private func errorBanner(_ message: String) -> some View {
+        DocumentBanner(message: message, onClose: { document.isErrorDismissed = true }) {
+            if let action = document.errorAction {
+                Button(action.title) {
+                    switch action {
+                    case .saveAgain: onSave()
+                    case .tryAgain: onReload()
+                    }
+                }
+            }
+        }
     }
 
     // MARK: Git annotations

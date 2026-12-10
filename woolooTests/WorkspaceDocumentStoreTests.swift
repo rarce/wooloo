@@ -1274,6 +1274,114 @@ final class WorkspaceDocumentStoreTests: XCTestCase {
         XCTAssertEqual(store.documents[0].text, "mine\n")
     }
 
+    // MARK: Failures
+
+    /// A size as the editor writes it, whose spacing depends on the system's formatter.
+    private func size(_ bytes: Int) -> String {
+        ByteCountFormatter.string(fromByteCount: Int64(bytes), countStyle: .file)
+    }
+
+    func testATooLargeFileNamesTheLimitAndItsSizeAndOpensOnceItFits() async throws {
+        try sandbox.write(["big.txt": String(repeating: "x", count: 2_300_000)], in: "repo")
+        let opened = await open("big.txt")
+        let document = try XCTUnwrap(opened)
+        XCTAssertTrue(document.failedToOpen)
+        XCTAssertEqual(document.oversizedFile, WorkspaceOversizedFile(bytes: 2_300_000))
+        XCTAssertEqual(document.loadFailureHeadline,
+                       "big.txt is larger than \(size(WorkspaceFiles.maximumFileBytes)), the most wooloo opens for editing.")
+        XCTAssertEqual(document.loadFailureDetail, "It is \(size(2_300_000)).")
+        XCTAssertNil(document.errorBannerMessage, "The failure view says it already")
+
+        try sandbox.write(["big.txt": "small now\n"], in: "repo")
+        store.revert(document.id)
+        XCTAssertTrue(store.documents[0].isLoading, "Try Again shows that it is reading")
+        await settle()
+        XCTAssertFalse(store.documents[0].failedToOpen)
+        XCTAssertNil(store.documents[0].oversizedFile)
+        XCTAssertEqual(store.documents[0].text, "small now\n")
+    }
+
+    func testLoadFailuresNameTheMachineAndTheNotebookLimit() {
+        let machine = HerdrMachineProfile(id: "m", label: "devbox", target: "dev.test", session: "default", enabled: true)
+        let remote = WorkspaceFileLocation(machine: machine, session: "default", workspaceID: "w",
+                                           workspaceLabel: "W", root: "/srv")
+        var notebook = WorkspaceDocument(location: remote, path: "work/model.ipynb", kind: .file)
+        notebook.isLoading = false
+        notebook.report("File is too large", from: .load)
+        notebook.oversizedFile = WorkspaceOversizedFile()
+        XCTAssertEqual(notebook.openByteLimit, NotebookDocument.maximumFileBytes)
+        XCTAssertEqual(notebook.loadFailureHeadline,
+                       "model.ipynb on devbox is larger than \(size(NotebookDocument.maximumFileBytes)), the most wooloo opens for editing.")
+        XCTAssertEqual(notebook.loadFailureDetail, "It cannot be opened in a local application.")
+
+        notebook.oversizedFile = nil
+        notebook.report("Permission denied", from: .load)
+        XCTAssertEqual(notebook.loadFailureHeadline, "model.ipynb could not be opened from devbox.")
+        XCTAssertEqual(notebook.loadFailureDetail, "Permission denied")
+    }
+
+    func testErrorBannersOfferWhatFitsTheirError() async throws {
+        let opened = await open("a.txt")
+        var document = try XCTUnwrap(opened)
+        XCTAssertNil(document.errorBannerMessage)
+        XCTAssertNil(document.errorAction)
+
+        document.report("Permission denied", from: .load)
+        XCTAssertEqual(document.errorBannerMessage, "a.txt was not reloaded: Permission denied")
+        XCTAssertEqual(document.errorAction, .tryAgain)
+
+        document.text = "mine\n"
+        XCTAssertNil(document.errorAction, "Reading again would drop the edits without asking")
+
+        document.report("Permission denied", from: .save)
+        XCTAssertEqual(document.errorBannerMessage, "a.txt was not saved: Permission denied")
+        XCTAssertEqual(document.errorAction, .saveAgain)
+
+        document.report(WorkspaceFileError.tooLargeMessage, from: .save)
+        XCTAssertEqual(document.errorBannerMessage,
+                       "a.txt was not saved: it is larger than \(size(WorkspaceFiles.maximumFileBytes)), the most wooloo saves.")
+
+        document.report(WorkspaceDocumentStore.changedAgainMessage, from: .changedAgain)
+        XCTAssertEqual(document.errorBannerMessage, WorkspaceDocumentStore.changedAgainMessage)
+        XCTAssertEqual(document.errorAction, .saveAgain)
+
+        document.isErrorDismissed = true
+        XCTAssertNil(document.errorBannerMessage)
+        XCTAssertNil(document.errorAction)
+        XCTAssertNotNil(document.error)
+        document.report("Permission denied", from: .save)
+        XCTAssertNotNil(document.errorBannerMessage, "A new error shows again")
+    }
+
+    func testAClosedReloadFailureIsNotRetriedByTheNextDiskCheck() async throws {
+        let opened = await open("a.txt")
+        let document = try XCTUnwrap(opened)
+        try sandbox.write(["a.txt": String(repeating: "x", count: 1_100_000)], in: "repo")
+        await checkDisk()
+        // A reload of a read file does not mark it loading, so settling does not wait for it.
+        await wait("The reload fails") { store.documents[0].error != nil }
+        XCTAssertEqual(store.documents[0].errorBannerMessage,
+                       "a.txt was not reloaded: it is now larger than \(size(WorkspaceFiles.maximumFileBytes)), the most wooloo opens for editing.")
+        XCTAssertEqual(store.documents[0].errorAction, .tryAgain)
+        XCTAssertEqual(store.documents[0].text, "one\n")
+        let request = store.documents[0].loadRequest
+
+        store.documents[0].isErrorDismissed = true
+        await checkDisk()
+        XCTAssertEqual(store.documents[0].loadRequest, request)
+        XCTAssertNil(store.documents[0].errorBannerMessage)
+        XCTAssertEqual(store.documents[0].id, document.id)
+    }
+
+    func testTheHeaderFolderIsOnlyThatOfAFileBelowTheRoot() {
+        XCTAssertNil(WorkspaceDocument(location: repo, path: "README.md", kind: .file).breadcrumbFolder)
+        XCTAssertEqual(WorkspaceDocument(location: repo, path: "a/b/c.swift", kind: .file).breadcrumbFolder, "a/b")
+        var draft = WorkspaceDocument(location: repo, path: "", kind: .file)
+        draft.untitledNumber = 1
+        XCTAssertNil(draft.breadcrumbFolder)
+        XCTAssertEqual(draft.title, "Untitled-1")
+    }
+
     // MARK: Reordering
 
     /// Tabs move to a gap of the shown Space's order, as Herdr's `tab.move` takes it; other

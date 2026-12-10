@@ -639,6 +639,12 @@ final class WorkspaceDocumentStore: ObservableObject {
                     return .text(try WorkspaceFiles.read(path, at: location))
                 }
             }
+            var oversizedBytes: Int?
+            if location.isLocal, case .failure(WorkspaceFileError.fileTooLarge) = result {
+                oversizedBytes = await WorkspaceFiles.blocking(at: location, priority: .userInitiated) {
+                    Self.localSize(path, at: location)
+                }
+            }
             loadsInFlight.remove(request)
             guard let index = documents.firstIndex(where: { $0.id == id && $0.loadRequest == request }) else { return }
             documents[index].isLoading = false
@@ -655,6 +661,7 @@ final class WorkspaceDocumentStore: ObservableObject {
                 documents[index].asksToOverwrite = false
                 documents[index].overwriteVersion = nil
                 documents[index].isBinary = false
+                documents[index].oversizedFile = nil
             }
             switch result {
             case .success(.pdf(let content)):
@@ -706,13 +713,22 @@ final class WorkspaceDocumentStore: ObservableObject {
                                                 userInfo: ["path": path])
             case .failure(WorkspaceFileError.binary) where kind == .file && !documents[index].isDirty:
                 documents[index].isBinary = true
-                documents[index].error = WorkspaceFileError.binary.localizedDescription
+                documents[index].oversizedFile = nil
+                documents[index].report(WorkspaceFileError.binary.localizedDescription, from: .load)
             case .failure(let failure):
                 documents[index].isBinary = false
-                documents[index].error = failure.localizedDescription
+                documents[index].oversizedFile = (failure as? WorkspaceFileError) == .fileTooLarge
+                    ? WorkspaceOversizedFile(bytes: oversizedBytes) : nil
+                documents[index].report(failure.localizedDescription, from: .load)
             }
         }
         return (request, task)
+    }
+
+    private nonisolated static func localSize(_ path: String, at location: WorkspaceFileLocation) -> Int? {
+        guard let url = try? WorkspaceFiles.localFileURL(path, root: location.root),
+              let attributes = try? FileManager.default.attributesOfItem(atPath: url.path) else { return nil }
+        return (attributes[.size] as? NSNumber)?.intValue
     }
 
     /// Saves a file with unsaved edits, or recreates one deleted on disk. A file changed on disk
@@ -738,6 +754,7 @@ final class WorkspaceDocumentStore: ObservableObject {
         let document = documents[index]
         let recreate = document.isDeletedOnDisk
         let access = connectionToken(document.location)
+        documents[index].error = nil
         documents[index].isSaving = true
         Task {
             let result = await WorkspaceFiles.blocking(at: document.location, priority: .userInitiated) {
@@ -784,7 +801,7 @@ final class WorkspaceDocumentStore: ObservableObject {
                     documents[currentIndex].version = current
                     documents[currentIndex].savedText = ""
                     documents[currentIndex].diskState = .current
-                    documents[currentIndex].error = failure.message
+                    documents[currentIndex].report(failure.message, from: .save)
                 case .present(let current) where current != version || recreate:
                     if recreate { keepAsUnsaved(currentIndex) }
                     documents[currentIndex].diskState = .changed(version: current)
@@ -792,12 +809,12 @@ final class WorkspaceDocumentStore: ObservableObject {
                     // would read as a missed click, so say why nothing was saved, as `overwrite` does.
                     documents[currentIndex].asksToOverwrite = !overwriting
                     documents[currentIndex].overwriteVersion = overwriting ? nil : current
-                    documents[currentIndex].error = overwriting ? Self.changedAgainMessage : nil
+                    documents[currentIndex].report(overwriting ? Self.changedAgainMessage : nil, from: .changedAgain)
                 case .missing:
                     documents[currentIndex].diskState = .deleted
-                    documents[currentIndex].error = failure.message
+                    documents[currentIndex].report(failure.message, from: .save)
                 default:
-                    documents[currentIndex].error = failure.message
+                    documents[currentIndex].report(failure.message, from: .save)
                 }
             }
         }
@@ -822,6 +839,7 @@ final class WorkspaceDocumentStore: ObservableObject {
               case .changed(let current) = documents[index].diskState else { return }
         documents[index].asksToOverwrite = false
         documents[index].overwriteVersion = nil
+        if documents[index].errorSource == .changedAgain { documents[index].error = nil }
         guard documents[index].isDirty else {
             load(id)
             return
@@ -840,7 +858,7 @@ final class WorkspaceDocumentStore: ObservableObject {
         documents[index].overwriteVersion = nil
         if case .changed(let current) = documents[index].diskState {
             if let asked, asked != current {
-                documents[index].error = Self.changedAgainMessage
+                documents[index].report(Self.changedAgainMessage, from: .changedAgain)
                 return
             }
             documents[index].version = current
@@ -858,11 +876,20 @@ final class WorkspaceDocumentStore: ObservableObject {
         documents[index].overwriteVersion = nil
     }
 
-    /// Reads the file again, discarding unsaved edits.
+    /// Reads the file again, discarding unsaved edits. Also Try Again after a failed read.
     func revert(_ id: String) {
         guard let index = documents.firstIndex(where: { $0.id == id }) else { return }
         documents[index].asksToOverwrite = false
         documents[index].overwriteVersion = nil
+        // The old error goes at once, so a second failure reads as a new one. A closed
+        // connection reads nothing, so it keeps what it shows.
+        if permitsBackgroundAccess(documents[index].location) {
+            if documents[index].version == nil && !documents[index].isUntitled {
+                documents[index].isLoading = true
+                documents[index].isBinary = false
+            }
+            documents[index].error = nil
+        }
         load(id)
     }
 
