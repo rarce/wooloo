@@ -957,6 +957,16 @@ final class HerdrStoreCoreTests: XCTestCase {
         XCTAssertFalse(core.connections.contains { $0.recordedFrames().contains { $0.kind == .data } })
     }
 
+    func testTerminalVisibilityFollowsLastVisibleWindow() {
+        let first = NSObject(), second = NSObject()
+        store.setTerminalPanelVisible(true, in: ObjectIdentifier(first))
+        store.setTerminalPanelVisible(true, in: ObjectIdentifier(second))
+        store.setTerminalPanelVisible(false, in: ObjectIdentifier(first))
+        XCTAssertTrue(store.isTerminalPanelVisible)
+        store.setTerminalPanelVisible(false, in: ObjectIdentifier(second))
+        XCTAssertFalse(store.isTerminalPanelVisible)
+    }
+
     func testHiddenTerminalReleasesFocusAndNeverWritesQueuedInput() async throws {
         await startTerminal()
         let (server, channel) = try XCTUnwrap(attachedServer())

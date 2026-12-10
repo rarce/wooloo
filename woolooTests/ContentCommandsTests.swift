@@ -67,6 +67,12 @@ final class ContentCommandsTests: XCTestCase {
         await waitUntil("panel shown without a surface") { herdr.isTerminalPanelVisible }
         XCTAssertNil(herdr.surfaceLayout, "No live surface: the panel shows the pane text")
         await waitUntil("panel measured without a surface") { herdr.surfaceCols < 400 }
+        window.showsSearchTab = true
+        documents.activeID = WorkspaceSearchModel.tabID
+        await waitUntil("Search hides the terminal") { !herdr.isTerminalPanelVisible }
+        documents.activeID = nil
+        await waitUntil("terminal returns after Search") { herdr.isTerminalPanelVisible }
+
     }
 
     func testHiddenSidebarTracksSpaceAndRootAndKeepsOtherWindowsIndependent() async throws {

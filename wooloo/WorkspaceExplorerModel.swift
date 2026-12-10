@@ -173,7 +173,29 @@ final class WorkspaceExplorerModel: ObservableObject {
     @Published var showsChanges = false
     @Published var modifiedOnly = false
     @Published var tree = WorkspaceExplorerTree()
-    @Published var operationError: String?
+    enum TransferOrigin {
+        case upload, drop
+        case paste(machine: HerdrMachineProfile?, cut: WorkspaceFileClipboard?)
+
+        var undoName: String {
+            switch self {
+            case .upload: "Upload"
+            case .drop: "Copy"
+            case .paste: "Paste"
+            }
+        }
+    }
+
+    struct TransferRetry {
+        let files: [String]
+        let folder: String
+        let location: WorkspaceFileLocation
+        let origin: TransferOrigin
+    }
+    private(set) var pendingTransferRetry: TransferRetry?
+    @Published var operationError: String? {
+        didSet { pendingTransferRetry = nil }
+    }
     /// Something that worked, but not as one might expect, such as a cut that only copied.
     @Published var notice: String?
     /// What a transfer between machines is doing, such as "Downloading…", while one runs: the
@@ -972,22 +994,7 @@ final class WorkspaceExplorerModel: ObservableObject {
                                        in location: WorkspaceFileLocation) -> Task<Void, Never>? {
         let used = clipboard
         let machine = sourceID == nil ? nil : used?.machine
-        let destination = location.isLocal ? "this Mac" : location.machineLabel
-        let items = Self.describe(sources)
-        return runTransfer(location, status: "Copying \(items) to \(destination)…", action: "copy \(items) to \(destination)") {
-            try await WorkspaceFiles.copyAcrossMachines(sources, from: machine, into: directory, at: location)
-        } completion: {
-            self.placePasted($0, in: location)
-            self.record("Paste", .created($0), at: location)
-            guard move else { return }
-            // Nothing is deleted on the other machine, and this is said once: the cut becomes a
-            // copy, unless something was copied meanwhile, which stays as it is.
-            if let used, self.clipboard == used {
-                self.clipboard = WorkspaceFileClipboard(machineID: used.machineID, paths: used.paths, isCut: false,
-                                                        changeCount: used.changeCount, machine: used.machine)
-            }
-            self.notice = "Copied to \(destination); the originals were kept."
-        }
+        return copyBatch(sources, into: directory, at: location, origin: .paste(machine: machine, cut: move ? used : nil))
     }
 
     /// Copies SSH items to a folder of this Mac chosen in a panel, and shows them in Finder.
@@ -1009,16 +1016,58 @@ final class WorkspaceExplorerModel: ObservableObject {
     /// Copies files and folders of this Mac, chosen in a panel, into `folder` of an SSH Space.
     @discardableResult
     func upload(into folder: String, in location: WorkspaceFileLocation) -> Task<Void, Never>? {
-        guard let machine = location.machine else { return nil }
-        let files = effects.chooseUploads(machine.label)
+        guard location.machine != nil else { return nil }
+        let files = effects.chooseUploads(location.machineLabel)
         guard !files.isEmpty else { return nil }
+        return copyBatch(files, into: folder, at: location, origin: .upload)
+    }
+
+    @discardableResult
+    func retryTransfer(_ retry: TransferRetry) -> Task<Void, Never> {
+        operationError = nil
+        return copyBatch(retry.files, into: retry.folder, at: retry.location, origin: retry.origin)
+    }
+
+    private func copyBatch(_ files: [String], into folder: String, at location: WorkspaceFileLocation,
+                           origin: TransferOrigin) -> Task<Void, Never> {
         let items = Self.describe(files)
-        return runTransfer(location, status: "Uploading \(items) to \(machine.label)…",
-                           action: "upload \(items) to \(machine.label)") {
-            try await WorkspaceFiles.blocking(at: location) { try WorkspaceFiles.importItems(files, into: folder, at: location) }
-        } completion: {
-            self.placePasted($0, in: location)
-            self.record("Upload", .created($0), at: location)
+        let destination = location.isLocal ? "this Mac" : location.machineLabel
+        let description = "\(items) to \(destination)"
+        let upload: Bool
+        if case .upload = origin { upload = true } else { upload = false }
+        let action = (upload ? "upload " : "copy ") + description
+        let status = (upload ? "Uploading " : "Copying ") + description + "…"
+        let source: HerdrMachineProfile?
+        if case .paste(let machine, _) = origin { source = machine } else { source = nil }
+        return runTransfer(location, status: status, action: action) { () -> ([String], String?) in
+            var copied: [String] = []
+            for file in files {
+                do {
+                    copied += try await WorkspaceFiles.copyAcrossMachines([file], from: source, into: folder, at: location)
+                } catch {
+                    return (copied, error.localizedDescription)
+                }
+            }
+            return (copied, nil)
+        } completion: { outcome in
+            let (copied, failure) = outcome
+            if !copied.isEmpty {
+                self.placePasted(copied, in: location)
+                self.record(origin.undoName, .created(copied), at: location)
+            }
+            if failure == nil, case .paste(_, let used?) = origin {
+                if self.clipboard == used {
+                    self.clipboard = WorkspaceFileClipboard(machineID: used.machineID, paths: used.paths, isCut: false,
+                                                            changeCount: used.changeCount, machine: used.machine)
+                }
+                self.notice = "Copied to \(destination); the originals were kept."
+            }
+            if let failure {
+                let progress = files.count > 1 ? "\(copied.count) of \(files.count) copied. " : ""
+                self.operationError = "Couldn't \(action): \(progress)\(failure)"
+                self.pendingTransferRetry = TransferRetry(files: Array(files.dropFirst(copied.count)), folder: folder,
+                                                         location: location, origin: origin)
+            }
         }
     }
 
@@ -1234,15 +1283,8 @@ final class WorkspaceExplorerModel: ObservableObject {
     func importFiles(_ paths: [String], into folder: String, in location: WorkspaceFileLocation) -> Task<Void, Never>? {
         guard !paths.isEmpty, dropAction(of: nil, into: folder, copy: true) != nil else { return nil }
         // An SSH machine takes a while: its transfer shows what it does.
-        if let machine = location.machine {
-            let items = Self.describe(paths)
-            return runTransfer(location, status: "Copying \(items) to \(machine.label)…",
-                               action: "copy \(items) to \(machine.label)") {
-                try await WorkspaceFiles.blocking(at: location) { try WorkspaceFiles.importItems(paths, into: folder, at: location) }
-            } completion: {
-                self.placePasted($0, in: location)
-                self.record("Copy", .created($0), at: location)
-            }
+        if location.machine != nil {
+            return copyBatch(paths, into: folder, at: location, origin: .drop)
         }
         return runOperation(location) { try WorkspaceFiles.importItems(paths, into: folder, at: location) } completion: {
             self.placePasted($0, in: location)

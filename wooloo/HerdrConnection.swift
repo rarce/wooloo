@@ -606,6 +606,14 @@ final class HerdrStore: ObservableObject {
     /// Tests use an isolated pasteboard, leaving the user's clipboard untouched.
     var clipboardPasteboard = NSPasteboard.general
 
+    private var visibleTerminalWindows: Set<ObjectIdentifier> = []
+
+    func setTerminalPanelVisible(_ visible: Bool, in window: ObjectIdentifier) {
+        if visible { visibleTerminalWindows.insert(window) } else { visibleTerminalWindows.remove(window) }
+        let anyVisible = !visibleTerminalWindows.isEmpty
+        if isTerminalPanelVisible != anyVisible { isTerminalPanelVisible = anyVisible }
+    }
+
     var isTerminalPanelVisible = true {
         didSet { surfaceStream?.setTerminalPanelVisible(isTerminalPanelVisible) }
     }

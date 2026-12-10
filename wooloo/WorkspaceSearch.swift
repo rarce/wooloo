@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 
 struct WorkspaceSearchOptions: Equatable {
@@ -60,7 +61,7 @@ enum WorkspaceSearch {
     static func search(_ options: WorkspaceSearchOptions, at location: WorkspaceFileLocation) throws -> WorkspaceSearchResult {
         let expression = try expression(for: options)
         let data = try WorkspaceFiles.shell(script(for: options), at: location, limit: 24_000_000)
-        return parse(data, expression: expression)
+        return parse(data, expression: expression, include: globs(options.include), exclude: globs(options.exclude))
     }
 
     // MARK: - Shell script
@@ -118,7 +119,7 @@ enum WorkspaceSearch {
 
         var grepFlags = ["-r", "--null"] + flags.filter { $0 != "-z" } + [options.regex ? "-E" : "-F", "--exclude-dir=.git"]
         grepFlags += include.map { "--include=" + ($0 as NSString).lastPathComponent }
-        grepFlags += exclude.map { "--exclude=" + ($0 as NSString).lastPathComponent }
+        grepFlags += exclude.filter { !$0.contains("/") }.map { "--exclude=" + ($0 as NSString).lastPathComponent }
 
         return """
         tmp=$(mktemp) || exit 3
@@ -131,6 +132,7 @@ enum WorkspaceSearch {
             status=$?
           fi
         else
+          echo WOOL_PLAIN_SEARCH
           grep \(grepFlags.map(q).joined(separator: " ")) -e \(pattern) . >"$tmp" 2>"$tmp.err"
           status=$?
         fi
@@ -142,20 +144,46 @@ enum WorkspaceSearch {
 
     // MARK: - Parsing
 
+    /// Match whole path components. A double star spans zero or more directories,
+    /// while fnmatch handles wildcards and character classes within a component.
+    private static func matchesGlob(_ pattern: String, path: String) -> Bool {
+        let parts = path.split(separator: "/")
+        guard pattern.contains("/") else { return fnmatch(pattern, String(parts.last ?? ""), 0) == 0 }
+        var positions: Set<Int> = [0]
+        for component in pattern.split(separator: "/") {
+            if component == "**", let first = positions.min() {
+                positions = Set(first...parts.count)
+            } else {
+                positions = Set(positions.compactMap { index in
+                    guard index < parts.count, fnmatch(String(component), String(parts[index]), 0) == 0 else { return nil }
+                    return index + 1
+                })
+            }
+        }
+        return positions.contains(parts.count)
+    }
+
+    private static func matches(in line: String, expression: NSRegularExpression) -> [NSTextCheckingResult] {
+        expression.matches(in: line, range: NSRange(line.startIndex..., in: line)).filter { $0.range.length > 0 }
+    }
+
     /// Parses `git grep -z` (path NUL line NUL text) and `grep --null` (path NUL line [:-] text).
-    static func parse(_ data: Data, expression: NSRegularExpression) -> WorkspaceSearchResult {
-        let text = String(decoding: data, as: UTF8.self)
-        var lines = text.split(separator: "\n", omittingEmptySubsequences: false)[...]
+    static func parse(_ data: Data, expression: NSRegularExpression, include: [String] = [], exclude: [String] = []) -> WorkspaceSearchResult {
+        var lines = data.split(separator: 10)[...]
+        var plain = false
         // The script prints the output line count first; skip anything SSH wrote before it.
         var total = 0
         while let first = lines.first {
             lines.removeFirst()
-            if let count = Int(first.trimmingCharacters(in: .whitespaces)) { total = count; break }
+            let header = String(decoding: first, as: UTF8.self)
+            if header == "WOOL_PLAIN_SEARCH" { plain = true }
+            if let count = Int(header.trimmingCharacters(in: .whitespaces)) { total = count; break }
         }
 
         var order: [String] = []
         var byPath: [String: [Int: String]] = [:]
-        for record in lines where record != "--" && !record.isEmpty {
+        for bytes in lines {
+            let record = String(decoding: bytes.last == 13 ? bytes.dropLast() : bytes, as: UTF8.self)
             guard let nul = record.firstIndex(of: "\0") else { continue }
             var path = String(record[..<nul])
             if path.hasPrefix("./") { path.removeFirst(2) }
@@ -170,13 +198,16 @@ enum WorkspaceSearch {
         var files: [WorkspaceSearchFile] = []
         var matchCount = 0
         for path in order {
+            if plain {
+                if !include.isEmpty && !include.contains(where: { matchesGlob($0, path: path) }) { continue }
+                if exclude.contains(where: { matchesGlob($0, path: path) }) { continue }
+            }
             guard let numbered = byPath[path] else { continue }
             var excerpts: [[WorkspaceSearchLine]] = []
             var fileMatches = 0
             for number in numbered.keys.sorted() {
                 let body = numbered[number] ?? ""
-                let ranges = expression.matches(in: body, range: NSRange(location: 0, length: (body as NSString).length))
-                    .map(\.range).filter { $0.length > 0 }
+                let ranges = matches(in: body, expression: expression).map(\.range)
                 fileMatches += ranges.count
                 let line = WorkspaceSearchLine(number: number, text: body, matches: ranges)
                 if let last = excerpts.last?.last, last.number == number - 1 {
@@ -221,32 +252,54 @@ enum WorkspaceSearch {
     @discardableResult
     @available(*, noasync, message: "Blocks its thread: call it inside WorkspaceFiles.blocking")
     static func replace(in path: String, options: WorkspaceSearchOptions, replacement: String,
-                        only target: WorkspaceSearchMatchRef? = nil,
+                        only target: WorkspaceSearchMatchRef? = nil, reviewed: WorkspaceSearchFile? = nil,
                         at location: WorkspaceFileLocation) throws -> Int {
         let expression = try expression(for: options)
         let contents = try WorkspaceFiles.read(path, at: location)
-        let text = contents.text as NSString
         let template = template(replacement, regex: options.regex)
-        var matches = expression.matches(in: contents.text, range: NSRange(location: 0, length: text.length))
-            .filter { $0.range.length > 0 }
-        if let target {
-            guard let lineRange = range(ofLine: target.line, in: text) else {
-                throw WorkspaceFileError.message("\(path) changed since the search; search again")
-            }
-            let onLine = matches.filter { NSLocationInRange($0.range.location, lineRange) }
-            guard target.occurrence < onLine.count else {
-                throw WorkspaceFileError.message("\(path) changed since the search; search again")
-            }
-            matches = [onLine[target.occurrence]]
+        let reviewedLines = reviewed.map { file in
+            Dictionary(uniqueKeysWithValues: file.excerpts.joined().filter { !$0.matches.isEmpty }.map { ($0.number, $0) })
         }
-        guard !matches.isEmpty else { return 0 }
-        let output = NSMutableString(string: contents.text)
-        for match in matches.reversed() {
-            let value = expression.replacementString(for: match, in: contents.text, offset: 0, template: template)
-            output.replaceCharacters(in: match.range, with: value)
+        var count = 0
+        var output = ""
+        // grep reports LF-delimited lines. Split on bytes so CRLF is preserved even
+        // though Swift treats it as a single Character.
+        let lines = contents.text.utf8.split(separator: 10, omittingEmptySubsequences: false)
+        for (index, bytes) in lines.enumerated() {
+            if index > 0 { output.append("\n") }
+            let cr = bytes.last == 13
+            let line = String(decoding: cr ? bytes.dropLast() : bytes, as: UTF8.self)
+            let expected = reviewedLines?[index + 1]
+            if (target == nil || target?.line == index + 1) && (reviewedLines == nil || expected != nil) {
+                var found = matches(in: line, expression: expression)
+                if let expected, expected.text != line || expected.matches != found.map(\.range) {
+                    throw changedSinceSearch(path)
+                }
+                if let target {
+                    guard found.indices.contains(target.occurrence) else { throw changedSinceSearch(path) }
+                    found = [found[target.occurrence]]
+                }
+                let edited = NSMutableString(string: line)
+                for match in found.reversed() {
+                    edited.replaceCharacters(in: match.range, with: expression.replacementString(
+                        for: match, in: line, offset: 0, template: template))
+                }
+                output += edited as String
+                count += found.count
+            } else {
+                output += line
+            }
+            if cr { output.append("\r") }
         }
-        _ = try WorkspaceFiles.save(output as String, path: path, expectedVersion: contents.version, at: location)
-        return matches.count
+        if target != nil && count == 0 { throw changedSinceSearch(path) }
+        if target == nil, let reviewed, count != reviewed.matchCount { throw changedSinceSearch(path) }
+        guard count > 0 else { return 0 }
+        _ = try WorkspaceFiles.save(output, path: path, expectedVersion: contents.version, at: location)
+        return count
+    }
+
+    private static func changedSinceSearch(_ path: String) -> WorkspaceFileError {
+        .message("\(path) changed since the search; search again")
     }
 
     /// UTF-16 range of a 1-based line, excluding its newline.
