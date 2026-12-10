@@ -162,8 +162,11 @@ final class CoreConnection: @unchecked Sendable {
         leftover = Data()
         do {
             while true {
-                while let frame = try decoder.next() { try handle(frame) }
-                let data = try transport.read()
+                // This thread lives until EOF. Drain each batch before blocking again.
+                try autoreleasepool {
+                    while let frame = try decoder.next() { try handle(frame) }
+                }
+                let data = try autoreleasepool { try transport.read() }
                 if data.isEmpty { break }
                 decoder.append(data)
             }

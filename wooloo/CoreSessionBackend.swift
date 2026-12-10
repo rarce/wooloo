@@ -715,10 +715,12 @@ final class CoreSessionWatcher: SessionWatcher, @unchecked Sendable {
             }, onClose: { subscriptionClosed.set(); changes.signal() })
         }
         _ = subscribed
-        let initialOrder = HerdrSnapshotOrder.next()
-        let initial = try backend.snapshot(on: connection)
-        backend.useObservedConnection(connection)
-        onChange(initial, initialOrder)
+        try autoreleasepool {
+            let initialOrder = HerdrSnapshotOrder.next()
+            let initial = try backend.snapshot(on: connection)
+            backend.useObservedConnection(connection)
+            onChange(initial, initialOrder)
+        }
         while true {
             _ = changes.wait(timeout: .now() + 5)
             if lock.withLock({ cancelled }) { return }
@@ -727,8 +729,10 @@ final class CoreSessionWatcher: SessionWatcher, @unchecked Sendable {
                 throw CoreProtocolError.timedOut("events.subscribe")
             }
             if pending.take() {
-                let order = HerdrSnapshotOrder.next()
-                onChange(try backend.snapshot(on: connection), order)
+                try autoreleasepool {
+                    let order = HerdrSnapshotOrder.next()
+                    onChange(try backend.snapshot(on: connection), order)
+                }
             }
         }
     }

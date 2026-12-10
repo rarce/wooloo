@@ -86,6 +86,22 @@ final class CoreConnectionTests: XCTestCase {
         XCTAssertEqual(core.callsTo("hello").first?.params["generation"] as? Int, 1)
     }
 
+    func testFrameFollowingHelloIsDeliveredBeforeAnotherRead() throws {
+        let core = FakeCore()
+        let frame = CoreFrame(channel: 7, kind: .data, payload: Data("ready".utf8))
+        core.handshakeFrames = [frame]
+        let connection = CoreConnection(transport: core.connect())
+        try connection.open()
+        defer { connection.close() }
+
+        let received = expectation(description: "received bytes buffered by handshake")
+        connection.route(channel: frame.channel, onData: { data in
+            XCTAssertEqual(data, frame.payload)
+            received.fulfill()
+        }, onClose: {})
+        wait(for: [received], timeout: 5)
+    }
+
     func testOldOrIncompleteCoresAreRefused() {
         let old = FakeCore()
         old.version = "0.1.18"
@@ -696,10 +712,12 @@ final class CoreConnectionTests: XCTestCase {
         let watcher = backend(core).makeWatcher()
         let first = expectation(description: "first")
         let second = expectation(description: "second")
-        let seen = Recorder()
+        let stopped = expectation(description: "watcher stopped")
+        let seen = SnapshotRecorder()
         let thread = Thread {
+            defer { stopped.fulfill() }
             try? watcher.run { snapshot, _ in
-                let count = seen.append(snapshot.tabs.map(\.tabID))
+                let count = seen.append(snapshot)
                 if count == 1 { first.fulfill() }
                 if count == 2 { second.fulfill() }
             }
@@ -712,7 +730,8 @@ final class CoreConnectionTests: XCTestCase {
         watching.emit(type: "created", terminal: "t2")
         wait(for: [second], timeout: 10)
         watcher.cancel()
-        XCTAssertEqual(seen.values, [["tab-t1"], ["tab-t1", "tab-t2"]])
+        wait(for: [stopped], timeout: 5)
+        XCTAssertEqual(seen.snapshots.map { $0.tabs.map(\.tabID) }, [["tab-t1"], ["tab-t1", "tab-t2"]])
     }
 
     func testClosingTheEventSubscriptionDisconnectsTheWatcher() throws {
@@ -735,6 +754,19 @@ final class CoreConnectionTests: XCTestCase {
         wait(for: [ended], timeout: 2)
         XCTAssertThrowsError(try session.connectedCrewSession())
         XCTAssertEqual(core.connections.count, 1)
+
+        let nextWatcher = session.makeWatcher()
+        let reconnected = expectation(description: "replacement watcher delivered its initial snapshot")
+        let stopped = expectation(description: "replacement watcher cancelled")
+        Thread {
+            defer { stopped.fulfill() }
+            try? nextWatcher.run { _, _ in reconnected.fulfill() }
+        }.start()
+        wait(for: [reconnected], timeout: 5)
+        XCTAssertNoThrow(try session.connectedCrewSession())
+        XCTAssertEqual(core.connections.count, 2)
+        nextWatcher.cancel()
+        wait(for: [stopped], timeout: 5)
     }
 
     // MARK: Shared herdr-app layout store
@@ -1185,10 +1217,17 @@ final class CoreConnectionTests: XCTestCase {
     }
 }
 
-private final class Recorder: @unchecked Sendable {
+private final class SnapshotRecorder: @unchecked Sendable {
     private let lock = NSLock()
-    private(set) var values: [[String]] = []
-    func append(_ value: [String]) -> Int { lock.withLock { values.append(value); return values.count } }
+    private var values: [HerdrSnapshot] = []
+    var snapshots: [HerdrSnapshot] { lock.withLock { values } }
+
+    func append(_ snapshot: HerdrSnapshot) -> Int {
+        lock.withLock {
+            values.append(snapshot)
+            return values.count
+        }
+    }
 }
 
 private extension Data {
