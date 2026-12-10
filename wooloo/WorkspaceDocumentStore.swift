@@ -640,7 +640,7 @@ final class WorkspaceDocumentStore: ObservableObject {
                 }
             }
             var oversizedBytes: Int?
-            if case .failure(WorkspaceFileError.fileTooLarge) = result {
+            if location.isLocal, case .failure(WorkspaceFileError.fileTooLarge) = result {
                 oversizedBytes = await WorkspaceFiles.blocking(at: location, priority: .userInitiated) {
                     Self.localSize(path, at: location)
                 }
@@ -726,7 +726,7 @@ final class WorkspaceDocumentStore: ObservableObject {
     }
 
     private nonisolated static func localSize(_ path: String, at location: WorkspaceFileLocation) -> Int? {
-        guard location.isLocal, let url = try? WorkspaceFiles.localFileURL(path, root: location.root),
+        guard let url = try? WorkspaceFiles.localFileURL(path, root: location.root),
               let attributes = try? FileManager.default.attributesOfItem(atPath: url.path) else { return nil }
         return (attributes[.size] as? NSNumber)?.intValue
     }

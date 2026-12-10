@@ -510,9 +510,10 @@ struct WorkspaceDocumentView: View {
     private var loadFailureView: some View {
         let defaultApp = Self.validatedLocalFilePath(for: document).flatMap(defaultAppName)
         // Another application is the way out of a file too large; anything else is worth retrying.
-        let opensElsewhere = document.oversizedFile != nil && defaultApp != nil
+        let opensFiles = document.kind == .file && document.location.isLocal
+        let opensElsewhere = opensFiles && document.oversizedFile != nil && defaultApp != nil
         let actions = Group {
-            if document.location.isLocal {
+            if opensFiles {
                 localFileButtons(defaultApp: defaultApp, prominent: opensElsewhere, identifier: "failed")
             }
             let retry = Button("Try Again", systemImage: "arrow.clockwise", action: onReload)
@@ -759,7 +760,8 @@ struct WorkspaceDocumentView: View {
             }
             HStack(spacing: 6) {
                 if let folder = document.breadcrumbFolder {
-                    folderName(folder).frame(minWidth: 32, idealWidth: 32, alignment: .leading)
+                    folderName(folder).frame(minWidth: typography.metric(32), idealWidth: typography.metric(32),
+                                             alignment: .leading)
                     breadcrumbSeparator
                 }
                 fileName.fixedSize()
@@ -1180,7 +1182,7 @@ struct WorkspaceDocumentView: View {
             Button("Discard Mine and Reload", role: .destructive, action: onReload)
             Button("Cancel", role: .cancel) {}
         } message: {
-            Text("Your unsaved edits will be lost, and the file read again from disk.")
+            Text("The file is read again from disk, replacing your unsaved edits.")
         }
     }
 
@@ -1190,7 +1192,6 @@ struct WorkspaceDocumentView: View {
                 Button(action.title) {
                     switch action {
                     case .saveAgain: onSave()
-                    case .compare: onCompareDisk()
                     case .tryAgain: onReload()
                     }
                 }

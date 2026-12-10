@@ -1276,6 +1276,11 @@ final class WorkspaceDocumentStoreTests: XCTestCase {
 
     // MARK: Failures
 
+    /// A size as the editor writes it, whose spacing depends on the system's formatter.
+    private func size(_ bytes: Int) -> String {
+        ByteCountFormatter.string(fromByteCount: Int64(bytes), countStyle: .file)
+    }
+
     func testATooLargeFileNamesTheLimitAndItsSizeAndOpensOnceItFits() async throws {
         try sandbox.write(["big.txt": String(repeating: "x", count: 2_300_000)], in: "repo")
         let opened = await open("big.txt")
@@ -1283,8 +1288,8 @@ final class WorkspaceDocumentStoreTests: XCTestCase {
         XCTAssertTrue(document.failedToOpen)
         XCTAssertEqual(document.oversizedFile, WorkspaceOversizedFile(bytes: 2_300_000))
         XCTAssertEqual(document.loadFailureHeadline,
-                       "big.txt is larger than 1 MB, the most wooloo opens for editing.")
-        XCTAssertEqual(document.loadFailureDetail, "It is 2.3 MB.")
+                       "big.txt is larger than \(size(WorkspaceFiles.maximumFileBytes)), the most wooloo opens for editing.")
+        XCTAssertEqual(document.loadFailureDetail, "It is \(size(2_300_000)).")
         XCTAssertNil(document.errorBannerMessage, "The failure view says it already")
 
         try sandbox.write(["big.txt": "small now\n"], in: "repo")
@@ -1305,9 +1310,8 @@ final class WorkspaceDocumentStoreTests: XCTestCase {
         notebook.report("File is too large", from: .load)
         notebook.oversizedFile = WorkspaceOversizedFile()
         XCTAssertEqual(notebook.openByteLimit, NotebookDocument.maximumFileBytes)
-        let limit = ByteCountFormatter.string(fromByteCount: Int64(NotebookDocument.maximumFileBytes), countStyle: .file)
         XCTAssertEqual(notebook.loadFailureHeadline,
-                       "model.ipynb on devbox is larger than \(limit), the most wooloo opens for editing.")
+                       "model.ipynb on devbox is larger than \(size(NotebookDocument.maximumFileBytes)), the most wooloo opens for editing.")
         XCTAssertEqual(notebook.loadFailureDetail, "It cannot be opened in a local application.")
 
         notebook.oversizedFile = nil
@@ -1335,11 +1339,11 @@ final class WorkspaceDocumentStoreTests: XCTestCase {
 
         document.report(WorkspaceFileError.tooLargeMessage, from: .save)
         XCTAssertEqual(document.errorBannerMessage,
-                       "a.txt was not saved: it is larger than 1 MB, the most wooloo saves.")
+                       "a.txt was not saved: it is larger than \(size(WorkspaceFiles.maximumFileBytes)), the most wooloo saves.")
 
         document.report(WorkspaceDocumentStore.changedAgainMessage, from: .changedAgain)
         XCTAssertEqual(document.errorBannerMessage, WorkspaceDocumentStore.changedAgainMessage)
-        XCTAssertEqual(document.errorAction, .compare)
+        XCTAssertEqual(document.errorAction, .saveAgain)
 
         document.isErrorDismissed = true
         XCTAssertNil(document.errorBannerMessage)
@@ -1355,7 +1359,7 @@ final class WorkspaceDocumentStoreTests: XCTestCase {
         try sandbox.write(["a.txt": String(repeating: "x", count: 1_100_000)], in: "repo")
         await checkDisk()
         XCTAssertEqual(store.documents[0].errorBannerMessage,
-                       "a.txt was not reloaded: it is now larger than 1 MB, the most wooloo opens for editing.")
+                       "a.txt was not reloaded: it is now larger than \(size(WorkspaceFiles.maximumFileBytes)), the most wooloo opens for editing.")
         XCTAssertEqual(store.documents[0].errorAction, .tryAgain)
         XCTAssertEqual(store.documents[0].text, "one\n")
         let request = store.documents[0].loadRequest

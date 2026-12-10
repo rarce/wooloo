@@ -17,13 +17,11 @@ struct WorkspaceOversizedFile: Equatable {
 /// The one thing an error banner offers to do about its error.
 enum DocumentErrorAction: Equatable {
     case saveAgain
-    case compare
     case tryAgain
 
     var title: String {
         switch self {
         case .saveAgain: return "Save Again"
-        case .compare: return "Compare"
         case .tryAgain: return "Try Again"
         }
     }
@@ -97,8 +95,8 @@ extension WorkspaceDocument {
     var errorAction: DocumentErrorAction? {
         guard errorBannerMessage != nil else { return nil }
         switch errorSource {
-        case .changedAgain: return isEditable && !isUntitled ? .compare : nil
-        case .save: return canSave && !isSaving ? .saveAgain : nil
+        // Saving again asks about the newer file; the disk banner already offers Compare.
+        case .changedAgain, .save: return canSave && !isSaving ? .saveAgain : nil
         // Reading again replaces unsaved edits; only the disk banner offers that, and it asks.
         case .load: return isDirty ? nil : .tryAgain
         }
@@ -129,7 +127,8 @@ struct DocumentBanner<Actions: View>: View {
             // Buttons beside the message, below it, or stacked, as the panel's width allows.
             ViewThatFits(in: .horizontal) {
                 HStack(spacing: 8) {
-                    text.frame(minWidth: 220, idealWidth: 220, maxWidth: .infinity, alignment: .leading)
+                    text.frame(minWidth: typography.metric(220), idealWidth: typography.metric(220),
+                               maxWidth: .infinity, alignment: .leading)
                     HStack(spacing: 8) { actions }.fixedSize()
                 }
                 VStack(alignment: .leading, spacing: 6) {
