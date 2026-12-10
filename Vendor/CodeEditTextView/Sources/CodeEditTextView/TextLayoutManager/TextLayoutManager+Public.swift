@@ -91,6 +91,16 @@ extension TextLayoutManager {
         return offset
     }
 
+    /// A wrapped line can change the heights used for the next arrow's hit test.
+    /// Only skip the reveal pass for a visible, current line that fits on one row.
+    func canRevealWithoutLayout(at offset: Int) -> Bool {
+        guard wrapLines else { return true }
+        guard !needsLayout, pendingTop == nil, pendingEditTop == nil,
+              let line = textLineForOffset(offset), visibleLineIds.contains(line.data.id),
+              !line.data.needsLayout(maxWidth: maxLineLayoutWidth) else { return false }
+        return line.data.lineFragments.first?.range.length == line.range.length
+    }
+
     /// Find a position for the character at a given offset.
     /// Returns the rect of the character at the given offset.
     /// The rect may represent more than one unicode unit, for instance if the offset is at the beginning of an
@@ -121,7 +131,7 @@ extension TextLayoutManager {
         // length of the character at the offset.
         let realRange = textStorage?.length == 0
         ? NSRange(location: offset, length: 0)
-        : (textStorage?.string as? NSString)?.rangeOfComposedCharacterSequence(at: offset)
+        : textStorage?.mutableString.rangeOfComposedCharacterSequence(at: offset)
         ?? NSRange(location: offset, length: 0)
 
         let minXPos = CTLineGetOffsetForStringIndex(

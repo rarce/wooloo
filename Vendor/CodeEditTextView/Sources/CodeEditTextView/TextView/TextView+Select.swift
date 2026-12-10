@@ -28,36 +28,40 @@ extension TextView {
     }
 
     override public func selectWord(_ sender: Any?) {
-        let newSelections = selectionManager.textSelections.compactMap { (textSelection) -> NSRange? in
-            guard textSelection.range.isEmpty,
-                  let char = textStorage.substring(
-                    from: NSRange(location: textSelection.range.location, length: 1)
-                  )?.first else {
-                return nil
-            }
-            let charSet = CharacterSet(charactersIn: String(char))
-            let characterSet: CharacterSet
-            if CharacterSet.alphanumerics.isSuperset(of: charSet) {
-                characterSet = .alphanumerics
-            } else if CharacterSet.whitespaces.isSuperset(of: charSet) {
-                characterSet = .whitespaces
-            } else if CharacterSet.newlines.isSuperset(of: charSet) {
-                characterSet = .newlines
-            } else if CharacterSet.punctuationCharacters.isSuperset(of: charSet) {
-                characterSet = .punctuationCharacters
-            } else {
-                return nil
-            }
-            guard let start = textStorage
-                .findPrecedingOccurrenceOfCharacter(in: characterSet.inverted, from: textSelection.range.location),
-                  let end = textStorage
-                .findNextOccurrenceOfCharacter(in: characterSet.inverted, from: textSelection.range.max) else {
-                return nil
-            }
-            return NSRange(start: start, end: end)
+        let text = textStorage.mutableString
+        guard text.length > 0 else { return }
+        let ranges = selectionManager.textSelections.map { selection in
+            selection.range.isEmpty ? wordSelection(at: min(selection.range.location, text.length - 1), in: text)
+                : selection.range
         }
-        selectionManager.setSelectedRanges(newSelections)
+        selectionManager.setSelectedRanges(ranges)
         unmarkTextIfNeeded()
         needsDisplay = true
+    }
+
+    func wordSelection(at offset: Int, in text: NSString) -> NSRange {
+        enum Kind { case word, space, symbol, newline }
+        func kind(_ range: NSRange) -> Kind {
+            let cluster = text.substring(with: range)
+            guard let scalar = cluster.unicodeScalars.first else { return .symbol }
+            if scalar == "_" || CharacterSet.alphanumerics.contains(scalar) { return .word }
+            if CharacterSet.newlines.contains(scalar) { return .newline }
+            return CharacterSet.whitespaces.contains(scalar) ? .space : .symbol
+        }
+
+        var range = text.rangeOfComposedCharacterSequence(at: offset)
+        let selectedKind = kind(range)
+        guard selectedKind != .newline else { return range }
+        while range.location > 0 {
+            let previous = text.rangeOfComposedCharacterSequence(at: range.location - 1)
+            guard kind(previous) == selectedKind else { break }
+            range = NSUnionRange(previous, range)
+        }
+        while NSMaxRange(range) < text.length {
+            let next = text.rangeOfComposedCharacterSequence(at: NSMaxRange(range))
+            guard kind(next) == selectedKind else { break }
+            range = NSUnionRange(range, next)
+        }
+        return range
     }
 }

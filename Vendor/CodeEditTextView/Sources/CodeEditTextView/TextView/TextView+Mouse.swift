@@ -21,7 +21,7 @@ extension TextView {
         case 1:
             handleSingleClick(event: event, offset: offset)
         case 2:
-            handleDoubleClick(event: event)
+            handleDoubleClick(event: event, offset: offset)
         case 3:
             handleTripleClick(event: event)
         default:
@@ -66,18 +66,32 @@ extension TextView {
             unmarkText()
             shiftClickExtendSelection(to: offset)
         } else {
+            mouseDragAnchor = convert(event.locationInWindow, from: nil)
             selectionManager.setSelectedRange(NSRange(location: offset, length: 0))
             unmarkTextIfNeeded()
         }
     }
 
-    fileprivate func handleDoubleClick(event: NSEvent) {
+    fileprivate func handleDoubleClick(event: NSEvent, offset: Int) {
         guard !event.modifierFlags.contains(.shift) else {
             super.mouseDown(with: event)
             return
         }
         unmarkText()
-        selectWord(nil)
+        let text = textStorage.mutableString
+        guard text.length > 0 else { return }
+        let point = convert(event.locationInWindow, from: nil)
+        var hit = min(offset, text.length - 1)
+        // On the trailing half of a glyph, hit testing returns the next insertion boundary.
+        if offset > 0 {
+            let previous = text.rangeOfComposedCharacterSequence(at: offset - 1)
+            if let rect = layoutManager.rectForOffset(previous.location), rect.standardized.contains(point) {
+                hit = previous.location
+            }
+        }
+        let word = wordSelection(at: hit, in: text)
+        selectionManager.setSelectedRange(word, anchor: word.location)
+        needsDisplay = true
     }
 
     fileprivate func handleTripleClick(event: NSEvent) {
@@ -114,7 +128,7 @@ extension TextView {
                 NSRange(
                     location: min(startPosition, endPosition),
                     length: max(startPosition, endPosition) - min(startPosition, endPosition)
-                )
+                ), anchor: startPosition
             )
             setNeedsDisplay()
             self.autoscroll(with: event)

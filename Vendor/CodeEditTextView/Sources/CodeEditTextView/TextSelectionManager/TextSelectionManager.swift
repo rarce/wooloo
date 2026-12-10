@@ -68,9 +68,14 @@ public class TextSelectionManager: NSObject {
     /// Set the selected ranges to a single range. Overrides any existing selections.
     /// - Parameter range: The range to set.
     public func setSelectedRange(_ range: NSRange) {
+        setSelectedRange(range, anchor: nil)
+    }
+
+    func setSelectedRange(_ range: NSRange, anchor: Int?) {
         textSelections.forEach { $0.view?.removeFromSuperview() }
         let selection = TextSelection(range: range)
-        selection.suggestedXPos = layoutManager?.rectForOffset(range.location)?.minX
+        selection.pivot = anchor
+        selection.suggestedXPos = layoutManager?.rectForOffset(activeOffset(for: selection))?.minX
         textSelections = [selection]
         if textView?.isFirstResponder ?? false {
             updateSelectionViews()

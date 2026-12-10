@@ -32,6 +32,15 @@ extension TextViewController {
                 newSelectedRanges.append(position.range)
             }
         }
+        // SwiftUI may echo the same binding on an unrelated view update. Recreating
+        // those selections discards the active end, wrap affinity and preferred column.
+        let current = textView.selectionManager.textSelections
+        if current.count == 1, newSelectedRanges.count == 1, current[0].range == newSelectedRanges[0] {
+            return
+        }
+        if current.count == newSelectedRanges.count, Set(current.map(\.range)) == Set(newSelectedRanges) {
+            return
+        }
         textView.selectionManager.setSelectedRanges(newSelectedRanges)
     }
 
