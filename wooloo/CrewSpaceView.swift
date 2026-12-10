@@ -53,8 +53,10 @@ struct CrewSpaceView: View {
             HStack {
                 Image(systemName: "person.3").font(.title2)
                 VStack(alignment: .leading) {
-                    Text(manifest?.exists == false ? "Set up crew" : "Manage crew").font(.title2.bold())
-                    Text(space.label).foregroundStyle(.secondary)
+                    Text(preview.map { $0.preview == nil ? "Startup result" : "Startup plan" }
+                         ?? (manifest?.exists == false ? "Set up crew" : "Manage crew"))
+                        .font(.title2.weight(.semibold))
+                    Text(space.label).foregroundStyle(.secondary).lineLimit(1)
                 }
                 Spacer()
                 if busy { ProgressView().controlSize(.small) }
@@ -66,12 +68,15 @@ struct CrewSpaceView: View {
                 if let preview {
                     ScrollView {
                         VStack(alignment: .leading, spacing: 10) {
-                            Text(preview.preview == nil ? "Startup result" : "Startup plan").font(.headline)
+                            if !preview.actions.isEmpty { Text("Role actions").font(.headline) }
                             ForEach(preview.actions, id: \.role) { action in
                                 HStack { Text(action.role); Spacer(); Text(action.action.capitalized).foregroundStyle(.secondary) }
                             }
+                            if preview.steps?.isEmpty == false { Text("Checkout steps").font(.headline) }
                             ForEach(preview.steps ?? [], id: \.self) { Text($0).font(.caption).textSelection(.enabled) }
+                            if !preview.warnings.isEmpty { Text("Warnings").font(.headline) }
                             ForEach(preview.warnings, id: \.self) { Text($0).foregroundStyle(.orange) }
+                            if !preview.instances.isEmpty { Text("Terminals").font(.headline) }
                             ForEach(preview.instances, id: \.address) { instance in
                                 Button("Open " + instance.role + " terminal", systemImage: "terminal") {
                                     if focus(instance.address) { dismiss() } else { message = "Terminal is unavailable. Preview again." }
@@ -79,10 +84,14 @@ struct CrewSpaceView: View {
                             }
                         }.padding().frame(maxWidth: .infinity, alignment: .leading)
                     }
-                    Button("Back to roles") { self.preview = nil }
                 } else {
                     HStack(spacing: 0) {
                         VStack(alignment: .leading, spacing: 0) {
+                            HStack {
+                                Text("Roles").font(.headline)
+                                Spacer()
+                                Text(draft.roles.count.formatted()).monospacedDigit()
+                            }.foregroundStyle(.secondary).padding(.horizontal, 12).padding(.vertical, 8)
                             List(selection: $selected) {
                                 ForEach(draft.roles) { role in
                                     HStack {
@@ -96,12 +105,13 @@ struct CrewSpaceView: View {
                             }.listStyle(.sidebar)
                             if editable {
                                 HStack {
-                                    Button("Add role", systemImage: "plus") { addRole() }
+                                    Button("Add role", systemImage: "plus") { addRole() }.help("Add role")
                                     Button("Remove definition", systemImage: "minus") { removeRole() }.disabled(roleIndex == nil)
+                                        .help("Remove this role from the crew definition")
                                     Spacer()
-                                    Button("Move up", systemImage: "chevron.up") { move(-1) }.disabled((roleIndex ?? 0) == 0)
+                                    Button("Move up", systemImage: "chevron.up") { move(-1) }.disabled((roleIndex ?? 0) == 0).help("Move role up")
                                     Button("Move down", systemImage: "chevron.down") { move(1) }
-                                        .disabled(roleIndex == nil || roleIndex == draft.roles.count - 1)
+                                        .disabled(roleIndex == nil || roleIndex == draft.roles.count - 1).help("Move role down")
                                 }.labelStyle(.iconOnly).buttonStyle(.borderless).padding(10)
                             }
                         }.frame(width: 200)
@@ -122,12 +132,14 @@ struct CrewSpaceView: View {
                                     TextEditor(text: field(\.prompt, id: role.id)).font(.body)
                                         .frame(minHeight: 84).border(.separator).disabled(!editable)
                                     if draft.writer == role.id {
-                                        Label("Board writer", systemImage: "pencil")
+                                        Label("Updates the shared board", systemImage: "list.clipboard")
                                     } else if editable {
                                         Button("Make board writer") { self.draft?.writer = role.id }
                                     }
+                                } else {
+                                    Text(draft.roles.isEmpty ? "Add a role to configure this crew." : "Select a role to view its instructions.")
+                                        .foregroundStyle(.secondary)
                                 }
-
                             }.padding().frame(maxWidth: .infinity, alignment: .leading)
                         }
                     }
@@ -143,6 +155,11 @@ struct CrewSpaceView: View {
             }
             Divider()
             HStack {
+                if preview != nil {
+                    Button("Back to roles", systemImage: "chevron.left") { preview = nil }
+                } else if dirty {
+                    Label("Unsaved changes", systemImage: "circle.fill").font(.caption)
+                }
                 Text(manifest?.root ?? space.root).textSelection(.enabled).font(.caption).lineLimit(1).truncationMode(.middle)
                     .foregroundStyle(.secondary).help(manifest?.root ?? space.root)
                 Spacer()
@@ -150,13 +167,16 @@ struct CrewSpaceView: View {
                 if connected && editable {
                     if dirty || manifest?.exists == false {
                         Button(manifest?.exists == false ? "Create Crew" : "Save Changes") { perform(.save) }
+                            .buttonStyle(.borderedProminent)
                             .disabled(draft?.roles.isEmpty != false)
                     } else if preview != nil {
                         Button("Refresh plan") { perform(.plan) }
-                        Button("Start or Recover") { perform(.start) }.disabled(preview?.preview == nil)
+                        if preview?.preview != nil {
+                            Button("Start or Recover") { perform(.start) }.buttonStyle(.borderedProminent)
+                        }
                     } else {
                         Button("Crew Skill…") { perform(.skill) }
-                        Button("Preview startup…") { perform(.plan) }
+                        Button("Preview startup…") { perform(.plan) }.buttonStyle(.borderedProminent)
                     }
                 }
             }.padding()
@@ -198,7 +218,6 @@ struct CrewSpaceView: View {
             skill = nil
             if online && manifest == nil && !busy { perform(.inspect) }
         }
-        .onChange(of: draft) { _, _ in preview = nil }
         .alert("Discard unsaved role changes?", isPresented: Binding(get: { confirmation != nil }, set: { if !$0 { confirmation = nil } }), presenting: confirmation) { action in
             Button("Cancel", role: .cancel) {}
             Button("Discard Changes", role: .destructive) {
@@ -253,7 +272,7 @@ struct CrewSpaceView: View {
         guard let i = roleIndex else { return }
         let removed = draft?.roles.remove(at: i)
         if draft?.writer == removed?.id { let next = draft?.roles.first?.id; draft?.writer = next }
-        selected = draft?.roles.first?.id
+        if let roles = draft?.roles { selected = roles.isEmpty ? nil : roles[min(i, roles.count - 1)].id }
     }
 
     private func move(_ delta: Int) {
@@ -277,11 +296,12 @@ struct CrewSpaceView: View {
                 skill = result.skill
                 preview = nil
             } else if operation == .inspect || operation == .save {
+                let selectedName = roleIndex.flatMap { draft?.roles[$0].name }
                 let newDraft = CrewDraft(reply: result)
                 draft = newDraft
                 saved = newDraft
                 manifest = result
-                selected = newDraft.roles.first?.id
+                selected = newDraft.roles.first { $0.name == selectedName }?.id ?? newDraft.roles.first?.id
                 preview = nil
             } else if result.revision != manifest?.revision {
                 preview = nil
@@ -324,7 +344,7 @@ struct CrewRosterPanel: View {
                                 Button(role.name) { manage(false, role.name) }.buttonStyle(.plain)
                                 Spacer()
                                 if role.name == manifest.writer {
-                                    Image(systemName: "pencil").accessibilityLabel("Board writer").help("Board writer")
+                                    Text("Board writer").font(.caption).foregroundStyle(.secondary)
                                 }
                                 let matches = terminals.filter { $0.labels["crew.tab"] == role.name }
                                 if !matches.isEmpty {

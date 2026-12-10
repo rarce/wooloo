@@ -249,6 +249,13 @@ struct CrewBoardView: View {
                         case .ready:
                             if let content = board.content {
                                 Text("Updated by \(board.writer ?? "") · \(content.updatedAt)").font(.caption)
+                                Divider()
+                                Text("Pending decisions").font(.headline)
+                                let owner = content.owner
+                                if owner.urgent.isEmpty && owner.beforeMain.isEmpty && owner.optional.isEmpty { Text("No pending decisions.") }
+                                items("Urgent", owner.urgent)
+                                items("Before main", owner.beforeMain)
+                                items("Optional", owner.optional)
                                 ForEach(content.sessions, id: \.role) { role in
                                     Divider()
                                     Text(role.role).font(.headline)
@@ -258,13 +265,6 @@ struct CrewBoardView: View {
                                     items("Next", role.next)
                                     if let note = role.note { Text(note).foregroundStyle(.secondary) }
                                 }
-                                Divider()
-                                Text("Pending decisions").font(.headline)
-                                let owner = content.owner
-                                if owner.urgent.isEmpty && owner.beforeMain.isEmpty && owner.optional.isEmpty { Text("No pending decisions.") }
-                                items("Urgent", owner.urgent)
-                                items("Before main", owner.beforeMain)
-                                items("Optional", owner.optional)
                                 if !content.recent.isEmpty {
                                     Divider()
                                     Text("Recent activity").font(.headline)
@@ -331,6 +331,7 @@ extension EnvironmentValues {
 
 struct CrewStatusPanel: View {
     @Environment(\.crewStatusHeight) private var maximumHeight
+    @Environment(\.woolooTheme) private var theme
     @ObservedObject var model: CrewBoardModel
     let space: CrewSpace?
     let unavailable: String
@@ -344,20 +345,31 @@ struct CrewStatusPanel: View {
         let current = space != nil && model.identity == key
         let expanded = disclosure[key] ?? (current && model.board?.state == .ready)
         VStack(alignment: .leading, spacing: 4) {
-            Button {
-                disclosure[key] = !expanded
-            } label: {
-                // Same section label as GITHUB and EXPLORER beside it.
-                HStack(spacing: 7) {
-                    Image(systemName: expanded ? "chevron.down" : "chevron.right")
-                        .font(.system(size: typography.tiny, weight: .semibold))
-                    Text("CREW STATUS").tracking(0.7)
+            HStack(spacing: 4) {
+                Button {
+                    disclosure[key] = !expanded
+                } label: {
+                    // Same section label as GITHUB and EXPLORER beside it.
+                    HStack(spacing: 7) {
+                        Image(systemName: expanded ? "chevron.down" : "chevron.right")
+                            .font(.system(size: typography.tiny, weight: .semibold))
+                        Text("CREW STATUS").tracking(0.7)
+                        if !expanded, current, let urgent = model.board?.content?.owner.urgent.count, urgent > 0 {
+                            Label(urgent.formatted(), systemImage: "exclamationmark.circle")
+                                .foregroundStyle(theme.warning)
+                                .accessibilityLabel("\(urgent) urgent decisions")
+                        }
+                    }
+                    .font(.system(size: typography.secondary, weight: .semibold))
+                    .foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .contentShape(Rectangle())
+                }.buttonStyle(.plain).accessibilityValue(expanded ? "Expanded" : "Collapsed")
+                if expanded, current, let state = model.board?.state, state != .noManifest {
+                    Button("Open crew board", systemImage: "arrow.up.left.and.arrow.down.right", action: board)
+                        .labelStyle(.iconOnly).buttonStyle(.borderless).help("Open crew board")
                 }
-                .font(.system(size: typography.secondary, weight: .semibold))
-                .foregroundStyle(.secondary)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .contentShape(Rectangle())
-            }.buttonStyle(.plain).accessibilityValue(expanded ? "Expanded" : "Collapsed")
+            }
             if expanded {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 4) {
@@ -372,12 +384,24 @@ struct CrewStatusPanel: View {
                             switch model.board?.state {
                             case .ready:
                                 if let content = model.board?.content {
-                                    if !content.owner.urgent.isEmpty {
-                                        Label("Urgent decisions: \(content.owner.urgent.count)", systemImage: "exclamationmark.circle")
+                                    if let decision = content.owner.urgent.first {
+                                        Button(action: board) {
+                                            VStack(alignment: .leading, spacing: 2) {
+                                                Label(content.owner.urgent.count == 1 ? "1 urgent decision" : "\(content.owner.urgent.count) urgent decisions",
+                                                      systemImage: "exclamationmark.circle")
+                                                    .fontWeight(.semibold).foregroundStyle(theme.warning)
+                                                Text(decision).lineLimit(2)
+                                            }
+                                        }.buttonStyle(.plain).help("Review pending decisions in the crew board")
+                                        Divider()
                                     }
                                     ForEach(Array(content.sessions.prefix(3).enumerated()), id: \.offset) { _, role in
                                         VStack(alignment: .leading) {
-                                            Text(role.role + " · " + role.state).bold()
+                                            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                                                Text(role.role).fontWeight(.semibold)
+                                                Spacer(minLength: 0)
+                                                Text(role.state).font(.system(size: typography.caption)).foregroundStyle(.secondary)
+                                            }
                                             Text(role.now).lineLimit(2)
                                         }.accessibilityElement(children: .combine)
                                     }
@@ -392,7 +416,9 @@ struct CrewStatusPanel: View {
                             case .invalid, nil:
                                 if model.message == nil { ProgressView().controlSize(.small) }
                             }
-                            if model.board?.state != .noManifest { Button("Open board…", action: board) }
+                            if let count = model.board?.content?.sessions.count, count > 3 {
+                                Button("View all \(count) roles", action: board).buttonStyle(.link)
+                            }
                         }
                     }.frame(maxWidth: .infinity, alignment: .leading)
                 }.frame(maxHeight: min(145, max(28, maximumHeight))).fixedSize(horizontal: false, vertical: true)
