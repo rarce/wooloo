@@ -146,7 +146,7 @@ final class EditorStructureTests: XCTestCase {
     }
 
     @MainActor
-    func testDocumentToolbarKeepsFilenameInTabsAndFitsNarrowPanels() async throws {
+    func testDocumentToolbarShowsFilenameAndFitsNarrowPanels() async throws {
         for width in [900, 360] {
             var document = WorkspaceDocument(location: WorkspaceFileLocation(machine: nil, session: "wooloo-ui-test",
                 workspaceID: "toolbar", workspaceLabel: "Toolbar", root: "/private/tmp"), path: "README.md", kind: .file)
@@ -174,7 +174,8 @@ final class EditorStructureTests: XCTestCase {
                 let recognition = VNRecognizeTextRequest()
                 try VNImageRequestHandler(cgImage: toolbar).perform([recognition])
                 let visible = (recognition.results ?? []).compactMap { $0.topCandidates(1).first?.string }.joined(separator: " ")
-                XCTAssertFalse(visible.contains("README"), "Filename belongs in the tab: \(visible)")
+                // In a narrow panel the controls leave too little room for the whole name.
+                if width == 900 { XCTAssertTrue(visible.contains("README"), "The header names the file: \(visible)") }
                 XCTAssertTrue(visible.contains("Save"), "Saving must stay accessible: \(visible)")
                 let png = try XCTUnwrap(bitmap.representation(using: .png, properties: [:]))
                 try png.write(to: URL(fileURLWithPath: "/private/tmp/wooloo-toolbar-\(width)-\(mode.rawValue).png"))
@@ -270,10 +271,8 @@ final class EditorStructureTests: XCTestCase {
                 recognition.usesLanguageCorrection = false
                 try VNImageRequestHandler(cgImage: breadcrumb).perform([recognition])
                 visible = (recognition.results ?? []).compactMap { $0.topCandidates(1).first?.string }.joined(separator: " ")
-            } while attempts < 20 && (visible.range(of: #"\bGreeter\b"#, options: .regularExpression) == nil
-                                      || visible.range(of: #"\bgreet\b"#, options: .regularExpression) == nil)
-            XCTAssertNotNil(visible.range(of: #"\bGreeter\b"#, options: .regularExpression), visible)
-            XCTAssertNotNil(visible.range(of: #"\bgreet\b"#, options: .regularExpression), visible)
+            } while attempts < 20 && !expected(in: visible, width: width)
+            XCTAssertTrue(expected(in: visible, width: width), visible)
             let png = try XCTUnwrap(bitmap.representation(using: .png, properties: [:]))
             let label = "\(width)-\(outline ? "outline" : "breadcrumbs")"
             try png.write(to: URL(fileURLWithPath: "/private/tmp/wooloo-structure-\(label).png"))
@@ -283,6 +282,12 @@ final class EditorStructureTests: XCTestCase {
             add(attachment)
             window.close()
         }
+    }
+
+    /// The file and the innermost symbol always show; a wide header has the outer symbol too.
+    private func expected(in visible: String, width: Int) -> Bool {
+        let words = width >= 900 ? ["Navigation", "Greeter", "greet"] : ["Navigation", "greet"]
+        return words.allSatisfy { visible.range(of: "\\b\($0)\\b", options: .regularExpression) != nil }
     }
 
     private final class Spy: TextViewCoordinator {
