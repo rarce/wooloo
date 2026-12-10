@@ -171,6 +171,18 @@ final class WorkspaceGitHubTests: XCTestCase {
         XCTAssertNil(model.repository)
     }
 
+    func testExpandedRefreshInvalidatesTheOtherTab() async {
+        let fixture = GitHubReadFixture()
+        let model = model(fixture)
+        await model.load(location(), kind: .prs)
+        await model.load(location(), kind: .issues)
+        await fixture.closeAll()
+        await model.load(location(), kind: .issues, refresh: true)
+        await model.load(location(), kind: .prs)
+        XCTAssertEqual(model.repository?.count(.prs), 0)
+        XCTAssertEqual(model.items, [])
+    }
+
     func testCollapsedRefreshInvalidatesBothListsOnlyForItsContext() async {
         let fixture = GitHubReadFixture()
         let model = model(fixture)

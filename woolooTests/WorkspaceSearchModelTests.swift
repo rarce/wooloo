@@ -130,10 +130,10 @@ final class WorkspaceSearchModelTests: XCTestCase {
         let other = try sandbox.repository("other", files: ["a.txt": "foo in B\n"])
         let started = expectation(description: "replace started")
         let gate = DispatchSemaphore(value: 0)
-        model.replaceFile = { path, options, replacement, target, location in
+        model.replaceFile = { path, options, replacement, target, file, location in
             started.fulfill()
             gate.wait()
-            return try WorkspaceSearch.replace(in: path, options: options, replacement: replacement, only: target, at: location)
+            return try WorkspaceSearch.replace(in: path, options: options, replacement: replacement, only: target, reviewed: file, at: location)
         }
         var modified: [WorkspaceFileLocation] = []
         model.didModifyFiles = { location, _ in modified.append(location) }

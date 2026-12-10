@@ -766,11 +766,12 @@ private struct DestinationContentView: View {
     }
 
     private var mainContent: some View {
-        VStack(spacing: 0) {
-            if herdr.isConnected || !documents.isEmpty {
-                let layout = commands.panelLayout
-                // A tab made active while it has a side panel shows there; the redirect follows.
-                let mainShows = commands.mainPanelContent.flatMap { layout.contains($0) ? nil : $0 } ?? .main
+        let layout = commands.panelLayout
+        let mainShows = commands.mainPanelContent.flatMap { layout.contains($0) ? nil : $0 } ?? .main
+        let hasPanels = herdr.isConnected || !documents.isEmpty
+        let terminalVisible = hasPanels && mainShows == .main
+        return VStack(spacing: 0) {
+            if hasPanels {
                 PanelLayoutView(layout: layout, mainShows: mainShows, drop: panelDrop,
                                 setRatio: { path, ratio in setPanelRatio(ratio, at: path) }) { panel, shows in
                     contentPanel(panel, shows: shows)
@@ -778,6 +779,14 @@ private struct DestinationContentView: View {
             } else {
                 connectionState
             }
+        }
+        .background {
+            Color.clear
+                .onChange(of: terminalVisible, initial: true) { _, visible in
+                    herdr.setTerminalPanelVisible(visible, in: ObjectIdentifier(window))
+                }
+                .onDisappear { herdr.setTerminalPanelVisible(false, in: ObjectIdentifier(window)) }
+                .id(ObjectIdentifier(herdr))
         }
     }
 
@@ -798,8 +807,7 @@ private struct DestinationContentView: View {
                     .onAppear { resizeSurface(to: geometry.size) }
                     .onChange(of: geometry.size) { _, size in resizeSurface(to: size) }
             }
-            .onAppear { herdr.isTerminalPanelVisible = true }
-            .onDisappear { herdr.isTerminalPanelVisible = false }
+            .id(ObjectIdentifier(herdr))
         case .search, .document:
             VStack(spacing: 0) {
                 if panel != .main {
@@ -1951,7 +1959,6 @@ private struct DestinationContentView: View {
                                  intent: .showTerminal, legacyContextID: herdr.machine != nil ? herdr.legacyContextID : nil,
                                  machine: herdr.machine)
         commands.focusPanel(.main)
-        herdr.isTerminalPanelVisible = true
     }
 
     private func showSelectedSpace() {

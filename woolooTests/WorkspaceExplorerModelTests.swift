@@ -1632,6 +1632,28 @@ final class WorkspaceExplorerModelTests: XCTestCase {
         XCTAssertTrue(model.operationError?.hasPrefix("Couldn't upload gone.txt to Box: ") == true, model.operationError ?? "")
     }
 
+    func testPartialUploadRecordsUndoAndRetriesOnlyRemainingItems() async throws {
+        let remote = try remoteSpace()
+        try sandbox.write(["one.txt": "first"], in: "elsewhere")
+        let first = sandbox.path("elsewhere/one.txt"), second = sandbox.path("elsewhere/two.txt")
+        model.effects.chooseUploads = { _ in [first, second] }
+        await model.upload(into: "", in: remote)?.value
+        XCTAssertTrue(model.operationError?.contains("1 of 2 copied") == true)
+        XCTAssertEqual(model.undoName(at: remote), "Upload")
+        let retry = try XCTUnwrap(model.pendingTransferRetry)
+        XCTAssertEqual(retry.files, [second])
+        try sandbox.write(["two.txt": "second"], in: "elsewhere")
+        await model.retryTransfer(retry).value
+        XCTAssertNil(model.operationError)
+        XCTAssertEqual(try sandbox.read("two.txt", in: "box"), "second")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: sandbox.path("box/one copy.txt")))
+        // Remote undo keeps the existing no-permanent-delete safeguard.
+        await model.undo(at: remote)?.value
+        XCTAssertTrue(model.operationError?.contains("no Trash") == true)
+        XCTAssertEqual(try sandbox.read("one.txt", in: "box"), "first")
+        XCTAssertEqual(try sandbox.read("two.txt", in: "box"), "second")
+    }
+
     func testDroppedFilesOnAMachineShowTheirActivity() async throws {
         let remote = try remoteSpace()
         try sandbox.write(["dropped.txt": "d\n"], in: "elsewhere")

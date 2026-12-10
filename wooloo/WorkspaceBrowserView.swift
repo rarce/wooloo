@@ -148,7 +148,10 @@ struct WorkspaceBrowserView: View {
         .alert("Operation failed", isPresented: Binding(
             get: { model.operationError != nil }, set: { if !$0 { model.operationError = nil } }
         )) {
-            Button("OK") { model.operationError = nil }
+            if let retry = model.pendingTransferRetry, retry.location == location {
+                Button("Retry remaining items") { model.retryTransfer(retry) }
+            }
+            Button("OK", role: .cancel) { model.operationError = nil }
         } message: {
             Text(model.operationError ?? "")
         }

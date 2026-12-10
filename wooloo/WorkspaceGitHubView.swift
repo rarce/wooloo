@@ -217,12 +217,14 @@ final class WorkspaceGitHubModel: ObservableObject {
             repositories[key] = repo
             repository = repo
             unavailableReason = nil
-            if refresh && !includeItems {
-                // Totals refreshed without lists: fetch both lists again on expansion.
-                cache = cache.filter { !$0.key.hasPrefix(key + "|") }
-            }
             let cacheKey = key + "|" + repo.url + "|" + kind.rawValue
             items = cache[cacheKey]
+            if refresh {
+                // Keep the visible rows for error recovery, but re-read both
+                // lists before reusing them with the newly fetched totals.
+                cache = cache.filter { !$0.key.hasPrefix(key + "|") }
+                if !includeItems { items = nil }
+            }
             guard includeItems else { return }
             if kind == .issues, !repo.hasIssuesEnabled { items = []; return }
             let entries = try await loadItems(location, kind, repo)

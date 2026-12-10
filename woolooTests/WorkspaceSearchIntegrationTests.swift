@@ -52,6 +52,39 @@ final class WorkspaceSearchIntegrationTests: XCTestCase {
         XCTAssertEqual(try search("foo", in: sandbox.location("plain")), ["src/a.swift": 1])
     }
 
+    func testPlainFolderFiltersUseWholePathsForIncludeAndExclude() throws {
+        try sandbox.write(["plain/src/a.swift": "TODO", "plain/src/nested/b.swift": "TODO",
+                           "plain/src/generated/b.swift": "TODO", "plain/other/a.swift": "TODO"], in: ".")
+        let result = try search("TODO", in: sandbox.location("plain")) {
+            $0.include = "src/**/*.swift"
+            $0.exclude = "src/generated/**/*.swift"
+        }
+        XCTAssertEqual(result, ["src/a.swift": 1, "src/nested/b.swift": 1])
+    }
+
+    func testAnchoredReplaceNextAndAllUsePreviewLinesAndPreserveCRLF() throws {
+        let path = "anchors.txt"
+        try sandbox.write([path: "TODO α\r\nTODO β\r\n"], in: "repo")
+        var options = WorkspaceSearchOptions(query: "^TODO (.+)$")
+        options.regex = true
+        func preview() throws -> WorkspaceSearchFile {
+            try XCTUnwrap(WorkspaceSearch.search(options, at: repo).files.first { $0.path == path })
+        }
+        let first = try preview()
+        XCTAssertEqual(first.matchCount, 2)
+        XCTAssertEqual(try WorkspaceSearch.replace(in: path, options: options, replacement: "DONE $1",
+                                                    only: .init(path: path, line: 2, occurrence: 0),
+                                                    reviewed: first, at: repo), 1)
+        XCTAssertEqual(try sandbox.read(path, in: "repo"), "TODO α\r\nDONE β\r\n")
+        let second = try preview()
+        try sandbox.write([path: "TODO α\r\nDONE β\r\nTODO added later"], in: "repo")
+        XCTAssertEqual(try WorkspaceSearch.replace(in: path, options: options, replacement: "DONE $1",
+                                                    reviewed: second, at: repo), 1)
+        XCTAssertEqual(try sandbox.read(path, in: "repo"), "DONE α\r\nDONE β\r\nTODO added later")
+        XCTAssertThrowsError(try WorkspaceSearch.replace(in: path, options: options, replacement: "old",
+                                                        reviewed: first, at: repo))
+    }
+
     /// The query reaches the shell script; it must be searched for, never run.
     func testQueryIsNeverExecuted() throws {
         let marker = sandbox.path("pwned")

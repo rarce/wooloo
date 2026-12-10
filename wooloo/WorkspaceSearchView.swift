@@ -33,8 +33,8 @@ final class WorkspaceSearchModel: ObservableObject {
             try WorkspaceSearch.search(options, at: location)
         }
     }
-    var replaceFile: @Sendable (String, WorkspaceSearchOptions, String, WorkspaceSearchMatchRef?, WorkspaceFileLocation) throws -> Int = {
-        try WorkspaceSearch.replace(in: $0, options: $1, replacement: $2, only: $3, at: $4)
+    var replaceFile: @Sendable (String, WorkspaceSearchOptions, String, WorkspaceSearchMatchRef?, WorkspaceSearchFile, WorkspaceFileLocation) throws -> Int = {
+        try WorkspaceSearch.replace(in: $0, options: $1, replacement: $2, only: $3, reviewed: $4, at: $5)
     }
 
     private struct RequestKey: Equatable {
@@ -153,16 +153,18 @@ final class WorkspaceSearchModel: ObservableObject {
         let originGeneration = generation
         let replaceFile = replaceFile
         let skipped = paths.filter { hasUnsavedEdits(location, $0) }
-        let writable = paths.filter { !skipped.contains($0) }
+        let writablePaths = Set(paths).subtracting(skipped)
+        let writable = result?.files.filter { writablePaths.contains($0.path) } ?? []
         isReplacing = true
         Task {
             guard let outcome = try? await WorkspaceFiles.blocking(at: location, priority: .userInitiated, { () -> (count: Int, files: [String], failures: [String]) in
                 var count = 0
                 var files: [String] = []
                 var failures: [String] = []
-                for path in writable {
+                for file in writable {
+                    let path = file.path
                     do {
-                        let replaced = try replaceFile(path, options, replacement, target, location)
+                        let replaced = try replaceFile(path, options, replacement, target, file, location)
                         if replaced > 0 { count += replaced; files.append(path) }
                     } catch {
                         failures.append("\(path): \(error.localizedDescription)")
