@@ -452,6 +452,8 @@ struct PanelTabStrip: View {
     let tabs: [PanelTab]
     @Binding var selection: String
 
+    var prefersTitles = false
+
     private func width(_ tab: PanelTab) -> CGFloat {
         let font = NSFont.systemFont(ofSize: typography.secondary, weight: .semibold)
         return ceil((tab.displayTitle as NSString).size(withAttributes: [.font: font]).width) + 38
@@ -488,8 +490,10 @@ struct PanelTabStrip: View {
 
     var body: some View {
         GeometryReader { geometry in
-            let visible = visibleTabs(in: geometry.size.width)
-            let compact = isCompact(in: geometry.size.width)
+            let titleOnly = prefersTitles && tabs.reduce(0, { $0 + width($1) }) > geometry.size.width
+                && tabs.reduce(0, { $0 + width($1) - 24 }) <= geometry.size.width
+            let visible = titleOnly ? tabs : visibleTabs(in: geometry.size.width)
+            let compact = !titleOnly && isCompact(in: geometry.size.width)
             HStack(spacing: 0) {
                 ForEach(visible) { tab in
                     let iconOnly = compact && selection != tab.id
@@ -502,13 +506,15 @@ struct PanelTabStrip: View {
                                         Text(count.formatted()).font(.system(size: typography.caption)).monospacedDigit()
                                     }
                                 }
+                            } else if titleOnly {
+                                Text(tab.displayTitle)
                             } else {
                                 Label(tab.displayTitle, systemImage: tab.icon)
                             }
                         }
                             .font(.system(size: typography.secondary, weight: selection == tab.id ? .semibold : .regular))
                             .foregroundStyle(selection == tab.id ? Color.primary : .secondary)
-                            .frame(width: iconOnly ? compactWidth(tab) : width(tab), height: typography.metric(32))
+                            .frame(width: iconOnly ? compactWidth(tab) : width(tab) - (titleOnly ? 24 : 0), height: typography.metric(32))
                             .background(selection == tab.id ? theme.barBackground : .clear)
                             .overlay(alignment: .bottom) {
                                 if selection == tab.id { theme.accent.frame(height: 1) }

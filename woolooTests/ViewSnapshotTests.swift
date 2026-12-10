@@ -620,7 +620,8 @@ final class ViewSnapshotTests: XCTestCase {
         let createdAt = Date().addingTimeInterval(-7_200)
         for (tab, width) in [("issues", 244.0), ("prs", 200.0)] {
             let model = WorkspaceGitHubModel(loadRepository: { _ in
-                WorkspaceGitHubRepository(nameWithOwner: "rarce/wooloo", url: "https://github.com/rarce/wooloo", hasIssuesEnabled: true)
+                WorkspaceGitHubRepository(nameWithOwner: "rarce/wooloo", url: "https://github.com/rarce/wooloo", hasIssuesEnabled: true,
+                                          issues: .init(totalCount: 2), pullRequests: .init(totalCount: 2))
             }, loadItems: { _, kind, _ in
                 if kind == .issues {
                     return [
