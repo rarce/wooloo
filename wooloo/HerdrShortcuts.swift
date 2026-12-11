@@ -272,6 +272,8 @@ struct HerdrMenuShortcuts {
         if let menu { add(menu) }
     }
 
+    /// Items without ⌘, ⌃ or ⌥ are skipped: wooloo binds such keys only after the prefix. AppKit
+    /// can also drop the Globe flag from an item, as with Dictation, leaving a bare letter.
     @MainActor
     private mutating func add(_ menu: NSMenu) {
         for item in menu.items {
@@ -279,7 +281,7 @@ struct HerdrMenuShortcuts {
                 add(submenu)
             } else if !item.isHidden || item.allowsKeyEquivalentWhenHidden,
                       let chord = HerdrKeyChord(menuKey: item.keyEquivalent, mask: item.keyEquivalentModifierMask)?.canonical,
-                      titles[chord] == nil {
+                      chord.hasCommandModifier, titles[chord] == nil {
                 titles[chord] = item.title
             }
         }
@@ -518,12 +520,14 @@ struct HerdrShortcutRecording {
             awaitsPrefixedKey = true
             return .prefixed
         }
-        if let refused = refusal(candidates, keys) { return refused }
-        let binding = (awaitsPrefixedKey || !chord.hasCommandModifier ? "prefix+" : "") + keys
+        // After the prefix the menus never see the key, so only a binding on its own can clash.
+        let prefixed = awaitsPrefixedKey || !chord.hasCommandModifier
+        if !prefixed, let refused = refusal(candidates, keys) { return refused }
+        let binding = (prefixed ? "prefix+" : "") + keys
         guard action == "switch_tab" else { return .recorded(binding) }
         guard chord.key.count == 1, "123456789".contains(chord.key) else { return .refused("Press a digit from 1 to 9.") }
         // On its own, the shortcut takes all nine digits.
-        if !binding.hasPrefix("prefix+") {
+        if !prefixed {
             for number in 1...9 {
                 let digit = HerdrKeyChord(key: String(number), modifiers: chord.modifiers)
                 if let refused = refusal([digit], String(keys.dropLast()) + String(number)) { return refused }

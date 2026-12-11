@@ -166,7 +166,7 @@ final class HerdrShortcutsTests: XCTestCase {
         let quit = HerdrShortcutRecording.Step.refused("⌘Q is “Quit wooloo” in wooloo’s menu.")
         XCTAssertEqual(record(key("q", .command), menu: menu), quit)
         XCTAssertEqual(record(key("q", .command), for: "prefix", menu: menu), quit)
-        XCTAssertEqual(record(prefixKey, key("q", .command), menu: menu), quit)
+        XCTAssertEqual(record(prefixKey, key("q", .command), menu: menu), .recorded("prefix+cmd+q"))
         XCTAssertEqual(record(key("W", [.command, .shift]), menu: menu),
                        .refused("⇧⌘W is “Close Window” in wooloo’s menu."))
         XCTAssertEqual(record(key("Z", [.command, .shift]), menu: menu),
@@ -181,7 +181,11 @@ final class HerdrShortcutsTests: XCTestCase {
                        .recorded("prefix+cmd+1..9"))
         XCTAssertEqual(record(key("k", .command), menu: menu), .recorded("cmd+k"))
         XCTAssertEqual(record(key("q"), menu: menu), .recorded("prefix+q"))
-        XCTAssertEqual(record(key("d"), menu: menu), .recorded("prefix+d"), "A Globe-key shortcut is not ⌘D or d")
+        // AppKit may or may not keep the Globe flag on the fixture's Dictation item.
+        XCTAssertEqual(record(key("d"), menu: menu), .recorded("prefix+d"), "A Globe-key shortcut is not d")
+        XCTAssertEqual(record(key("d", .command), menu: menu), .recorded("cmd+d"))
+        XCTAssertEqual(HerdrShortcutMap.problems(prefix: "ctrl+a", bindings: ["zoom": ["d"]], menu: menu)["zoom"],
+                       "“d” would take over typing. Start it with prefix+.")
     }
 
     /// The menus the running app actually has, which the settings screen reads.
