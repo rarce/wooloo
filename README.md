@@ -21,7 +21,7 @@ wooloo is an independent project, not affiliated with or endorsed by Herdr, Anth
 
 ### Agents and sessions
 
-- Spaces, tabs and split panes follow Herdr's [workspace, tab, pane and agent model](https://herdr.dev/docs/concepts/). Create, rename, close and zoom them from the sidebar, tab row, context menus, menu bar or command palette.
+- A Space keeps a folder, its terminals and its agents together. Spaces, tabs and split panes follow Herdr's [model](https://herdr.dev/docs/concepts/), where a Space is called a workspace. Create, rename, close and zoom them from the sidebar, tab row, context menus, menu bar or command palette.
 - In a **local herdr-core Space**, use **Manage Crew…** to configure Claude roles, install the project skill and preview which terminals will start or resume. Open **Crew Board…** to follow assignments and decisions. [Set up a Claude crew](docs/crew.md).
 - Compact tabs share the titlebar with the native window controls. New terminal and file buttons and an all-tabs menu stay reachable when tabs overflow; selecting a split panel reveals its tab. Drag an empty part of the titlebar to move the window, or double-click it to follow the macOS titlebar setting.
 - Drag Spaces in the sidebar to reorder them within a session. Drop a single-pane terminal tab onto another Space to move it there, or onto “Drop terminal tab here for a new Space”. Unzoom first; tabs with several panes and transfers between sessions or machines are not supported. Moving the last terminal removes its source Space, so leave another terminal or close its document tabs in every window first.
@@ -47,11 +47,11 @@ wooloo is an independent project, not affiliated with or endorsed by Herdr, Anth
 - An explorer for the selected Space, local or on an SSH machine saved in Herdr. It works like Zed's project panel: compact folder chains, Git status colors, ignored files, keyboard navigation, multi-selection, drag and drop, in-place create and rename, trash, and undo and redo of file operations. Folders with more than 200,000 files are listed only up to that count, and Go to File says so.
 - Go to File (⌘P) with fuzzy matching and `:line:column`, Go to Symbol in File (⇧⌘O, or `@` in Go to File) over the outline's symbols, and a command palette (⇧⌘P) for app, editor and explorer actions.
 - Editor tabs built on [CodeEditSourceEditor](https://github.com/CodeEditApp/CodeEditSourceEditor): syntax highlighting, find and replace, Go to Line (⌘L), Git change bars beside line numbers, conflict-checked atomic saves, and Zed-style multiple cursors (⌥-click, ⌥-drag column selection, ⌘D, ⌃⌘G or ⌃⌘D, ⇧⌘L, ⌥⌘↑/↓, ⌘U and ⇧⌘U to undo and redo selection changes), and optional line wrapping (View > Wrap Lines).
-- Reopen a Space with its document tabs, order, active editor, selections and scroll position. Unsaved edits and untitled drafts are backed up locally under `~/Library/Application Support/wooloo`, including SSH documents, and restored without saving them into the project. Backups are written after a short pause while editing and completed before quitting; closing a dirty tab still asks before discarding its contents.
+- Reopen a Space with its document tabs, order, active editor, selections and scroll position. Unsaved edits and untitled drafts are backed up locally under `~/Library/Application Support/wooloo`, including SSH documents, and restored without saving them into the Space's folder. Backups are written after a short pause while editing and completed before quitting; closing a dirty tab still asks before discarding its contents.
 - Markdown preview with Mermaid diagrams, and Jupyter notebooks rendered with their saved output.
 - Native image previews for PNG, JPEG, GIF, WebP, HEIC/HEIF, AVIF, TIFF, BMP, and ICO in local and SSH Spaces, using macOS decoders. Includes zoom, fit, actual size, pixel dimensions, transparency checkerboard, and reload; each tab keeps its zoom and position. Previews are read-only, limited to 50 MiB, and decode at most 4096 pixels per side. Multi-frame images show their first frame.
 - Native PDF previews for local and SSH files up to 50 MiB, with page navigation, zoom, page/width fitting, text search (⌘F and ⌘G), password unlocking, and reload. Each tab keeps its page and zoom. PDF previews and form fields are read-only; search uses existing PDF text rather than OCR.
-- Project-wide search and replace.
+- Search and replace across a Space.
 
 ### Git
 
@@ -151,7 +151,7 @@ From 0.2.0 on, wooloo updates itself from the GitHub releases with [Sparkle](htt
 ### First run
 
 1. Open wooloo. The setup window offers the included Herdr; keep **Use included Herdr**.
-2. **Choose Folder…** and pick a project folder. wooloo creates your first Space there, with a terminal.
+2. **Choose Folder…** and pick the folder you work in. wooloo creates your first Space there, with a terminal.
 3. In that terminal, start an agent CLI you have installed, for example `claude` or `codex`. It appears in the sidebar's Agents section; its changed files show in the explorer and the Changes tree, where you can open their diffs and edit them.
 
 Quitting wooloo leaves Herdr and your agents running; the next launch reconnects to them.

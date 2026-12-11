@@ -1,6 +1,6 @@
 # Configure and run a crew in wooloo
 
-Open **AGENTS → Crew** in a Space connected to a local herdr-core session. Choose **Set up crew… → Open setup assistant…** in a new project. wooloo opens the bundled `herdr-crew up` in a terminal in that Space. Choose a workflow, agent and model profile, review the configuration, and confirm to save and start. With a saved manifest, **Manage crew… → Bring crew up…** uses that configuration and shows Herdr’s recovery options. The selected agent needs its normal installation, authentication and hooks.
+Open **AGENTS → Crew** in a Space connected to a local herdr-core session. Choose **Set up crew… → Open setup assistant…** in a Space that has no crew yet. wooloo opens the bundled `herdr-crew up` in a terminal in that Space. Choose a workflow, agent and model profile, review the configuration, and confirm to save and start. With a saved manifest, **Manage crew… → Bring crew up…** uses that configuration and shows Herdr’s recovery options. The selected agent needs its normal installation, authentication and hooks.
 
 The role list displays the manifest’s roles, board writer and native tree workers. Select a role to read its instructions, checkout and configured model. In **Crew Board**, **Compact** shows reported tasks and decisions. **Detailed** adds next steps, notes, recent activity and observed core terminals.
 

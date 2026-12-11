@@ -410,7 +410,7 @@ struct CrewRosterPanel: View {
                 .padding(.leading, 8)
                 if let manifest {
                     if manifest.exists == false {
-                        note("Create a crew to define roles for this project.")
+                        note("Create a crew to define roles for this Space.")
                         Button(CrewRosterAction.setUp.title) { manage(false, nil) }
                             .buttonStyle(.link)
                             .font(.system(size: typography.secondary))

@@ -515,8 +515,8 @@ private struct DestinationContentView: View {
         Button(window.showsFilesSidebar ? "Hide Files and Changes" : "Show Files and Changes",
                systemImage: "sidebar.right") { commands.perform(.toggleFilesSidebar) }
         Button("Refresh Explorer", systemImage: "arrow.clockwise") { commands.perform(.refreshFiles) }
-        Button("Find in Project…", systemImage: "magnifyingglass") { openSearch(replace: false) }
-        Button("Replace in Project…", systemImage: "text.magnifyingglass") { openSearch(replace: true) }
+        Button("Find in Space…", systemImage: "magnifyingglass") { openSearch(replace: false) }
+        Button("Replace in Space…", systemImage: "text.magnifyingglass") { openSearch(replace: true) }
         Button("Go to File…", systemImage: "doc.text.magnifyingglass") { commands.perform(.quickOpen) }
             .disabled(explorerLocation == nil)
         Button("Command Palette…", systemImage: "command") { commands.perform(.commandPalette) }
@@ -1020,7 +1020,7 @@ private struct DestinationContentView: View {
             ContentUnavailableView {
                 Label("No Spaces in \(herdr.sessionName)", systemImage: "square.stack")
             } description: {
-                Text("A Space is a project folder with its own tabs, terminals and agents.")
+                Text("A Space keeps a folder, its terminals and its agents together.")
             } actions: {
                 Button("New Space") { commands.perform(.newWorkspace) }
             }
@@ -1098,7 +1098,7 @@ private struct DestinationContentView: View {
         }
         .contentShape(Rectangle())
         .help(document.map { $0.isUntitled ? "\($0.title) · not saved yet" : "\($0.location.machineLabel) · \($0.path)" }
-              ?? "Project Search")
+              ?? "Search in Space")
         .onDrag { window.tabDrag.begin(content == .search ? .search : .document, id: id ?? "") }
         .contextMenu {
             if let id {
@@ -1446,7 +1446,7 @@ private struct DestinationContentView: View {
                                  presence: tabBackground(.search, inMain: activeDocumentID == WorkspaceSearchModel.tabID)))
         .fixedSize(horizontal: true, vertical: false)
         .onHover { hoveredTabID = $0 ? WorkspaceSearchModel.tabID : nil }
-        .help("Project Search")
+        .help("Search in Space")
         .onMiddleClick { closeSearch() }
         .onDrag { window.tabDrag.begin(.search, id: WorkspaceSearchModel.tabID) }
         .contextMenu {
@@ -1930,7 +1930,7 @@ private struct DestinationContentView: View {
     private var crewUnavailable: String {
         if !herdr.isConnected { return "Connect to a local Core session to use Crew." }
         if herdr.machine != nil || herdr.backendKind != .core { return "Crew requires a local Core connection." }
-        return "Select a Space with a local project directory."
+        return "Select a Space with a local folder."
     }
 
     private func openCrew(_ preview: Bool, _ role: String?) {

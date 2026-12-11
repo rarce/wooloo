@@ -15,7 +15,7 @@ On a Mac user account without Herdr (`~/.config/herdr` absent, no `herdr` on `PA
 
 - [ ] Download the release zip, check its SHA-256, drag the app to /Applications in Finder. Once open, `ps` shows it running from `/Applications`, not from an `AppTranslocation` folder.
 - [ ] First launch is blocked by Gatekeeper; **Open Anyway**, its confirmation and the password or Touch ID prompt work as the site, README and release notes describe.
-- [ ] The setup window offers the included Herdr; choosing a project folder creates the first Space with a terminal. No download, Homebrew or administrator password is asked for.
+- [ ] The setup window offers the included Herdr; choosing a folder creates the first Space with a terminal. No download, Homebrew or administrator password is asked for.
 - [ ] Type in the terminal; resize the window; split a pane.
 
 ## First agent

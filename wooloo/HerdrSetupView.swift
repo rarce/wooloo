@@ -194,7 +194,7 @@ struct HerdrSetupView: View {
                     Spacer()
                     Button("Choose Folder…") { chooseFolder() }
                 }
-                note("A Space is a project: its terminals, agents and files.")
+                note("A Space keeps a folder, its terminals and its agents together.")
                 if let folder, HerdrRuntimePaths.isPrivacyProtected(folder) {
                     note("macOS may ask to allow access to this folder the first time a terminal or wooloo reads it.")
                 }
