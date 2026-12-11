@@ -1,12 +1,12 @@
 # Herdr app and herdr-core: what they mean for wooloo
 
-This research records the ecosystem as of 2026-11-16, based on upstream sources and herdr.dev. See the [migration status](herdr-core.md#migration-status) for what wooloo and Herdroid support today. The [herdr-core 0.1.18 protocol review](herdr-core.md#historical-protocol-review) covers the earlier protocol baseline.
+This research records the ecosystem as of 2026-11-16, based on upstream sources and herdr.dev. Facts marked "as of 2026-12-11" were checked again on that date, and [How the app models and names Spaces and tabs](#how-the-app-models-and-names-spaces-and-tabs) was added then. See the [migration status](herdr-core.md#migration-status) for what wooloo and Herdroid support today. The [herdr-core 0.1.18 protocol review](herdr-core.md#historical-protocol-review) covers the earlier protocol baseline.
 
 ## Summary
 
 - Herdr now has three products with two incompatible backends. The **desktop app** (repository `herdr-app`, shipped under the name "Herdr") runs on **herdr-core** (`hc`). The **Herdr TUI** (`herdr` 0.9.x), which wooloo bundles and speaks to, has its own server. They do not share sessions, agents or APIs.
 - herdr.dev is now app-first. The TUI is "the original Herdr" and "keeps working", with no deprecation or migration statement. Whether the TUI moves onto Core is still undecided upstream.
-- Upstream activity has moved to Core and the app. Core shipped 0.1.19–0.1.21 in eight days; the app shipped 0.1.14–0.1.16. The TUI's last release is 0.9.5 (2026-10-14) and its `master` has no commits after 2026-10-29.
+- Upstream activity has moved to Core and the app. Core shipped 0.1.19–0.1.21 in eight days; the app shipped 0.1.14–0.1.16. The TUI's last release is 0.9.5 (2026-10-14) and its `master` has no commits after 2026-10-29. As of 2026-12-11: Core is at 0.1.23 and the app at 0.1.21. The TUI is still on 0.9.5, but its `master` received fixes on 2026-11-19 and OSC 7501 support on 2026-12-05, published only as a preview build (see [State of the three projects](#state-of-the-three-projects)).
 - Every contract wooloo uses is TUI-only: the JSON socket API and its events, the `shell.surface.v1` cell endpoint, `config.toml` and its key bindings, screen-based agent detection, `remote-api-bridge`, and the session directory layout. None of them exists in Core.
 - The app overlaps with most of wooloo's scope, and the official phone apps work only with Core. wooloo's distinct position is a native macOS client for TUI sessions, with deeper Git and editor features. That position depends on the TUI staying alive.
 - Core is not a superset of the TUI protocol. It adds feature negotiation, multiplexed streams with flow control, event recovery, program-reported status, labels, shared documents, agent hierarchy, and machines/files in the API. It drops workspaces, tabs, cell surfaces and detection.
@@ -19,11 +19,13 @@ This research records the ecosystem as of 2026-11-16, based on upstream sources 
 | --- | --- | --- | --- |
 | Role | Terminal multiplexer with its own server | Headless terminal runtime ("Core draws nothing") | Desktop client of Core |
 | Latest release | 0.9.5, 2026-10-14 | 0.1.21, 2026-11-12, plus unreleased work | 0.1.16, 2026-11-14 |
+| Latest release as of 2026-12-11 | 0.9.5; a prerelease `preview-2026-12-05-47171967debc` | 0.1.23, 2026-12-01 ([`d2148434`](https://github.com/herdrdev/herdr-core/commit/d21484342a1431b018f41e753b328ad049983649)) | 0.1.21, 2026-12-08 ([`4e6c8b3b`](https://github.com/herdrdev/herdr-app/commit/4e6c8b3b3a146925aeae9069d4c06d328c2c44a1)) |
 | Activity since 2026-11-05 | No commits on `master` after 2026-10-29; a monthly stale-issue job was added on 2026-10-28 | 83 commits from the 0.1.18 release commit to `master` (2026-11-15) | Several fixes a day |
+| Activity, 2026-11-16 to 2026-12-11 | 9 commits: fixes on 2026-11-19 (stale screens for slow clients, handoff reads, light themes) and on 2026-12-05 "honor osc 7501 program status" (#6349) and Copilot detection | 31 commits after 0.1.23 on `master`; unreleased `network.*` and `machine.access`/`machine.block` methods (47 in the schema, 36 in 0.1.23) | Releases 0.1.17–0.1.21; `master` adds "Your herd" (Core's network) after 0.1.21 |
 | Distribution | herdr.dev/install.sh, Homebrew `herdr`, GitHub releases | releases.herdr.dev/core, `hc update` | releases.herdr.dev/app, `Herdr.dmg`, Homebrew cask `herdr-app` |
 | Platforms | macOS, Linux, Windows | macOS, Linux (x86_64, aarch64), Windows x86_64 | macOS Apple Silicon only (Intel from source, [app #140](https://github.com/herdrdev/herdr-app/issues/140)), Linux, Windows |
 
-Sources: the repositories' READMEs, tags and commit history ([herdr](https://github.com/herdrdev/herdr), [herdr-core](https://github.com/herdrdev/herdr-core), [herdr-app](https://github.com/herdrdev/herdr-app)) as of 2026-11-16. The TUI's quiet period may be a pause; nothing upstream calls it an end of development.
+Sources: the repositories' READMEs, tags and commit history ([herdr](https://github.com/herdrdev/herdr), [herdr-core](https://github.com/herdrdev/herdr-core), [herdr-app](https://github.com/herdrdev/herdr-app)) as of 2026-11-16. The TUI's quiet period may be a pause; nothing upstream calls it an end of development. The 2026-12-11 rows come from the same repositories (Core `master` at [`aa371438`](https://github.com/herdrdev/herdr-core/commit/aa3714387d2acdc988d4a55feaebe51f4a582644), app `master` at [`97a21d50`](https://github.com/herdrdev/herdr-app/commit/97a21d50a1d0a2aaab85bc3d80c6612352cf8e45)), the [TUI preview release](https://github.com/herdrdev/herdr/releases/tag/preview-2026-12-05-47171967debc), and the release manifests at `releases.herdr.dev/{core,app}/latest.json`. The TUI commits of 2026-11-19 and 2026-12-05 show it is still maintained, and the 2026-12-05 ones let the TUI read Core's status protocol (OSC 7501) from programs. No statement on its future came with them.
 
 ### Positioning on herdr.dev
 
@@ -42,14 +44,17 @@ Sources: the repositories' READMEs, tags and commit history ([herdr](https://git
 
 The issues show users moving from the TUI to the app ("I migrated from the TUI to the app today"). The main thing they say they lose is agent conversation resume after a reboot ([Core #15](https://github.com/herdrdev/herdr-core/issues/15)).
 
+As of 2026-12-11: #63 has no new maintainer answer, and #115 and #33 still have no replies. #25 is open; its recent comments are hc-tui release notes and +1s. #15 was closed as completed on 2026-11-26: Core 0.1.23 restarts a kept terminal's program when the program reported how to resume it (OSC 7577).
+
 ## Core since the 0.1.18 review
 
-The method list in the OpenRPC schema is unchanged from 0.1.18 to `master`: no methods were added or removed. Changes that matter for a future wooloo client:
+The method list in the OpenRPC schema is unchanged from 0.1.18 to `master`: no methods were added or removed. As of 2026-12-11 that no longer holds: 0.1.22 and 0.1.23 have 36 methods (adding `terminal.put_begin`/`put_chunk`/`put_finish`/`put_abort` for pasting files in pieces), and `master` has 47 (adding `machine.access`, `machine.block` and nine `network.*` methods, unreleased). `doc.get` and `doc.set` are unchanged. Changes that matter for a future wooloo client:
 
-- **`events.subscribe` accepts `docs`** (unreleased, [#273](https://github.com/herdrdev/herdr-core/pull/273)). A subscriber can name the documents it wants, or a prefix ending in `*`. A client following only `herdr-app` no longer receives every document change.
+- **`events.subscribe` accepts `docs`** (unreleased, [#273](https://github.com/herdrdev/herdr-core/pull/273); released in 0.1.22, 2026-11-22). A subscriber can name the documents it wants, or a prefix ending in `*`. A client following only `herdr-app` no longer receives every document change. Naming only documents also narrows terminals: the initial and `missed` snapshots then list no terminals ([schema/README.md](https://github.com/herdrdev/herdr-core/blob/aa3714387d2acdc988d4a55feaebe51f4a582644/schema/README.md#documents)), so a client that needs both names a terminal filter too or stays unfiltered.
+- **Kept terminals resume their program** (0.1.23). A program that reports how to resume it with OSC 7577 is started again in its folder after a reboot, crash or core stop; others still get a shell. The app's guide lags this: `defaults/AGENTS.md` at `master` [`97a21d50`](https://github.com/herdrdev/herdr-app/blob/97a21d50a1d0a2aaab85bc3d80c6612352cf8e45/defaults/AGENTS.md) still says a lost terminal gets a shell and "its original command is never run again".
 - **`server.restart` accepts `environment`** (0.1.20, `hc server restart --fresh`). Restarts and updates keep the environment the core started with, unless asked for a fresh one.
 - **macOS service model** (0.1.18–0.1.20). The core is its own app, "Herdr Core", started by launchd separately from the window. It asks once for local network and microphone access. Holders register as background apps. This is the same problem wooloo solves for the TUI with its own launchd job (`HerdrRuntime.swift`).
-- **Kept-terminal recovery.** `restore_screen = true` shows a lost program's last screen above the new shell. Recovery still starts a shell and never reruns the program. A recovery-command prototype for #15 exists only on a fork.
+- **Kept-terminal recovery** (0.1.21 through 0.1.22). `restore_screen = true` shows a lost program's last screen above the new shell. Recovery still starts a shell and never reruns the program. A recovery-command prototype for #15 exists only on a fork. 0.1.23 changed this for programs that report OSC 7577 (above).
 - **Attach fixes.** The primary screen is replayed when attaching on the alternate screen. A character cut by the first paint is kept. Observers no longer resize. Image queries are answered by the viewer. Any client that renders Core's attach stream depends on these.
 - **Status fixes.** Status resets when an agent exits back to the shell, and is announced after crash adoption. `terminal.list` always includes `machines`.
 
@@ -83,11 +88,93 @@ For wooloo, the additions that would pay off most are event recovery with sequen
 
 The app's [docs/labels.md](https://github.com/herdrdev/herdr-app/blob/master/docs/labels.md) specifies how "the desktop app, the phone app, a terminal UI" share per-agent state through Core terminal labels:
 
-- `herdr.seen=<turn>` records the last turn a person looked at. It tells "done" apart from "idle", and a lower write means "mark unread".
+- `herdr.seen=<turn>` records the last turn a person looked at. It tells "done" apart from "idle", and a lower write means "mark unread". A terminal a client starts gets `herdr.seen=0`.
 - `herdr.pinned=1` marks a pinned agent.
-- `herdr.space` and `herdr.tab` associate terminals with the app's spaces and tabs.
 
-This is the first written contract aimed at third-party clients other than the OpenRPC schema. The space/tab structure itself (order, names, empty tabs) still lives in the private `herdr-app` document. [App #43](https://github.com/herdrdev/herdr-app/issues/43), which asks whether other clients may read it, is open without an answer.
+Correction (2026-12-11): labels.md covers only these two labels, and has not changed since 2026-11-01 ([`8dffe02`](https://github.com/herdrdev/herdr-app/commit/8dffe02)). `herdr.space` and `herdr.tab`, which tie terminals to the app's Spaces and tabs, are documented in the app's agent guide, [`defaults/AGENTS.md`](https://github.com/herdrdev/herdr-app/blob/97a21d50a1d0a2aaab85bc3d80c6612352cf8e45/defaults/AGENTS.md) ("A terminal with those labels shows up there"). See [How the app models and names Spaces and tabs](#how-the-app-models-and-names-spaces-and-tabs).
+
+This is the first written contract aimed at third-party clients other than the OpenRPC schema. The space/tab structure itself (order, names, empty tabs) still lives in the private `herdr-app` document. [App #43](https://github.com/herdrdev/herdr-app/issues/43), which asks whether other clients may read it, is open without an answer. As of 2026-12-11 it still has no maintainer reply, and [#313](https://github.com/herdrdev/herdr-app/issues/313) (name a Space or tab from labels) and [#1800](https://github.com/herdrdev/herdr-app/issues/1800) (a contract for writing the document) ask the same questions from other angles, also unanswered.
+
+## How the app models and names Spaces and tabs
+
+Checked on 2026-12-11 against herdr-app 0.1.21 ([`4e6c8b3b`](https://github.com/herdrdev/herdr-app/commit/4e6c8b3b3a146925aeae9069d4c06d328c2c44a1)) and `master` ([`97a21d50`](https://github.com/herdrdev/herdr-app/commit/97a21d50a1d0a2aaab85bc3d80c6612352cf8e45)); the code cited below is the same in both, except where noted. Paths are in the herdr-app repository. None of this is a published contract: [#43](https://github.com/herdrdev/herdr-app/issues/43), [#313](https://github.com/herdrdev/herdr-app/issues/313) and [#1800](https://github.com/herdrdev/herdr-app/issues/1800) ask for one and are unanswered.
+
+### The `herdr-app` document
+
+Each machine's core holds one `herdr-app` document with the Spaces of that machine (`src/mirror.rs`, `src/mirror_sync.rs`). The app reads it with `doc.get {name: "herdr-app", on}` and writes it with `doc.set` and the version it last read. It keeps one slot per machine, so a remote machine's Spaces live in that machine's core, with ids and terminal addresses local to it; the app adds a `<machine>/` prefix only in memory.
+
+| Aspect | What the app does |
+| --- | --- |
+| Shape | `{"spaces": [{"id", "name", "folder", "tabs": [{"id", "name", "root"}]}]}`. Every field may be missing and defaults to `""`, `[]` or an empty row (`shared_fields_can_be_omitted` in `src/mirror.rs`). A null value is an empty document |
+| Format version | None. There is no `schema` or `version` field in the value; the only version is Core's document version |
+| Compare-and-set | Each write passes the version read. On `conflict`, the app reads the document again and replaces its model with it: "On simultaneous edits the newest accepted document wins (no merging)" (`defaults/AGENTS.md`). A change the app had not written yet is dropped |
+| Undecodable document | Not written over. The machine's layout becomes unavailable ("Cannot read this machine's layout"), and structural commands fail until it reconnects |
+| Unknown fields | Kept on Spaces and tabs (`rest`, flattened), so a newer build's fields survive an older build's write (test `unknown_space_and_tab_fields_survive_a_read_and_write`). Inside `root`, nodes are typed: unknown node fields are not kept |
+| Private to each screen | Selected Space and tab, focus, zoom, settled tabs, recent Spaces, attention, and Space colors (`shared("space.colors")` in the Spaces mod). None of these is in the document |
+
+`root` is a layout tree (`src/layout.rs`): the root has the tab's id and is a `row` or `column` with `children`. A pane is `{"id", "type": "block", "content": {"terminal": "<address>"}}`, or `{"content": {"mod": "<name>", "props": …}}` for a mod pane such as a Markdown viewer. Sizes are `{"weight": n}` or `{"px": n}`. A pane name is the block's `title` (`pane.rename`, 0.1.17). Floating panes are in `floating` (proposal [#718](https://github.com/herdrdev/herdr-app/issues/718)).
+
+| Field | Spaces | Tabs |
+| --- | --- | --- |
+| `id` | `sp` + 32 hex digits, random (`Model::fresh_id`); never changes. Spaces adopted from a label use the label's value as the id | `tb` + 32 hex digits. Adopted terminals use their `herdr.tab` value, or `adopt:tb:<terminal>` without one. Panes are `p…`, split containers `s…` |
+| `name` | `""` when nobody named it; the display name is then derived (below). Set by `space.new {name}` or `space.rename`, trimmed | `""` when nobody named it. Set by `tab.new {name}` or `tab.rename`, trimmed. `terminal.open` names the tab after its program (`argv[0]`'s base name, else `shell`) |
+| Order | Array order, which every screen shares. In memory, the local machine's Spaces come first, then each machine's block by name; `space.move` stays inside a block | Array order. New tabs go after the selected tab; background tabs (`focus: false`) go last |
+| `folder` | The folder the Space was made in: the given folder, the focused pane's live folder, or home (empty on another machine, meaning its home). Never updated afterwards; [#1053](https://github.com/herdrdev/herdr-app/issues/1053), which asked to write folder changes, was closed without a change | — |
+| Machine | Not stored: it is the core whose document holds the Space | — |
+| Empty | A Space always has a tab: closing its last tab closes the Space (`Model::remove_tab`). Whether `tabs: []` is valid was asked in #313 and not answered | A tab whose last pane closes is removed. A tab can hold only mod panes, so it can have no terminal; labels cannot describe it |
+
+### Names
+
+The rules are in `src/model.rs` (`space_name`, `tab_name`, `folder_name`), the mod API declarations in `defaults/herdr.d.ts`, and `defaults/AGENTS.md`.
+
+- **Space name.** A name someone gave wins. Otherwise "a space nobody named is called after where its first terminal is now (its repo, else its folder, `~` at home) and follows it". In code: the first terminal of the first tab with one; the top folder of its Git checkout (a linked worktree's own folder), else its live folder (the foreground program's `cwd`, else the shell's), else the Space's `folder`. `folder_name` takes the last path component, `~` for the home folder or an empty path, and `/` for the root. The app's own home folder is used even for Spaces on other machines.
+- **Defaults.** New Spaces have no name (`space.new` "default: none"). The person's **New Space** and the worktree mod's "open a worktree" both call `space.new` without a name, so a worktree Space shows its checkout folder. Only some shipped mods (the Herdr 98 layout) prompt for one.
+- **Uniqueness.** None. Ids identify Spaces; any number of Spaces may show the same name, and nothing renames duplicates. A document holding the same id twice is shown twice ([#1560](https://github.com/herdrdev/herdr-app/issues/1560), open).
+- **Rename.** `space.rename {id, name}` stores the trimmed name; `""` makes it automatic again. The rename prompt starts empty for an automatic name ("empty: named after its folder"). Renaming changes only the document: the id, the `herdr.space` labels and the folder stay.
+- **Folder changes.** An automatic name follows the first terminal as it changes folder or repository. A stored name and the stored `folder` do not change. New tabs start in the focused pane's live folder, else the Space's `folder`.
+- **`named`.** The mod API reports `named: true` when the stored name is not empty. [#1887](https://github.com/herdrdev/herdr-app/issues/1887) reports that the phone app stores the folder's base name for Spaces it creates, so they report `named: true` and stop following their terminal.
+
+| | Tabs |
+| --- | --- |
+| Stored name | `""` unless someone named it; `tab.rename` with `""` makes it automatic again |
+| Automatic name, mod API, `where` label | Its position in the Space: `1`, `2`, … (`Model::tab_name`) |
+| Automatic name in the shipped tab bars | The lead agent's live terminal title when it says something (not empty, a path, `user@host`, the terminal id or the program's own name), else the program's name, else `Terminal` (`defaults/mods/sheet-tabs/main.js`, `defaults/mods/tabs/main.js`). A tab named after its program also follows the agent's title ([#1447](https://github.com/herdrdev/herdr-app/issues/1447), 0.1.19) |
+| Relation to terminal titles | Only unnamed tabs, and tabs named exactly after their program, follow the agent's title. A stored name never does. [#1933](https://github.com/herdrdev/herdr-app/issues/1933) reports that the phone app stores tab names (`main`, `tab-1`), so its tabs never follow the title |
+
+### Labels that tie terminals to Spaces and tabs
+
+| Label | Value | Written by the app |
+| --- | --- | --- |
+| `herdr.space` | The Space id, local to the terminal's machine (no `<machine>/` prefix) | At `terminal.run` for every terminal it starts, with `herdr.tab` and `herdr.seen=0` (0.1.21: inline in `spawn`, `src/window.rs:2877` at `4e6c8b3b`). `master` moves this to `start_launch` and adds `herdr.launch=<pane id>`, which 0.1.21 does not write. On `terminal.keep` (giving a paneless terminal a pane). `terminal.park` writes it empty |
+| `herdr.tab` | The tab id, local to the machine | Same as `herdr.space` |
+| `where` | Names, not ids: `<Space name> / <tab name>`, with the automatic names above (tab numbers) | For every terminal in a pane, and for paneless sub-agents with their parent's, whenever it changes (`write_where`). `hc ls` and Core's picker show it. "The ids … are what the app groups by; only this follows renames and moves" |
+
+The app never moves a pane to another tab or a tab to another Space (`Model::move_pane` stays inside its tab), so the id labels it writes stay true while the document holds the terminal.
+
+**Adoption of terminals no pane holds** (`reconcile`, `adopt_layout`, `adoptable` in `src/window.rs`). On each terminal listing, the app takes every live terminal on a machine whose document it has read, that no pane holds and that has a non-empty `herdr.space`. It checks again with `terminal.get`, turns on `keep`, then places it:
+
+- a `herdr.space` id the document does not have becomes a new, unnamed Space with that id, in the terminal's live folder;
+- in a new Space, the first terminal's tab gets its `herdr.tab` id, or `adopt:tb:<terminal>` without one. In an existing Space, a `herdr.tab` id that exists anywhere in the model adds the terminal as a split beside that tab's last pane: the lookup (`model.tab(&ctx_id)`) is not limited to the labelled Space, so a tab id held by another Space gets the split there. An unknown id, or none (`adopt:tb:<terminal>`), becomes a new unnamed tab at the end of the labelled Space;
+- pane and container ids are `adopt:p:<terminal>` and `adopt:s:<terminal>`. When an `adopt:<kind>:<terminal>` id is already taken, `adoption_id` appends `:1`, `:2`, … until it is free. A machine's batch is applied in address order, so two screens produce the same document.
+
+Terminals without `herdr.space` (another program's) stay out of the app. A pane whose terminal exited or was killed is removed; a failed lookup is not taken as an exit. Only labels can make a terminal appear: there is no label for a name, a split direction or a position ([#313](https://github.com/herdrdev/herdr-app/issues/313)).
+
+**Machines.** The app starts terminals on another machine with `on`, writes labels with that machine's local ids, and keeps the layout in that machine's `herdr-app`. Machines added with `--temp` get no Spaces. A client that connects to each machine's core directly, as wooloo does over SSH, sees the same document and labels the app wrote there.
+
+### Words in the app and other clients
+
+- **The app** says "space" and "tab" everywhere. Menus use title case: **New Space**, **Rename Space…**, **Close Space**, **New Tab** (`src/macos.rs`); sidebar and palette text is sentence case: "New space", "New space there". The command palette groups them under **Space** with titles like "Rename space", and accepts "workspace" as a search keyword (`defaults/frame/palette/main.js`). herdr.dev says "Use a space for each repo and a tab for each task" and does not use "project" or "workspace". "Workspace" otherwise appears only in internal mod names (`workspace-chrome`, `workspace-status`).
+- **The phone apps** (closed source; herdr.dev/mobile): "The spaces you made in the Herdr app show up on your phone, each tab drawn as a small map of its panes." Issue reports, not source, say they write the `herdr-app` document: their Spaces and tabs get stored names (#1887, #1933), and their terminals have no `herdr.space` label. An Android client on a host with only herdr-core could not pick a folder for a new Space ([#1260](https://github.com/herdrdev/herdr-app/issues/1260), open).
+- **[hc-tui](https://github.com/followcat/hc-tui)** (v0.1.32, 2026-12-10) reads `herdr-app` and never writes it. It keeps its own `hc-tui` document, starts terminals with `herdr.space`, `herdr.tab` and `herdr.seen=0`, and derives automatic Space names from the first terminal's live folder and tab names as the app's tab bar does (`docs/layout.md`, `crates/hc-tui/src/project_snapshot.rs`). Its documentation calls a Space a "workspace".
+- **[rodeo](https://github.com/lukeed/rodeo)** (v0.2.1) reads and writes `herdr-app` with the app's id prefixes (`sp`/`tb`/`p`/`s` + 32 hex), `folder_name`, numbered tab names and the `where` label (`crates/doc/src/`), and keeps mod panes in its tree types.
+- **[xxb/herdr-tui](https://github.com/xxb/herdr-tui)** (v0.25.0) describes "bidirectional Space/Tab sync"; not reviewed further.
+
+### What other clients can rely on
+
+- Reading `herdr-app` works and is what the phone apps, hc-tui and rodeo do, but its shape has no version and no stated compatibility. Read every field as optional and skip what does not decode.
+- Write only with the version read, keep unknown Space and tab fields, and keep nodes you do not understand (mod panes, `px` sizes, `floating`). A conflict means read and apply the change again; the app itself does not merge.
+- Leave `name` empty unless a person chose a name, so the Space or tab keeps following its terminal as it does in the app.
+- Use the app's id formats, write `herdr.space`/`herdr.tab` with the ids where the terminal is, and `herdr.seen=0` when starting a terminal. A label naming an unknown Space or tab means a new Space or tab with that id.
 
 ## The app compared with wooloo
 
@@ -118,9 +205,9 @@ These answer [Core #25](https://github.com/herdrdev/herdr-core/issues/25). All o
 
 | Project | Approach |
 | --- | --- |
-| [followcat/hc-tui](https://github.com/followcat/hc-tui) (Rust, ★15, v0.1.0) | TUI look and keys over `hc`, local or `--remote` over SSH. Reads spaces and tabs from the `herdr-app` document. Status only for programs that report OSC 7501 |
-| [lukeed/rodeo](https://github.com/lukeed/rodeo) (★8) | Keyboard-first TUI over `hc` 0.1.18+. Shares spaces, tabs and panes with the desktop app both ways |
-| [xxb/herdr-tui](https://github.com/xxb/herdr-tui) (`hct`, ★1) | Reads and writes `doc("herdr-app")`, syncing with the desktop and Android apps |
+| [followcat/hc-tui](https://github.com/followcat/hc-tui) (Rust, ★15, v0.1.0; ★66, v0.1.32 as of 2026-12-11) | TUI look and keys over `hc`, local or `--remote` over SSH. Reads spaces and tabs from the `herdr-app` document. Status only for programs that report OSC 7501. Never writes `herdr-app`; keeps its own `hc-tui` document |
+| [lukeed/rodeo](https://github.com/lukeed/rodeo) (★8; ★18, v0.2.1 as of 2026-12-11) | Keyboard-first TUI over `hc` 0.1.18+. Shares spaces, tabs and panes with the desktop app both ways |
+| [xxb/herdr-tui](https://github.com/xxb/herdr-tui) (`hct`, ★1; v0.25.0 as of 2026-12-11) | Reads and writes `doc("herdr-app")`, syncing with the desktop and Android apps |
 | [MohammedRashad/herdr-tui-support](https://github.com/MohammedRashad/herdr-tui-support) (Python) | Describes itself as replacing "the removed TUI" for phone SSH use. Takes structure from the app's own CLI (`herdr-app ls`/`do`), so it needs the app running; falls back to `hc` alone |
 | [SuTang-vain/herdr-core-tui](https://github.com/SuTang-vain/herdr-core-tui) | Experimental: the Herdr TUI itself with a herdr-core pane backend |
 | [takagiy/herdr-core.nvim](https://github.com/takagiy/herdr-core.nvim), [bunnylushington/herdr-core-mode](https://github.com/bunnylushington/herdr-core-mode), [moneylobster/herdr-core-el](https://github.com/moneylobster/herdr-core-el) | Core clients inside Neovim and Emacs |
@@ -216,6 +303,8 @@ Revisit the backend decision when any of these happen:
 | [App #63](https://github.com/herdrdev/herdr-app/issues/63), [Core #115](https://github.com/herdrdev/herdr-core/issues/115) | Convergence and migration decisions |
 | [Core #25](https://github.com/herdrdev/herdr-core/issues/25), [hc-tui](https://github.com/followcat/hc-tui) | Whether terminal users move to Core |
 | [App #43](https://github.com/herdrdev/herdr-app/issues/43), [labels.md](https://github.com/herdrdev/herdr-app/blob/master/docs/labels.md) | Contracts a third-party Core client may rely on |
+| [App #313](https://github.com/herdrdev/herdr-app/issues/313), [#1800](https://github.com/herdrdev/herdr-app/issues/1800), [#1887](https://github.com/herdrdev/herdr-app/issues/1887), [#1933](https://github.com/herdrdev/herdr-app/issues/1933), [#1560](https://github.com/herdrdev/herdr-app/issues/1560) | Name labels at adoption, rules for writing `herdr-app`, stored vs automatic names from other clients, duplicate Space ids (added 2026-12-11) |
+| App `src/mirror.rs`, `src/model.rs` (`space_name`, `tab_name`), `adopt_layout` in `src/window.rs`, `defaults/AGENTS.md` | The de facto Space and tab format and naming rules wooloo follows in shared mode (added 2026-12-11) |
 | [Core #15](https://github.com/herdrdev/herdr-core/issues/15), [Core #33](https://github.com/herdrdev/herdr-core/issues/33) | Resume and compatibility guarantees |
 | [sheprd-labs/sheprd](https://github.com/sheprd-labs/sheprd), [hdosys/herdr-ext](https://github.com/hdosys/herdr-ext) | A dual-backend native client to compare against; a maintained TUI distribution |
 | [Core CHANGELOG](https://github.com/herdrdev/herdr-core/blob/master/CHANGELOG.md), [OpenRPC schema](https://github.com/herdrdev/herdr-core/blob/master/schema/hc.openrpc.json) | API changes before a client is written |
