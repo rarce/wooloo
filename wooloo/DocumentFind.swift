@@ -199,6 +199,9 @@ private struct MarkdownFindWalker: MarkupWalker {
     }
 }
 
+/// The space between a find bar's controls.
+private let findSpacing: CGFloat = 6
+
 /// The common result counter and navigation for document and terminal searches.
 @MainActor
 protocol FindNavigation {
@@ -250,7 +253,7 @@ struct FindNavigationRow<Model: FindNavigation, Fields: View, Actions: View>: Vi
     }
 
     private var row: some View {
-        HStack(spacing: 6) {
+        HStack(spacing: findSpacing) {
             fields()
             Text(model.matchStatus)
                 .font(.system(size: typography.secondary))
@@ -297,12 +300,15 @@ struct DocumentFindBar: View {
 
     @FocusState private var focusedField: Field?
 
+    private static let iconWidth: CGFloat = 24
+
     private enum Field { case query, replace }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            // The inset is the replace chevron's width and the space after it.
-            FindNavigationRow(model: model, error: model.error, errorInset: allowsReplace ? 30 : 0) {
+            // The query field starts after the replace chevron, when there is one.
+            FindNavigationRow(model: model, error: model.error,
+                              errorInset: allowsReplace ? Self.iconWidth + findSpacing : 0) {
                 if allowsReplace {
                     iconButton(model.showsReplace ? "chevron.down" : "chevron.right",
                                help: "Show or hide replace (⌥⌘F)") {
@@ -327,8 +333,8 @@ struct DocumentFindBar: View {
                     .help("Close the find bar (Esc)")
             }
             if allowsReplace && model.showsReplace {
-                HStack(spacing: 6) {
-                    Color.clear.frame(width: 24, height: 1)
+                HStack(spacing: findSpacing) {
+                    Color.clear.frame(width: Self.iconWidth, height: 1)
                     field(model.options.regex ? "Replace ($1 inserts a capture group)" : "Replace",
                           text: $model.replacement, focus: .replace)
                         .onSubmit(onReplace)
@@ -390,7 +396,7 @@ struct DocumentFindBar: View {
         Button(action: action) {
             Image(systemName: symbol)
                 .font(.system(size: typography.body))
-                .frame(width: 24, height: typography.metric(22))
+                .frame(width: Self.iconWidth, height: typography.metric(22))
                 .foregroundStyle(Color.secondary)
                 .contentShape(Rectangle())
         }

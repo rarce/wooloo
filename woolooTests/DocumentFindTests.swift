@@ -69,10 +69,14 @@ final class DocumentFindTests: XCTestCase {
     func testInvalidExpressionsAndClosingClearMatches() {
         let find = model("(", regex: true)
         find.update(text: "(((", target: .source, anchor: nil)
-        XCTAssertNotNil(find.error)
+        XCTAssertEqual(find.error, "Invalid regular expression")
         XCTAssertEqual(find.matchStatus, "Invalid")
         XCTAssertEqual(find.count, 0)
         XCTAssertNil(find.current)
+        find.options.query = "(("
+        find.update(text: "(((", target: .source, anchor: nil)
+        XCTAssertEqual(find.error, "Invalid regular expression",
+                       "The reason does not follow the query, so typing on does not announce it again")
 
         let open = model("x")
         open.update(text: "x x", target: .source, anchor: nil)
