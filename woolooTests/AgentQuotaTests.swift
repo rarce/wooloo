@@ -5,6 +5,29 @@ import XCTest
 @testable import wooloo
 
 final class AgentQuotaTests: XCTestCase {
+    func testQuotaHealthSeparatesAnOldReadingFromNoReading() {
+        let quota = AgentQuota(windows: [], plan: nil, capturedAt: Date(timeIntervalSince1970: 0))
+        XCTAssertEqual(AgentQuotaHealth(.init(quota: quota, failure: nil)), .healthy)
+        XCTAssertEqual(AgentQuotaHealth(.init(quota: nil, failure: nil)), .healthy)
+        XCTAssertEqual(AgentQuotaHealth(.init(quota: quota, failure: "HTTP 500")), .stale)
+        XCTAssertEqual(AgentQuotaHealth(.init(quota: nil, failure: "No sign-in")), .failed)
+        XCTAssertNil(AgentQuotaHealth.healthy.label, "Healthy draws nothing")
+        XCTAssertEqual(AgentQuotaHealth.stale.label, "Showing an earlier reading")
+        XCTAssertEqual(AgentQuotaHealth.failed.label, "Couldn’t read this quota")
+    }
+
+    func testTheQuotasTitleNamesOnlyTheProvidersWithNoReading() {
+        typealias Reading = (title: String, health: AgentQuotaHealth)
+        func warning(_ readings: [Reading]) -> String? { AgentQuotaHealth.warning(readings: readings) }
+        XCTAssertNil(warning([]))
+        XCTAssertNil(warning([("Claude", .healthy), ("Codex", .stale)]), "A stale row keeps its own mark")
+        XCTAssertEqual(warning([("Claude", .failed), ("Codex", .healthy)]), "Couldn’t read the Claude quota")
+        XCTAssertEqual(warning([("Claude", .failed), ("Codex", .stale), ("Antigravity", .failed)]),
+                       "Couldn’t read the Claude and Antigravity quotas")
+        XCTAssertEqual(warning([("Claude", .failed), ("Codex", .failed), ("Antigravity", .failed)]),
+                       "Couldn’t read the Claude, Codex and Antigravity quotas")
+    }
+
     func testClaudeUsageMapsSessionWeeklyAndScopedLimits() {
         let json = """
             {"five_hour": {"utilization": 40.0, "resets_at": "2026-09-30T21:30:00.226707+00:00"},

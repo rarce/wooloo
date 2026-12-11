@@ -70,7 +70,7 @@ components:
     typography: "{typography.body}"
     rounded: "{rounded.row}"
     padding: "0 8px"
-    height: "26px"
+    height: "27px"
   palette-row-selected:
     backgroundColor: "{colors.surface-0}"
     textColor: "{colors.text}"
@@ -172,7 +172,7 @@ Every UI size derives from one base size in `WoolooTypography` (default 13pt, us
 
 The window has three columns: the left sidebar (session picker, SPACES, AGENTS, then HOST and QUOTAS at the bottom), the center (a compact tab row sharing the titlebar with the traffic lights, above Herdr's split terminal panes and editor tabs), and the right sidebar (EXPLORER with Files/Changes, the Git bar, and REPOSITORY with History/Branches/worktrees). Sidebars are collapsible and resizable. The center column always belongs to content.
 
-Density is compact. Row and bar heights are designed for 11pt text and grow with the base size: `metric(h) = h + (base − 11) × 2`. Common values are 22 for list rows (26pt at the default 13pt base), 26–30 for bars and 32–35 for headers. Horizontal padding inside rows is 8pt. Spacing steps follow 3 / 4 / 6 / 8 / 10 / 12 / 24pt, with 8pt by far the most common. Columns and bars are separated by hairline `Divider`s and the panel-to-ground tone change, not by gutters or cards.
+Density is compact. Row and bar heights are designed for 11pt text and grow with the base size: `metric(h) = h + (base − 11) × 2`. Common values are 27 for Space rows and 44 for agent rows (59 with a summary line), 26–30 for bars and 32–35 for headers. Horizontal padding inside rows is 8pt; the left sidebar is the one exception, inset 7pt outside its rows' 8pt (recorded, not to be restyled). Spacing steps follow 3 / 4 / 6 / 8 / 10 / 12 / 24pt, with 8pt by far the most common. Columns and bars are separated by hairline `Divider`s and the panel-to-ground tone change, not by gutters or cards.
 
 Terminal panes follow Herdr's layout exactly. Split borders are draggable, and `pane_gaps` comes from Herdr's config.
 
@@ -192,13 +192,15 @@ The resting window is flat. Depth comes from tone: Panel Shade around Terminal G
 
 ## Shapes
 
-Corners are small and consistent with macOS list selection. Sidebar rows use 4pt. Palette, Git and command rows, small fields and badges use 5pt. Floating panels (palette, find bar, toasts, settings cards) use 8pt. Focus and drop outlines are 1pt accent strokes at 2–3pt radius. Status marks are 5pt circles; a ring is a 1.25pt stroke. Panes, sidebars and the tab row are square, and nothing in the chrome goes above 12pt.
+Corners are small and consistent with macOS list selection. Sidebar rows use 4pt. Palette, Git and command rows, small fields and badges use 5pt. Floating panels (palette, find bar, toasts, settings cards) use 8pt. Focus and drop outlines are 1pt accent strokes at the shape's radius (4pt on sidebar rows). Status marks are 6pt circles; a ring is a 1.25pt stroke and the faint dot is 3pt. Panes, sidebars and the tab row are square, and nothing in the chrome goes above 12pt.
 
 ## Components
 
 ### Sidebar and list rows
 Quiet until touched.
-- **Shape:** 4pt corners, 8pt horizontal padding, height `metric(22)` or larger, and the whole row is hit-testable.
+- **Shape:** 4pt corners, 8pt horizontal padding, and the whole row is hit-testable. Space rows are `metric(27)` high; agent rows `metric(44)`, or `metric(59)` with a summary line.
+- **Name:** Space and agent names use body at medium (500) weight.
+- **Focus:** a 1pt accent outline, drawn by the row itself.
 - **Rest:** text and an SF Symbol or status dot on the panel; no fill.
 - **Selected:** `Color.primary` at 8% (sidebar) or Raised Surface at 85% (palette, Git and Quick Open rows, 5pt corners).
 - **Hover:** Hover Surface at 35%.
@@ -223,7 +225,7 @@ Search, commit and branch fields use a Raised Surface fill at 60% or `primary` a
 Quick Open, the command palette, the terminal find bar and toasts use an 8pt radius, a hairline stroke and a shadow from the Palette or Toast lift. Toasts use `.regularMaterial`; palettes and the find bar use Panel Shade.
 
 ### Agent status mark (signature)
-A 5pt dot in the agent's state hue, drawn before the Space or agent name. It becomes a ring once a finished agent has been seen, and a faint dot when the state is unknown. Agent rows stack `space · tab` and a right-aligned state word in secondary text, the agent name in body, and the agent's summary in secondary color. Blocked agents, Herdr's highest attention, list first under a "Needs you" caption (caption semibold, secondary); the rest keep their order below, separated by spacing alone. With no blocked agent the label does not appear.
+A 6pt dot in the agent's state hue, drawn before the Space or agent name. It becomes a ring (1.25pt stroke) once a finished agent has been seen, and a faint 3pt dot when the state is unknown. A Space row's bell also marks a blocked agent, so the state is not told by hue alone. Agent rows stack `space · tab` and a right-aligned state word in secondary text, the agent name in body, and the agent's summary in secondary color. Blocked agents, Herdr's highest attention, list first under a "Needs you" header, then "Ready to review". A group header is secondary size, semibold, primary color, led by the group's state dot and followed by "· N"; "+N elsewhere" and the shortcut are caption size in secondary color. The header shows even with no rows while a filter hides matches. The rest keep their order below, separated by spacing alone.
 
 ### Metrics
 HOST and QUOTAS show labels in caption semibold, values in the code font, and thin rounded bars filled with the accent or a quota hue.

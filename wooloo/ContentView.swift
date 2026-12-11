@@ -612,7 +612,7 @@ private struct DestinationContentView: View {
                         .padding(7)
                     Divider()
                     AgentQuotaSection(machine: explorerMachine, spaceProviders: quotaProvidersInSelectedSpace,
-                                      forcesSummary: collapsesMeters)
+                                      spaceName: selectedWorkspace?.label, forcesSummary: collapsesMeters)
                         .padding(7)
                 }
                 .fixedSize(horizontal: false, vertical: true)
@@ -754,6 +754,7 @@ private struct DestinationContentView: View {
                     HStack(spacing: 0) {
                         // Where Crew applies, the Agents tab below carries the icon.
                         sectionTitle("AGENTS", icon: crewApplies ? nil : "terminal")
+                            .layoutPriority(1)
                         Spacer()
                         if !showsCrew { agentFilters }
                     }
@@ -765,6 +766,17 @@ private struct DestinationContentView: View {
                         ))
                         .accessibilityElement(children: .contain)
                         .accessibilityLabel("Agents section")
+                    }
+                    if !showsCrew, let scope = agentScopeCaption {
+                        Text(scope)
+                            .font(.system(size: typography.caption))
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                            .padding(.horizontal, 8)
+                            .padding(.top, 3)
+                            .help(scope)
+                            .accessibilityLabel(agentScopeSpoken ?? scope)
                     }
                 }
                 .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { agentsHeaderHeight = $0 }
@@ -1641,6 +1653,22 @@ private struct DestinationContentView: View {
         commands.closeDocument(id, force: force)
     }
 
+    /// What limits the list, in one line under AGENTS: the connection once there are several, and
+    /// the Space while the filter is on. Nothing when the list is simply all agents of the one connection.
+    private var agentScopeCaption: String? {
+        AgentListScope.caption(
+            connection: destinations.stores.count > 1
+                ? SidebarSpaceCopy.connection(machine: herdr.machine?.label, session: herdr.sessionName) : nil,
+            space: agentsInSelectedSpaceOnly ? selectedWorkspace?.label : nil)
+    }
+
+    /// The same, built from its parts for VoiceOver rather than read from the visual line.
+    private var agentScopeSpoken: String? {
+        AgentListScope.spoken(
+            connection: destinations.stores.count > 1 ? (machine: herdr.machine?.label, session: herdr.sessionName) : nil,
+            space: agentsInSelectedSpaceOnly ? selectedWorkspace?.label : nil)
+    }
+
     @ViewBuilder private var agentFilters: some View {
         if let state = herdr.agentViewState, let label = state.label {
             let scope = agentsInSelectedSpaceOnly
@@ -1648,25 +1676,32 @@ private struct DestinationContentView: View {
                 : "Showing all agents in this connection."
             let viewStatus = state.unavailable ? "Herdr view unavailable. " + scope
                 : (followsHerdrAgentView ? "Following Herdr’s view." : scope)
+            let viewLabel = AgentViewCopy.label(label: label, unavailable: state.unavailable,
+                                                following: followsHerdrAgentView)
             Menu {
-                if let source = state.view?.source { Text("View from \(source)") }
+                Text("Herdr agent view: \(label)")
+                if let source = state.view?.source { Text("From \(source)") }
                 if state.unavailable {
-                    Text(viewStatus)
+                    Text("Herdr sent a view wooloo can’t apply, so all agents show.")
                 } else {
-                    Toggle("Follow Herdr View", isOn: $followsHerdrAgentView)
+                    Toggle("Filter Agents by This View", isOn: $followsHerdrAgentView)
+                    Text("Herdr’s agent view filters and sorts this list as in Herdr’s agent panel.")
                 }
             } label: {
-                Text(state.unavailable ? "Unavailable" : label)
+                Text(viewLabel)
                     .font(.system(size: typography.caption))
                     .foregroundStyle(state.unavailable || !followsHerdrAgentView ? .secondary : theme.accent)
                     .lineLimit(1)
-                    .frame(maxWidth: 75)
+                    .truncationMode(.tail)
+                    // A plugin's view name can be long: the menu and the tooltip carry all of it.
+                    .frame(maxWidth: 120)
             }
             .menuStyle(.borderlessButton)
             .fixedSize(horizontal: false, vertical: true)
             .help("\(label) — \(state.view?.source ?? "Herdr"). \(viewStatus)")
-            .accessibilityLabel("Herdr Agent View: \(label)")
-            .accessibilityValue(viewStatus)
+            .accessibilityLabel("Herdr Agent View")
+            .accessibilityValue(AgentViewCopy.spoken(label: label, unavailable: state.unavailable,
+                                                     following: followsHerdrAgentView))
             .accessibilityIdentifier("herdr-agent-view")
         }
         Button {
@@ -1682,9 +1717,9 @@ private struct DestinationContentView: View {
         .buttonStyle(.plain)
         .accessibilityIdentifier("agents-space-filter")
         .accessibilityLabel("Agents in Selected Space Only")
+        .accessibilityValue(agentsInSelectedSpaceOnly ? selectedWorkspace?.label ?? "" : "")
         .accessibilityAddTraits(agentsInSelectedSpaceOnly ? .isSelected : [])
-        .help(agentsInSelectedSpaceOnly ? "Show Agents in All Spaces"
-                                        : "Show Agents in Selected Space Only")
+        .help(AgentListScope.agentsFunnelHelp(spaceOnly: agentsInSelectedSpaceOnly, space: selectedWorkspace?.label))
     }
 
     /// Heads the requests: as strong as the section titles, since it is the queue the window
@@ -1764,7 +1799,8 @@ private struct DestinationContentView: View {
         }
         if groups.isEmpty {
             let filtersByView = followsHerdrAgentView && herdr.agentViewState?.view?.filter != nil
-            Text(AgentListEmptyState.title(filtersByView: filtersByView, selectedSpaceOnly: agentsInSelectedSpaceOnly))
+            Text(AgentListEmptyState.title(filtersByView: filtersByView, selectedSpaceOnly: agentsInSelectedSpaceOnly,
+                                           space: selectedWorkspace?.label))
                 .font(.system(size: typography.body))
                 .dimForeground()
                 .padding(.horizontal, 8)
@@ -2299,12 +2335,57 @@ private struct InactiveWindowOverlay: View {
     }
 }
 
+/// What limits the Agents list and QUOTAS, in words.
+enum AgentListScope {
+    /// "On Local · work", "In greeter" or "Local · work › greeter"; nil when nothing limits the list.
+    /// `connection` is given only while several connections are open, `space` only while the filter is on.
+    static func caption(connection: String?, space: String?) -> String? {
+        switch (connection, space) {
+        case (nil, nil): nil
+        case (let connection?, nil): "On \(connection)"
+        case (nil, let space?): "In \(space)"
+        case (let connection?, let space?): "\(connection) › \(space)"
+        }
+    }
+
+    /// What VoiceOver says for the same line: "Showing agents on Local, work, in greeter".
+    static func spoken(connection: (machine: String?, session: String)?, space: String?) -> String? {
+        guard connection != nil || space != nil else { return nil }
+        let place = connection.map { " on \($0.machine ?? "Local"), \($0.session)" } ?? ""
+        // After a connection the Space is a new clause: "on Local, work, in greeter".
+        return "Showing agents" + place + (space.map { (connection == nil ? " in " : ", in ") + $0 } ?? "")
+    }
+
+    static func agentsFunnelHelp(spaceOnly: Bool, space: String?) -> String {
+        spaceOnly ? "Show Agents in All Spaces" : "Show Only Agents in \(space ?? "the Selected Space")"
+    }
+
+    static func quotasFunnelHelp(spaceOnly: Bool, space: String?) -> String {
+        spaceOnly ? "Show All Quotas" : "Show Only Quotas for Agents in \(space ?? "This Space")"
+    }
+}
+
+/// The Herdr agent view's name on the AGENTS header.
+enum AgentViewCopy {
+    /// Accent while the list follows it, "· Off" while it does not.
+    static func label(label: String, unavailable: Bool, following: Bool) -> String {
+        unavailable ? "View unavailable" : following ? label : "\(label) · Off"
+    }
+
+    /// The same for VoiceOver, which would read the dot aloud.
+    static func spoken(label: String, unavailable: Bool, following: Bool) -> String {
+        unavailable ? "View unavailable" : following ? label : "\(label), off"
+    }
+}
+
 /// What the Agents list says when it has no rows.
 enum AgentListEmptyState {
-    static func title(filtersByView: Bool, selectedSpaceOnly: Bool) -> String {
-        filtersByView
-            ? (selectedSpaceOnly ? "No agents match this view in this Space" : "No agents match this view")
-            : (selectedSpaceOnly ? "No agents in this Space" : "No agents")
+    /// `space` is the selected Space's name, when there is one.
+    static func title(filtersByView: Bool, selectedSpaceOnly: Bool, space: String? = nil) -> String {
+        let place = space ?? "this Space"
+        return filtersByView
+            ? (selectedSpaceOnly ? "No agents match this view in \(place)" : "No agents match this view")
+            : (selectedSpaceOnly ? "No agents in \(place)" : "No agents")
     }
 
     /// How to get a first agent, while the connection has none at all. Without a Space there is

@@ -614,9 +614,47 @@ enum SidebarSpaceCopy {
     /// Only a connected session that has reported its Spaces can be said to have none.
     static func showsNoSpaces(connected: Bool, spaces: Int?) -> Bool { connected && spaces == 0 }
 
+    /// "3 commits ahead, 1 behind upstream": the row's ↑ and ↓ counts in words.
+    static func gitDivergence(ahead: UInt64, behind: UInt64) -> String? {
+        func commits(_ count: UInt64) -> String { count == 1 ? "1 commit" : "\(count) commits" }
+        switch (ahead > 0, behind > 0) {
+        case (true, true): return "\(commits(ahead)) ahead, \(behind) behind upstream"
+        case (true, false): return "\(commits(ahead)) ahead of upstream"
+        case (false, true): return "\(commits(behind)) behind upstream"
+        case (false, false): return nil
+        }
+    }
+
+    /// What hovering a Space row says: its name, where it is, and how far its branch is from upstream.
+    static func spaceTooltip(label: String, path: String?, divergence: String?) -> String {
+        [label, path, divergence].compactMap { $0 }.joined(separator: "\n")
+    }
+
     /// `action` completes "Couldn't …"; without one the error already says what happened.
     static func actionFailed(action: String?, connection: String, error: String) -> String {
         action.map { "Couldn’t \($0) on \(connection). \(error)" } ?? "\(connection): \(error)"
+    }
+}
+
+/// What marks a Space as needing a person: Herdr's unseen alerts, and its agents that are blocked
+/// right now, since an alert for the focused pane is never raised.
+enum SpaceAttention {
+    /// The bell counts the larger of the two, not their sum: one blocked agent usually has one alert.
+    static func marks(alerts: (requests: Int, done: Int), blockedAgents: Int) -> (requests: Int, done: Int) {
+        (max(alerts.requests, blockedAgents), alerts.done)
+    }
+
+    /// Blocked agents per Space.
+    static func blockedAgents(in agents: [WoolooAgent]) -> [String: Int] {
+        var counts: [String: Int] = [:]
+        for agent in agents where agent.state == .blocked {
+            if let space = agent.spaceID { counts[space, default: 0] += 1 }
+        }
+        return counts
+    }
+
+    static func help(requests: Int) -> String? {
+        requests == 0 ? nil : requests == 1 ? "1 agent needs you" : "\(requests) agents need you"
     }
 }
 
@@ -816,14 +854,47 @@ struct HerdrDestinationSection: View {
         return states
     }
 
+    /// Blocked agents per Space, counted once for the rows, the collapsed header and VoiceOver.
+    /// None while disconnected, when the last known states may be stale.
+    private var blockedAgents: [String: Int] {
+        guard store.isConnected, let session = store.displaySession else { return [:] }
+        return SpaceAttention.blockedAgents(in: session.agents)
+    }
+
+    /// A Space's bell and checkmark counts: its unseen alerts, and the agents waiting right now.
+    private func spaceMarks(_ space: WoolooSpace, blocked: [String: Int]) -> (requests: Int, done: Int) {
+        SpaceAttention.marks(
+            alerts: notifier.attentionCount(inWorkspace: space.id, session: store.displaySession,
+                                            contextID: store.contextID),
+            blockedAgents: blocked[space.id] ?? 0)
+    }
+
     /// The row's state and alerts in words: its dot and badge draw them only as marks.
-    private func spaceAccessibilityValue(_ space: WoolooSpace, state: AgentState?) -> String {
+    private func spaceAccessibilityValue(_ space: WoolooSpace, state: AgentState?,
+                                         blocked: [String: Int]) -> String {
         guard store.isConnected else { return "disconnected" }
-        let marks = notifier.attentionCount(inWorkspace: space.id, session: store.displaySession,
-                                            contextID: store.contextID)
+        let marks = spaceMarks(space, blocked: blocked)
+        let git = store.workspaceGitStatuses[space.id].flatMap {
+            SidebarSpaceCopy.gitDivergence(ahead: $0.ahead, behind: $0.behind)
+        }
         return [(state ?? space.state)?.spokenName,
-                HerdrAttentionBadge.spokenCounts(requests: marks.requests, done: marks.done)]
+                HerdrAttentionBadge.spokenCounts(requests: marks.requests, done: marks.done),
+                git]
             .compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: ", ")
+    }
+
+    /// Hovering a Space: its name, its folder on this Mac, and how far its branch is from upstream.
+    private func spaceHelp(_ space: WoolooSpace) -> String {
+        if let tab = tabDrag.draggedTerminalTab {
+            return store.tabSpaceMoveRefusal(tab, to: space.id) ?? "Drop to move the tab to \(space.label)"
+        }
+        let path = store.displaySession.flatMap {
+            WorkspaceFiles.location(in: $0, spaceID: space.id, session: store.sessionName, machine: store.machine)
+        }.flatMap { $0.isLocal ? ($0.root as NSString).abbreviatingWithTildeInPath : nil }
+        let git = store.workspaceGitStatuses[space.id].flatMap {
+            SidebarSpaceCopy.gitDivergence(ahead: $0.ahead, behind: $0.behind)
+        }
+        return SidebarSpaceCopy.spaceTooltip(label: space.label, path: path, divergence: git)
     }
 
     private func updatePorts(_ target: ListeningPortsMonitor.Target?) {
@@ -851,9 +922,9 @@ struct HerdrDestinationSection: View {
                             AgentStatusDot(state: .working)
                                 .accessibilityLabel("Working")
                         }
+                        let blocked = blockedAgents
                         let marks = spaces.reduce((requests: 0, done: 0)) { sum, space in
-                            let count = notifier.attentionCount(inWorkspace: space.id,
-                                session: store.displaySession, contextID: store.contextID)
+                            let count = spaceMarks(space, blocked: blocked)
                             return (sum.requests + count.requests, sum.done + count.done)
                         }
                         HerdrAttentionBadge(requests: marks.requests, done: marks.done)
@@ -885,6 +956,7 @@ struct HerdrDestinationSection: View {
             }
             if !collapsed || !grouped {
                 let states = spaceStates
+                let blocked = blockedAgents
                 if !store.isConnected {
                     Text(store.displaySession == nil ? "Connecting…" : "Disconnected · last known Spaces")
                         .font(.system(size: typography.caption)).foregroundStyle(.secondary)
@@ -936,21 +1008,26 @@ struct HerdrDestinationSection: View {
                                         }
                                         .font(.system(size: typography.secondary)).monospacedDigit()
                                         .foregroundStyle(.secondary).fixedSize()
+                                        // Said in the row's value, in words.
+                                        .accessibilityHidden(true)
                                         Color.clear.frame(width: 0, height: 0)
                                     }
                                 }
-                                let marks = notifier.attentionCount(inWorkspace: space.id,
-                                    session: store.displaySession, contextID: store.contextID)
-                                HerdrAttentionBadge(requests: marks.requests, done: marks.done)
+                                let marks = spaceMarks(space, blocked: blocked)
+                                // No tooltip of its own unless it has something to say: it would hide the row's.
+                                if let help = SpaceAttention.help(requests: marks.requests) {
+                                    HerdrAttentionBadge(requests: marks.requests, done: marks.done).help(help)
+                                } else {
+                                    HerdrAttentionBadge(requests: marks.requests, done: marks.done)
+                                }
                             }
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
-                        .accessibilityValue(spaceAccessibilityValue(space, state: states[space.id]))
+                        .accessibilityValue(spaceAccessibilityValue(space, state: states[space.id], blocked: blocked))
                         .onDrag { spaceDrag.begin(space.id, store: store) }
-                        .help(tabDrag.draggedTerminalTab.flatMap { store.tabSpaceMoveRefusal($0, to: space.id) }
-                              ?? "Drag to reorder Spaces, or drop a terminal tab to move it here")
+                        .help(spaceHelp(space))
                         .focused($focusedSpace, equals: space.id)
                         // The row draws its own focus outline.
                         .focusEffectDisabled()

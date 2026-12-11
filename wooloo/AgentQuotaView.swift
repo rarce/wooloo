@@ -12,16 +12,19 @@ struct AgentQuotaSection: View {
 
     let machine: HerdrMachineProfile?
     let spaceProviders: Set<AgentProvider>
+    /// The selected Space, for the filter's tooltip.
+    let spaceName: String?
     /// The window is too short for the details; the saved choice stays.
     let forcesSummary: Bool
 
     private var showsSummary: Bool { collapsed || forcesSummary }
 
     @MainActor
-    init(machine: HerdrMachineProfile?, spaceProviders: Set<AgentProvider> = [],
+    init(machine: HerdrMachineProfile?, spaceProviders: Set<AgentProvider> = [], spaceName: String? = nil,
          activation: AgentQuotaActivation? = nil, forcesSummary: Bool = false) {
         self.machine = machine
         self.spaceProviders = spaceProviders
+        self.spaceName = spaceName
         self.forcesSummary = forcesSummary
         _activation = StateObject(wrappedValue: activation ?? AgentQuotaActivation())
     }
@@ -31,9 +34,15 @@ struct AgentQuotaSection: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 3) {
             HStack(spacing: 2) {
-                SidebarSectionToggle(title: "QUOTAS", systemImage: "chart.bar.xaxis",
-                                     help: "Claude, Codex and Antigravity Quotas", collapsed: $collapsed,
-                                     forced: forcesSummary)
+                if activation.consent.allows(machine) {
+                    AgentQuotaToggle(monitor: activation.acquired ?? AgentQuotaMonitor.shared(for: machine),
+                                     providers: spaceOnly ? spaceProviders : nil,
+                                     collapsed: $collapsed, forced: forcesSummary)
+                } else {
+                    SidebarSectionToggle(title: "QUOTAS", systemImage: "chart.bar.xaxis",
+                                         help: "Claude, Codex and Antigravity Quotas", collapsed: $collapsed,
+                                         forced: forcesSummary)
+                }
                 if activation.consent.allows(machine) {
                     Button { spaceOnly.toggle() } label: {
                         Image(systemName: spaceOnly ? "line.3.horizontal.decrease.circle.fill"
@@ -44,8 +53,9 @@ struct AgentQuotaSection: View {
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
-                    .help(spaceOnly ? "Show All Quotas" : "Show Quotas for Agents in This Space")
+                    .help(AgentListScope.quotasFunnelHelp(spaceOnly: spaceOnly, space: spaceName))
                     .accessibilityLabel("Quotas for Agents in This Space")
+                    .accessibilityValue(spaceOnly ? spaceName ?? "" : "")
                     .accessibilityAddTraits(spaceOnly ? .isSelected : [])
                 }
             }
@@ -77,6 +87,27 @@ struct AgentQuotaSection: View {
         .onChange(of: machine) { _, machine in activation.show(machine: machine, windowActive: windowActive) }
         .onChange(of: windowActive) { _, active in activation.show(machine: machine, windowActive: active) }
         .onDisappear { activation.disappear() }
+    }
+}
+
+/// QUOTAS' title, marked when a shown provider could not be read, even while collapsed.
+private struct AgentQuotaToggle: View {
+    @ObservedObject var monitor: AgentQuotaMonitor
+    /// The providers shown; nil for all.
+    let providers: Set<AgentProvider>?
+    @Binding var collapsed: Bool
+    let forced: Bool
+
+    private var warning: String? {
+        AgentQuotaHealth.warning(readings: AgentProvider.allCases
+            .filter { providers?.contains($0) ?? true }
+            .compactMap { provider in monitor.states[provider].map { (title: provider.title, health: AgentQuotaHealth($0)) } })
+    }
+
+    var body: some View {
+        SidebarSectionToggle(title: "QUOTAS", systemImage: "chart.bar.xaxis",
+                             help: "Claude, Codex and Antigravity Quotas", collapsed: $collapsed,
+                             warning: warning, forced: forced)
     }
 }
 
@@ -208,9 +239,14 @@ private struct AgentQuotaList: View {
                         .font(.system(size: typography.tiny, weight: .semibold))
                         .foregroundStyle(.secondary)
                         .accessibilityHidden(true)
-                    Circle()
-                        .fill(state.failure == nil ? theme.success : state.quota == nil ? theme.error : theme.warning)
-                        .frame(width: 6, height: 6)
+                    // Nothing while the reading is good; a mark, in words, when it is old or missing.
+                    if let label = AgentQuotaHealth(state).label {
+                        Image(systemName: "exclamationmark.triangle.fill")
+                            .font(.system(size: typography.caption))
+                            .foregroundStyle(AgentQuotaHealth(state) == .failed ? theme.error : theme.warning)
+                            .help(label)
+                            .accessibilityLabel(label)
+                    }
                     if isCollapsed {
                         summary(provider, state: state, now: now)
                     } else {

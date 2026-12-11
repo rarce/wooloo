@@ -70,7 +70,7 @@ components:
     typography: "{typography.body}"
     rounded: "{rounded.row}"
     padding: "0 8px"
-    height: "26px"
+    height: "27px"
   palette-row-selected:
     backgroundColor: "{colors.surface-0}"
     textColor: "{colors.text}"
