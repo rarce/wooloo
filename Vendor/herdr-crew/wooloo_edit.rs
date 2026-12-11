@@ -224,7 +224,7 @@ fn check_other_sessions(
             .ok_or_else(|| format!("Unrecognized terminal records at {}", path.display()))?;
         for t in terminals.values() {
             if t["state"] == "live"
-                && t["labels"]["herdr.space"] == space
+                && hc::crew_of(t) == Some(space)
                 && let Some(label) = t["labels"]["crew.tab"].as_str()
             {
                 check(label, &session.to_string_lossy())?;

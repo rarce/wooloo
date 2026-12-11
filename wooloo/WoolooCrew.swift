@@ -142,15 +142,18 @@ extension CoreSessionBackend {
             printf '\nPress Return to close this terminal.'
             read -r answer
             """#
+            let appSpace = self.appSpaceID(of: space)
             let args = ["/usr/bin/env", "-u", "HC_SOCKET", "HC_SESSION=" + self.target.arguments[2],
                         "CREW_HOST=herdr-core", "CREW_HERDR_APP_BIN=/usr/bin/false", "CREW_HC_BIN=" + self.target.executable,
-                        "CREW_HC_SPACE=" + manifest.crew, "/bin/sh", "-c", script, "crew-up",
+                        // Where a new crew goes; without an app Space, one of its own.
+                        "CREW_HC_SPACE=" + (appSpace ?? manifest.crew), "/bin/sh", "-c", script, "crew-up",
                         executable.path, manifest.root]
             let tab = HerdrAppStructure.newTabID()
             var labels = [CoreStructure.spaceLabel: space, "wooloo.crew.up": manifest.crew]
-            // Unfiled is wooloo's alone: labelled for the app, it would make a Space of it.
-            if space != CoreStructure.unfiledID {
-                labels[HerdrAppStructure.spaceLabel] = space
+            // Unfiled and wooloo's own Spaces are not the app's: labelled for it, it would make
+            // a Space of them.
+            if let appSpace {
+                labels[HerdrAppStructure.spaceLabel] = appSpace
                 labels[HerdrAppStructure.tabLabel] = tab
             }
             let params: [String: Any] = ["argv": args, "name": "up-" + manifest.crew, "cwd": manifest.root,
@@ -183,6 +186,7 @@ extension CoreSessionBackend {
                 var payload: [String: Any] = [
                     "version": 1, "operation": operation.rawValue, "root": project ?? root, "space": space, "terminals": terminals
                 ]
+                payload["appSpace"] = self.appSpaceID(of: space)
                 payload["revision"] = revision
                 payload["preview"] = preview
                 payload["draft"] = draft?.payload
@@ -200,9 +204,9 @@ extension CoreSessionBackend {
             if operation == .save { return try request(.save) }
             let manifest = try request(.inspect)
             if operation == .plan {
-                let list = try connection.call("terminal.list", ["labels": ["herdr.space": manifest.crew]], as: CoreListResult.self)
+                let list = try connection.call("terminal.list", [:], as: CoreListResult.self)
                 var terminals: [[String: Any]] = []
-                for terminal in list.terminals where !terminal.address.contains("/") {
+                for terminal in list.terminals where terminal.crewID == manifest.crew && !terminal.address.contains("/") {
                     let data = try connection.callRaw("terminal.get", ["terminal": terminal.address])
                     let rpc = try JSONSerialization.jsonObject(with: data) as? [String: Any]
                     if let error = rpc?["error"] as? [String: Any] {

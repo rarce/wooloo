@@ -169,7 +169,7 @@ struct CoreStructure: Equatable, Sendable {
         let filedBefore = self.terminals
         var incomingCrew: [String: String] = [:]
         for terminal in live where !filedBefore.contains(terminal.address) {
-            if terminal.labels["crew.core"] != nil, let crew = terminal.labels["herdr.space"],
+            if terminal.labels["crew.core"] != nil, let crew = terminal.crewID,
                let owner = crewSpaces[crew] {
                 incomingCrew[terminal.address] = owner
             }
@@ -238,11 +238,22 @@ struct CoreStructure: Equatable, Sendable {
             return tab
         }
         held.formUnion(ownTabs.flatMap(\.root.terminals))
-        let rawCrewSpaces = decodeSharedMetadata(metadata, validSpaceIDs: nil).crewSpaces
+        // A crew's claim follows it to the Space its oldest terminal says it is in, which is
+        // where the helper puts new roles. `herdr.space` decides; the stored claim is what
+        // holds while it names no Space of the app.
+        var claims = decodeSharedMetadata(metadata, validSpaceIDs: nil).crewSpaces
+        for crew in claims.keys {
+            let oldest = live.filter {
+                $0.labels["crew.core"] != nil && $0.crewID == crew && $0.labels["herdr.space"]?.isEmpty == false
+            }.min { ($0.createdMs ?? .max) < ($1.createdMs ?? .max) }
+            if let space = oldest?.labels["herdr.space"], space != crew, HerdrAppStructure.hasSpace(space, in: app) {
+                claims[crew] = space
+            }
+        }
         var incomingCrew: [String: String] = [:]
         for terminal in live where !held.contains(terminal.address) {
-            if terminal.labels["crew.core"] != nil, let crew = terminal.labels["herdr.space"],
-               let owner = rawCrewSpaces[crew] {
+            if terminal.labels["crew.core"] != nil, let crew = terminal.crewID,
+               let owner = claims[crew] {
                 incomingCrew[terminal.address] = owner
             }
         }
@@ -272,7 +283,7 @@ struct CoreStructure: Equatable, Sendable {
             let index = unfiled()
             result.spaces[index].tabs += ownTabs
         }
-        if rawCrewSpaces.values.contains(Self.unfiledID) { _ = unfiled() }
+        if claims.values.contains(Self.unfiledID) { _ = unfiled() }
 
         for terminal in live where !held.contains(terminal.address) && !excluding.contains(terminal.address) {
             let wanted = incomingCrew[terminal.address] ?? terminal.labels[Self.spaceLabel]
@@ -283,7 +294,7 @@ struct CoreStructure: Equatable, Sendable {
 
         let survivingSpaces = Set(result.spaces.map(\.id))
         let decodedMeta = decodeSharedMetadata(metadata, validSpaceIDs: survivingSpaces)
-        result.crewSpaces = decodedMeta.crewSpaces
+        result.crewSpaces = claims.filter { survivingSpaces.contains($0.value) }
         result.worktrees = decodedMeta.worktrees
         result.foreignWorktrees = decodedMeta.foreignWorktrees
         return (result, appSpaces, adoption.document, adoption.adopted)
@@ -307,7 +318,7 @@ struct CoreStructure: Equatable, Sendable {
         }
         crewSpaces[crew] = space
         let members = Set(terminals.filter {
-            $0.labels["herdr.space"] == crew && $0.labels["crew.core"] != nil
+            $0.crewID == crew && $0.labels["crew.core"] != nil
         }.map(\.address))
         var moved = false
         for sourceID in [Self.unfiledID, crew] where sourceID != space {
@@ -528,8 +539,18 @@ struct CoreLayoutRefusal: LocalizedError, Equatable {
         errorDescription: "The Herdr app keeps this split’s sizes fixed.")
     static let unsupported = CoreLayoutRefusal(
         errorDescription: "wooloo can’t make this change without losing part of the Herdr app’s layout.")
+    static let crewRole = CoreLayoutRefusal(
+        errorDescription: "This Crew role keeps its Space, so it can’t go to Unfiled.")
     static let notClosable = CoreLayoutRefusal(
         errorDescription: "The Herdr app marks this pane as one that can’t be closed.")
+}
+
+extension CoreTerminal {
+    /// The crew a role terminal belongs to: `crew.project`, or for one made before that label,
+    /// the `herdr.space` named after the crew.
+    var crewID: String? {
+        labels["crew.project"].flatMap { $0.isEmpty ? nil : $0 } ?? labels["herdr.space"]
+    }
 }
 
 /// The official app's Spaces and tabs, read from (and in shared mode written to) its `herdr-app`
@@ -605,7 +626,7 @@ enum HerdrAppStructure {
         let survivingSpaces = Set(structure.spaces.map(\.id))
         let claimedCrewTerminals = Set(terminals.compactMap { terminal -> String? in
             guard terminal.labels["crew.core"] != nil,
-                  let crew = terminal.labels[spaceLabel],
+                  let crew = terminal.crewID,
                   let owner = structure.crewSpaces[crew],
                   survivingSpaces.contains(owner) else { return nil }
             return terminal.address
@@ -1227,6 +1248,53 @@ enum HerdrAppStructure {
 
     private static func isHidden(_ node: [String: Any], reveal: Set<String>) -> Bool {
         node["hidden"] as? Bool == true && reveal.isDisjoint(with: terminals(in: node))
+    }
+
+    // MARK: Pane titles
+
+    /// The names people gave panes, by terminal: the block's `title`, set by the app's
+    /// `pane.rename`.
+    static func paneTitles(in document: Any?) -> [String: String] {
+        var result: [String: String] = [:]
+        func visit(_ value: Any) {
+            guard let node = value as? [String: Any] else { return }
+            if let terminal = address(of: node), let title = node["title"] as? String, !title.isEmpty, title.count <= 512 {
+                result[terminal] = title
+            }
+            // Not `floating`: a float holds content, not a pane, and the app gives it no title.
+            (node["children"] as? [Any])?.forEach(visit)
+        }
+        for tab in spaceEntries(in: document).flatMap({ tabEntries(of: $0) }) {
+            if let root = tab["root"] { visit(root) }
+        }
+        return result
+    }
+
+    /// Names the pane holding `terminal` as the app does; an empty name removes the title.
+    /// False when no pane of the document holds it; a float is not one.
+    static func setPaneTitle(_ title: String, of terminal: String, in document: inout [String: Any]) -> Bool {
+        let title = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        var found = false
+        func titled(_ value: Any) -> Any {
+            guard var node = value as? [String: Any] else { return value }
+            if address(of: node) == terminal {
+                node["title"] = title.isEmpty ? nil : title
+                found = true
+            }
+            if let children = node["children"] as? [Any] { node["children"] = children.map(titled) }
+            return node
+        }
+        guard let spaces = document["spaces"] as? [Any] else { return false }
+        document["spaces"] = spaces.map { entry -> Any in
+            guard var space = entry as? [String: Any], let tabs = space["tabs"] as? [Any] else { return entry }
+            space["tabs"] = tabs.map { entry -> Any in
+                guard var tab = entry as? [String: Any], let root = tab["root"] else { return entry }
+                tab["root"] = titled(root)
+                return tab
+            }
+            return space
+        }
+        return found
     }
 
     // MARK: Looking up the document

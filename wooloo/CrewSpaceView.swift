@@ -13,7 +13,7 @@ struct CrewSpace: Identifiable {
             let records = try backend.connectedCrewSession().call("terminal.list",
                 [:], as: CoreListResult.self).terminals
             return records.filter { terminal in
-                (terminal.labels["crew.project"] ?? terminal.labels["herdr.space"]) == crew
+                terminal.crewID == crew
                     && !terminal.address.contains("/") && terminal.state == "live" && terminal.labels["crew.tab"] != nil
             }
         }

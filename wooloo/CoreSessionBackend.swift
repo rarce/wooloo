@@ -207,9 +207,11 @@ final class CoreSessionBackend: SessionBackend, @unchecked Sendable {
     }
 
     /// `mutate` with the whole arrangement the change was made to. `renamedTabs` maps the tabs
-    /// the write gave new ids to.
+    /// the write gave new ids to. `editingApp` changes the app's document just before a
+    /// shared-layout write, for what the arrangement does not model.
     @discardableResult
-    private func mutateWithMode<Result>(_ change: (inout CoreStructure, Arrangement) throws -> Result) throws
+    private func mutateWithMode<Result>(editingApp: ((inout [String: Any]) -> Void)? = nil,
+                                        _ change: (inout CoreStructure, Arrangement) throws -> Result) throws
         -> (result: Result, renamedTabs: [String: String]) {
         let connection = try connection()
         var conflicts = 0
@@ -220,6 +222,7 @@ final class CoreSessionBackend: SessionBackend, @unchecked Sendable {
             let result = try change(&structure, current)
             switch current.layoutStore {
             case .shared:
+                try Self.requireRolesFreeToUnfile(structure, changedFrom: current)
                 HerdrAppStructure.leaveOutTransientLooseTabs(&structure, visibleBefore: current.visibleAppSpaces,
                                                            terminals: current.terminals)
                 // A terminal that could not be adopted only passes through Unfiled: saved
@@ -230,9 +233,10 @@ final class CoreSessionBackend: SessionBackend, @unchecked Sendable {
                     }
                 }
                 let renamed = HerdrAppStructure.giveAppTabIDs(&structure, visibleBefore: current.visibleAppSpaces)
-                let written = try HerdrAppStructure.documents(for: structure, over: current.base,
+                var written = try HerdrAppStructure.documents(for: structure, over: current.base,
                                                               visibleBefore: current.visibleAppSpaces,
                                                               metadata: current.metadataDocument, open: current.open)
+                editingApp?(&written.app)
                 let hasMetadata = written.metadata.keys.contains { $0 != "schema" }
                 let metaNeedsWrite = (current.metadataDocument != nil || hasMetadata)
                     && (current.metadataDocument as? NSDictionary)?.isEqual(to: written.metadata) != true
@@ -331,8 +335,39 @@ final class CoreSessionBackend: SessionBackend, @unchecked Sendable {
         }
     }
 
+    private static func hasCrewProject(_ record: CoreTerminal) -> Bool {
+        record.labels["crew.project"]?.isEmpty == false
+    }
+
+    /// The Crew terminals whose labels a move leaves as they are. Helpers of a crew from before
+    /// `crew.project` find it by `herdr.space`, and a Codex role's hooks are tied to its labels.
+    private static func keepingLabels(_ terminals: [CoreTerminal]) -> Set<String> {
+        let roles = terminals.filter { $0.labels["crew.core"] != nil }
+        let olderCrews = Set(roles.filter { $0.state == "live" && !hasCrewProject($0) }.compactMap(\.crewID))
+        return Set(roles.filter {
+            !hasCrewProject($0) || $0.labels["crew.kind"] == "codex" || olderCrews.contains($0.crewID ?? "")
+        }.map(\.address))
+    }
+
+    /// A role that keeps its `herdr.space` cannot go to Unfiled: a running app would take it
+    /// back from there.
+    private static func requireRolesFreeToUnfile(_ structure: CoreStructure, changedFrom before: Arrangement) throws {
+        func unfiled(_ structure: CoreStructure) -> Set<String> {
+            Set(structure.spaces.filter { $0.id == CoreStructure.unfiledID }.flatMap(\.tabs).flatMap(\.root.terminals))
+        }
+        let arriving = unfiled(structure).subtracting(unfiled(before.structure))
+        let kept = keepingLabels(before.terminals)
+        if before.terminals.contains(where: {
+            arriving.contains($0.address) && kept.contains($0.address)
+                && $0.labels[HerdrAppStructure.spaceLabel]?.isEmpty == false
+        }) {
+            throw CoreLayoutRefusal.crewRole
+        }
+    }
+
     /// The place labels a change of the layout makes stale, with their new values: empty for a
-    /// terminal now in Unfiled. A crew's labels say whose it is, so they stay.
+    /// terminal now in Unfiled. A crew's terminal only says anew which Space it is in: its tab
+    /// is the engine's. Those `keepingLabels` names are left alone.
     private static func relabels(_ structure: CoreStructure, changedFrom before: Arrangement)
         -> [(terminal: String, unfiled: Bool, labels: [String: String])] {
         func places(_ structure: CoreStructure) -> [String: [String]] {
@@ -348,13 +383,17 @@ final class CoreSessionBackend: SessionBackend, @unchecked Sendable {
         }
         let old = places(before.structure)
         let records = Dictionary(before.terminals.map { ($0.address, $0) }, uniquingKeysWith: { first, _ in first })
+        let kept = keepingLabels(before.terminals)
         return places(structure).sorted { $0.key < $1.key }.compactMap { address, place in
             guard old[address] != place, let record = records[address], record.state == "live",
-                  !address.contains("/"), record.labels["crew.core"] == nil,
-                  record.labels[HerdrAppStructure.spaceLabel] ?? "" != place[0]
-                    || record.labels[HerdrAppStructure.tabLabel] ?? "" != place[1] else { return nil }
-            return (address, place[0].isEmpty,
-                    [HerdrAppStructure.spaceLabel: place[0], HerdrAppStructure.tabLabel: place[1]])
+                  !address.contains("/") else { return nil }
+            var labels = [HerdrAppStructure.spaceLabel: place[0], HerdrAppStructure.tabLabel: place[1]]
+            if record.labels["crew.core"] != nil {
+                guard !kept.contains(address) else { return nil }
+                labels[HerdrAppStructure.tabLabel] = nil
+            }
+            guard labels.contains(where: { record.labels[$0.key] ?? "" != $0.value }) else { return nil }
+            return (address, place[0].isEmpty, labels)
         }
     }
 
@@ -363,6 +402,15 @@ final class CoreSessionBackend: SessionBackend, @unchecked Sendable {
         do {
             _ = try connection.call(method, params, as: TerminalCommandReply.self)
         } catch CoreProtocolError.remote(kind: "not_found", _) {}
+    }
+
+    /// The Herdr app's id of a Space, to label Crew terminals with; nil for Unfiled and for a
+    /// Space only wooloo's own layout has, whose id the app would make a Space of.
+    func appSpaceID(of space: String) -> String? {
+        if space == CoreStructure.unfiledID { return nil }
+        if currentLayoutStore == .shared { return space }
+        let prefix = HerdrAppStructure.idPrefix
+        return space.hasPrefix(prefix) ? String(space.dropFirst(prefix.count)) : nil
     }
 
     private func hold(_ terminals: [String]) {
@@ -404,7 +452,7 @@ final class CoreSessionBackend: SessionBackend, @unchecked Sendable {
         let owners = structure.crewSpaces
         let appTerminals = Set(terminals.compactMap { terminal -> String? in
             guard let project = terminal.labels[HerdrAppStructure.spaceLabel] else { return nil }
-            if terminal.labels["crew.core"] != nil, owners[project] != nil { return nil }
+            if terminal.labels["crew.core"] != nil, owners[terminal.crewID ?? project] != nil { return nil }
             return terminal.address
         })
         structure.spaces[unfiled].tabs.removeAll { tab in
@@ -448,7 +496,8 @@ final class CoreSessionBackend: SessionBackend, @unchecked Sendable {
         }
         return Self.snapshot(of: current.structure, terminals: current.terminals, core: connection.hello?.core,
                              focus: focus, zoomed: zoom, layoutUnreadable: current.layoutUnreadable,
-                             layoutNotice: current.notice, folders: folders, shared: current.layoutStore == .shared)
+                             layoutNotice: current.notice, folders: folders, shared: current.layoutStore == .shared,
+                             paneTitles: current.layoutStore == .shared ? HerdrAppStructure.paneTitles(in: current.document) : [:])
     }
 
     /// The state `HerdrStore` keeps, from wooloo's arrangement of the core's live terminals.
@@ -456,7 +505,7 @@ final class CoreSessionBackend: SessionBackend, @unchecked Sendable {
                          focus: (space: String, tab: String, pane: String)? = nil,
                          zoomed: [String: String] = [:], layoutUnreadable: Bool = false,
                          layoutNotice: String? = nil, folders: CoreFolders = .local,
-                         shared: Bool = false) -> HerdrSnapshot {
+                         shared: Bool = false, paneTitles: [String: String] = [:]) -> HerdrSnapshot {
         let byAddress = Dictionary(terminals.map { ($0.address, $0) }, uniquingKeysWith: { first, _ in first })
         var workspaces: [HerdrWorkspace] = [], tabs: [HerdrTab] = [], panes: [HerdrPane] = []
         var agents: [HerdrAgent] = [], layouts: [HerdrLayout] = []
@@ -495,7 +544,10 @@ final class CoreSessionBackend: SessionBackend, @unchecked Sendable {
                         agents.append(HerdrAgent(paneID: address, workspaceID: space.id, tabID: tab.id,
                                                  agent: status.app, name: terminal.name, title: status.msg ?? terminal.title,
                                                  terminalTitleStripped: nil,
-                                                 displayAgent: terminal.labels["wooloo.name"].flatMap { $0.isEmpty ? nil : $0 } ?? status.app,
+                                                 // `wooloo.name`: the private layout's, Unfiled's, and names given
+                                                 // before the shared layout used the app's pane titles.
+                                                 displayAgent: paneTitles[address]
+                                                     ?? terminal.labels["wooloo.name"].flatMap { $0.isEmpty ? nil : $0 } ?? status.app,
                                                  agentStatus: state, stateLabels: nil, tokens: nil,
                                                  stateChangeSeq: terminal.turn ?? 0,
                                                  pinned: terminal.labels["herdr.pinned"] == "1"))
@@ -688,7 +740,17 @@ final class CoreSessionBackend: SessionBackend, @unchecked Sendable {
                 }
             }
         case let .renameAgent(paneID, name):
-            _ = try connection().call("terminal.label", ["terminal": paneID, "labels": ["wooloo.name": name ?? ""]], as: TerminalCommandReply.self)
+            // The app's pane title where the shared layout holds the pane, else wooloo's label.
+            var titled = false
+            if currentLayoutStore == .shared {
+                do {
+                    try mutateWithMode(editingApp: { titled = HerdrAppStructure.setPaneTitle(name ?? "", of: paneID, in: &$0) }) { _, _ in () }
+                } catch let refusal as CoreLayoutRefusal where refusal == .unreadable {
+                    // The layout is not touched; the label still names the agent here.
+                }
+            }
+            _ = try connection().call("terminal.label", ["terminal": paneID, "labels": ["wooloo.name": titled ? "" : name ?? ""]],
+                                      as: TerminalCommandReply.self)
         case let .splitPane(spaceID, paneID, direction):
             let before = try arrangement(on: try connection())
             try Self.requireReadableLayout(before)

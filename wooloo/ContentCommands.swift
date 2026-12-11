@@ -114,11 +114,11 @@ final class ContentWindowModel: ObservableObject {
     @Published var renameText = ""
     /// The automatic name the Rename alert shows as a placeholder; nil for a stored name.
     var renameAutomaticName: String?
-    /// What a herdr-core Space or tab's Rename alert started with, where an empty name means
-    /// automatic and an unchanged one is not written; nil elsewhere.
+    /// What a herdr-core Rename alert started with, where an unchanged name is not written;
+    /// nil elsewhere.
     var renameCoreText: String?
 
-    /// Starts the Rename alert of a Space or tab labelled `label`.
+    /// Starts the Rename alert of a Space, tab or agent labelled `label`.
     func prefillRename(_ label: String, automatic: Bool, on store: HerdrStore) {
         let isCore = store.backendKind == .core
         renameAutomaticName = isCore && automatic ? label : nil
@@ -603,7 +603,8 @@ struct ContentCommands {
         guard let target = window.renameTarget else { return }
         guard let herdr = window.renameConnection.map({ $0.validStore }) ?? Optional(self.herdr) else { return }
         if case .agent(let id) = target {
-            herdr.renameAgent(id, to: label.isEmpty ? nil : label)
+            // On herdr-core an unchanged name is not stored: it may be the agent's own.
+            if label != window.renameCoreText { herdr.renameAgent(id, to: label.isEmpty ? nil : label) }
             return
         }
         if let initial = window.renameCoreText {

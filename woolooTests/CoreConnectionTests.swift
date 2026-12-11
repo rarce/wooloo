@@ -654,6 +654,63 @@ final class CoreConnectionTests: XCTestCase {
         XCTAssertEqual(try backend.snapshot().agents.first { $0.paneID == "t1" }?.pinned, false)
     }
 
+    func testSharedAgentNamesAreTheAppsPaneTitles() throws {
+        let core = FakeCore()
+        let status = CoreStatus(state: "idle", app: "claude", msg: nil, title: nil)
+        core.terminals = [CoreTerminal(address: "t1", cwd: "/src/a", status: status, turn: 0),
+                          CoreTerminal(address: "t2", cwd: "/src/a", labels: ["wooloo.name": "old"], status: status, turn: 0),
+                          CoreTerminal(address: "t3", cwd: "/src/a", status: status, turn: 0)]
+        core.documents[HerdrAppStructure.documentName] = (sharedLayout([
+            ["id": "p1", "type": "block", "title": "from the app", "content": ["terminal": "t1"]],
+            ["id": "p2", "type": "block", "content": ["terminal": "t2"]],
+        ]), 1)
+        let backend = backend(core, layoutStore: .shared)
+        func names() throws -> [String] {
+            try backend.snapshot().agents.sorted { $0.paneID < $1.paneID }.map(\.displayName)
+        }
+        XCTAssertEqual(try names(), ["from the app", "old", "claude"], "An earlier wooloo name still shows")
+
+        try backend.perform(.renameAgent(paneID: "t2", name: " review "))
+        XCTAssertEqual(HerdrAppStructure.paneTitles(in: writtenApp(core)), ["t1": "from the app", "t2": "review"])
+        XCTAssertNil(labels(core, "t2")["wooloo.name"])
+        try backend.perform(.renameAgent(paneID: "t1", name: nil))
+        XCTAssertEqual(HerdrAppStructure.paneTitles(in: writtenApp(core)), ["t2": "review"])
+
+        // Unfiled is not in the app's document, so its panes have no title to write.
+        try backend.perform(.renameAgent(paneID: "t3", name: "scratch"))
+        XCTAssertEqual(HerdrAppStructure.paneTitles(in: writtenApp(core)), ["t2": "review"])
+        XCTAssertEqual(labels(core, "t3")["wooloo.name"], "scratch")
+        XCTAssertEqual(try names(), ["claude", "review", "scratch"])
+    }
+
+    func testAFloatingPaneIsNamedInWoolooOnly() throws {
+        let core = FakeCore()
+        let status = CoreStatus(state: "idle", app: "claude", msg: nil, title: nil)
+        core.terminals = [CoreTerminal(address: "t1", cwd: "/src/a"),
+                          CoreTerminal(address: "t2", cwd: "/src/a", status: status, turn: 0)]
+        let float: [String: Any] = ["id": "f1", "title": "not a pane's", "content": ["terminal": "t2"]]
+        let app = sharedLayout([["id": "p1", "type": "block", "content": ["terminal": "t1"]]], ["floating": [float]])
+        core.documents[HerdrAppStructure.documentName] = (app, 1)
+        let backend = backend(core, layoutStore: .shared)
+        XCTAssertEqual(try backend.snapshot().agents.map(\.displayName), ["claude"])
+
+        try backend.perform(.renameAgent(paneID: "t2", name: "aside"))
+        XCTAssertEqual(try backend.snapshot().agents.map(\.displayName), ["aside"])
+        XCTAssertEqual(labels(core, "t2")["wooloo.name"], "aside")
+        XCTAssertEqual(writtenApp(core) as? NSDictionary, app as NSDictionary)
+    }
+
+    func testAnUnreadableSharedLayoutStillLetsAnAgentBeRenamed() throws {
+        let core = FakeCore()
+        let status = CoreStatus(state: "idle", app: "claude", msg: nil, title: nil)
+        core.terminals = [CoreTerminal(address: "t1", cwd: "/src/a", status: status, turn: 0)]
+        core.documents[HerdrAppStructure.documentName] = (["spaces": "no"], 3)
+        let backend = backend(core, layoutStore: .shared)
+        try backend.perform(.renameAgent(paneID: "t1", name: "build"))
+        XCTAssertEqual(try backend.snapshot().agents.map(\.displayName), ["build"])
+        XCTAssertTrue(core.callsTo("doc.set").isEmpty)
+    }
+
     func testTerminalLabelOperationsReportCoreRejections() throws {
         let core = FakeCore()
         core.terminals = [CoreTerminal(address: "t1", turn: 2)]
@@ -1256,6 +1313,52 @@ final class CoreConnectionTests: XCTestCase {
         let loose = try backend.moveTab("tab-t3", toSpace: second, lastTabWasChecked: true, checkpoint: {})
         XCTAssertTrue(loose.tabID.hasPrefix("tb"), "A tab from Unfiled takes an id like the app's")
         XCTAssertEqual(labels(core, "t3")[HerdrAppStructure.tabLabel], loose.tabID)
+    }
+
+    func testMovingACrewRoleRelabelsOnlyItsSpace() throws {
+        func role(_ address: String, _ crew: String, _ more: [String: String]) -> CoreTerminal {
+            let labels = ["crew.core": address, "herdr.space": "s1", "herdr.tab": "crew-tab"]
+            return CoreTerminal(address: address, cwd: "/src/a",
+                                labels: labels.merging(more) { $1 }.merging(["crew.tab": crew]) { $1 })
+        }
+        let core = FakeCore()
+        core.terminals = [role("t1", "lead", ["crew.project": "crew-a", "crew.kind": "claude"]),
+                          role("t2", "codex", ["crew.project": "crew-a", "crew.kind": "codex"]),
+                          // From before `crew.project`, so its whole crew is left alone.
+                          role("t3", "older", ["herdr.space": "crew-b"]),
+                          role("t4", "newer", ["crew.project": "crew-b"]),
+                          CoreTerminal(address: "t5", cwd: "/src/b"),
+                          // No tab holds it, so there is an Unfiled Space to move into.
+                          CoreTerminal(address: "t6", cwd: "/src/b")]
+        let app: [String: Any] = ["spaces": [
+            ["id": "s1", "name": "a", "tabs": [appTab("tb1", "t1"), appTab("tb2", "t2"), appTab("tb3", "t3"),
+                                              appTab("tb4", "t4")]],
+            ["id": "s2", "name": "b", "tabs": [appTab("tb5", "t5")]],
+        ]]
+        core.documents[HerdrAppStructure.documentName] = (app, 1)
+        let backend = backend(core, layoutStore: .shared)
+        for tab in ["tb1", "tb2", "tb3", "tb4"] {
+            _ = try backend.moveTab(tab, toSpace: "s2", lastTabWasChecked: true, checkpoint: {})
+        }
+        XCTAssertEqual(core.callsTo("terminal.label").map { $0.params["terminal"] as? String }, ["t1"])
+        XCTAssertEqual(core.callsTo("terminal.label").first?.params["labels"] as? [String: String],
+                       [HerdrAppStructure.spaceLabel: "s2"])
+
+        // Those left alone would be taken back from Unfiled by the app, so they stay out of it.
+        let writes = core.callsTo("doc.set").count
+        for tab in ["tb2", "tb3", "tb4"] {
+            XCTAssertThrowsError(try backend.moveTab(tab, toSpace: CoreStructure.unfiledID, lastTabWasChecked: true,
+                                                     checkpoint: {}), tab) {
+                XCTAssertEqual($0 as? CoreLayoutRefusal, .crewRole)
+            }
+        }
+        XCTAssertEqual(core.callsTo("doc.set").count, writes)
+        XCTAssertEqual(core.callsTo("terminal.label").count, 1)
+
+        _ = try backend.moveTab("tb1", toSpace: CoreStructure.unfiledID, lastTabWasChecked: true, checkpoint: {})
+        XCTAssertNil(labels(core, "t1")[HerdrAppStructure.spaceLabel])
+        XCTAssertEqual(labels(core, "t1")[HerdrAppStructure.tabLabel], "crew-tab")
+        XCTAssertEqual(labels(core, "t1")["crew.project"], "crew-a")
     }
 
     func testAFailedClearStopsAMoveIntoUnfiled() throws {

@@ -12,26 +12,36 @@ index 4cda824..4e5fbae 100644
      use rustix::io::Errno;
 
 diff --git a/src/hc.rs b/src/hc.rs
-index 33f9d8f..71930ca 100644
+index 33f9d8f..0deff16 100644
 --- a/src/hc.rs
 +++ b/src/hc.rs
-@@ -52,6 +52,7 @@ const READY_WAIT: Duration = Duration::from_secs(60);
+@@ -52,9 +52,13 @@ const READY_WAIT: Duration = Duration::from_secs(60);
 
  pub struct Hc {
      bin: OsString,
 +    pub wooloo_space: Option<String>,
++    /// The Herdr app's id of the Space a new crew goes to; none keeps it in a space of its own.
++    pub app_space: Option<String>,
      /// `herdr-app`, for names and focus in an open window; optional.
      app: OsString,
-     /// The project's space, set by `load`, which runs before any step.
-@@ -74,6 +75,7 @@ impl Hc {
+-    /// The project's space, set by `load`, which runs before any step.
++    /// The crew's id and the space it lives in, set by `load`, which runs before any step.
++    project: OnceCell<String>,
+     space: OnceCell<String>,
+ }
+
+@@ -74,7 +78,10 @@ impl Hc {
      pub fn from_env() -> Hc {
          Hc {
              bin: std::env::var_os("CREW_HC_BIN").unwrap_or_else(|| "hc".into()),
 +            wooloo_space: None,
++            app_space: None,
              app: std::env::var_os("CREW_HERDR_APP_BIN").unwrap_or_else(|| "herdr-app".into()),
++            project: OnceCell::new(),
              space: OnceCell::new(),
          }
-@@ -86,6 +88,9 @@ impl Hc {
+     }
+@@ -86,6 +93,9 @@ impl Hc {
                  cmd.env_remove(name);
              }
          }
@@ -41,13 +51,26 @@ index 33f9d8f..71930ca 100644
          cmd.stdin(Stdio::null());
          cmd
      }
-@@ -120,6 +125,22 @@ impl Hc {
+@@ -120,6 +130,35 @@ impl Hc {
          }
      }
 
-+    pub fn crew_terminals(&self, space: &str) -> Result<Vec<Value>, String> {
-+        self.labeled("herdr.space", space)
-+            .map_err(|e| e.to_string())
++    pub fn crew_terminals(&self, project: &str) -> Result<Vec<Value>, String> {
++        self.crew_labeled(project).map_err(|e| e.to_string())
++    }
++
++    /// The live terminals of the project's crew, wherever they are. Oldest first.
++    fn crew_labeled(&self, project: &str) -> Result<Vec<Value>, HcError> {
++        let mut terminals = self.labeled("crew.project", project)?;
++        for t in self.labeled("herdr.space", project)? {
++            if crew_of(&t) == Some(project)
++                && !terminals.iter().any(|x| x["address"] == t["address"])
++            {
++                terminals.push(t);
++            }
++        }
++        terminals.sort_by_key(created);
++        Ok(terminals)
 +    }
 +
 +    pub fn crew_prompt(&self, address: &str, text: &str, status: &str) -> Result<(), PromptError> {
@@ -64,7 +87,7 @@ index 33f9d8f..71930ca 100644
      /// The open window's spaces and tabs (`herdr-app ls`), or `None` with no window.
      fn app_ls(&self) -> Option<Value> {
          let mut cmd = self.command(&self.app);
-@@ -130,6 +151,9 @@ impl Hc {
+@@ -130,6 +169,9 @@ impl Hc {
 
      /// Best effort `herdr-app do <command> --key value…`: the window may be closed.
      fn app_do(&self, command: &str, args: &[(&str, &str)]) {
@@ -74,7 +97,7 @@ index 33f9d8f..71930ca 100644
          let mut cmd = self.command(&self.app);
          cmd.args(["do", command]);
          for (k, v) in args {
-@@ -188,6 +212,9 @@ impl Hc {
+@@ -188,6 +230,9 @@ impl Hc {
          let mut terminals = Vec::new();
          for t in list["terminals"].as_array().into_iter().flatten() {
              if let Some(address) = t["address"].as_str() {
@@ -84,9 +107,22 @@ index 33f9d8f..71930ca 100644
                  match self.terminal(address) {
                      Ok(t) if t["state"] == "live" => terminals.push(t),
                      // It finished or was removed since `ls`.
-@@ -232,6 +259,15 @@ impl Hc {
+@@ -221,6 +266,10 @@ impl Hc {
+         cwd: &Path,
+         env: &PaneEnv,
+     ) -> Result<(String, String), String> {
++        let project = self
++            .project
++            .get()
++            .ok_or("the crew's state was not loaded")?;
+         let tab = format!(
+             "{space}-{}",
+             files::random_hex(4).map_err(|e| e.to_string())?
+@@ -231,7 +280,17 @@ impl Hc {
+             format!("herdr.space={space}"),
              format!("herdr.tab={tab}"),
              format!("crew.core={id}"),
++            format!("crew.project={project}"),
          ];
 +        if let Some(wanted) = &self.wooloo_space {
 +            labels.push(format!("wooloo.space={wanted}"));
@@ -100,7 +136,7 @@ index 33f9d8f..71930ca 100644
          if let Some(label) = label {
              labels.push(format!("crew.tab={label}"));
          }
-@@ -242,9 +278,21 @@ impl Hc {
+@@ -242,9 +301,21 @@ impl Hc {
          }
          // `hc run` has no --env: `env` sets the variables and execs the login shell.
          let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/sh".into());
@@ -124,16 +160,43 @@ index 33f9d8f..71930ca 100644
              args.extend(assignments.iter().map(String::as_str));
              args.extend([shell.as_str(), "-l"]);
          }
-@@ -343,7 +391,7 @@ pub fn space_id(root: &Path) -> String {
+@@ -342,8 +413,34 @@ pub fn space_id(root: &Path) -> String {
+     format!("crew-{hash:016x}")
  }
 
++/// The crew a terminal belongs to: its `crew.project`, or for one made before that label, the
++/// space named after the project.
++pub fn crew_of(t: &Value) -> Option<&str> {
++    label(t, "crew.project")
++        .filter(|p| !p.is_empty())
++        .or_else(|| label(t, "herdr.space"))
++}
++
++/// A crew stays in the space its oldest terminal lives in; a new one joins `wanted`, and
++/// without that a space named after the project.
++pub fn placement(terminals: &[Value], wanted: Option<&str>, project: &str) -> String {
++    terminals
++        .iter()
++        .filter_map(|t| {
++            Some((
++                created(t),
++                label(t, "herdr.space").filter(|s| !s.is_empty())?,
++            ))
++        })
++        .min_by_key(|(at, _)| *at)
++        .map(|(_, space)| space)
++        .or(wanted)
++        .unwrap_or(project)
++        .to_string()
++}
++
  /// The crew's state from its space's terminals (those with `crew.tab`).
 -fn state_of(space: &str, terminals: &[Value]) -> HerdrState {
 +pub(crate) fn state_of(space: &str, terminals: &[Value]) -> HerdrState {
      let mut tabs: Vec<Tab> = Vec::new();
      let mut panes = Vec::new();
      let mut agents = Vec::new();
-@@ -500,7 +548,7 @@ const EXIT_GRACE: Duration = Duration::from_secs(5);
+@@ -500,7 +597,7 @@ const EXIT_GRACE: Duration = Duration::from_secs(5);
  /// The shell line that starts `s`: with `session` and `resume`, `claude --resume <id>` or
  /// `agy --conversation <id>`; otherwise the agent with `--session-id <id>` (pi resumes that way
  /// too) and the message.
@@ -142,7 +205,7 @@ index 33f9d8f..71930ca 100644
      if resume && s.kind == Kind::Codex {
          // The crew's resume checks the role's binding and execs `codex resume` with the
          // recorded conversation, the role's options and its Codex home.
-@@ -519,7 +567,19 @@ fn launch_line(s: &AgentStart, session: Option<&str>, resume: bool) -> String {
+@@ -519,7 +616,19 @@ fn launch_line(s: &AgentStart, session: Option<&str>, resume: bool) -> String {
          Some(id) => words.extend(["--session-id".into(), id.to_string()]),
          None => {}
      }
@@ -163,7 +226,7 @@ index 33f9d8f..71930ca 100644
      if let Some(msg) = s.message {
          if s.kind == Kind::Agy {
              // `agy` rejects positional prompts.
-@@ -573,7 +633,12 @@ impl Hc {
+@@ -573,7 +682,12 @@ impl Hc {
          let mut seen = false;
          loop {
              let t = self.terminal(s.pane).map_err(fail)?;
@@ -177,7 +240,45 @@ index 33f9d8f..71930ca 100644
                  return Ok(Launch::Reported(!matches!(
                      state,
                      "idle" | "done" | "working"
-@@ -718,14 +783,17 @@ impl Backend for Hc {
+@@ -604,21 +718,22 @@ impl Backend for Hc {
+     /// `hc` starts the core when none runs, so a failure is no empty state: only a dry run
+     /// (`Load::Read`) may plan as if the core were empty.
+     fn load(&self, c: &Config, mode: Load) -> Result<HerdrState, LoadError> {
+-        let space = self.space.get_or_init(|| space_id(&c.root)).clone();
+-        let terminals = self
+-            .labeled("herdr.space", &space)
+-            .map_err(|e| match mode {
+-                Load::Start(..) => {
+-                    LoadError::Failed(format!("could not read the crew from herdr-core: {e}"))
+-                }
+-                Load::Read => LoadError::Unreachable {
+-                    denied: e.kind == "output"
+-                        && (e.message.contains("Operation not permitted")
+-                            || e.message.contains("PermissionDenied")),
+-                    message: e.to_string(),
+-                },
+-            })?;
+-        Ok(state_of(&space, &terminals))
++        let project = self.project.get_or_init(|| space_id(&c.root));
++        let terminals = self.crew_labeled(project).map_err(|e| match mode {
++            Load::Start(..) => {
++                LoadError::Failed(format!("could not read the crew from herdr-core: {e}"))
++            }
++            Load::Read => LoadError::Unreachable {
++                denied: e.kind == "output"
++                    && (e.message.contains("Operation not permitted")
++                        || e.message.contains("PermissionDenied")),
++                message: e.to_string(),
++            },
++        })?;
++        let space = self
++            .space
++            .get_or_init(|| placement(&terminals, self.app_space.as_deref(), project));
++        Ok(state_of(space, &terminals))
+     }
+
+     fn foreground(&self, pane: &str) -> Foreground {
+@@ -718,14 +833,17 @@ impl Backend for Hc {
              .map_err(fail)?;
          // `pi --session-id` opens the session, or starts it when pi never saved one.
          let resume = s.kind != Kind::Pi && s.resume.is_some();
@@ -552,10 +653,10 @@ index e08dfa1..90bc52b 100644
                  self.saved = text;
                  self.status = Some((format!("saved {}", path.display()), false));
 diff --git a/tests/hc.rs b/tests/hc.rs
-index 98ee2b2..e8efb24 100644
+index 98ee2b2..3ba112b 100644
 --- a/tests/hc.rs
 +++ b/tests/hc.rs
-@@ -787,3 +787,204 @@ fn agy_roles_get_their_prompt_and_resume_their_conversation() {
+@@ -787,3 +787,279 @@ fn agy_roles_get_their_prompt_and_resume_their_conversation() {
      assert!(!resume.contains("--prompt-interactive"), "{resume}");
      assert!(ok(&f.run(&["up"])).contains("nothing to do"));
  }
@@ -759,6 +860,81 @@ index 98ee2b2..e8efb24 100644
 +        .retain(|t| t["labels"]["crew.tab"] != "dev");
 +    fs::write(&path, state.to_string()).unwrap();
 +    assert_eq!(send(b"More")["status"], "unreachable");
++}
++
++#[test]
++fn wooloo_labels_a_crew_with_its_space_and_older_crews_stay_where_they_are() {
++    use std::io::Write;
++    use std::process::Stdio;
++    let f = Fixture::new(CONFIG);
++    let run = |mut cmd: Command, input: String| {
++        let mut child = cmd
++            .env("HC_SESSION", "isolated")
++            .stdin(Stdio::piped())
++            .stdout(Stdio::piped())
++            .stderr(Stdio::piped())
++            .spawn()
++            .unwrap();
++        child
++            .stdin
++            .take()
++            .unwrap()
++            .write_all(input.as_bytes())
++            .unwrap();
++        let out = child.wait_with_output().unwrap();
++        serde_json::from_slice::<Value>(&out.stdout).unwrap_or_else(|_| panic!("{out:?}"))
++    };
++    let start = |space: &str| {
++        let request = serde_json::json!({
++            "version":1,"operation":"start","root":f.repo,"space":space,"appSpace":space,"terminals":[]
++        });
++        run(f.crew(&["wooloo-v1"]), request.to_string())
++    };
++    let path = f.state.join("hc.json");
++    let edit = |change: &dyn Fn(&mut Vec<Value>)| {
++        let mut state: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
++        change(state["terminals"].as_array_mut().unwrap());
++        fs::write(&path, state.to_string()).unwrap();
++    };
++    let crew = start("sp1")["crew"].as_str().unwrap().to_string();
++    assert_eq!(f.terminals().len(), 2);
++    for t in f.terminals() {
++        assert_eq!(t["labels"]["herdr.space"], "sp1");
++        assert_eq!(t["labels"]["crew.project"], crew.as_str());
++    }
++
++    // A role moved to another Space is still the crew's, and a new role joins the oldest one.
++    edit(&|terminals| terminals[0]["labels"]["herdr.space"] = "moved".into());
++    edit(&|terminals| terminals.retain(|t| t["labels"]["crew.tab"] != "dev"));
++    start("sp1");
++    assert_eq!(f.terminals().len(), 2);
++    assert_eq!(f.tab("lead")["labels"]["herdr.space"], "moved");
++    assert_eq!(f.tab("dev")["labels"]["herdr.space"], "moved");
++
++    // A crew from before `crew.project` is found by its own space, and stays in it.
++    edit(&|terminals| {
++        for t in terminals.iter_mut() {
++            t["labels"].as_object_mut().unwrap().remove("crew.project");
++            t["labels"]["herdr.space"] = crew.as_str().into();
++        }
++        terminals.retain(|t| t["labels"]["crew.tab"] != "dev");
++    });
++    start("sp2");
++    assert_eq!(f.terminals().len(), 2);
++    assert_eq!(f.tab("dev")["labels"]["herdr.space"], crew.as_str());
++    assert_eq!(f.tab("dev")["labels"]["crew.project"], crew.as_str());
++    assert!(f.tab("lead")["labels"].get("crew.project").is_none());
++
++    // The older terminal and the new one still find each other.
++    let lead = f.tab("lead");
++    let mut peer = f.crew(&["--root", f.repo.to_str().unwrap(), "wooloo-peer", "dev"]);
++    peer.env("HC_TERMINAL_ID", lead["address"].as_str().unwrap())
++        .env(
++            "WOOLOO_CREW_INSTANCE",
++            lead["labels"]["crew.core"].as_str().unwrap(),
++        );
++    let found = run(peer, String::new());
++    assert_eq!(found["status"], "ready", "{found}");
 +}
 diff --git a/tests/support/hc.py b/tests/support/hc.py
 index 372c3ab..1ba9aea 100644
