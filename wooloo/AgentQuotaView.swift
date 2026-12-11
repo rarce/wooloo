@@ -99,10 +99,9 @@ private struct AgentQuotaToggle: View {
     let forced: Bool
 
     private var warning: String? {
-        AgentQuotaHealth.warning(unhealthy: AgentProvider.allCases
+        AgentQuotaHealth.warning(readings: AgentProvider.allCases
             .filter { providers?.contains($0) ?? true }
-            .filter { monitor.states[$0].map { AgentQuotaHealth($0) != .healthy } ?? false }
-            .map(\.title))
+            .compactMap { provider in monitor.states[provider].map { (title: provider.title, health: AgentQuotaHealth($0)) } })
     }
 
     var body: some View {

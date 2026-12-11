@@ -772,7 +772,7 @@ private struct DestinationContentView: View {
                             .padding(.horizontal, 8)
                             .padding(.top, 3)
                             .help(scope)
-                            .accessibilityLabel("Showing agents " + scope)
+                            .accessibilityLabel(agentScopeSpoken ?? scope)
                     }
                 }
                 .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { agentsHeaderHeight = $0 }
@@ -1658,6 +1658,13 @@ private struct DestinationContentView: View {
             space: agentsInSelectedSpaceOnly ? selectedWorkspace?.label : nil)
     }
 
+    /// The same, built from its parts for VoiceOver rather than read from the visual line.
+    private var agentScopeSpoken: String? {
+        AgentListScope.spoken(
+            connection: destinations.stores.count > 1 ? (herdr.machine?.label, herdr.sessionName) : nil,
+            space: agentsInSelectedSpaceOnly ? selectedWorkspace?.label : nil)
+    }
+
     @ViewBuilder private var agentFilters: some View {
         if let state = herdr.agentViewState, let label = state.label {
             let scope = agentsInSelectedSpaceOnly
@@ -1682,12 +1689,15 @@ private struct DestinationContentView: View {
                     .foregroundStyle(state.unavailable || !followsHerdrAgentView ? .secondary : theme.accent)
                     .lineLimit(1)
                     .truncationMode(.tail)
+                    // A plugin's view name can be long: the menu and the tooltip carry all of it.
+                    .frame(maxWidth: 120)
             }
             .menuStyle(.borderlessButton)
             .fixedSize(horizontal: false, vertical: true)
             .help("\(label) — \(state.view?.source ?? "Herdr"). \(viewStatus)")
             .accessibilityLabel("Herdr Agent View")
-            .accessibilityValue(viewLabel)
+            .accessibilityValue(AgentViewCopy.spoken(label: label, unavailable: state.unavailable,
+                                                     following: followsHerdrAgentView))
             .accessibilityIdentifier("herdr-agent-view")
         }
         Button {
@@ -2334,6 +2344,13 @@ enum AgentListScope {
         }
     }
 
+    /// What VoiceOver says for the same line: "Showing agents on Local, work, in greeter".
+    static func spoken(connection: (machine: String?, session: String)?, space: String?) -> String? {
+        guard connection != nil || space != nil else { return nil }
+        let place = connection.map { " on \($0.machine ?? "Local"), \($0.session)" } ?? ""
+        return "Showing agents" + place + (space.map { " in \($0)" } ?? "")
+    }
+
     static func agentsFunnelHelp(spaceOnly: Bool, space: String?) -> String {
         spaceOnly ? "Show Agents in All Spaces" : "Show Only Agents in \(space ?? "the Selected Space")"
     }
@@ -2348,6 +2365,11 @@ enum AgentViewCopy {
     /// Accent while the list follows it, "· Off" while it does not.
     static func label(label: String, unavailable: Bool, following: Bool) -> String {
         unavailable ? "View unavailable" : following ? label : "\(label) · Off"
+    }
+
+    /// The same for VoiceOver, which would read the dot aloud.
+    static func spoken(label: String, unavailable: Bool, following: Bool) -> String {
+        unavailable ? "View unavailable" : following ? label : "\(label), off"
     }
 }
 

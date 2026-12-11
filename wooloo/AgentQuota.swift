@@ -612,7 +612,9 @@ enum AgentQuotaHealth: Equatable {
     }
 
     /// For the QUOTAS title, once for all the providers shown: "Couldn’t read the Claude and Codex quotas".
-    static func warning(unhealthy titles: [String]) -> String? {
+    /// Only a provider with no reading at all counts; one that keeps an earlier reading marks its own row.
+    static func warning(readings: [(title: String, health: AgentQuotaHealth)]) -> String? {
+        let titles = readings.filter { $0.health == .failed }.map(\.title)
         switch titles.count {
         case 0: nil
         case 1: "Couldn’t read the \(titles[0]) quota"

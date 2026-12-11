@@ -1014,8 +1014,12 @@ struct HerdrDestinationSection: View {
                                     }
                                 }
                                 let marks = spaceMarks(space, blocked: blocked)
-                                HerdrAttentionBadge(requests: marks.requests, done: marks.done)
-                                    .help(SpaceAttention.help(requests: marks.requests) ?? "")
+                                // No tooltip of its own unless it has something to say: it would hide the row's.
+                                if let help = SpaceAttention.help(requests: marks.requests) {
+                                    HerdrAttentionBadge(requests: marks.requests, done: marks.done).help(help)
+                                } else {
+                                    HerdrAttentionBadge(requests: marks.requests, done: marks.done)
+                                }
                             }
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .contentShape(Rectangle())

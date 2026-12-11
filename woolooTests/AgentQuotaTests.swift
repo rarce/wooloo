@@ -16,11 +16,15 @@ final class AgentQuotaTests: XCTestCase {
         XCTAssertEqual(AgentQuotaHealth.failed.label, "Couldn’t read this quota")
     }
 
-    func testTheQuotasTitleNamesTheProvidersThatFailed() {
-        XCTAssertNil(AgentQuotaHealth.warning(unhealthy: []))
-        XCTAssertEqual(AgentQuotaHealth.warning(unhealthy: ["Claude"]), "Couldn’t read the Claude quota")
-        XCTAssertEqual(AgentQuotaHealth.warning(unhealthy: ["Claude", "Codex"]), "Couldn’t read the Claude and Codex quotas")
-        XCTAssertEqual(AgentQuotaHealth.warning(unhealthy: ["Claude", "Codex", "Antigravity"]),
+    func testTheQuotasTitleNamesOnlyTheProvidersWithNoReading() {
+        typealias Reading = (title: String, health: AgentQuotaHealth)
+        func warning(_ readings: [Reading]) -> String? { AgentQuotaHealth.warning(readings: readings) }
+        XCTAssertNil(warning([]))
+        XCTAssertNil(warning([("Claude", .healthy), ("Codex", .stale)]), "A stale row keeps its own mark")
+        XCTAssertEqual(warning([("Claude", .failed), ("Codex", .healthy)]), "Couldn’t read the Claude quota")
+        XCTAssertEqual(warning([("Claude", .failed), ("Codex", .stale), ("Antigravity", .failed)]),
+                       "Couldn’t read the Claude and Antigravity quotas")
+        XCTAssertEqual(warning([("Claude", .failed), ("Codex", .failed), ("Antigravity", .failed)]),
                        "Couldn’t read the Claude, Codex and Antigravity quotas")
     }
 

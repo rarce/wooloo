@@ -192,7 +192,7 @@ The resting window is flat. Depth comes from tone: Panel Shade around Terminal G
 
 ## Shapes
 
-Corners are small and consistent with macOS list selection. Sidebar rows use 4pt. Palette, Git and command rows, small fields and badges use 5pt. Floating panels (palette, find bar, toasts, settings cards) use 8pt. Focus and drop outlines are 1pt accent strokes at 2–3pt radius, a sidebar row's included. Status marks are 6pt circles; a ring is a 1.25pt stroke and the faint dot is 3pt. Panes, sidebars and the tab row are square, and nothing in the chrome goes above 12pt.
+Corners are small and consistent with macOS list selection. Sidebar rows use 4pt. Palette, Git and command rows, small fields and badges use 5pt. Floating panels (palette, find bar, toasts, settings cards) use 8pt. Focus and drop outlines are 1pt accent strokes at the shape's radius (4pt on sidebar rows). Status marks are 6pt circles; a ring is a 1.25pt stroke and the faint dot is 3pt. Panes, sidebars and the tab row are square, and nothing in the chrome goes above 12pt.
 
 ## Components
 

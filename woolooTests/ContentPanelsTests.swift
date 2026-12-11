@@ -256,6 +256,16 @@ final class ContentPanelsTests: XCTestCase {
         XCTAssertEqual(AgentListScope.caption(connection: "Local · work", space: "greeter"), "Local · work › greeter")
     }
 
+    func testAgentsScopeIsSpokenFromItsParts() {
+        XCTAssertNil(AgentListScope.spoken(connection: nil, space: nil))
+        XCTAssertEqual(AgentListScope.spoken(connection: (nil, "work"), space: nil), "Showing agents on Local, work")
+        XCTAssertEqual(AgentListScope.spoken(connection: ("Devbox", "agents"), space: nil),
+                       "Showing agents on Devbox, agents")
+        XCTAssertEqual(AgentListScope.spoken(connection: nil, space: "greeter"), "Showing agents in greeter")
+        XCTAssertEqual(AgentListScope.spoken(connection: (nil, "work"), space: "greeter"),
+                       "Showing agents on Local, work, in greeter")
+    }
+
     func testFunnelTooltipsNameTheSpace() {
         XCTAssertEqual(AgentListScope.agentsFunnelHelp(spaceOnly: false, space: "greeter"), "Show Only Agents in greeter")
         XCTAssertEqual(AgentListScope.agentsFunnelHelp(spaceOnly: true, space: "greeter"), "Show Agents in All Spaces")
@@ -282,6 +292,9 @@ final class ContentPanelsTests: XCTestCase {
         XCTAssertEqual(AgentViewCopy.label(label: "Active", unavailable: false, following: false), "Active · Off")
         XCTAssertEqual(AgentViewCopy.label(label: "Active", unavailable: true, following: true), "View unavailable")
         XCTAssertEqual(AgentViewCopy.label(label: "Active", unavailable: true, following: false), "View unavailable")
+        XCTAssertEqual(AgentViewCopy.spoken(label: "Active", unavailable: false, following: true), "Active")
+        XCTAssertEqual(AgentViewCopy.spoken(label: "Active", unavailable: false, following: false), "Active, off")
+        XCTAssertEqual(AgentViewCopy.spoken(label: "Active", unavailable: true, following: false), "View unavailable")
     }
 
     func testABlockedAgentMarksItsSpaceWithoutAnAlert() {
