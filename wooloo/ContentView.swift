@@ -2348,7 +2348,8 @@ enum AgentListScope {
     static func spoken(connection: (machine: String?, session: String)?, space: String?) -> String? {
         guard connection != nil || space != nil else { return nil }
         let place = connection.map { " on \($0.machine ?? "Local"), \($0.session)" } ?? ""
-        return "Showing agents" + place + (space.map { " in \($0)" } ?? "")
+        // After a connection the Space is a new clause: "on Local, work, in greeter".
+        return "Showing agents" + place + (space.map { (connection == nil ? " in " : ", in ") + $0 } ?? "")
     }
 
     static func agentsFunnelHelp(spaceOnly: Bool, space: String?) -> String {
