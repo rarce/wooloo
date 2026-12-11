@@ -1,9 +1,10 @@
 import Foundation
 
 // How the Herdr app names automatic Spaces and unnamed tabs, so both show the same names on one
-// core. Ported from herdr-app (https://github.com/herdrdev/herdr-app, Apache-2.0): `folder_name`
-// and `space_name` (src/model.rs), `programs.rs` with defaults/programs.json, the tabs mod's
-// `label` (defaults/mods/tabs/main.js) and `shown_title` (src/terminal.rs).
+// core. Ported to Swift and changed for wooloo from herdr-app (Apache-2.0, Vendor/HerdrApp/LICENSE) at
+// https://github.com/herdrdev/herdr-app/tree/97a21d50a1d0a2aaab85bc3d80c6612352cf8e45:
+// `folder_name` and `space_name` (src/model.rs), `programs.rs` with defaults/programs.json, the
+// tabs mod's `label` (defaults/mods/tabs/main.js) and `shown_title` (src/terminal.rs).
 
 /// The home folder and Git checkouts of the machine a core runs on.
 struct CoreFolders: Sendable {

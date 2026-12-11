@@ -24,6 +24,9 @@ OUTPUT = ROOT / "THIRD_PARTY_NOTICES.txt"
 # (name, url, license file) for packages copied into Vendor/.
 VENDORED = [
     ("Herdr 0.9.5", "https://github.com/herdrdev/herdr/tree/v0.9.5", "Vendor/Herdr/LICENSE"),
+    ("herdr-app naming rules and program table (ported to Swift)",
+     "https://github.com/herdrdev/herdr-app/tree/97a21d50a1d0a2aaab85bc3d80c6612352cf8e45",
+     "Vendor/HerdrApp/LICENSE"),
     ("CodeEditSourceEditor", "https://github.com/CodeEditApp/CodeEditSourceEditor", "Vendor/CodeEditSourceEditor/LICENSE.md"),
     ("CodeEditTextView", "https://github.com/CodeEditApp/CodeEditTextView", "Vendor/CodeEditTextView/LICENSE.md"),
     ("MarkdownView", "https://github.com/LiYanan2004/MarkdownView", "Vendor/MarkdownView/LICENSE"),
