@@ -3,6 +3,8 @@ import Foundation
 // wooloo's Spaces, tabs and splits for a herdr-core session (docs/proposals/herdr-core-backend.md,
 // §5 and decision D2). Core keeps terminals, not layout, so wooloo keeps its arrangement in a
 // document of its own in the core, `wooloo`, written only with compare-and-set on its version.
+// In shared mode the arrangement is the Herdr app's `herdr-app` document, and `wooloo-shared`
+// keeps what is wooloo's alone, such as how it arranges Unfiled.
 // The terminals Core reports are the truth for what exists; the document is the truth for how
 // it is arranged; the `wooloo.space` label is a hint for terminals no tab holds.
 
@@ -94,6 +96,15 @@ struct CoreStructure: Equatable, Sendable {
         var name: String?
         var root: Node
         var explicitlyFiled = false
+
+        /// The id of the tab reconciliation makes for a terminal no tab holds.
+        static func looseID(_ address: String) -> String { "tab-\(address)" }
+
+        /// Whether this is such a tab, still as it was made.
+        var isUntouchedLoose: Bool {
+            guard case .terminal(let address) = root else { return false }
+            return !explicitlyFiled && name == nil && id == Self.looseID(address)
+        }
     }
 
     struct Space: Equatable, Sendable {
@@ -133,6 +144,19 @@ struct CoreStructure: Equatable, Sendable {
 
     static func newID() -> String { UUID().uuidString.lowercased() }
 
+    /// Takes `terminal` out of every tab, closing a tab left empty.
+    mutating func remove(_ terminal: String) {
+        for index in spaces.indices {
+            spaces[index].tabs = spaces[index].tabs.compactMap { tab in
+                guard tab.root.terminals.contains(terminal) else { return tab }
+                guard let root = tab.root.filtered({ $0 != terminal }) else { return nil }
+                var tab = tab
+                tab.root = root
+                return tab
+            }
+        }
+    }
+
     // MARK: Reconciliation
 
     /// The arrangement of `terminals` (live, on this core): document entries whose terminal is
@@ -164,7 +188,7 @@ struct CoreStructure: Equatable, Sendable {
             }
         }
         let loose = alive.subtracting(result.terminals).subtracting(incomingCrew.keys)
-        for space in HerdrAppStructure.spaces(in: app, live: loose) {
+        for space in HerdrAppStructure.spaces(in: app, live: loose, reveal: loose) {
             if let index = result.spaces.firstIndex(where: { $0.id == space.id }) {
                 // A Space wooloo adopted earlier gets the app's newer tabs.
                 let known = Set(result.spaces[index].tabs.map(\.id))
@@ -177,7 +201,7 @@ struct CoreStructure: Equatable, Sendable {
         for terminal in live where !filed.contains(terminal.address) {
             let wanted = incomingCrew[terminal.address] ?? terminal.labels[Self.spaceLabel]
                 ?? terminal.labels[HerdrAppStructure.spaceLabel].map { HerdrAppStructure.idPrefix + $0 }
-            let tab = Tab(id: "tab-\(terminal.address)", name: nil, root: .terminal(terminal.address))
+            let tab = Tab(id: Tab.looseID(terminal.address), name: nil, root: .terminal(terminal.address))
             if let wanted, let index = result.spaces.firstIndex(where: { $0.id == wanted }) {
                 result.spaces[index].tabs.append(tab)
             } else if let index = result.spaces.firstIndex(where: { $0.id == Self.unfiledID }) {
@@ -194,24 +218,43 @@ struct CoreStructure: Equatable, Sendable {
     }
 
     /// Reconciles the shared `herdr-app` document and `wooloo-shared` metadata with `terminals`.
-    static func reconciledShared(app: Any?, metadata: Any?, terminals: [CoreTerminal])
-        -> (structure: CoreStructure, visibleAppSpaces: [Space]) {
+    /// Live terminals no tab holds are placed as the app places them: those its labels name are
+    /// adopted (`HerdrAppStructure.adopting`), and `document` is the result, over which a write
+    /// is made. The rest go to their claimed or `wooloo.space` Space, or to Unfiled. Terminals
+    /// in `excluding` are being opened or closed by this client, so they are not placed; those
+    /// in `notAdopting` are not adopted.
+    static func reconciledShared(app: Any?, metadata: Any?, terminals: [CoreTerminal], excluding: Set<String> = [],
+                                 notAdopting: Set<String> = [])
+        -> (structure: CoreStructure, visibleAppSpaces: [Space], document: Any?, adopted: [String]) {
         let live = terminals.filter { $0.state == "live" && !$0.address.contains("/") }
         let alive = Set(live.map(\.address))
-        let appSpaces = HerdrAppStructure.spaces(in: app, live: alive, idPrefix: "")
+        var held = HerdrAppStructure.addresses(in: app)
+        // An Unfiled an earlier wooloo wrote to the app's document is a Space there now.
+        let own: (name: String?, tabs: [Tab]) = HerdrAppStructure.hasSpace(Self.unfiledID, in: app) ? (name: nil, tabs: []) : decodeUnfiled(metadata)
+        let ownTabs = own.tabs.compactMap { tab -> Tab? in
+            guard let root = tab.root.filtered({ alive.contains($0) && !held.contains($0) }) else { return nil }
+            var tab = tab
+            tab.root = root
+            return tab
+        }
+        held.formUnion(ownTabs.flatMap(\.root.terminals))
         let rawCrewSpaces = decodeSharedMetadata(metadata, validSpaceIDs: nil).crewSpaces
-        let filedInApp = Set(appSpaces.flatMap { $0.tabs.flatMap(\.root.terminals) })
         var incomingCrew: [String: String] = [:]
-        for terminal in live where !filedInApp.contains(terminal.address) {
+        for terminal in live where !held.contains(terminal.address) {
             if terminal.labels["crew.core"] != nil, let crew = terminal.labels["herdr.space"],
                let owner = rawCrewSpaces[crew] {
                 incomingCrew[terminal.address] = owner
             }
         }
+        let adoption = HerdrAppStructure.adopting(
+            app, terminals: terminals, excluding: excluding.union(held).union(incomingCrew.keys).union(notAdopting))
+        held.formUnion(adoption.adopted)
+        let agents = Set(live.filter { $0.status != nil }.map(\.address))
+        let appSpaces = HerdrAppStructure.spaces(in: adoption.document, live: alive, idPrefix: "", reveal: agents)
 
         var result = CoreStructure()
         result.spaces = appSpaces
-        let rawAppSpaces = (app as? [String: Any])?["spaces"] as? [Any] ?? []
+        let rawAppSpaces = (adoption.document as? [String: Any])?["spaces"] as? [Any] ?? []
         for owner in Set(incomingCrew.values) where !result.spaces.contains(where: { $0.id == owner }) {
             guard owner != Self.unfiledID,
                   let spaceObj = rawAppSpaces.lazy.compactMap({ $0 as? [String: Any] })
@@ -220,24 +263,22 @@ struct CoreStructure: Equatable, Sendable {
             result.spaces.append(Space(id: owner, name: info.name, folder: info.folder,
                                        automaticName: info.automaticName, tabs: []))
         }
-        if rawCrewSpaces.values.contains(Self.unfiledID),
-           !result.spaces.contains(where: { $0.id == Self.unfiledID }) {
-            result.spaces.append(Space(id: Self.unfiledID, name: "Unfiled", folder: nil, tabs: []))
+        func unfiled() -> Int {
+            if let index = result.spaces.firstIndex(where: { $0.id == Self.unfiledID }) { return index }
+            result.spaces.append(Space(id: Self.unfiledID, name: own.name ?? "Unfiled", folder: nil, tabs: []))
+            return result.spaces.count - 1
         }
+        if !ownTabs.isEmpty {
+            let index = unfiled()
+            result.spaces[index].tabs += ownTabs
+        }
+        if rawCrewSpaces.values.contains(Self.unfiledID) { _ = unfiled() }
 
-        let filed = result.terminals
-        for terminal in live where !filed.contains(terminal.address) {
-            let wanted = incomingCrew[terminal.address]
-                ?? terminal.labels[HerdrAppStructure.spaceLabel]
-                ?? terminal.labels[Self.spaceLabel]
-            let tab = Tab(id: "tab-\(terminal.address)", name: nil, root: .terminal(terminal.address))
-            if let wanted, let index = result.spaces.firstIndex(where: { $0.id == wanted }) {
-                result.spaces[index].tabs.append(tab)
-            } else if let index = result.spaces.firstIndex(where: { $0.id == Self.unfiledID }) {
-                result.spaces[index].tabs.append(tab)
-            } else {
-                result.spaces.append(Space(id: Self.unfiledID, name: "Unfiled", folder: nil, tabs: [tab]))
-            }
+        for terminal in live where !held.contains(terminal.address) && !excluding.contains(terminal.address) {
+            let wanted = incomingCrew[terminal.address] ?? terminal.labels[Self.spaceLabel]
+            let tab = Tab(id: Tab.looseID(terminal.address), name: nil, root: .terminal(terminal.address))
+            let index = wanted.flatMap { id in result.spaces.firstIndex { $0.id == id } } ?? unfiled()
+            result.spaces[index].tabs.append(tab)
         }
 
         let survivingSpaces = Set(result.spaces.map(\.id))
@@ -245,7 +286,7 @@ struct CoreStructure: Equatable, Sendable {
         result.crewSpaces = decodedMeta.crewSpaces
         result.worktrees = decodedMeta.worktrees
         result.foreignWorktrees = decodedMeta.foreignWorktrees
-        return (result, appSpaces)
+        return (result, appSpaces, adoption.document, adoption.adopted)
     }
 
     /// The worktree entries whose Space is in `spaces`.
@@ -254,10 +295,10 @@ struct CoreStructure: Equatable, Sendable {
         return worktrees.filter { ids.contains($0.key) }
     }
 
-    /// Claim once under document CAS. Only untouched, automatically generated Unfiled tabs
-    /// are candidates for transfer. Existing splits, renamed tabs and user moves win.
+    /// Claim once under document CAS. Only untouched, automatically generated tabs, in Unfiled
+    /// or in the Space adopted under the crew's own id, are candidates for transfer. Existing splits, renamed tabs and user moves win.
     mutating func claimCrew(_ crew: String, in space: String, terminals: [CoreTerminal]) throws {
-        guard let destination = spaces.firstIndex(where: { $0.id == space }) else {
+        guard spaces.contains(where: { $0.id == space }) else {
             throw WorkspaceFileError.message("The selected Space has closed.")
         }
         if let owner = crewSpaces[crew] {
@@ -265,18 +306,25 @@ struct CoreStructure: Equatable, Sendable {
             return
         }
         crewSpaces[crew] = space
-        guard let source = spaces.firstIndex(where: { $0.id == Self.unfiledID }), source != destination else { return }
         let members = Set(terminals.filter {
             $0.labels["herdr.space"] == crew && $0.labels["crew.core"] != nil
         }.map(\.address))
-        let transfer = spaces[source].tabs.filter { tab in
-            guard case .terminal(let address) = tab.root else { return false }
-            return !tab.explicitlyFiled && members.contains(address) && tab.id == "tab-\(address)" && tab.name == nil
+        var moved = false
+        for sourceID in [Self.unfiledID, crew] where sourceID != space {
+            guard let source = spaces.firstIndex(where: { $0.id == sourceID }) else { continue }
+            let transfer = spaces[source].tabs.filter { tab in
+                guard case .terminal(let address) = tab.root else { return false }
+                return !tab.explicitlyFiled && members.contains(address) && tab.name == nil
+                    && (sourceID == crew || tab.id == Tab.looseID(address))
+            }
+            let ids = Set(transfer.map(\.id))
+            spaces[source].tabs.removeAll { ids.contains($0.id) }
+            if let destination = spaces.firstIndex(where: { $0.id == space }) {
+                spaces[destination].tabs.append(contentsOf: transfer)
+            }
+            moved = moved || !transfer.isEmpty
         }
-        let ids = Set(transfer.map(\.id))
-        spaces[source].tabs.removeAll { ids.contains($0.id) }
-        spaces[destination].tabs.append(contentsOf: transfer)
-        removeEmptySpaces()
+        if moved { removeEmptySpaces() }
     }
 
     mutating func removeEmptySpaces() {
@@ -294,15 +342,10 @@ struct CoreStructure: Equatable, Sendable {
         var result = CoreStructure()
         for space in spaces.prefix(500) {
             guard let id = space["id"] as? String, !id.isEmpty, id.count <= 128,
-                  let name = space["name"] as? String, name.count <= 512,
+                  let name = (space["name"] as? String).map({ String($0.prefix(512)) }),
                   let tabs = space["tabs"] as? [[String: Any]] else { continue }
             let folder = (space["folder"] as? String).flatMap { $0.hasPrefix("/") && $0.count <= 4096 ? $0 : nil }
-            let decodedTabs = tabs.prefix(500).compactMap { tab -> Tab? in
-                guard let id = tab["id"] as? String, !id.isEmpty, id.count <= 128,
-                      let root = node(tab["root"], depth: 0) else { return nil }
-                return Tab(id: id, name: (tab["name"] as? String).flatMap { $0.count <= 512 ? $0 : nil }, root: root,
-                           explicitlyFiled: tab["explicitlyFiled"] as? Bool ?? false)
-            }
+            let decodedTabs = tabs.prefix(500).compactMap(decodeTab)
             // Older documents stored generated names and user labels in the same field.
             let automatic = space["automaticName"] as? Bool ?? false
             result.spaces.append(Space(id: id, name: name, folder: folder, automaticName: automatic, tabs: decodedTabs))
@@ -334,6 +377,38 @@ struct CoreStructure: Equatable, Sendable {
             worktrees[id] = path
         }
         return (worktrees, foreignWorktrees, crewSpaces)
+    }
+
+    private static func decodeTab(_ tab: [String: Any]) -> Tab? {
+        guard let id = tab["id"] as? String, !id.isEmpty, id.count <= 128,
+              let root = node(tab["root"], depth: 0) else { return nil }
+        return Tab(id: id, name: (tab["name"] as? String).flatMap { $0.count <= 512 ? $0 : nil }, root: root,
+                   explicitlyFiled: tab["explicitlyFiled"] as? Bool ?? false)
+    }
+
+    private static func encode(_ tab: Tab) -> [String: Any] {
+        var value: [String: Any] = ["id": tab.id, "root": encode(tab.root)]
+        if tab.explicitlyFiled { value["explicitlyFiled"] = true }
+        if let name = tab.name { value["name"] = name }
+        return value
+    }
+
+    /// How wooloo arranges Unfiled in shared mode, kept in `wooloo-shared`.
+    static func decodeUnfiled(_ metadata: Any?) -> (name: String?, tabs: [Tab]) {
+        guard let object = metadata as? [String: Any], object["schema"] as? Int == schema,
+              let unfiled = object["unfiled"] as? [String: Any] else { return (nil, []) }
+        let name = (unfiled["name"] as? String).flatMap { $0.isEmpty || $0.count > 512 ? nil : $0 }
+        return (name, (unfiled["tabs"] as? [[String: Any]] ?? []).prefix(500).compactMap(decodeTab))
+    }
+
+    /// What `wooloo-shared` keeps of Unfiled; nil while nobody has named or arranged it.
+    var storedUnfiled: [String: Any]? {
+        guard let space = spaces.first(where: { $0.id == Self.unfiledID }) else { return nil }
+        let renamed = space.name != "Unfiled"
+        guard renamed || space.tabs.contains(where: { !$0.isUntouchedLoose }) else { return nil }
+        var value: [String: Any] = ["tabs": space.tabs.map { Self.encode($0) }]
+        if renamed { value["name"] = space.name }
+        return value
     }
 
     private static func node(_ value: Any?, depth: Int) -> Node? {
@@ -370,12 +445,7 @@ struct CoreStructure: Equatable, Sendable {
         var object = encodedSharedMetadata(over: previous)
         object["spaces"] = spaces.map { space -> [String: Any] in
             var value: [String: Any] = ["id": space.id, "name": space.name,
-                                        "tabs": space.tabs.map { tab -> [String: Any] in
-                                            var value: [String: Any] = ["id": tab.id, "root": Self.encode(tab.root)]
-                                            if tab.explicitlyFiled { value["explicitlyFiled"] = true }
-                                            if let name = tab.name { value["name"] = name }
-                                            return value
-                                        }]
+                                        "tabs": space.tabs.map { Self.encode($0) }]
             value["automaticName"] = space.automaticName
             if let folder = space.folder { value["folder"] = folder }
             return value
@@ -458,6 +528,8 @@ struct CoreLayoutRefusal: LocalizedError, Equatable {
         errorDescription: "The Herdr app keeps this split’s sizes fixed.")
     static let unsupported = CoreLayoutRefusal(
         errorDescription: "wooloo can’t make this change without losing part of the Herdr app’s layout.")
+    static let notClosable = CoreLayoutRefusal(
+        errorDescription: "The Herdr app marks this pane as one that can’t be closed.")
 }
 
 /// The official app's Spaces and tabs, read from (and in shared mode written to) its `herdr-app`
@@ -497,7 +569,10 @@ enum HerdrAppStructure {
         (tab["name"] as? String).flatMap { $0.isEmpty || $0.count > 512 ? nil : $0 }
     }
 
-    static func spaces(in document: Any?, live: Set<String>, idPrefix: String = HerdrAppStructure.idPrefix) -> [CoreStructure.Space] {
+    /// The document's Spaces with the `live` terminals in them. A pane the app hides is left
+    /// out unless it holds one of `reveal`.
+    static func spaces(in document: Any?, live: Set<String>, idPrefix: String = HerdrAppStructure.idPrefix,
+                       reveal: Set<String> = []) -> [CoreStructure.Space] {
         guard let object = document as? [String: Any], let entries = object["spaces"] as? [Any] else { return [] }
         var used = Set<String>(), ids = Set<String>(), seenTabIDs = Set<String>(), result: [CoreStructure.Space] = []
         for case let space as [String: Any] in entries.prefix(500) {
@@ -509,7 +584,7 @@ enum HerdrAppStructure {
                 guard let tabID = tab["id"] as? String, !tabID.isEmpty, tabID.count <= 128 else { return nil }
                 let fullTabID = idPrefix.isEmpty ? tabID : (id + ":" + tabID)
                 guard seenTabIDs.insert(fullTabID).inserted,
-                      let root = node(tab["root"], live: live, used: &used, depth: 0) else { return nil }
+                      let root = node(tab["root"], live: live, reveal: reveal, used: &used, depth: 0) else { return nil }
                 return CoreStructure.Tab(id: fullTabID, name: tabName(in: tab), root: root)
             }
             guard !mapped.isEmpty else { continue }
@@ -540,7 +615,7 @@ enum HerdrAppStructure {
                 guard case .terminal(let address) = tab.root else { return false }
                 return !persistedTabs.contains(tab.id)
                     && !tab.explicitlyFiled
-                    && tab.id == "tab-\(address)"
+                    && tab.id == CoreStructure.Tab.looseID(address)
                     && tab.name == nil
                     && !claimedCrewTerminals.contains(address)
             }
@@ -554,34 +629,57 @@ enum HerdrAppStructure {
         }
     }
 
-    /// Drops an untouched `Unfiled` Space before writing `herdr-app` so loose terminals not yet
-    /// filed by wooloo do not create an unwanted `Unfiled` Space in the official app.
-    static func leaveOutUntouchedUnfiled(_ structure: inout CoreStructure, previousDocument: Any?) {
-        guard let unfiledIndex = structure.spaces.firstIndex(where: { $0.id == CoreStructure.unfiledID }) else { return }
-        let prevSpaces = (previousDocument as? [String: Any])?["spaces"] as? [Any] ?? []
-        if prevSpaces.contains(where: { ($0 as? [String: Any])?["id"] as? String == CoreStructure.unfiledID }) {
-            return
+    /// Gives the loose tabs about to be written to the app's document ids like the app's own.
+    /// Returns the new id of each.
+    static func giveAppTabIDs(_ structure: inout CoreStructure,
+                              visibleBefore: [CoreStructure.Space]) -> [String: String] {
+        let stored = Set(visibleBefore.flatMap { $0.tabs.map(\.id) })
+        var renamed: [String: String] = [:]
+        for s in structure.spaces.indices where structure.spaces[s].id != CoreStructure.unfiledID {
+            for t in structure.spaces[s].tabs.indices {
+                let tab = structure.spaces[s].tabs[t]
+                guard !stored.contains(tab.id),
+                      tab.root.terminals.contains(where: { tab.id == CoreStructure.Tab.looseID($0) }) else { continue }
+                let id = newTabID()
+                renamed[tab.id] = id
+                structure.spaces[s].tabs[t].id = id
+            }
         }
-        let unfiled = structure.spaces[unfiledIndex]
-        guard unfiled.name == "Unfiled",
-              unfiled.folder == nil,
-              !unfiled.automaticName,
-              structure.worktrees[unfiled.id] == nil,
-              !structure.foreignWorktrees.contains(unfiled.id),
-              !structure.crewSpaces.values.contains(unfiled.id),
-              unfiled.tabs.allSatisfy({ tab in
-                  guard case .terminal(let address) = tab.root else { return false }
-                  return !tab.explicitlyFiled && tab.id == "tab-\(address)" && tab.name == nil
-              }) else { return }
-        structure.spaces.remove(at: unfiledIndex)
+        return renamed
+    }
+
+    /// The two documents a shared-mode write makes of `structure`: the app's, which never gets
+    /// wooloo's Unfiled, and `wooloo-shared`, which keeps how Unfiled is arranged.
+    static func documents(for structure: CoreStructure, over previous: Any?, visibleBefore: [CoreStructure.Space],
+                          metadata: Any?, open: Set<String> = []) throws
+        -> (app: [String: Any], metadata: [String: Any]) {
+        var shared = structure
+        var sharedMetadata = structure.encodedSharedMetadata(over: metadata)
+        var elsewhere = Set<String>()
+        if let index = shared.spaces.firstIndex(where: { $0.id == CoreStructure.unfiledID }) {
+            if hasSpace(CoreStructure.unfiledID, in: previous) {
+                // The app's already: what is there stays, and nothing loose is added.
+                let stored = Set(visibleBefore.flatMap { $0.tabs.map(\.id) })
+                shared.spaces[index].tabs.removeAll { $0.isUntouchedLoose && !stored.contains($0.id) }
+                sharedMetadata["unfiled"] = nil
+            } else {
+                elsewhere = Set(shared.spaces.remove(at: index).tabs.flatMap(\.root.terminals))
+                sharedMetadata["unfiled"] = structure.storedUnfiled.map { $0 as Any }
+            }
+        } else {
+            sharedMetadata["unfiled"] = nil
+        }
+        let app = try encode(shared, over: previous, visibleBefore: visibleBefore, open: open, elsewhere: elsewhere)
+        return (app, sharedMetadata)
     }
 
     /// Encodes `structure` into `herdr-app` format over `previous`, preserving unknown fields,
     /// untouched tab roots, stored names that did not change, and non-local/non-terminal entries
     /// from `previous`. Throws `CoreLayoutRefusal` rather than write over or drop what it cannot
-    /// keep.
-    static func encode(_ structure: CoreStructure, over previous: Any?,
-                       visibleBefore: [CoreStructure.Space]) throws -> [String: Any] {
+    /// keep. `open` are the terminals that have not ended, whose panes stay even while wooloo
+    /// does not show them; `elsewhere`, those wooloo has now put outside this document.
+    static func encode(_ structure: CoreStructure, over previous: Any?, visibleBefore: [CoreStructure.Space],
+                       open: Set<String> = [], elsewhere: Set<String> = []) throws -> [String: Any] {
         guard isReadable(previous) else { throw CoreLayoutRefusal.unreadable }
         var object = (previous as? [String: Any]) ?? [:]
         let previousSpaces = (object["spaces"] as? [Any]) ?? []
@@ -610,7 +708,7 @@ enum HerdrAppStructure {
             }
         }
 
-        let placed = structure.terminals
+        let placed = structure.terminals.union(elsewhere)
         let placedTabs = Set(structure.spaces.flatMap { $0.tabs.map(\.id) })
         // A tab wooloo showed that is gone because its panes moved elsewhere keeps what wooloo
         // does not show, such as a mod pane. A closed tab goes whole, as in the app.
@@ -621,7 +719,7 @@ enum HerdrAppStructure {
                       let shown = visibleBeforeTabsByID[id], !placed.isDisjoint(with: shown.root.terminals),
                       let root = tab["root"] as? [String: Any] else { return entry }
                 let gone = Set(terminals(in: root).filter {
-                    shown.root.terminals.contains($0) || (!placed.contains($0) && !$0.contains("/"))
+                    shown.root.terminals.contains($0) || (!placed.contains($0) && !$0.contains("/") && !open.contains($0))
                 })
                 let rest = removing(gone, fromRoot: root, tabID: id)
                 guard holdsContent(rest) else { return entry }
@@ -661,7 +759,7 @@ enum HerdrAppStructure {
                 } else if let prevRoot = previousTabsByID[tab.id]?["root"] as? [String: Any] {
                     if let beforeTab = visibleBeforeTabsByID[tab.id] {
                         tabObj["root"] = try editing(prevRoot, tabID: tab.id, from: beforeTab.root, to: tab.root,
-                                                     placed: placed, paneBlocks: paneBlocksByTerminal)
+                                                     placed: placed, open: open, paneBlocks: paneBlocksByTerminal)
                     } else {
                         guard !holdsContent(prevRoot) else { throw CoreLayoutRefusal.unsupported }
                         tabObj["root"] = encodeRoot(tab.root, tabID: tab.id, paneBlocks: paneBlocksByTerminal)
@@ -802,7 +900,7 @@ enum HerdrAppStructure {
     /// editing `root` rather than rebuilding it, so that what wooloo does not model stays: mod
     /// panes, stacks, floating blocks, fixed sizes and unknown fields.
     private static func editing(_ root: [String: Any], tabID: String, from before: CoreStructure.Node,
-                                to after: CoreStructure.Node, placed: Set<String>,
+                                to after: CoreStructure.Node, placed: Set<String>, open: Set<String>,
                                 paneBlocks: [String: [String: Any]]) throws -> [String: Any] {
         let old = Set(before.terminals), new = Set(after.terminals)
         // At most one pane moves within its tab in one change: it ends up beside a single pane,
@@ -819,9 +917,10 @@ enum HerdrAppStructure {
             guard moved != nil else { throw CoreLayoutRefusal.unsupported }
         }
 
-        // Panes that left this tab, and panes of this core's terminals that are gone.
+        // Panes that left this tab, and panes of this core's terminals that have ended.
         let gone = Set(terminals(in: root).filter {
-            $0 == moved || (!new.contains($0) && (old.contains($0) || (!placed.contains($0) && !$0.contains("/"))))
+            $0 == moved || (!new.contains($0)
+                && (old.contains($0) || (!placed.contains($0) && !$0.contains("/") && !open.contains($0))))
         })
         var result = removing(gone, fromRoot: root, tabID: tabID)
 
@@ -1094,8 +1193,10 @@ enum HerdrAppStructure {
 
     /// A node of the app's tree: a `block` holding a terminal, or a `row` (side by side) or
     /// `column` (stacked) of weighted children; floating terminals join their node's tab.
-    private static func node(_ value: Any?, live: Set<String>, used: inout Set<String>, depth: Int) -> CoreStructure.Node? {
-        guard depth < 32, used.count < 4096, let object = value as? [String: Any] else { return nil }
+    private static func node(_ value: Any?, live: Set<String>, reveal: Set<String>, used: inout Set<String>,
+                             depth: Int) -> CoreStructure.Node? {
+        guard depth < 32, used.count < 4096, let object = value as? [String: Any], !isHidden(object, reveal: reveal)
+        else { return nil }
         var parts: [CoreStructure.Node] = []
         if object["type"] as? String == "block" {
             if let terminal = (object["content"] as? [String: Any])?["terminal"] as? String,
@@ -1105,14 +1206,15 @@ enum HerdrAppStructure {
         } else if let children = object["children"] as? [Any] {
             var weighted: [(CoreStructure.Node, Double)] = []
             for case let child as [String: Any] in children.prefix(256) {
-                guard let tree = node(child, live: live, used: &used, depth: depth + 1) else { continue }
+                guard let tree = node(child, live: live, reveal: reveal, used: &used, depth: depth + 1) else { continue }
                 weighted.append((tree, weight(of: child)))
             }
             if let combined = combine(weighted[...], direction: object["type"] as? String == "column" ? .down : .right) {
                 parts.append(combined)
             }
         }
-        for case let float as [String: Any] in (object["floating"] as? [Any] ?? []).prefix(256) {
+        for case let float as [String: Any] in (object["floating"] as? [Any] ?? []).prefix(256)
+        where !isHidden(float, reveal: reveal) {
             if let terminal = (float["content"] as? [String: Any])?["terminal"] as? String,
                live.contains(terminal), used.insert(terminal).inserted {
                 parts.append(.terminal(terminal))
@@ -1121,6 +1223,186 @@ enum HerdrAppStructure {
         guard var root = parts.first else { return nil }
         for next in parts.dropFirst() { root = .split(.right, ratio: 0.5, first: root, second: next) }
         return root
+    }
+
+    private static func isHidden(_ node: [String: Any], reveal: Set<String>) -> Bool {
+        node["hidden"] as? Bool == true && reveal.isDisjoint(with: terminals(in: node))
+    }
+
+    // MARK: Looking up the document
+
+    private static func spaceEntries(in document: Any?) -> [[String: Any]] {
+        ((document as? [String: Any])?["spaces"] as? [Any] ?? []).compactMap { $0 as? [String: Any] }
+    }
+
+    private static func tabEntries(of space: [String: Any]) -> [[String: Any]] {
+        (space["tabs"] as? [Any] ?? []).compactMap { $0 as? [String: Any] }
+    }
+
+    private static func terminals(ofTabs tabs: [[String: Any]]) -> Set<String> {
+        Set(tabs.flatMap { tab in tab["root"].map { terminals(in: $0) } ?? [] })
+    }
+
+    /// Every terminal with a pane anywhere in the document, shown by wooloo or not.
+    static func addresses(in document: Any?) -> Set<String> {
+        terminals(ofTabs: spaceEntries(in: document).flatMap { tabEntries(of: $0) })
+    }
+
+    static func addresses(ofTab id: String, in document: Any?) -> Set<String> {
+        terminals(ofTabs: spaceEntries(in: document).flatMap { tabEntries(of: $0) }.filter { $0["id"] as? String == id })
+    }
+
+    static func addresses(ofSpace id: String, in document: Any?) -> Set<String> {
+        terminals(ofTabs: spaceEntries(in: document).filter { $0["id"] as? String == id }.flatMap { tabEntries(of: $0) })
+    }
+
+    static func hasSpace(_ id: String, in document: Any?) -> Bool {
+        spaceEntries(in: document).contains { $0["id"] as? String == id }
+    }
+
+    /// Whether the app lets a person close the terminal's pane.
+    static func isClosable(_ terminal: String, in document: Any?) -> Bool {
+        func refuses(_ node: [String: Any]) -> Bool {
+            if address(of: node) == terminal, node["closable"] as? Bool == false { return true }
+            let below = (node["children"] as? [Any] ?? []) + (node["floating"] as? [Any] ?? [])
+            return below.contains { ($0 as? [String: Any]).map(refuses) ?? false }
+        }
+        return !spaceEntries(in: document).flatMap { tabEntries(of: $0) }
+            .contains { ($0["root"] as? [String: Any]).map(refuses) ?? false }
+    }
+
+    // MARK: Adopting labelled terminals
+
+    /// `document` with the live terminals the app's labels place put where the app would put
+    /// them (its `adopt_layout`): in the labelled Space, made if need be, and in the labelled
+    /// tab, beside its last pane, or else in a new tab. Ids come from the terminal's address
+    /// and terminals are taken in address order, so clients write the same document. The
+    /// exception is a labelled tab id that is taken but cannot be split here, such as one with
+    /// no pane: the new tab gets an `adopt:tb:` id, where the app would repeat the taken one.
+    static func adopting(_ document: Any?, terminals records: [CoreTerminal],
+                         excluding: Set<String> = []) -> (document: Any?, adopted: [String]) {
+        guard isReadable(document) else { return (document, []) }
+        func label(_ key: String, of terminal: CoreTerminal) -> String? {
+            terminal.labels[key].flatMap { $0.isEmpty || $0.count > 128 ? nil : $0 }
+        }
+        var held = addresses(in: document)
+        let loose = records.filter {
+            $0.state == "live" && !$0.address.contains("/") && !excluding.contains($0.address)
+        }.sorted { $0.address < $1.address }
+        var object = document as? [String: Any] ?? [:]
+        var spaces = object["spaces"] as? [Any] ?? []
+        var adopted: [String] = []
+        for terminal in loose {
+            guard let spaceID = label(spaceLabel, of: terminal), spaceID != CoreStructure.unfiledID,
+                  held.insert(terminal.address).inserted else { continue }
+            let taken = ids(in: spaces)
+            func adoptionID(_ prefix: String) -> String {
+                let base = "adopt:\(prefix):\(terminal.address)"
+                var id = base, suffix = 1
+                while taken.contains(id) {
+                    id = "\(base):\(suffix)"
+                    suffix += 1
+                }
+                return id
+            }
+            let block: [String: Any] = ["id": adoptionID("p"), "type": "block",
+                                        "content": ["terminal": terminal.address]]
+            var tabID = label(tabLabel, of: terminal) ?? adoptionID("tb")
+            func newTab() -> [String: Any] {
+                ["id": tabID, "name": "", "root": ["id": tabID, "type": "row", "children": [block]]]
+            }
+            let target = spaces.firstIndex { ($0 as? [String: Any])?["id"] as? String == spaceID }
+            let labelled = spaces.indices.lazy.compactMap { s -> (space: Int, tab: Int)? in
+                guard let tabs = (spaces[s] as? [String: Any])?["tabs"] as? [Any],
+                      let t = tabs.firstIndex(where: { ($0 as? [String: Any])?["id"] as? String == tabID })
+                else { return nil }
+                return (s, t)
+            }.first
+            if target != nil, let labelled, var space = spaces[labelled.space] as? [String: Any],
+               var tabs = space["tabs"] as? [Any], var tab = tabs[labelled.tab] as? [String: Any],
+               let root = tab["root"] as? [String: Any],
+               let split = splittingLastPane(of: root, with: block, containerID: adoptionID("s"), depth: 0) {
+                tab["root"] = split
+                tabs[labelled.tab] = tab
+                space["tabs"] = tabs
+                spaces[labelled.space] = space
+            } else {
+                // A tab id that is taken, by a tab with no pane to split or one of another
+                // Space's, would hide the new tab.
+                if labelled != nil { tabID = adoptionID("tb") }
+                if let target, var space = spaces[target] as? [String: Any] {
+                    space["tabs"] = (space["tabs"] as? [Any] ?? []) + [newTab()]
+                    spaces[target] = space
+                } else {
+                    let folder = terminal.currentDirectory
+                    spaces.append(["id": spaceID, "name": "", "folder": folder.hasPrefix("/") ? folder : "",
+                                   "tabs": [newTab()]] as [String: Any])
+                }
+            }
+            adopted.append(terminal.address)
+        }
+        guard !adopted.isEmpty else { return (document, []) }
+        object["spaces"] = spaces
+        return (object, adopted)
+    }
+
+    /// The ids of every Space, tab and node.
+    private static func ids(in spaces: [Any]) -> Set<String> {
+        var result = Set<String>()
+        func walk(_ node: [String: Any]) {
+            if let id = node["id"] as? String { result.insert(id) }
+            for case let child as [String: Any] in (node["children"] as? [Any] ?? []) + (node["floating"] as? [Any] ?? []) {
+                walk(child)
+            }
+        }
+        for case let space as [String: Any] in spaces {
+            if let id = space["id"] as? String { result.insert(id) }
+            for tab in tabEntries(of: space) {
+                if let id = tab["id"] as? String { result.insert(id) }
+                if let root = tab["root"] as? [String: Any] { walk(root) }
+            }
+        }
+        return result
+    }
+
+    private static func isPane(_ node: [String: Any]) -> Bool {
+        let content = node["content"] as? [String: Any]
+        return node["type"] as? String == "block" && (content?["terminal"] != nil || content?["mod"] != nil)
+    }
+
+    /// `node` with `block` beside its last pane, as the app's `Node::split` along a row does:
+    /// in the pane's own row, taking half its share, or in a new row in its place. Nil when
+    /// `node` holds no pane.
+    private static func splittingLastPane(of node: [String: Any], with block: [String: Any],
+                                          containerID: String, depth: Int) -> [String: Any]? {
+        guard depth < 32 else { return nil }
+        if isPane(node) {
+            var old = node
+            old["size"] = nil
+            var row: [String: Any] = ["id": containerID, "type": "row", "children": [old, block]]
+            row["size"] = node["size"]
+            return row
+        }
+        guard var children = node["children"] as? [Any] else { return nil }
+        var node = node
+        for index in children.indices.reversed() {
+            guard var child = children[index] as? [String: Any] else { continue }
+            if isPane(child), node["type"] as? String == "row" {
+                let half = weight(of: child) / 2
+                if !hasFixedSize(child) { child["size"] = ["weight": half] }
+                var added = block
+                added["size"] = ["weight": half]
+                children[index] = child
+                children.insert(added, at: index + 1)
+            } else if let split = splittingLastPane(of: child, with: block, containerID: containerID, depth: depth + 1) {
+                children[index] = split
+            } else {
+                continue
+            }
+            node["children"] = children
+            return node
+        }
+        return nil
     }
 
     /// Several weighted siblings as nested two-sided splits with the same proportions.

@@ -319,7 +319,7 @@ final class CoreConnectionTests: XCTestCase {
         let backend = backend(core)
         let space = try backend.create(.space(sourceSpaceID: nil, cwd: "/src/api", label: nil))
         XCTAssertEqual(core.callsTo("terminal.run").first?.params["labels"] as? [String: String],
-                       [CoreStructure.spaceLabel: space])
+                       [CoreStructure.spaceLabel: space, "herdr.seen": "0"])
         var arranged = try XCTUnwrap(structure(core))
         XCTAssertEqual(arranged.spaces.map(\.name), ["api"])
         XCTAssertEqual(arranged.spaces.first?.folder, "/src/api")
@@ -807,6 +807,7 @@ final class CoreConnectionTests: XCTestCase {
         XCTAssertEqual(firstLabels[HerdrAppStructure.spaceLabel], space)
         XCTAssertNotNil(firstLabels[HerdrAppStructure.tabLabel])
         XCTAssertNil(firstLabels[CoreStructure.spaceLabel])
+        XCTAssertEqual(firstLabels["herdr.seen"], "0", "A terminal a client starts has not been seen")
 
         let tab = try sharedBackend.create(.tab(spaceID: space, cwd: nil))
         XCTAssertTrue(tab.hasPrefix("tb"))
@@ -843,7 +844,7 @@ final class CoreConnectionTests: XCTestCase {
         let core = FakeCore()
         core.terminals = [
             CoreTerminal(address: "t1", cwd: "/src/web"),
-            CoreTerminal(address: "t2", cwd: "/src/loose", labels: [HerdrAppStructure.spaceLabel: "other"]),
+            CoreTerminal(address: "t2", cwd: "/src/loose", labels: [CoreStructure.spaceLabel: "other"]),
             CoreTerminal(address: "t3", cwd: "/src/free"),
         ]
         let app: [String: Any] = ["version": 7, "spaces": [
@@ -1105,7 +1106,7 @@ final class CoreConnectionTests: XCTestCase {
 
     func testSharedModeDoesNotCommitInFlightLooseTabsWhenEditingAnotherSpace() throws {
         let core = FakeCore()
-        let inFlight = CoreTerminal(address: "t3", labels: [HerdrAppStructure.spaceLabel: "s1"], state: "live")
+        let inFlight = CoreTerminal(address: "t3", labels: [CoreStructure.spaceLabel: "s1"], state: "live")
         let claimedCrew = CoreTerminal(address: "t4", labels: ["crew.core": "lead", HerdrAppStructure.spaceLabel: "crew-s1"], state: "live")
         core.terminals = [
             CoreTerminal(address: "t1", cwd: "/src/a"),
@@ -1129,9 +1130,208 @@ final class CoreConnectionTests: XCTestCase {
 
         let updatedDoc = try XCTUnwrap(core.documents[HerdrAppStructure.documentName]?.value)
         let spaces = HerdrAppStructure.spaces(in: updatedDoc, live: ["t1", "t2", "t3", "t4"], idPrefix: "")
-        XCTAssertEqual(spaces[0].tabs.map(\.id), ["tb1", "tab-t4"],
+        XCTAssertEqual(spaces[0].tabs.map(\.root), [.terminal("t1"), .terminal("t4")],
                        "In-flight loose tab t3 must not be written into s1, while claimed crew tab t4 is kept")
+        XCTAssertEqual(spaces[0].tabs.last?.id.hasPrefix("tb"), true, "A written tab has an id like the app's")
         XCTAssertEqual(spaces[1].name, "B2")
+    }
+
+    // MARK: Adopting, moving and closing in the shared layout
+
+    private func writtenApp(_ core: FakeCore) -> Any? {
+        core.lock.withLock { core.documents[HerdrAppStructure.documentName]?.value ?? nil }
+    }
+
+    private func labels(_ core: FakeCore, _ address: String) -> [String: String] {
+        core.lock.withLock { core.terminals.first { $0.address == address }?.labels ?? [:] }
+    }
+
+    func testAdoptedTerminalsAreKeptWhenWritten() throws {
+        let core = FakeCore()
+        let placement = [HerdrAppStructure.spaceLabel: "X", HerdrAppStructure.tabLabel: "Y"]
+        core.terminals = [CoreTerminal(address: "t1", cwd: "/src/x", labels: placement),
+                          CoreTerminal(address: "t2", cwd: "/src/x", labels: placement)]
+        let backend = backend(core, layoutStore: .shared)
+        XCTAssertEqual(try backend.snapshot().workspaces.map(\.workspaceID), ["X"])
+        XCTAssertTrue(core.callsTo("doc.set").isEmpty, "Reading never writes the document")
+
+        try backend.perform(.renameTab(tabID: "Y", label: "logs"))
+        XCTAssertEqual(HerdrAppStructure.addresses(ofTab: "Y", in: writtenApp(core)), ["t1", "t2"])
+        XCTAssertEqual(core.callsTo("terminal.keep").compactMap { $0.params["terminal"] as? String }, ["t1", "t2"])
+        XCTAssertTrue(core.callsTo("terminal.label").isEmpty, "They are where their labels say")
+    }
+
+    func testMovingATabRelabelsItsTerminals() throws {
+        let core = FakeCore()
+        let backend = backend(core, layoutStore: .shared)
+        let first = try backend.create(.space(sourceSpaceID: nil, cwd: "/src/a", label: nil))
+        let second = try backend.create(.space(sourceSpaceID: nil, cwd: "/src/b", label: nil))
+        core.update { $0.terminals.append(CoreTerminal(address: "t3", cwd: "/src/c")) }
+        let tab = try XCTUnwrap(try backend.snapshot().tabs.first { $0.workspaceID == first }?.tabID)
+
+        _ = try backend.moveTab(tab, toSpace: second, lastTabWasChecked: true, checkpoint: {})
+        XCTAssertEqual(labels(core, "t1")[HerdrAppStructure.spaceLabel], second)
+        XCTAssertEqual(labels(core, "t1")[HerdrAppStructure.tabLabel], tab)
+
+        // Out of the app's layout the labels go, or the app would adopt the terminal back.
+        let unfiled = try backend.moveTab(tab, toSpace: CoreStructure.unfiledID, lastTabWasChecked: true,
+                                          checkpoint: {})
+        XCTAssertNil(labels(core, "t1")[HerdrAppStructure.spaceLabel])
+        XCTAssertNil(labels(core, "t1")[HerdrAppStructure.tabLabel])
+        XCTAssertFalse(HerdrAppStructure.addresses(in: writtenApp(core)).contains("t1"))
+        let snapshot = try backend.snapshot()
+        XCTAssertEqual(snapshot.panes.first { $0.paneID == "t1" }?.workspaceID, CoreStructure.unfiledID)
+
+        let back = try backend.moveTab(unfiled.tabID, toSpace: second, lastTabWasChecked: true, checkpoint: {})
+        XCTAssertEqual(back.tabID, unfiled.tabID)
+        XCTAssertEqual(labels(core, "t1")[HerdrAppStructure.spaceLabel], second)
+        let loose = try backend.moveTab("tab-t3", toSpace: second, lastTabWasChecked: true, checkpoint: {})
+        XCTAssertTrue(loose.tabID.hasPrefix("tb"), "A tab from Unfiled takes an id like the app's")
+        XCTAssertEqual(labels(core, "t3")[HerdrAppStructure.tabLabel], loose.tabID)
+    }
+
+    func testAFailedClearStopsAMoveIntoUnfiled() throws {
+        let core = FakeCore()
+        let backend = backend(core, layoutStore: .shared)
+        let space = try backend.create(.space(sourceSpaceID: nil, cwd: "/src/a", label: nil))
+        let tab = try XCTUnwrap(try backend.snapshot().tabs.first?.tabID)
+        // A loose terminal, so there is an Unfiled to move into.
+        core.update { $0.terminals.append(CoreTerminal(address: "t2", cwd: "/src/b")) }
+        let document = try XCTUnwrap(writtenApp(core) as? NSDictionary)
+        let writes = core.callsTo("doc.set").count
+        core.update { $0.overrides["terminal.label"] = { _ in nil } }
+        XCTAssertThrowsError(try backend.moveTab(tab, toSpace: CoreStructure.unfiledID, lastTabWasChecked: true,
+                                                 checkpoint: {})) {
+            XCTAssertEqual($0 as? CoreProtocolError, .remote(kind: "refused", message: "refused terminal.label"))
+        }
+        XCTAssertEqual(core.callsTo("doc.set").count, writes, "Nothing is written")
+        XCTAssertEqual(writtenApp(core) as? NSDictionary, document)
+        XCTAssertEqual(try backend.snapshot().panes.first { $0.paneID == "t1" }?.workspaceID, space)
+    }
+
+    func testAFailedLabelAfterAMoveIsReported() throws {
+        let core = FakeCore()
+        let backend = backend(core, layoutStore: .shared)
+        let first = try backend.create(.space(sourceSpaceID: nil, cwd: "/src/a", label: nil))
+        let second = try backend.create(.space(sourceSpaceID: nil, cwd: "/src/b", label: nil))
+        let tab = try XCTUnwrap(try backend.snapshot().tabs.first { $0.workspaceID == first }?.tabID)
+        core.update { $0.overrides["terminal.label"] = { _ in nil } }
+        XCTAssertThrowsError(try backend.moveTab(tab, toSpace: second, lastTabWasChecked: true, checkpoint: {})) {
+            XCTAssertTrue($0.localizedDescription.hasPrefix("The layout was saved"), $0.localizedDescription)
+        }
+        XCTAssertEqual(try backend.snapshot().panes.map(\.workspaceID), [second, second], "The move is saved")
+    }
+
+    func testAFailedKeepLeavesThatTerminalUnadopted() throws {
+        let core = FakeCore()
+        core.terminals = [CoreTerminal(address: "t1", cwd: "/src/a"),
+                          CoreTerminal(address: "t2", cwd: "/src/x", labels: [HerdrAppStructure.spaceLabel: "X"])]
+        core.documents[HerdrAppStructure.documentName] =
+            (sharedLayout([["id": "p1", "type": "block", "content": ["terminal": "t1"]]]), 1)
+        core.overrides["terminal.keep"] = { _ in nil }
+        let backend = backend(core, layoutStore: .shared)
+        XCTAssertNil(try backend.snapshot().layoutNotice)
+
+        try backend.perform(.renameSpace(spaceID: "s1", label: "Mine"))
+        XCTAssertEqual(HerdrAppStructure.addresses(in: writtenApp(core)), ["t1"])
+        let snapshot = try backend.snapshot()
+        XCTAssertEqual(snapshot.workspaces.map(\.label), ["Mine", "Unfiled"])
+        XCTAssertEqual(snapshot.panes.first { $0.paneID == "t2" }?.workspaceID, CoreStructure.unfiledID)
+        XCTAssertEqual(snapshot.layoutNotice?.contains("refused terminal.keep"), true)
+        XCTAssertEqual(labels(core, "t2")[HerdrAppStructure.spaceLabel], "X", "Its labels stay")
+
+        try backend.perform(.renameSpace(spaceID: "s1", label: "Again"))
+        XCTAssertEqual(core.callsTo("terminal.keep").count, 1, "Not asked again")
+        core.update { $0.terminals.removeAll { $0.address == "t2" } }
+        XCTAssertNil(try backend.snapshot().layoutNotice, "Forgotten once the terminal ends")
+    }
+
+    func testASnapshotDuringASplitDoesNotAdoptTheNewTerminal() throws {
+        let core = FakeCore()
+        core.terminals = [CoreTerminal(address: "t1", cwd: "/src/a")]
+        let name = HerdrAppStructure.documentName
+        core.documents[name] = (sharedLayout([["id": "p1", "type": "block", "content": ["terminal": "t1"]]]), 1)
+        var held = false
+        // Holds the split's read for its write: the new terminal is labelled but not placed.
+        core.holdReplyIf = { [unowned core] call in
+            guard !held, call.method == "doc.get", call.params["name"] as? String == name,
+                  core.calls.contains(where: { $0.method == "terminal.run" }) else { return false }
+            held = true
+            return true
+        }
+        let backend = backend(core, layoutStore: .shared)
+        let finished = DispatchSemaphore(value: 0)
+        DispatchQueue.global().async {
+            do { try backend.perform(.splitPane(spaceID: "s1", paneID: "t1", direction: "right")) }
+            catch { XCTFail(error.localizedDescription) }
+            finished.signal()
+        }
+        for _ in 0..<500 where !core.lock.withLock({ held }) { Thread.sleep(forTimeInterval: 0.01) }
+        XCTAssertTrue(core.lock.withLock { held })
+        XCTAssertEqual(try backend.snapshot().panes.map(\.paneID), ["t1"])
+        for server in core.lock.withLock({ core.connections }) { server.releaseReplies() }
+        XCTAssertEqual(finished.wait(timeout: .now() + 5), .success)
+
+        let written = try XCTUnwrap(writtenApp(core))
+        let json = String(decoding: try JSONSerialization.data(withJSONObject: written), as: UTF8.self)
+        XCTAssertEqual(json.components(separatedBy: "\"terminal\":\"t2\"").count, 2, "Placed exactly once")
+        XCTAssertEqual(HerdrAppStructure.spaces(in: written, live: ["t1", "t2"], idPrefix: "").first?.tabs.map(\.root),
+                       [.split(.right, ratio: 0.5, first: .terminal("t1"), second: .terminal("t2"))])
+    }
+
+    func testSplittingInUnfiledStaysOutOfHerdrApp() throws {
+        let core = FakeCore()
+        core.terminals = [CoreTerminal(address: "t1", cwd: "/src/a")]
+        let backend = backend(core, layoutStore: .shared)
+        try backend.perform(.splitPane(spaceID: CoreStructure.unfiledID, paneID: "t1", direction: "right"))
+        XCTAssertNil(labels(core, "t2")[HerdrAppStructure.spaceLabel])
+        XCTAssertFalse(HerdrAppStructure.hasSpace(CoreStructure.unfiledID, in: writtenApp(core)))
+        XCTAssertTrue(HerdrAppStructure.addresses(in: writtenApp(core)).isEmpty)
+        let snapshot = try backend.snapshot()
+        XCTAssertEqual(snapshot.tabs.map(\.tabID), ["tab-t1"])
+        XCTAssertEqual(snapshot.panes.map(\.paneID), ["t1", "t2"])
+    }
+
+    func testOnlyPanesOfEndedTerminalsArePruned() throws {
+        let core = FakeCore()
+        var lost = CoreTerminal(address: "t2", state: "finished")
+        lost.reason = "holder_lost"
+        var exited = CoreTerminal(address: "t3", state: "finished")
+        exited.reason = "exited"
+        core.terminals = [CoreTerminal(address: "t1", cwd: "/src/a"), lost, exited]
+        core.documents[HerdrAppStructure.documentName] =
+            (sharedLayout([["id": "p1", "type": "block", "content": ["terminal": "t1"]],
+                           ["id": "p2", "type": "block", "content": ["terminal": "t2"]],
+                           ["id": "p3", "type": "block", "content": ["terminal": "t3"]]]), 1)
+        try backend(core, layoutStore: .shared).perform(.splitPane(spaceID: "s1", paneID: "t1", direction: "down"))
+        XCTAssertEqual(HerdrAppStructure.addresses(in: writtenApp(core)), ["t1", "t2", "t4"])
+    }
+
+    func testAPaneTheAppKeepsOpenIsNotClosed() throws {
+        let core = FakeCore()
+        core.terminals = [CoreTerminal(address: "t1"), CoreTerminal(address: "t2")]
+        core.documents[HerdrAppStructure.documentName] =
+            (sharedLayout([["id": "p1", "type": "block", "content": ["terminal": "t1"], "closable": false],
+                           ["id": "p2", "type": "block", "content": ["terminal": "t2"]]]), 1)
+        let backend = backend(core, layoutStore: .shared)
+        XCTAssertThrowsError(try backend.perform(.closePane(paneID: "t1"))) {
+            XCTAssertEqual($0 as? CoreLayoutRefusal, .notClosable)
+        }
+        XCTAssertTrue(core.callsTo("terminal.kill").isEmpty)
+        try backend.perform(.closePane(paneID: "t2"))
+        XCTAssertEqual(core.callsTo("terminal.kill").compactMap { $0.params["terminal"] as? String }, ["t2"])
+    }
+
+    func testClosingATabEndsItsHiddenTerminals() throws {
+        let core = FakeCore()
+        core.terminals = [CoreTerminal(address: "t1"), CoreTerminal(address: "t2")]
+        core.documents[HerdrAppStructure.documentName] =
+            (sharedLayout([["id": "p1", "type": "block", "content": ["terminal": "t1"]],
+                           ["id": "p2", "type": "block", "content": ["terminal": "t2"], "hidden": true]]), 1)
+        let backend = backend(core, layoutStore: .shared)
+        XCTAssertEqual(try backend.snapshot().panes.map(\.paneID), ["t1"])
+        try backend.perform(.closeTab(tabID: "tb1"))
+        XCTAssertEqual(core.callsTo("terminal.kill").compactMap { $0.params["terminal"] as? String }, ["t1", "t2"])
     }
 
     // MARK: Live
