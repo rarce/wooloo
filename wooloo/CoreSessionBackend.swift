@@ -335,7 +335,9 @@ final class CoreSessionBackend: SessionBackend, @unchecked Sendable {
     }
 
     /// The place labels a change of the layout makes stale, with their new values: empty for a
-    /// terminal now in Unfiled. A crew's labels say whose it is, so they stay.
+    /// terminal now in Unfiled. A crew's terminal only says anew which Space it is in: its tab
+    /// is the engine's. Helpers of a crew from before `crew.project` find it by `herdr.space`,
+    /// and a Codex role's hooks are tied to its labels, so those are left alone.
     private static func relabels(_ structure: CoreStructure, changedFrom before: Arrangement)
         -> [(terminal: String, unfiled: Bool, labels: [String: String])] {
         func places(_ structure: CoreStructure) -> [String: [String]] {
@@ -351,13 +353,21 @@ final class CoreSessionBackend: SessionBackend, @unchecked Sendable {
         }
         let old = places(before.structure)
         let records = Dictionary(before.terminals.map { ($0.address, $0) }, uniquingKeysWith: { first, _ in first })
+        func hasProject(_ record: CoreTerminal) -> Bool { record.labels["crew.project"]?.isEmpty == false }
+        let olderCrews = Set(before.terminals.filter {
+            $0.state == "live" && $0.labels["crew.core"] != nil && !hasProject($0)
+        }.compactMap(\.crewID))
         return places(structure).sorted { $0.key < $1.key }.compactMap { address, place in
             guard old[address] != place, let record = records[address], record.state == "live",
-                  !address.contains("/"), record.labels["crew.core"] == nil,
-                  record.labels[HerdrAppStructure.spaceLabel] ?? "" != place[0]
-                    || record.labels[HerdrAppStructure.tabLabel] ?? "" != place[1] else { return nil }
-            return (address, place[0].isEmpty,
-                    [HerdrAppStructure.spaceLabel: place[0], HerdrAppStructure.tabLabel: place[1]])
+                  !address.contains("/") else { return nil }
+            var labels = [HerdrAppStructure.spaceLabel: place[0], HerdrAppStructure.tabLabel: place[1]]
+            if record.labels["crew.core"] != nil {
+                guard hasProject(record), record.labels["crew.kind"] != "codex",
+                      !olderCrews.contains(record.crewID ?? "") else { return nil }
+                labels[HerdrAppStructure.tabLabel] = nil
+            }
+            guard labels.contains(where: { record.labels[$0.key] ?? "" != $0.value }) else { return nil }
+            return (address, place[0].isEmpty, labels)
         }
     }
 
@@ -366,6 +376,15 @@ final class CoreSessionBackend: SessionBackend, @unchecked Sendable {
         do {
             _ = try connection.call(method, params, as: TerminalCommandReply.self)
         } catch CoreProtocolError.remote(kind: "not_found", _) {}
+    }
+
+    /// The Herdr app's id of a Space, to label Crew terminals with; nil for Unfiled and for a
+    /// Space only wooloo's own layout has, whose id the app would make a Space of.
+    func appSpaceID(of space: String) -> String? {
+        if space == CoreStructure.unfiledID { return nil }
+        if currentLayoutStore == .shared { return space }
+        let prefix = HerdrAppStructure.idPrefix
+        return space.hasPrefix(prefix) ? String(space.dropFirst(prefix.count)) : nil
     }
 
     private func hold(_ terminals: [String]) {
@@ -407,7 +426,7 @@ final class CoreSessionBackend: SessionBackend, @unchecked Sendable {
         let owners = structure.crewSpaces
         let appTerminals = Set(terminals.compactMap { terminal -> String? in
             guard let project = terminal.labels[HerdrAppStructure.spaceLabel] else { return nil }
-            if terminal.labels["crew.core"] != nil, owners[project] != nil { return nil }
+            if terminal.labels["crew.core"] != nil, owners[terminal.crewID ?? project] != nil { return nil }
             return terminal.address
         })
         structure.spaces[unfiled].tabs.removeAll { tab in

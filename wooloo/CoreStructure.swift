@@ -169,7 +169,7 @@ struct CoreStructure: Equatable, Sendable {
         let filedBefore = self.terminals
         var incomingCrew: [String: String] = [:]
         for terminal in live where !filedBefore.contains(terminal.address) {
-            if terminal.labels["crew.core"] != nil, let crew = terminal.labels["herdr.space"],
+            if terminal.labels["crew.core"] != nil, let crew = terminal.crewID,
                let owner = crewSpaces[crew] {
                 incomingCrew[terminal.address] = owner
             }
@@ -241,7 +241,7 @@ struct CoreStructure: Equatable, Sendable {
         let rawCrewSpaces = decodeSharedMetadata(metadata, validSpaceIDs: nil).crewSpaces
         var incomingCrew: [String: String] = [:]
         for terminal in live where !held.contains(terminal.address) {
-            if terminal.labels["crew.core"] != nil, let crew = terminal.labels["herdr.space"],
+            if terminal.labels["crew.core"] != nil, let crew = terminal.crewID,
                let owner = rawCrewSpaces[crew] {
                 incomingCrew[terminal.address] = owner
             }
@@ -307,7 +307,7 @@ struct CoreStructure: Equatable, Sendable {
         }
         crewSpaces[crew] = space
         let members = Set(terminals.filter {
-            $0.labels["herdr.space"] == crew && $0.labels["crew.core"] != nil
+            $0.crewID == crew && $0.labels["crew.core"] != nil
         }.map(\.address))
         var moved = false
         for sourceID in [Self.unfiledID, crew] where sourceID != space {
@@ -532,6 +532,14 @@ struct CoreLayoutRefusal: LocalizedError, Equatable {
         errorDescription: "The Herdr app marks this pane as one that can’t be closed.")
 }
 
+extension CoreTerminal {
+    /// The crew a role terminal belongs to: `crew.project`, or for one made before that label,
+    /// the `herdr.space` named after the crew.
+    var crewID: String? {
+        labels["crew.project"].flatMap { $0.isEmpty ? nil : $0 } ?? labels["herdr.space"]
+    }
+}
+
 /// The official app's Spaces and tabs, read from (and in shared mode written to) its `herdr-app`
 /// document in the core (docs/proposals/herdr-core-backend.md, Phase 6). Unknown node kinds and
 /// fields are skipped when reading and preserved on write, and only live terminals of this core
@@ -605,7 +613,7 @@ enum HerdrAppStructure {
         let survivingSpaces = Set(structure.spaces.map(\.id))
         let claimedCrewTerminals = Set(terminals.compactMap { terminal -> String? in
             guard terminal.labels["crew.core"] != nil,
-                  let crew = terminal.labels[spaceLabel],
+                  let crew = terminal.crewID,
                   let owner = structure.crewSpaces[crew],
                   survivingSpaces.contains(owner) else { return nil }
             return terminal.address

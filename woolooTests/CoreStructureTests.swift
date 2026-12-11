@@ -421,6 +421,16 @@ final class CoreStructureTests: XCTestCase {
         XCTAssertEqual(afterMove.spaces.flatMap(\.tabs).flatMap(\.root.terminals).filter { $0 == "t6" }.count, 1)
     }
 
+    func testCrewTerminalsAreFiledByTheirProjectWhereverTheirLabelSaysTheyAre() throws {
+        let labels = ["crew.core": "instance", "crew.project": "crew-project", "herdr.space": "s1"]
+        let role = CoreTerminal(address: "t5", labels: labels)
+        XCTAssertEqual(role.crewID, "crew-project")
+        var layout = arranged
+        try layout.claimCrew("crew-project", in: "s2", terminals: [])
+        let result = layout.reconciled(with: [terminal("t1"), terminal("t4"), role])
+        XCTAssertEqual(result.spaces[try XCTUnwrap(result.space(of: "t5"))].id, "s2")
+    }
+
     func testIncomingCrewRetainsSpaceWhenItsLastSavedTerminalExits() throws {
         var layout = arranged
         try layout.claimCrew("crew-project", in: "s2", terminals: [])
@@ -540,9 +550,19 @@ final class CoreStructureTests: XCTestCase {
         XCTAssertEqual(input["operation"] as? String, "plan")
         XCTAssertEqual(input["space"] as? String, "s2")
         XCTAssertEqual(input["root"] as? String, "/main")
-        XCTAssertEqual(core.callsTo("terminal.list").last?.params["labels"] as? [String: String],
-                       ["herdr.space": "crew-test"])
+        XCTAssertEqual(input["appSpace"] as? String, "s2")
         XCTAssertTrue(core.callsTo("doc.set").isEmpty)
+    }
+
+    func testCrewTerminalsAreLabelledOnlyWithSpacesTheAppHas() {
+        func backend(_ store: CoreLayoutStore) -> CoreSessionBackend {
+            CoreSessionBackend(target: .local(hc: "/unused", session: "isolated"), layoutStore: { store })
+        }
+        XCTAssertEqual(backend(.shared).appSpaceID(of: "sp1"), "sp1")
+        XCTAssertNil(backend(.shared).appSpaceID(of: CoreStructure.unfiledID))
+        XCTAssertEqual(backend(.wooloo).appSpaceID(of: "app:sp1"), "sp1")
+        XCTAssertNil(backend(.wooloo).appSpaceID(of: "0F6C-own"))
+        XCTAssertNil(backend(.wooloo).appSpaceID(of: CoreStructure.unfiledID))
     }
 
     func testDisconnectedCrewPreviewCannotStartCore() async {

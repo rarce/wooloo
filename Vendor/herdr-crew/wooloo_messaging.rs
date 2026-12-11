@@ -114,7 +114,7 @@ fn identify(cfg: &Config, t: &Value, project: &str) -> ResultOf<Peer> {
     });
     if t["state"] != "live"
         || definition.kind != agent::Kind::Claude
-        || labels["herdr.space"] != project
+        || hc::crew_of(t) != Some(project)
         || labels["crew.kind"] != "claude"
         || labels["crew.agent"] != role
         || t["status"]["app"] != "claude-code"

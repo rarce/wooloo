@@ -29,6 +29,8 @@ struct Request {
     operation: Operation,
     root: PathBuf,
     space: String,
+    /// The Herdr app's id of that Space; absent where the app has none for it.
+    app_space: Option<String>,
     terminals: Vec<Value>,
     revision: Option<String>,
     preview: Option<String>,
@@ -75,6 +77,7 @@ pub fn run() -> Result<(), Fail> {
     }
     let mut host = hc::Hc::from_env();
     host.wooloo_space = Some(req.space);
+    host.app_space = req.app_space.filter(|id| !id.is_empty());
     let _lock = matches!(req.operation, Operation::Start | Operation::Save)
         .then(|| edit::lock(&root))
         .transpose()
@@ -160,7 +163,7 @@ pub fn run() -> Result<(), Fail> {
             .into_iter()
             .filter(|t| {
                 t["state"] == "live"
-                    && t["labels"]["herdr.space"] == space
+                    && hc::crew_of(t) == Some(space.as_str())
                     && t["address"].as_str().is_some_and(|s| !s.contains('/'))
             })
             .collect();
@@ -168,7 +171,8 @@ pub fn run() -> Result<(), Fail> {
             host.load(&c, Load::Read)
                 .map_err(|e| Fail::run(e.to_string()))?
         } else {
-            hc::state_of(&space, &terminals)
+            let place = hc::placement(&terminals, host.app_space.as_deref(), &space);
+            hc::state_of(&place, &terminals)
         };
         validate_instances(&state)?;
         let mut environment = env(
@@ -180,7 +184,12 @@ pub fn run() -> Result<(), Fail> {
         environment.wooloo = true;
         environment.resume = true;
         environment.agent_cmd = None;
-        let plan = plan::plan_layout(&c, &state, &environment, Some(&space));
+        // Where new roles go: with the crew's terminals, else where a new crew belongs.
+        let place = state.workspace.as_ref().map_or_else(
+            || hc::placement(&[], host.app_space.as_deref(), &space),
+            |w| w.id.clone(),
+        );
+        let plan = plan::plan_layout(&c, &state, &environment, Some(&place));
         reply["actions"] = json!(
             plan.verdicts
                 .iter()

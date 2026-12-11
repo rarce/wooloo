@@ -1287,6 +1287,39 @@ final class CoreConnectionTests: XCTestCase {
         XCTAssertEqual(labels(core, "t3")[HerdrAppStructure.tabLabel], loose.tabID)
     }
 
+    func testMovingACrewRoleRelabelsOnlyItsSpace() throws {
+        func role(_ address: String, _ crew: String, _ more: [String: String]) -> CoreTerminal {
+            let labels = ["crew.core": address, "herdr.space": "s1", "herdr.tab": "crew-tab"]
+            return CoreTerminal(address: address, cwd: "/src/a",
+                                labels: labels.merging(more) { $1 }.merging(["crew.tab": crew]) { $1 })
+        }
+        let core = FakeCore()
+        core.terminals = [role("t1", "lead", ["crew.project": "crew-a", "crew.kind": "claude"]),
+                          role("t2", "codex", ["crew.project": "crew-a", "crew.kind": "codex"]),
+                          // From before `crew.project`, so its whole crew is left alone.
+                          role("t3", "older", ["herdr.space": "crew-b"]),
+                          role("t4", "newer", ["crew.project": "crew-b"]),
+                          CoreTerminal(address: "t5", cwd: "/src/b")]
+        let app: [String: Any] = ["spaces": [
+            ["id": "s1", "name": "a", "tabs": [appTab("tb1", "t1"), appTab("tb2", "t2"), appTab("tb3", "t3"),
+                                              appTab("tb4", "t4")]],
+            ["id": "s2", "name": "b", "tabs": [appTab("tb5", "t5")]],
+        ]]
+        core.documents[HerdrAppStructure.documentName] = (app, 1)
+        let backend = backend(core, layoutStore: .shared)
+        for tab in ["tb1", "tb2", "tb3", "tb4"] {
+            _ = try backend.moveTab(tab, toSpace: "s2", lastTabWasChecked: true, checkpoint: {})
+        }
+        XCTAssertEqual(core.callsTo("terminal.label").map { $0.params["terminal"] as? String }, ["t1"])
+        XCTAssertEqual(core.callsTo("terminal.label").first?.params["labels"] as? [String: String],
+                       [HerdrAppStructure.spaceLabel: "s2"])
+
+        _ = try backend.moveTab("tb1", toSpace: CoreStructure.unfiledID, lastTabWasChecked: true, checkpoint: {})
+        XCTAssertNil(labels(core, "t1")[HerdrAppStructure.spaceLabel])
+        XCTAssertEqual(labels(core, "t1")[HerdrAppStructure.tabLabel], "crew-tab")
+        XCTAssertEqual(labels(core, "t1")["crew.project"], "crew-a")
+    }
+
     func testAFailedClearStopsAMoveIntoUnfiled() throws {
         let core = FakeCore()
         let backend = backend(core, layoutStore: .shared)

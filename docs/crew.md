@@ -4,6 +4,14 @@ Open **AGENTS → Crew** in a Space connected to a local herdr-core session. Cho
 
 The role list displays the manifest’s roles, board writer and native tree workers. Select a role to read its instructions, checkout and configured model. In **Crew Board**, **Compact** shows reported tasks and decisions. **Detailed** adds next steps, notes, recent activity and observed core terminals.
 
+### Where a crew's terminals show
+
+A new crew's terminals go to the Space you start it from, in wooloo and in the official Herdr app. Each carries `crew.project`, which identifies the crew, and `herdr.space`, which says where it is. While a crew has terminals running, new roles join them. Moving a Claude role to another Space updates its `herdr.space`; a Codex role keeps its labels, which its hooks depend on.
+
+A crew started by an earlier wooloo build keeps its labels, so it goes on working and the official app shows it in a Space of its own. It moves to your Space after you close all its role terminals and start it again.
+
+With Spaces that wooloo keeps to itself (not shared with the official app), and from Unfiled, the official app may show the crew's roles in a Space of their own if it also runs on that core.
+
 ### Configure Claude roles manually
 
 For a Claude crew with JSON memory, wooloo also provides a native role editor and startup preview.

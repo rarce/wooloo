@@ -10,6 +10,8 @@ The Space controller calls `CoreSessionBackend.crew(_:root:space:helper:)`. The 
 
 Inspection reads the manifest. A preview receives terminal records from the already-open connection, so an unavailable endpoint fails in Swift without invoking hc. Start takes the project lock, reads the current configuration and live core state, and reuses the Rust planner. The core document records the crew-to-Space association before the first terminal is launched. The layout gives an explicit user move precedence over automatic placement.
 
+A role terminal carries `crew.project=<crew>` and `herdr.space=<space>`, as upstream 0.17.0 labels it. The request's optional `appSpace` is the Herdr app's id of the Space; a new crew goes there, or without it to a space named after the crew, and a crew with live terminals stays where it is. Terminals without `crew.project`, from earlier builds, belong to the crew their `herdr.space` names. Their running helpers look no further, so wooloo never relabels them.
+
 The client supports local core connections and the engine starts Claude roles with JSON memory. Smoke-test using a disposable Git repository and unique HC_SESSION per server.
 
 In a local core Space, open **Manage Crew…** from the Space menu. Create a manifest or select a role to edit its name, instructions, order or board-writer assignment. Save, then preview the startup plan before starting or recovering terminals. Linked worktrees share the main checkout’s manifest. Tree, wiki and Codex crews open for inspection.
