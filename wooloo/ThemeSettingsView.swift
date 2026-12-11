@@ -9,10 +9,6 @@ struct ThemeSettingsView: View {
     @Binding var autoSwitch: Bool
     @Binding var lightName: String
     @Binding var darkName: String
-    /// Where scrolling to a refused theme setting lands.
-    var anchor = "theme.name"
-    /// Why a theme setting was refused, shown above the cards.
-    var problem: AnyView? = nil
 
     private let columns = [GridItem(.adaptive(minimum: 230, maximum: 320), spacing: 14)]
 
@@ -48,7 +44,6 @@ struct ThemeSettingsView: View {
                     .foregroundStyle(theme.subtext)
                     .fixedSize(horizontal: false, vertical: true)
             }
-            if let problem { problem }
 
             section("Dark", themes: WoolooTheme.all.filter(\.isDark))
             section("Light", themes: WoolooTheme.all.filter { !$0.isDark })
@@ -57,13 +52,6 @@ struct ThemeSettingsView: View {
         .foregroundStyle(theme.text)
         .textCase(nil)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .overlay {
-            RoundedRectangle(cornerRadius: 8)
-                .stroke(problem == nil ? Color.clear : theme.error)
-                .padding(-4)
-                .allowsHitTesting(false)
-        }
-        .id(anchor)
         .padding(.bottom, 8)
     }
 

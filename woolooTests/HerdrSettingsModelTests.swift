@@ -640,7 +640,7 @@ final class HerdrSettingsModelTests: XCTestCase {
         typealias Category = HerdrSettingsView.Category
         XCTAssertTrue(Category.shortcuts.shows("keys.new_tab"))
         XCTAssertTrue(Category.notifications.shows("ui.sound.agents.claude"))
-        XCTAssertTrue(Category.appearance.shows("theme.dark_name"))
+        XCTAssertFalse(Category.appearance.shows("theme.dark_name"), "A refused theme shows at the page's top")
         XCTAssertFalse(Category.terminal.shows("keys.new_tab"))
         XCTAssertFalse(Category.advanced.shows("terminal.shell_mode"))
     }

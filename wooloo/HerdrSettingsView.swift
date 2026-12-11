@@ -54,7 +54,6 @@ struct HerdrSettingsView: View {
         /// Pages that edit the Herdr host's file and save when asked.
         var savesExplicitly: Bool { !isLocal && self != .remoteAccess }
 
-        static let themeKeys = ["theme.name", "theme.auto_switch", "theme.light_name", "theme.dark_name"]
         static let agentSoundKeys = HerdrNotificationSettings.knownAgents.map { "ui.sound.agents.\($0)" }
 
         /// Whether the page has a field for a `section.key`, so a refusal can show there.
@@ -66,9 +65,10 @@ struct HerdrSettingsView: View {
             case .notifications:
                 ["ui.sound.enabled", "ui.sound.path", "ui.sound.done_path", "ui.sound.request_path", "ui.toast.delivery",
                  "ui.toast.delay_seconds", "ui.toast.herdr.position"].contains(key) || Self.agentSoundKeys.contains(key)
-            case .appearance: Self.themeKeys.contains(key)
             case .server: ["server.headless_cols", "server.headless_rows"].contains(key)
-            case .remoteAccess, .advanced: false
+            // A refused theme shows at the top: its cards are a section header, which a Form
+            // may not scroll to.
+            case .appearance, .remoteAccess, .advanced: false
             }
         }
         /// Whether the sidebar can open the page. Loading or writing the Herdr host's file holds
@@ -110,6 +110,7 @@ struct HerdrSettingsView: View {
 
     /// Grows with the interface text size.
     private var sidebarWidth: CGFloat { typography.metric(14) * 11 }
+    private var minimumSize: CGSize { CGSize(width: sidebarWidth + 560, height: 480) }
 
     private var columns: some View {
         VStack(spacing: 0) {
@@ -142,9 +143,9 @@ struct HerdrSettingsView: View {
 
     private var window: some View {
         columns
-        .frame(minWidth: sidebarWidth + 560, idealWidth: 880, maxWidth: .infinity,
-               minHeight: 480, idealHeight: 620, maxHeight: .infinity)
-        .background(ResizableSheet())
+        .frame(minWidth: minimumSize.width, idealWidth: 880, maxWidth: .infinity,
+               minHeight: minimumSize.height, idealHeight: 620, maxHeight: .infinity)
+        .background(ResizableSheet(minimumSize: minimumSize))
         .font(.system(size: typography.body))
         .foregroundStyle(theme.text)
         .tint(theme.accent)
@@ -211,9 +212,8 @@ struct HerdrSettingsView: View {
 
     private func scrollToRejection(_ proxy: ScrollViewProxy) {
         guard let key = model.rejections.compactMap(\.field).first(where: category.shows) else { return }
-        // Theme cards and per-agent sounds share one field each, known by its first key.
-        let anchor = Category.themeKeys.contains(key) ? Category.themeKeys[0]
-            : Category.agentSoundKeys.contains(key) ? Category.agentSoundKeys[0] : key
+        // Per-agent sounds share one field, known by its first key.
+        let anchor = Category.agentSoundKeys.contains(key) ? Category.agentSoundKeys[0] : key
         withAnimation { proxy.scrollTo(anchor, anchor: .center) }
     }
 
@@ -736,9 +736,7 @@ struct HerdrSettingsView: View {
         ThemeSettingsView(name: applied(string("theme", "name", default: WoolooTheme.fallbackID)),
                           autoSwitch: applied(bool("theme", "auto_switch", default: false)),
                           lightName: applied(optionalString("theme", "light_name")),
-                          darkName: applied(optionalString("theme", "dark_name")),
-                          anchor: Category.themeKeys[0],
-                          problem: model.rejection(at: Category.themeKeys).map { AnyView(rejectionNote($0)) })
+                          darkName: applied(optionalString("theme", "dark_name")))
             .disabled(!model.canEditConfig)
     }
 
@@ -1065,25 +1063,50 @@ private struct HerdrSettingsSidebarRow: View {
     @Environment(\.woolooTheme) private var theme
     @Environment(\.woolooTypography) private var typography
     @Environment(\.backgroundProminence) private var prominence
+    @Environment(\.isEnabled) private var isEnabled
 
     var body: some View {
         Label(item.rawValue, systemImage: item.icon)
             .font(.system(size: typography.body))
-            // White over the selection's fill, as the system draws it.
-            .foregroundStyle(prominence == .increased ? Color.white : theme.text)
+            // White over the selection's fill, as the system draws it; dim text would not read there.
+            .foregroundStyle(prominence == .increased ? Color.white : isEnabled ? theme.text : theme.dimText)
     }
 }
 
-/// SwiftUI can leave a sheet's window at a fixed size; this lets it be dragged larger.
+/// SwiftUI can leave a sheet's window at a fixed size; this lets it be dragged larger, and keeps
+/// it no smaller than its content as the text size changes.
 private struct ResizableSheet: NSViewRepresentable {
+    let minimumSize: CGSize
+
     func makeNSView(context: Context) -> ResizableSheetView { ResizableSheetView() }
-    func updateNSView(_ view: ResizableSheetView, context: Context) {}
+
+    func updateNSView(_ view: ResizableSheetView, context: Context) {
+        view.minimumSize = minimumSize
+    }
 }
 
 private final class ResizableSheetView: NSView {
+    var minimumSize = CGSize.zero {
+        didSet { if minimumSize != oldValue { applyLater() } }
+    }
+
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
         window?.styleMask.insert(.resizable)
+        applyLater()
+    }
+
+    /// After SwiftUI's own update, which a window resize must not interrupt.
+    private func applyLater() {
+        DispatchQueue.main.async { [weak self] in
+            guard let self, let window = self.window else { return }
+            window.contentMinSize = self.minimumSize
+            // A new minimum does not grow a window that is already smaller.
+            let size = window.contentRect(forFrameRect: window.frame).size
+            let grown = CGSize(width: max(size.width, self.minimumSize.width),
+                               height: max(size.height, self.minimumSize.height))
+            if grown != size { window.setContentSize(grown) }
+        }
     }
 }
 
