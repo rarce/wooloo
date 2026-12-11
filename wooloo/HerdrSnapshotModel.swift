@@ -113,6 +113,9 @@ struct HerdrTab: Decodable, Equatable, Identifiable {
     let agentStatus: String?
     /// herdr-core only, never decoded: the label is not a stored name.
     var automaticName = false
+    /// herdr-core only, never decoded: why this tab cannot go to Unfiled, when a role in it keeps
+    /// its Space in the shared layout.
+    var unfileRefusal: String?
 
     var id: String { tabID }
 

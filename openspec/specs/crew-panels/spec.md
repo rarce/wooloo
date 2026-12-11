@@ -24,4 +24,4 @@ Wooloo SHALL present a collapsible Crew Status section between Explorer and GitH
 Wooloo SHALL present the team startup plan separately from role editing and require a current plan before execution.
 #### Scenario: Preview a saved configuration
 - **WHEN** the user requests a startup preview
-- **THEN** present the planned role actions before enabling Start or Recover.
+- **THEN** present the planned role actions before enabling Start.

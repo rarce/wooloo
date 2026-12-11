@@ -16,7 +16,8 @@ extension HerdrSnapshot {
             },
             tabs: tabs.map {
                 WoolooTab(id: $0.tabID, spaceID: $0.workspaceID, label: $0.label,
-                          state: $0.agentStatus.map { AgentState($0) }, automaticName: $0.automaticName)
+                          state: $0.agentStatus.map { AgentState($0) }, automaticName: $0.automaticName,
+                          unfileRefusal: $0.unfileRefusal)
             },
             panes: panes.map {
                 WoolooPane(id: $0.paneID, spaceID: $0.workspaceID, tabID: $0.tabID, cwd: $0.cwd,

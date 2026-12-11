@@ -75,6 +75,7 @@ private struct DestinationContentView: View {
     @State private var previewCrew = false
     @State private var initialRole: String?
     @StateObject private var crewBoard = CrewBoardModel()
+    @StateObject private var crewStart = CrewStartModel()
     @State private var crewSpace: CrewSpace?
     @State private var hoveredTabID: String?
     @StateObject private var shortcutStore = HerdrShortcutStore()
@@ -340,7 +341,11 @@ private struct DestinationContentView: View {
                                                     draft: draft, revision: revision, preview: preview)
             }, focus: { address in
                 liveCrew(space) != nil && focusPane(address)
-            })
+            }, findOwner: { crew in
+                guard let live = liveCrew(space), let id = try? await live.backend.crewOwner(of: crew) else { return nil }
+                return CrewOwner(id: id, label: herdr.session?.spaces.first { $0.id == id }?.label ?? "another Space")
+            }, goToSpace: { destinations.select(herdr, workspaceID: $0) },
+            startCrew: { startCrew(space, plan: $0) }, startBusy: crewStart.run != nil)
         }
         .sheet(item: $boardSpace) { space in
             if space.identity == selectedCrew?.identity {
@@ -784,7 +789,7 @@ private struct DestinationContentView: View {
                 .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { agentsHeaderHeight = $0 }
                 if showsCrew {
                     CrewRosterPanel(space: selectedCrew, unavailable: crewUnavailable,
-                                    editing: crewSpace != nil, boardModel: crewBoard, manage: openCrew, focus: focusPane)
+                                    editing: crewSpace != nil, boardModel: crewBoard, start: crewStart, manage: openCrew, focus: focusPane)
                         .id(selectedCrew?.identity)
                 } else { agentRows(groups) }
             }
@@ -1990,6 +1995,22 @@ private struct DestinationContentView: View {
         if !herdr.isConnected { return "Connect to a local Core session to use Crew." }
         if herdr.machine != nil || herdr.backendKind != .core { return "Crew requires a local Core connection." }
         return "Select a Space with a local folder."
+    }
+
+    /// Starts the planned crew in the background: the Crew tab shows it, whatever the sheet does.
+    private func startCrew(_ space: CrewSpace, plan: CrewReply) {
+        guard let token = plan.preview else { return }
+        window.showsSidebar = true
+        showCrew = true
+        crewStart.begin(identity: space.identity, space: space.label, roles: CrewPlanWords.rolesToStart(plan.actions),
+                        start: { cancellation in
+            guard let live = liveCrew(space) else { throw WorkspaceFileError.message("Reconnect to this Space to continue.") }
+            let helper = Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/herdr-crew")
+            return try await live.backend.crew(.start, root: live.root, space: live.id, helper: helper,
+                                               revision: plan.revision, preview: token, cancellation: cancellation)
+        }, live: {
+            Set(try await space.liveTerminals(crew: plan.crew).compactMap { $0.labels["crew.tab"] })
+        })
     }
 
     private func openCrew(_ preview: Bool, _ role: String?) {

@@ -379,10 +379,137 @@ final class ContentPanelsTests: XCTestCase {
         XCTAssertEqual(HerdrSessionMenu(open: [local("work")], closed: []).recent, [])
     }
 
+    // MARK: Starting a crew
+
+    private func plan(_ pairs: [(String, String)]) throws -> [CrewReply.Action] {
+        let json = pairs.map { #"{"role":"\#($0.0)","action":"\#($0.1)"}"# }.joined(separator: ",")
+        return try JSONDecoder().decode([CrewReply.Action].self, from: Data("[\(json)]".utf8))
+    }
+
+    private func reply(_ actions: [(String, String)]) throws -> CrewReply {
+        let payload: [String: Any] = [
+            "version": 1, "root": "/p", "crew": "p", "supported": true, "exists": true, "revision": "r",
+            "instances": [], "warnings": [], "roles": [],
+            "actions": actions.map { ["role": $0.0, "action": $0.1] }]
+        return try JSONDecoder().decode(CrewReply.self, from: JSONSerialization.data(withJSONObject: payload))
+    }
+
+    func testThePlanSaysWhatStartWillDoInItsOwnVerbs() throws {
+        XCTAssertEqual(CrewPlanWords.verb("create"), "Starts in a new terminal")
+        XCTAssertEqual(CrewPlanWords.verb("running"), "Already running")
+        XCTAssertEqual(CrewPlanWords.verb("resume"), "Resume", "Any other verb passes through")
+        let mixed = try plan([("lead", "create"), ("dev", "create"), ("reviewer", "running")])
+        XCTAssertEqual(CrewPlanWords.rolesToStart(mixed), ["lead", "dev"])
+        XCTAssertEqual(CrewPlanWords.summary(mixed), "Will start lead and dev. reviewer is already running.")
+        XCTAssertEqual(CrewPlanWords.startTitle(mixed), "Start 2 Roles")
+        XCTAssertEqual(CrewPlanWords.startTitle(try plan([("lead", "create")])), "Start 1 Role")
+        XCTAssertEqual(CrewPlanWords.summary(try plan([("a", "create"), ("b", "create"), ("c", "resume")])),
+                       "Will start a, b and c.")
+        let running = try plan([("lead", "running"), ("dev", "running")])
+        XCTAssertNil(CrewPlanWords.startTitle(running), "Nothing to start")
+        XCTAssertEqual(CrewPlanWords.summary(running), "lead and dev are already running.")
+        XCTAssertEqual(CrewPlanWords.startTitle([]), "Start Crew")
+        XCTAssertNil(CrewPlanWords.summary([]))
+    }
+
+    func testAFinishedStartReportsWhatItDid() throws {
+        XCTAssertEqual(CrewPlanWords.result(try plan([("a", "create"), ("b", "create"), ("c", "running")])),
+                       "Crew started: 2 started, 1 already running.")
+        XCTAssertEqual(CrewPlanWords.result(try plan([("a", "resume")])), "Crew started: 1 recovered.")
+        XCTAssertEqual(CrewPlanWords.result([]), "Crew started.")
+    }
+
+    @MainActor
+    private final class Gate {
+        private var continuation: CheckedContinuation<Void, Never>?
+        private var opened = false
+        func wait() async {
+            if opened { return }
+            await withCheckedContinuation { continuation = $0 }
+        }
+        func open() {
+            opened = true
+            continuation?.resume()
+            continuation = nil
+        }
+    }
+
+    @MainActor
+    private func waitUntil(_ what: String, _ condition: () -> Bool) async {
+        for _ in 0..<500 where !condition() { try? await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertTrue(condition(), what)
+    }
+
+    @MainActor
+    func testAStartRunsOutsideTheSheetAndReportsProgressAndResult() async throws {
+        let model = CrewStartModel()
+        model.pollInterval = .milliseconds(10)
+        final class Said { var lines: [String] = [] }
+        let said = Said()
+        model.announce = { said.lines.append($0) }
+        let gate = Gate()
+        final class Roles { var live: Set<String> = ["reviewer"] }
+        let roles = Roles()
+        let finished = try reply([("lead", "create"), ("dev", "create"), ("reviewer", "running")])
+        XCTAssertTrue(model.begin(identity: ["c", "s1", "/p"], space: "api", roles: ["lead", "dev"],
+                                  start: { _ in await gate.wait(); return finished },
+                                  live: { roles.live }))
+        XCTAssertEqual(model.run?.roles, ["lead", "dev"])
+        XCTAssertEqual(model.run?.started, 0)
+        XCTAssertFalse(model.begin(identity: ["c", "s2", "/q"], space: "docs", roles: ["x"],
+                                   start: { _ in finished }, live: { [] }), "One start at a time")
+        // A role that was already live when the start began is not counted; a new one is.
+        roles.live.insert("lead")
+        await waitUntil("progress") { model.run?.started == 1 }
+        gate.open()
+        await waitUntil("result") { model.outcome != nil }
+        XCTAssertNil(model.run)
+        XCTAssertEqual(model.outcome?.kind, .started)
+        XCTAssertEqual(model.outcome?.message, "Crew started: 2 started, 1 already running.")
+        XCTAssertEqual(model.outcome?.identity, ["c", "s1", "/p"])
+        XCTAssertEqual(said.lines, ["Starting the crew in api.", "Crew started: 2 started, 1 already running."])
+        model.dismissOutcome()
+        XCTAssertNil(model.outcome)
+        XCTAssertTrue(model.begin(identity: ["c", "s1", "/p"], space: "api", roles: [],
+                                  start: { _ in finished }, live: { [] }), "Free again")
+        await waitUntil("second result") { model.outcome != nil }
+    }
+
+    @MainActor
+    func testCancellingAStartStopsTheHelperAndKeepsWhatRan() async throws {
+        let model = CrewStartModel()
+        model.pollInterval = .milliseconds(10)
+        model.announce = { _ in }
+        XCTAssertTrue(model.begin(identity: ["c"], space: "api", roles: ["lead"], start: { cancellation in
+            while !cancellation.isCancelled { try await Task.sleep(for: .milliseconds(5)) }
+            throw WorkspaceFileError.message("The command was terminated")
+        }, live: { [] }))
+        model.cancel()
+        XCTAssertEqual(model.run?.cancelling, true, "It says it is stopping")
+        await waitUntil("stopped") { model.outcome != nil }
+        XCTAssertEqual(model.outcome?.kind, .stopped)
+        XCTAssertEqual(model.outcome?.message, CrewStartModel.stoppedMessage)
+        XCTAssertNil(model.run)
+        model.cancel()
+        XCTAssertNil(model.run, "Nothing to cancel")
+    }
+
+    @MainActor
+    func testAFailedStartKeepsItsErrorAndSaysToPreviewAgain() async throws {
+        let model = CrewStartModel()
+        model.announce = { _ in }
+        model.begin(identity: ["c"], space: "api", roles: ["lead"],
+                    start: { _ in throw WorkspaceFileError.message("hc could not start") }, live: { [] })
+        await waitUntil("failed") { model.outcome != nil }
+        XCTAssertEqual(model.outcome?.kind, .failed)
+        XCTAssertTrue(model.outcome?.message.contains("hc could not start") == true)
+        XCTAssertTrue(model.outcome?.message.contains("preview the startup again") == true)
+    }
+
     func testCrewRosterActions() {
         XCTAssertEqual(CrewRosterAction.actions(exists: false, supported: true).map(\.title), ["Set Up Crew…"])
         XCTAssertEqual(CrewRosterAction.actions(exists: true, supported: true).map(\.title),
-                       ["Manage Crew…", "Preview Startup…"])
+                       ["Manage Crew…", "Start Crew…"])
         XCTAssertEqual(CrewRosterAction.actions(exists: nil, supported: false).map(\.title), ["Manage Crew…"])
     }
 }

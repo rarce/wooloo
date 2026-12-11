@@ -191,7 +191,8 @@ extension WorkspaceFiles {
     @available(*, noasync, message: "Blocks its thread: call it inside WorkspaceFiles.blocking, or BlockingWork.run for work on this Mac")
     static func run(_ executable: String, _ arguments: [String], environment: [String: String] = [:],
                             input: Data? = nil, limit: Int, timeout: TimeInterval = 15,
-                            label: String? = nil, remote: Bool = false) throws -> Data {
+                            label: String? = nil, remote: Bool = false,
+                            cancellation: ProcessCancellation? = nil) throws -> Data {
         let start = TerminalPipelineMetrics.now()
         var outputBytes = 0
         var status: Int32?
@@ -245,6 +246,8 @@ extension WorkspaceFiles {
         timer.schedule(deadline: .now() + timeout)
         timer.setEventHandler { stop() }
         timer.resume()
+        // Stopped by the caller as by the timeout. One already cancelled never gets to run on.
+        cancellation?.attach(stop)
         // Input is written on its own thread too, so a command that prints while it reads cannot fill
         // the output pipe and wait on us while we wait on it. A command that exits early closes the
         // pipe; writing then fails with EPIPE instead of a SIGPIPE that would end the app.
@@ -309,6 +312,32 @@ private struct RemoteSnapshotResponse: Decodable {
 
 private struct RemoteSnapshotResult: Decodable {
     let snapshot: HerdrSnapshot
+}
+
+/// Lets another thread stop a process `WorkspaceFiles.run` started, as its timeout does: SIGTERM,
+/// then SIGKILL. Cancelling before the process exists stops it as soon as it starts.
+final class ProcessCancellation: @unchecked Sendable {
+    private let lock = NSLock()
+    private var stop: (() -> Void)?
+    private var cancelled = false
+
+    var isCancelled: Bool { lock.withLock { cancelled } }
+
+    func cancel() {
+        let stop = lock.withLock { () -> (() -> Void)? in
+            cancelled = true
+            return self.stop
+        }
+        stop?()
+    }
+
+    fileprivate func attach(_ stop: @escaping () -> Void) {
+        let now = lock.withLock { () -> Bool in
+            self.stop = stop
+            return cancelled
+        }
+        if now { stop() }
+    }
 }
 
 /// Every process `WorkspaceFiles` runs: git, SSH and shell commands behind the file explorer,

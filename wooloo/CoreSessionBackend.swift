@@ -349,6 +349,19 @@ final class CoreSessionBackend: SessionBackend, @unchecked Sendable {
         }.map(\.address))
     }
 
+    /// Why a role cannot go to Unfiled in the shared layout, by terminal: those `keepingLabels`
+    /// keeps that still say which Space they are in.
+    static func unfileRefusals(_ terminals: [CoreTerminal]) -> [String: String] {
+        let kept = keepingLabels(terminals)
+        var reasons: [String: String] = [:]
+        for terminal in terminals where kept.contains(terminal.address)
+            && terminal.labels[HerdrAppStructure.spaceLabel]?.isEmpty == false {
+            let codex = hasCrewProject(terminal) && terminal.labels["crew.kind"] == "codex"
+            reasons[terminal.address] = (codex ? CoreLayoutRefusal.codexRole : CoreLayoutRefusal.olderCrewRole).errorDescription
+        }
+        return reasons
+    }
+
     /// A role that keeps its `herdr.space` cannot go to Unfiled: a running app would take it
     /// back from there.
     private static func requireRolesFreeToUnfile(_ structure: CoreStructure, changedFrom before: Arrangement) throws {
@@ -509,6 +522,7 @@ final class CoreSessionBackend: SessionBackend, @unchecked Sendable {
         let byAddress = Dictionary(terminals.map { ($0.address, $0) }, uniquingKeysWith: { first, _ in first })
         var workspaces: [HerdrWorkspace] = [], tabs: [HerdrTab] = [], panes: [HerdrPane] = []
         var agents: [HerdrAgent] = [], layouts: [HerdrLayout] = []
+        let refusals = shared ? unfileRefusals(terminals) : [:]
         for space in structure.spaces {
             let label = space.automaticName
                 ? CoreNaming.spaceName(first: space.tabs.flatMap(\.root.terminals).first.flatMap { byAddress[$0] },
@@ -526,7 +540,8 @@ final class CoreSessionBackend: SessionBackend, @unchecked Sendable {
                 let given = shared ? nil : first.flatMap(givenName(of:))
                 tabs.append(HerdrTab(tabID: tab.id, workspaceID: space.id,
                                      label: CoreNaming.tabLabel(name: tab.name ?? given, terminals: records),
-                                     agentStatus: nil, automaticName: tab.name == nil))
+                                     agentStatus: nil, automaticName: tab.name == nil,
+                                     unfileRefusal: addresses.lazy.compactMap { refusals[$0] }.first))
                 let area = HerdrRect(x: 0, y: 0, width: max(first?.cols ?? 80, 1), height: max(first?.rows ?? 24, 1))
                 let zoom = zoomed[tab.id]
                 let placed = Dictionary(CoreLayout.panes(CoreLayout.visible(tab.root, zoomed: zoom), in: area)

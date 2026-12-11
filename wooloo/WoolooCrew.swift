@@ -1,5 +1,6 @@
 import CryptoKit
 import Foundation
+import SwiftUI
 
 enum CrewOperation: String, Sendable { case inspect, save, plan, start, board, skill, installSkill = "installskill" }
 
@@ -172,9 +173,18 @@ extension CoreSessionBackend {
         }
     }
 
+    /// The Space that holds the crew's claim, if any. Reads the layout only: it never opens a transport.
+    func crewOwner(of crew: String) async throws -> String? {
+        try await BlockingWork.run {
+            let connection = try self.connectedCrewSession()
+            return try self.arrangement(on: connection).structure.crewSpaces[crew]
+        }
+    }
+
     /// Phase 1 entry point for the Space controls. The caller supplies the pinned helper.
     func crew(_ operation: CrewOperation, root: String, space: String, helper: URL, draft: CrewDraft? = nil,
-              revision: String? = nil, preview: String? = nil, runtimeRoot: URL = HerdrRuntimePaths.supportRoot) async throws -> CrewReply {
+              revision: String? = nil, preview: String? = nil, runtimeRoot: URL = HerdrRuntimePaths.supportRoot,
+              cancellation: ProcessCancellation? = nil) async throws -> CrewReply {
         try await BlockingWork.run {
             guard self.target.banner == nil, self.target.arguments.count == 3,
                   self.target.arguments.prefix(2) == ["connect", "--session"] else {
@@ -194,7 +204,8 @@ extension CoreSessionBackend {
                 let executable = try (operation == .plan || operation == .start)
                     ? CrewRuntime.executable(from: helper, in: runtimeRoot) : helper
                 let data = try WorkspaceFiles.run(executable.path, ["wooloo-v1"], environment: environment,
-                                                  input: input, limit: 4 << 20, timeout: operation == .start ? 900 : 30)
+                                                  input: input, limit: 4 << 20, timeout: operation == .start ? 900 : 30,
+                                                  cancellation: operation == .start ? cancellation : nil)
                 let result = try JSONDecoder().decode(CrewReply.self, from: data)
                 guard result.version == 1 else { throw WorkspaceFileError.message("Unsupported Crew protocol.") }
                 return result
@@ -222,6 +233,7 @@ extension CoreSessionBackend {
                 return try request(.plan, project: manifest.root, terminals: terminals)
             }
             guard manifest.supported else { throw WorkspaceFileError.message("Crew requires Claude roles and JSON memory.") }
+            if cancellation?.isCancelled == true { throw CancellationError() }
             try self.mutate { structure, terminals in
                 try structure.claimCrew(manifest.crew, in: space, terminals: terminals)
             }
@@ -230,5 +242,159 @@ extension CoreSessionBackend {
             try self.mutate { _, _ in () }
             return reply
         }
+    }
+}
+
+/// What the helper's startup plan says, in words. `create` and `running` are the verbs known
+/// today; any other passes through as the helper wrote it.
+enum CrewPlanWords {
+    static func isRunning(_ action: String) -> Bool { action == "running" }
+
+    /// How a role's action reads in the plan: "Starts in a new terminal", "Already running".
+    static func verb(_ action: String) -> String {
+        switch action {
+        case "create": "Starts in a new terminal"
+        case "running": "Already running"
+        default: action.capitalized
+        }
+    }
+
+    /// The roles a start would act on: those not already running.
+    static func rolesToStart(_ actions: [CrewReply.Action]) -> [String] {
+        actions.filter { !isRunning($0.action) }.map(\.role)
+    }
+
+    /// "Will start lead and dev. reviewer is already running." The plan page's first line.
+    static func summary(_ actions: [CrewReply.Action]) -> String? {
+        guard !actions.isEmpty else { return nil }
+        let todo = rolesToStart(actions)
+        let running = actions.filter { isRunning($0.action) }.map(\.role)
+        var parts: [String] = []
+        if !todo.isEmpty { parts.append("Will start \(list(todo)).") }
+        if !running.isEmpty { parts.append("\(list(running)) \(running.count == 1 ? "is" : "are") already running.") }
+        return parts.joined(separator: " ")
+    }
+
+    /// The button that confirms the plan: "Start 2 Roles", or nil when every role already runs.
+    static func startTitle(_ actions: [CrewReply.Action]) -> String? {
+        let count = rolesToStart(actions).count
+        guard count > 0 else { return actions.isEmpty ? "Start Crew" : nil }
+        return count == 1 ? "Start 1 Role" : "Start \(count) Roles"
+    }
+
+    /// What a finished start did: "Crew started: 2 started, 1 already running."
+    static func result(_ actions: [CrewReply.Action]) -> String {
+        let started = actions.filter { $0.action == "create" }.count
+        let running = actions.filter { isRunning($0.action) }.count
+        let other = actions.count - started - running
+        var parts: [String] = []
+        if started > 0 { parts.append("\(started) started") }
+        if other > 0 { parts.append("\(other) recovered") }
+        if running > 0 { parts.append("\(running) already running") }
+        return parts.isEmpty ? "Crew started." : "Crew started: " + parts.joined(separator: ", ") + "."
+    }
+
+    private static func list(_ names: [String]) -> String {
+        switch names.count {
+        case 0: ""
+        case 1: names[0]
+        default: names.dropLast().joined(separator: ", ") + " and " + names[names.count - 1]
+        }
+    }
+}
+
+/// A crew start that runs outside any sheet: the sheet starts it and closes, and the Crew tab
+/// shows its progress and result. One start at a time per window.
+@MainActor
+final class CrewStartModel: ObservableObject {
+    struct Run: Equatable {
+        let identity: [String]
+        let space: String
+        /// The roles the start will act on.
+        let roles: [String]
+        /// How many of them have a new live terminal.
+        var started = 0
+        var cancelling = false
+    }
+
+    struct Outcome: Equatable {
+        enum Kind: Equatable { case started, stopped, failed }
+        let identity: [String]
+        let kind: Kind
+        let message: String
+    }
+
+    @Published private(set) var run: Run?
+    @Published private(set) var outcome: Outcome?
+    /// Said to VoiceOver on start and on each result.
+    var announce: (String) -> Void = { AccessibilityNotification.Announcement($0).post() }
+    var pollInterval: Duration = .seconds(2)
+
+    private var task: Task<Void, Never>?
+    private var cancellation: ProcessCancellation?
+
+    static let stoppedMessage = "Crew start stopped. Roles already started keep running; preview the startup again to recover the rest."
+
+    /// Starts the crew in the background. `space` is the Space's label. `start` runs the helper,
+    /// which `cancel()` can stop; `live` names the roles that have a live terminal now. False
+    /// while another start runs.
+    @discardableResult
+    func begin(identity: [String], space: String, roles: [String],
+               start: @escaping @MainActor (ProcessCancellation) async throws -> CrewReply,
+               live: @escaping @MainActor () async throws -> Set<String>) -> Bool {
+        guard run == nil else { return false }
+        outcome = nil
+        let cancellation = ProcessCancellation()
+        self.cancellation = cancellation
+        run = Run(identity: identity, space: space, roles: roles)
+        announce("Starting the crew in \(space).")
+        task = Task { [weak self] in
+            let baseline = (try? await live()) ?? []
+            let poller = Task { [weak self] in
+                while !Task.isCancelled {
+                    try? await Task.sleep(for: self?.pollInterval ?? .seconds(2))
+                    guard !Task.isCancelled, let now = try? await live() else { continue }
+                    self?.recordStarted(now.subtracting(baseline).intersection(roles).count)
+                }
+            }
+            do {
+                let reply = try await start(cancellation)
+                poller.cancel()
+                self?.finish(identity, .started, CrewPlanWords.result(reply.actions))
+            } catch {
+                poller.cancel()
+                if cancellation.isCancelled || error is CancellationError {
+                    self?.finish(identity, .stopped, Self.stoppedMessage)
+                } else {
+                    self?.finish(identity, .failed, error.localizedDescription
+                        + " Some roles may have started; preview the startup again before retrying.")
+                }
+            }
+        }
+        return true
+    }
+
+    /// Stops the helper. Whatever it already started keeps running.
+    func cancel() {
+        guard var current = run, !current.cancelling else { return }
+        current.cancelling = true
+        run = current
+        cancellation?.cancel()
+    }
+
+    func dismissOutcome() { outcome = nil }
+
+    private func recordStarted(_ count: Int) {
+        guard var current = run, current.started != count else { return }
+        current.started = count
+        run = current
+    }
+
+    private func finish(_ identity: [String], _ kind: Outcome.Kind, _ message: String) {
+        run = nil
+        task = nil
+        cancellation = nil
+        outcome = Outcome(identity: identity, kind: kind, message: message)
+        announce(message)
     }
 }

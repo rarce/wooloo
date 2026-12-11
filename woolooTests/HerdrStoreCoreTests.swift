@@ -1001,6 +1001,28 @@ final class HerdrStoreCoreTests: XCTestCase {
         XCTAssertEqual(store.session?.spaces.map(\.id), ["s2", "s1", CoreStructure.unfiledID])
     }
 
+    func testADropOnUnfiledTheWriteWouldRefuseIsRefusedBeforeIt() async throws {
+        core.terminals = [
+            CoreTerminal(address: "t1", cwd: "/src/a", labels: ["crew.core": "i", "crew.project": "p", "crew.kind": "codex",
+                                                              HerdrAppStructure.spaceLabel: "s1"]),
+            CoreTerminal(address: "t2", cwd: "/src/b"),
+            CoreTerminal(address: "t3", cwd: "/src/c"),
+        ]
+        func space(_ id: String, _ terminal: String) -> [String: Any] {
+            ["id": id, "name": id, "tabs": [["id": "tb-\(id)", "root": ["type": "row",
+                "children": [["type": "block", "content": ["terminal": terminal]]]]]]]
+        }
+        core.documents[HerdrAppStructure.documentName] = (["spaces": [space("s1", "t1"), space("s2", "t2")]], 1)
+        store.connect(toCore: "wooloo-ui-test")
+        await waitUntil("spaces shown") { store.session?.spaces.map(\.id) == ["s1", "s2", CoreStructure.unfiledID] }
+        let codexTab = try XCTUnwrap(store.session?.tabs.first { $0.spaceID == "s1" })
+        let plainTab = try XCTUnwrap(store.session?.tabs.first { $0.spaceID == "s2" })
+        XCTAssertEqual(store.tabSpaceMoveRefusal(codexTab.id, to: CoreStructure.unfiledID),
+                       CoreLayoutRefusal.codexRole.errorDescription, "Predicted, so the drop is never accepted")
+        XCTAssertNil(store.tabSpaceMoveRefusal(plainTab.id, to: CoreStructure.unfiledID))
+        XCTAssertNil(store.tabSpaceMoveRefusal(codexTab.id, to: "s2"), "Another Space is fine")
+    }
+
     func testChangingLayoutStoreReloadsOpenCoreSession() async throws {
         let defaults = UserDefaults.standard
         let saved = defaults.object(forKey: HerdrCoreSupport.layoutStoreKey)

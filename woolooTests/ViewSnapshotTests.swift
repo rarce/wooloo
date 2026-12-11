@@ -111,7 +111,7 @@ final class ViewSnapshotTests: XCTestCase {
         defer { model.stop() }
         let previousTerminalRequests = core.callsTo("terminal.list").count
         let panels = HStack(alignment: .top, spacing: 8) {
-            CrewRosterPanel(space: space, unavailable: "", editing: false, boardModel: model,
+            CrewRosterPanel(space: space, unavailable: "", editing: false, boardModel: model, start: CrewStartModel(),
                             manage: { _, _ in }, focus: { _ in false }).frame(width: 160)
             Divider()
             CrewStatusPanel(model: model, space: space, unavailable: "", manage: {}, board: {}, disclosure: .constant([:])).frame(width: 200)
