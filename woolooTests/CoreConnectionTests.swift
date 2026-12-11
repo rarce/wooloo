@@ -283,10 +283,24 @@ final class CoreConnectionTests: XCTestCase {
 
     // MARK: Session backend
 
-    private func backend(_ core: FakeCore, layoutStore: CoreLayoutStore = .wooloo) -> CoreSessionBackend {
+    private func backend(_ core: FakeCore, layoutStore: CoreLayoutStore = .wooloo,
+                         now: @escaping @Sendable () -> Date = { Date() }) -> CoreSessionBackend {
         CoreSessionBackend(target: .local(hc: "/usr/local/bin/hc", session: "wooloo-ui-test"),
                            layoutStore: { layoutStore },
-                           makeTransport: { _ in core.connect() })
+                           makeTransport: { _ in core.connect() }, now: now)
+    }
+
+    private final class TestClock: @unchecked Sendable { var now = Date(timeIntervalSince1970: 0) }
+
+    /// A shared layout with `t1`, and loose terminals labelled for the Space `X`.
+    private func coreWithTerminalsToAdopt(_ addresses: [String]) -> FakeCore {
+        let core = FakeCore()
+        core.terminals = [CoreTerminal(address: "t1", cwd: "/src/a")] + addresses.map {
+            CoreTerminal(address: $0, cwd: "/src/x", labels: [HerdrAppStructure.spaceLabel: "X"])
+        }
+        core.documents[HerdrAppStructure.documentName] =
+            (sharedLayout([["id": "p1", "type": "block", "content": ["terminal": "t1"]]]), 1)
+        return core
     }
 
     private func structure(_ core: FakeCore) -> CoreStructure? {
@@ -1142,6 +1156,60 @@ final class CoreConnectionTests: XCTestCase {
         core.lock.withLock { core.documents[HerdrAppStructure.documentName]?.value ?? nil }
     }
 
+    private func writtenSpace(_ core: FakeCore, _ id: String) -> [String: Any]? {
+        let spaces = (writtenApp(core) as? [String: Any])?["spaces"] as? [[String: Any]]
+        return spaces?.first { $0["id"] as? String == id }
+    }
+
+    private func appTab(_ id: String, _ terminal: String) -> [String: Any] {
+        let block: [String: Any] = ["id": "p-" + terminal, "type": "block", "content": ["terminal": terminal]]
+        return ["id": id, "root": ["id": id, "type": "row", "children": [block]]]
+    }
+
+    func testRenameToEmptyRestoresAutomaticName() throws {
+        let core = FakeCore()
+        core.terminals = [CoreTerminal(address: "t1", argv: ["/bin/zsh"], cwd: "/src/web")]
+        let app: [String: Any] = ["spaces": [["id": "s1", "name": "a", "folder": "/src/a", "tabs": [appTab("tb1", "t1")]]]]
+        core.documents[HerdrAppStructure.documentName] = (app, 1)
+        let backend = backend(core, layoutStore: .shared)
+        try backend.perform(.renameSpace(spaceID: "s1", label: ""))
+        try backend.perform(.renameTab(tabID: "tb1", label: "server"))
+        try backend.perform(.renameTab(tabID: "tb1", label: ""))
+        let snapshot = try backend.snapshot()
+        XCTAssertEqual(snapshot.workspaces.map(\.label), ["web"])
+        XCTAssertEqual(snapshot.workspaces.map(\.automaticName), [true])
+        XCTAssertEqual(snapshot.tabs.map(\.label), ["zsh"])
+        XCTAssertEqual(snapshot.tabs.map(\.automaticName), [true])
+        XCTAssertEqual(writtenSpace(core, "s1")?["name"] as? String, "")
+        let tabs = writtenSpace(core, "s1")?["tabs"] as? [[String: Any]]
+        XCTAssertEqual(tabs?.first?["name"] as? String, "")
+
+        let writes = core.callsTo("doc.set").count
+        try backend.perform(.renameSpace(spaceID: "s1", label: ""))
+        try backend.perform(.renameTab(tabID: "tb1", label: ""))
+        XCTAssertEqual(core.callsTo("doc.set").count, writes, "Nothing changed, nothing written")
+    }
+
+    func testWorktreeSpaceIsCreatedWithAnAutomaticName() throws {
+        let core = FakeCore()
+        let backend = backend(core, layoutStore: .shared)
+        let space = try backend.create(.worktreeSpace(checkout: "/src/feature", repository: "/src/app"))
+        XCTAssertEqual(writtenSpace(core, space)?["name"] as? String, "")
+        XCTAssertEqual(try backend.snapshot().workspaces.first { $0.workspaceID == space }?.label, "feature")
+    }
+
+    func testTabDraggedToNewSpaceGetsAnAutomaticName() throws {
+        let core = FakeCore()
+        core.terminals = [CoreTerminal(address: "t1", cwd: "/src/a"), CoreTerminal(address: "t2", cwd: "/src/web")]
+        let tabs = [appTab("tb1", "t1"), appTab("tb2", "t2")]
+        let app: [String: Any] = ["spaces": [["id": "s1", "name": "a", "folder": "/src/a", "tabs": tabs]]]
+        core.documents[HerdrAppStructure.documentName] = (app, 1)
+        let backend = backend(core, layoutStore: .shared)
+        let moved = try backend.moveTab("tb2", toSpace: nil, lastTabWasChecked: false, checkpoint: {})
+        XCTAssertEqual(writtenSpace(core, moved.spaceID)?["name"] as? String, "")
+        XCTAssertEqual(try backend.snapshot().workspaces.map(\.label), ["a", "web"])
+    }
+
     private func labels(_ core: FakeCore, _ address: String) -> [String: String] {
         core.lock.withLock { core.terminals.first { $0.address == address }?.labels ?? [:] }
     }
@@ -1244,6 +1312,63 @@ final class CoreConnectionTests: XCTestCase {
         XCTAssertEqual(core.callsTo("terminal.keep").count, 1, "Not asked again")
         core.update { $0.terminals.removeAll { $0.address == "t2" } }
         XCTAssertNil(try backend.snapshot().layoutNotice, "Forgotten once the terminal ends")
+    }
+
+    func testARefusedKeepIsAskedAgainLater() throws {
+        let core = coreWithTerminalsToAdopt(["t2"])
+        core.overrides["terminal.keep"] = { _ in nil }
+        let clock = TestClock()
+        let backend = backend(core, layoutStore: .shared, now: { clock.now })
+        try backend.perform(.renameSpace(spaceID: "s1", label: "One"))
+        clock.now += CoreSessionBackend.keepRetryDelay - 1
+        try backend.perform(.renameSpace(spaceID: "s1", label: "Two"))
+        XCTAssertEqual(core.callsTo("terminal.keep").count, 1)
+
+        clock.now += CoreSessionBackend.keepRetryDelay
+        let waiting = try backend.snapshot()
+        XCTAssertEqual(waiting.panes.first { $0.paneID == "t2" }?.workspaceID, CoreStructure.unfiledID,
+                       "Only a change asks again")
+        XCTAssertNotNil(waiting.layoutNotice)
+        XCTAssertEqual(core.callsTo("terminal.keep").count, 1)
+        try backend.perform(.renameSpace(spaceID: "s1", label: "Three"))
+        XCTAssertEqual(core.callsTo("terminal.keep").count, 2)
+        XCTAssertEqual(HerdrAppStructure.addresses(in: writtenApp(core)), ["t1"], "Still refused")
+
+        core.update { $0.overrides["terminal.keep"] = { _ in [String: Any]() } }
+        clock.now += CoreSessionBackend.keepRetryDelay
+        try backend.perform(.renameSpace(spaceID: "s1", label: "Four"))
+        XCTAssertEqual(HerdrAppStructure.addresses(in: writtenApp(core)), ["t1", "t2"])
+        XCTAssertNil(try backend.snapshot().layoutNotice)
+    }
+
+    func testARefusedTerminalAnotherClientPlacesIsForgotten() throws {
+        let core = coreWithTerminalsToAdopt(["t2"])
+        core.overrides["terminal.keep"] = { _ in nil }
+        let backend = backend(core, layoutStore: .shared)
+        try backend.perform(.renameSpace(spaceID: "s1", label: "Mine"))
+        XCTAssertNotNil(try backend.snapshot().layoutNotice)
+
+        let block: (String) -> [String: Any] = { ["id": "p\($0)", "type": "block", "content": ["terminal": $0]] }
+        core.update {
+            $0.documents[HerdrAppStructure.documentName] = (self.sharedLayout([block("t1"), block("t2")]), 5)
+        }
+        let snapshot = try backend.snapshot()
+        XCTAssertNil(snapshot.layoutNotice)
+        XCTAssertEqual(snapshot.panes.first { $0.paneID == "t2" }?.workspaceID, "s1")
+    }
+
+    func testOneRefusedKeepDoesNotStopTheOtherAdoptions() throws {
+        let core = coreWithTerminalsToAdopt(["t2", "t3"])
+        core.overrides["terminal.keep"] = { params -> Any? in
+            if params["terminal"] as? String == "t3" { return nil }
+            return [String: Any]()
+        }
+        let backend = backend(core, layoutStore: .shared)
+        try backend.perform(.renameSpace(spaceID: "s1", label: "Mine"))
+        XCTAssertEqual(HerdrAppStructure.addresses(in: writtenApp(core)), ["t1", "t2"])
+        let snapshot = try backend.snapshot()
+        XCTAssertEqual(snapshot.panes.first { $0.paneID == "t3" }?.workspaceID, CoreStructure.unfiledID)
+        XCTAssertEqual(snapshot.layoutNotice?.contains("A terminal"), true)
     }
 
     func testASnapshotDuringASplitDoesNotAdoptTheNewTerminal() throws {

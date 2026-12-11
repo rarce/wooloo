@@ -411,7 +411,8 @@ private struct DestinationContentView: View {
         .alert(window.renameTarget?.title ?? "Rename", isPresented: Binding(
             get: { window.renameTarget != nil }, set: { if !$0 { window.renameTarget = nil } }
         )) {
-            TextField("Name", text: $window.renameText)
+            // An unnamed herdr-core Space or tab shows its automatic name while the field is empty.
+            TextField(window.renameAutomaticName ?? "Name", text: $window.renameText)
             Button("Rename") { commitRename() }
             Button("Cancel", role: .cancel) { window.renameTarget = nil }
         }
@@ -472,7 +473,8 @@ private struct DestinationContentView: View {
                                      },
                                      onNewSpace: { [contextID = herdr.contextID] cwd, label in
                                          guard destinations.active === herdr, herdr.contextID == contextID else { return }
-                                         destinations.createSpace(on: herdr, cwd: cwd, label: label)
+                                         destinations.createSpace(on: herdr, cwd: cwd,
+                                                                  label: herdr.namesOpenedSpaces ? label : nil)
                                      },
                                      onFindInFolder: { location, path in
                                          guard canOpen(at: location) else { return }
@@ -1954,9 +1956,9 @@ private struct DestinationContentView: View {
     }
 
     private func renameSpace(_ space: WoolooSpace, on store: HerdrStore) {
-        window.renameText = space.label
         window.renameTarget = .workspace(space.id)
         window.renameConnection = HerdrActionConnection(store)
+        window.prefillRename(space.label, automatic: space.automaticName, on: store)
     }
 
     private func closeSpace(_ space: WoolooSpace, on store: HerdrStore) {

@@ -59,6 +59,7 @@
 		A13200000000000000000212 /* CrewBoardView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A13200000000000000000213 /* CrewBoardView.swift */; };
 		C3000000000000000000E303 /* CoreConnection.swift in Sources */ = {isa = PBXBuildFile; fileRef = C3000000000000000000E304 /* CoreConnection.swift */; };
 		C3000000000000000000E301 /* CoreProtocol.swift in Sources */ = {isa = PBXBuildFile; fileRef = C3000000000000000000E302 /* CoreProtocol.swift */; };
+		C3000000000000000000EA01 /* CoreNaming.swift in Sources */ = {isa = PBXBuildFile; fileRef = C3000000000000000000EA02 /* CoreNaming.swift */; };
 		C3000000000000000000E209 /* TerminalSurfaceConnection.swift in Sources */ = {isa = PBXBuildFile; fileRef = C3000000000000000000E20A /* TerminalSurfaceConnection.swift */; };
 		C3000000000000000000E201 /* SessionBackend.swift in Sources */ = {isa = PBXBuildFile; fileRef = C3000000000000000000E202 /* SessionBackend.swift */; };
 		C3000000000000000000E105 /* HerdrSessionAdapter.swift in Sources */ = {isa = PBXBuildFile; fileRef = C3000000000000000000E106 /* HerdrSessionAdapter.swift */; };
@@ -271,6 +272,7 @@
 		A13200000000000000000213 /* CrewBoardView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CrewBoardView.swift; sourceTree = "<group>"; };
 		C3000000000000000000E304 /* CoreConnection.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CoreConnection.swift; sourceTree = "<group>"; };
 		C3000000000000000000E302 /* CoreProtocol.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CoreProtocol.swift; sourceTree = "<group>"; };
+		C3000000000000000000EA02 /* CoreNaming.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CoreNaming.swift; sourceTree = "<group>"; };
 		C3000000000000000000E20A /* TerminalSurfaceConnection.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TerminalSurfaceConnection.swift; sourceTree = "<group>"; };
 		C3000000000000000000E202 /* SessionBackend.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SessionBackend.swift; sourceTree = "<group>"; };
 		C3000000000000000000E106 /* HerdrSessionAdapter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HerdrSessionAdapter.swift; sourceTree = "<group>"; };
@@ -454,6 +456,7 @@
 				A13200000000000000000213 /* CrewBoardView.swift */,
 				C3000000000000000000E304 /* CoreConnection.swift */,
 				C3000000000000000000E302 /* CoreProtocol.swift */,
+				C3000000000000000000EA02 /* CoreNaming.swift */,
 				C3000000000000000000E20A /* TerminalSurfaceConnection.swift */,
 				C3000000000000000000E202 /* SessionBackend.swift */,
 				C3000000000000000000E106 /* HerdrSessionAdapter.swift */,
@@ -811,6 +814,7 @@
 				A13200000000000000000212 /* CrewBoardView.swift in Sources */,
 				C3000000000000000000E303 /* CoreConnection.swift in Sources */,
 				C3000000000000000000E301 /* CoreProtocol.swift in Sources */,
+				C3000000000000000000EA01 /* CoreNaming.swift in Sources */,
 				C3000000000000000000E209 /* TerminalSurfaceConnection.swift in Sources */,
 				C3000000000000000000E201 /* SessionBackend.swift in Sources */,
 				C3000000000000000000E105 /* HerdrSessionAdapter.swift in Sources */,

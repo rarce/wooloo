@@ -80,3 +80,7 @@ Remote runtime dependencies resolve through Swift Package Manager: swift-markdow
 Herdr 0.9.5 is bundled as a universal macOS helper. `scripts/bundle-herdr.sh` downloads the pinned official release assets, checks their SHA-256 hashes, combines the Intel and Apple Silicon binaries, and signs the helper before the app is signed. The binary cache is under the ignored `build/herdr` directory; `Vendor/Herdr/LICENSE` retains its Apache-2.0 license. Update the script's hashes and `HerdrRuntimePaths.version` together when upgrading the runtime.
 
 `THIRD_PARTY_NOTICES.txt` at the repository root collects the licenses of every package above, their SwiftPM dependencies, and the tree-sitter grammars built into CodeEditLanguages. It is copied into the app bundle and opened from wooloo → Third-Party Notices. After changing a dependency, build wooloo and run `scripts/third-party-notices.py`.
+
+## Ported from herdr-app
+
+`wooloo/CoreNaming.swift` ports the official Herdr app's naming rules and program table to Swift, from [herdr-app](https://github.com/herdrdev/herdr-app) at `97a21d50a1d0a2aaab85bc3d80c6612352cf8e45`. `Vendor/HerdrApp/LICENSE` retains its Apache-2.0 license (the repository has no NOTICE file). When updating the port, update the commit here, in that file's header and in `scripts/third-party-notices.py`.

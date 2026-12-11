@@ -292,6 +292,104 @@ final class CoreStructureTests: XCTestCase {
         XCTAssertEqual(snapshot().workspaces.first?.label, "api")
     }
 
+    private func automaticSpaceName(_ terminal: CoreTerminal, folders: CoreFolders = .local) -> String? {
+        let structure = CoreStructure(spaces: [.init(id: "s1", name: "x", folder: nil, automaticName: true,
+                                                     tabs: [.init(id: "a", name: nil, root: .terminal(terminal.address))])])
+        return CoreSessionBackend.snapshot(of: structure, terminals: [terminal], core: nil, folders: folders)
+            .workspaces.first?.label
+    }
+
+    func testAutomaticSpaceNameUsesTheCheckoutTop() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let checkout = root.appendingPathComponent("feature")
+        try FileManager.default.createDirectory(at: checkout.appendingPathComponent("src/deep"),
+                                                withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let terminal = CoreTerminal(address: "t1", cwd: checkout.path + "/src/deep")
+        XCTAssertEqual(automaticSpaceName(terminal), "deep")
+        // A worktree's `.git` is a file.
+        try Data("gitdir: /elsewhere\n".utf8).write(to: checkout.appendingPathComponent(".git"))
+        XCTAssertEqual(automaticSpaceName(terminal), "feature")
+    }
+
+    func testAnSSHMachinesCheckoutTopArrivesLater() async throws {
+        let sandbox = try WorkspaceGitSandbox()
+        let previousSSH = WorkspaceFiles.sshExecutable
+        defer {
+            WorkspaceFiles.sshExecutable = previousSSH
+            sandbox.tearDown()
+        }
+        let repository = try sandbox.repository("repo", files: ["sub/a.txt": "one\n"])
+        try sandbox.write(["bin/ssh": """
+            #!/bin/sh
+            for command; do :; done
+            exec /bin/sh -c "$command"
+            """], in: ".")
+        try sandbox.sh("chmod 755 bin/ssh")
+        WorkspaceFiles.sshExecutable = sandbox.path("bin/ssh")
+        let folders = CoreFolders.remote(HerdrMachineProfile(id: "dev", label: "Dev", target: "host.test",
+                                                             session: "default", enabled: true))
+        let folder = repository.root + "/sub"
+        XCTAssertNil(folders.top(folder), "Nothing is known before the machine answers")
+        for _ in 0..<500 where folders.version() == 0 { try await Task.sleep(nanoseconds: 10_000_000) }
+        XCTAssertEqual(folders.top(folder), repository.root)
+        XCTAssertNotNil(folders.home())
+    }
+
+    func testAutomaticSpaceNameIsTildeAtHome() {
+        let folders = CoreFolders(home: { "/Users/me" }, top: { _ in nil })
+        XCTAssertEqual(automaticSpaceName(CoreTerminal(address: "t1", cwd: "/Users/me"), folders: folders), "~")
+        XCTAssertEqual(automaticSpaceName(CoreTerminal(address: "t1", cwd: ""), folders: folders), "~")
+        XCTAssertEqual(automaticSpaceName(CoreTerminal(address: "box/t1", cwd: "/Users/me"), folders: folders), "me",
+                       "This machine's home says nothing about another's")
+    }
+
+    func testFolderNameMatchesHerdr() {
+        let cases = [("/home/can", "~"), ("/home/can/", "~"), ("/Users/can/Projects/herdr", "herdr"), ("/", "/"),
+                     ("", "~"), (#"C:\Users\can\src\api"#, "api"), (#"\\?\C:\Users\can\src\api\"#, "api"),
+                     ("C:/Users/can/src/web", "web")]
+        for (path, name) in cases {
+            XCTAssertEqual(CoreNaming.folderName(path, home: "/home/can"), name, path)
+        }
+        XCTAssertEqual(CoreNaming.folderName("/", home: nil), "/")
+    }
+
+    func testUnnamedTabLabelMatchesHerdrTabBar() throws {
+        func terminal(_ argv: [String], app: String? = nil, title: String? = nil, address: String = "t1") -> CoreTerminal {
+            CoreTerminal(address: address, argv: argv,
+                         status: app.map { CoreStatus(state: "working", app: $0, msg: nil, title: nil) }, title: title)
+        }
+        func label(_ terminals: CoreTerminal..., name: String? = nil) -> String {
+            CoreNaming.tabLabel(name: name, terminals: terminals)
+        }
+        XCTAssertEqual(label(terminal(["/bin/zsh"], title: "Working hard")), "zsh", "Only agents show titles")
+        XCTAssertEqual(label(terminal(["-zsh"])), "zsh")
+        XCTAssertEqual(label(terminal([])), "Shell")
+        XCTAssertEqual(label(terminal(["vi", "x"])), "Vim")
+        XCTAssertEqual(label(terminal(["mytool"])), "mytool")
+        XCTAssertEqual(label(terminal(["node", "/x/node_modules/.bin/vite", "dev"])), "Vite")
+        XCTAssertEqual(label(terminal(["python3", "-m", "http.server"])), "Python")
+        XCTAssertEqual(label(terminal(["/bin/zsh", "-lic", "\"$@\"; exec \"$0\" -li", "/bin/zsh", "cursor-agent"])),
+                       "Cursor")
+        func claude(_ title: String?) -> CoreTerminal { terminal(["claude"], app: "claude-code", title: title) }
+        XCTAssertEqual(label(claude("✳ Fix the login")), "Fix the login")
+        XCTAssertEqual(label(claude("[ ! ] Review changes")), "Review changes")
+        for dull in [nil, "✳ Claude Code", "claude", "~/src/app", "me@host: ~"] {
+            XCTAssertEqual(label(claude(dull)), "Claude Code", dull ?? "no title")
+        }
+        XCTAssertEqual(label(claude("Plan"), name: "server"), "server")
+        XCTAssertEqual(label(claude("Plan"), name: "Claude Code"), "Plan")
+        XCTAssertEqual(label(terminal(["x"], app: "newagent")), "newagent")
+        XCTAssertEqual(label(terminal(["zsh"]), terminal(["claude"], app: "claude", title: "Plan", address: "t2")),
+                       "Plan", "An agent's pane leads")
+        XCTAssertEqual(label(), "Terminal")
+        let data = Data(#"{"address":"t1","argv":["/bin/zsh"],"foreground":{"argv":["nvim"]}}"#.utf8)
+        let running = try JSONDecoder().decode(CoreTerminal.self, from: data)
+        XCTAssertEqual(label(running), "Neovim")
+        XCTAssertEqual(CoreNaming.shownTitle("π ⠋ working"), "π working")
+        XCTAssertEqual(CoreNaming.shownTitle("✓ build"), "✓ build")
+    }
+
     func testLegacyNameMatchingTheFolderSurvivesADirectoryChange() throws {
         var saved = arranged.encoded(over: nil)
         var spaces = try XCTUnwrap(saved["spaces"] as? [[String: Any]])
@@ -586,7 +684,7 @@ final class CoreStructureTests: XCTestCase {
         let snapshot = CoreSessionBackend.snapshot(of: structure, terminals: terminals, core: nil,
                                                    focus: (space: "s1", tab: "a", pane: "t2"))
         XCTAssertEqual(snapshot.workspaces.map(\.label), ["api", "docs"])
-        XCTAssertEqual(snapshot.tabs.map(\.label), ["server", "t3", "t4"])
+        XCTAssertEqual(snapshot.tabs.map(\.label), ["server", "Shell", "Shell"])
         XCTAssertEqual(snapshot.panes.filter { $0.tabID == "a" }.map(\.paneID), ["t1", "t2"])
         XCTAssertEqual(snapshot.layouts.first?.panes.map(\.rect.width), [40, 40])
         XCTAssertEqual(snapshot.agents.first?.agentStatus, "done", "Turn 3 is past the seen turn 2")

@@ -903,7 +903,8 @@ final class HerdrStore: ObservableObject {
     /// Creates the backend of a herdr-core connection; tests replace it with an in-memory core.
     static var makeCoreBackend: (String, HerdrMachineProfile?) throws -> CoreSessionBackend = { session, machine in
         CoreSessionBackend(target: try HerdrCoreSupport.target(session: session, machine: machine),
-                           layoutStore: { HerdrCoreSupport.layoutStore })
+                           layoutStore: { HerdrCoreSupport.layoutStore },
+                           folders: machine.map(CoreFolders.remote) ?? .local)
     }
 
     func start() {
@@ -1739,6 +1740,9 @@ final class HerdrStore: ObservableObject {
 
     /// The backend that carries out this connection's session commands.
     var backend: any SessionBackend { coreBackend ?? tuiBackend }
+    /// Whether a Space opened on a folder gets a name: not in the shared herdr-core layout,
+    /// where the Herdr app leaves it unnamed.
+    var namesOpenedSpaces: Bool { coreBackend?.currentLayoutStore != .shared }
     /// Makes the live terminal presentation for this connection: the TUI's binary endpoint, or
     /// a herdr-core terminal emulated in wooloo. Nil only for a Core connection that could not
     /// be set up; panes then show their text.
