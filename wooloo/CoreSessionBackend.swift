@@ -123,24 +123,22 @@ final class CoreSessionBackend: SessionBackend, @unchecked Sendable {
         var layoutUnreadable: Bool { layoutStore == .shared && !HerdrAppStructure.isReadable(document) }
     }
 
-    func arrangement(on connection: CoreConnection) throws -> Arrangement {
+    /// `retryingKeeps` is for a change being made: it first asks again about old refusals.
+    func arrangement(on connection: CoreConnection, retryingKeeps: Bool = false) throws -> Arrangement {
         let mode = currentLayoutStore
         switch mode {
         case .shared:
+            if retryingKeeps { try retryRefusedKeeps(on: connection) }
             // Documents first: every terminal they name was started before the list is taken,
             // so a Space another window just wrote is not dropped as having no live terminal.
             let (appDoc, appVersion) = try Self.document(HerdrAppStructure.documentName, on: connection)
             let (metaDoc, metaVersion) = try Self.document(CoreStructure.sharedMetadataDocumentName, on: connection)
             let list = try connection.call("terminal.list", [:], as: CoreListResult.self)
-            // A refused terminal is forgotten once it ends, once a client places it, or in time.
+            // A refused terminal is forgotten once it ends or once a client places it.
             let live = Set(list.terminals.filter { $0.state == "live" }.map(\.address))
             let placed = HerdrAppStructure.addresses(in: appDoc)
-            let time = now()
             let (excluding, refused) = lock.withLock { () -> (Set<String>, [String: String]) in
-                refusedKeeps = refusedKeeps.filter {
-                    live.contains($0.key) && !placed.contains($0.key)
-                        && time.timeIntervalSince($0.value.at) < Self.keepRetryDelay
-                }
+                refusedKeeps = refusedKeeps.filter { live.contains($0.key) && !placed.contains($0.key) }
                 return (Set(inFlight.keys), refusedKeeps.mapValues { $0.reason })
             }
             let reading = CoreStructure.reconciledShared(app: appDoc, metadata: metaDoc, terminals: list.terminals,
@@ -160,6 +158,23 @@ final class CoreSessionBackend: SessionBackend, @unchecked Sendable {
             let structure = (CoreStructure.decode(document) ?? CoreStructure()).reconciled(with: list.terminals, app: app)
             return Arrangement(terminals: list.terminals, structure: structure, document: document, version: version,
                                layoutStore: .wooloo, metadataDocument: nil, metadataVersion: 0, visibleAppSpaces: [])
+        }
+    }
+
+    /// Asks again about the refusals old enough to have passed. A terminal stays out of its
+    /// Space, also in snapshots, until the core does keep it.
+    private func retryRefusedKeeps(on connection: CoreConnection) throws {
+        let time = now()
+        let due = lock.withLock {
+            refusedKeeps.filter { time.timeIntervalSince($0.value.at) >= Self.keepRetryDelay }.map { $0.key }
+        }
+        for address in due.sorted() {
+            do {
+                try Self.writeRecord("terminal.keep", ["terminal": address, "keep": true], on: connection)
+                lock.withLock { refusedKeeps[address] = nil }
+            } catch CoreProtocolError.remote(_, let message) {
+                lock.withLock { refusedKeeps[address] = (message, time) }
+            }
         }
     }
 
@@ -199,7 +214,7 @@ final class CoreSessionBackend: SessionBackend, @unchecked Sendable {
         let connection = try connection()
         var conflicts = 0
         while conflicts < 3 {
-            let current = try arrangement(on: connection)
+            let current = try arrangement(on: connection, retryingKeeps: true)
             try Self.requireReadableLayout(current)
             var structure = current.structure
             let result = try change(&structure, current)
@@ -447,7 +462,7 @@ final class CoreSessionBackend: SessionBackend, @unchecked Sendable {
         var agents: [HerdrAgent] = [], layouts: [HerdrLayout] = []
         for space in structure.spaces {
             let label = space.automaticName
-                ? CoreNaming.spaceName(first: space.tabs.first?.root.terminals.first.flatMap { byAddress[$0] },
+                ? CoreNaming.spaceName(first: space.tabs.flatMap(\.root.terminals).first.flatMap { byAddress[$0] },
                                        folder: space.folder, folders: folders)
                 : space.name
             workspaces.append(HerdrWorkspace(workspaceID: space.id, label: label, agentStatus: nil,

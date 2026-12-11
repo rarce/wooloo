@@ -1324,10 +1324,19 @@ final class CoreConnectionTests: XCTestCase {
         try backend.perform(.renameSpace(spaceID: "s1", label: "Two"))
         XCTAssertEqual(core.callsTo("terminal.keep").count, 1)
 
-        core.update { $0.overrides["terminal.keep"] = { _ in [String: Any]() } }
-        clock.now += 1
+        clock.now += CoreSessionBackend.keepRetryDelay
+        let waiting = try backend.snapshot()
+        XCTAssertEqual(waiting.panes.first { $0.paneID == "t2" }?.workspaceID, CoreStructure.unfiledID,
+                       "Only a change asks again")
+        XCTAssertNotNil(waiting.layoutNotice)
+        XCTAssertEqual(core.callsTo("terminal.keep").count, 1)
         try backend.perform(.renameSpace(spaceID: "s1", label: "Three"))
         XCTAssertEqual(core.callsTo("terminal.keep").count, 2)
+        XCTAssertEqual(HerdrAppStructure.addresses(in: writtenApp(core)), ["t1"], "Still refused")
+
+        core.update { $0.overrides["terminal.keep"] = { _ in [String: Any]() } }
+        clock.now += CoreSessionBackend.keepRetryDelay
+        try backend.perform(.renameSpace(spaceID: "s1", label: "Four"))
         XCTAssertEqual(HerdrAppStructure.addresses(in: writtenApp(core)), ["t1", "t2"])
         XCTAssertNil(try backend.snapshot().layoutNotice)
     }

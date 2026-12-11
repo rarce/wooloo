@@ -40,10 +40,12 @@ struct CoreFolders: Sendable {
 
 private final class RemoteCoreFolders: @unchecked Sendable {
     private static let freshness: TimeInterval = 60
+    /// A folder nothing has asked about for this long is forgotten.
+    private static let forgetAfter: TimeInterval = 300
     private let machine: HerdrMachineProfile
     private let lock = NSLock()
     private var homeFolder: String?
-    private var answers: [String: (top: String?, at: Date)] = [:]
+    private var answers: [String: (top: String?, at: Date, used: Date)] = [:]
     private var asking: Set<String> = []
     private var arrivals = 0
 
@@ -54,6 +56,7 @@ private final class RemoteCoreFolders: @unchecked Sendable {
 
     func top(of folder: String) -> String? {
         let (top, ask) = lock.withLock { () -> (String?, Bool) in
+            answers[folder]?.used = Date()
             let answer = answers[folder]
             let stale = answer.map { Date().timeIntervalSince($0.at) > Self.freshness } ?? true
             return (answer?.top, stale && asking.insert(folder).inserted)
@@ -74,15 +77,18 @@ private final class RemoteCoreFolders: @unchecked Sendable {
         lock.withLock {
             asking.remove(folder)
             // A command that failed keeps what was known, and is asked again later.
+            let now = Date()
+            // Pruned as an answer arrives, after the redraw that asked has used its folders.
+            defer { answers = answers.filter { now.timeIntervalSince($0.value.used) < Self.forgetAfter } }
             guard let lines else {
-                answers[folder] = (answers[folder]?.top, Date())
+                answers[folder] = (answers[folder]?.top, now, now)
                 return
             }
             let home = lines.first
             let top = lines.dropFirst().first
             if let home, home != homeFolder { homeFolder = home; arrivals += 1 }
             if top != answers[folder]?.top { arrivals += 1 }
-            answers[folder] = (top, Date())
+            answers[folder] = (top, now, now)
         }
     }
 }
