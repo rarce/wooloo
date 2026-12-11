@@ -190,6 +190,18 @@ final class HerdrNotifierTests: XCTestCase {
         XCTAssertEqual(notifier.attention.count, 1, "An offline destination retains its unread marks")
     }
 
+    func testReloadWithoutAuthorizationDoesNotPrompt() throws {
+        try config.write("[ui.toast]\ndelivery = \"system\"\n")
+        let notifier = HerdrNotifier()
+        var prompts = 0
+        notifier.requestAuthorization = { prompts += 1 }
+        notifier.reloadSettings(requestsAuthorization: false)
+        XCTAssertEqual(prompts, 0)
+        XCTAssertEqual(notifier.settings.delivery, .system, "The settings are still read")
+        notifier.reloadSettings()
+        XCTAssertEqual(prompts, 1)
+    }
+
     func testResetCancelsDelayedNotificationEvenWhenAppIsInactive() async throws {
         try config.write("[ui.toast]\ndelivery = \"herdr\"\ndelay_seconds = 1\n")
         let notifier = HerdrNotifier()

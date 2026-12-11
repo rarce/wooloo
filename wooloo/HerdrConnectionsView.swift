@@ -170,6 +170,11 @@ struct HerdrConnectionsView: View {
             }
             HStack {
                 Button("Refresh", systemImage: "arrow.clockwise") { coreHosts = WoolooHostProfiles.load(); catalog.refresh() }
+                Button("Set Up Local Herdr…") {
+                    dismiss()
+                    runtime.reopenSetup()
+                }
+                .help("Use the included Herdr or choose your own Herdr for this Mac.")
                 if catalog.busy || operation { ProgressView().controlSize(.small) }
                 Spacer()
                 Text("Herdr: \(HerdrRuntimePaths.configRoot.path)").font(.caption).foregroundStyle(.secondary)
@@ -177,6 +182,9 @@ struct HerdrConnectionsView: View {
             }
             if let error = error ?? catalog.error {
                 Text(error).font(.caption).foregroundStyle(.red).textSelection(.enabled)
+                if let failure = runtime.serverStartFailure, failure.message == error, let log = failure.log {
+                    Button("Show Log") { AppActions.reveal(log.path) }
+                }
             }
         }
         .padding(20)
@@ -378,7 +386,8 @@ struct HerdrConnectionsView: View {
             } catch { self.error = error.localizedDescription; return }
             if start {
                 guard await runtime.startServer(session: connection.session) else {
-                    error = runtime.serverStartError ?? "Another Herdr operation is running. Retry when it finishes."
+                    error = runtime.serverStartFailure.flatMap { $0.session == connection.session ? $0.message : nil }
+                        ?? "Another Herdr operation is running. Retry when it finishes."
                     return
                 }
             }

@@ -182,15 +182,25 @@ private struct DestinationContentView: View {
             destinations.start()
             window.commandStore = destinations.active
             if managesRuntime {
+                resumeManagedSession()
                 if let profiles = await catalog.freshMachines(), destinations.isRunning { destinations.refresh(profiles) }
             }
         }
         .background { DestinationWindowObserver(destinations: destinations).frame(width: 0, height: 0) }
         .background { IntegratedWindowObserver(chrome: chrome).frame(width: 0, height: 0) }
         .onChange(of: runtime.showsSetup) { _, showsSetup in
-            guard managesRuntime, herdr.machine == nil else { return }
+            guard managesRuntime else { return }
+            // Setup held back the notification prompt.
+            if !showsSetup { notifier.reloadSettings() }
+            guard herdr.machine == nil else { return }
             if showsSetup {
                 herdr.stop()
+            } else if runtime.setupDismissed {
+                destinations.start()
+                window.commandStore = destinations.active
+                loadMachines()
+                shortcutStore.reload()
+                resumeManagedSession()
             } else if let core = runtime.chosenCoreSession, runtime.connectedSession == nil {
                 // herdr-core chosen instead of the TUI setup: no local Herdr session to open.
                 if !destinations.isRunning { destinations.configureInitialSession(core, backend: .core) }
@@ -207,6 +217,7 @@ private struct DestinationContentView: View {
                 window.commandStore = destinations.active
                 loadMachines()
                 shortcutStore.reload()
+                if runtime.connectedSession == nil { resumeManagedSession() }
             }
         }
         .focusedSceneValue(\.woolooCommands, WoolooCommandContext(
@@ -258,7 +269,7 @@ private struct DestinationContentView: View {
             destinations.isTerminalVisible = { [documentStore, window] in
                 documentStore.activeID == nil && window.focusedPanel == .main
             }
-            notifier.reloadSettings()
+            notifier.reloadSettings(requestsAuthorization: !(managesRuntime && runtime.showsSetup))
         }
         .onReceive(NotificationCenter.default.publisher(for: .woolooLocalConfigSaved)) { _ in
             for store in destinations.stores { store.reloadAgentViewSettings() }
@@ -661,6 +672,15 @@ private struct DestinationContentView: View {
 
     private func loadMachines() { catalog.refresh() }
 
+    /// Opening wooloo starts the server of the session it manages; no other session is started.
+    private func resumeManagedSession() {
+        // The window's active store, which restoring the window may just have replaced.
+        let store = destinations.active
+        guard managesRuntime, store.machine == nil, store.backendKind == .tui else { return }
+        let session = store.sessionName
+        Task { await runtime.resumeManagedSession(session) }
+    }
+
     private func removeConnection(_ store: HerdrStore) async {
         do {
             // A failed backup leaves the connection and its accessible editor in place.
@@ -893,6 +913,14 @@ private struct DestinationContentView: View {
                 Label("No running terminals", systemImage: "terminal")
             } actions: {
                 Button("New Space and Terminal") { destinations.createSpace(on: herdr) }
+            }
+        } else if herdr.session?.spaces.isEmpty == true {
+            ContentUnavailableView {
+                Label("No Spaces in \(herdr.sessionName)", systemImage: "square.stack")
+            } description: {
+                Text("A Space is a project folder with its own tabs, terminals and agents.")
+            } actions: {
+                Button("New Space") { commands.perform(.newWorkspace) }
             }
         } else {
             emptyState("This tab has no panes")
@@ -1628,13 +1656,18 @@ private struct DestinationContentView: View {
         }
         if groups.isEmpty {
             let filtersByView = followsHerdrAgentView && herdr.agentViewState?.view?.filter != nil
-            Text(filtersByView
-                 ? (agentsInSelectedSpaceOnly ? "No agents match this view in this Space" : "No agents match this view")
-                 : (agentsInSelectedSpaceOnly ? "No agents in this Space" : "No agents"))
+            Text(AgentListEmptyState.title(filtersByView: filtersByView, selectedSpaceOnly: agentsInSelectedSpaceOnly))
                 .font(.system(size: typography.body))
                 .dimForeground()
                 .padding(.horizontal, 8)
                 .padding(.vertical, 3)
+            if let hint = AgentListEmptyState.hint(filtersByView: filtersByView, connectionHasAgents: !all.isEmpty) {
+                Text(hint)
+                    .font(.system(size: typography.secondary))
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.horizontal, 8)
+            }
             if (agentsInSelectedSpaceOnly || filtersByView), !all.isEmpty {
                 Button {
                     focusAfterFilterReset = true
@@ -2030,13 +2063,16 @@ private struct DestinationContentView: View {
                 .buttonStyle(.borderedProminent)
                 .disabled(runtime.isStartingServer)
                 .padding(.top, 4)
-                if let error = runtime.serverStartError {
-                    Text(error)
+                if let failure = runtime.serverStartFailure, failure.session == herdr.sessionName {
+                    Text(failure.message)
                         .font(.system(size: typography.caption))
                         .foregroundStyle(theme.error)
                         .multilineTextAlignment(.center)
                         .frame(maxWidth: 440)
                         .textSelection(.enabled)
+                    if let log = failure.log {
+                        Button("Show Log") { AppActions.reveal(log.path) }
+                    }
                 }
                 Text(herdr.socketPath)
                     .font(.system(size: typography.caption, design: .monospaced))
@@ -2136,6 +2172,21 @@ private struct InactiveWindowOverlay: View {
             .animation(reduceMotion ? nil : .easeInOut(duration: 0.15), value: activeState)
             .allowsHitTesting(false)
             .accessibilityHidden(true)
+    }
+}
+
+/// What the Agents list says when it has no rows.
+enum AgentListEmptyState {
+    static func title(filtersByView: Bool, selectedSpaceOnly: Bool) -> String {
+        filtersByView
+            ? (selectedSpaceOnly ? "No agents match this view in this Space" : "No agents match this view")
+            : (selectedSpaceOnly ? "No agents in this Space" : "No agents")
+    }
+
+    /// How to get a first agent, while the connection has none at all.
+    static func hint(filtersByView: Bool, connectionHasAgents: Bool) -> String? {
+        filtersByView || connectionHasAgents ? nil
+            : "Start an agent CLI such as claude or codex in a terminal. It shows here with its state."
     }
 }
 

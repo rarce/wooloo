@@ -27,8 +27,14 @@ extension WorkspaceFiles {
 
     @available(*, noasync, message: "Blocks its thread: call it inside BlockingWork.run")
     static func localSessions() throws -> [HerdrLocalSession] {
+        try localSessions(executable: herdrExecutable())
+    }
+
+    /// The sessions as a particular Herdr command lists them.
+    @available(*, noasync, message: "Blocks its thread: call it inside BlockingWork.run")
+    static func localSessions(executable: String) throws -> [HerdrLocalSession] {
         struct Response: Decodable { let sessions: [HerdrLocalSession] }
-        let data = try run(herdrExecutable(), ["session", "list", "--json"], limit: 1_000_000, timeout: 15)
+        let data = try run(executable, ["session", "list", "--json"], limit: 1_000_000, timeout: 15)
         return try JSONDecoder().decode(Response.self, from: data).sessions
             .filter { HerdrSessionName.isValid($0.name) }
     }

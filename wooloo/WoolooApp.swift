@@ -70,6 +70,7 @@ private struct WoolooCommands: Commands {
             item("settings", title: "Herdr Settings…")
             item("reload_config", title: "Reload Herdr Config")
             item("switch_session")
+            item("setup_herdr")
             item("remote_access")
         }
 

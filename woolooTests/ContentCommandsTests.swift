@@ -190,6 +190,7 @@ final class ContentCommandsTests: XCTestCase {
     private var focusedAgents: [String] = []
     private var appConfigReloads = 0
     private var updateChecks = 0
+    private var setupReopens = 0
     private var canCheckForUpdates = true
     private var fileResultsForgotten = 0
     private var lineWrappingToggles = 0
@@ -247,7 +248,8 @@ final class ContentCommandsTests: XCTestCase {
                             reveal: { self.revealed.append($0) },
                             beep: { self.beeps += 1 },
                             canCheckForUpdates: { self.canCheckForUpdates },
-                            checkForUpdates: { self.updateChecks += 1 }))
+                            checkForUpdates: { self.updateChecks += 1 },
+                            reopenSetup: { self.setupReopens += 1 }))
     }
 
     /// Next Agent Needing You goes through every waiting agent of the connection in the
@@ -817,6 +819,14 @@ final class ContentCommandsTests: XCTestCase {
         XCTAssertFalse(item.isAvailable(commands.availability))
         commands.perform("check_for_updates")
         XCTAssertEqual(updateChecks, 1)
+    }
+
+    func testSetUpLocalHerdrReopensSetupWithoutAConnection() throws {
+        let item = try XCTUnwrap(WoolooCommandItem.named("setup_herdr"))
+        XCTAssertEqual(item.title, "Set Up Local Herdr…")
+        XCTAssertTrue(item.isAvailable(commands.availability), "No Herdr connection is needed")
+        commands.perform("setup_herdr")
+        XCTAssertEqual(setupReopens, 1)
     }
 
     func testPaneCommandsGoToTheSelectedPane() async {

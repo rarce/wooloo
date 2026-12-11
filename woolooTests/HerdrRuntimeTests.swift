@@ -20,11 +20,56 @@ final class HerdrRuntimeTests: XCTestCase {
         try? FileManager.default.removeItem(at: root)
     }
 
-    private func service(launcher: @escaping HerdrRuntimeService.Launcher = { _, _, _, _, _ in
+    private func service(readyTimeout: TimeInterval = 12,
+                         launcher: @escaping HerdrRuntimeService.Launcher = { _, _, _, _, _ in
         XCTFail("A live server must not be launched again")
     }) -> HerdrRuntimeService {
         HerdrRuntimeService(supportRoot: root.appendingPathComponent("support"), configRoot: root.appendingPathComponent("config"),
-                            bundledExecutable: helper, environment: ["PATH": "", "SHELL": "/bin/sh"], launcher: launcher)
+                            bundledExecutable: helper, environment: ["PATH": "", "SHELL": "/bin/sh"],
+                            readyTimeout: readyTimeout, launcher: launcher)
+    }
+
+    private var installedHelper: URL { HerdrRuntimePaths.installedExecutable(in: root.appendingPathComponent("support")) }
+
+    private var sessionLog: URL {
+        HerdrRuntimeService.logURL(supportRoot: root.appendingPathComponent("support"),
+                                   configRoot: root.appendingPathComponent("config"), session: "wooloo-ui-test")
+    }
+
+    /// A launcher whose server answers at once, as launchd's would shortly after.
+    private func servingLauncher(_ box: RuntimeLaunchBox) -> HerdrRuntimeService.Launcher {
+        let path = socketPath
+        return { executable, _, _, _, _ in
+            box.launches += 1
+            box.executable = executable
+            box.server = try FakeHerdrServer(path: path) { method, _ in
+                method == "ping" ? ["result": ["type": "pong", "capabilities": ["endpoint_protocol_generation": 1]]]
+                    : fakeSnapshot()
+            }
+        }
+    }
+
+    private func isolatedDefaults() -> UserDefaults {
+        let suite = "wooloo-setup-tests-\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        addTeardownBlock { UserDefaults.standard.removePersistentDomain(forName: suite) }
+        return defaults
+    }
+
+    /// Settings of an install whose setup chose the included Herdr.
+    private func managedDefaults() -> UserDefaults {
+        let defaults = isolatedDefaults()
+        defaults.set(true, forKey: HerdrRuntimePaths.completedKey)
+        defaults.set("wooloo-ui-test", forKey: HerdrRuntimePaths.managedSessionKey)
+        defaults.set(root.appendingPathComponent("old-version/herdr").path, forKey: HerdrRuntimePaths.executableKey)
+        return defaults
+    }
+
+    @MainActor
+    private func wait(_ what: String, until condition: () -> Bool) async throws {
+        let deadline = Date().addingTimeInterval(5)
+        while !condition(), Date() < deadline { try await Task.sleep(nanoseconds: 20_000_000) }
+        XCTAssertTrue(condition(), what)
     }
 
     private var socketPath: String { HerdrRuntimePaths.socket(in: root.appendingPathComponent("config"), session: "wooloo-ui-test") }
@@ -122,13 +167,209 @@ final class HerdrRuntimeTests: XCTestCase {
         } catch { XCTAssertTrue(error.localizedDescription.contains("socket path is too long")) }
     }
 
-    func testExistingModeDoesNotLaunchAnAbsentServer() async throws {
+    func testExistingModeNotRunningErrorNamesTheStartCommand() async throws {
         do {
             try await service().ensureServer(executable: helper, session: "wooloo-ui-test", mayStart: false)
             XCTFail("Absent server should fail")
         } catch {
-            XCTAssertTrue(error.localizedDescription.contains("not running"))
+            XCTAssertEqual(error.localizedDescription, "Session “wooloo-ui-test” isn't running. Start it with "
+                           + "`herdr --session wooloo-ui-test server`, then connect, or use the included Herdr.")
         }
+    }
+
+    func testJobLabelIsStablePerSessionAndMatchesLaunchServerLog() {
+        let config = root.appendingPathComponent("config")
+        let label = HerdrRuntimeService.jobLabel(configRoot: config, session: "wooloo-ui-test")
+        let identity = SHA256.hash(data: Data((config.path + "|wooloo-ui-test").utf8))
+            .prefix(8).map { String(format: "%02x", $0) }.joined()
+        XCTAssertEqual(label, "dev.wooloo.herdr.\(identity)")
+        XCTAssertNotEqual(label, HerdrRuntimeService.jobLabel(configRoot: config, session: "other"))
+        XCTAssertEqual(sessionLog.path, root.appendingPathComponent("support/runtime/logs/\(label).log").path)
+    }
+
+    func testNotReadyErrorPointsAtTheSessionLog() async throws {
+        let runtime = service(readyTimeout: 0.3, launcher: { _, _, _, _, _ in })
+        do {
+            try await runtime.ensureServer(executable: helper, session: "wooloo-ui-test")
+            XCTFail("Nothing answers")
+        } catch let error as HerdrRuntimeError {
+            XCTAssertEqual(error.log?.path, sessionLog.path)
+            XCTAssertEqual(error.localizedDescription,
+                           "Herdr didn't start within 12 seconds. Its log may say why; then try again.")
+        }
+    }
+
+    func testLaunchAndInstallFailuresSayWhatHappened() async throws {
+        let refused = HerdrRuntimeError.launchFailed(reason: "Bootstrap failed: 5: Input/output error\nMore detail.",
+                                                     log: sessionLog)
+        XCTAssertEqual(refused.localizedDescription, "macOS couldn't start Herdr in the background: "
+                       + "Bootstrap failed: 5: Input/output error. Its log may say why; then try again.")
+        XCTAssertEqual(refused.log, sessionLog)
+
+        // A file where the support folder belongs.
+        try Data().write(to: root.appendingPathComponent("support"))
+        do {
+            _ = try await service().installBundledExecutable()
+            XCTFail("There is nowhere to install")
+        } catch {
+            let folder = installedHelper.deletingLastPathComponent().path
+            XCTAssertTrue(error.localizedDescription.hasPrefix("Couldn't install Herdr in \(folder): "),
+                          error.localizedDescription)
+        }
+    }
+
+    func testSetupReportsCreatingSpaceStep() async throws {
+        var empty = fakeSnapshot()
+        var result = try XCTUnwrap(empty["result"] as? [String: Any])
+        var body = try XCTUnwrap(result["snapshot"] as? [String: Any])
+        body["workspaces"] = [Any]()
+        result["snapshot"] = body
+        empty["result"] = result
+        let snapshot = empty
+        let running = try FakeHerdrServer(path: socketPath) { method, _ in
+            switch method {
+            case "ping": return self.health()
+            case "session.snapshot": return snapshot
+            default: return ["result": ["workspace": ["workspace_id": "w1"]]]
+            }
+        }
+        servers.append(running)
+        let steps = Locked<[HerdrSetupStep]>([])
+        try await service().ensureServer(executable: helper, session: "wooloo-ui-test", folder: root) { step in
+            steps.withLock { $0.append(step) }
+        }
+        XCTAssertEqual(steps.value, [.creatingSpace], "Nothing had to start")
+    }
+
+    func testPrivacyProtectedFolders() {
+        let home = URL(fileURLWithPath: "/Users/someone")
+        for path in ["Desktop", "Documents/project", "Downloads/a/b",
+                     "Library/Mobile Documents/com~apple~CloudDocs/project"] {
+            XCTAssertTrue(HerdrRuntimePaths.isPrivacyProtected(home.appendingPathComponent(path), home: home), path)
+        }
+        for path in ["Developer/project", "DocumentsArchive", "Library/Mobile", "src/Desktop"] {
+            XCTAssertFalse(HerdrRuntimePaths.isPrivacyProtected(home.appendingPathComponent(path), home: home), path)
+        }
+        XCTAssertFalse(HerdrRuntimePaths.isPrivacyProtected(home, home: home))
+    }
+
+    func testLocalSessionsAreListedByTheChosenHerdr() async throws {
+        let herdr = root.appendingPathComponent("other-herdr")
+        let json = #"{"sessions":[{"name":"work","running":true},{"name":"bad name","running":true}]}"#
+        try Data("#!/bin/sh\necho '\(json)'\n".utf8).write(to: herdr)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: herdr.path)
+        let sessions = try await BlockingWork.run { try WorkspaceFiles.localSessions(executable: herdr.path) }
+        XCTAssertEqual(sessions.map(\.name), ["work"])
+    }
+
+    @MainActor
+    func testResumeStartsStoppedManagedSessionWithCurrentBundledHerdr() async throws {
+        let box = RuntimeLaunchBox()
+        defer { box.server?.stop() }
+        let defaults = managedDefaults()
+        let model = HerdrRuntimeModel(defaults: defaults, service: service(launcher: servingLauncher(box)))
+        async let first = model.resumeManagedSession("wooloo-ui-test")
+        async let second = model.resumeManagedSession("wooloo-ui-test")
+        let results = await [first, second]
+        XCTAssertEqual(results, [true, true])
+        XCTAssertEqual(box.launches, 1)
+        XCTAssertEqual(box.executable?.path, installedHelper.path)
+        XCTAssertEqual(defaults.string(forKey: HerdrRuntimePaths.executableKey), installedHelper.path)
+        XCTAssertFalse(model.isStartingServer)
+        XCTAssertNil(model.serverStartFailure)
+        let again = await model.resumeManagedSession("wooloo-ui-test")
+        XCTAssertTrue(again)
+        XCTAssertEqual(box.launches, 1, "A running server is left as it is")
+    }
+
+    @MainActor
+    func testResumeIgnoresUnmanagedSessions() async {
+        let other = await HerdrRuntimeModel(defaults: managedDefaults(), service: service())
+            .resumeManagedSession("someone-elses")
+        XCTAssertTrue(other)
+        let existing = isolatedDefaults()
+        existing.set(true, forKey: HerdrRuntimePaths.completedKey)
+        let unmanaged = await HerdrRuntimeModel(defaults: existing, service: service())
+            .resumeManagedSession("wooloo-ui-test")
+        XCTAssertTrue(unmanaged)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: installedHelper.path), "Nothing was installed")
+    }
+
+    @MainActor
+    func testResumeFailureReportsInPlaceWithoutReopeningSetup() async {
+        let model = HerdrRuntimeModel(defaults: managedDefaults(), service: service(launcher: { _, _, _, _, _ in
+            throw HerdrRuntimeError.message("no luck")
+        }))
+        let resumed = await model.resumeManagedSession("wooloo-ui-test")
+        XCTAssertFalse(resumed)
+        XCTAssertEqual(model.serverStartFailure, HerdrStartFailure(session: "wooloo-ui-test", message: "no luck"))
+        XCTAssertFalse(model.showsSetup)
+        XCTAssertNil(model.error)
+        XCTAssertFalse(model.isStartingServer)
+    }
+
+    @MainActor
+    func testStartServerForManagedSessionUsesCurrentBundledVersion() async throws {
+        let box = RuntimeLaunchBox()
+        defer { box.server?.stop() }
+        let defaults = managedDefaults()
+        let old = root.appendingPathComponent("old-version/herdr")
+        try FileManager.default.createDirectory(at: old.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try FileManager.default.copyItem(at: helper, to: old)
+        let model = HerdrRuntimeModel(defaults: defaults, service: service(launcher: servingLauncher(box)))
+        let started = await model.startServer(session: "wooloo-ui-test")
+        XCTAssertTrue(started)
+        XCTAssertEqual(box.executable?.path, installedHelper.path)
+        XCTAssertEqual(defaults.string(forKey: HerdrRuntimePaths.executableKey), installedHelper.path)
+    }
+
+    @MainActor
+    func testReopenedSetupIsDismissibleAndKeepsCompletion() async throws {
+        _ = try server()
+        let defaults = isolatedDefaults()
+        let model = HerdrRuntimeModel(defaults: defaults, service: service())
+        await model.finish(useBundled: true, executable: nil, session: "wooloo-ui-test", folder: root)
+        XCTAssertFalse(model.showsSetup)
+
+        model.reopenSetup()
+        XCTAssertTrue(model.showsSetup)
+        XCTAssertTrue(model.canDismissSetup)
+        XCTAssertNil(model.connectedSession, "Cancelling returns to what the window showed")
+        await model.finish(useBundled: true, executable: nil, session: "wooloo-ui-test", folder: nil)
+        XCTAssertNotNil(model.error)
+        XCTAssertTrue(defaults.bool(forKey: HerdrRuntimePaths.completedKey))
+        XCTAssertEqual(defaults.string(forKey: HerdrRuntimePaths.managedSessionKey), "wooloo-ui-test")
+        model.dismissSetup()
+        XCTAssertFalse(model.showsSetup)
+        XCTAssertTrue(model.setupDismissed)
+
+        model.reopenSetup()
+        XCTAssertNil(model.error)
+        XCTAssertFalse(model.setupDismissed)
+    }
+
+    @MainActor
+    func testCancelledSetupRecordsNothingAndCanRetry() async throws {
+        let launches = Locked(0)
+        let defaults = isolatedDefaults()
+        let model = HerdrRuntimeModel(defaults: defaults, service: service(launcher: { _, _, _, _, _ in
+            launches.withLock { $0 += 1 }
+        }))
+        model.startSetup(useBundled: true, executable: nil, session: "wooloo-ui-test", folder: root)
+        try await wait("waiting for the server") { launches.value > 0 && model.progress == "Starting Herdr…" }
+        model.cancelSetup()
+        try await wait("cancelled") { !model.isBusy }
+        XCTAssertNil(model.error)
+        XCTAssertEqual(model.progress, "")
+        XCTAssertTrue(model.showsSetup)
+        XCTAssertFalse(defaults.bool(forKey: HerdrRuntimePaths.completedKey))
+        XCTAssertNil(defaults.string(forKey: HerdrRuntimePaths.managedSessionKey))
+        XCTAssertNil(defaults.string(forKey: HerdrRuntimePaths.executableKey))
+
+        _ = try server()
+        model.startSetup(useBundled: true, executable: nil, session: "wooloo-ui-test", folder: root)
+        try await wait("set up") { !model.showsSetup }
+        XCTAssertTrue(defaults.bool(forKey: HerdrRuntimePaths.completedKey))
     }
 
     func testColdStartCreatesFirstWorkspaceAndPreservesExistingConfiguration() async throws {
@@ -139,6 +380,7 @@ final class HerdrRuntimeTests: XCTestCase {
         let box = RuntimeLaunchBox()
         defer { box.server?.stop() }
         let path = socketPath
+        let steps = Locked<[HerdrSetupStep]>([])
         let runtime = service { executable, name, environment, _, _ in
             box.launches += 1
             XCTAssertEqual(name, "wooloo-ui-test")
@@ -164,8 +406,12 @@ final class HerdrRuntimeTests: XCTestCase {
                 }
             }
         }
-        try await runtime.ensureServer(executable: helper, session: "wooloo-ui-test", folder: root)
-        try await runtime.ensureServer(executable: helper, session: "wooloo-ui-test", folder: root)
+        for _ in 0..<2 {
+            try await runtime.ensureServer(executable: helper, session: "wooloo-ui-test", folder: root) { step in
+                steps.withLock { $0.append(step) }
+            }
+        }
+        XCTAssertEqual(steps.value, [.starting, .creatingSpace], "A running server with a Space needs neither")
         XCTAssertEqual(box.launches, 1)
         XCTAssertEqual(box.server?.requests.filter { $0.method == "workspace.create" }.count, 1)
         XCTAssertEqual(try String(contentsOf: config), original)
@@ -271,7 +517,47 @@ final class HerdrRuntimeTests: XCTestCase {
     }
 }
 
+final class HerdrSetupSuggestionTests: XCTestCase {
+    private let herdr = URL(fileURLWithPath: "/opt/homebrew/bin/herdr")
+
+    private func session(_ name: String, running: Bool = true, error: String? = nil) -> HerdrLocalSession {
+        HerdrLocalSession(name: name, running: running, connectionError: error)
+    }
+
+    private func expect(_ sessions: [HerdrLocalSession], executable: URL?, existing: Bool, session expected: String?,
+                        line: UInt = #line) {
+        let suggestion = HerdrSetupSuggestion.choose(externalExecutable: executable, sessions: sessions)
+        XCTAssertEqual(suggestion.existing, existing, line: line)
+        XCTAssertEqual(suggestion.session, expected, line: line)
+    }
+
+    func testWithoutAHerdrOfTheirOwnTheIncludedOneStays() {
+        expect([session("default")], executable: nil, existing: false, session: nil)
+    }
+
+    func testARunningDefaultSessionIsPreferred() {
+        expect([session("work"), session("default")], executable: herdr, existing: true, session: "default")
+    }
+
+    func testOtherwiseTheFirstRunningSessionIsSuggested() {
+        expect([session("default", running: false), session("work")], executable: herdr,
+               existing: true, session: "work")
+    }
+
+    func testNothingRunningKeepsTheIncludedHerdr() {
+        expect([session("default", running: false)], executable: herdr, existing: false, session: nil)
+    }
+
+    func testASessionThatCannotBeVerifiedIsIgnored() {
+        let blocked = session("default", error: "Permission denied")
+        expect([blocked], executable: herdr, existing: false, session: nil)
+        expect([blocked, session("work")], executable: herdr, existing: true, session: "work")
+        XCTAssertEqual(HerdrSetupSuggestion.running([blocked, session("work")]), ["work"])
+    }
+}
+
 private final class RuntimeLaunchBox: @unchecked Sendable {
+    var executable: URL?
     var server: FakeHerdrServer?
     var launches = 0
     var created = false

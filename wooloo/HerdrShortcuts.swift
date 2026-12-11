@@ -33,6 +33,8 @@ struct HerdrShortcutDefinition: Identifiable {
 /// What a shortcut or menu item asks wooloo to do, from Herdr's action names plus wooloo's own.
 enum HerdrCommand: Equatable {
     case help, settings, reloadConfig, switchSession, previousContext
+    /// The first-run setup again, to choose or repair this Mac's Herdr.
+    case setUpHerdr
     /// The Remote Access settings, which publish this Mac's SSH through a Cloudflare Tunnel.
     case remoteAccess
     /// Asks Sparkle for a newer wooloo release.
@@ -78,6 +80,7 @@ enum HerdrCommand: Equatable {
         case "settings": self = .settings
         case "reload_config": self = .reloadConfig
         case "switch_session": self = .switchSession
+        case "setup_herdr": self = .setUpHerdr
         case "previous_context": self = .previousContext
         case "remote_access": self = .remoteAccess
         case "check_for_updates": self = .checkForUpdates
