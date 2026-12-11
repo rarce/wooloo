@@ -218,6 +218,14 @@ final class HerdrDestinations: ObservableObject {
         persistWindow()
     }
 
+    /// Opens a connection's folded Spaces, for what the user does in it without choosing a connection
+    /// (focusing an agent's pane, cancelling a close). Remembered with the rest of the window.
+    func expand(_ store: HerdrStore) {
+        guard collapsedConnections.contains(store.contextID) else { return }
+        collapsedConnections.remove(store.contextID)
+        persistWindow()
+    }
+
     /// Whether a connection's Spaces are collapsed in this window; remembered with its other state.
     func setCollapsed(_ store: HerdrStore, _ collapsed: Bool) {
         let id = store.contextID
@@ -504,7 +512,7 @@ final class HerdrDestinations: ObservableObject {
     }
 
     func createSpace(on store: HerdrStore, cwd: String? = nil, label: String? = nil) {
-        guard stores.contains(where: { $0 === store }), store.destinationEnabled else { return }
+        guard stores.contains(where: { $0 === store }), store.destinationEnabled, !store.layoutLocked else { return }
         let intent = navigation
         let mayFollow = store.navigationContext
         let previousNavigation = mayFollow()

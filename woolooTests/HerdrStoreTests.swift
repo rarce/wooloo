@@ -2116,6 +2116,38 @@ final class HerdrStoreTests: XCTestCase {
         XCTAssertNil(try savedCollapsed(key, defaults: defaults))
     }
 
+    func testWhatTheUserDoesInAFoldedConnectionOpensIt() throws {
+        let suite = "connections-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let key = try collapsedRecord(["agents", "docs"], defaults: defaults)
+        let destinations = makeDestinations()
+        destinations.restoreWindow(key, defaults: defaults)
+        defer { destinations.stop() }
+        let agents = try XCTUnwrap(destinations.stores.first { $0.contextID == "agents" })
+        // Focusing an agent's pane, or cancelling a close, goes around `select`.
+        destinations.expand(agents)
+        XCTAssertEqual(destinations.collapsedConnections, ["docs"], "Only that connection opens")
+        XCTAssertEqual(try savedCollapsed(key, defaults: defaults), ["docs"])
+        destinations.expand(agents)
+        XCTAssertEqual(try savedCollapsed(key, defaults: defaults), ["docs"], "Nothing to open: nothing is saved again")
+    }
+
+    func testCancellingACloseOpensTheFoldedConnection() async {
+        await connect()
+        final class Opened { var count = 0 }
+        let opened = Opened()
+        var commands = ContentCommands(window: ContentWindowModel(), herdr: store, documents: WorkspaceDocumentStore(),
+                                       search: WorkspaceSearchModel(), explorerLocation: nil)
+        commands.effects.expandActiveConnection = { opened.count += 1 }
+        commands.window.closeTarget = .lastTab("w1", "w1")
+        commands.cancelClose()
+        XCTAssertEqual(opened.count, 1, "The Space it returns to is shown")
+        commands.window.closeTarget = .tab("w1:t1", "tab")
+        commands.cancelClose()
+        XCTAssertEqual(opened.count, 1, "Cancelling a tab's close goes nowhere")
+    }
+
     func testUnknownCollapsedConnectionsAreDroppedNotRefused() throws {
         let suite = "connections-\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))

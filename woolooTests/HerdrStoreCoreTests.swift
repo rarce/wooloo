@@ -908,6 +908,12 @@ final class HerdrStoreCoreTests: XCTestCase {
         XCTAssertFalse(store.canMoveWorkspace(CoreStructure.unfiledID, by: 1))
         XCTAssertFalse(availability.canMoveSpaceUp)
         XCTAssertFalse(availability.canMoveSpaceDown)
+        XCTAssertFalse(availability.hasFocusedDocument)
+        XCTAssertFalse(WoolooCommandItem.named("close_current_tab")!.isAvailable(availability),
+                       "⌘W has no terminal tab to close")
+        var withDocument = availability
+        withDocument.hasFocusedDocument = true
+        XCTAssertTrue(WoolooCommandItem.named("close_current_tab")!.isAvailable(withDocument), "but it still closes a document")
         XCTAssertTrue(WoolooCommandItem.named("close_pane")!.isAvailable(availability), "Closing a pane still works")
         for action in ["move_workspace_up", "move_workspace_down"] {
             var normal = availability
@@ -931,14 +937,17 @@ final class HerdrStoreCoreTests: XCTestCase {
         let guarded: [HerdrCommand] = [.newWorkspace, .newTab, .renameWorkspace, .closeWorkspace, .renameTab, .closeTab,
                                        .splitPane("right"), .splitPane("down"), .moveWorkspace(1), .moveWorkspace(-1)]
         for command in guarded { XCTAssertTrue(command.changesLayout, "\(command)") }
-        let before = core.lock.withLock { core.calls.count }
+        // Only what changes the core: background reads and polling go on regardless.
+        let writes: Set<String> = ["doc.set", "terminal.run", "terminal.kill", "terminal.label", "terminal.keep"]
+        func writeCount() -> Int { core.lock.withLock { core.calls.filter { writes.contains($0.method) }.count } }
+        let before = writeCount()
         for command in guarded { commands.perform(command) }
         commands.perform(.closeCurrentTab)
         commands.requestRenameTab(tab)
         commands.requestCloseTab(tab)
         XCTAssertEqual(beeps.count, guarded.count + 3, "Each one is refused out loud")
         try await Task.sleep(for: .milliseconds(100))
-        XCTAssertEqual(core.lock.withLock { core.calls.count }, before, "Nothing reached the core")
+        XCTAssertEqual(writeCount(), before, "Nothing was written to the core")
         XCTAssertNil(commands.window.renameTarget)
         XCTAssertNil(commands.window.closeTarget)
         XCTAssertFalse(HerdrCommand.closePane.changesLayout, "Closing a pane still works")

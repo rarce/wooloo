@@ -174,6 +174,8 @@ struct ContentCommandEffects {
     var reveal: (String) -> Void = { AppActions.reveal($0) }
     var beep: () -> Void = { NSSound.beep() }
     /// Says something to VoiceOver.
+    /// Opens the Spaces of the connection in front, if folded, as choosing a Space there would.
+    var expandActiveConnection: @MainActor () -> Void = {}
     var announce: @MainActor (String) -> Void = { AccessibilityNotification.Announcement($0).post() }
     /// Takes the keyboard from the window's terminal, returning that terminal. `ContentView`
     /// passes its own window: the command may run while another window is key.
@@ -227,7 +229,8 @@ struct ContentCommands {
                                          hasFinishedAgent: !waitingAgents.readyToReview.isEmpty,
                                          canMoveSpaceUp: herdr.selectedWorkspaceID.map { herdr.canMoveWorkspace($0, by: -1) } ?? false,
                                          canMoveSpaceDown: herdr.selectedWorkspaceID.map { herdr.canMoveWorkspace($0, by: 1) } ?? false,
-                                         layoutLocked: herdr.layoutLocked)
+                                         layoutLocked: herdr.layoutLocked,
+                                         hasFocusedDocument: focusedDocumentID != nil)
     }
 
     /// Every agent of this connection, whatever the sidebar's filters show: a request elsewhere
@@ -673,6 +676,7 @@ struct ContentCommands {
         if let captured = window.closeConnection, captured.validStore !== herdr { return }
         if case .lastTab(let id, _) = window.closeTarget,
            herdr.session?.spaces.contains(where: { $0.id == id }) == true {
+            effects.expandActiveConnection()
             herdr.select(workspaceID: id)
             showTerminal()
         }

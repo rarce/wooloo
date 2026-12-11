@@ -469,13 +469,16 @@ private struct DestinationContentView: View {
                                      },
                                      onNewTab: { [contextID = herdr.contextID] cwd in
                                          guard destinations.active === herdr, herdr.contextID == contextID else { return }
+                                         guard !herdr.layoutLocked else { return commands.effects.beep() }
                                          herdr.createTab(cwd: cwd) { transitionToTerminal() }
                                      },
                                      onNewSpace: { [contextID = herdr.contextID] cwd, label in
                                          guard destinations.active === herdr, herdr.contextID == contextID else { return }
+                                         guard !herdr.layoutLocked else { return commands.effects.beep() }
                                          destinations.createSpace(on: herdr, cwd: cwd,
                                                                   label: herdr.namesOpenedSpaces ? label : nil)
                                      },
+                                     layoutLocked: herdr.layoutLocked,
                                      onFindInFolder: { location, path in
                                          guard canOpen(at: location) else { return }
                                          search.setLocation(location)
@@ -1646,6 +1649,7 @@ private struct DestinationContentView: View {
                         }, previousContext: { destinations.goBack() },
                         focusAgent: { focusAgent($0) },
                         createWorkspace: { destinations.createSpace(on: herdr) },
+                        expandActiveConnection: { destinations.expand(herdr) },
                         isCurrentDestination: { [contextID = herdr.contextID] in
                             destinations.canAccessActiveDestination && destinations.active === herdr && herdr.contextID == contextID
                         }, releaseTerminalKeyboard: {
@@ -2114,6 +2118,7 @@ private struct DestinationContentView: View {
 
     @discardableResult private func focusPane(_ paneID: String) -> Bool {
         guard herdr.isConnected, let pane = herdr.session?.panes.first(where: { $0.id == paneID }) else { return false }
+        destinations.expand(herdr)
         herdr.select(workspaceID: pane.spaceID, tabID: pane.tabID, paneID: pane.id)
         transitionToTerminal()
         notifier.acknowledge(paneID: paneID, contextID: herdr.contextID)

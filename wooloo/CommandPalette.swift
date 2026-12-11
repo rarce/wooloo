@@ -31,6 +31,8 @@ struct WoolooCommandAvailability: Equatable {
     var canMoveSpaceDown = false
     /// herdr-core's layout can't be read, so wooloo changes no Space or tab.
     var layoutLocked = false
+    /// A document or Search tab has the main panel, which Close Tab closes rather than a terminal tab.
+    var hasFocusedDocument = false
 }
 
 /// Actions of the open file's editor that the command palette offers. The document view runs
@@ -246,6 +248,8 @@ struct WoolooCommandItem: Identifiable, Equatable {
         if availability.hasReadOnlyDocument,
            action == EditorCommand.save.rawValue || action == EditorCommand.findAndReplace.rawValue { return false }
         if availability.layoutLocked, Self.changesLayout.contains(action) { return false }
+        // With a locked layout, ⌘W has no terminal tab to close: only a document.
+        if availability.layoutLocked, action == "close_current_tab", !availability.hasFocusedDocument { return false }
         switch requirement {
         case .window: return true
         case .connected: return availability.isConnected

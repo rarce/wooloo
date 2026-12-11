@@ -13,6 +13,8 @@ struct WorkspaceBrowserView: View {
     let onOpenDiff: (_ location: WorkspaceFileLocation, _ path: String, _ preview: Bool) -> Void
     let onNewTab: (String) -> Void
     let onNewSpace: (String, String) -> Void
+    /// A herdr-core layout wooloo can't read takes no new tab or Space.
+    var layoutLocked = false
     let onFindInFolder: (WorkspaceFileLocation, String) -> Void
     /// Opens a worktree checkout's Space, given the repository's main checkout.
     let onOpenWorktree: (_ path: String, _ repository: String?) -> Void
@@ -183,6 +185,7 @@ struct WorkspaceBrowserView: View {
         WorkspaceRepositoryView(location: location, refreshVersion: model.refreshVersion,
                                 onChange: { loadListing() },
                                 onNewSpace: onNewSpace,
+                                layoutLocked: layoutLocked,
                                 onOpenCommitFile: onOpenCommitFile,
                                 historyPath: $historyPath,
                                 model: repositoryModel,
@@ -517,6 +520,7 @@ struct WorkspaceBrowserView: View {
             Divider()
         }
         Button("Open in New Tab", systemImage: "terminal") { onNewTab(location.root) }
+            .disabled(layoutLocked).help(layoutLocked ? CoreLayoutRefusal.unreadable.errorDescription ?? "" : "")
         Divider()
         Button(model.undoName(at: location).map { "Undo \($0)" } ?? "Undo", systemImage: "arrow.uturn.backward") {
             model.undo(at: location)
@@ -728,6 +732,7 @@ struct WorkspaceBrowserView: View {
                         Button("Open in New Tab", systemImage: "terminal") {
                             onNewTab(location.absolutePath(node.path))
                         }
+                        .disabled(layoutLocked).help(layoutLocked ? CoreLayoutRefusal.unreadable.errorDescription ?? "" : "")
                     }
                 } else {
                     Button("Open", systemImage: "doc.text") {
@@ -879,6 +884,7 @@ struct WorkspaceBrowserView: View {
             Divider()
         }
         Button("Open in New Tab", systemImage: "terminal") { onNewTab(location.absolutePath(folder)) }
+            .disabled(layoutLocked).help(layoutLocked ? CoreLayoutRefusal.unreadable.errorDescription ?? "" : "")
         Divider()
         Button("Cut", systemImage: "scissors") { model.copyItems([node.path], in: location, cut: true) }
             .keyboardShortcut(ExplorerFileCommand.cut.shortcut)
