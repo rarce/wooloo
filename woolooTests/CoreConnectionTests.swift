@@ -925,6 +925,68 @@ final class CoreConnectionTests: XCTestCase {
         XCTAssertEqual(spaces.first?.tabs.map(\.id), ["tb1", added])
     }
 
+    private func sharedLayout(_ children: [[String: Any]], _ more: [String: Any] = [:]) -> [String: Any] {
+        let root = more.merging(["id": "tb1", "type": "row", "children": children]) { $1 }
+        return ["spaces": [["id": "s1", "name": "a", "folder": "/src/a", "tabs": [["id": "tb1", "root": root]]]]]
+    }
+
+    func testUndecodableHerdrAppIsNeverOverwritten() throws {
+        for document in ["no", ["spaces": "no"], ["spaces": NSNull()]] as [Any] {
+            let core = FakeCore()
+            core.terminals = [CoreTerminal(address: "t1", cwd: "/src/a")]
+            core.documents[HerdrAppStructure.documentName] = (document, 3)
+            let backend = backend(core, layoutStore: .shared)
+            XCTAssertEqual(try backend.snapshot().tabs.map(\.tabID), ["tab-t1"], "Terminals are still shown")
+
+            let changes: [() throws -> Void] = [
+                { _ = try backend.create(.space(sourceSpaceID: nil, cwd: "/src/a", label: nil)) },
+                { _ = try backend.create(.tab(spaceID: CoreStructure.unfiledID, cwd: nil)) },
+                { try backend.perform(.splitPane(spaceID: CoreStructure.unfiledID, paneID: "t1", direction: "right")) },
+                { try backend.perform(.renameTab(tabID: "tab-t1", label: "x")) },
+                { try backend.perform(.closeTab(tabID: "tab-t1")) },
+                { _ = try backend.moveTab("tab-t1", toSpace: nil, lastTabWasChecked: true, checkpoint: {}) },
+            ]
+            for change in changes {
+                XCTAssertThrowsError(try change()) { XCTAssertEqual($0 as? CoreLayoutRefusal, .unreadable) }
+            }
+            XCTAssertTrue(core.callsTo("doc.set").isEmpty)
+            XCTAssertTrue(core.callsTo("terminal.run").isEmpty, "No shell starts that no layout could hold")
+            XCTAssertTrue(core.callsTo("terminal.kill").isEmpty)
+        }
+    }
+
+    func testSharedModeSplitsAndResizesBesideAModPane() throws {
+        let core = FakeCore()
+        core.terminals = [CoreTerminal(address: "t1", cwd: "/src/a")]
+        let mod: [String: Any] = ["id": "p9", "type": "block", "content": ["mod": "markdown", "props": ["path": "/n.md"]]]
+        core.documents[HerdrAppStructure.documentName] =
+            (sharedLayout([["id": "p1", "type": "block", "content": ["terminal": "t1"]], mod]), 1)
+        let backend = backend(core, layoutStore: .shared)
+        try backend.perform(.splitPane(spaceID: "s1", paneID: "t1", direction: "right"))
+        try backend.setSplitRatio(tabID: "tb1", path: [], ratio: 0.3)
+
+        let written = try XCTUnwrap(core.documents[HerdrAppStructure.documentName]?.value as? [String: Any])
+        let tab = try XCTUnwrap(((written["spaces"] as? [[String: Any]])?.first?["tabs"] as? [[String: Any]])?.first)
+        let children = try XCTUnwrap((tab["root"] as? [String: Any])?["children"] as? [[String: Any]])
+        XCTAssertEqual(children.last.map { $0 as NSDictionary }, mod as NSDictionary)
+        XCTAssertEqual(HerdrAppStructure.spaces(in: written, live: ["t1", "t2"], idPrefix: "").first?.tabs.first?.root,
+                       .split(.right, ratio: 0.3, first: .terminal("t1"), second: .terminal("t2")))
+    }
+
+    func testARefusedSplitClosesTheShellItStarted() throws {
+        let core = FakeCore()
+        core.terminals = [CoreTerminal(address: "t1", cwd: "/src/a"), CoreTerminal(address: "t2", cwd: "/src/a")]
+        core.documents[HerdrAppStructure.documentName] =
+            (sharedLayout([["id": "p1", "type": "block", "content": ["terminal": "t1"]]],
+                          ["floating": [["id": "p2", "content": ["terminal": "t2"]]]]), 1)
+        let backend = backend(core, layoutStore: .shared)
+        XCTAssertThrowsError(try backend.perform(.splitPane(spaceID: "s1", paneID: "t2", direction: "right"))) {
+            XCTAssertEqual($0 as? CoreLayoutRefusal, .floating)
+        }
+        XCTAssertEqual(core.callsTo("terminal.kill").compactMap { $0.params["terminal"] as? String }, ["t3"])
+        XCTAssertTrue(core.callsTo("doc.set").isEmpty)
+    }
+
     func testHerdrCoreLayoutStoreSettingDefaultsToSharedAndPersistsChoice() {
         let defaults = UserDefaults.standard
         let saved = defaults.object(forKey: HerdrCoreSupport.layoutStoreKey)

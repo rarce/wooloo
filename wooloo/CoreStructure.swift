@@ -443,6 +443,21 @@ enum CoreLayout {
     }
 }
 
+/// A change wooloo will not make, because the `herdr-app` document could not take it without
+/// losing something of the app's.
+struct CoreLayoutRefusal: LocalizedError, Equatable {
+    let errorDescription: String?
+
+    static let unreadable = CoreLayoutRefusal(
+        errorDescription: "This machine’s Space layout can’t be read, so wooloo won’t change it.")
+    static let floating = CoreLayoutRefusal(
+        errorDescription: "This pane floats over its tab in the Herdr app, so wooloo can’t split or resize it.")
+    static let fixedSize = CoreLayoutRefusal(
+        errorDescription: "The Herdr app gave this pane a fixed size, so wooloo can’t resize it.")
+    static let unsupported = CoreLayoutRefusal(
+        errorDescription: "wooloo can’t make this change without losing part of the Herdr app’s layout.")
+}
+
 /// The official app's Spaces and tabs, read from (and in shared mode written to) its `herdr-app`
 /// document in the core (docs/proposals/herdr-core-backend.md, Phase 6). Unknown node kinds and
 /// fields are skipped when reading and preserved on write, and only live terminals of this core
@@ -467,6 +482,19 @@ enum HerdrAppStructure {
         return (name ?? fallback, folder, name == nil)
     }
 
+    /// Whether the document may be changed: none yet, or an object whose `spaces`, if it has
+    /// them, are a list. The app does not write over what it cannot read, and neither does wooloo.
+    static func isReadable(_ document: Any?) -> Bool {
+        guard let document, !(document is NSNull) else { return true }
+        guard let object = document as? [String: Any] else { return false }
+        return object["spaces"].map { $0 is [Any] } ?? true
+    }
+
+    /// A tab's stored name as wooloo shows it; nil for an automatic one.
+    private static func tabName(in tab: [String: Any]) -> String? {
+        (tab["name"] as? String).flatMap { $0.isEmpty || $0.count > 512 ? nil : $0 }
+    }
+
     static func spaces(in document: Any?, live: Set<String>, idPrefix: String = HerdrAppStructure.idPrefix) -> [CoreStructure.Space] {
         guard let object = document as? [String: Any], let entries = object["spaces"] as? [Any] else { return [] }
         var used = Set<String>(), ids = Set<String>(), seenTabIDs = Set<String>(), result: [CoreStructure.Space] = []
@@ -480,8 +508,7 @@ enum HerdrAppStructure {
                 let fullTabID = idPrefix.isEmpty ? tabID : (id + ":" + tabID)
                 guard seenTabIDs.insert(fullTabID).inserted,
                       let root = node(tab["root"], live: live, used: &used, depth: 0) else { return nil }
-                let name = (tab["name"] as? String).flatMap { $0.isEmpty || $0.count > 512 ? nil : $0 }
-                return CoreStructure.Tab(id: fullTabID, name: name, root: root)
+                return CoreStructure.Tab(id: fullTabID, name: tabName(in: tab), root: root)
             }
             guard !mapped.isEmpty else { continue }
             let info = spaceMetadata(in: space)
@@ -516,8 +543,13 @@ enum HerdrAppStructure {
                     && !claimedCrewTerminals.contains(address)
             }
         }
+        // A Space the app already had and this change emptied stays: `encode` removes it unless
+        // it holds tabs wooloo does not show.
         let crewOwners = Set(structure.crewSpaces.values)
-        structure.spaces.removeAll { $0.tabs.isEmpty && $0.id != CoreStructure.unfiledID && !crewOwners.contains($0.id) }
+        let shown = Set(visibleBefore.map(\.id))
+        structure.spaces.removeAll {
+            $0.tabs.isEmpty && $0.id != CoreStructure.unfiledID && !crewOwners.contains($0.id) && !shown.contains($0.id)
+        }
     }
 
     /// Drops an untouched `Unfiled` Space before writing `herdr-app` so loose terminals not yet
@@ -543,8 +575,12 @@ enum HerdrAppStructure {
     }
 
     /// Encodes `structure` into `herdr-app` format over `previous`, preserving unknown fields,
-    /// untouched tab roots, and non-local/non-terminal entries from `previous`.
-    static func encode(_ structure: CoreStructure, over previous: Any?, visibleBefore: [CoreStructure.Space]) -> [String: Any] {
+    /// untouched tab roots, stored names that did not change, and non-local/non-terminal entries
+    /// from `previous`. Throws `CoreLayoutRefusal` rather than write over or drop what it cannot
+    /// keep.
+    static func encode(_ structure: CoreStructure, over previous: Any?,
+                       visibleBefore: [CoreStructure.Space]) throws -> [String: Any] {
+        guard isReadable(previous) else { throw CoreLayoutRefusal.unreadable }
         var object = (previous as? [String: Any]) ?? [:]
         let previousSpaces = (object["spaces"] as? [Any]) ?? []
         var previousSpacesByID: [String: [String: Any]] = [:]
@@ -572,35 +608,71 @@ enum HerdrAppStructure {
             }
         }
 
+        let placed = structure.terminals
+        let placedTabs = Set(structure.spaces.flatMap { $0.tabs.map(\.id) })
+        // A tab wooloo showed that is gone because its panes moved elsewhere keeps what wooloo
+        // does not show, such as a mod pane. A closed tab goes whole, as in the app.
+        func keepingLeftovers(_ tabs: [Any]) -> (tabs: [Any], kept: Set<String>) {
+            var kept = Set<String>()
+            let result = tabs.map { entry -> Any in
+                guard var tab = entry as? [String: Any], let id = tab["id"] as? String, !placedTabs.contains(id),
+                      let shown = visibleBeforeTabsByID[id], !placed.isDisjoint(with: shown.root.terminals),
+                      let root = tab["root"] as? [String: Any] else { return entry }
+                let gone = Set(terminals(in: root).filter {
+                    shown.root.terminals.contains($0) || (!placed.contains($0) && !$0.contains("/"))
+                })
+                let rest = removing(gone, fromRoot: root, tabID: id)
+                guard holdsContent(rest) else { return entry }
+                tab["root"] = rest
+                kept.insert(id)
+                return tab
+            }
+            return (result, kept)
+        }
+
         var encodedSpaces: [[String: Any]] = []
         for space in structure.spaces {
             var spaceObj = previousSpacesByID[space.id] ?? [:]
             spaceObj["id"] = space.id
-            spaceObj["name"] = space.automaticName ? "" : space.name
+            // Written only when it changed: a stored name wooloo reads as automatic, such as an
+            // overlong one, stays as it is.
+            let stored = previousSpacesByID[space.id].map { spaceMetadata(in: $0) }
+            if stored.map({ $0.automaticName != space.automaticName || (!space.automaticName && $0.name != space.name) }) ?? true {
+                spaceObj["name"] = space.automaticName ? "" : space.name
+            }
             if let folder = space.folder {
                 spaceObj["folder"] = folder
             }
 
             let prevTabs = (previousSpacesByID[space.id]?["tabs"] as? [Any]) ?? []
-            let encodedTabs: [[String: Any]] = space.tabs.map { tab in
+            let encodedTabs: [[String: Any]] = try space.tabs.map { tab in
                 var tabObj = previousTabsByID[tab.id] ?? [:]
                 tabObj["id"] = tab.id
-                tabObj["name"] = tab.name ?? ""
+                if previousTabsByID[tab.id].map({ tabName(in: $0) != tab.name }) ?? true {
+                    tabObj["name"] = tab.name ?? ""
+                }
                 if let prevTab = previousTabsByID[tab.id],
                    let prevRoot = prevTab["root"],
                    let beforeTab = visibleBeforeTabsByID[tab.id],
                    beforeTab.root == tab.root {
                     tabObj["root"] = prevRoot
+                } else if let prevRoot = previousTabsByID[tab.id]?["root"] as? [String: Any] {
+                    if let beforeTab = visibleBeforeTabsByID[tab.id] {
+                        tabObj["root"] = try editing(prevRoot, tabID: tab.id, from: beforeTab.root, to: tab.root,
+                                                     placed: placed, paneBlocks: paneBlocksByTerminal)
+                    } else {
+                        guard !holdsContent(prevRoot) else { throw CoreLayoutRefusal.unsupported }
+                        tabObj["root"] = encodeRoot(tab.root, tabID: tab.id, paneBlocks: paneBlocksByTerminal)
+                    }
                 } else {
-                    tabObj["root"] = encodeRoot(tab.root, tabID: tab.id,
-                                                previousRoot: previousTabsByID[tab.id]?["root"],
-                                                paneBlocks: paneBlocksByTerminal)
+                    tabObj["root"] = encodeRoot(tab.root, tabID: tab.id, paneBlocks: paneBlocksByTerminal)
                 }
                 return tabObj
             }
             let beforeTabs = visibleBeforeByID[space.id]?.tabs ?? []
-            let managedTabIDs = Set(beforeTabs.map(\.id)).union(space.tabs.map(\.id))
-            let mergedTabs = mergePreservedSlots(previous: prevTabs, encoded: encodedTabs, managedIDs: managedTabIDs)
+            let leftovers = keepingLeftovers(prevTabs)
+            let managedTabIDs = Set(beforeTabs.map(\.id)).union(space.tabs.map(\.id)).subtracting(leftovers.kept)
+            let mergedTabs = mergePreservedSlots(previous: leftovers.tabs, encoded: encodedTabs, managedIDs: managedTabIDs)
             if mergedTabs.isEmpty && !structure.crewSpaces.values.contains(space.id) {
                 continue
             }
@@ -608,8 +680,22 @@ enum HerdrAppStructure {
             encodedSpaces.append(spaceObj)
         }
 
-        let managedSpaceIDs = Set(visibleBefore.map(\.id)).union(structure.spaces.map(\.id))
-        object["spaces"] = mergePreservedSlots(previous: previousSpaces, encoded: encodedSpaces, managedIDs: managedSpaceIDs)
+        // The same for a Space gone from the arrangement because its last panes moved elsewhere.
+        var managedSpaceIDs = Set(visibleBefore.map(\.id)).union(structure.spaces.map(\.id))
+        let remaining = Set(structure.spaces.map(\.id))
+        let previousEntries = previousSpaces.map { entry -> Any in
+            guard var space = entry as? [String: Any], let id = space["id"] as? String, !remaining.contains(id),
+                  let shown = visibleBeforeByID[id],
+                  !placed.isDisjoint(with: shown.tabs.flatMap(\.root.terminals)) else { return entry }
+            let leftovers = keepingLeftovers(space["tabs"] as? [Any] ?? [])
+            let gone = Set(shown.tabs.map(\.id)).subtracting(leftovers.kept)
+            let tabs = leftovers.tabs.filter { (($0 as? [String: Any])?["id"] as? String).map { !gone.contains($0) } ?? true }
+            guard !tabs.isEmpty else { return entry }
+            space["tabs"] = tabs
+            managedSpaceIDs.remove(id)
+            return space
+        }
+        object["spaces"] = mergePreservedSlots(previous: previousEntries, encoded: encodedSpaces, managedIDs: managedSpaceIDs)
         return object
     }
 
@@ -633,45 +719,38 @@ enum HerdrAppStructure {
         return result
     }
 
+    /// The block of each terminal's pane, to put a moved pane back with everything it had. What
+    /// floats over a block stays where it was.
     private static func collectPaneBlocks(in root: Any?, into result: inout [String: [String: Any]]) {
         guard let object = root as? [String: Any] else { return }
-        if object["type"] as? String == "block",
-           let terminal = (object["content"] as? [String: Any])?["terminal"] as? String {
-            result[terminal] = object
+        if object["type"] as? String == "block", let terminal = address(of: object) {
+            var block = object
+            block["floating"] = nil
+            result[terminal] = block
         }
         if let children = object["children"] as? [Any] {
             for child in children { collectPaneBlocks(in: child, into: &result) }
         }
+        for case let float as [String: Any] in object["floating"] as? [Any] ?? [] {
+            guard let terminal = address(of: float), result[terminal] == nil, let content = float["content"] else { continue }
+            var block: [String: Any] = ["type": "block", "content": content]
+            block["id"] = float["id"]
+            result[terminal] = block
+        }
     }
 
-    private static func encodeRoot(_ node: CoreStructure.Node, tabID: String, previousRoot: Any?,
+    /// A tab's root with no earlier one to keep.
+    private static func encodeRoot(_ node: CoreStructure.Node, tabID: String,
                                    paneBlocks: [String: [String: Any]]) -> [String: Any] {
-        var root: [String: Any]
         switch node {
         case .terminal(let address):
-            root = [
-                "id": tabID,
-                "type": "row",
-                "children": [encodeBlock(address, weight: nil, paneBlocks: paneBlocks)],
-            ]
+            return ["id": tabID, "type": "row", "children": [encodeBlock(address, weight: nil, paneBlocks: paneBlocks)]]
         case let .split(direction, ratio, first, second):
-            root = [
-                "id": tabID,
-                "type": direction == .right ? "row" : "column",
-                "children": [
-                    encodeChild(first, weight: ratio, paneBlocks: paneBlocks),
-                    encodeChild(second, weight: 1.0 - ratio, paneBlocks: paneBlocks),
-                ],
-            ]
+            return ["id": tabID, "type": containerType(direction), "children": [
+                encodeChild(first, weight: ratio, paneBlocks: paneBlocks),
+                encodeChild(second, weight: 1.0 - ratio, paneBlocks: paneBlocks),
+            ]]
         }
-        if let existing = previousRoot as? [String: Any], let floating = existing["floating"] as? [Any] {
-            let keptFloating = floating.filter { entry in
-                guard let dict = entry as? [String: Any] else { return false }
-                return (dict["content"] as? [String: Any])?["terminal"] == nil
-            }
-            if !keptFloating.isEmpty { root["floating"] = keptFloating }
-        }
-        return root
     }
 
     private static func encodeChild(_ node: CoreStructure.Node, weight: Double,
@@ -682,7 +761,7 @@ enum HerdrAppStructure {
         case let .split(direction, ratio, first, second):
             return [
                 "id": newNodeID(),
-                "type": direction == .right ? "row" : "column",
+                "type": containerType(direction),
                 "size": ["weight": weight],
                 "children": [
                     encodeChild(first, weight: ratio, paneBlocks: paneBlocks),
@@ -703,7 +782,9 @@ enum HerdrAppStructure {
         content["terminal"] = address
         block["content"] = content
         if let weight {
+            // A pane put in a new place takes its share there, as in the app.
             var size = (block["size"] as? [String: Any]) ?? [:]
+            size["px"] = nil
             size["weight"] = weight
             block["size"] = size
         } else if var size = block["size"] as? [String: Any] {
@@ -711,6 +792,279 @@ enum HerdrAppStructure {
             block["size"] = size.isEmpty ? nil : size
         }
         return block
+    }
+
+    // MARK: Editing a tab's tree
+
+    /// The app's tree for a tab wooloo showed as `before` and now arranges as `after`, made by
+    /// editing `root` rather than rebuilding it, so that what wooloo does not model stays: mod
+    /// panes, stacks, floating blocks, fixed sizes and unknown fields.
+    private static func editing(_ root: [String: Any], tabID: String, from before: CoreStructure.Node,
+                                to after: CoreStructure.Node, placed: Set<String>,
+                                paneBlocks: [String: [String: Any]]) throws -> [String: Any] {
+        let old = Set(before.terminals), new = Set(after.terminals)
+        // At most one pane moves within its tab in one change: it ends up beside a single pane,
+        // and without it both arrangements of the panes that stayed are the same.
+        func rest(_ tree: CoreStructure.Node, without moved: String?) -> CoreStructure.Node? {
+            tree.filtered { old.contains($0) && new.contains($0) && $0 != moved }
+        }
+        var moved: String?
+        if !sameShape(rest(before, without: nil), rest(after, without: nil)) {
+            moved = after.terminals.first {
+                old.contains($0) && placement(of: $0, in: after) != nil
+                    && sameShape(rest(before, without: $0), rest(after, without: $0))
+            }
+            guard moved != nil else { throw CoreLayoutRefusal.unsupported }
+        }
+
+        // Panes that left this tab, and panes of this core's terminals that are gone.
+        let gone = Set(terminals(in: root).filter {
+            $0 == moved || (!new.contains($0) && (old.contains($0) || (!placed.contains($0) && !$0.contains("/"))))
+        })
+        var result = removing(gone, fromRoot: root, tabID: tabID)
+
+        var waiting: [String] = []
+        for terminal in after.terminals where (!old.contains(terminal) || terminal == moved) && !waiting.contains(terminal) {
+            waiting.append(terminal)
+        }
+        while !waiting.isEmpty {
+            // A pane goes in beside one that is already there.
+            guard let index = waiting.firstIndex(where: {
+                placement(of: $0, in: after).map { !waiting.contains($0.sibling) } == true
+            }), let place = placement(of: waiting[index], in: after) else { throw CoreLayoutRefusal.unsupported }
+            let block = encodeBlock(waiting.remove(at: index), weight: place.newFirst ? place.ratio : 1 - place.ratio,
+                                    paneBlocks: paneBlocks)
+            result = try inserting(block, at: place, into: result, tabID: tabID)
+        }
+
+        if sameShape(before, after) {
+            for change in ratioChanges(from: before, to: after) {
+                result = try resizing(result, change)
+            }
+        }
+        return result
+    }
+
+    private static func containerType(_ direction: CoreStructure.Direction) -> String {
+        direction == .right ? "row" : "column"
+    }
+
+    private static func address(of node: Any) -> String? {
+        ((node as? [String: Any])?["content"] as? [String: Any])?["terminal"] as? String
+    }
+
+    /// Every terminal with a pane in `node`, floating ones too.
+    private static func terminals(in node: Any) -> [String] {
+        guard let object = node as? [String: Any] else { return [] }
+        var result: [String] = []
+        if let own = address(of: object) { result.append(own) }
+        for child in object["children"] as? [Any] ?? [] { result += terminals(in: child) }
+        result += (object["floating"] as? [Any] ?? []).compactMap { address(of: $0) }
+        return result
+    }
+
+    private static func hasFixedSize(_ node: [String: Any]) -> Bool {
+        (node["size"] as? [String: Any])?["px"] != nil
+    }
+
+    /// A row or column with nothing of its own: only what places its children.
+    private static func isPlain(_ node: [String: Any]) -> Bool {
+        ["row", "column"].contains(node["type"] as? String ?? "")
+            && Set(node.keys).isSubset(of: ["id", "type", "children", "size"])
+    }
+
+    /// Whether anything is left to show: a block, a floating one, or a node wooloo does not know.
+    private static func holdsContent(_ node: [String: Any]) -> Bool {
+        let type = node["type"] as? String
+        if type == "block" || (node["floating"] as? [Any])?.isEmpty == false { return true }
+        if let children = node["children"] as? [Any] {
+            return children.contains { ($0 as? [String: Any]).map(holdsContent) ?? true }
+        }
+        return !["row", "column", "stack"].contains(type ?? "")
+    }
+
+    private static func removing(_ gone: Set<String>, fromRoot root: [String: Any], tabID: String) -> [String: Any] {
+        guard root["type"] as? String == "block", address(of: root).map(gone.contains) == true else {
+            return removing(gone, from: root)
+        }
+        var empty: [String: Any] = ["id": tabID, "type": "row", "children": [Any]()]
+        empty["floating"] = removing(gone, from: root)["floating"]
+        return empty
+    }
+
+    /// `node` without the panes of `gone`, and without the rows and columns that then hold
+    /// nothing, or one child, unless they have something of their own.
+    private static func removing(_ gone: Set<String>, from node: [String: Any]) -> [String: Any] {
+        var node = node
+        var floating = node["floating"] as? [Any] ?? []
+        let floats = floating.count
+        floating.removeAll { address(of: $0).map(gone.contains) == true }
+        var floatingChanged = floating.count != floats
+        if let children = node["children"] as? [Any] {
+            // A stack's children are its tabs: they stay what they are.
+            let isStack = node["type"] as? String == "stack"
+            var result: [Any] = []
+            for child in children {
+                guard let object = child as? [String: Any] else {
+                    result.append(child)
+                    continue
+                }
+                let pruned = removing(gone, from: object)
+                if object["type"] as? String == "block", address(of: object).map(gone.contains) == true {
+                    // What floated over the pane now floats over its container.
+                    let over = pruned["floating"] as? [Any] ?? []
+                    floating += over
+                    floatingChanged = floatingChanged || !over.isEmpty
+                    continue
+                }
+                if !isStack, isPlain(pruned), !(pruned as NSDictionary).isEqual(to: object),
+                   let kids = pruned["children"] as? [Any] {
+                    if kids.isEmpty { continue }
+                    if kids.count == 1, var only = kids[0] as? [String: Any], !hasFixedSize(only) {
+                        only["size"] = pruned["size"]
+                        result.append(only)
+                        continue
+                    }
+                }
+                result.append(pruned)
+            }
+            node["children"] = result
+            let ids = result.map { ($0 as? [String: Any])?["id"] as? String }
+            if isStack, let active = node["active"] as? String, !ids.contains(active),
+               let index = children.firstIndex(where: { ($0 as? [String: Any])?["id"] as? String == active }),
+               !ids.isEmpty {
+                node["active"] = ids[min(index, ids.count - 1)]
+            }
+        }
+        if floatingChanged { node["floating"] = floating.isEmpty ? nil : floating }
+        return node
+    }
+
+    private struct Placement {
+        let sibling: String
+        let direction: CoreStructure.Direction
+        /// The first side's share.
+        let ratio: Double
+        let newFirst: Bool
+    }
+
+    /// The split of `tree` that puts `terminal` beside a single other pane.
+    private static func placement(of terminal: String, in tree: CoreStructure.Node) -> Placement? {
+        guard case let .split(direction, ratio, first, second) = tree else { return nil }
+        if first == .terminal(terminal), case .terminal(let sibling) = second {
+            return Placement(sibling: sibling, direction: direction, ratio: ratio, newFirst: true)
+        }
+        if second == .terminal(terminal), case .terminal(let sibling) = first {
+            return Placement(sibling: sibling, direction: direction, ratio: ratio, newFirst: false)
+        }
+        return placement(of: terminal, in: first) ?? placement(of: terminal, in: second)
+    }
+
+    /// Splits the sibling's pane: a row or column takes its place, and its size there.
+    private static func inserting(_ block: [String: Any], at place: Placement, into root: [String: Any],
+                                  tabID: String) throws -> [String: Any] {
+        func pair(_ pane: [String: Any]) -> [Any] {
+            var pane = pane
+            pane["size"] = ["weight": place.newFirst ? 1 - place.ratio : place.ratio]
+            return place.newFirst ? [block, pane] : [pane, block]
+        }
+        func split(_ node: [String: Any]) -> [String: Any]? {
+            guard var children = node["children"] as? [Any] else { return nil }
+            var node = node
+            for (index, child) in children.enumerated() {
+                guard let object = child as? [String: Any] else { continue }
+                if object["type"] as? String == "block", address(of: object) == place.sibling {
+                    // A row or column holding only this pane turns the new way itself.
+                    if children.count == 1, ["row", "column"].contains(node["type"] as? String ?? ""),
+                       !hasFixedSize(object) {
+                        node["type"] = containerType(place.direction)
+                        node["children"] = pair(object)
+                    } else {
+                        var container: [String: Any] = ["id": newNodeID(), "type": containerType(place.direction),
+                                                        "children": pair(object)]
+                        container["size"] = object["size"]
+                        children[index] = container
+                        node["children"] = children
+                    }
+                    return node
+                }
+                if let found = split(object) {
+                    children[index] = found
+                    node["children"] = children
+                    return node
+                }
+            }
+            return nil
+        }
+        if root["type"] as? String == "block", address(of: root) == place.sibling {
+            var pane = root
+            // The tab's id goes to the new root, so a root that was the pane itself takes another.
+            if (pane["id"] as? String).map({ $0.isEmpty || $0 == tabID }) ?? true { pane["id"] = newPaneID() }
+            return ["id": tabID, "type": containerType(place.direction), "children": pair(pane)]
+        }
+        if let result = split(root) { return result }
+        throw terminals(in: root).contains(place.sibling) ? CoreLayoutRefusal.floating : CoreLayoutRefusal.unsupported
+    }
+
+    private struct RatioChange {
+        let first: Set<String>
+        let second: Set<String>
+        let ratio: Double
+    }
+
+    private static func sameShape(_ a: CoreStructure.Node?, _ b: CoreStructure.Node?) -> Bool {
+        switch (a, b) {
+        case (nil, nil): return true
+        case let (.terminal(x)?, .terminal(y)?): return x == y
+        case let (.split(d, _, a1, a2)?, .split(e, _, b1, b2)?):
+            return d == e && sameShape(a1, b1) && sameShape(a2, b2)
+        default: return false
+        }
+    }
+
+    private static func ratioChanges(from before: CoreStructure.Node, to after: CoreStructure.Node) -> [RatioChange] {
+        guard case let .split(_, old, a1, a2) = before, case let .split(_, new, b1, b2) = after else { return [] }
+        let own = old == new ? [] : [RatioChange(first: Set(b1.terminals), second: Set(b2.terminals), ratio: new)]
+        return own + ratioChanges(from: a1, to: b1) + ratioChanges(from: a2, to: b2)
+    }
+
+    /// Shares the weight of the children on both sides of a divider in the new proportion. Other
+    /// children, such as mod panes, keep theirs.
+    private static func resizing(_ node: [String: Any], _ change: RatioChange) throws -> [String: Any] {
+        var node = node
+        var children = node["children"] as? [Any] ?? []
+        let held = children.map { Set(terminals(in: $0)) }
+        let all = change.first.union(change.second)
+        if let index = held.firstIndex(where: { all.isSubset(of: $0) }), let child = children[index] as? [String: Any],
+           child["type"] as? String != "block" {
+            children[index] = try resizing(child, change)
+            node["children"] = children
+            return node
+        }
+        // A pane of either side that no child holds floats over this node.
+        guard all.isSubset(of: held.reduce(into: Set<String>()) { $0.formUnion($1) }) else { throw CoreLayoutRefusal.floating }
+        let sides = [change.first, change.second].map { side in held.indices.filter { !held[$0].isDisjoint(with: side) } }
+        // A child holding some of each side has a pane floating over it.
+        guard Set(sides[0]).isDisjoint(with: sides[1]) else { throw CoreLayoutRefusal.floating }
+        let sized = (sides[0] + sides[1]).compactMap { children[$0] as? [String: Any] }
+        guard !sized.contains(where: hasFixedSize) else { throw CoreLayoutRefusal.fixedSize }
+        let total = sized.reduce(0) { $0 + weight(of: $1) }
+        for (side, share) in zip(sides, [change.ratio, 1 - change.ratio]) {
+            let sum = side.reduce(0) { $0 + weight(of: children[$1] as? [String: Any] ?? [:]) }
+            for index in side {
+                guard var child = children[index] as? [String: Any] else { continue }
+                var size = child["size"] as? [String: Any] ?? [:]
+                size["weight"] = total * share * (weight(of: child) / sum)
+                child["size"] = size
+                children[index] = child
+            }
+        }
+        node["children"] = children
+        return node
+    }
+
+    private static func weight(of node: [String: Any]) -> Double {
+        ((node["size"] as? [String: Any])?["weight"] as? Double).flatMap { $0.isFinite && $0 > 0 ? $0 : nil } ?? 1
     }
 
     /// A node of the app's tree: a `block` holding a terminal, or a `row` (side by side) or
@@ -727,8 +1081,7 @@ enum HerdrAppStructure {
             var weighted: [(CoreStructure.Node, Double)] = []
             for case let child as [String: Any] in children.prefix(256) {
                 guard let tree = node(child, live: live, used: &used, depth: depth + 1) else { continue }
-                let weight = ((child["size"] as? [String: Any])?["weight"] as? Double).flatMap { $0.isFinite && $0 > 0 ? $0 : nil } ?? 1
-                weighted.append((tree, weight))
+                weighted.append((tree, weight(of: child)))
             }
             if let combined = combine(weighted[...], direction: object["type"] as? String == "column" ? .down : .right) {
                 parts.append(combined)
