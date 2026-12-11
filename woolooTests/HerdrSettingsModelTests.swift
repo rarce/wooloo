@@ -845,6 +845,28 @@ final class HerdrSettingsModelTests: XCTestCase {
         XCTAssertEqual(Category.shortcuts.topRefusals(theme).pointers, [.init(page: .appearance, count: 1)])
     }
 
+    func testAFailedSaveOnCloseIsShownOnAHostPage() {
+        typealias Category = HerdrSettingsView.Category
+        func page(_ rejections: [HerdrSettingsRejection], last: Category? = nil) -> Category {
+            Category.pageAfterFailedCloseSave(rejections: rejections, lastHostPage: last)
+        }
+        // A refused host key: the page that has its field.
+        XCTAssertEqual(page([refusal("worktrees.directory")], last: .server), .worktrees)
+        XCTAssertEqual(page([refusal("terminal.new_cwd")]), .terminal)
+        XCTAssertEqual(page([refusal("server.headless_cols")]), .server)
+        // A key no host page has a field for: the editor, which shows the whole refusal.
+        XCTAssertEqual(page([refusal("keys.new_tab")], last: .server), .advanced)
+        XCTAssertEqual(page([refusal("theme.name")]), .advanced)
+        XCTAssertEqual(page([refusal("ui.confirm_close")]), .advanced)
+        // No refusal (a conflict, a failed reload) or one without a field: where the sheet last was.
+        XCTAssertEqual(page([], last: .server), .server)
+        XCTAssertEqual(page([], last: .advanced), .advanced)
+        XCTAssertEqual(page([]), .terminal)
+        XCTAssertEqual(page([refusal("", refused: false)], last: .worktrees), .worktrees)
+        // The first refusal that names a key decides.
+        XCTAssertEqual(page([refusal("", refused: false), refusal("server.headless_rows")]), .server)
+    }
+
     func testARefusalNoPageOwnsStaysAsAFullNote() {
         typealias Category = HerdrSettingsView.Category
         let unowned = [refusal("ui.confirm_close"), refusal("", refused: false)]
@@ -1093,6 +1115,10 @@ final class HerdrRemoteSettingsTests: XCTestCase {
             """, "bin/ssh": """
             #!/bin/sh
             printf '%s\\0' "$@" >> \(q(sandbox.path("ssh.log")))
+            if [ -e \(q(sandbox.path("wait-gate"))) ]; then
+                : > \(q(sandbox.path("started")))
+                while [ ! -e \(q(sandbox.path("open-gate"))) ]; do sleep 0.05; done
+            fi
             [ ! -e \(q(sandbox.path("offline"))) ] || { echo offline >&2; exit 255; }
             for task_command; do :; done
             export HERDR_CONFIG_PATH=\(q(configPath))
@@ -1238,6 +1264,27 @@ final class HerdrRemoteSettingsTests: XCTestCase {
         XCTAssertNil(model.message)
         await model.lastLoad?.value
         XCTAssertFalse(model.hasLoaded, "What the read returned is dropped")
+        XCTAssertFalse(model.isLoading)
+        XCTAssertNil(model.message)
+    }
+
+    /// The read has started when Settings closes, and finishes afterwards: what it returns is dropped.
+    func testAReadThatFinishesAfterClosingChangesNothing() async throws {
+        try sandbox.write(["wait-gate": ""], in: ".")
+        let model = HerdrSettingsModel(destination: HerdrSettingsDestination(machine: machine, socketPath: socketPath,
+                                                                            session: machine.session))
+        model.load()
+        for _ in 0..<200 where !FileManager.default.fileExists(atPath: sandbox.path("started")) {
+            try await Task.sleep(nanoseconds: 25_000_000)
+        }
+        XCTAssertTrue(FileManager.default.fileExists(atPath: sandbox.path("started")), "The read is under way")
+        model.cancelLoad()
+        try sandbox.write(["open-gate": ""], in: ".")
+        await model.lastLoad?.value
+        XCTAssertFalse(model.hasLoaded)
+        XCTAssertEqual(model.document.text, "")
+        XCTAssertNil(model.remoteConfig)
+        XCTAssertEqual(model.configPath, "")
         XCTAssertFalse(model.isLoading)
         XCTAssertNil(model.message)
     }

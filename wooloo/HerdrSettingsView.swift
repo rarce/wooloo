@@ -15,6 +15,8 @@ struct HerdrSettingsView: View {
 
     @Environment(\.dismiss) private var dismiss
     @State private var category: Category = .terminal
+    /// The host page last open in this sheet, where a failed save is looked at.
+    @State private var lastHostCategory: Category?
     @StateObject private var localModel: HerdrSettingsModel
     @StateObject private var hostModel: HerdrSettingsModel
     private var model: HerdrSettingsModel { category.isLocal ? localModel : hostModel }
@@ -105,6 +107,17 @@ struct HerdrSettingsView: View {
             return (notes, Category.allCases.compactMap { page in
                 counts[page].map { RefusalPointer(page: page, count: $0) }
             })
+        }
+
+        /// Where to look after "Save & Reload" in the close alert fails while a page of This Mac
+        /// is open, since only the host pages show what went wrong: the page of a refused host key,
+        /// else Advanced TOML for a refusal no host page has a field for; for a conflict or a
+        /// failed reload, the host page last visited in this sheet, else Terminal.
+        static func pageAfterFailedCloseSave(rejections: [HerdrSettingsRejection], lastHostPage: Category?) -> Category {
+            if let field = rejections.lazy.compactMap(\.field).first {
+                return owner(of: field).flatMap { $0.savesExplicitly ? $0 : nil } ?? .advanced
+            }
+            return lastHostPage ?? .terminal
         }
 
         /// Whether the sidebar can open the page. Loading or writing the Herdr host's file holds
@@ -210,6 +223,7 @@ struct HerdrSettingsView: View {
             localModel.effects.saved = onSaved
             localModel.load()
             loadHostIfNeeded()
+            if category.savesExplicitly { lastHostCategory = category }
         }
         .onChange(of: category) { _, _ in
             recorder.stop()
@@ -217,6 +231,7 @@ struct HerdrSettingsView: View {
             localModel.commit()
             model.refresh()
             loadHostIfNeeded()
+            if category.savesExplicitly { lastHostCategory = category }
             onCategoryChange(category)
         }
         .onChange(of: editedField) { _, field in
@@ -449,7 +464,13 @@ struct HerdrSettingsView: View {
     private func saveAndClose() {
         Task {
             await hostModel.save(onSaved: onSaved).value
-            if hostModel.savedAndApplied { close() }
+            if hostModel.savedAndApplied {
+                close()
+            } else if !category.savesExplicitly {
+                // This Mac pages show nothing of the host's file: go where the failure is told.
+                selectCategory(Category.pageAfterFailedCloseSave(rejections: hostModel.rejections,
+                                                                 lastHostPage: lastHostCategory))
+            }
         }
     }
 

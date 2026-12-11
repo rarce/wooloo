@@ -305,11 +305,6 @@ final class HerdrSettingsModel: ObservableObject {
         rejections.first { $0.field.map(paths.contains) ?? false }
     }
 
-    /// Refusals with no field on the page, shown at its top.
-    func pageRejections(where shows: (String) -> Bool) -> [HerdrSettingsRejection] {
-        rejections.filter { rejection in rejection.field.map { !shows($0) } ?? true }
-    }
-
     // MARK: Fields
 
     func string(_ section: String, _ key: String, default fallback: String) -> String {
@@ -781,7 +776,7 @@ final class HerdrSettingsModel: ObservableObject {
         awaitsReload = false
         guard let path = destination.socketPath, !path.isEmpty else {
             outcome = .reloadFailed
-            message = "Saved config.toml. No Herdr session was captured for reload."
+            message = "Saved config.toml, but Herdr was not reloaded: no session was captured to reload."
             return
         }
         let result = await WorkspaceFiles.blocking(on: destination.machine, priority: .userInitiated) {
