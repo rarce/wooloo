@@ -312,6 +312,30 @@ final class CoreStructureTests: XCTestCase {
         XCTAssertEqual(automaticSpaceName(terminal), "feature")
     }
 
+    func testAnSSHMachinesCheckoutTopArrivesLater() async throws {
+        let sandbox = try WorkspaceGitSandbox()
+        let previousSSH = WorkspaceFiles.sshExecutable
+        defer {
+            WorkspaceFiles.sshExecutable = previousSSH
+            sandbox.tearDown()
+        }
+        let repository = try sandbox.repository("repo", files: ["sub/a.txt": "one\n"])
+        try sandbox.write(["bin/ssh": """
+            #!/bin/sh
+            for command; do :; done
+            exec /bin/sh -c "$command"
+            """], in: ".")
+        try sandbox.sh("chmod 755 bin/ssh")
+        WorkspaceFiles.sshExecutable = sandbox.path("bin/ssh")
+        let folders = CoreFolders.remote(HerdrMachineProfile(id: "dev", label: "Dev", target: "host.test",
+                                                             session: "default", enabled: true))
+        let folder = repository.root + "/sub"
+        XCTAssertNil(folders.top(folder), "Nothing is known before the machine answers")
+        for _ in 0..<500 where folders.version() == 0 { try await Task.sleep(nanoseconds: 10_000_000) }
+        XCTAssertEqual(folders.top(folder), repository.root)
+        XCTAssertNotNil(folders.home())
+    }
+
     func testAutomaticSpaceNameIsTildeAtHome() {
         let folders = CoreFolders(home: { "/Users/me" }, top: { _ in nil })
         XCTAssertEqual(automaticSpaceName(CoreTerminal(address: "t1", cwd: "/Users/me"), folders: folders), "~")
