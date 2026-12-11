@@ -199,6 +199,9 @@ private struct MarkdownFindWalker: MarkupWalker {
     }
 }
 
+/// The space between a find bar's controls.
+private let findSpacing: CGFloat = 6
+
 /// The common result counter and navigation for document and terminal searches.
 @MainActor
 protocol FindNavigation {
@@ -220,7 +223,10 @@ extension DocumentFindModel: FindNavigation {
 
 struct FindNavigationRow<Model: FindNavigation, Fields: View, Actions: View>: View {
     let model: Model
+    /// Why the query cannot be searched, shown under the row.
     var error: String?
+    /// How far into the row the query field starts, to line the error up with it.
+    var errorInset: CGFloat = 0
     var shortcuts = false
     var nextIsOlder = false
     @ViewBuilder let fields: () -> Fields
@@ -229,7 +235,25 @@ struct FindNavigationRow<Model: FindNavigation, Fields: View, Actions: View>: Vi
     @Environment(\.woolooTheme) private var theme
 
     var body: some View {
-        HStack(spacing: 6) {
+        VStack(alignment: .leading, spacing: 4) {
+            row
+            if let error {
+                Text(error)
+                    .font(.system(size: typography.secondary))
+                    .foregroundStyle(theme.error)
+                    .lineLimit(1)
+                    .help(error)
+                    .padding(.leading, errorInset)
+            }
+        }
+        // Once for each new reason, not for each keystroke that leaves it the same.
+        .onChange(of: error, initial: true) { _, error in
+            if let error { AccessibilityNotification.Announcement(error).post() }
+        }
+    }
+
+    private var row: some View {
+        HStack(spacing: findSpacing) {
             fields()
             Text(model.matchStatus)
                 .font(.system(size: typography.secondary))
@@ -276,11 +300,15 @@ struct DocumentFindBar: View {
 
     @FocusState private var focusedField: Field?
 
+    private static let iconWidth: CGFloat = 24
+
     private enum Field { case query, replace }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            FindNavigationRow(model: model, error: model.error) {
+            // The query field starts after the replace chevron, when there is one.
+            FindNavigationRow(model: model, error: model.error,
+                              errorInset: allowsReplace ? Self.iconWidth + findSpacing : 0) {
                 if allowsReplace {
                     iconButton(model.showsReplace ? "chevron.down" : "chevron.right",
                                help: "Show or hide replace (⌥⌘F)") {
@@ -305,8 +333,8 @@ struct DocumentFindBar: View {
                     .help("Close the find bar (Esc)")
             }
             if allowsReplace && model.showsReplace {
-                HStack(spacing: 6) {
-                    Color.clear.frame(width: 24, height: 1)
+                HStack(spacing: findSpacing) {
+                    Color.clear.frame(width: Self.iconWidth, height: 1)
                     field(model.options.regex ? "Replace ($1 inserts a capture group)" : "Replace",
                           text: $model.replacement, focus: .replace)
                         .onSubmit(onReplace)
@@ -368,7 +396,7 @@ struct DocumentFindBar: View {
         Button(action: action) {
             Image(systemName: symbol)
                 .font(.system(size: typography.body))
-                .frame(width: 24, height: typography.metric(22))
+                .frame(width: Self.iconWidth, height: typography.metric(22))
                 .foregroundStyle(Color.secondary)
                 .contentShape(Rectangle())
         }

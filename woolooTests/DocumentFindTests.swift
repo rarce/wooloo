@@ -1,3 +1,4 @@
+import SwiftUI
 import XCTest
 @testable import wooloo
 
@@ -68,15 +69,33 @@ final class DocumentFindTests: XCTestCase {
     func testInvalidExpressionsAndClosingClearMatches() {
         let find = model("(", regex: true)
         find.update(text: "(((", target: .source, anchor: nil)
-        XCTAssertNotNil(find.error)
+        XCTAssertEqual(find.error, "Invalid regular expression")
+        XCTAssertEqual(find.matchStatus, "Invalid")
         XCTAssertEqual(find.count, 0)
         XCTAssertNil(find.current)
+        find.options.query = "(("
+        find.update(text: "(((", target: .source, anchor: nil)
+        XCTAssertEqual(find.error, "Invalid regular expression",
+                       "The reason does not follow the query, so typing on does not announce it again")
 
         let open = model("x")
         open.update(text: "x x", target: .source, anchor: nil)
         open.close()
         XCTAssertEqual(open.count, 0)
         XCTAssertFalse(open.isVisible)
+    }
+
+    /// The find bar grows a line for the reason only while the query cannot be searched.
+    func testAnInvalidExpressionAddsALineToTheFindBar() {
+        func height(_ query: String) -> CGFloat {
+            let find = model(query, regex: true)
+            find.update(text: "x", target: .source, anchor: nil)
+            let bar = DocumentFindBar(model: find, allowsReplace: true, onReplace: {}, onReplaceAll: {})
+            return NSHostingView(rootView: bar.frame(width: 480)).fittingSize.height
+        }
+        let searchable = height("x")
+        XCTAssertEqual(height(""), searchable)
+        XCTAssertGreaterThan(height("("), searchable)
     }
 
     func testRegexReplacementExpandsCaptures() throws {

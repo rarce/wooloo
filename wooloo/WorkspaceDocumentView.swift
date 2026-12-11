@@ -140,6 +140,14 @@ struct WorkspaceDocument: Identifiable {
     var isDeletedOnDisk: Bool { diskState == .deleted }
     /// Whether Save has something to write: edits, or a file deleted on disk to recreate.
     var canSave: Bool { isEditable && (isDirty || isUntitled || isDeletedOnDisk) }
+    /// The header offers Save only while there is something to write, or it is being written.
+    var showsSave: Bool { canSave || isSaving }
+    /// What a text file's status bar says of its contents against the file on disk.
+    var saveStatus: String {
+        if isSaving { return "Saving…" }
+        if isDirty || isUntitled { return "Unsaved" }
+        return isDeletedOnDisk ? "Deleted on disk" : "Saved"
+    }
     var isPDF: Bool { kind == .file && !isUntitled && WorkspacePDF.supports(path) }
     var isImage: Bool { kind == .file && !isUntitled && WorkspaceImage.supports(path) }
     var isReadOnly: Bool { isPDF || isImage || isBinary }
@@ -259,6 +267,7 @@ struct WorkspaceDocumentView: View {
     @AppStorage("EditorIndentWidth") private var storedIndentWidth = 4
     @State private var showsGoToLine = false
     @State private var goToLineInput = ""
+    @FocusState private var goToLineHasFocus: Bool
     @State private var confirmsDiscard = false
     private var indentWidth: Int { min(max(storedIndentWidth, 1), 8) }
     /// Editable and with text to work on.
@@ -409,6 +418,8 @@ struct WorkspaceDocumentView: View {
         case .findAndReplace: openFind(replace: true)
         case .findNext: find.isVisible ? find.move(1) : openFind(replace: false)
         case .findPrevious: find.isVisible ? find.move(-1) : openFind(replace: false)
+        case .goToLine:
+            if showsSource { openGoToLine() }
         case .selectNextOccurrence, .selectPreviousOccurrence, .selectAllOccurrences, .addCursorAbove,
              .addCursorBelow, .undoSelection, .redoSelection:
             multiCursorCoordinator.perform(command)
@@ -460,7 +471,7 @@ struct WorkspaceDocumentView: View {
         let defaultApp = Self.validatedLocalFilePath(for: document).flatMap(defaultAppName)
         return VStack(spacing: 12) {
             Image(systemName: document.icon)
-                .font(.system(size: 32, weight: .light))
+                .font(.system(size: typography.metric(28), weight: .light))
                 .foregroundStyle(.secondary)
             Text("This binary file cannot be displayed in wooloo.")
                 .font(.system(size: typography.emphasis, weight: .medium))
@@ -580,6 +591,7 @@ struct WorkspaceDocumentView: View {
             HStack(spacing: 8) {
                 structureBar.frame(minWidth: showsOutlineButton ? 24 : 0, maxWidth: .infinity)
                 Menu {
+                    if document.showsSave { saveButton }
                     toolbarControls(compact: true)
                     if !document.isLoading && (showsTextControls || document.isPDF) {
                         Button("Find in Document") { run(.find) }
@@ -606,6 +618,13 @@ struct WorkspaceDocumentView: View {
                 .frame(minWidth: showsOutlineButton ? (compact ? 24 : 80) : 0,
                        idealWidth: showsOutlineButton ? (compact ? 24 : 120) : 0, maxWidth: .infinity)
                 .layoutPriority(-1)
+            // Keeps its place while there is nothing to write, next to the flexible breadcrumbs,
+            // so no other item moves, and the layout does not change, when it appears.
+            if document.isEditable {
+                saveButton
+                    .opacity(document.showsSave ? 1 : 0)
+                    .accessibilityHidden(!document.showsSave)
+            }
             if compact {
                 toolbarControls(compact: true)
                     .pickerStyle(.menu)
@@ -675,16 +694,17 @@ struct WorkspaceDocumentView: View {
             .frame(width: compact ? nil : 160)
             .help("Show changes in one column or old and new side by side")
         }
-        if document.isEditable {
-            Button(document.isUntitled ? "Save As…" : "Save") { onSave() }
-                .keyboardShortcut(isFocused ? KeyboardShortcut("s", modifiers: .command) : nil)
-                .disabled(document.isLoading || document.isSaving || !document.canSave)
-        }
         if document.isReadOnly {
             Button("Reload", action: onReload)
                 .disabled(document.isLoading)
                 .help("Reload the preview from its local or SSH Space")
         }
+    }
+
+    private var saveButton: some View {
+        Button(document.isUntitled ? "Save As…" : "Save") { onSave() }
+            .keyboardShortcut(isFocused ? KeyboardShortcut("s", modifiers: .command) : nil)
+            .disabled(document.isLoading || document.isSaving || !document.canSave)
     }
 
     private var documentMenu: some View {
@@ -879,12 +899,19 @@ struct WorkspaceDocumentView: View {
                 Text("Go to Line").font(.headline)
                 TextField("Line number", text: $goToLineInput)
                     .textFieldStyle(.roundedBorder)
+                    .focused($goToLineHasFocus)
                     .onSubmit { goToLine() }
+                // The field opens filled with the current line, so a placeholder would not show.
+                Text(verbatim: "Lines 1–\(document.metadata.lineStarts.count)")
+                    .font(.system(size: typography.caption))
+                    .foregroundStyle(.secondary)
                 Button("Go") { goToLine() }
                     .keyboardShortcut(.defaultAction)
                     .disabled(Int(goToLineInput).map { $0 < 1 || $0 > document.metadata.lineStarts.count } ?? true)
             }
             .padding(14).frame(width: 220)
+            // Opened with ⌘L the keyboard is in the editor, where typing would change the file.
+            .onAppear { DispatchQueue.main.async { goToLineHasFocus = true } }
         }
     }
 
@@ -895,7 +922,7 @@ struct WorkspaceDocumentView: View {
         if document.isPDF { return "PDF · Read only" }
         if document.isBinary { return "Binary · Read only" }
         if document.isLoading { return "Loading…" }
-        return document.isSaving ? "Saving…" : document.isDirty || document.isUntitled ? "Unsaved" : "Saved"
+        return document.saveStatus
     }
 
     private func statusContents(compact: Bool) -> some View {
@@ -903,20 +930,19 @@ struct WorkspaceDocumentView: View {
             if showsSource {
                 let position = document.metadata.position(at: cursorPositions.first?.range.location ?? 0)
                 let selected = EditorDocumentMetadata.selectedCharacters(in: document.text, ranges: cursorPositions.map(\.range))
-                Button {
-                    goToLineInput = String(position.line)
-                    showsGoToLine = true
-                } label: {
+                Button(action: openGoToLine) {
                     Text(compact ? "\(position.line):\(position.column)" : "Ln \(position.line), Col \(position.column)")
                 }
-                .help("Go to line")
+                .help("Go to Line (⌘L)")
                 .accessibilityIdentifier("editor-cursor-position")
                 if !compact, selected > 0 { Text("\(selected) selected") }
                 if !compact, cursorPositions.count > 1 { Text("\(cursorPositions.count) cursors") }
             }
             if !compact, showsTextControls {
-                Text("UTF-8").help("Files are read and saved as UTF-8")
-                Text(document.metadata.lineEndings).help("Detected line endings; content is preserved")
+                // Facts about the file, not controls: one label, a step smaller than the controls.
+                Text("UTF-8 · \(document.metadata.lineEndings)")
+                    .font(.system(size: typography.caption))
+                    .help("Files are read and saved as UTF-8. Detected line endings; content is preserved")
             }
             if !compact, !document.isReadOnly, !document.failedToOpen { syntaxPicker }
             if compact, showsTextControls {
@@ -973,6 +999,12 @@ struct WorkspaceDocumentView: View {
                 ForEach(1...8, id: \.self) { Text(String($0)).tag($0) }
             }
         }
+    }
+
+    /// The Go to Line popover, with the cursor's line there to type over.
+    private func openGoToLine() {
+        goToLineInput = String(document.metadata.position(at: cursorPositions.first?.range.location ?? 0).line)
+        showsGoToLine = true
     }
 
     private func goToLine() {

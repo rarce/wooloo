@@ -1382,6 +1382,35 @@ final class WorkspaceDocumentStoreTests: XCTestCase {
         XCTAssertEqual(draft.title, "Untitled-1")
     }
 
+    func testSaveIsOfferedOnlyWhileThereIsSomethingToWrite() {
+        var document = WorkspaceDocument(location: repo, path: "a.txt", kind: .file)
+        XCTAssertFalse(document.showsSave, "A saved file has nothing to write")
+        document.text = "edited"
+        XCTAssertTrue(document.showsSave)
+        document.savedText = "edited"
+        XCTAssertFalse(document.showsSave)
+        document.isSaving = true
+        XCTAssertTrue(document.showsSave, "It stays while the file is written")
+        document.isSaving = false
+        document.diskState = .deleted
+        XCTAssertTrue(document.showsSave, "Saving recreates a deleted file")
+        var draft = WorkspaceDocument(location: repo, path: "", kind: .file)
+        draft.untitledNumber = 1
+        XCTAssertTrue(draft.showsSave, "An empty draft can be saved somewhere")
+        XCTAssertFalse(WorkspaceDocument(location: repo, path: "a.txt", kind: .change).showsSave)
+    }
+
+    func testAFileDeletedOnDiskIsNotCalledSaved() {
+        var document = WorkspaceDocument(location: repo, path: "a.txt", kind: .file)
+        XCTAssertEqual(document.saveStatus, "Saved")
+        document.diskState = .deleted
+        XCTAssertEqual(document.saveStatus, "Deleted on disk")
+        document.text = "edited"
+        XCTAssertEqual(document.saveStatus, "Unsaved", "Edits that exist nowhere else come first")
+        document.isSaving = true
+        XCTAssertEqual(document.saveStatus, "Saving…")
+    }
+
     // MARK: Reordering
 
     /// Tabs move to a gap of the shown Space's order, as Herdr's `tab.move` takes it; other

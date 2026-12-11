@@ -88,6 +88,21 @@ final class CommandPaletteTests: XCTestCase {
         XCTAssertEqual(cursor.shortcutLabel, "⌥⌘↓")
     }
 
+    func testGoToLineNeedsAShownSourceAndHasItsKeyToItself() {
+        let command = WoolooCommandItem.named("editor_go_to_line")!
+        XCTAssertEqual(HerdrCommand(action: "editor_go_to_line"), .editor(.goToLine))
+        XCTAssertEqual(command.label, "Editor: Go to Line…")
+        XCTAssertEqual(command.shortcutLabel, "⌘L")
+        XCTAssertEqual(WoolooCommandItem.all.filter { $0.shortcutLabel == "⌘L" }.map(\.action), ["editor_go_to_line"],
+                       "It is in the menu bar, so no other command may take its key")
+        var preview = everything
+        preview.hasFileDocument = true
+        XCTAssertFalse(command.isAvailable(everything), "No file is open")
+        XCTAssertFalse(command.isAvailable(preview), "A preview has no lines to go to")
+        preview.showsSource = true
+        XCTAssertTrue(command.isAvailable(preview))
+    }
+
     func testExplorerCommandsFollowTheFocusedTree() {
         XCTAssertEqual(HerdrCommand(action: "explorer_rename"), .explorer(.rename))
         XCTAssertNil(ExplorerFileCommand(paletteAction: "explorer_selectNext"), "Moving through rows stays on the keys")
@@ -111,6 +126,7 @@ final class CommandPaletteTests: XCTestCase {
         XCTAssertFalse(available.contains("editor_save"))
         XCTAssertFalse(available.contains("editor_find_replace"))
         XCTAssertFalse(available.contains("editor_add_cursor_below"))
+        XCTAssertFalse(available.contains("editor_go_to_line"))
     }
 
     // MARK: Model
@@ -218,6 +234,7 @@ final class CommandPaletteTests: XCTestCase {
         XCTAssertEqual(window.commandPalette.selectedMatch?.item.action, "editor_find")
         commands.runCommandPaletteSelection()
         XCTAssertEqual(received, [.find])
+        XCTAssertTrue(WoolooCommandItem.named("editor_go_to_line")!.isAvailable(commands.availability))
 
         documents.open(.file, path: "b.md", at: repo)
         for _ in 0..<300 where documents.document(documents.activeID!)?.isLoading != false {
@@ -227,6 +244,7 @@ final class CommandPaletteTests: XCTestCase {
         let actions = Set(window.commandPalette.results.map(\.item.action))
         XCTAssertTrue(actions.contains("editor_find"), "A Markdown preview can be searched")
         XCTAssertFalse(actions.contains("editor_select_next"), "but takes no cursors")
+        XCTAssertFalse(actions.contains("editor_go_to_line"), "and has no lines to go to")
         window.commandPalette.dismiss()
 
         window.editor.unregister(UUID())

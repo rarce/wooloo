@@ -151,38 +151,41 @@ final class EditorStructureTests: XCTestCase {
             var document = WorkspaceDocument(location: WorkspaceFileLocation(machine: nil, session: "wooloo-ui-test",
                 workspaceID: "toolbar", workspaceLabel: "Toolbar", root: "/private/tmp"), path: "README.md", kind: .file)
             document.text = "# Welcome\n\nEditor toolbar fixture.\n"
-            document.savedText = document.text
             document.isLoading = false
             for mode in [MarkdownDisplayMode.preview, .source] {
-                document.markdownMode = mode
-                let view = WorkspaceDocumentView(document: Binding(get: { document }, set: { document = $0 }), onSave: {})
-                let host = NSHostingView(rootView: view.environment(\.colorScheme, .dark))
-                host.frame = NSRect(x: 0, y: 0, width: width, height: 480)
-                let window = NSWindow(contentRect: host.frame, styleMask: .borderless, backing: .buffered, defer: false)
-                window.isReleasedWhenClosed = false
-                window.contentView = host
-                defer { window.close() }
-                try await Task.sleep(for: .milliseconds(700))
-                host.layoutSubtreeIfNeeded()
-                XCTAssertEqual(host.bounds.width, CGFloat(width), accuracy: 1)
-                let bitmap = try XCTUnwrap(host.bitmapImageRepForCachingDisplay(in: host.bounds))
-                host.cacheDisplay(in: host.bounds, to: bitmap)
-                let image = try XCTUnwrap(bitmap.cgImage)
-                let scale = CGFloat(image.width) / host.bounds.width
-                let toolbar = try XCTUnwrap(image.cropping(to: CGRect(x: 0, y: 0,
-                    width: CGFloat(image.width), height: 33 * scale)))
-                let recognition = VNRecognizeTextRequest()
-                try VNImageRequestHandler(cgImage: toolbar).perform([recognition])
-                let visible = (recognition.results ?? []).compactMap { $0.topCandidates(1).first?.string }.joined(separator: " ")
-                // In a narrow panel the controls leave too little room for the whole name.
-                if width == 900 { XCTAssertTrue(visible.contains("README"), "The header names the file: \(visible)") }
-                XCTAssertTrue(visible.contains("Save"), "Saving must stay accessible: \(visible)")
-                let png = try XCTUnwrap(bitmap.representation(using: .png, properties: [:]))
-                try png.write(to: URL(fileURLWithPath: "/private/tmp/wooloo-toolbar-\(width)-\(mode.rawValue).png"))
-                let attachment = XCTAttachment(data: png, uniformTypeIdentifier: "public.png")
-                attachment.name = "Document toolbar \(width) \(mode.rawValue)"
-                attachment.lifetime = .keepAlways
-                add(attachment)
+                for isEdited in [false, true] {
+                    document.savedText = isEdited ? "" : document.text
+                    document.markdownMode = mode
+                    let view = WorkspaceDocumentView(document: Binding(get: { document }, set: { document = $0 }), onSave: {})
+                    let host = NSHostingView(rootView: view.environment(\.colorScheme, .dark))
+                    host.frame = NSRect(x: 0, y: 0, width: width, height: 480)
+                    let window = NSWindow(contentRect: host.frame, styleMask: .borderless, backing: .buffered, defer: false)
+                    window.isReleasedWhenClosed = false
+                    window.contentView = host
+                    defer { window.close() }
+                    try await Task.sleep(for: .milliseconds(700))
+                    host.layoutSubtreeIfNeeded()
+                    XCTAssertEqual(host.bounds.width, CGFloat(width), accuracy: 1)
+                    let bitmap = try XCTUnwrap(host.bitmapImageRepForCachingDisplay(in: host.bounds))
+                    host.cacheDisplay(in: host.bounds, to: bitmap)
+                    let image = try XCTUnwrap(bitmap.cgImage)
+                    let scale = CGFloat(image.width) / host.bounds.width
+                    let toolbar = try XCTUnwrap(image.cropping(to: CGRect(x: 0, y: 0,
+                        width: CGFloat(image.width), height: 33 * scale)))
+                    let recognition = VNRecognizeTextRequest()
+                    try VNImageRequestHandler(cgImage: toolbar).perform([recognition])
+                    let visible = (recognition.results ?? []).compactMap { $0.topCandidates(1).first?.string }.joined(separator: " ")
+                    // In a narrow panel the controls leave too little room for the whole name.
+                    if width == 900 { XCTAssertTrue(visible.contains("README"), "The header names the file: \(visible)") }
+                    XCTAssertEqual(visible.contains("Save"), isEdited, "Save is offered only for unsaved edits: \(visible)")
+                    let png = try XCTUnwrap(bitmap.representation(using: .png, properties: [:]))
+                    let name = "\(width)-\(mode.rawValue)-\(isEdited ? "edited" : "saved")"
+                    try png.write(to: URL(fileURLWithPath: "/private/tmp/wooloo-toolbar-\(name).png"))
+                    let attachment = XCTAttachment(data: png, uniformTypeIdentifier: "public.png")
+                    attachment.name = "Document toolbar \(name)"
+                    attachment.lifetime = .keepAlways
+                    add(attachment)
+                }
             }
         }
     }

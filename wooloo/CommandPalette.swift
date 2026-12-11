@@ -29,13 +29,15 @@ struct WoolooCommandAvailability: Equatable {
 }
 
 /// Actions of the open file's editor that the command palette offers. The document view runs
-/// them; they stay out of the menu bar, whose shortcuts they share (⌘D also splits a pane).
+/// them; all but Go to Line stay out of the menu bar, whose shortcuts they share (⌘D also splits
+/// a pane).
 enum EditorCommand: String, CaseIterable {
     case save = "editor_save"
     case find = "editor_find"
     case findAndReplace = "editor_find_replace"
     case findNext = "editor_find_next"
     case findPrevious = "editor_find_previous"
+    case goToLine = "editor_go_to_line"
     case selectNextOccurrence = "editor_select_next"
     case selectPreviousOccurrence = "editor_select_previous"
     case selectAllOccurrences = "editor_select_all_occurrences"
@@ -51,6 +53,7 @@ enum EditorCommand: String, CaseIterable {
         case .findAndReplace: return "Find and Replace…"
         case .findNext: return "Find Next"
         case .findPrevious: return "Find Previous"
+        case .goToLine: return "Go to Line…"
         case .selectNextOccurrence: return "Add Next Occurrence to Selection"
         case .selectPreviousOccurrence: return "Add Previous Occurrence to Selection"
         case .selectAllOccurrences: return "Select All Occurrences"
@@ -68,6 +71,7 @@ enum EditorCommand: String, CaseIterable {
         case .findAndReplace: return KeyboardShortcut("f", modifiers: [.command, .option])
         case .findNext: return KeyboardShortcut("g", modifiers: .command)
         case .findPrevious: return KeyboardShortcut("g", modifiers: [.command, .shift])
+        case .goToLine: return KeyboardShortcut("l", modifiers: .command)
         case .selectNextOccurrence: return KeyboardShortcut("d", modifiers: .command)
         // ⌃⌘D works too, but reaches the editor only while macOS's Look Up shortcut, also ⌃⌘D, is off.
         case .selectPreviousOccurrence: return KeyboardShortcut("g", modifiers: [.command, .control])
@@ -79,7 +83,8 @@ enum EditorCommand: String, CaseIterable {
         }
     }
 
-    /// Cursor commands need the source editor; saving and finding also work on a preview.
+    /// Cursor commands and Go to Line need the source editor; saving and finding also work on a
+    /// preview.
     var needsSource: Bool {
         switch self {
         case .save, .find, .findAndReplace, .findNext, .findPrevious: return false

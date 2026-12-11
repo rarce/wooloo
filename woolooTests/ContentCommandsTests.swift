@@ -641,7 +641,8 @@ final class ContentCommandsTests: XCTestCase {
         XCTAssertNotNil(documents.documents.first?.image)
         let available = commands.availability
         XCTAssertTrue(available.hasReadOnlyDocument)
-        for command in ["editor_save", "editor_find", "editor_find_next", "editor_find_previous", "editor_find_replace"] {
+        for command in ["editor_save", "editor_find", "editor_find_next", "editor_find_previous", "editor_find_replace",
+                        "editor_go_to_line"] {
             XCTAssertFalse(try XCTUnwrap(WoolooCommandItem.named(command)).isAvailable(available), command)
         }
     }
