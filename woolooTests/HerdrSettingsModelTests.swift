@@ -313,6 +313,198 @@ final class HerdrSettingsModelTests: XCTestCase {
         XCTAssertEqual(server.requests.count, 0)
     }
 
+    // MARK: Saving as changes are made
+
+    private func autosaving() -> HerdrSettingsModel {
+        let local = HerdrSettingsModel(destination: HerdrSettingsDestination(session: "work"), appliesOnChange: true)
+        local.load()
+        return local
+    }
+
+    func testThisMacChangesSaveAsTheyAreMadeAndHostChangesWait() async throws {
+        try useFakeHerdr()
+        let local = autosaving()
+        var saved = 0
+        local.effects.saved = { saved += 1 }
+        local.setBool(true, "ui.sound", "enabled", default: true)
+        local.commit()
+        XCTAssertTrue(local.canEditConfig, "Fields stay editable while a change saves")
+        await local.flush()
+        XCTAssertEqual(saved, 1)
+        XCTAssertTrue(fileText.contains("enabled = true"))
+        XCTAssertFalse(local.hasChanges)
+        XCTAssertNil(local.message)
+
+        let written = fileText
+        model.setInteger(80, "server", "headless_rows", default: 40)
+        model.commit()
+        XCTAssertFalse(model.isSaving)
+        XCTAssertEqual(model.footerState, .unsaved)
+        XCTAssertEqual(fileText, written)
+    }
+
+    func testARefusedValueStaysInItsFieldWithoutBlockingOtherChanges() async throws {
+        try useFakeHerdr()
+        let local = autosaving()
+        local.setString("invalid", "ui.toast", "delivery", default: "system")
+        local.commit()
+        await local.flush()
+        XCTAssertEqual(local.string("ui.toast", "delivery", default: ""), "invalid")
+        XCTAssertEqual(local.rejection(at: ["ui.toast.delivery"])?.issue.summary, "error: invalid key on line 1")
+        XCTAssertEqual(fileText, Self.initial)
+
+        local.setBool(true, "ui.sound", "enabled", default: true)
+        local.commit()
+        await local.flush()
+        XCTAssertTrue(fileText.contains("enabled = true"))
+        XCTAssertTrue(fileText.contains("delivery = \"herdr\""), "The refused value is not written")
+        XCTAssertTrue(local.hasChanges)
+        XCTAssertNotNil(local.rejection(at: ["ui.toast.delivery"]))
+
+        local.setString("off", "ui.toast", "delivery", default: "system")
+        XCTAssertTrue(local.rejections.isEmpty, "Changing the field clears its error")
+        local.commit()
+        await local.flush()
+        XCTAssertTrue(fileText.contains("delivery = \"off\""))
+        XCTAssertFalse(local.hasChanges)
+    }
+
+    func testAValueCorrectedWhileItSavesIsSaved() async throws {
+        try useFakeHerdr()
+        let local = autosaving()
+        local.setString("invalid", "ui.toast", "delivery", default: "system")
+        local.commit()
+        await Task.yield()
+        local.setString("off", "ui.toast", "delivery", default: "system")
+        local.commit()
+        await local.flush()
+        XCTAssertTrue(fileText.contains("delivery = \"off\""))
+        XCTAssertTrue(local.rejections.isEmpty)
+    }
+
+    func testAnotherModelsSaveIsPickedUp() throws {
+        let local = autosaving()
+        try config.write(Self.initial + "[theme]\nname = \"nord\"\n")
+        local.refresh()
+        XCTAssertEqual(local.string("theme", "name", default: ""), "nord")
+        XCTAssertFalse(local.hasChanges)
+    }
+
+    // MARK: Conflicts
+
+    func testReapplyingPutsGuidedChangesOnTheNewerFile() async throws {
+        try useFakeHerdr()
+        let local = autosaving()
+        let theirs = Self.initial + "[theme]\nname = \"nord\"\n"
+        try config.write(theirs)
+        local.setBool(true, "ui.sound", "enabled", default: true)
+        local.commit()
+        await local.flush()
+        XCTAssertEqual(local.conflict?.theirs, theirs)
+        XCTAssertEqual(fileText, theirs)
+        XCTAssertTrue(local.rejections.isEmpty)
+
+        XCTAssertNil(local.reapply())
+        await local.flush()
+        XCTAssertNil(local.conflict)
+        XCTAssertTrue(fileText.contains("name = \"nord\""))
+        XCTAssertTrue(fileText.contains("enabled = true"))
+        XCTAssertFalse(local.hasChanges)
+    }
+
+    func testReapplyingIsRefusedWhenTheSameKeyOrTheTextChanged() async throws {
+        try useFakeHerdr()
+        let local = autosaving()
+        let theirs = Self.initial.replacingOccurrences(of: "delivery = \"herdr\"", with: "delivery = \"off\"")
+        try config.write(theirs)
+        local.setString("system", "ui.toast", "delivery", default: "system")
+        local.commit()
+        await local.flush()
+        XCTAssertEqual(local.reapply(), .changedKey("ui.toast.delivery"))
+        XCTAssertNotNil(local.conflict)
+        XCTAssertEqual(fileText, theirs)
+        XCTAssertNil(local.replayBlocker(onto: Self.initial.replacingOccurrences(of: "\"herdr\"", with: "\"system\"")),
+                     "The same value written by someone else is no conflict")
+
+        model.document.text += "# mine\n"
+        XCTAssertEqual(model.replayBlocker(onto: theirs), .editedText)
+    }
+
+    func testOverwritingWritesThisVersion() async throws {
+        try useFakeHerdr()
+        model.setInteger(80, "server", "headless_rows", default: 40)
+        let mine = model.document.text
+        try config.write("[ui.sound]\nenabled = true\n")
+        await model.save(reload: false).value
+        XCTAssertNotNil(model.conflict)
+        XCTAssertFalse(model.canSave)
+
+        model.overwrite(reload: false)
+        await model.lastSave?.value
+        XCTAssertNil(model.conflict)
+        XCTAssertEqual(fileText, mine)
+    }
+
+    // MARK: Leaving and the footer
+
+    func testOnlyUnsavedHostEditsStopAMoveToThisMacPages() {
+        XCTAssertTrue(HerdrSettingsDiscard.asks(entersLocalPage: true, hostHasChanges: true))
+        XCTAssertFalse(HerdrSettingsDiscard.asks(entersLocalPage: true, hostHasChanges: false))
+        XCTAssertFalse(HerdrSettingsDiscard.asks(entersLocalPage: false, hostHasChanges: true))
+        XCTAssertTrue(HerdrSettingsDiscard.asksOnClose(hostHasChanges: false, localHasChanges: true))
+        XCTAssertFalse(HerdrSettingsDiscard.asksOnClose(hostHasChanges: false, localHasChanges: false))
+    }
+
+    func testFooterSaysWhetherChangesAreSaved() {
+        XCTAssertEqual(model.footerState.title, "All changes saved")
+        model.setInteger(80, "server", "headless_rows", default: 40)
+        XCTAssertEqual(model.footerState.title, "Unsaved changes")
+        model.document.text = Self.initial
+        XCTAssertEqual(model.footerState, .saved)
+        XCTAssertEqual(HerdrSettingsModel().footerState.title, "Configuration unavailable")
+    }
+
+    func testRefusalsShowAtTheFieldOnlyOnPagesThatHaveIt() {
+        typealias Category = HerdrSettingsView.Category
+        XCTAssertTrue(Category.shortcuts.shows("keys.new_tab"))
+        XCTAssertTrue(Category.notifications.shows("ui.sound.agents.claude"))
+        XCTAssertTrue(Category.appearance.shows("theme.dark_name"))
+        XCTAssertFalse(Category.terminal.shows("keys.new_tab"))
+        XCTAssertFalse(Category.advanced.shows("terminal.shell_mode"))
+    }
+
+    // MARK: Validation
+
+    func testRelativeSoundPathsValidateBesideTheConfigAndLeaveNoCopy() async throws {
+        let executable = HerdrRuntimePaths.bundledExecutable.path
+        XCTAssertTrue(FileManager.default.isExecutableFile(atPath: executable), "The app must bundle Herdr for these tests")
+        let candidates = WorkspaceFiles.herdrCandidates
+        WorkspaceFiles.herdrCandidates = [executable]
+        restoreCandidates = { WorkspaceFiles.herdrCandidates = candidates }
+        try FileManager.default.createDirectory(atPath: config.directory + "/sounds", withIntermediateDirectories: true)
+        try Data("sound fixture".utf8).write(to: URL(fileURLWithPath: config.directory + "/sounds/done.mp3"))
+        try config.write("")
+        model.load()
+
+        model.setOptionalString("sounds/done.mp3", "ui.sound", "done_path")
+        await model.save(reload: false).value
+        XCTAssertEqual(model.outcome, .saved, model.message ?? "")
+        XCTAssertEqual(Set(try FileManager.default.contentsOfDirectory(atPath: config.directory)), ["config.toml", "sounds"])
+
+        model.setOptionalString("sounds/missing.mp3", "ui.sound", "done_path")
+        await model.save(reload: false).value
+        XCTAssertNotNil(model.rejection(at: ["ui.sound.done_path"]), model.message ?? "")
+        XCTAssertEqual(Set(try FileManager.default.contentsOfDirectory(atPath: config.directory)), ["config.toml", "sounds"])
+    }
+
+    /// Before the first save there may be no folder to put the check's copy in.
+    func testValidationWorksBeforeTheConfigFolderExists() throws {
+        try useFakeHerdr()
+        let url = URL(fileURLWithPath: config.directory + "/new/config.toml")
+        try HerdrConfigFile.save("[ui]\n", original: "", at: url)
+        XCTAssertEqual(try HerdrConfigFile.read(at: url), "[ui]\n")
+    }
+
     // MARK: Sound preview
 
     /// The general file previews alone; done and request preview with their override applied,
@@ -355,6 +547,77 @@ final class HerdrSettingsModelTests: XCTestCase {
         XCTAssertEqual(played.last?.name, "Ping")
         XCTAssertNil(HerdrSoundPreview(url: nil, systemName: "no-such-sound").sound(),
                      "Nothing is played without a sound")
+    }
+}
+
+/// Herdr's `config check` messages, as 0.9 prints them.
+final class HerdrConfigIssueTests: XCTestCase {
+    func testAParseErrorNamesTheKeyOnItsLine() {
+        let issue = HerdrConfigIssue(output: """
+            config: issues found
+            config parse error: TOML parse error at line 2, column 14
+              |
+            2 | shell_mode = "bogus"
+              |              ^^^^^^^
+            unknown variant `bogus`, expected one of `auto`, `login`, `non_login`
+            ; using defaults
+            """, text: "[terminal]\nshell_mode = \"bogus\"\n")
+        XCTAssertTrue(issue.isRejection)
+        XCTAssertEqual(issue.line, 2)
+        XCTAssertEqual(issue.paths, ["terminal.shell_mode"])
+        XCTAssertEqual(issue.summary, "terminal.shell_mode: unknown variant `bogus`, expected one of `auto`, `login`, `non_login`")
+        XCTAssertTrue(issue.details.contains("^^^^^^^"), "The raw output is kept")
+    }
+
+    func testAParseErrorWithoutAKeyNamesTheLine() {
+        let issue = HerdrConfigIssue(output: """
+            config: issues found
+            config parse error: TOML parse error at line 3, column 1
+              |
+            3 | [ui]
+              | ^
+            invalid table header
+            duplicate key `ui` in document root
+            ; using defaults
+            """, text: "[ui]\na = 1\n[ui]\n")
+        XCTAssertEqual(issue.line, 3)
+        XCTAssertEqual(issue.paths, [])
+        XCTAssertEqual(issue.summary, "Line 3: invalid table header, duplicate key `ui` in document root")
+    }
+
+    func testOtherIssuesNameKeysAndFindTheirLine() {
+        let bindings = HerdrConfigIssue(output: "config: issues found\nprefix+c: kept keys.new_tab, disabled keys.close_tab",
+                                        text: "[keys]\nnew_tab = \"prefix+c\"\nclose_tab = \"prefix+c\"\n")
+        XCTAssertEqual(bindings.paths, ["keys.new_tab", "keys.close_tab"])
+        XCTAssertEqual(bindings.line, 2)
+        XCTAssertEqual(HerdrSettingsRejection(edits: ["keys.close_tab"], issue: bindings).field, "keys.close_tab",
+                       "The changed key is the one to point at")
+
+        // Over SSH, other messages can come first.
+        let sound = HerdrConfigIssue(output: """
+            SSH warning
+            config: issues found
+            missing sound file: ui.sound.path = sounds/a.mp3 resolves to /tmp/x/sounds/a.mp3; using default sound
+            """, text: "[ui.sound]\npath = \"sounds/a.mp3\"\n")
+        XCTAssertTrue(sound.isRejection)
+        XCTAssertEqual(sound.paths, ["ui.sound.path"])
+        XCTAssertEqual(sound.summary, "missing sound file: ui.sound.path = sounds/a.mp3")
+        XCTAssertEqual(sound.line, 2)
+    }
+
+    func testAFailureThatIsNotARefusalPointsAtNoField() {
+        let issue = HerdrConfigIssue(output: "Permission denied", text: "")
+        XCTAssertFalse(issue.isRejection)
+        XCTAssertEqual(issue.summary, "Permission denied")
+        XCTAssertNil(HerdrSettingsRejection(edits: ["theme.name"], issue: issue).field)
+    }
+
+    func testLinesInsideAnArrayBelongToItsKey() {
+        let document = HerdrConfigDocument(text: "[keys]\nnew_tab = [\n  \"a\",\n]\n")
+        XCTAssertEqual(document.path(atLine: 3), "keys.new_tab")
+        XCTAssertNil(document.path(atLine: 1))
+        XCTAssertEqual(document.line(of: "keys.new_tab"), 2)
+        XCTAssertEqual(document.rawValue(section: "keys", key: "new_tab"), "[\n\"a\",\n]")
     }
 }
 

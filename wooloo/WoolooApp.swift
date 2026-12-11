@@ -67,7 +67,7 @@ private struct WoolooCommands: Commands {
         }
 
         CommandGroup(replacing: .appSettings) {
-            item("settings", title: "Herdr Settings…")
+            item("settings")
             item("reload_config", title: "Reload Herdr Config")
             item("switch_session")
             item("setup_herdr")

@@ -14,6 +14,8 @@ struct HerdrSoundPreview: Equatable {
 /// Effects of the settings form beyond config.toml, replaceable in tests.
 struct HerdrSettingsEffects {
     var play: (NSSound) -> Void = { $0.play() }
+    /// Runs after each change saved on its own.
+    var saved: () -> Void = {}
 }
 
 /// One immutable destination owns the file and the session receiving reloads.
@@ -36,6 +38,76 @@ enum HerdrSettingsOutcome: Equatable {
     case saved, reloaded, partial, reloadFailed, uncertain
 }
 
+/// The file changed outside wooloo since it was read.
+struct HerdrSettingsConflict: Sendable {
+    /// The file as it is now.
+    let theirs: String
+    let remote: HerdrRemoteConfig?
+}
+
+/// Why guided changes cannot be applied to a newer file without asking.
+enum HerdrReplayBlocker: Equatable {
+    case editedText
+    case changedKey(String)
+
+    var explanation: String {
+        switch self {
+        case .editedText:
+            "Edits made to the whole text can’t be reapplied. Copy what you need from your version, then revert."
+        case .changedKey(let path):
+            "\(path) was also changed outside wooloo, so your changes weren’t reapplied."
+        }
+    }
+}
+
+/// A save that Herdr or the disk refused.
+struct HerdrSettingsRejection: Equatable {
+    /// The guided changes that stay unsaved.
+    let edits: Set<String>
+    let issue: HerdrConfigIssue
+
+    /// The key to point at: one Herdr names, else the only one changed.
+    var field: String? {
+        guard issue.isRejection else { return nil }
+        return issue.paths.first(where: edits.contains) ?? issue.paths.first ?? (edits.count == 1 ? edits.first : nil)
+    }
+}
+
+/// What the Save footer of a Herdr host page says.
+enum HerdrSettingsFooterState: Equatable {
+    case loading, unavailable, unsaved, saved
+
+    var title: String {
+        switch self {
+        case .loading: "Loading…"
+        case .unavailable: "Configuration unavailable"
+        case .unsaved: "Unsaved changes"
+        case .saved: "All changes saved"
+        }
+    }
+
+    var icon: String {
+        switch self {
+        case .loading: "arrow.triangle.2.circlepath"
+        case .unavailable: "exclamationmark.circle"
+        case .unsaved: "circle.fill"
+        case .saved: "checkmark.circle"
+        }
+    }
+}
+
+/// When leaving asks to discard. This Mac pages save as they change, so only unsaved Herdr host
+/// edits stop a move to them; closing also asks about a This Mac value that could not be saved.
+enum HerdrSettingsDiscard {
+    static func asks(entersLocalPage: Bool, hostHasChanges: Bool) -> Bool {
+        entersLocalPage && hostHasChanges
+    }
+
+    static func asksOnClose(hostHasChanges: Bool, localHasChanges: Bool) -> Bool {
+        hostHasChanges || localHasChanges
+    }
+}
+
 extension Notification.Name {
     /// Only local file saves post this: SSH edits must never change local preferences.
     static let woolooLocalConfigSaved = Notification.Name("woolooLocalConfigSaved")
@@ -45,7 +117,14 @@ extension Notification.Name {
 /// saving with Herdr's validation and reload, and sound previews. `HerdrSettingsView` renders it.
 @MainActor
 final class HerdrSettingsModel: ObservableObject {
-    @Published var document = HerdrConfigDocument(text: "")
+    @Published var document = HerdrConfigDocument(text: "") {
+        didSet {
+            // Anything but a guided field writing is an edit of the whole text.
+            guard !isApplyingEdit, document.text != oldValue.text else { return }
+            editsText = document.text != original
+            if !editsText { clearPending() }
+        }
+    }
     /// The file as last loaded or saved, to detect edits and changes made on disk meanwhile.
     @Published private(set) var original = ""
     @Published var message: String?
@@ -55,23 +134,50 @@ final class HerdrSettingsModel: ObservableObject {
     @Published private(set) var configPath: String
     @Published private(set) var remoteConfig: HerdrRemoteConfig?
     @Published private(set) var outcome: HerdrSettingsOutcome?
+    @Published private(set) var rejections: [HerdrSettingsRejection] = []
+    @Published private(set) var conflict: HerdrSettingsConflict?
+    /// Bumped when the whole text is replaced, for an editor that keeps its own copy.
+    @Published private(set) var revision = 0
     let destination: HerdrSettingsDestination
+    /// Whether each change is saved as it is made, as on the "This Mac" pages.
+    let appliesOnChange: Bool
+    /// Guided changes not yet saved, the latest per key.
+    private var edits: [HerdrConfigEdit] = []
+    private var editsText = false
+    private var isApplyingEdit = false
+    private var commitsAgain = false
     private(set) var lastLoad: Task<Void, Never>?
     /// The last save started, for tests to wait on.
     private(set) var lastSave: Task<Void, Never>?
     private var previewSound: NSSound?
     var effects = HerdrSettingsEffects()
 
-    init(destination: HerdrSettingsDestination = HerdrSettingsDestination()) {
+    init(destination: HerdrSettingsDestination = HerdrSettingsDestination(), appliesOnChange: Bool = false) {
         self.destination = destination
+        self.appliesOnChange = appliesOnChange
         configPath = destination.machine == nil ? destination.localURL.path : ""
     }
 
     var isBusy: Bool { isLoading || isSaving }
-    var canEditConfig: Bool { hasLoaded && !isBusy && outcome != .uncertain }
+    /// Fields that save on their own stay editable while they do.
+    var canEditConfig: Bool { hasLoaded && !isLoading && outcome != .uncertain && (appliesOnChange || !isSaving) }
+    var canSave: Bool { canEditConfig && !isSaving && hasChanges && conflict == nil }
     var canRetryReload: Bool { !isBusy && !hasChanges && (outcome == .partial || outcome == .reloadFailed) }
     var hasChanges: Bool { document.text != original }
     var messageIsSuccess: Bool { outcome == .saved || outcome == .reloaded }
+    var footerState: HerdrSettingsFooterState {
+        isLoading ? .loading : !hasLoaded ? .unavailable : hasChanges ? .unsaved : .saved
+    }
+
+    /// The refusal to show at the field for any of `paths`.
+    func rejection(at paths: [String]) -> HerdrSettingsRejection? {
+        rejections.first { $0.field.map(paths.contains) ?? false }
+    }
+
+    /// Refusals with no field on the page, shown at its top.
+    func pageRejections(where shows: (String) -> Bool) -> [HerdrSettingsRejection] {
+        rejections.filter { rejection in rejection.field.map { !shows($0) } ?? true }
+    }
 
     // MARK: Fields
 
@@ -82,14 +188,13 @@ final class HerdrSettingsModel: ObservableObject {
     /// Writes only a changed value, so viewing a field never edits the file.
     func setString(_ value: String, _ section: String, _ key: String, default fallback: String) {
         guard value != string(section, key, default: fallback) else { return }
-        document.setString(value, section: section, key: key)
+        record(.string(value), section, key)
     }
 
     /// Empty removes the key, so Herdr falls back to its own default instead of an unknown value.
     func setOptionalString(_ value: String, _ section: String, _ key: String) {
         guard value != string(section, key, default: "") else { return }
-        if value.isEmpty { document.remove(section: section, key: key) }
-        else { document.setString(value, section: section, key: key) }
+        record(value.isEmpty ? .removed : .string(value), section, key)
     }
 
     func bool(_ section: String, _ key: String, default fallback: Bool) -> Bool {
@@ -98,7 +203,7 @@ final class HerdrSettingsModel: ObservableObject {
 
     func setBool(_ value: Bool, _ section: String, _ key: String, default fallback: Bool) {
         guard value != bool(section, key, default: fallback) else { return }
-        document.setBool(value, section: section, key: key)
+        record(.bool(value), section, key)
     }
 
     func integer(_ section: String, _ key: String, default fallback: Int) -> Int {
@@ -107,7 +212,7 @@ final class HerdrSettingsModel: ObservableObject {
 
     func setInteger(_ value: Int, _ section: String, _ key: String, default fallback: Int) {
         guard value != integer(section, key, default: fallback) else { return }
-        document.setInteger(value, section: section, key: key)
+        record(.integer(value), section, key)
     }
 
     func agentSound(_ agent: String) -> String {
@@ -117,8 +222,7 @@ final class HerdrSettingsModel: ObservableObject {
     /// "Default" removes the override so Herdr's own default applies.
     func setAgentSound(_ value: String, _ agent: String) {
         guard value != agentSound(agent) else { return }
-        if value == "default" { document.remove(section: "ui.sound.agents", key: agent) }
-        else { document.setString(value, section: "ui.sound.agents", key: agent) }
+        record(value == "default" ? .removed : .string(value), "ui.sound.agents", agent)
     }
 
     func shortcutBindings(_ definition: HerdrShortcutDefinition) -> String {
@@ -130,7 +234,19 @@ final class HerdrSettingsModel: ObservableObject {
         guard value != shortcutBindings(definition) else { return }
         let values = value.split(separator: ",", omittingEmptySubsequences: false)
             .map { $0.trimmingCharacters(in: .whitespaces) }
-        document.setBindings(values, key: definition.key)
+        record(.bindings(values), "keys", definition.key)
+    }
+
+    private func record(_ value: HerdrConfigEdit.Value, _ section: String, _ key: String) {
+        let edit = HerdrConfigEdit(section: section, key: key, value: value)
+        isApplyingEdit = true
+        edit.apply(to: &document)
+        isApplyingEdit = false
+        edits.removeAll { $0.path == edit.path }
+        edits.append(edit)
+        rejections.removeAll { $0.edits.contains(edit.path) || $0.field == edit.path }
+        // While a save runs, "back to the old value" is still a change to what is being written.
+        if !hasChanges && !isSaving { clearPending() }
     }
 
     // MARK: Sound preview
@@ -180,69 +296,256 @@ final class HerdrSettingsModel: ObservableObject {
 
     private func didLoad(_ text: String) {
         original = text
-        document = HerdrConfigDocument(text: text)
+        replaceText(text)
+        clearPending()
         hasLoaded = true
         message = nil
+    }
+
+    private func replaceText(_ text: String) {
+        isApplyingEdit = true
+        document = HerdrConfigDocument(text: text)
+        isApplyingEdit = false
+        revision += 1
+    }
+
+    private func clearPending() {
+        edits = []
+        editsText = false
+        commitsAgain = false
+        if !rejections.isEmpty { rejections = [] }
+        if conflict != nil { conflict = nil }
+    }
+
+    /// Picks up a local file written since it was read, by wooloo's other pages or an editor,
+    /// keeping guided changes that still apply.
+    func refresh() {
+        guard destination.machine == nil, hasLoaded, !isBusy, conflict == nil,
+              let text = try? HerdrConfigFile.read(at: destination.localURL), text != original else { return }
+        if !hasChanges { didLoad(text) }
+        else if replayBlocker(onto: text) == nil { replay(onto: text) }
+    }
+
+    // MARK: Conflicts
+
+    func replayBlocker(onto theirs: String) -> HerdrReplayBlocker? {
+        if editsText { return .editedText }
+        let before = HerdrConfigDocument(text: original)
+        let now = HerdrConfigDocument(text: theirs)
+        for edit in edits {
+            let current = now.rawValue(section: edit.section, key: edit.key)
+            var mine = now
+            edit.apply(to: &mine)
+            // The same value written by someone else is no conflict.
+            if current != before.rawValue(section: edit.section, key: edit.key),
+               mine.rawValue(section: edit.section, key: edit.key) != current {
+                return .changedKey(edit.path)
+            }
+        }
+        return nil
+    }
+
+    private func replay(onto theirs: String) {
+        original = theirs
+        replaceText(HerdrConfigEdit.applying(edits, to: theirs))
+        if !hasChanges { clearPending() }
+    }
+
+    /// Applies the guided changes to the file as it is now and saves. Returns why it cannot, so
+    /// the two versions can be compared instead.
+    @discardableResult
+    func reapply(reload: Bool = true, onSaved: @escaping () -> Void = {}) -> HerdrReplayBlocker? {
+        guard let conflict, !isBusy else { return nil }
+        if let blocker = replayBlocker(onto: conflict.theirs) { return blocker }
+        take(conflict)
+        replay(onto: conflict.theirs)
+        if appliesOnChange { commit(retrying: true) }
+        else { save(reload: reload, onSaved: onSaved) }
+        return nil
+    }
+
+    /// Writes this version over the one changed outside wooloo.
+    func overwrite(reload: Bool = true, onSaved: @escaping () -> Void = {}) {
+        guard let conflict, !isBusy else { return }
+        take(conflict)
+        original = conflict.theirs
+        editsText = hasChanges
+        if !hasChanges { clearPending() }
+        if appliesOnChange { commit(retrying: true) }
+        else { save(reload: reload, onSaved: onSaved) }
+    }
+
+    /// The newer file becomes what the next save replaces.
+    private func take(_ conflict: HerdrSettingsConflict) {
+        remoteConfig = conflict.remote ?? remoteConfig
+        self.conflict = nil
+        rejections = []
     }
 
     /// Persistence and reload are separate: a saved file stays saved even if reload fails.
     @discardableResult
     func save(reload: Bool = true, onSaved: @escaping () -> Void = {}) -> Task<Void, Never> {
-        guard canEditConfig else { return Task {} }
+        guard canEditConfig, !isSaving else { return Task {} }
         let text = document.text
-        let old = original
-        let destination = destination
-        let remote = remoteConfig
+        let pending = edits
         isSaving = true
         outcome = nil
+        conflict = nil
+        rejections = []
         message = destination.machine.map { "Validating with Herdr on \($0.label)…" } ?? "Validating with Herdr…"
         let task = Task {
             defer { isSaving = false }
-            let result = await WorkspaceFiles.blocking(on: destination.machine, priority: .userInitiated) {
-                Result<HerdrRemoteConfig?, Error> {
-                    if let machine = destination.machine {
-                        guard let remote else { throw HerdrConfigError.validation("Load the remote file before saving.") }
-                        do {
-                            try remote.save(text, on: machine)
-                            return remote.replacingText(text)
-                        } catch {
-                            // A connection can drop after replacement but before its acknowledgement.
-                            // Re-read before treating it as a failed write or permitting another save.
-                            let current: HerdrRemoteConfig
-                            do { current = try HerdrRemoteConfig.read(on: machine) }
-                            catch { throw RemoteSaveUncertain() }
-                            if current.path == remote.path, current.resolvedPath == remote.resolvedPath,
-                               current.user == remote.user, current.host == remote.host,
-                               current.exists, current.text == text {
-                                return current
-                            }
-                            throw error
-                        }
-                    }
-                    try HerdrConfigFile.save(text, original: old, at: destination.localURL)
-                    return nil
-                }
-            }
-            switch result {
+            switch await write(text) {
             case .success(let remote):
-                original = text
-                remoteConfig = remote
+                didSave(text, remote: remote, saved: pending)
                 outcome = .saved
                 message = "Saved config.toml."
-                if destination.machine == nil {
-                    NotificationCenter.default.post(name: .woolooLocalConfigSaved, object: nil)
-                }
                 onSaved()
                 if reload { await performReload() }
             case .failure(let error):
-                if error is RemoteSaveUncertain {
-                    outcome = .uncertain
-                    message = "The SSH connection failed and the save outcome is unknown. Reload the file before saving again; copy your edits first if needed."
-                } else { message = error.localizedDescription }
+                didFail(error, text: text, sent: pending)
             }
         }
         lastSave = task
         return task
+    }
+
+    // MARK: Saving as changes are made
+
+    /// Saves what is pending on pages that apply changes as they are made. `retrying` sends a
+    /// refused value again, as when Return is pressed on it.
+    func commit(retrying: Bool = false) {
+        guard appliesOnChange, hasLoaded, !isLoading, outcome != .uncertain, conflict == nil else { return }
+        if isSaving {
+            commitsAgain = true
+            return
+        }
+        let refused = rejections.reduce(into: Set<String>()) { $0.formUnion($1.edits) }
+        let fresh = edits.filter { !refused.contains($0.path) }
+        guard hasChanges, editsText || retrying || !fresh.isEmpty else { return }
+        isSaving = true
+        outcome = nil
+        message = nil
+        lastSave = Task {
+            await saveChanges(refused: refused)
+            isSaving = false
+            if commitsAgain {
+                commitsAgain = false
+                commit()
+            }
+        }
+    }
+
+    /// Saves what is pending and waits for it.
+    func flush() async {
+        commit()
+        while isSaving, let task = lastSave { await task.value }
+    }
+
+    private func saveChanges(refused: Set<String>) async {
+        var batch = edits
+        let fresh = batch.filter { !refused.contains($0.path) }
+        var text = editsText ? document.text : HerdrConfigEdit.applying(batch, to: original)
+        var result = await write(text)
+        // A value refused earlier may be what fails: save the new changes without it.
+        if case .failure(let error) = result, !(error is ChangedOnDisk), !editsText,
+           !fresh.isEmpty, fresh.count < batch.count {
+            batch = fresh
+            text = HerdrConfigEdit.applying(batch, to: original)
+            result = await write(text)
+        }
+        switch result {
+        case .success(let remote):
+            didSave(text, remote: remote, saved: batch)
+            outcome = .saved
+            effects.saved()
+        case .failure(let error):
+            didFail(error, text: text, sent: batch)
+        }
+    }
+
+    // MARK: Writing
+
+    /// Writes `text` over the file as last read.
+    private func write(_ text: String) async -> Result<HerdrRemoteConfig?, Error> {
+        let old = original
+        let destination = destination
+        let remote = remoteConfig
+        return await WorkspaceFiles.blocking(on: destination.machine, priority: .userInitiated) {
+            Result<HerdrRemoteConfig?, Error> {
+                if let machine = destination.machine {
+                    guard let remote else { throw HerdrConfigError.validation("Load the remote file before saving.") }
+                    do {
+                        try remote.save(text, on: machine)
+                        return remote.replacingText(text)
+                    } catch {
+                        // A connection can drop after replacement but before its acknowledgement.
+                        // Re-read before treating it as a failed write or permitting another save.
+                        let current: HerdrRemoteConfig
+                        do { current = try HerdrRemoteConfig.read(on: machine) }
+                        catch { throw RemoteSaveUncertain() }
+                        if current.path == remote.path, current.resolvedPath == remote.resolvedPath,
+                           current.user == remote.user, current.host == remote.host {
+                            if current.exists, current.text == text { return current }
+                            if current.exists != remote.exists || current.text != remote.text {
+                                throw ChangedOnDisk(conflict: HerdrSettingsConflict(theirs: current.text, remote: current))
+                            }
+                        }
+                        throw error
+                    }
+                }
+                do {
+                    try HerdrConfigFile.save(text, original: old, at: destination.localURL)
+                } catch HerdrConfigError.changedOnDisk {
+                    let theirs = try HerdrConfigFile.read(at: destination.localURL)
+                    throw ChangedOnDisk(conflict: HerdrSettingsConflict(theirs: theirs, remote: nil))
+                }
+                return nil
+            }
+        }
+    }
+
+    private func didSave(_ text: String, remote: HerdrRemoteConfig?, saved: [HerdrConfigEdit]) {
+        // Fields may have changed while it was written: only what was written is done with.
+        let remaining = edits.filter { !saved.contains($0) }
+        let paths = Set(saved.map(\.path))
+        original = text
+        remoteConfig = remote
+        edits = remaining
+        editsText = false
+        isApplyingEdit = true
+        document = HerdrConfigDocument(text: HerdrConfigEdit.applying(remaining, to: text))
+        isApplyingEdit = false
+        rejections.removeAll { $0.edits.isSubset(of: paths) }
+        if destination.machine == nil {
+            NotificationCenter.default.post(name: .woolooLocalConfigSaved, object: nil)
+        }
+    }
+
+    private func didFail(_ error: Error, text: String, sent: [HerdrConfigEdit]) {
+        if error is RemoteSaveUncertain {
+            outcome = .uncertain
+            message = "The SSH connection failed and the save outcome is unknown. Reload the file before saving again; copy your edits first if needed."
+            return
+        }
+        if let changed = error as? ChangedOnDisk {
+            conflict = changed.conflict
+            message = HerdrConfigError.changedOnDisk.localizedDescription
+            return
+        }
+        // A value changed while it was being written gets its own try.
+        let current = sent.filter(edits.contains)
+        if !sent.isEmpty && current.isEmpty { return }
+        let paths = Set(current.map(\.path))
+        message = error.localizedDescription
+        // Only a local `config check` reports as `.validation`; Herdr's own words mark a remote one.
+        var rejected = false
+        if destination.machine == nil, let failure = error as? HerdrConfigError, case .validation = failure {
+            rejected = true
+        }
+        let issue = HerdrConfigIssue(output: error.localizedDescription, text: text, isRejection: rejected)
+        rejections.removeAll { $0.edits.isEmpty || !$0.edits.isDisjoint(with: paths) }
+        rejections.append(HerdrSettingsRejection(edits: paths, issue: issue))
     }
 
     @discardableResult
@@ -290,3 +593,4 @@ final class HerdrSettingsModel: ObservableObject {
 }
 
 private struct RemoteSaveUncertain: Error {}
+private struct ChangedOnDisk: Error { let conflict: HerdrSettingsConflict }

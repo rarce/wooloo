@@ -56,7 +56,7 @@ Herdr's [official mobile app](https://herdr.dev/mobile/) already connects direct
 
 herdr-core keeps terminals, not layout. By default, wooloo shares Spaces, tabs and splits with the official Herdr app through the core's `herdr-app` document (and keeps wooloo-only metadata such as Git worktree associations and Crew ownership in `wooloo-shared`). A change to the arrangement is only written if no one else changed it since it was read; when they did, wooloo reads it again and applies the change on top.
 
-- **Separate wooloo Spaces (Advanced):** in **Preferences → Appearance → Advanced**, you can switch **herdr-core Spaces** to **Separate wooloo Spaces**, which stores wooloo's arrangement in its own `wooloo` document and reads `herdr-app` read-only.
+- **Separate wooloo Spaces (Advanced):** in **Settings → Appearance → Advanced**, you can switch **herdr-core Spaces** to **Separate wooloo Spaces**, which stores wooloo's arrangement in its own `wooloo` document and reads `herdr-app` read-only.
 - **Terminals no tab holds,** such as ones started from `hc run` or before a client files them, appear:
   - in the Space their labels name;
   - otherwise in an **Unfiled** Space (kept out of `herdr-app` while untouched).
