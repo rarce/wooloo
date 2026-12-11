@@ -1156,6 +1156,60 @@ final class CoreConnectionTests: XCTestCase {
         core.lock.withLock { core.documents[HerdrAppStructure.documentName]?.value ?? nil }
     }
 
+    private func writtenSpace(_ core: FakeCore, _ id: String) -> [String: Any]? {
+        let spaces = (writtenApp(core) as? [String: Any])?["spaces"] as? [[String: Any]]
+        return spaces?.first { $0["id"] as? String == id }
+    }
+
+    private func appTab(_ id: String, _ terminal: String) -> [String: Any] {
+        let block: [String: Any] = ["id": "p-" + terminal, "type": "block", "content": ["terminal": terminal]]
+        return ["id": id, "root": ["id": id, "type": "row", "children": [block]]]
+    }
+
+    func testRenameToEmptyRestoresAutomaticName() throws {
+        let core = FakeCore()
+        core.terminals = [CoreTerminal(address: "t1", argv: ["/bin/zsh"], cwd: "/src/web")]
+        let app: [String: Any] = ["spaces": [["id": "s1", "name": "a", "folder": "/src/a", "tabs": [appTab("tb1", "t1")]]]]
+        core.documents[HerdrAppStructure.documentName] = (app, 1)
+        let backend = backend(core, layoutStore: .shared)
+        try backend.perform(.renameSpace(spaceID: "s1", label: ""))
+        try backend.perform(.renameTab(tabID: "tb1", label: "server"))
+        try backend.perform(.renameTab(tabID: "tb1", label: ""))
+        let snapshot = try backend.snapshot()
+        XCTAssertEqual(snapshot.workspaces.map(\.label), ["web"])
+        XCTAssertEqual(snapshot.workspaces.map(\.automaticName), [true])
+        XCTAssertEqual(snapshot.tabs.map(\.label), ["zsh"])
+        XCTAssertEqual(snapshot.tabs.map(\.automaticName), [true])
+        XCTAssertEqual(writtenSpace(core, "s1")?["name"] as? String, "")
+        let tabs = writtenSpace(core, "s1")?["tabs"] as? [[String: Any]]
+        XCTAssertEqual(tabs?.first?["name"] as? String, "")
+
+        let writes = core.callsTo("doc.set").count
+        try backend.perform(.renameSpace(spaceID: "s1", label: ""))
+        try backend.perform(.renameTab(tabID: "tb1", label: ""))
+        XCTAssertEqual(core.callsTo("doc.set").count, writes, "Nothing changed, nothing written")
+    }
+
+    func testWorktreeSpaceIsCreatedWithAnAutomaticName() throws {
+        let core = FakeCore()
+        let backend = backend(core, layoutStore: .shared)
+        let space = try backend.create(.worktreeSpace(checkout: "/src/feature", repository: "/src/app"))
+        XCTAssertEqual(writtenSpace(core, space)?["name"] as? String, "")
+        XCTAssertEqual(try backend.snapshot().workspaces.first { $0.workspaceID == space }?.label, "feature")
+    }
+
+    func testTabDraggedToNewSpaceGetsAnAutomaticName() throws {
+        let core = FakeCore()
+        core.terminals = [CoreTerminal(address: "t1", cwd: "/src/a"), CoreTerminal(address: "t2", cwd: "/src/web")]
+        let tabs = [appTab("tb1", "t1"), appTab("tb2", "t2")]
+        let app: [String: Any] = ["spaces": [["id": "s1", "name": "a", "folder": "/src/a", "tabs": tabs]]]
+        core.documents[HerdrAppStructure.documentName] = (app, 1)
+        let backend = backend(core, layoutStore: .shared)
+        let moved = try backend.moveTab("tb2", toSpace: nil, lastTabWasChecked: false, checkpoint: {})
+        XCTAssertEqual(writtenSpace(core, moved.spaceID)?["name"] as? String, "")
+        XCTAssertEqual(try backend.snapshot().workspaces.map(\.label), ["a", "web"])
+    }
+
     private func labels(_ core: FakeCore, _ address: String) -> [String: String] {
         core.lock.withLock { core.terminals.first { $0.address == address }?.labels ?? [:] }
     }

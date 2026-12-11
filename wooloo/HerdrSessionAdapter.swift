@@ -11,11 +11,12 @@ extension HerdrSnapshot {
             capabilities: capabilities,
             spaces: workspaces.map {
                 WoolooSpace(id: $0.workspaceID, label: $0.label, state: $0.agentStatus.map { AgentState($0) },
-                            activeTabID: $0.activeTabID, worktreePath: $0.worktree?.checkoutPath)
+                            activeTabID: $0.activeTabID, worktreePath: $0.worktree?.checkoutPath,
+                            automaticName: $0.automaticName)
             },
             tabs: tabs.map {
                 WoolooTab(id: $0.tabID, spaceID: $0.workspaceID, label: $0.label,
-                          state: $0.agentStatus.map { AgentState($0) })
+                          state: $0.agentStatus.map { AgentState($0) }, automaticName: $0.automaticName)
             },
             panes: panes.map {
                 WoolooPane(id: $0.paneID, spaceID: $0.workspaceID, tabID: $0.tabID, cwd: $0.cwd,

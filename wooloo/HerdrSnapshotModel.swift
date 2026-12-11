@@ -85,6 +85,8 @@ struct HerdrWorkspace: Decodable, Equatable, Identifiable {
     let agentStatus: String?
     let activeTabID: String?
     let worktree: HerdrWorktree?
+    /// herdr-core only, never decoded: the label is not a stored name.
+    var automaticName = false
 
     var id: String { workspaceID }
 
@@ -109,6 +111,8 @@ struct HerdrTab: Decodable, Equatable, Identifiable {
     let workspaceID: String
     let label: String
     let agentStatus: String?
+    /// herdr-core only, never decoded: the label is not a stored name.
+    var automaticName = false
 
     var id: String { tabID }
 

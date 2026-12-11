@@ -124,6 +124,8 @@ struct WoolooSpace: Hashable, Identifiable, Sendable {
     let activeTabID: String?
     /// The Git checkout the Space was opened on, when it is a worktree Space.
     let worktreePath: String?
+    /// The label is not a stored name (herdr-core).
+    var automaticName = false
 }
 
 struct WoolooTab: Hashable, Identifiable, Sendable {
@@ -131,6 +133,7 @@ struct WoolooTab: Hashable, Identifiable, Sendable {
     let spaceID: String
     let label: String
     let state: AgentState?
+    var automaticName = false
 }
 
 struct WoolooPane: Hashable, Identifiable, Sendable {

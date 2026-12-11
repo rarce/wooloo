@@ -164,6 +164,7 @@ struct CoreTerminal: Codable, Equatable, Sendable {
     let rows: Int
     struct Foreground: Codable, Equatable, Sendable {
         let cwd: String?
+        var argv: [String]? = nil
     }
 
     let cwd: String

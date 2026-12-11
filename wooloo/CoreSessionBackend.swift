@@ -29,6 +29,8 @@ final class CoreSessionBackend: SessionBackend, @unchecked Sendable {
     private let layoutStoreProvider: @Sendable () -> CoreLayoutStore
     private let makeTransport: @Sendable (CoreTarget) throws -> CoreTransport
     private let now: @Sendable () -> Date
+    /// Where automatic Space names come from.
+    let folders: CoreFolders
     private let lock = NSLock()
     private var shared: CoreConnection?
     // A newly opened Space can be connected solely through its metadata watcher.
@@ -52,11 +54,13 @@ final class CoreSessionBackend: SessionBackend, @unchecked Sendable {
              let environment = $0.banner == nil ? ProcessInfo.processInfo.environment.filter { $0.key != "HC_SOCKET" } : nil
              return try ProcessCoreTransport(executable: $0.executable, arguments: $0.arguments, environment: environment)
          },
-         now: @escaping @Sendable () -> Date = { Date() }) {
+         now: @escaping @Sendable () -> Date = { Date() },
+         folders: CoreFolders = .local) {
         self.target = target
         self.layoutStoreProvider = layoutStore
         self.makeTransport = makeTransport
         self.now = now
+        self.folders = folders
     }
 
     var kind: BackendKind { .core }
@@ -429,30 +433,36 @@ final class CoreSessionBackend: SessionBackend, @unchecked Sendable {
         }
         return Self.snapshot(of: current.structure, terminals: current.terminals, core: connection.hello?.core,
                              focus: focus, zoomed: zoom, layoutUnreadable: current.layoutUnreadable,
-                             layoutNotice: current.notice)
+                             layoutNotice: current.notice, folders: folders, shared: current.layoutStore == .shared)
     }
 
     /// The state `HerdrStore` keeps, from wooloo's arrangement of the core's live terminals.
     static func snapshot(of structure: CoreStructure, terminals: [CoreTerminal], core: CoreInfo?,
                          focus: (space: String, tab: String, pane: String)? = nil,
                          zoomed: [String: String] = [:], layoutUnreadable: Bool = false,
-                         layoutNotice: String? = nil) -> HerdrSnapshot {
+                         layoutNotice: String? = nil, folders: CoreFolders = .local,
+                         shared: Bool = false) -> HerdrSnapshot {
         let byAddress = Dictionary(terminals.map { ($0.address, $0) }, uniquingKeysWith: { first, _ in first })
         var workspaces: [HerdrWorkspace] = [], tabs: [HerdrTab] = [], panes: [HerdrPane] = []
         var agents: [HerdrAgent] = [], layouts: [HerdrLayout] = []
         for space in structure.spaces {
-            let directory = space.tabs.first?.root.terminals.first.flatMap { byAddress[$0]?.currentDirectory }
-            let label = space.automaticName && structure.worktrees[space.id] == nil
-                ? directory.flatMap { $0.hasPrefix("/") ? ($0 as NSString).lastPathComponent : nil } ?? space.name
+            let label = space.automaticName
+                ? CoreNaming.spaceName(first: space.tabs.first?.root.terminals.first.flatMap { byAddress[$0] },
+                                       folder: space.folder, folders: folders)
                 : space.name
             workspaces.append(HerdrWorkspace(workspaceID: space.id, label: label, agentStatus: nil,
                                              activeTabID: space.tabs.first?.id,
-                                             worktree: structure.worktrees[space.id].map { HerdrWorktree(checkoutPath: $0) }))
+                                             worktree: structure.worktrees[space.id].map { HerdrWorktree(checkoutPath: $0) },
+                                             automaticName: space.automaticName))
             for tab in space.tabs {
                 let addresses = tab.root.terminals
                 let first = addresses.first.flatMap { byAddress[$0] }
+                let records = addresses.compactMap { byAddress[$0] }
+                // Outside the shared layout, a name wooloo or the core gave the terminal comes first.
+                let given = shared ? nil : first.flatMap(givenName(of:))
                 tabs.append(HerdrTab(tabID: tab.id, workspaceID: space.id,
-                                     label: tab.name ?? first.map(label(of:)) ?? "Terminal", agentStatus: nil))
+                                     label: CoreNaming.tabLabel(name: tab.name ?? given, terminals: records),
+                                     agentStatus: nil, automaticName: tab.name == nil))
                 let area = HerdrRect(x: 0, y: 0, width: max(first?.cols ?? 80, 1), height: max(first?.rows ?? 24, 1))
                 let zoom = zoomed[tab.id]
                 let placed = Dictionary(CoreLayout.panes(CoreLayout.visible(tab.root, zoomed: zoom), in: area)
@@ -521,12 +531,9 @@ final class CoreSessionBackend: SessionBackend, @unchecked Sendable {
         _ = try connection().call("terminal.label", ["terminal": terminal, "labels": ["herdr.pinned": pinned ? "1" : ""]], as: TerminalCommandReply.self)
     }
 
-    /// A tab's name: one wooloo gave it, the terminal's name, or its program.
-    static func label(of terminal: CoreTerminal) -> String {
+    static func givenName(of terminal: CoreTerminal) -> String? {
         if let label = terminal.labels["wooloo.name"], !label.isEmpty { return label }
-        if let name = terminal.name, !name.isEmpty { return name }
-        if let title = terminal.title, !title.isEmpty { return title }
-        return terminal.argv.first.map { ($0 as NSString).lastPathComponent } ?? terminal.address
+        return terminal.name.flatMap { $0.isEmpty ? nil : $0 }
     }
 
 
@@ -650,13 +657,19 @@ final class CoreSessionBackend: SessionBackend, @unchecked Sendable {
             }
         case let .renameTab(id, label):
             try mutate { structure, _ in
-                if let (s, t) = structure.tab(id) { structure.spaces[s].tabs[t].name = label }
+                // An empty name leaves the tab unnamed.
+                if let (s, t) = structure.tab(id) { structure.spaces[s].tabs[t].name = label.isEmpty ? nil : label }
             }
         case let .renameSpace(id, label):
-            try mutate { structure, _ in
-                if let index = structure.spaces.firstIndex(where: { $0.id == id }) {
+            try mutate { structure, _ -> Void in
+                guard let index = structure.spaces.firstIndex(where: { $0.id == id }) else { return }
+                // An empty name goes back to the automatic one; Unfiled has none.
+                if !label.isEmpty {
                     structure.spaces[index].name = label
                     structure.spaces[index].automaticName = false
+                } else if id != CoreStructure.unfiledID {
+                    structure.spaces[index].name = Self.fallbackName(for: structure.spaces[index].folder)
+                    structure.spaces[index].automaticName = true
                 }
             }
         case let .renameAgent(paneID, name):
@@ -713,7 +726,9 @@ final class CoreSessionBackend: SessionBackend, @unchecked Sendable {
                     return existing
                 }
             }
-            return try newSpace(folder: checkout, name: (checkout as NSString).lastPathComponent, worktree: true)
+            // In the shared layout it is unnamed, as the app leaves it.
+            let name = currentLayoutStore == .shared ? nil : (checkout as NSString).lastPathComponent
+            return try newSpace(folder: checkout, name: name, worktree: true)
         case let .tab(spaceID, cwd):
             let before = try arrangement(on: connection())
             try Self.requireReadableLayout(before)
@@ -776,6 +791,11 @@ final class CoreSessionBackend: SessionBackend, @unchecked Sendable {
         return space.id
     }
 
+    /// What an automatic Space is called where its terminals can't be read.
+    private static func fallbackName(for folder: String?) -> String {
+        folder.map { ($0 as NSString).lastPathComponent } ?? "Space"
+    }
+
     /// Starts a Space with one shell. For a worktree, a Space another window recorded for the
     /// checkout while this shell started wins, also on a retried write, and the shell is closed.
     private func newSpace(folder: String?, name: String?, worktree: Bool = false) throws -> String {
@@ -784,7 +804,7 @@ final class CoreSessionBackend: SessionBackend, @unchecked Sendable {
         let spaceID = mode == .shared ? HerdrAppStructure.newSpaceID() : CoreStructure.newID()
         let tabID = mode == .shared ? HerdrAppStructure.newTabID() : CoreStructure.newID()
         let address = try run(in: spaceID, tab: tabID, cwd: folder, layoutStore: mode)
-        let fallback = folder.map { ($0 as NSString).lastPathComponent } ?? "Space"
+        let fallback = Self.fallbackName(for: folder)
         return try placing(address) {
             let placed = try mutate { structure, _ -> String in
                 structure.remove(address)
@@ -843,10 +863,15 @@ final class CoreSessionBackend: SessionBackend, @unchecked Sendable {
                 destination = spaceID
             } else {
                 destination = mode == .shared ? HerdrAppStructure.newSpaceID() : CoreStructure.newID()
-                let name = tab.name ?? tab.root.terminals.first.flatMap { address in
-                    terminals.first { $0.address == address }.map(Self.label(of:))
-                } ?? source.name
-                structure.spaces.append(.init(id: destination, name: name, folder: source.folder, tabs: [tab]))
+                if mode == .shared {
+                    // Unnamed, as the app leaves a tab dragged out to a Space of its own.
+                    structure.spaces.append(.init(id: destination, name: Self.fallbackName(for: source.folder),
+                                                  folder: source.folder, automaticName: true, tabs: [tab]))
+                } else {
+                    let first = tab.root.terminals.first.flatMap { address in terminals.first { $0.address == address } }
+                    let name = tab.name ?? first.map { Self.givenName(of: $0) ?? CoreProgram($0).name } ?? source.name
+                    structure.spaces.append(.init(id: destination, name: name, folder: source.folder, tabs: [tab]))
+                }
                 // A worktree Space's only tab takes the checkout to its new Space.
                 if source.tabs.count == 1, let checkout = structure.worktrees.removeValue(forKey: source.id) {
                     structure.worktrees[destination] = checkout
@@ -929,6 +954,7 @@ final class CoreSessionWatcher: SessionWatcher, @unchecked Sendable {
             }, onClose: { subscriptionClosed.set(); changes.signal() })
         }
         _ = subscribed
+        var drawnFolders = backend.folders.version()
         try autoreleasepool {
             let initialOrder = HerdrSnapshotOrder.next()
             let initial = try backend.snapshot(on: connection)
@@ -942,7 +968,10 @@ final class CoreSessionWatcher: SessionWatcher, @unchecked Sendable {
             if Date().timeIntervalSince(connection.lastActivity) > Self.silenceLimit {
                 throw CoreProtocolError.timedOut("events.subscribe")
             }
-            if pending.take() {
+            // A folder answered late changes a name without any event.
+            let answeredFolders = backend.folders.version()
+            if pending.take() || answeredFolders != drawnFolders {
+                drawnFolders = answeredFolders
                 try autoreleasepool {
                     let order = HerdrSnapshotOrder.next()
                     onChange(try backend.snapshot(on: connection), order)

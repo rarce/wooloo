@@ -106,9 +106,25 @@ final class ContentWindowModel: ObservableObject {
     var renameConnection: HerdrActionConnection?
     var closeConnection: HerdrActionConnection?
     @Published var renameTarget: HerdrRenameTarget? {
-        didSet { renameConnection = renameTarget == nil ? nil : commandStore.map(HerdrActionConnection.init) }
+        didSet {
+            renameConnection = renameTarget == nil ? nil : commandStore.map(HerdrActionConnection.init)
+            if renameTarget == nil { (renameAutomaticName, renameCoreText) = (nil, nil) }
+        }
     }
     @Published var renameText = ""
+    /// The automatic name the Rename alert shows as a placeholder; nil for a stored name.
+    var renameAutomaticName: String?
+    /// What a herdr-core Space or tab's Rename alert started with, where an empty name means
+    /// automatic and an unchanged one is not written; nil elsewhere.
+    var renameCoreText: String?
+
+    /// Starts the Rename alert of a Space or tab labelled `label`.
+    func prefillRename(_ label: String, automatic: Bool, on store: HerdrStore) {
+        let isCore = store.backendKind == .core
+        renameAutomaticName = isCore && automatic ? label : nil
+        renameText = renameAutomaticName == nil ? label : ""
+        renameCoreText = isCore ? renameText : nil
+    }
     @Published var closeTarget: HerdrCloseTarget? {
         didSet { closeConnection = closeTarget == nil ? nil : commandStore.map(HerdrActionConnection.init) }
     }
@@ -308,8 +324,8 @@ struct ContentCommands {
             window.showsSessionPicker = true
         case .renameWorkspace:
             guard let workspace = herdr.selectedWorkspace else { return }
-            window.renameText = workspace.label
             window.renameTarget = .workspace(workspace.id)
+            window.prefillRename(workspace.label, automatic: workspace.automaticName, on: herdr)
         case .closeWorkspace:
             guard let workspace = herdr.selectedWorkspace else { return }
             window.closeTarget = .workspace(workspace.id, workspace.label)
@@ -579,8 +595,8 @@ struct ContentCommands {
         if !documents.close(id, force: force) { window.pendingCloseDocumentID = id }
     }
 
-    /// Applies the Rename alert's text. An empty name resets an agent to its detected name and
-    /// leaves Spaces and tabs unchanged.
+    /// Applies the Rename alert's text. An empty name resets an agent to its detected name, and a
+    /// herdr-core Space or tab to its automatic one; on the Herdr TUI it changes neither.
     func commitRename() {
         let label = window.renameText.trimmingCharacters(in: .whitespacesAndNewlines)
         defer { window.renameTarget = nil }
@@ -590,7 +606,11 @@ struct ContentCommands {
             herdr.renameAgent(id, to: label.isEmpty ? nil : label)
             return
         }
-        guard !label.isEmpty else { return }
+        if let initial = window.renameCoreText {
+            guard label != initial else { return }
+        } else {
+            guard !label.isEmpty else { return }
+        }
         switch target {
         case .workspace(let id): herdr.renameWorkspace(id, to: label)
         case .tab(let id): herdr.renameTab(id, to: label)
@@ -601,8 +621,8 @@ struct ContentCommands {
     /// The last terminal is a decision about the Space. Keep its live agent/session intact
     /// until the user confirms, so cancelling cannot restart or resume a different session.
     func requestRenameTab(_ tab: WoolooTab) {
-        window.renameText = tab.label
         window.renameTarget = .tab(tab.id)
+        window.prefillRename(tab.label, automatic: tab.automaticName, on: herdr)
     }
 
     func requestCloseTab(_ tab: WoolooTab) {

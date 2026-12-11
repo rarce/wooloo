@@ -45,6 +45,29 @@ final class HerdrStoreCoreTests: XCTestCase {
         XCTAssertEqual(HerdrWindowConnection(store).backendKind, .core)
     }
 
+    func testConfirmingUnchangedAutomaticNameWritesNothing() async throws {
+        let block: [String: Any] = ["id": "p1", "type": "block", "content": ["terminal": "t1"]]
+        let tab: [String: Any] = ["id": "tb1", "root": ["id": "tb1", "type": "row", "children": [block]]]
+        let app: [String: Any] = ["spaces": [["id": "s1", "name": "", "tabs": [tab]]]]
+        core.documents[HerdrAppStructure.documentName] = (app, 1)
+        store.connect(toCore: "wooloo-ui-test")
+        await waitUntil("connected") { store.selectedWorkspace?.id == "s1" }
+        let window = ContentWindowModel()
+        let commands = ContentCommands(window: window, herdr: store, documents: WorkspaceDocumentStore(),
+                                       search: WorkspaceSearchModel(), explorerLocation: nil)
+        commands.perform(.renameWorkspace)
+        XCTAssertEqual(window.renameText, "", "An automatic name is not pre-filled, which would pin it")
+        XCTAssertEqual(window.renameAutomaticName, "app")
+        commands.commitRename()
+        XCTAssertNil(window.renameAutomaticName)
+
+        commands.perform(.renameWorkspace)
+        window.renameText = "Mine"
+        commands.commitRename()
+        await waitUntil("renamed") { store.session?.spaces.map(\.label) == ["Mine"] }
+        XCTAssertEqual(core.callsTo("doc.set").filter { $0.params["name"] as? String == HerdrAppStructure.documentName }.count, 1)
+    }
+
     func testNamedCoreSessionKeepsItsIdentityWhenTheSavedMachineChangesLabelAndDefaultSession() {
         let old = HerdrMachineProfile(id: "dev", label: "Old", target: "host", session: "default", enabled: true)
         let updated = HerdrMachineProfile(id: "dev", label: "New", target: "host", session: "other", enabled: true)
