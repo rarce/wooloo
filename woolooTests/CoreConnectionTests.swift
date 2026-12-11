@@ -1327,7 +1327,9 @@ final class CoreConnectionTests: XCTestCase {
                           // From before `crew.project`, so its whole crew is left alone.
                           role("t3", "older", ["herdr.space": "crew-b"]),
                           role("t4", "newer", ["crew.project": "crew-b"]),
-                          CoreTerminal(address: "t5", cwd: "/src/b")]
+                          CoreTerminal(address: "t5", cwd: "/src/b"),
+                          // No tab holds it, so there is an Unfiled Space to move into.
+                          CoreTerminal(address: "t6", cwd: "/src/b")]
         let app: [String: Any] = ["spaces": [
             ["id": "s1", "name": "a", "tabs": [appTab("tb1", "t1"), appTab("tb2", "t2"), appTab("tb3", "t3"),
                                               appTab("tb4", "t4")]],
