@@ -404,12 +404,17 @@ struct CrewRosterPanel: View {
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
                     Spacer(minLength: 0)
-                    if let manifest { actionsMenu(manifest) }
+                    // With no crew yet, the link below is the one thing to do.
+                    if let manifest, manifest.exists != false { actionsMenu(manifest) }
                 }
                 .padding(.leading, 8)
                 if let manifest {
                     if manifest.exists == false {
-                        note("No crew yet. Set one up from the ⋯ menu to define roles for this project.")
+                        note("Create a crew to define roles for this project.")
+                        Button(CrewRosterAction.setUp.title) { manage(false, nil) }
+                            .buttonStyle(.link)
+                            .font(.system(size: typography.secondary))
+                            .padding(.horizontal, 8)
                     } else {
                         ForEach(manifest.roles, id: \.name) { role in
                             roleRow(role.name, writer: role.name == manifest.writer)
@@ -548,7 +553,8 @@ struct CrewRosterPanel: View {
     }
 }
 
-/// What the roster's "⋯" menu offers for the project's crew.
+/// What the roster offers for the project's crew: "Set Up" as a link while there is none, the
+/// rest in its "⋯" menu.
 enum CrewRosterAction: Hashable {
     case setUp, manage, preview
 

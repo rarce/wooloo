@@ -59,9 +59,12 @@ private struct DestinationContentView: View {
     @State private var agentNavigationNotice: AgentNavigationNotice?
     /// The row the "Needs you" jump went to, outlined for a moment.
     @State private var flashedAgent: String?
-    /// HOST and QUOTAS as the user keeps them, and the notice above them, for `SidebarMeterFit`.
+    /// What `SidebarMeterFit` measures: HOST and QUOTAS as the user keeps them, the notice above
+    /// them, and what the list shows before the first agent row.
     @State private var metersHeight: CGFloat?
     @State private var noticeHeight: CGFloat = 0
+    @State private var spacesHeight: CGFloat = 0
+    @State private var agentsHeaderHeight: CGFloat = 0
     /// Each connection's listening ports by Space, from its sidebar section, for the status bar's menu.
     @State private var spacePorts: [String: [String: [ListeningPort]]] = [:]
     @FocusState private var keyboardFocusedAgent: String?
@@ -537,9 +540,10 @@ private struct DestinationContentView: View {
     }
 
     private func sidebarColumn(height: CGFloat) -> some View {
-        let minimumList = typography.metric(SidebarMeterFit.listHeight)
+        let agentRowsHeight = typography.metric(SidebarMeterFit.agentRowsHeight)
         let showsNotice = agentNavigationNotice != nil || herdr.actionError != nil
-        let collapsesMeters = SidebarMeterFit.collapses(sidebar: height, list: minimumList, meters: metersHeight,
+        let collapsesMeters = SidebarMeterFit.collapses(sidebar: height, spaces: spacesHeight,
+            agentsHeader: agentsHeaderHeight, agentRows: agentRowsHeight, meters: metersHeight,
             other: typography.metric(29) + (showsNotice ? noticeHeight : 0))
         return VStack(alignment: .leading, spacing: 0) {
             let groups = AgentListGroups(herdr.visibleAgents(inSelectedSpaceOnly: agentsInSelectedSpaceOnly,
@@ -548,7 +552,8 @@ private struct DestinationContentView: View {
                 VStack(alignment: .leading, spacing: 0) {
                     let firstVisiblePane = (groups.needsYou.first ?? groups.readyToReview.first ?? groups.others.first)?.paneID
                     ScrollView { sidebarSections(groups) }
-                        .frame(minHeight: min(minimumList, height / 2))
+                        // A floor for when even the summaries leave little room.
+                        .frame(minHeight: min(agentRowsHeight, height / 2))
                         .onChange(of: focusAfterFilterReset) { _, requested in
                             guard requested else { return }
                             focusAfterFilterReset = false
@@ -611,6 +616,9 @@ private struct DestinationContentView: View {
                     // Only their own height counts: the summaries they are collapsed to would always fit.
                     if !measure.collapsed { metersHeight = measure.height }
                 }
+                // Until measured they take no room, so a short window never shows them expanded.
+                .frame(height: metersHeight == nil ? 0 : nil, alignment: .top)
+                .clipped()
             }
             Divider()
             HStack(spacing: 0) {
@@ -691,7 +699,7 @@ private struct DestinationContentView: View {
     }
 
     private func sidebarSections(_ groups: AgentListGroups) -> some View {
-        VStack(alignment: .leading, spacing: 13) {
+        VStack(alignment: .leading, spacing: SidebarMeterFit.sectionSpacing) {
             VStack(alignment: .leading, spacing: 3) {
                 HStack(spacing: 0) {
                     sectionTitle("SPACES", icon: "square.stack")
@@ -733,23 +741,27 @@ private struct DestinationContentView: View {
                                       dismiss: { destinations.dismissCatalogError() }, inset: 8)
                 }
             }
+            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { spacesHeight = $0 }
 
-            VStack(alignment: .leading, spacing: 3) {
-                HStack(spacing: 0) {
-                    // Where Crew applies, the Agents tab below carries the icon.
-                    sectionTitle("AGENTS", icon: crewApplies ? nil : "terminal")
-                    Spacer()
-                    if !showsCrew { agentFilters }
+            VStack(alignment: .leading, spacing: SidebarMeterFit.rowSpacing) {
+                VStack(alignment: .leading, spacing: SidebarMeterFit.rowSpacing) {
+                    HStack(spacing: 0) {
+                        // Where Crew applies, the Agents tab below carries the icon.
+                        sectionTitle("AGENTS", icon: crewApplies ? nil : "terminal")
+                        Spacer()
+                        if !showsCrew { agentFilters }
+                    }
+                    // The same switch as Files/Changes and Issues/Pull Requests, where Crew can run.
+                    if crewApplies {
+                        PanelTabStrip(tabs: PanelTab.agents, selection: Binding(
+                            get: { showCrew ? "crew" : "agents" },
+                            set: { showCrew = $0 == "crew" }
+                        ))
+                        .accessibilityElement(children: .contain)
+                        .accessibilityLabel("Agents section")
+                    }
                 }
-                // The same switch as Files/Changes and Issues/Pull Requests, where Crew can run.
-                if crewApplies {
-                    PanelTabStrip(tabs: PanelTab.agents, selection: Binding(
-                        get: { showCrew ? "crew" : "agents" },
-                        set: { showCrew = $0 == "crew" }
-                    ))
-                    .accessibilityElement(children: .contain)
-                    .accessibilityLabel("Agents section")
-                }
+                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { agentsHeaderHeight = $0 }
                 if showsCrew {
                     CrewRosterPanel(space: selectedCrew, unavailable: crewUnavailable,
                                     editing: crewSpace != nil, boardModel: crewBoard, manage: openCrew, focus: focusPane)
@@ -757,7 +769,7 @@ private struct DestinationContentView: View {
                 } else { agentRows(groups) }
             }
         }
-        .padding(7)
+        .padding(SidebarMeterFit.padding)
     }
 
     private func loadMachines() { catalog.refresh() }
@@ -2431,22 +2443,34 @@ final class ResizeHandleView: NSView {
     }
 }
 
-/// Whether HOST and QUOTAS show their summaries, whatever their saved state, so that the
-/// Spaces and agents list keeps room for about three agent rows. Nothing is saved.
+/// Whether HOST and QUOTAS show their summaries, whatever their saved state, so that about
+/// three agent rows show under SPACES. Nothing is saved.
 enum SidebarMeterFit {
-    /// The list's minimum height at 11 pt text.
-    static let listHeight: CGFloat = 150
+    /// About three agent rows at 11 pt text.
+    static let agentRowsHeight: CGFloat = 150
+    /// The list's layout, which `sidebarSections` follows.
+    static let padding: CGFloat = 7
+    static let sectionSpacing: CGFloat = 13
+    static let rowSpacing: CGFloat = 3
 
     struct Measure: Equatable, Sendable {
         let height: CGFloat
         let collapsed: Bool
     }
 
+    /// The height the list needs: down to the last of those agent rows, but never more than
+    /// half the sidebar, however long SPACES is.
+    static func listMinimum(sidebar: CGFloat, spaces: CGFloat, agentsHeader: CGFloat, agentRows: CGFloat) -> CGFloat {
+        min(padding + spaces + sectionSpacing + agentsHeader + rowSpacing + agentRows, sidebar / 2)
+    }
+
     /// `meters` is the height HOST and QUOTAS take as the user keeps them, once measured, and
-    /// `other` what else sits under the list.
-    static func collapses(sidebar: CGFloat, list: CGFloat, meters: CGFloat?, other: CGFloat) -> Bool {
+    /// `other` what else sits under the list. None of the list's parts depends on the answer.
+    static func collapses(sidebar: CGFloat, spaces: CGFloat, agentsHeader: CGFloat, agentRows: CGFloat,
+                          meters: CGFloat?, other: CGFloat) -> Bool {
         guard let meters, sidebar > 0 else { return false }
-        return sidebar - other - meters < list
+        return sidebar - other - meters < listMinimum(sidebar: sidebar, spaces: spaces,
+                                                      agentsHeader: agentsHeader, agentRows: agentRows)
     }
 }
 

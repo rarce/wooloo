@@ -224,14 +224,24 @@ final class ContentPanelsTests: XCTestCase {
         XCTAssertNil(hint(spaces: false))
     }
 
-    func testSidebarMetersCollapseOnlyWhenTheListWouldBeTooShort() {
-        func collapses(_ sidebar: CGFloat, meters: CGFloat?, other: CGFloat = 33) -> Bool {
-            SidebarMeterFit.collapses(sidebar: sidebar, list: 154, meters: meters, other: other)
+    func testSidebarMetersCollapseWhenAgentRowsWouldNotShow() {
+        func collapses(_ sidebar: CGFloat, spaces: CGFloat = 100, meters: CGFloat?, other: CGFloat = 33) -> Bool {
+            SidebarMeterFit.collapses(sidebar: sidebar, spaces: spaces, agentsHeader: 24, agentRows: 154,
+                                      meters: meters, other: other)
         }
-        XCTAssertFalse(collapses(600, meters: 250))
-        XCTAssertTrue(collapses(400, meters: 250))
-        XCTAssertFalse(collapses(437, meters: 250), "Exactly the minimum still fits")
-        XCTAssertTrue(collapses(437, meters: 250, other: 90), "A notice takes room too")
+        // 7 + 100 of SPACES + 13 + 24 + 3 + 154 of agent rows.
+        XCTAssertEqual(SidebarMeterFit.listMinimum(sidebar: 800, spaces: 100, agentsHeader: 24, agentRows: 154), 301)
+        XCTAssertFalse(collapses(800, meters: 250))
+        XCTAssertFalse(collapses(800, meters: 466), "Exactly the minimum still fits")
+        XCTAssertTrue(collapses(800, meters: 467))
+        XCTAssertTrue(collapses(800, meters: 466, other: 90), "A notice takes room too")
+        // The same room is enough under a short SPACES and not under a longer one.
+        XCTAssertFalse(collapses(700, spaces: 30, meters: 400))
+        XCTAssertTrue(collapses(700, spaces: 100, meters: 400))
+        // A long SPACES asks for no more than half the sidebar.
+        XCTAssertEqual(SidebarMeterFit.listMinimum(sidebar: 600, spaces: 900, agentsHeader: 24, agentRows: 154), 300)
+        XCTAssertFalse(collapses(600, spaces: 900, meters: 267))
+        XCTAssertTrue(collapses(600, spaces: 900, meters: 268))
         XCTAssertFalse(collapses(400, meters: nil), "Nothing is collapsed before the meters are measured")
         XCTAssertFalse(collapses(0, meters: 250))
     }

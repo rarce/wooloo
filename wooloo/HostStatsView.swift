@@ -217,6 +217,7 @@ struct SidebarSectionToggle: View {
     var forced = false
 
     private var showsCollapsed: Bool { collapsed || forced }
+    private var tallerHint: String { "Make the window taller to show \(help)" }
 
     var body: some View {
         Button {
@@ -248,7 +249,8 @@ struct SidebarSectionToggle: View {
         }
         .buttonStyle(.plain)
         .accessibilityValue(showsCollapsed ? "Collapsed" : "Expanded")
-        .help(forced ? "Make the window taller to show \(help)" : collapsed ? "Show \(help)" : "Hide \(help)")
+        .accessibilityHint(forced ? tallerHint : "")
+        .help(forced ? tallerHint : collapsed ? "Show \(help)" : "Hide \(help)")
     }
 }
 
