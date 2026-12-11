@@ -246,8 +246,12 @@ final class ContentPanelsTests: XCTestCase {
         XCTAssertFalse(SidebarSpaceCopy.showsNoSpaces(connected: true, spaces: 2))
         XCTAssertFalse(SidebarSpaceCopy.showsNoSpaces(connected: true, spaces: nil))
         XCTAssertFalse(SidebarSpaceCopy.showsNoSpaces(connected: false, spaces: 0))
-        XCTAssertEqual(SidebarSpaceCopy.actionFailed(connection: "Local · work", error: "Name taken."),
-                       "A Herdr action on Local · work failed. Name taken.")
+        XCTAssertEqual(SidebarSpaceCopy.actionFailed(action: "rename the Space", connection: "Local · work",
+                                                     error: "Name taken."),
+                       "Couldn’t rename the Space on Local · work. Name taken.")
+        XCTAssertEqual(SidebarSpaceCopy.actionFailed(action: nil, connection: "Local · work",
+                                                     error: "The move was sent."),
+                       "Local · work: The move was sent.")
     }
 
     func testSpaceMenuGroupsAndOrder() {

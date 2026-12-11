@@ -484,6 +484,8 @@ final class HerdrStore: ObservableObject {
     @Published private(set) var isServerStopped = false
     @Published private(set) var inputError: String?
     @Published private(set) var actionError: String?
+    /// What `actionError` could not do, completing "Couldn't …"; nil when the error says it all.
+    private(set) var failedAction: String?
     @Published private(set) var sessionSelectionError: String?
     @Published private(set) var workspaceGitStatuses: [String: HerdrGitStatus] = [:]
     @Published private(set) var agentViewState: HerdrAgentViewState?
@@ -1274,10 +1276,16 @@ final class HerdrStore: ObservableObject {
 
     func clearActionError() { actionError = nil }
 
+    /// Names the action first, so whoever observes `actionError` reads the pair.
+    private func reportFailure(_ action: String?, _ message: String) {
+        failedAction = action
+        actionError = message
+    }
+
     func createWorkspace(cwd: String? = nil, label: String? = nil,
                          selectOnOpen: Bool = true, onCreated: @escaping @MainActor (String) -> Void = { _ in }) {
         let source = cwd == nil ? selectedWorkspaceID : nil
-        openSpace(selectOnOpen: selectOnOpen, onOpened: onCreated) { backend in
+        openSpace("create a Space", selectOnOpen: selectOnOpen, onOpened: onCreated) { backend in
             try backend.create(.space(sourceSpaceID: source, cwd: cwd, label: label))
         }
     }
@@ -1296,13 +1304,15 @@ final class HerdrStore: ObservableObject {
             return
         }
         guard openingWorktrees.insert(checkout).inserted else { return }
-        openSpace(finished: { [weak self] in self?.openingWorktrees.remove(checkout) }, onOpened: { _ in onOpened() }) { backend in
+        openSpace("open the worktree", finished: { [weak self] in self?.openingWorktrees.remove(checkout) },
+                  onOpened: { _ in onOpened() }) { backend in
             try backend.create(.worktreeSpace(checkout: checkout, repository: repository))
         }
     }
 
     /// Runs a request that opens a Space off the main thread, then selects that Space.
-    private func openSpace(finished: @escaping @MainActor () -> Void = {},
+    private func openSpace(_ action: String,
+                           finished: @escaping @MainActor () -> Void = {},
                            selectOnOpen: Bool = true,
                            onOpened: @escaping @MainActor (String) -> Void = { _ in },
                            _ open: @escaping @Sendable (any SessionBackend) throws -> String) {
@@ -1353,7 +1363,7 @@ final class HerdrStore: ObservableObject {
                 }
                 if follows || !selectOnOpen { onOpened(id) }
                 actionError = nil
-            case .failure(let error): actionError = error.localizedDescription
+            case .failure(let error): reportFailure(action, error.localizedDescription)
             }
         }
     }
@@ -1399,7 +1409,7 @@ final class HerdrStore: ObservableObject {
                     onCreated()
                 }
                 actionError = nil
-            case .failure(let error): actionError = error.localizedDescription
+            case .failure(let error): reportFailure("create a tab", error.localizedDescription)
             }
         }
     }
@@ -1430,7 +1440,7 @@ final class HerdrStore: ObservableObject {
     /// Renames the agent in a pane; a nil name restores the detected agent name.
     /// Pins or unpins an agent for every herdr-core client; the TUI has no pins.
     func setAgentPinned(_ paneID: String, _ pinned: Bool) {
-        changeCoreLabels { try $0.setPinned(paneID, pinned) }
+        changeCoreLabels(pinned ? "pin the agent" : "unpin the agent") { try $0.setPinned(paneID, pinned) }
     }
 
     /// Shows an agent's finished turn as unread again, for every herdr-core client.
@@ -1438,10 +1448,10 @@ final class HerdrStore: ObservableObject {
         // Showing the pane would mark it seen again at once: it stays unread until the window
         // selects another pane and comes back.
         unreadHold = paneID
-        changeCoreLabels { try $0.markUnread(paneID) }
+        changeCoreLabels("mark the agent unread") { try $0.markUnread(paneID) }
     }
 
-    private func changeCoreLabels(_ change: @escaping @Sendable (CoreSessionBackend) throws -> Void) {
+    private func changeCoreLabels(_ action: String, _ change: @escaping @Sendable (CoreSessionBackend) throws -> Void) {
         guard isConnected, let coreBackend else { return }
         let reaching = BlockingWorkMachine(machine)
         let currentGeneration = generation
@@ -1455,7 +1465,7 @@ final class HerdrStore: ObservableObject {
             guard generation == currentGeneration else { return }
             switch result {
             case .success(let fresh): receive(fresh); actionError = nil
-            case .failure(let error): actionError = error.localizedDescription
+            case .failure(let error): reportFailure(action, error.localizedDescription)
             }
         }
     }
@@ -1477,7 +1487,7 @@ final class HerdrStore: ObservableObject {
     func moveWorkspace(_ workspaceID: String, beside anchorID: String, after: Bool) -> Bool {
         guard isConnected, !spaceMoveInFlight, let session,
               session.spaceMoveIndex(workspaceID, beside: anchorID, after: after) != nil else { return false }
-        runSpaceMove { backend, token, _ in
+        runSpaceMove("move the Space") { backend, token, _ in
             try backend.moveSpace(workspaceID, beside: anchorID, after: after, checkpoint: { try token.check() })
             return nil
         }
@@ -1503,7 +1513,7 @@ final class HerdrStore: ObservableObject {
         let space = "\(contextID)|\(tab.spaceID)"
         let revision = selectionRevision
         let follow = selectedTabID == tabID
-        runSpaceMove(prepare: {
+        runSpaceMove("move the tab", prepare: {
             guard await WorkspaceSessionRegistry.shared.canRemoveSpace(space) else {
                 throw SessionMoveError(message: "Leave another terminal tab in the source Space, or recover and close its open or backed-up documents first.")
             }
@@ -1515,7 +1525,8 @@ final class HerdrStore: ObservableObject {
     }
 
     /// One sidebar mutation at a time; always reconcile uncertain replies without retrying.
-    private func runSpaceMove(prepare: @escaping @MainActor () async throws -> Void = {},
+    private func runSpaceMove(_ name: String,
+                              prepare: @escaping @MainActor () async throws -> Void = {},
                               onlyPrepareIfLastTab tabID: String? = nil, followRevision: UInt64? = nil,
                               shouldFollow: @escaping () -> Bool = { true },
                               onFollow: @escaping (WoolooPane) -> Void = { _ in },
@@ -1559,8 +1570,12 @@ final class HerdrStore: ObservableObject {
                 } else { repairSelection() }
             } else { repairSelection() }
             switch result {
-            case .success: actionError = fresh == nil ? "The move was sent, but refreshing Spaces failed. Check the connection before retrying." : nil
-            case .failure(let error): actionError = error.localizedDescription
+            case .success:
+                // The move went through: the message says what failed after it.
+                if fresh == nil {
+                    reportFailure(nil, "The move was sent, but refreshing Spaces failed. Check the connection before retrying.")
+                } else { actionError = nil }
+            case .failure(let error): reportFailure(name, error.localizedDescription)
             }
         }
     }
@@ -1596,7 +1611,7 @@ final class HerdrStore: ObservableObject {
             }
             switch result {
             case .success: actionError = nil
-            case .failure(let error): actionError = error.localizedDescription
+            case .failure(let error): reportFailure("move the tab", error.localizedDescription)
             }
         }
     }
@@ -1684,7 +1699,7 @@ final class HerdrStore: ObservableObject {
             }
             switch result {
             case .success: actionError = nil
-            case .failure(let error): actionError = error.localizedDescription
+            case .failure(let error): reportFailure("move the pane", error.localizedDescription)
             }
         }
     }
@@ -1709,7 +1724,7 @@ final class HerdrStore: ObservableObject {
                 }
             }
             guard generation == currentGeneration, actionEpoch == currentEpoch else { return }
-            if case .failure(let error) = result { actionError = error.localizedDescription }
+            if case .failure(let error) = result { reportFailure("reload the configuration", error.localizedDescription) }
             else { actionError = nil }
         }
     }
@@ -1768,7 +1783,7 @@ final class HerdrStore: ObservableObject {
                     repairSelection()
                 }
                 actionError = nil
-            case .failure(let error): actionError = error.localizedDescription
+            case .failure(let error): reportFailure(command.failureName, error.localizedDescription)
             }
         }
     }
@@ -2081,6 +2096,25 @@ final class HerdrStore: ObservableObject {
         if !presentationEstablished, let surface,
            Set(surface.paneIDs) == Set(selectedPanes.map(\.id)) {
             presentationEstablished = true
+        }
+    }
+}
+
+private extension SessionCommand {
+    /// Completes "Couldn't …" when the command fails.
+    var failureName: String {
+        switch self {
+        case .focusPane: "focus the pane"
+        case .splitPane: "split the pane"
+        case .zoomPane: "zoom the pane"
+        case .renameSpace: "rename the Space"
+        case .closeSpace: "close the Space"
+        case .renameAgent: "rename the agent"
+        case .renameTab: "rename the tab"
+        case .closeTab: "close the tab"
+        case .closePane: "close the pane"
+        case .moveTab: "move the tab"
+        case .reloadConfig: "reload the configuration"
         }
     }
 }

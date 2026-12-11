@@ -16,11 +16,11 @@ Code: `wooloo/ListeningPorts.swift` (scan, parser, monitor, forwards), `wooloo/L
 
 ### Display
 
-- Each port is a small `HTTP` tag at the end of the Space row, outside the row's button so its click is its own. Up to three tags show; more fold into `+N`, a menu that opens them.
-- Hovering shows the port, the process and its state, for example `Port 3000 on Box → localhost:3000 · node`.
-- The tag's color says whether the port is forwarded: green when forwarded, amber while the forward starts, red when it failed, gray otherwise (a local port needs no forward).
+- A Space has one small tag at the end of its row, outside the row's button so its click is its own: `:3000` for a single port, `2 ports` for several, which opens a menu with one submenu per port.
+- Hovering a single port's tag shows the port, the process and its state, for example `Port 3000 on Box → localhost:3000 · node`; hovering `N ports` lists each port with its process.
+- The tag's color says whether the ports are forwarded: red when a forward failed, otherwise amber while one starts, otherwise green when one is forwarded, otherwise gray (a local port needs no forward).
 - Clicking opens the page in the default browser: `http://localhost:<port>/` on this Mac (the bind address when the service listens on one address only), or the forward on `http://127.0.0.1:<local>/` for an SSH Space, starting the forward first.
-- The tag's context menu has Open in Browser, Copy URL, and Forward Port to This Mac / Stop Forwarding.
+- A single port's context menu, and each port's submenu, has Open in Browser, Copy URL, and Forward Port to This Mac / Stop Forwarding.
 
 ### Forwarding
 
@@ -48,7 +48,7 @@ Paths are relative to [the source at `21f2e5a`](https://github.com/sheprd-labs/s
 
 ## Differences from Sheprd
 
-- wooloo shows an `HTTP` tag per port with the port in its tooltip, instead of `:3000` chips, and opens pages in the default browser rather than a tab inside the app.
+- wooloo shows one tag per Space (`:3000`, or `N ports` with a menu) instead of a chip per port, and opens pages in the default browser rather than a tab inside the app.
 - wooloo uses the user's host key settings rather than forcing `StrictHostKeyChecking=yes`, like its other SSH commands.
 - wooloo scans with a new `sh` each time rather than one long-lived shell per host; over SSH the shared ControlMaster keeps that cheap.
 - There is no local "Ports" section to stop processes.

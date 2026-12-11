@@ -614,8 +614,27 @@ enum SidebarSpaceCopy {
     /// Only a connected session that has reported its Spaces can be said to have none.
     static func showsNoSpaces(connected: Bool, spaces: Int?) -> Bool { connected && spaces == 0 }
 
-    static func actionFailed(connection: String, error: String) -> String {
-        "A Herdr action on \(connection) failed. \(error)"
+    /// `action` completes "Couldn't …"; without one the error already says what happened.
+    static func actionFailed(action: String?, connection: String, error: String) -> String {
+        action.map { "Couldn’t \($0) on \(connection). \(error)" } ?? "\(connection): \(error)"
+    }
+}
+
+/// A connection's failed action: what could not be done, and Reconnect while it is disconnected.
+struct HerdrActionNotice: View {
+    @ObservedObject var store: HerdrStore
+    var inset: CGFloat = 15
+
+    var body: some View {
+        if let error = store.actionError {
+            SidebarNoticeView(
+                message: SidebarSpaceCopy.actionFailed(action: store.failedAction,
+                    connection: SidebarSpaceCopy.connection(machine: store.machine?.label, session: store.sessionName),
+                    error: error),
+                actionTitle: store.isConnected || !store.destinationEnabled ? nil : "Reconnect",
+                action: { store.stop(); store.start() },
+                dismiss: { store.clearActionError() }, inset: inset)
+        }
     }
 }
 
@@ -758,6 +777,8 @@ struct HerdrDestinationSection: View {
     var manageCrew: (CrewSpace) -> Void = { _ in }
     /// The listening ports found, by Space, for the status bar's menu.
     var portsChanged: ([String: [ListeningPort]]) -> Void = { _ in }
+    /// Off for the front connection, whose failed action shows under the list.
+    var showsActionError = true
     let select: (String) -> Void
     let create: () -> Void
     let rename: (WoolooSpace) -> Void
@@ -952,13 +973,9 @@ struct HerdrDestinationSection: View {
                         .help(tabDrag.draggedTerminalTab.flatMap { store.tabSpaceMoveRefusal($0, to: nil) }
                               ?? "Move a single-pane terminal tab into a new Space")
                 }
-                if let error = store.actionError {
-                    SidebarNoticeView(message: SidebarSpaceCopy.actionFailed(connection: connectionName, error: error),
-                                      actionTitle: store.isConnected || !store.destinationEnabled ? nil : "Reconnect",
-                                      action: { store.stop(); store.start() },
-                                      dismiss: { store.clearActionError() }, inset: 8)
-                }
             }
+            // Also under a collapsed header: the failure would otherwise go unseen.
+            if showsActionError { HerdrActionNotice(store: store, inset: 8) }
         }
         .onAppear { updatePorts(portTarget) }
         .onChange(of: portTarget) { _, target in updatePorts(target) }

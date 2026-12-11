@@ -39,7 +39,8 @@ struct ContentView: View {
 }
 
 private struct DestinationContentView: View {
-    @Environment(\.woolooTypography) private var typography
+    /// This view sets the text size for its content, so it cannot read it from the environment.
+    private var typography: WoolooTypography { textScale }
     @ObservedObject private var runtime = HerdrRuntimeModel.shared
     private var managesRuntime = true
     @ObservedObject private var herdr: HerdrStore
@@ -375,14 +376,7 @@ private struct DestinationContentView: View {
 
     var body: some View {
         windowSheets
-        .alert("Herdr action failed", isPresented: Binding(
-            get: { herdr.actionError != nil },
-            set: { if !$0 { herdr.clearActionError() } }
-        )) {
-            Button("OK", role: .cancel) { herdr.clearActionError() }
-        } message: {
-            Text(herdr.actionError ?? "")
-        }
+        .modifier(HerdrActionErrorPresenter(store: herdr, sidebarShown: window.showsSidebar))
         .alert("Editor session recovery", isPresented: Binding(
             get: { documentStore.persistenceError != nil },
             set: { if !$0 { documentStore.persistenceError = nil } }
@@ -543,9 +537,10 @@ private struct DestinationContentView: View {
     }
 
     private func sidebarColumn(height: CGFloat) -> some View {
-        let minimumList = textScale.metric(SidebarMeterFit.listHeight)
+        let minimumList = typography.metric(SidebarMeterFit.listHeight)
+        let showsNotice = agentNavigationNotice != nil || herdr.actionError != nil
         let collapsesMeters = SidebarMeterFit.collapses(sidebar: height, list: minimumList, meters: metersHeight,
-            other: typography.metric(29) + (agentNavigationNotice == nil ? 0 : noticeHeight))
+            other: typography.metric(29) + (showsNotice ? noticeHeight : 0))
         return VStack(alignment: .leading, spacing: 0) {
             let groups = AgentListGroups(herdr.visibleAgents(inSelectedSpaceOnly: agentsInSelectedSpaceOnly,
                                                              followHerdrView: followsHerdrAgentView))
@@ -585,13 +580,17 @@ private struct DestinationContentView: View {
             }
             // The list is what the window is for: HOST and QUOTAS give way to it.
             .layoutPriority(1)
-            if let agentNavigationNotice {
-                AgentNavigationNoticeView(message: agentNavigationNotice.message,
-                                          disconnected: agentNavigationNotice.disconnected,
-                                          showConnections: { window.showsSessionPicker = true },
-                                          dismiss: { self.agentNavigationNotice = nil })
-                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { noticeHeight = $0 }
+            // The front connection's problems stay in view, whatever the list is scrolled to.
+            VStack(spacing: 0) {
+                HerdrActionNotice(store: herdr)
+                if let agentNavigationNotice {
+                    AgentNavigationNoticeView(message: agentNavigationNotice.message,
+                                              disconnected: agentNavigationNotice.disconnected,
+                                              showConnections: { window.showsSessionPicker = true },
+                                              dismiss: { self.agentNavigationNotice = nil })
+                }
             }
+            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { noticeHeight = $0 }
 
             if destinations.canAccessActiveDestination {
                 VStack(alignment: .leading, spacing: 0) {
@@ -631,7 +630,7 @@ private struct DestinationContentView: View {
             }
         }
         // Another machine or text size changes their height: measure it again.
-        .onChange(of: [explorerMachine?.id ?? "", "\(textScale.base)"]) { _, _ in
+        .onChange(of: [explorerMachine?.id ?? "", "\(typography.base)"]) { _, _ in
             if collapsesMeters { metersHeight = nil }
         }
     }
@@ -722,6 +721,7 @@ private struct DestinationContentView: View {
                         crewBoard: { boardSpace = $0 },
                         manageCrew: { manageCrew($0, on: store) },
                         portsChanged: { spacePorts[store.contextID] = $0 },
+                        showsActionError: store !== herdr,
                         select: { destinations.select(store, workspaceID: $0) },
                         create: { destinations.createSpace(on: store) },
                         rename: { renameSpace($0, on: store) },
@@ -2559,6 +2559,36 @@ struct SidebarNoticeView: View {
         .padding(.vertical, 8)
         .frame(maxWidth: .infinity, alignment: .leading)
         .accessibilityElement(children: .contain)
+    }
+}
+
+/// A failed action shows as the sidebar's notice. With the sidebar hidden, an alert says it.
+private struct HerdrActionErrorPresenter: ViewModifier {
+    @ObservedObject var store: HerdrStore
+    let sidebarShown: Bool
+    @State private var alerts = false
+
+    private var message: String {
+        store.actionError.map {
+            SidebarSpaceCopy.actionFailed(action: store.failedAction,
+                connection: SidebarSpaceCopy.connection(machine: store.machine?.label, session: store.sessionName),
+                error: $0)
+        } ?? ""
+    }
+
+    func body(content: Content) -> some View {
+        content
+            // Only an error that arrives unseen: hiding the sidebar over a notice says nothing again.
+            .onChange(of: store.actionError) { _, error in
+                if error == nil { alerts = false }
+                else if sidebarShown { AccessibilityNotification.Announcement(message).post() }
+                else { alerts = true }
+            }
+            .alert("Herdr action failed", isPresented: $alerts) {
+                Button("OK", role: .cancel) { store.clearActionError() }
+            } message: {
+                Text(message)
+            }
     }
 }
 
