@@ -1400,6 +1400,17 @@ final class WorkspaceDocumentStoreTests: XCTestCase {
         XCTAssertFalse(WorkspaceDocument(location: repo, path: "a.txt", kind: .change).showsSave)
     }
 
+    func testAFileDeletedOnDiskIsNotCalledSaved() {
+        var document = WorkspaceDocument(location: repo, path: "a.txt", kind: .file)
+        XCTAssertEqual(document.saveStatus, "Saved")
+        document.diskState = .deleted
+        XCTAssertEqual(document.saveStatus, "Deleted on disk")
+        document.text = "edited"
+        XCTAssertEqual(document.saveStatus, "Unsaved", "Edits that exist nowhere else come first")
+        document.isSaving = true
+        XCTAssertEqual(document.saveStatus, "Saving…")
+    }
+
     // MARK: Reordering
 
     /// Tabs move to a gap of the shown Space's order, as Herdr's `tab.move` takes it; other

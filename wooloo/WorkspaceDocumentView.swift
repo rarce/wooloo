@@ -142,6 +142,12 @@ struct WorkspaceDocument: Identifiable {
     var canSave: Bool { isEditable && (isDirty || isUntitled || isDeletedOnDisk) }
     /// The header offers Save only while there is something to write, or it is being written.
     var showsSave: Bool { canSave || isSaving }
+    /// What a text file's status bar says of its contents against the file on disk.
+    var saveStatus: String {
+        if isSaving { return "Saving…" }
+        if isDirty || isUntitled { return "Unsaved" }
+        return isDeletedOnDisk ? "Deleted on disk" : "Saved"
+    }
     var isPDF: Bool { kind == .file && !isUntitled && WorkspacePDF.supports(path) }
     var isImage: Bool { kind == .file && !isUntitled && WorkspaceImage.supports(path) }
     var isReadOnly: Bool { isPDF || isImage || isBinary }
@@ -465,7 +471,7 @@ struct WorkspaceDocumentView: View {
         let defaultApp = Self.validatedLocalFilePath(for: document).flatMap(defaultAppName)
         return VStack(spacing: 12) {
             Image(systemName: document.icon)
-                .font(.system(size: 32, weight: .light))
+                .font(.system(size: typography.metric(28), weight: .light))
                 .foregroundStyle(.secondary)
             Text("This binary file cannot be displayed in wooloo.")
                 .font(.system(size: typography.emphasis, weight: .medium))
@@ -895,6 +901,10 @@ struct WorkspaceDocumentView: View {
                     .textFieldStyle(.roundedBorder)
                     .focused($goToLineHasFocus)
                     .onSubmit { goToLine() }
+                // The field opens filled with the current line, so a placeholder would not show.
+                Text(verbatim: "Lines 1–\(document.metadata.lineStarts.count)")
+                    .font(.system(size: typography.caption))
+                    .foregroundStyle(.secondary)
                 Button("Go") { goToLine() }
                     .keyboardShortcut(.defaultAction)
                     .disabled(Int(goToLineInput).map { $0 < 1 || $0 > document.metadata.lineStarts.count } ?? true)
@@ -912,7 +922,7 @@ struct WorkspaceDocumentView: View {
         if document.isPDF { return "PDF · Read only" }
         if document.isBinary { return "Binary · Read only" }
         if document.isLoading { return "Loading…" }
-        return document.isSaving ? "Saving…" : document.isDirty || document.isUntitled ? "Unsaved" : "Saved"
+        return document.saveStatus
     }
 
     private func statusContents(compact: Bool) -> some View {
