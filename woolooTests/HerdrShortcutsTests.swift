@@ -341,6 +341,34 @@ final class HerdrShortcutsTests: XCTestCase {
         }
     }
 
+    func testDirectFunctionKeysWarnThatTerminalProgramsLoseThem() {
+        let problems = HerdrShortcutMap.problems(prefix: "f12", bindings: [
+            "zoom": ["shift+f5"], "new_tab": ["prefix+f6"], "close_pane": ["cmd+f7"],
+        ])
+        XCTAssertEqual(problems["zoom"], "“shift+f5” won’t reach terminal programs. Start it with prefix+ to leave it to them.")
+        XCTAssertNil(problems["new_tab"])
+        XCTAssertNil(problems["close_pane"], "⌘ keys never reach the terminal")
+        XCTAssertNil(problems["prefix"], "Pressing the prefix twice sends it")
+        XCTAssertEqual(HerdrShortcutMap.problems(prefix: "ctrl+a", bindings: ["zoom": ["nonsense", "f5"]])["zoom"],
+                       "wooloo can’t read “nonsense”.")
+    }
+
+    @MainActor
+    func testFunctionKeyMenuShortcutsAreRefused() {
+        let bar = NSMenu()
+        let parent = NSMenuItem(title: "App", action: nil, keyEquivalent: "")
+        let submenu = NSMenu(title: "App")
+        submenu.addItem(withTitle: "Reload", action: nil, keyEquivalent: "\u{f708}").keyEquivalentModifierMask = []
+        submenu.addItem(withTitle: "Zoom All", action: nil, keyEquivalent: "\u{f709}").keyEquivalentModifierMask = .command
+        parent.submenu = submenu
+        bar.addItem(parent)
+        let menu = HerdrMenuShortcuts(menu: bar)
+        XCTAssertEqual(record(key("\u{F708}", code: 96, .function), menu: menu),
+                       .refused("F5 is “Reload” in wooloo’s menu."))
+        XCTAssertEqual(record(key("\u{F709}", code: 97, [.command, .function]), menu: menu),
+                       .refused("⌘F6 is “Zoom All” in wooloo’s menu."))
+    }
+
     func testDisplayLabelsUseMacSymbols() {
         XCTAssertEqual(defaults.displayLabel(for: "split_horizontal"), "⌃⌘B -")
         XCTAssertEqual(defaults.displayLabel(for: "new_workspace"), "⌃⌘B ⇧N")

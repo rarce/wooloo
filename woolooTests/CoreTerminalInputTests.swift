@@ -326,6 +326,17 @@ final class CoreTerminalInputTests: XCTestCase {
         XCTAssertEqual(text(emulator.encodeKey("ctrl+c")), "\u{1b}[99;5u")
     }
 
+    func testFunctionKeysEncodeAsXtermSequences() throws {
+        let emulator = try terminal()
+        let keys = [("f1", "OP"), ("f2", "OQ"), ("f3", "OR"), ("f4", "OS"), ("f5", "[15~"), ("f10", "[21~"),
+                    ("f12", "[24~"), ("f13", "[25~"), ("f24", "[45~"), ("shift+f1", "[1;2P"),
+                    ("shift+f5", "[15;2~"), ("alt+f5", "[15;3~"), ("ctrl+f5", "[15;5~"),
+                    ("ctrl+shift+f5", "[15;6~"), ("shift+f24", "[45;2~")]
+        for (key, sequence) in keys {
+            XCTAssertEqual(text(emulator.encodeKey(key)), "\u{1b}" + sequence, key)
+        }
+    }
+
     /// As in Ghostty: ⌘C reaches a program only under the kitty keyboard protocol.
     func testCommandCEncodesOnlyUnderTheKittyKeyboardProtocol() throws {
         let emulator = try terminal()

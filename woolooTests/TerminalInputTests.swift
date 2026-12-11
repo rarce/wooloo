@@ -810,6 +810,50 @@ final class TerminalKeyInputTests: XCTestCase {
         }
     }
 
+    func testFunctionKeysReachPaneAndPopupWithTheirModifiers() throws {
+        let keys: [(UInt16, String, UInt8)] = [(122, "\u{f704}", 1), (96, "\u{f708}", 5), (111, "\u{f70f}", 12),
+                                              (105, "\u{f710}", 13), (0, "\u{f71b}", 24)]
+        for (code, text, number) in keys {
+            for mask in 0..<8 {
+                var flags: NSEvent.ModifierFlags = .function
+                if mask & 1 != 0 { flags.insert(.shift) }
+                if mask & 2 != 0 { flags.insert(.control) }
+                if mask & 4 != 0 { flags.insert(.option) }
+                for popup in [false, true] {
+                    let input = try route(event(code, text, flags: flags), popup: popup)
+                    XCTAssertEqual(input.code, 16)
+                    XCTAssertEqual(input.function, number)
+                    XCTAssertEqual(input.modifiers, UInt8(mask), "F\(number), popup \(popup)")
+                }
+            }
+        }
+        XCTAssertNil(TerminalKeyInput.name(for: try event(96, "\u{f708}", flags: [.command, .function])))
+        XCTAssertNil(TerminalKeyInput.name(for: try event(0, "\u{f71c}", flags: .function)), "F25")
+    }
+
+    func testBoundFunctionKeysRunAndTheRestReachTheTerminal() throws {
+        let view = TerminalRenderHarness.makeView(width: 20, height: 4)
+        var sent: [String] = [], actions: [String] = []
+        view.sendKey = { key, _ in sent.append(key) }
+        view.onShortcut = { actions.append($0) }
+        let f5 = try event(96, "\u{f708}", flags: .function)
+        let shiftF5 = try event(96, "\u{f708}", flags: [.shift, .function])
+        view.keyDown(with: f5)
+        view.keyDown(with: shiftF5)
+        XCTAssertEqual(sent, ["f5", "shift+f5"])
+
+        sent = []
+        view.shortcutMap = HerdrShortcutMap(document: HerdrConfigDocument(text: "[keys]\nprefix = \"f12\"\nzoom = \"f5\"\n"))
+        view.keyDown(with: f5)
+        view.keyDown(with: shiftF5)
+        XCTAssertEqual(actions, ["zoom"])
+        XCTAssertEqual(sent, ["shift+f5"])
+        let f12 = try event(111, "\u{f70f}", flags: .function)
+        view.keyDown(with: f12)
+        view.keyDown(with: f12)
+        XCTAssertEqual(sent, ["shift+f5", "f12"], "A function key prefix pressed twice reaches the terminal")
+    }
+
     func testCombinedCharacterModifiersPreserveShiftAndLayoutSymbols() throws {
         let cases: [(UInt16, String, String, NSEvent.ModifierFlags, String, UInt8)] = [
             (0, "\u{1}", "A", [.control, .shift], "a", 3),
@@ -855,7 +899,6 @@ final class TerminalKeyInputTests: XCTestCase {
         XCTAssertNil(TerminalKeyInput.name(for: try event(0, "A", flags: .shift)))
         XCTAssertNil(TerminalKeyInput.name(for: try event(14, "", ignoring: "e", flags: .option)))
         XCTAssertNil(TerminalKeyInput.name(for: try event(0, "你好", flags: .control)))
-        XCTAssertNil(TerminalKeyInput.name(for: try event(122, "\u{f704}", flags: .control)))
         let view = TerminalRenderHarness.makeView(width: 20, height: 4)
         var keys: [String] = [], text: [String] = [], pastes: [String] = []
         view.sendKey = { key, _ in keys.append(key) }
@@ -1089,6 +1132,7 @@ struct ReferenceKeyInput {
     let id: String
     let code: UInt64
     let character: String?
+    let function: UInt8?
     let modifiers: UInt8
     let kind: UInt64
     let repeatCount: UInt64
@@ -1138,6 +1182,7 @@ struct ReferenceKeyInput {
             }
             character = value
         } else { character = nil }
+        function = try code == 16 ? byte() : nil
         modifiers = try byte()
         kind = try number()
         repeatCount = try number()

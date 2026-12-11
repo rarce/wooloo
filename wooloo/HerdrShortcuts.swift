@@ -209,7 +209,7 @@ private struct HerdrKeyChord: Hashable {
             | (mask.contains(.option) ? 2 : 0)
             | (mask.contains(.shift) || first.isUppercase ? 4 : 0)
             | (mask.contains(.command) ? 8 : 0)
-        key = Self.menuKeys[menuKey] ?? menuKey.lowercased()
+        key = Self.menuKeys[menuKey] ?? TerminalKeyInput.functionKey(menuKey) ?? menuKey.lowercased()
     }
 
     /// One form for a shifted symbol however it is written: on a US keyboard, shift with "/"
@@ -247,10 +247,8 @@ private struct HerdrKeyChord: Hashable {
         if let special = specials[event.keyCode] {
             return [Self(key: special, modifiers: modifiers)]
         }
-        // macOS reports a function key as a private-use character: F1 is U+F704, F24 U+F71B.
-        if let scalar = event.charactersIgnoringModifiers?.unicodeScalars.first?.value,
-           (0xf704...0xf71b).contains(scalar) {
-            return [Self(key: "f\(scalar - 0xf703)", modifiers: modifiers)]
+        if let function = TerminalKeyInput.functionKey(event.charactersIgnoringModifiers) {
+            return [Self(key: function, modifiers: modifiers)]
         }
         guard var base = event.charactersIgnoringModifiers?.lowercased(), base.count == 1 else { return [] }
         if flags.contains(.control), let scalar = base.unicodeScalars.first?.value,
@@ -280,9 +278,9 @@ struct HerdrMenuShortcuts {
         if let menu { add(menu) }
     }
 
-    /// Items without ⌘, ⌃ or ⌥ are skipped: wooloo binds such keys only after the prefix, except
-    /// function keys, which none of its menus use on their own. AppKit can also drop the Globe
-    /// flag from an item, as with Dictation, leaving a bare letter.
+    /// Items without ⌘, ⌃ or ⌥ are skipped, except function keys: wooloo binds other such keys
+    /// only after the prefix. AppKit can also drop the Globe flag from an item, as with
+    /// Dictation, leaving a bare letter.
     @MainActor
     private mutating func add(_ menu: NSMenu) {
         for item in menu.items {
@@ -290,7 +288,7 @@ struct HerdrMenuShortcuts {
                 add(submenu)
             } else if !item.isHidden || item.allowsKeyEquivalentWhenHidden,
                       let chord = HerdrKeyChord(menuKey: item.keyEquivalent, mask: item.keyEquivalentModifierMask)?.canonical,
-                      chord.hasCommandModifier, titles[chord] == nil {
+                      chord.hasCommandModifier || chord.isFunctionKey, titles[chord] == nil {
                 titles[chord] = item.title
             }
         }
@@ -398,7 +396,7 @@ struct HerdrShortcutMap {
 
     /// Why a binding would not do its action as written, by action key, and "prefix" for the
     /// prefix: unreadable, the same keys as the prefix, another action or a menu item, or in the
-    /// way of typing.
+    /// way of typing. Also warns of a function key a binding takes from terminal programs.
     static func problems(prefix: String, bindings: [String: [String]],
                          menu: HerdrMenuShortcuts = HerdrMenuShortcuts()) -> [String: String] {
         var problems: [String: String] = [:]
@@ -430,6 +428,10 @@ struct HerdrShortcutMap {
                     problems[definition.key] = "“\(raw)” would take over typing. Start it with prefix+."
                 } else if pressed.contains(where: { $0.prefixed && $0.chord.key == "esc" && $0.chord.modifiers == 0 }) {
                     problems[definition.key] = "Esc cancels the prefix, so “\(raw)” never runs."
+                } else if pressed.contains(where: { !$0.prefixed && $0.chord.isFunctionKey && $0.chord.modifiers & 8 == 0 }) {
+                    // ⌘ keys never go to the terminal. This does not replace a worse problem.
+                    problems[definition.key] = problems[definition.key]
+                        ?? "“\(raw)” won’t reach terminal programs. Start it with prefix+ to leave it to them."
                 }
             }
         }

@@ -860,6 +860,7 @@ enum SurfaceWriter {
             guard let key = parts.last, !key.isEmpty else { return nil }
             let code: UInt64
             var character: String?
+            var function: UInt8?
             switch key {
             case "backspace": code = 0
             case "enter": code = 1
@@ -875,9 +876,14 @@ enum SurfaceWriter {
             case "delete": code = 12
             case "esc": code = 14
             default:
-                guard key.unicodeScalars.count == 1 else { return nil }
-                code = 15
-                character = key
+                if key.count > 1, key.hasPrefix("f"), let index = UInt8(key.dropFirst()), (1...24).contains(index) {
+                    code = 16 // ClientKeyCode::F(u8)
+                    function = index
+                } else {
+                    guard key.unicodeScalars.count == 1 else { return nil }
+                    code = 15
+                    character = key
+                }
             }
             var modifiers: UInt8 = 0
             if parts.contains("shift") { modifiers |= 1 }
@@ -886,6 +892,7 @@ enum SurfaceWriter {
             payload += number(0) + number(code)
             // Bincode 2 encodes Rust char as UTF-8 without a length prefix.
             if let character { payload += Data(character.utf8) }
+            if let function { payload.append(function) } // a u8 is one byte, not a varint
             payload.append(modifiers)
             payload += number(0) // Press
             payload += number(1) // repeat_count
