@@ -910,6 +910,12 @@ struct HerdrDestinationSection: View {
                         .fixedSize(horizontal: false, vertical: true)
                         .padding(.horizontal, 8)
                 }
+                if let notice = (store.snapshot ?? store.cachedSnapshot)?.layoutNotice {
+                    Text(notice)
+                        .font(.system(size: typography.caption)).dimForeground()
+                        .fixedSize(horizontal: false, vertical: true)
+                        .padding(.horizontal, 8)
+                }
                 ForEach(spaces) { space in
                     let spacePorts = ports.ports(inSpace: space.id)
                     let browserPorts = spacePorts.filter(\.offersBrowserShortcut)

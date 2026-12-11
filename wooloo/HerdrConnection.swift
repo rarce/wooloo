@@ -2052,6 +2052,7 @@ final class HerdrStore: ObservableObject {
             && old.panes == newSnapshot.panes && old.agents == newSnapshot.agents
             && old.focusedWorkspaceID == newSnapshot.focusedWorkspaceID && old.focusedTabID == newSnapshot.focusedTabID
             && old.focusedPaneID == newSnapshot.focusedPaneID && old.layoutUnreadable == newSnapshot.layoutUnreadable
+            && old.layoutNotice == newSnapshot.layoutNotice
         let tabPanes = Set(newSnapshot.panes.filter { $0.tabID == selectedTabID }.map(\.paneID))
         // Reordering the layout's first pane can change the file root even with the same panes.
         let fileRootChanged = onlyLayouts && selectedWorkspaceID.map { workspaceID in

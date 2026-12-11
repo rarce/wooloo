@@ -14,6 +14,8 @@ struct HerdrSnapshot: Decodable, Equatable {
     let focusedPaneID: String?
     /// herdr-core only, never decoded: the machine's shared Space layout cannot be read.
     var layoutUnreadable = false
+    /// herdr-core only, never decoded: something about the shared layout worth saying.
+    var layoutNotice: String? = nil
 
     enum CodingKeys: String, CodingKey {
         case workspaces, tabs, panes, agents, layouts
@@ -39,7 +41,7 @@ extension HerdrSnapshot {
                              tabs: tabs.map { $0.workspaceID == tab.workspaceID ? next.next()! : $0 },
                              panes: panes, agents: agents, layouts: layouts, focusedWorkspaceID: focusedWorkspaceID,
                              focusedTabID: focusedTabID, focusedPaneID: focusedPaneID,
-                             layoutUnreadable: layoutUnreadable)
+                             layoutUnreadable: layoutUnreadable, layoutNotice: layoutNotice)
     }
 }
 

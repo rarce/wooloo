@@ -221,8 +221,10 @@ struct CoreStructure: Equatable, Sendable {
     /// Live terminals no tab holds are placed as the app places them: those its labels name are
     /// adopted (`HerdrAppStructure.adopting`), and `document` is the result, over which a write
     /// is made. The rest go to their claimed or `wooloo.space` Space, or to Unfiled. Terminals
-    /// in `excluding` are being opened or closed by this client, so they are not placed.
-    static func reconciledShared(app: Any?, metadata: Any?, terminals: [CoreTerminal], excluding: Set<String> = [])
+    /// in `excluding` are being opened or closed by this client, so they are not placed; those
+    /// in `notAdopting` are not adopted.
+    static func reconciledShared(app: Any?, metadata: Any?, terminals: [CoreTerminal], excluding: Set<String> = [],
+                                 notAdopting: Set<String> = [])
         -> (structure: CoreStructure, visibleAppSpaces: [Space], document: Any?, adopted: [String]) {
         let live = terminals.filter { $0.state == "live" && !$0.address.contains("/") }
         let alive = Set(live.map(\.address))
@@ -244,8 +246,8 @@ struct CoreStructure: Equatable, Sendable {
                 incomingCrew[terminal.address] = owner
             }
         }
-        let adoption = HerdrAppStructure.adopting(app, terminals: terminals,
-                                                  excluding: excluding.union(held).union(incomingCrew.keys))
+        let adoption = HerdrAppStructure.adopting(
+            app, terminals: terminals, excluding: excluding.union(held).union(incomingCrew.keys).union(notAdopting))
         held.formUnion(adoption.adopted)
         let agents = Set(live.filter { $0.status != nil }.map(\.address))
         let appSpaces = HerdrAppStructure.spaces(in: adoption.document, live: alive, idPrefix: "", reveal: agents)

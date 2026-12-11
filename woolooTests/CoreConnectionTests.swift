@@ -1222,15 +1222,28 @@ final class CoreConnectionTests: XCTestCase {
         XCTAssertEqual(try backend.snapshot().panes.map(\.workspaceID), [second, second], "The move is saved")
     }
 
-    func testAFailedKeepStopsTheWrite() throws {
+    func testAFailedKeepLeavesThatTerminalUnadopted() throws {
         let core = FakeCore()
-        core.terminals = [CoreTerminal(address: "t1", cwd: "/src/x", labels: [HerdrAppStructure.spaceLabel: "X"])]
+        core.terminals = [CoreTerminal(address: "t1", cwd: "/src/a"),
+                          CoreTerminal(address: "t2", cwd: "/src/x", labels: [HerdrAppStructure.spaceLabel: "X"])]
+        core.documents[HerdrAppStructure.documentName] =
+            (sharedLayout([["id": "p1", "type": "block", "content": ["terminal": "t1"]]]), 1)
         core.overrides["terminal.keep"] = { _ in nil }
         let backend = backend(core, layoutStore: .shared)
-        XCTAssertThrowsError(try backend.perform(.renameSpace(spaceID: "X", label: "Mine"))) {
-            XCTAssertEqual($0 as? CoreProtocolError, .remote(kind: "refused", message: "refused terminal.keep"))
-        }
-        XCTAssertTrue(core.callsTo("doc.set").isEmpty)
+        XCTAssertNil(try backend.snapshot().layoutNotice)
+
+        try backend.perform(.renameSpace(spaceID: "s1", label: "Mine"))
+        XCTAssertEqual(HerdrAppStructure.addresses(in: writtenApp(core)), ["t1"])
+        let snapshot = try backend.snapshot()
+        XCTAssertEqual(snapshot.workspaces.map(\.label), ["Mine", "Unfiled"])
+        XCTAssertEqual(snapshot.panes.first { $0.paneID == "t2" }?.workspaceID, CoreStructure.unfiledID)
+        XCTAssertEqual(snapshot.layoutNotice?.contains("refused terminal.keep"), true)
+        XCTAssertEqual(labels(core, "t2")[HerdrAppStructure.spaceLabel], "X", "Its labels stay")
+
+        try backend.perform(.renameSpace(spaceID: "s1", label: "Again"))
+        XCTAssertEqual(core.callsTo("terminal.keep").count, 1, "Not asked again")
+        core.update { $0.terminals.removeAll { $0.address == "t2" } }
+        XCTAssertNil(try backend.snapshot().layoutNotice, "Forgotten once the terminal ends")
     }
 
     func testASnapshotDuringASplitDoesNotAdoptTheNewTerminal() throws {

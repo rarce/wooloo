@@ -34,6 +34,8 @@ final class CoreSessionBackend: SessionBackend, @unchecked Sendable {
     private weak var observed: CoreConnection?
     /// Terminals this client is opening or closing in the shared layout: not placed meanwhile.
     private var inFlight: [String: Int] = [:]
+    /// Terminals the core refused to keep, with why: not adopted while they live.
+    private var refusedKeeps: [String: String] = [:]
 
     var currentLayoutStore: CoreLayoutStore { layoutStoreProvider() }
 
@@ -99,6 +101,10 @@ final class CoreSessionBackend: SessionBackend, @unchecked Sendable {
         /// What a shared-mode write is made over: `document` with `adopted` placed in it.
         var base: Any? = nil
         var adopted: [String] = []
+        /// Terminals left out of adoption because the core would not keep them, and what to
+        /// say about it.
+        var refused: Set<String> = []
+        var notice: String? = nil
         /// The terminals that have not ended; the app drops the panes only of those that
         /// exited or were killed.
         var open: Set<String> {
@@ -117,13 +123,20 @@ final class CoreSessionBackend: SessionBackend, @unchecked Sendable {
             let (appDoc, appVersion) = try Self.document(HerdrAppStructure.documentName, on: connection)
             let (metaDoc, metaVersion) = try Self.document(CoreStructure.sharedMetadataDocumentName, on: connection)
             let list = try connection.call("terminal.list", [:], as: CoreListResult.self)
-            let excluding = lock.withLock { Set(inFlight.keys) }
+            // A refused terminal is forgotten once it ends, or once a client places it.
+            let live = Set(list.terminals.filter { $0.state == "live" }.map(\.address))
+            let placed = HerdrAppStructure.addresses(in: appDoc)
+            let (excluding, refused) = lock.withLock { () -> (Set<String>, [String: String]) in
+                refusedKeeps = refusedKeeps.filter { live.contains($0.key) && !placed.contains($0.key) }
+                return (Set(inFlight.keys), refusedKeeps)
+            }
             let reading = CoreStructure.reconciledShared(app: appDoc, metadata: metaDoc, terminals: list.terminals,
-                                                         excluding: excluding)
+                                                         excluding: excluding, notAdopting: Set(refused.keys))
             return Arrangement(terminals: list.terminals, structure: reading.structure, document: appDoc,
                                version: appVersion, layoutStore: .shared, metadataDocument: metaDoc,
                                metadataVersion: metaVersion, visibleAppSpaces: reading.visibleAppSpaces,
-                               base: reading.document, adopted: reading.adopted)
+                               base: reading.document, adopted: reading.adopted,
+                               refused: Set(refused.keys), notice: Self.notice(refused))
         case .wooloo:
             // The document first: every terminal it names was started before the list is taken,
             // so a Space another window just wrote is not dropped as having no live terminal.
@@ -135,6 +148,13 @@ final class CoreSessionBackend: SessionBackend, @unchecked Sendable {
             return Arrangement(terminals: list.terminals, structure: structure, document: document, version: version,
                                layoutStore: .wooloo, metadataDocument: nil, metadataVersion: 0, visibleAppSpaces: [])
         }
+    }
+
+    private static func notice(_ refused: [String: String]) -> String? {
+        guard let reason = refused.min(by: { $0.key < $1.key })?.value else { return nil }
+        let what = refused.count == 1 ? "A terminal couldn’t be added to its Space, so it shows"
+            : "\(refused.count) terminals couldn’t be added to their Spaces, so they show"
+        return "\(what) in Unfiled: \(reason)"
     }
 
     static func document(_ name: String = CoreStructure.documentName, on connection: CoreConnection) throws -> (Any?, Int) {
@@ -164,7 +184,8 @@ final class CoreSessionBackend: SessionBackend, @unchecked Sendable {
     private func mutateWithMode<Result>(_ change: (inout CoreStructure, Arrangement) throws -> Result) throws
         -> (result: Result, renamedTabs: [String: String]) {
         let connection = try connection()
-        for _ in 0..<3 {
+        var conflicts = 0
+        while conflicts < 3 {
             let current = try arrangement(on: connection)
             try Self.requireReadableLayout(current)
             var structure = current.structure
@@ -173,6 +194,13 @@ final class CoreSessionBackend: SessionBackend, @unchecked Sendable {
             case .shared:
                 HerdrAppStructure.leaveOutTransientLooseTabs(&structure, visibleBefore: current.visibleAppSpaces,
                                                            terminals: current.terminals)
+                // A terminal that could not be adopted only passes through Unfiled: saved
+                // there, it would never be adopted.
+                if let index = structure.spaces.firstIndex(where: { $0.id == CoreStructure.unfiledID }) {
+                    structure.spaces[index].tabs.removeAll {
+                        $0.isUntouchedLoose && $0.root.terminals.allSatisfy(current.refused.contains)
+                    }
+                }
                 let renamed = HerdrAppStructure.giveAppTabIDs(&structure, visibleBefore: current.visibleAppSpaces)
                 let written = try HerdrAppStructure.documents(for: structure, over: current.base,
                                                               visibleBefore: current.visibleAppSpaces,
@@ -182,8 +210,11 @@ final class CoreSessionBackend: SessionBackend, @unchecked Sendable {
                     && (current.metadataDocument as? NSDictionary)?.isEqual(to: written.metadata) != true
                 let appNeedsWrite = (current.document as? NSDictionary)?.isEqual(to: written.app) != true
                 if !metaNeedsWrite && !appNeedsWrite { return (result, renamed) }
+                // One terminal the core won't keep is left out of adoption, not the whole change:
+                // it is made again without it.
+                guard try keepAdopted(in: structure, from: current, on: connection) else { continue }
                 do {
-                    try Self.prepareRecords(for: structure, changedFrom: current, on: connection)
+                    try Self.clearPlaces(structure, changedFrom: current, on: connection)
                     if metaNeedsWrite {
                         _ = try connection.call("doc.set", ["name": CoreStructure.sharedMetadataDocumentName,
                                                             "value": written.metadata, "version": current.metadataVersion],
@@ -197,7 +228,7 @@ final class CoreSessionBackend: SessionBackend, @unchecked Sendable {
                     try Self.labelMoved(structure, changedFrom: current, on: connection)
                     return (result, renamed)
                 } catch CoreProtocolError.remote(kind: "conflict", _) {
-                    continue
+                    conflicts += 1
                 }
             case .wooloo:
                 // The app's Spaces stay the app's until a change touches one; then wooloo keeps it,
@@ -218,24 +249,37 @@ final class CoreSessionBackend: SessionBackend, @unchecked Sendable {
                                                         "version": current.version], as: DocVersion.self)
                     return (result, [:])
                 } catch CoreProtocolError.remote(kind: "conflict", _) {
-                    continue
+                    conflicts += 1
                 }
             }
         }
         throw CoreProtocolError.remote(kind: "conflict", message: "Another client kept changing the layout. Try again.")
     }
 
-    /// What the records need before the layout is written, as the app does it: adopted
-    /// terminals are kept, and those leaving for Unfiled lose their place labels, or they would
-    /// be adopted back. Until the write lands the document still holds their panes. A failure
-    /// stops the write.
-    private static func prepareRecords(for structure: CoreStructure, changedFrom before: Arrangement,
-                                       on connection: CoreConnection) throws {
+    /// Keeps the terminals about to be adopted, as the app does before placing them. False when
+    /// the core refused one, which is remembered so that it is not adopted.
+    private func keepAdopted(in structure: CoreStructure, from current: Arrangement,
+                             on connection: CoreConnection) throws -> Bool {
         let placed = structure.terminals
-        let kept = Set(before.terminals.filter { $0.keep == true }.map(\.address))
-        for address in before.adopted where placed.contains(address) && !kept.contains(address) {
-            try writeRecord("terminal.keep", ["terminal": address, "keep": true], on: connection)
+        let kept = Set(current.terminals.filter { $0.keep == true }.map(\.address))
+        var refused: [String: String] = [:]
+        for address in current.adopted where placed.contains(address) && !kept.contains(address) {
+            do {
+                try Self.writeRecord("terminal.keep", ["terminal": address, "keep": true], on: connection)
+            } catch CoreProtocolError.remote(_, let message) {
+                refused[address] = message
+            }
         }
+        guard !refused.isEmpty else { return true }
+        lock.withLock { refusedKeeps.merge(refused) { $1 } }
+        return false
+    }
+
+    /// Takes the place labels off the terminals leaving for Unfiled before the layout is
+    /// written, or they would be adopted back. Until the write lands the document still holds
+    /// their panes. A failure stops the write.
+    private static func clearPlaces(_ structure: CoreStructure, changedFrom before: Arrangement,
+                                    on connection: CoreConnection) throws {
         for change in relabels(structure, changedFrom: before) where change.unfiled {
             try writeRecord("terminal.label", ["terminal": change.terminal, "labels": change.labels], on: connection)
         }
@@ -374,13 +418,15 @@ final class CoreSessionBackend: SessionBackend, @unchecked Sendable {
             return zoomed
         }
         return Self.snapshot(of: current.structure, terminals: current.terminals, core: connection.hello?.core,
-                             focus: focus, zoomed: zoom, layoutUnreadable: current.layoutUnreadable)
+                             focus: focus, zoomed: zoom, layoutUnreadable: current.layoutUnreadable,
+                             layoutNotice: current.notice)
     }
 
     /// The state `HerdrStore` keeps, from wooloo's arrangement of the core's live terminals.
     static func snapshot(of structure: CoreStructure, terminals: [CoreTerminal], core: CoreInfo?,
                          focus: (space: String, tab: String, pane: String)? = nil,
-                         zoomed: [String: String] = [:], layoutUnreadable: Bool = false) -> HerdrSnapshot {
+                         zoomed: [String: String] = [:], layoutUnreadable: Bool = false,
+                         layoutNotice: String? = nil) -> HerdrSnapshot {
         let byAddress = Dictionary(terminals.map { ($0.address, $0) }, uniquingKeysWith: { first, _ in first })
         var workspaces: [HerdrWorkspace] = [], tabs: [HerdrTab] = [], panes: [HerdrPane] = []
         var agents: [HerdrAgent] = [], layouts: [HerdrLayout] = []
@@ -425,7 +471,7 @@ final class CoreSessionBackend: SessionBackend, @unchecked Sendable {
         _ = core
         return HerdrSnapshot(workspaces: workspaces, tabs: tabs, panes: panes, agents: agents, layouts: layouts,
                              focusedWorkspaceID: focus?.space, focusedTabID: focus?.tab, focusedPaneID: focus?.pane,
-                             layoutUnreadable: layoutUnreadable)
+                             layoutUnreadable: layoutUnreadable, layoutNotice: layoutNotice)
     }
 
     /// An agent's state as wooloo shows it: blocked and working as reported; otherwise done
