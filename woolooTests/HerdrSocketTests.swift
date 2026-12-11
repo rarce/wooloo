@@ -66,7 +66,7 @@ final class HerdrSocketTests: XCTestCase {
     func testMissingFieldsAndClosedConnectionsAreErrors() {
         server.setResponder { method, _ in method == "workspace.create" ? ["result": ["workspace": [:]]] : nil }
         XCTAssertThrowsError(try HerdrSocket.createWorkspace(path: server.path, sourceWorkspaceID: nil)) {
-            XCTAssertEqual($0.localizedDescription, "Herdr did not return the new space")
+            XCTAssertEqual($0.localizedDescription, "Herdr did not return the new Space")
         }
         XCTAssertThrowsError(try HerdrSocket.snapshot(path: server.path)) {
             XCTAssertEqual($0.localizedDescription, "Herdr socket closed or timed out")

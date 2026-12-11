@@ -80,7 +80,7 @@ struct EditorSyntaxPicker: View {
         .sheet(isPresented: $editsAssociations) {
             VStack(alignment: .leading, spacing: 14) {
                 Text("File Associations").font(.headline)
-                Text(verbatim: "Apply syntax automatically across workspaces. Use a filename or pattern: *.conf, nginx.conf, or config/**/*.conf.")
+                Text(verbatim: "Apply syntax automatically across Spaces. Use a filename or pattern: *.conf, nginx.conf, or config/**/*.conf.")
                     .foregroundStyle(.secondary)
                 TextField("Filename or pattern", text: $pattern)
                 Picker("Syntax", selection: $associationSyntax) {

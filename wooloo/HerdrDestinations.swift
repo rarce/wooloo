@@ -903,6 +903,19 @@ struct HerdrDestinationSection: View {
                     .font(.system(size: typography.secondary))
                     .padding(.horizontal, 8)
                 }
+                // Said before anything is tried: the terminals are all that can be shown.
+                if (store.snapshot ?? store.cachedSnapshot)?.layoutUnreadable == true {
+                    Text("This machine’s Space layout can’t be read, so wooloo shows its terminals here and won’t change the layout.")
+                        .font(.system(size: typography.caption)).dimForeground()
+                        .fixedSize(horizontal: false, vertical: true)
+                        .padding(.horizontal, 8)
+                }
+                if let notice = (store.snapshot ?? store.cachedSnapshot)?.layoutNotice {
+                    Text(notice)
+                        .font(.system(size: typography.caption)).dimForeground()
+                        .fixedSize(horizontal: false, vertical: true)
+                        .padding(.horizontal, 8)
+                }
                 ForEach(spaces) { space in
                     let spacePorts = ports.ports(inSpace: space.id)
                     let browserPorts = spacePorts.filter(\.offersBrowserShortcut)

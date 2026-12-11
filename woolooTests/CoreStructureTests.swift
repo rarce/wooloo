@@ -665,11 +665,12 @@ final class CoreStructureTests: XCTestCase {
             "worktrees": ["s1": "/src/web-wt", "gone": "/src/gone"],
             "crewSpaces": ["crew-x": "s2", "crew-gone": "gone"],
         ]
-        let (result, visible) = CoreStructure.reconciledShared(app: appDocument, metadata: metadata, terminals: terminals)
+        let (result, visible, _, _) = CoreStructure.reconciledShared(app: appDocument, metadata: metadata,
+                                                                     terminals: terminals)
         XCTAssertEqual(visible.map(\.id), ["s1", "s2"])
         XCTAssertEqual(result.spaces.map(\.id), ["s1", "s2", CoreStructure.unfiledID])
         XCTAssertEqual(result.spaces[0].tabs.map(\.id), ["a"])
-        XCTAssertEqual(result.spaces[1].tabs.map(\.id), ["c", "tab-t9", "tab-t10"])
+        XCTAssertEqual(result.spaces[1].tabs.map(\.id), ["c", "adopt:tb:t9", "tab-t10"])
         XCTAssertEqual(result.spaces[2].tabs.map(\.root), [.terminal("t7")])
         XCTAssertEqual(result.worktrees, ["s1": "/src/web-wt"])
         XCTAssertEqual(result.crewSpaces, ["crew-x": "s2"])
@@ -743,15 +744,14 @@ final class CoreStructureTests: XCTestCase {
         ]
 
         let live: Set<String> = ["t1", "t2", "t3", "t4"]
-        let (reconciled, visible) = CoreStructure.reconciledShared(app: previous, metadata: nil,
+        let (reconciled, visible, _, _) = CoreStructure.reconciledShared(app: previous, metadata: nil,
                                                                    terminals: live.map { terminal($0) })
         var edited = reconciled
         // Keep s1 tab a untouched, split s2 tab c with t4, and omit untouched Unfiled.
         edited.spaces[1].tabs[0].root = .split(.down, ratio: 0.25, first: .terminal("t3"), second: .terminal("t4"))
-        HerdrAppStructure.leaveOutUntouchedUnfiled(&edited, previousDocument: previous)
-        XCTAssertFalse(edited.spaces.contains { $0.id == CoreStructure.unfiledID })
+        edited.spaces.removeAll { $0.id == CoreStructure.unfiledID }
 
-        let encoded = HerdrAppStructure.encode(edited, over: previous, visibleBefore: visible)
+        let encoded = try HerdrAppStructure.encode(edited, over: previous, visibleBefore: visible)
         XCTAssertEqual(encoded["extraTop"] as? String, "keep")
         let spaces = try XCTUnwrap(encoded["spaces"] as? [[String: Any]])
         XCTAssertEqual(spaces.map { $0["id"] as? String }, ["s1", "remote-space", "s2"],
@@ -773,7 +773,7 @@ final class CoreStructureTests: XCTestCase {
         var afterClose = edited
         afterClose.spaces.removeAll { $0.id == "s2" }
         afterClose.spaces[0].tabs.removeAll()
-        let encodedAfterClose = HerdrAppStructure.encode(afterClose, over: encoded, visibleBefore: roundTripped)
+        let encodedAfterClose = try HerdrAppStructure.encode(afterClose, over: encoded, visibleBefore: roundTripped)
         let spacesAfterClose = try XCTUnwrap(encodedAfterClose["spaces"] as? [[String: Any]])
         XCTAssertEqual(spacesAfterClose.map { $0["id"] as? String }, ["s1", "remote-space"])
     }
@@ -789,10 +789,10 @@ final class CoreStructureTests: XCTestCase {
                 ],
             ],
         ]
-        let (reconciled, visible) = CoreStructure.reconciledShared(app: previous, metadata: nil,
+        let (reconciled, visible, _, _) = CoreStructure.reconciledShared(app: previous, metadata: nil,
                                                                    terminals: [terminal("t1")])
         XCTAssertNil(reconciled.spaces[0].folder)
-        let encoded = HerdrAppStructure.encode(reconciled, over: previous, visibleBefore: visible)
+        let encoded = try HerdrAppStructure.encode(reconciled, over: previous, visibleBefore: visible)
         let spaces = try XCTUnwrap(encoded["spaces"] as? [[String: Any]])
         XCTAssertEqual(spaces[0]["folder"] as? String, "~/project")
     }
@@ -812,12 +812,13 @@ final class CoreStructureTests: XCTestCase {
                 ],
             ],
         ]
-        let inFlight = CoreTerminal(address: "t3", labels: [HerdrAppStructure.spaceLabel: "s1"], state: "live")
+        let inFlight = CoreTerminal(address: "t3", labels: [CoreStructure.spaceLabel: "s1"], state: "live")
         let claimedCrew = CoreTerminal(address: "t4", labels: ["crew.core": "lead", HerdrAppStructure.spaceLabel: "crew-s1"], state: "live")
         let metadata: [String: Any] = ["schema": 1, "crewSpaces": ["crew-s1": "s1"]]
         let terminals = [terminal("t1"), terminal("t2"), inFlight, claimedCrew]
 
-        var (reconciled, visible) = CoreStructure.reconciledShared(app: app, metadata: metadata, terminals: terminals)
+        var (reconciled, visible, _, _) = CoreStructure.reconciledShared(app: app, metadata: metadata,
+                                                                         terminals: terminals)
         XCTAssertEqual(reconciled.spaces[0].tabs.map(\.id), ["tb-persisted", "tab-t3", "tab-t4"])
 
         HerdrAppStructure.leaveOutTransientLooseTabs(&reconciled, visibleBefore: visible, terminals: terminals)
@@ -825,9 +826,404 @@ final class CoreStructureTests: XCTestCase {
                        "In-flight loose tab is dropped while persisted and claimed crew tabs remain")
 
         // A renamed or explicitly filed loose tab is kept.
-        var (edited, visible2) = CoreStructure.reconciledShared(app: app, metadata: metadata, terminals: terminals)
+        var (edited, visible2, _, _) = CoreStructure.reconciledShared(app: app, metadata: metadata, terminals: terminals)
         edited.spaces[0].tabs[1].name = "custom"
         HerdrAppStructure.leaveOutTransientLooseTabs(&edited, visibleBefore: visible2, terminals: terminals)
         XCTAssertEqual(edited.spaces[0].tabs.map(\.id), ["tb-persisted", "tab-t3", "tab-t4"])
+    }
+
+    // MARK: Adopting labelled terminals
+
+    private func labelled(_ address: String, space: String, tab: String? = nil) -> CoreTerminal {
+        var labels = [HerdrAppStructure.spaceLabel: space]
+        labels[HerdrAppStructure.tabLabel] = tab
+        return CoreTerminal(address: address, cwd: "/src/x", labels: labels)
+    }
+
+    private func oneTab(_ root: [String: Any]) -> [String: Any] {
+        ["spaces": [["id": "s", "name": "", "folder": "/src/x", "tabs": [["id": "tb", "name": "", "root": root]]]]]
+    }
+
+    private func block(_ id: String, _ address: String, _ size: [String: Any]? = nil) -> [String: Any] {
+        var value: [String: Any] = ["id": id, "type": "block", "content": ["terminal": address]]
+        value["size"] = size
+        return value
+    }
+
+    func testSharedAdoptionCreatesTheLabelledSpaceAndTab() throws {
+        let terminals = [labelled("t2", space: "X", tab: "Y"), labelled("t1", space: "X", tab: "Y")]
+        let reading = CoreStructure.reconciledShared(app: nil, metadata: nil, terminals: terminals)
+        XCTAssertEqual(reading.adopted, ["t1", "t2"], "In address order")
+        let space = try XCTUnwrap(reading.structure.spaces.first)
+        XCTAssertEqual(reading.structure.spaces.count, 1)
+        XCTAssertEqual(space.id, "X")
+        XCTAssertEqual(space.name, "x")
+        XCTAssertEqual(space.folder, "/src/x")
+        XCTAssertTrue(space.automaticName)
+        XCTAssertEqual(space.tabs.map(\.id), ["Y"])
+        XCTAssertEqual(space.tabs.first?.root, .split(.right, ratio: 0.5, first: .terminal("t1"), second: .terminal("t2")))
+        // What the app writes for the same two terminals.
+        let expected: [String: Any] = ["spaces": [["id": "X", "name": "", "folder": "/src/x", "tabs": [
+            ["id": "Y", "name": "", "root": ["id": "Y", "type": "row", "children": [
+                block("adopt:p:t1", "t1", ["weight": 0.5]), block("adopt:p:t2", "t2", ["weight": 0.5]),
+            ]]],
+        ]]]]
+        let written = try HerdrAppStructure.documents(for: reading.structure, over: reading.document,
+                                                      visibleBefore: reading.visibleAppSpaces, metadata: nil).app
+        XCTAssertEqual(written as NSDictionary, expected as NSDictionary)
+    }
+
+    func testSharedAdoptionSplitsIntoAnExistingLabelledTab() {
+        let inRow = oneTab(["id": "tb", "type": "row", "children": [block("p1", "t1"), block("p2", "t2", ["weight": 3.0])]])
+        let beside = CoreStructure.reconciledShared(
+            app: inRow, metadata: nil, terminals: [terminal("t1"), terminal("t2"), labelled("t3", space: "s", tab: "tb")])
+        let halved = oneTab(["id": "tb", "type": "row", "children": [
+            block("p1", "t1"), block("p2", "t2", ["weight": 1.5]), block("adopt:p:t3", "t3", ["weight": 1.5]),
+        ]])
+        XCTAssertEqual(beside.document as? NSDictionary, halved as NSDictionary)
+
+        // In a column, a new row takes the last pane's place and size.
+        let inColumn = oneTab(["id": "tb", "type": "column", "children": [block("p1", "t1"), block("p2", "t2", ["px": 200])]])
+        let wrapped = CoreStructure.reconciledShared(
+            app: inColumn, metadata: nil, terminals: [terminal("t1"), terminal("t2"), labelled("t3", space: "s", tab: "tb")])
+        let expected = oneTab(["id": "tb", "type": "column", "children": [
+            block("p1", "t1"),
+            ["id": "adopt:s:t3", "type": "row", "size": ["px": 200], "children": [block("p2", "t2"), block("adopt:p:t3", "t3")]],
+        ]])
+        XCTAssertEqual(wrapped.document as? NSDictionary, expected as NSDictionary)
+    }
+
+    func testSharedAdoptionIdsAreDeterministic() {
+        let document = oneTab(["id": "tb", "type": "row", "children": [block("adopt:p:t2", "t1")]])
+        let terminals = [terminal("t1"), labelled("t2", space: "new")]
+        let reading = CoreStructure.reconciledShared(app: document, metadata: nil, terminals: terminals)
+        XCTAssertEqual(reading.structure.spaces.map(\.id), ["s", "new"])
+        XCTAssertEqual(reading.structure.spaces.last?.tabs.map(\.id), ["adopt:tb:t2"])
+        let again = CoreStructure.reconciledShared(app: document, metadata: nil, terminals: terminals.reversed())
+        XCTAssertEqual(reading.document as? NSDictionary, again.document as? NSDictionary)
+        let panes = HerdrAppStructure.adopting(reading.document, terminals: terminals)
+        XCTAssertTrue(panes.adopted.isEmpty, "Adopting twice adds nothing")
+        let json = (try? JSONSerialization.data(withJSONObject: reading.document ?? [:]))
+            .map { String(decoding: $0, as: UTF8.self) }
+        XCTAssertEqual(json?.contains("adopt:p:t2:1"), true, "A taken id gets a number")
+    }
+
+    func testUnfiledIsNeverWrittenToHerdrApp() throws {
+        let terminals = [terminal("t1"), terminal("t2"), terminal("t3")]
+        let first = CoreStructure.reconciledShared(app: nil, metadata: nil, terminals: terminals)
+        let document = first.document, visible = first.visibleAppSpaces
+        var structure = first.structure
+        let untouched = try HerdrAppStructure.documents(for: structure, over: document, visibleBefore: visible,
+                                                        metadata: nil)
+        XCTAssertNil(untouched.metadata["unfiled"])
+        structure.spaces[0].name = "scratch"
+        structure.spaces[0].tabs.removeAll { $0.id == "tab-t2" }
+        structure.spaces[0].tabs[0].root = .split(.down, ratio: 0.25, first: .terminal("t1"), second: .terminal("t2"))
+        let written = try HerdrAppStructure.documents(for: structure, over: document, visibleBefore: visible,
+                                                      metadata: nil)
+        XCTAssertEqual((written.app["spaces"] as? [Any])?.count, 0)
+        let reading = CoreStructure.reconciledShared(app: written.app, metadata: written.metadata, terminals: terminals)
+        XCTAssertEqual(reading.structure.spaces.map(\.name), ["scratch"])
+        XCTAssertEqual(reading.structure.spaces[0].tabs.map(\.root), structure.spaces[0].tabs.map(\.root))
+    }
+
+    func testHiddenPanesStayInTheDocumentUnlessAnAgentRunsThere() throws {
+        var hidden = block("p2", "t2")
+        hidden["hidden"] = true
+        let document = oneTab(["id": "tb", "type": "row", "children": [block("p1", "t1"), hidden]])
+        let quiet = CoreStructure.reconciledShared(app: document, metadata: nil,
+                                                   terminals: [terminal("t1"), terminal("t2")])
+        XCTAssertEqual(quiet.structure.terminals, ["t1"], "Neither shown nor filed in Unfiled")
+        var renamed = quiet.structure
+        renamed.spaces[0].tabs[0].root = .split(.down, ratio: 0.5, first: .terminal("t1"), second: .terminal("t3"))
+        let written = try HerdrAppStructure.documents(for: renamed, over: quiet.document,
+                                                      visibleBefore: quiet.visibleAppSpaces, metadata: nil,
+                                                      open: ["t1", "t2", "t3"]).app
+        XCTAssertEqual(HerdrAppStructure.addresses(in: written), ["t1", "t2", "t3"])
+        let agent = CoreTerminal(address: "t2", status: CoreStatus(state: "working", app: "claude", msg: nil, title: nil))
+        let working = CoreStructure.reconciledShared(app: document, metadata: nil, terminals: [terminal("t1"), agent])
+        XCTAssertEqual(working.structure.terminals, ["t1", "t2"], "An agent stays reachable")
+    }
+
+    func testCrewClaimTakesTerminalsAdoptedUnderTheCrewsID() throws {
+        let member = CoreTerminal(address: "t2", labels: ["crew.core": "instance", "herdr.space": "crew-x"])
+        let document = oneTab(["id": "tb", "type": "row", "children": [block("p1", "t1")]])
+        let terminals = [terminal("t1"), member]
+        let reading = CoreStructure.reconciledShared(app: document, metadata: nil, terminals: terminals)
+        XCTAssertEqual(reading.structure.spaces.map(\.id), ["s", "crew-x"])
+        var claimed = reading.structure
+        try claimed.claimCrew("crew-x", in: "s", terminals: terminals)
+        XCTAssertEqual(claimed.spaces.map(\.id), ["s"])
+        let written = try HerdrAppStructure.documents(for: claimed, over: reading.document,
+                                                      visibleBefore: reading.visibleAppSpaces, metadata: nil).app
+        XCTAssertEqual((written["spaces"] as? [Any])?.count, 1)
+        XCTAssertEqual(HerdrAppStructure.addresses(ofSpace: "s", in: written), ["t1", "t2"])
+    }
+
+    func testAnOverlongNameDoesNotLoseTheSpaceInWoolooDocument() throws {
+        var structure = arranged
+        structure.spaces[0].name = String(repeating: "n", count: 600)
+        let decoded = try XCTUnwrap(CoreStructure.decode(structure.encoded(over: nil)))
+        XCTAssertEqual(decoded.spaces.map(\.id), arranged.spaces.map(\.id))
+        XCTAssertEqual(decoded.spaces[0].name.count, 512)
+    }
+
+    // MARK: Keeping the app's layout
+
+    private let appSpaceID = "sp" + String(repeating: "a", count: 32)
+    private let appTabID = "tb" + String(repeating: "b", count: 32)
+    private let otherTabID = "tb" + String(repeating: "c", count: 32)
+
+    private func appID(_ prefix: String, _ digit: Character) -> String { prefix + String(repeating: digit, count: 32) }
+
+    private func appPane(_ digit: Character, _ content: [String: Any], _ more: [String: Any] = [:]) -> [String: Any] {
+        more.merging(["id": appID("p", digit), "type": "block", "content": content]) { $1 }
+    }
+
+    private func appTerminal(_ digit: Character, _ address: String, _ more: [String: Any] = [:]) -> [String: Any] {
+        appPane(digit, ["terminal": address], more)
+    }
+
+    private var modPane: [String: Any] {
+        appPane("9", ["mod": "markdown", "props": ["path": "/src/notes.md"]], ["size": ["weight": 1.0]])
+    }
+
+    private func appTab(_ id: String, _ children: [[String: Any]], _ more: [String: Any] = [:]) -> [String: Any] {
+        ["id": id, "name": "", "root": more.merging(["id": id, "type": "row", "children": children]) { $1 }]
+    }
+
+    private func appLayout(_ tabs: [[String: Any]]) -> [String: Any] {
+        ["spaces": [["id": appSpaceID, "name": "", "folder": "/src", "tabs": tabs]]]
+    }
+
+    /// What a write makes of `document` after `change` to the shared arrangement of `live`.
+    private func rewrite(_ document: [String: Any], live: [String],
+                         _ change: (inout CoreStructure) -> Void) throws -> [String: Any] {
+        let terminals = live.map { terminal($0) }
+        let shared = CoreStructure.reconciledShared(app: document, metadata: nil, terminals: terminals)
+        var structure = shared.structure
+        change(&structure)
+        HerdrAppStructure.leaveOutTransientLooseTabs(&structure, visibleBefore: shared.visibleAppSpaces,
+                                                     terminals: terminals)
+        let written = try HerdrAppStructure.encode(structure, over: document, visibleBefore: shared.visibleAppSpaces)
+        assertNoDuplicates(written)
+        return written
+    }
+
+    /// Every node of the written tabs, depth first.
+    private func nodes(of document: [String: Any]) -> [[String: Any]] {
+        func walk(_ node: [String: Any]) -> [[String: Any]] {
+            var below = node["children"] as? [[String: Any]] ?? []
+            below += node["floating"] as? [[String: Any]] ?? []
+            return [node] + below.flatMap(walk)
+        }
+        let spaces = document["spaces"] as? [[String: Any]] ?? []
+        let tabs = spaces.flatMap { $0["tabs"] as? [[String: Any]] ?? [] }
+        return tabs.compactMap { $0["root"] as? [String: Any] }.flatMap(walk)
+    }
+
+    /// No node id and no terminal appears twice.
+    private func assertNoDuplicates(_ document: [String: Any]) {
+        let all = nodes(of: document)
+        let ids = all.compactMap { $0["id"] as? String }
+        let terminals = all.compactMap { ($0["content"] as? [String: Any])?["terminal"] as? String }
+        XCTAssertEqual(ids.count, Set(ids).count, "Duplicate node ids: \(ids)")
+        XCTAssertEqual(terminals.count, Set(terminals).count, "Duplicate terminals: \(terminals)")
+    }
+
+    private func tabs(of document: [String: Any], space: Int = 0) throws -> [[String: Any]] {
+        let spaces = try XCTUnwrap(document["spaces"] as? [[String: Any]])
+        return try XCTUnwrap(spaces[space]["tabs"] as? [[String: Any]])
+    }
+
+    private func root(of document: [String: Any], tab: Int = 0) throws -> [String: Any] {
+        try XCTUnwrap(try tabs(of: document)[tab]["root"] as? [String: Any])
+    }
+
+    /// The node with `id` anywhere under `node`.
+    private func find(_ id: String, in node: [String: Any]) -> [String: Any]? {
+        if node["id"] as? String == id { return node }
+        let below = (node["children"] as? [[String: Any]] ?? []) + (node["floating"] as? [[String: Any]] ?? [])
+        return below.lazy.compactMap { self.find(id, in: $0) }.first
+    }
+
+    private func assertEqual(_ node: [String: Any]?, _ expected: [String: Any], file: StaticString = #filePath,
+                             line: UInt = #line) {
+        XCTAssertEqual(node.map { $0 as NSDictionary }, expected as NSDictionary, file: file, line: line)
+    }
+
+    private func shownRoot(_ document: [String: Any], _ live: Set<String>, tab: Int = 0) -> CoreStructure.Node? {
+        HerdrAppStructure.spaces(in: document, live: live, idPrefix: "").first?.tabs[tab].root
+    }
+
+    private func split(_ direction: CoreStructure.Direction, _ first: CoreStructure.Node,
+                       _ second: CoreStructure.Node, ratio: Double = 0.5) -> CoreStructure.Node {
+        .split(direction, ratio: ratio, first: first, second: second)
+    }
+
+    func testHerdrAppEncodeKeepsModPanesWhenTheTabIsSplit() throws {
+        let document = appLayout([appTab(appTabID, [appTerminal("1", "t1", ["size": ["weight": 1.0]]), modPane])])
+        for direction in [CoreStructure.Direction.right, .down] {
+            let after = split(direction, .terminal("t1"), .terminal("t2"))
+            let written = try rewrite(document, live: ["t1"]) { $0.spaces[0].tabs[0].root = after }
+            assertEqual(find(appID("p", "9"), in: try root(of: written)), modPane)
+            XCTAssertNotNil(find(appID("p", "1"), in: try root(of: written)), "The split pane keeps its id")
+            XCTAssertEqual(shownRoot(written, ["t1", "t2"]), after)
+        }
+    }
+
+    func testHerdrAppEncodeKeepsPxSizesAndUnknownNodeFields() throws {
+        let fixed = appPane("9", ["mod": "board"], ["size": ["px": 320.0], "future": "pane"])
+        let column: [String: Any] = [
+            "id": appID("s", "7"), "type": "column", "future": "column", "size": ["weight": 2.0],
+            "children": [appTerminal("1", "t1"), appTerminal("2", "t2", ["title": "logs"])],
+        ]
+        let document = appLayout([appTab(appTabID, [column, fixed], ["future": "root"])])
+        let after = split(.down, .terminal("t1"), split(.right, .terminal("t2"), .terminal("t3")))
+        let written = try rewrite(document, live: ["t1", "t2"]) { $0.spaces[0].tabs[0].root = after }
+        XCTAssertEqual(try root(of: written)["future"] as? String, "root")
+        let kept = find(appID("s", "7"), in: try root(of: written))
+        XCTAssertEqual(kept?["future"] as? String, "column")
+        XCTAssertEqual(kept?["size"] as? [String: Double], ["weight": 2])
+        assertEqual(find(appID("p", "9"), in: try root(of: written)), fixed)
+        XCTAssertEqual(find(appID("p", "2"), in: try root(of: written))?["title"] as? String, "logs")
+        XCTAssertEqual(shownRoot(written, ["t1", "t2", "t3"]), after)
+
+        let resized = try rewrite(written, live: ["t1", "t2", "t3"]) {
+            $0.spaces[0].tabs[0].root = $0.spaces[0].tabs[0].root.settingRatio(0.3, at: [])
+        }
+        assertEqual(find(appID("p", "9"), in: try root(of: resized)), fixed)
+        XCTAssertEqual(find(appID("s", "7"), in: try root(of: resized))?["future"] as? String, "column")
+        XCTAssertEqual(shownRoot(resized, ["t1", "t2", "t3"]),
+                       split(.down, .terminal("t1"), split(.right, .terminal("t2"), .terminal("t3")), ratio: 0.3))
+    }
+
+    func testHerdrAppEncodeKeepsAPanesFixedSizeAndRefusesToDragIt() throws {
+        let document = appLayout([appTab(appTabID, [appTerminal("1", "t1"),
+                                                    appTerminal("2", "t2", ["size": ["px": 320.0]])])])
+        let written = try rewrite(document, live: ["t1", "t2"]) {
+            $0.spaces[0].tabs[0].root = $0.spaces[0].tabs[0].root.splitting("t2", with: "t3", direction: .down)
+        }
+        let container = try XCTUnwrap((try root(of: written)["children"] as? [[String: Any]])?.last)
+        XCTAssertEqual(container["size"] as? [String: Double], ["px": 320], "The split takes the pane's place and size")
+        XCTAssertThrowsError(try rewrite(document, live: ["t1", "t2"]) {
+            $0.spaces[0].tabs[0].root = $0.spaces[0].tabs[0].root.settingRatio(0.3, at: [])
+        }) { XCTAssertEqual($0 as? CoreLayoutRefusal, .fixedSize) }
+    }
+
+    func testHerdrAppEncodeKeepsFloatingPanesAndRefusesToSplitOne() throws {
+        let float: [String: Any] = ["id": appID("p", "2"), "content": ["terminal": "t2"], "edge": "left"]
+        let document = appLayout([appTab(appTabID, [appTerminal("1", "t1")], ["floating": [float]])])
+        let written = try rewrite(document, live: ["t1", "t2"]) {
+            $0.spaces[0].tabs[0].root = $0.spaces[0].tabs[0].root.splitting("t1", with: "t3", direction: .down)
+        }
+        assertEqual(find(appID("p", "2"), in: try root(of: written)), float)
+        XCTAssertThrowsError(try rewrite(document, live: ["t1", "t2"]) {
+            $0.spaces[0].tabs[0].root = $0.spaces[0].tabs[0].root.splitting("t2", with: "t3", direction: .down)
+        }) { XCTAssertEqual($0 as? CoreLayoutRefusal, .floating) }
+    }
+
+    func testMovingAPaneWithinATabOfThreeKeepsEveryPane() throws {
+        let document = appLayout([appTab(appTabID, [appTerminal("1", "t1"), appTerminal("2", "t2"),
+                                                    appTerminal("3", "t3"), modPane])])
+        let before = try XCTUnwrap(shownRoot(document, ["t1", "t2", "t3"]))
+        let after = try XCTUnwrap(before.filtered { $0 != "t1" }).splitting("t3", with: "t1", direction: .right,
+                                                                           newFirst: true)
+        let written = try rewrite(document, live: ["t1", "t2", "t3"]) { $0.spaces[0].tabs[0].root = after }
+        XCTAssertEqual(shownRoot(written, ["t1", "t2", "t3"])?.terminals, ["t2", "t1", "t3"])
+        assertEqual(find(appID("p", "9"), in: try root(of: written)), modPane)
+        let blocks = nodes(of: written).filter { $0["type"] as? String == "block" }
+        XCTAssertEqual(Set(blocks.compactMap { $0["id"] as? String }),
+                       Set(["1", "2", "3", "9"].map { appID("p", Character($0)) }))
+        XCTAssertEqual(blocks.count, 4)
+        for container in nodes(of: written).dropFirst() where container["type"] as? String != "block" {
+            let id = try XCTUnwrap(container["id"] as? String)
+            XCTAssertEqual(id.count, 33, "A new row or column takes an id like the app's")
+            XCTAssertTrue(id.hasPrefix("s"))
+        }
+    }
+
+    func testARemovedPanesShareGoesToItsNeighbour() throws {
+        let document = appLayout([appTab(appTabID, [appTerminal("1", "t1"), appTerminal("2", "t2"),
+                                                    appTerminal("3", "t3")])])
+        for (closed, weights) in [("t3", [1.0, 2.0]), ("t2", [2.0, 1.0]), ("t1", [2.0, 1.0])] {
+            let written = try rewrite(document, live: ["t1", "t2", "t3"]) {
+                $0.spaces[0].tabs[0].root = $0.spaces[0].tabs[0].root.filtered { $0 != closed } ?? .terminal(closed)
+            }
+            let children = try XCTUnwrap(try root(of: written)["children"] as? [[String: Any]])
+            XCTAssertEqual(children.map { ($0["size"] as? [String: Double])?["weight"] ?? 1 }, weights, closed)
+        }
+    }
+
+    func testMovingTheLastTerminalOutLeavesTheTabsModPanes() throws {
+        let document = appLayout([appTab(appTabID, [appTerminal("1", "t1"), modPane]),
+                                  appTab(otherTabID, [appTerminal("2", "t2")])])
+        let written = try rewrite(document, live: ["t1", "t2"]) {
+            $0.spaces[0].tabs.remove(at: 0)
+            $0.spaces[0].tabs[0].root = $0.spaces[0].tabs[0].root.splitting("t2", with: "t1", direction: .right)
+        }
+        XCTAssertEqual(try tabs(of: written).map { $0["id"] as? String }, [appTabID, otherTabID])
+        let left = try XCTUnwrap(try root(of: written)["children"] as? [[String: Any]])
+        XCTAssertEqual(left.count, 1)
+        var wider = modPane
+        wider["size"] = ["weight": 2.0]
+        assertEqual(left.first, wider)
+        XCTAssertNotNil(find(appID("p", "1"), in: try root(of: written, tab: 1)), "The moved pane keeps its id")
+
+        let closed = try rewrite(document, live: ["t1", "t2"]) { $0.spaces[0].tabs.remove(at: 0) }
+        XCTAssertEqual(try tabs(of: closed).map { $0["id"] as? String }, [otherTabID], "Closing a tab closes it whole")
+    }
+
+    func testEmptyingASpaceKeepsTheTabsWoolooDoesNotShow() throws {
+        let mods = appTab(otherTabID, [modPane])
+        var document = appLayout([appTab(appTabID, [appTerminal("1", "t1")]), mods])
+        let second: [String: Any] = ["id": appID("sp", "d"), "name": "", "tabs": [appTab(appID("tb", "e"), [appTerminal("2", "t2")])]]
+        document["spaces"] = (document["spaces"] as? [[String: Any]] ?? []) + [second]
+
+        let closed = try rewrite(document, live: ["t1", "t2"]) { $0.spaces[0].tabs.removeAll() }
+        XCTAssertEqual(try tabs(of: closed).map { $0["id"] as? String }, [otherTabID])
+
+        let moved = try rewrite(document, live: ["t1", "t2"]) {
+            let tab = $0.spaces[0].tabs.remove(at: 0)
+            $0.spaces[1].tabs.append(tab)
+            $0.removeEmptySpaces()
+        }
+        XCTAssertEqual(try tabs(of: moved).map { $0["id"] as? String }, [otherTabID])
+        XCTAssertEqual(try tabs(of: moved, space: 1).map { $0["id"] as? String }, [appID("tb", "e"), appTabID])
+
+        let spaceClosed = try rewrite(document, live: ["t1", "t2"]) { $0.spaces.remove(at: 0) }
+        XCTAssertEqual((spaceClosed["spaces"] as? [[String: Any]])?.map { $0["id"] as? String }, [appID("sp", "d")])
+    }
+
+    func testOverlongNamesSurviveUnrelatedWrites() throws {
+        let long = String(repeating: "n", count: 600)
+        var first = appTab(appTabID, [appTerminal("1", "t1")])
+        first["name"] = long
+        var document = appLayout([first, appTab(otherTabID, [appTerminal("2", "t2")])])
+        var spaces = try XCTUnwrap(document["spaces"] as? [[String: Any]])
+        spaces[0]["name"] = long
+        document["spaces"] = spaces
+
+        let written = try rewrite(document, live: ["t1", "t2"]) { $0.spaces[0].tabs[1].name = "logs" }
+        XCTAssertEqual((written["spaces"] as? [[String: Any]])?.first?["name"] as? String, long)
+        XCTAssertEqual(try tabs(of: written).map { $0["name"] as? String }, [long, "logs"])
+
+        let renamed = try rewrite(document, live: ["t1", "t2"]) {
+            $0.spaces[0].name = "short"
+            $0.spaces[0].automaticName = false
+        }
+        XCTAssertEqual((renamed["spaces"] as? [[String: Any]])?.first?["name"] as? String, "short")
+    }
+
+    func testOnlyAnEmptyOrWellFormedHerdrAppDocumentIsWritten() {
+        for readable in [nil, NSNull(), [String: Any](), ["spaces": [Any]()]] as [Any?] {
+            XCTAssertTrue(HerdrAppStructure.isReadable(readable), "\(String(describing: readable))")
+        }
+        for broken in ["no", [1], ["spaces": "no"], ["spaces": NSNull()]] as [Any] {
+            XCTAssertFalse(HerdrAppStructure.isReadable(broken), "\(broken)")
+            XCTAssertThrowsError(try HerdrAppStructure.encode(CoreStructure(), over: broken, visibleBefore: [])) {
+                XCTAssertEqual($0 as? CoreLayoutRefusal, .unreadable)
+            }
+        }
     }
 }

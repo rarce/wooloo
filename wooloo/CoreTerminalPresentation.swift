@@ -106,6 +106,12 @@ final class CoreTerminalPresentation: TerminalPresentation, @unchecked Sendable 
     private var eventsOpen = true
     private var failure: String?
     var inputError: String? { lock.withLock { failure } }
+    private var layoutErrorHandler: (@Sendable (String) -> Void)?
+    /// Told why the layout refused a dragged ratio, on the presentation's thread. Set before `run`.
+    var onLayoutError: (@Sendable (String) -> Void)? {
+        get { lock.withLock { layoutErrorHandler } }
+        set { lock.withLock { layoutErrorHandler = newValue } }
+    }
     /// Sizes Core reported in `size` events since the last arrangement: one that differs from an
     /// active stream's means another viewer took the terminal.
     private var reportedSizes: [String: (cols: Int, rows: Int)] = [:]
@@ -774,8 +780,15 @@ final class CoreTerminalPresentation: TerminalPresentation, @unchecked Sendable 
             return (pending.tab, pending.path, pending.ratio)
         }
         guard let due else { return }
-        try? backend.setSplitRatio(tabID: due.tab, path: due.path, ratio: due.ratio)
-        lock.withLock { invalidateTree() }
+        do {
+            try backend.setSplitRatio(tabID: due.tab, path: due.path, ratio: due.ratio)
+            lock.withLock { invalidateTree() }
+        } catch {
+            // The tree still shows the dragged ratio: read the stored one again at once.
+            lock.withLock { invalidateTree() }
+            wake.signal()
+            if let refusal = error as? CoreLayoutRefusal { onLayoutError?(refusal.localizedDescription) }
+        }
     }
 
     /// Attaches to the tab's terminals that have no stream, closes the streams of terminals it

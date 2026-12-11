@@ -58,7 +58,7 @@ final class WorkspaceSearchModel: ObservableObject {
 
     private var generation = 0
 
-    var title: String { options.query.isEmpty ? "Project Search" : options.query }
+    var title: String { options.query.isEmpty ? "Search in Space" : options.query }
 
     func requestFocus() { focusRequest += 1 }
 
@@ -249,7 +249,7 @@ struct WorkspaceSearchView: View {
                 .foregroundStyle(theme.accent)
                 .frame(width: 22)
             VStack(alignment: .leading, spacing: 1) {
-                Text(model.showsReplace ? "Project Search & Replace" : "Project Search")
+                Text(model.showsReplace ? "Search & Replace in Space" : "Search in Space")
                     .font(.system(size: typography.emphasis, weight: .semibold))
                 Text(model.showsReplace
                      ? "Find text in every file of the Space and replace matches; replaced files are saved to disk."

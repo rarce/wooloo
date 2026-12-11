@@ -194,7 +194,7 @@ final class WorkspaceSearchModelTests: XCTestCase {
         await search("")
         XCTAssertNil(model.result)
         XCTAssertTrue(model.matches.isEmpty)
-        XCTAssertEqual(model.title, "Project Search")
+        XCTAssertEqual(model.title, "Search in Space")
 
         await search("foo")
         model.setLocation(nil)

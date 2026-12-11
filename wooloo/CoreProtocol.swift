@@ -178,9 +178,13 @@ struct CoreTerminal: Codable, Equatable, Sendable {
     let status: CoreStatus?
     let title: String?
     let turn: UInt64?
+    /// Why a finished terminal ended, such as `exited`, `killed` or `holder_lost`.
+    var reason: String? = nil
+    /// Whether the core starts a new shell at this address when the program is lost.
+    var keep: Bool? = nil
 
     enum CodingKeys: String, CodingKey {
-        case address, argv, cols, rows, cwd, foreground, labels, name, state, status, title, turn
+        case address, argv, cols, rows, cwd, foreground, labels, name, state, status, title, turn, reason, keep
     }
 
     init(address: String, argv: [String] = [], cols: Int = 80, rows: Int = 24, cwd: String = "/",
@@ -214,6 +218,8 @@ struct CoreTerminal: Codable, Equatable, Sendable {
         status = try values.decodeIfPresent(CoreStatus.self, forKey: .status)
         title = try values.decodeIfPresent(String.self, forKey: .title)
         turn = try values.decodeIfPresent(UInt64.self, forKey: .turn)
+        reason = try values.decodeIfPresent(String.self, forKey: .reason)
+        keep = try values.decodeIfPresent(Bool.self, forKey: .keep)
     }
 }
 
