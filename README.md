@@ -40,7 +40,7 @@ wooloo is an independent project, not affiliated with or endorsed by Herdr, Anth
 - Direct typing with control and option chords, paste, and dropped file paths. Mouse clicks, drags and the wheel reach programs that enable mouse reporting.
 - Drag split borders to resize panes, select and copy text, and Command-click links.
 - Programs can copy text to this Mac through OSC 52, including over SSH. The visible destination accepts UTF-8 clipboard writes up to 1 MiB; clipboard-read queries are not supported.
-- Herdr's prefix (`ctrl+b` by default) and direct key bindings, read from and edited in the same `config.toml`.
+- Herdr's prefix (`ctrl+b` by default) and direct key bindings, read from and edited in the same `config.toml`. macOS keeps some function keys for itself, such as ⌃F1–⌃F7 for keyboard navigation, F11 for Show Desktop and, unless you hold Fn or set them as standard function keys, the top row's brightness, Mission Control and media actions; those never reach wooloo.
 
 ### Files and editor
 

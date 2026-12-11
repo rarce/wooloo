@@ -202,8 +202,17 @@ final class HerdrInputEncodingTests: XCTestCase {
         XCTAssertEqual(encoded(.key("alt++")), header + [0, 15] + Array("+".utf8) + [4] + keyTail)
     }
 
+    /// Herdr's `ClientKeyCode::F(u8)` is variant 16 with the number in one byte.
+    func testFunctionKeys() {
+        XCTAssertEqual(encoded(.key("f5")), header + [0, 16, 5, 0] + keyTail)
+        XCTAssertEqual(encoded(.key("shift+f5")), header + [0, 16, 5, 1] + keyTail)
+        XCTAssertEqual(encoded(.key("ctrl+alt+f24")), header + [0, 16, 24, 6] + keyTail)
+        XCTAssertEqual(encoded(.key("f")), header + [0, 15] + Array("f".utf8) + [0] + keyTail, "The letter f")
+    }
+
     func testUnknownKeysAreNotSent() {
-        XCTAssertNil(encoded(.key("f13")))
+        XCTAssertNil(encoded(.key("f25")))
+        XCTAssertNil(encoded(.key("f0")))
         XCTAssertNil(encoded(.key("ctrl+")))
         XCTAssertNil(encoded(.key("")))
     }

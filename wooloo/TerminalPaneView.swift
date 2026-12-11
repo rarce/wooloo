@@ -1145,12 +1145,19 @@ enum TerminalKeyInput {
         115: "home", 119: "end", 116: "pageup", 121: "pagedown"
     ]
 
+    /// "f1" to "f24" for the private-use character macOS gives a function key: F1 is U+F704,
+    /// F24 U+F71B.
+    static func functionKey(_ characters: String?) -> String? {
+        guard let scalar = characters?.unicodeScalars.first?.value, (0xF704...0xF71B).contains(scalar) else { return nil }
+        return "f\(scalar - 0xF703)"
+    }
+
     static func name(for event: NSEvent) -> String? {
         let modifiers = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
         guard !modifiers.contains(.command) else { return nil }
         let key: String
-        if let special = special[event.keyCode] {
-            key = special
+        if let named = special[event.keyCode] ?? functionKey(event.charactersIgnoringModifiers) {
+            key = named
         } else {
             // Option participates in the keyboard layout's text input (accents,
             // dead keys and symbols). Only Control turns printable keys into
