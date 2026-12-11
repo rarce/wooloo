@@ -76,6 +76,16 @@ enum HerdrCommand: Equatable {
     /// Opens the pane of the next agent that finished and has not been seen, wrapping around.
     case nextFinishedAgent
 
+    /// Whether the command changes the Spaces, tabs or splits a herdr-core layout holds, which
+    /// a layout wooloo can't read refuses. Closing a pane and renaming an agent are not here.
+    var changesLayout: Bool {
+        switch self {
+        case .newWorkspace, .newTab, .renameWorkspace, .closeWorkspace, .renameTab, .closeTab, .splitPane,
+             .moveWorkspace: true
+        default: false
+        }
+    }
+
     init?(action: String) {
         switch action {
         case "help": self = .help

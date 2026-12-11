@@ -470,7 +470,7 @@ final class HerdrStoreTests: XCTestCase {
         XCTAssertFalse(store.canMoveWorkspace("w1", by: -1), "Nothing above the first Space")
         XCTAssertTrue(store.canMoveWorkspace("w1", by: 1))
         XCTAssertTrue(store.moveWorkspace("w1", by: 1))
-        XCTAssertFalse(store.canMoveWorkspace("w1", by: -1), "One move at a time")
+        XCTAssertFalse(store.canMoveWorkspace("w1", by: 1), "One move at a time: w1 could otherwise move again")
         await waitUntil("moved down") { !store.spaceMoveInFlight }
         XCTAssertEqual(store.snapshot?.workspaces.map(\.workspaceID), ["w2", "w1"])
         XCTAssertEqual(server.requests.filter { $0.method == "workspace.move" }.last?.params["insert_index"] as? Int, 2)
@@ -2093,6 +2093,27 @@ final class HerdrStoreTests: XCTestCase {
         let restoredDocs = try XCTUnwrap(restored.stores.first { $0.contextID == "docs" })
         restored.setCollapsed(restoredDocs, false)
         XCTAssertNil(try savedCollapsed(key, defaults: defaults), "Nothing collapsed saves no field")
+    }
+
+    func testTheServersFirstSelectionKeepsTheActiveConnectionCollapsed() throws {
+        let suite = "connections-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let key = try collapsedRecord(["agents"], defaults: defaults)
+        let destinations = makeDestinations()
+        destinations.restoreWindow(key, defaults: defaults)
+        defer { destinations.stop() }
+        let agents = try XCTUnwrap(destinations.stores.first { $0.contextID == "agents" })
+        XCTAssertTrue(destinations.active === agents, "The record's selected connection is the active one")
+        XCTAssertEqual(destinations.collapsedConnections, ["agents"])
+        // The first snapshot after a relaunch selects a Space on its own: nothing opens or saves it.
+        agents.select(workspaceID: "w1")
+        XCTAssertEqual(destinations.collapsedConnections, ["agents"])
+        XCTAssertEqual(try savedCollapsed(key, defaults: defaults), ["agents"])
+        // The user choosing something in it opens it, and the window remembers.
+        destinations.select(agents, workspaceID: "w1")
+        XCTAssertTrue(destinations.collapsedConnections.isEmpty)
+        XCTAssertNil(try savedCollapsed(key, defaults: defaults))
     }
 
     func testUnknownCollapsedConnectionsAreDroppedNotRefused() throws {

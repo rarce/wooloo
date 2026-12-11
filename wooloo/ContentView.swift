@@ -1270,7 +1270,7 @@ private struct DestinationContentView: View {
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .help("New Terminal Tab")
+            .help(herdr.layoutLocked ? layoutLockedHelp : "New Terminal Tab")
             .accessibilityLabel("New Terminal Tab")
             .disabled(!canCreateTerminalTab)
             Button { commands.newUntitledFile() } label: {
@@ -1285,7 +1285,12 @@ private struct DestinationContentView: View {
         }
     }
 
-    private var canCreateTerminalTab: Bool { herdr.isConnected && herdr.selectedWorkspaceID != nil }
+    private var canCreateTerminalTab: Bool { herdr.isConnected && herdr.selectedWorkspaceID != nil && !herdr.layoutLocked }
+
+    /// Why a tab or pane change is off while wooloo can't read the layout; empty otherwise.
+    private var layoutLockedHelp: String {
+        herdr.layoutLocked ? CoreLayoutRefusal.unreadable.errorDescription ?? "" : ""
+    }
 
     private func newTerminalTab() {
         guard canCreateTerminalTab else { return }
@@ -1384,24 +1389,28 @@ private struct DestinationContentView: View {
             .accessibilityLabel(terminalTabAccessibilityLabel(tab))
             .accessibilityValue(tabAccessibilityState(tab.id))
             .accessibilityAddTraits(tabIsFocused(tab.id) ? .isSelected : [])
-            .simultaneousGesture(TapGesture(count: 2).onEnded { commands.requestRenameTab(tab) })
+            .simultaneousGesture(TapGesture(count: 2).onEnded { if !herdr.layoutLocked { commands.requestRenameTab(tab) } })
             tabCloseButton(title: tab.label, visible: hoveredTabID == tab.id || tabIsFocused(tab.id)) { closeTerminalTab(tab) }
+                .disabled(herdr.layoutLocked)
         }
         .modifier(EditorTabStyle(selected: tabIsFocused(tab.id),
                                  presence: tabBackground(nil, inMain: activeDocumentID == nil && herdr.selectedTabID == tab.id)))
         .fixedSize(horizontal: true, vertical: false)
-        .help(tab.label)
+        .help(herdr.layoutLocked ? layoutLockedHelp : tab.label)
         .onHover { hoveredTabID = $0 ? tab.id : nil }
-        .onMiddleClick { closeTerminalTab(tab) }
+        .onMiddleClick { if !herdr.layoutLocked { closeTerminalTab(tab) } }
         .contextMenu {
             Button("New Tab", systemImage: "plus") {
                 herdr.createTab { transitionToTerminal() }
             }
+            .disabled(herdr.layoutLocked).help(layoutLockedHelp)
             Button("Rename Tab…", systemImage: "pencil") {
                 commands.requestRenameTab(tab)
             }
+            .disabled(herdr.layoutLocked).help(layoutLockedHelp)
             Divider()
             Button("Close Tab…", systemImage: "xmark", role: .destructive) { closeTerminalTab(tab) }
+                .disabled(herdr.layoutLocked).help(layoutLockedHelp)
         }
         .tabReorder(.terminal, id: tab.id, index: index, drag: window.tabDrag,
                     connection: HerdrActionConnection(herdr), destinations: destinations,
@@ -1421,7 +1430,7 @@ private struct DestinationContentView: View {
     private var terminalTabDrop: TerminalTabDropHandler {
         TerminalTabDropHandler(
             accepts: { [herdr, drag = window.tabDrag] in
-                drag.draggedTerminalTab.map { herdr.canSplit(tabID: $0) } ?? false
+                !herdr.layoutLocked && (drag.draggedTerminalTab.map { herdr.canSplit(tabID: $0) } ?? false)
             },
             drop: { [herdr, drag = window.tabDrag] paneID, edge in
                 guard let tabID = drag.dropTerminalTab() else { return false }
@@ -1542,10 +1551,12 @@ private struct DestinationContentView: View {
                     herdr.selectedPaneID = pane.id
                     herdr.splitPane("right")
                 }
+                .disabled(herdr.layoutLocked).help(layoutLockedHelp)
                 Button("Split Down", systemImage: "rectangle.split.1x2") {
                     herdr.selectedPaneID = pane.id
                     herdr.splitPane("down")
                 }
+                .disabled(herdr.layoutLocked).help(layoutLockedHelp)
                 Button("Zoom Pane", systemImage: "arrow.up.left.and.arrow.down.right") {
                     herdr.selectedPaneID = pane.id
                     herdr.zoomPane()

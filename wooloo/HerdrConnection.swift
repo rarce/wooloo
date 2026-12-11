@@ -1509,7 +1509,13 @@ final class HerdrStore: ObservableObject {
         guard isConnected, !spaceMoveInFlight, !layoutLocked, let session,
               let move = session.spaceReorderAnchor(workspaceID, offset: offset),
               session.spaceMoveIndex(workspaceID, beside: move.anchor, after: move.after) != nil else { return false }
-        return backendKind != .core || ![workspaceID, move.anchor].contains(CoreStructure.unfiledID)
+        return !pinsUnfiled(workspaceID) && !pinsUnfiled(move.anchor)
+    }
+
+    /// Unfiled stays last in the shared layout, where the Herdr app's own document has no place
+    /// for it. In wooloo's private layout it is a Space like the others.
+    func pinsUnfiled(_ spaceID: String?) -> Bool {
+        spaceID == CoreStructure.unfiledID && backendKind == .core && coreBackend?.currentLayoutStore == .shared
     }
 
     /// Shifts the Space one place, as dragging it beside its neighbour would.

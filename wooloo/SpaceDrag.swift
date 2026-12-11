@@ -117,9 +117,11 @@ struct SpaceDropDelegate: DropDelegate {
            let id = tabs.draggedTerminalTab {
             return store.tabSpaceMoveRefusal(id, to: workspaceID) == nil
         }
+        // Unfiled stays last: a drop on or from it would only snap back.
         return workspaceID != nil && info.hasItemsConforming(to: [SpaceDragModel.type])
             && spaces.source?.connection.validStore === store
             && spaces.source?.id != workspaceID
+            && !store.pinsUnfiled(workspaceID) && !store.pinsUnfiled(spaces.source?.id)
     }
 
     func validateDrop(info: DropInfo) -> Bool { accepts(info) }

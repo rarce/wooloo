@@ -906,7 +906,62 @@ final class HerdrStoreCoreTests: XCTestCase {
             XCTAssertFalse(WoolooCommandItem.named(action)!.isAvailable(availability), "\(action) is off")
         }
         XCTAssertFalse(store.canMoveWorkspace(CoreStructure.unfiledID, by: 1))
+        XCTAssertFalse(availability.canMoveSpaceUp)
+        XCTAssertFalse(availability.canMoveSpaceDown)
         XCTAssertTrue(WoolooCommandItem.named("close_pane")!.isAvailable(availability), "Closing a pane still works")
+        for action in ["move_workspace_up", "move_workspace_down"] {
+            var normal = availability
+            normal.canMoveSpaceUp = true
+            normal.canMoveSpaceDown = true
+            XCTAssertFalse(WoolooCommandItem.named(action)!.isAvailable(normal), "\(action) is off for any Space while locked")
+        }
+    }
+
+    func testAnEntryPointCannotChangeALockedLayout() async throws {
+        core.documents[HerdrAppStructure.documentName] = ("no", 3)
+        store.connect(toCore: "wooloo-ui-test")
+        await waitUntil("connected") { store.isConnected && store.session != nil }
+        XCTAssertTrue(store.layoutLocked)
+        var commands = ContentCommands(window: ContentWindowModel(), herdr: store, documents: WorkspaceDocumentStore(),
+                                       search: WorkspaceSearchModel(), explorerLocation: nil)
+        final class Beeps { var count = 0 }
+        let beeps = Beeps()
+        commands.effects.beep = { beeps.count += 1 }
+        let tab = try XCTUnwrap(store.session?.tabs.first)
+        let guarded: [HerdrCommand] = [.newWorkspace, .newTab, .renameWorkspace, .closeWorkspace, .renameTab, .closeTab,
+                                       .splitPane("right"), .splitPane("down"), .moveWorkspace(1), .moveWorkspace(-1)]
+        for command in guarded { XCTAssertTrue(command.changesLayout, "\(command)") }
+        let before = core.lock.withLock { core.calls.count }
+        for command in guarded { commands.perform(command) }
+        commands.perform(.closeCurrentTab)
+        commands.requestRenameTab(tab)
+        commands.requestCloseTab(tab)
+        XCTAssertEqual(beeps.count, guarded.count + 3, "Each one is refused out loud")
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertEqual(core.lock.withLock { core.calls.count }, before, "Nothing reached the core")
+        XCTAssertNil(commands.window.renameTarget)
+        XCTAssertNil(commands.window.closeTarget)
+        XCTAssertFalse(HerdrCommand.closePane.changesLayout, "Closing a pane still works")
+        XCTAssertFalse(HerdrCommand.zoom.changesLayout)
+    }
+
+    func testUnfiledIsAnOrdinarySpaceInWoolooLayout() async throws {
+        core.terminals = [CoreTerminal(address: "t1", cwd: "/src/a"), CoreTerminal(address: "t2", cwd: "/src/b")]
+        let doc = CoreStructure(spaces: [
+            .init(id: "w-1", name: "Mine", folder: "/src/a", tabs: [.init(id: "wt-1", name: nil, root: .terminal("t1"))]),
+        ])
+        core.documents[CoreStructure.documentName] = (doc.encoded(over: nil), 1)
+        HerdrStore.makeCoreBackend = { [core] session, _ in
+            CoreSessionBackend(target: .local(hc: "/fake/hc", session: session), layoutStore: { .wooloo },
+                               makeTransport: { _ in core!.connect() })
+        }
+        store.connect(toCore: "wooloo-ui-test")
+        await waitUntil("spaces shown") { store.session?.spaces.count == 2 }
+        let ids = try XCTUnwrap(store.session?.spaces.map(\.id))
+        XCTAssertTrue(ids.contains(CoreStructure.unfiledID))
+        XCTAssertFalse(store.pinsUnfiled(CoreStructure.unfiledID), "Only the shared layout pins it")
+        let other = try XCTUnwrap(ids.first { $0 != CoreStructure.unfiledID })
+        XCTAssertTrue(store.canMoveWorkspace(other, by: ids.first == other ? 1 : -1), "It may take Unfiled's place")
     }
 
     func testAReadableLayoutIsNotLocked() async throws {
@@ -930,6 +985,8 @@ final class HerdrStoreCoreTests: XCTestCase {
         XCTAssertTrue(store.canMoveWorkspace("s1", by: 1))
         XCTAssertFalse(store.canMoveWorkspace("s2", by: 1), "Below it is Unfiled")
         XCTAssertFalse(store.canMoveWorkspace(CoreStructure.unfiledID, by: -1), "Unfiled keeps its place")
+        XCTAssertTrue(store.pinsUnfiled(CoreStructure.unfiledID))
+        XCTAssertFalse(store.pinsUnfiled("s1"))
         XCTAssertTrue(store.moveWorkspace("s1", by: 1))
         await waitUntil("moved") { !store.spaceMoveInFlight && store.session?.spaces.map(\.id) == ["s2", "s1", CoreStructure.unfiledID] }
         XCTAssertEqual(store.session?.spaces.map(\.id), ["s2", "s1", CoreStructure.unfiledID])

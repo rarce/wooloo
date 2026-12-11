@@ -465,6 +465,9 @@ final class HerdrDestinations: ObservableObject {
             active.setPresentationActive(false)
             active = store
         }
+        // Choosing something in a folded connection opens it. Selections the server makes (the
+        // first snapshot after a relaunch) never do.
+        if collapsedConnections.contains(store.contextID) { collapsedConnections.remove(store.contextID) }
         if store.machine == nil, store.backendKind == .tui {
             lastLocal = store
             store.rememberLocalSession()
@@ -1127,8 +1130,6 @@ struct HerdrDestinationSection: View {
             ports.stop()
             portsChanged([:])
         }
-        .onChange(of: active) { _, active in if active { collapsed = false } }
-        .onChange(of: store.selectedWorkspaceID) { _, _ in if active { collapsed = false } }
     }
 }
 
