@@ -37,6 +37,10 @@ struct HerdrSettingsView: View {
     @AppStorage(HerdrCoreSupport.settingKey) private var coreConnections = false
     @AppStorage(HerdrCoreSupport.layoutStoreKey) private var coreLayoutStore = CoreLayoutStore.shared.rawValue
     @State private var showsAdvancedCoreSettings = false
+    @State private var shortcutSearch = ""
+    /// What is in the new-pane folder field while Custom folder is being used; nil follows the file.
+    @State private var typedDirectory: String?
+    @StateObject private var recorder = HerdrShortcutRecorder()
     @AppStorage(MarkdownPreviewStyle.storageKey) private var markdownPreviewStyle = MarkdownPreviewStyle.theme
 
     enum Category: String, CaseIterable, Identifiable {
@@ -46,11 +50,12 @@ struct HerdrSettingsView: View {
         case notifications = "Notifications"
         case appearance = "Appearance"
         case server = "Server"
+        case core = "herdr-core"
         case remoteAccess = "Remote Access"
         case advanced = "Advanced TOML"
 
         var id: Self { self }
-        var isLocal: Bool { [.shortcuts, .notifications, .appearance].contains(self) }
+        var isLocal: Bool { [.shortcuts, .notifications, .appearance, .core].contains(self) }
         /// Pages that edit the Herdr host's file and save when asked.
         var savesExplicitly: Bool { !isLocal && self != .remoteAccess }
 
@@ -66,9 +71,9 @@ struct HerdrSettingsView: View {
                 ["ui.sound.enabled", "ui.sound.path", "ui.sound.done_path", "ui.sound.request_path", "ui.toast.delivery",
                  "ui.toast.delay_seconds", "ui.toast.herdr.position"].contains(key) || Self.agentSoundKeys.contains(key)
             case .server: ["server.headless_cols", "server.headless_rows"].contains(key)
-            // A refused theme shows at the top: its cards are a section header, which a Form
+            // A refused theme shows at the top: its cards are a section footer, which a Form
             // may not scroll to.
-            case .appearance, .remoteAccess, .advanced: false
+            case .appearance, .core, .remoteAccess, .advanced: false
             }
         }
         /// Whether the sidebar can open the page. Loading or writing the Herdr host's file holds
@@ -86,6 +91,7 @@ struct HerdrSettingsView: View {
             case .notifications: "bell.badge"
             case .appearance: "paintpalette"
             case .server: "server.rack"
+            case .core: "network"
             case .remoteAccess: "antenna.radiowaves.left.and.right"
             case .advanced: "chevron.left.forwardslash.chevron.right"
             }
@@ -100,8 +106,10 @@ struct HerdrSettingsView: View {
     init(socketPath: String, sessionName: String, machine: HerdrMachineProfile? = nil, showShortcuts: Bool = false,
          showRemoteAccess: Bool = false, initialCategory: Category? = nil, onSaved: @escaping () -> Void = {}) {
         // Two models even for one file: This Mac pages save as they change, host pages when asked.
+        // A window on this Mac's Herdr can ask it to read what This Mac pages save.
         _localModel = StateObject(wrappedValue: HerdrSettingsModel(
-            destination: HerdrSettingsDestination(session: sessionName), appliesOnChange: true))
+            destination: HerdrSettingsDestination(socketPath: machine == nil ? socketPath : nil, session: sessionName),
+            appliesOnChange: true))
         _hostModel = StateObject(wrappedValue: HerdrSettingsModel(
             destination: HerdrSettingsDestination(machine: machine, socketPath: socketPath, session: sessionName)))
         self.onSaved = onSaved
@@ -159,6 +167,8 @@ struct HerdrSettingsView: View {
             loadHostIfNeeded()
         }
         .onChange(of: category) { _, _ in
+            recorder.stop()
+            typedDirectory = nil
             localModel.commit()
             model.refresh()
             loadHostIfNeeded()
@@ -167,6 +177,11 @@ struct HerdrSettingsView: View {
             localModel.editingPath = field
             localModel.commit()
         }
+        .onChange(of: hostModel.revision) { _, _ in typedDirectory = nil }
+        .onChange(of: hostModel.outcome) { _, outcome in
+            if outcome == .reloaded && machine == nil { localModel.noteReloaded() }
+        }
+        .onDisappear { recorder.stop() }
         // Both may edit one file: what one wrote, the other reads before its next save.
         .onReceive(NotificationCenter.default.publisher(for: .woolooLocalConfigSaved)) { _ in
             localModel.refresh()
@@ -221,7 +236,7 @@ struct HerdrSettingsView: View {
     @ViewBuilder
     private var problems: some View {
         let rejections = model.pageRejections(where: category.shows)
-        let unreadable = category.isLocal && !model.hasLoaded ? model.message : nil
+        let unreadable = category.isLocal && category != .core && !model.hasLoaded ? model.message : nil
         if model.conflict != nil || !rejections.isEmpty || unreadable != nil {
             VStack(alignment: .leading, spacing: 10) {
                 if model.conflict != nil { conflictNote }
@@ -308,7 +323,7 @@ struct HerdrSettingsView: View {
         return List(selection: selection) {
             sidebarGroup("wooloo · This Mac", items: [.appearance, .shortcuts, .notifications])
             sidebarGroup("Herdr · " + (remoteHost ?? "This Mac"), items: [.terminal, .worktrees, .server, .advanced])
-            sidebarGroup("Connection", items: [.remoteAccess])
+            sidebarGroup("Connection", items: [.core, .remoteAccess])
         }
         .listStyle(.sidebar)
         .scrollContentBackground(.hidden)
@@ -335,6 +350,7 @@ struct HerdrSettingsView: View {
     }
 
     private func close() {
+        recorder.stop()
         endEditing()
         Task {
             await localModel.flush()
@@ -380,7 +396,8 @@ struct HerdrSettingsView: View {
                 .accessibilityAddTraits(.isHeader)
             if category != .remoteAccess {
                 HStack(spacing: 6) {
-                    Text(category.isLocal ? "wooloo · This Mac · all windows and connections"
+                    Text(category == .core ? "wooloo · This Mac · new connections"
+                         : category.isLocal ? "wooloo · This Mac · all windows and connections"
                          : "Herdr on \(remoteHost ?? "this Mac") · session \(sessionName)")
                         .font(.system(size: typography.secondary))
                         .foregroundStyle(theme.subtext)
@@ -401,7 +418,9 @@ struct HerdrSettingsView: View {
     /// Where the page's settings are written and who else reads them.
     private var scopeExplanation: some View {
         VStack(alignment: .leading, spacing: 8) {
-            if category.isLocal {
+            if category == .core {
+                Text("These settings belong to this app and apply to connections opened from now on.")
+            } else if category.isLocal {
                 Text("Changes save as you make them, in this Mac’s Herdr configuration. Other Herdr clients apply them on reload.")
             } else {
                 if let machine {
@@ -440,16 +459,21 @@ struct HerdrSettingsView: View {
             if category.savesExplicitly {
                 // Refusals and conflicts show at the top or at their field.
                 if let message = model.message, model.rejections.isEmpty, model.conflict == nil {
-                    Label(message, systemImage: model.isBusy ? "arrow.triangle.2.circlepath"
-                          : model.messageIsSuccess ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
-                        .font(.system(size: typography.secondary))
-                        .foregroundStyle(model.isBusy ? theme.subtext
-                                         : model.messageIsSuccess ? theme.success : theme.warning)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .textSelection(.enabled)
+                    status(message, of: model)
                 }
                 if model.outcome == .uncertain && model.hasChanges && !model.isBusy {
                     Button("Copy Edits") { copy(model.document.text) }
+                }
+            } else if category.isLocal, category != .core, localModel.hasLoaded, localModel.rejections.isEmpty,
+                      localModel.conflict == nil,
+                      let message = localModel.message
+                          ?? (localModel.awaitsReload ? "Saved. Herdr uses it after a reload." : nil) {
+                HStack(spacing: 10) {
+                    status(message, of: localModel)
+                    if localModel.awaitsReload || localModel.canRetryReload {
+                        Button("Reload Herdr now") { localModel.retryReload() }
+                            .disabled(!localModel.canRetryReload)
+                    }
                 }
             }
             HStack(spacing: 10) {
@@ -469,7 +493,7 @@ struct HerdrSettingsView: View {
                             .disabled(model.isBusy)
                     }
                     if model.canRetryReload {
-                        Button("Retry session reload") { model.retryReload() }
+                        Button("Reload Herdr now") { model.retryReload() }
                     }
                 }
                 Spacer(minLength: 0)
@@ -497,6 +521,16 @@ struct HerdrSettingsView: View {
         .background(theme.sidebarBackground)
     }
 
+    /// What the last save or reload did.
+    private func status(_ message: String, of model: HerdrSettingsModel) -> some View {
+        Label(message, systemImage: model.isBusy ? "arrow.triangle.2.circlepath"
+              : model.messageIsSuccess ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
+            .font(.system(size: typography.secondary))
+            .foregroundStyle(model.isBusy ? theme.subtext : model.messageIsSuccess ? theme.success : theme.warning)
+            .fixedSize(horizontal: false, vertical: true)
+            .textSelection(.enabled)
+    }
+
     @ViewBuilder
     private var categoryFields: some View {
         switch category {
@@ -512,6 +546,7 @@ struct HerdrSettingsView: View {
             .disabled(!model.canEditConfig)
         case .appearance: appearanceFields
         case .server: serverFields
+        case .core: coreFields
         case .remoteAccess: remoteAccessFields
         case .advanced: EmptyView()
         }
@@ -536,41 +571,222 @@ struct HerdrSettingsView: View {
                 .fixedSize()
             }
         }
-        section(hint: "Follow, home, current, or an explicit path.") {
-            field("New pane directory", keys: ["terminal.new_cwd"]) {
-                textField("New pane directory", prompt: "follow",
-                          text: string("terminal", "new_cwd", default: "follow"))
-            }
-        }
+        newPaneDirectory
     }
 
     @ViewBuilder
-    private var shortcutFields: some View {
-        Group {
-            section("Prefix", hint: "Press the prefix, release it, then press the action key. These bindings follow Herdr's [keys] format and apply in the wooloo terminal. wooloo defaults to ⌃⌘B to leave agent Control shortcuts available. Press a non-Command prefix twice to send it to the terminal.") {
-                field("Prefix", detail: "wooloo default: cmd+ctrl+b. Explicit Herdr prefixes are preserved.",
-                      keys: ["keys.prefix"]) {
-                    textField("Prefix", prompt: HerdrShortcutMap.defaultPrefix,
-                              text: string("keys", "prefix", default: HerdrShortcutMap.defaultPrefix))
-                        .savesOnCommit("keys.prefix", focus: $editedField, model: localModel)
+    private var newPaneDirectory: some View {
+        let value = string("terminal", "new_cwd", default: "follow")
+        let saved = HerdrNewPaneDirectory(value.wrappedValue)
+        let choice = typedDirectory == nil ? saved : HerdrNewPaneDirectory.folder
+        section(hint: "Follow uses the folder of the pane you start from, Home your home folder, Current the folder Herdr runs in.") {
+            field("New pane directory", keys: ["terminal.new_cwd"]) {
+                Picker("New pane directory", selection: Binding(get: { choice }, set: { picked in
+                    if picked == .folder {
+                        typedDirectory = saved == .folder ? value.wrappedValue : ""
+                    } else {
+                        typedDirectory = nil
+                        value.wrappedValue = picked.rawValue
+                    }
+                })) {
+                    Text("Follow").tag(HerdrNewPaneDirectory.follow)
+                    Text("Home").tag(HerdrNewPaneDirectory.home)
+                    Text("Current").tag(HerdrNewPaneDirectory.current)
+                    Text("Custom folder…").tag(HerdrNewPaneDirectory.folder)
                 }
+                .labelsHidden()
+                .fixedSize()
             }
-            section("Key bindings", hint: "Separate alternatives with commas.") {
-                ForEach(HerdrShortcutDefinition.supported) { definition in
-                    field(definition.title, detail: "Default: \(definition.defaultBindings.joined(separator: ", "))",
-                          keys: ["keys.\(definition.key)"]) {
-                        textField(definition.title, prompt: definition.defaultBindings.joined(separator: ", "),
-                                  text: shortcutBindings(definition))
-                            .savesOnCommit("keys.\(definition.key)", focus: $editedField, model: localModel)
+            if choice == .folder {
+                field("Folder") {
+                    HStack(spacing: 6) {
+                        textField("Folder", prompt: remoteHost.map { "A folder on \($0)" } ?? "~/Projects",
+                                  text: folderPath(value))
+                        // Only this Mac's folders can be browsed.
+                        if machine == nil { Button("Choose…") { chooseFolder(value) } }
                     }
                 }
             }
         }
+    }
+
+    /// The folder as typed: a path may pass through "home" or "current" on the way.
+    private func folderPath(_ value: Binding<String>) -> Binding<String> {
+        Binding(get: {
+            typedDirectory ?? (HerdrNewPaneDirectory(value.wrappedValue) == .folder ? value.wrappedValue : "")
+        }, set: { typed in
+            // A focused field may write back what it shows.
+            if typedDirectory == nil && typed.isEmpty { return }
+            typedDirectory = typed
+            value.wrappedValue = typed.isEmpty ? "follow" : typed
+        })
+    }
+
+    private func chooseFolder(_ value: Binding<String>) {
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.canCreateDirectories = true
+        panel.prompt = "Choose"
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        typedDirectory = nil
+        value.wrappedValue = (url.path as NSString).abbreviatingWithTildeInPath
+    }
+
+    @ViewBuilder
+    private var shortcutFields: some View {
+        let problems = model.shortcutProblems(previousContext: previousContextShortcut)
+        let prefix = model.string("keys", "prefix", default: HerdrShortcutMap.defaultPrefix)
+        let groups = HerdrShortcutGroup.allCases.map { group in
+            (title: group.rawValue, rows: group.definitions.filter { isListed($0, prefix: prefix) })
+        }.filter { !$0.rows.isEmpty }
+        section("Prefix", hint: "Press the prefix, release it, then press the action key. These bindings follow Herdr's [keys] format and apply in the wooloo terminal. wooloo defaults to ⌃⌘B (cmd+ctrl+b) to leave agent Control shortcuts available. Press a non-Command prefix twice to send it to the terminal.") {
+            prefixRow(prefix, problem: problems["prefix"])
+        }
         .disabled(!model.canEditConfig)
-        section("Previous context", hint: "This app only. Separate alternatives with commas.") {
-            field("Back to Previous Context", detail: "Default: prefix+backspace") {
-                textField("Back to Previous Context", prompt: "prefix+backspace", text: $previousContextShortcut)
+        section(hint: "Separate alternatives with commas. Recording replaces them with the keys you press.") {
+            TextField("Search shortcuts", text: $shortcutSearch, prompt: Text("Search shortcuts"))
+                .labelsHidden()
+                .textFieldStyle(.roundedBorder)
+        }
+        ForEach(groups, id: \.title) { group in
+            section(group.title) {
+                ForEach(group.rows) { shortcutRow($0, prefix: prefix, problem: problems[$0.key]) }
             }
+        }
+        if groups.isEmpty {
+            section { description("No shortcuts match “\(shortcutSearch)”.") }
+        }
+    }
+
+    private func isListed(_ definition: HerdrShortcutDefinition, prefix: String) -> Bool {
+        let inApp = definition.key == HerdrShortcutDefinition.previousContext.key
+        let path = inApp ? definition.key : "keys.\(definition.key)"
+        let bindings = inApp ? previousContextShortcut : model.shortcutBindings(definition)
+        // A row being typed in or refused stays, whatever the search says.
+        return HerdrShortcutGroup.matches(shortcutSearch, definition, bindings: bindings, prefix: prefix)
+            || editedField == path || (!inApp && model.rejection(at: [path]) != nil)
+    }
+
+    private func prefixRow(_ prefix: String, problem: String?) -> some View {
+        let path = "keys.prefix"
+        let model = localModel
+        return marked([path], id: path) {
+            VStack(alignment: .leading, spacing: 4) {
+                LabeledContent {
+                    bindingControls("Prefix", action: "prefix", path: path,
+                                    text: string("keys", "prefix", default: HerdrShortcutMap.defaultPrefix),
+                                    fallback: HerdrShortcutMap.defaultPrefix, prefix: prefix,
+                                    recorded: {
+                                        guard model.canEditConfig else { return }
+                                        model.setString($0, "keys", "prefix", default: HerdrShortcutMap.defaultPrefix)
+                                        model.submit(path)
+                                    },
+                                    reset: {
+                                        model.reset("keys", "prefix")
+                                        model.submit(path)
+                                    })
+                } label: {
+                    Text("Prefix")
+                    Text("wooloo default: ⌃⌘B (cmd+ctrl+b). A prefix set in config.toml is kept.")
+                }
+                bindingNote(path, problem: problem)
+            }
+        }
+    }
+
+    /// One action's row: its keys. Back to Previous Context belongs to this app, not the file.
+    private func shortcutRow(_ definition: HerdrShortcutDefinition, prefix: String, problem: String?) -> some View {
+        let inApp = definition.key == HerdrShortcutDefinition.previousContext.key
+        let path = inApp ? definition.key : "keys.\(definition.key)"
+        let fallback = definition.defaultBindings.joined(separator: ", ")
+        let model = localModel
+        let previous = $previousContextShortcut
+        return marked(inApp ? [] : [path], id: path) {
+            VStack(alignment: .leading, spacing: 4) {
+                LabeledContent {
+                    bindingControls(definition.title, action: definition.key, path: path,
+                                    text: inApp ? previous : shortcutBindings(definition),
+                                    fallback: fallback, prefix: prefix,
+                                    recorded: {
+                                        if inApp { previous.wrappedValue = $0; return }
+                                        guard model.canEditConfig else { return }
+                                        model.setShortcutBindings($0, definition)
+                                        model.submit(path)
+                                    },
+                                    reset: {
+                                        if inApp { previous.wrappedValue = fallback; return }
+                                        model.reset("keys", definition.key)
+                                        model.submit(path)
+                                    })
+                } label: {
+                    Text(definition.title)
+                    if inApp { Text("This app only") }
+                }
+                bindingNote(path, problem: problem)
+            }
+        }
+        .disabled(!inApp && !model.canEditConfig)
+    }
+
+    /// The keys as symbols, as typed, and the buttons that record or reset them.
+    private func bindingControls(_ title: String, action: String, path: String, text: Binding<String>,
+                                 fallback: String, prefix: String, recorded: @escaping (String) -> Void,
+                                 reset: @escaping () -> Void) -> some View {
+        let symbols = text.wrappedValue.split(separator: ",")
+            .map { HerdrShortcutMap.display($0.trimmingCharacters(in: .whitespaces), prefix: prefix) }
+            .joined(separator: ", ")
+        let isDefault = text.wrappedValue == fallback
+        return HStack(spacing: 6) {
+            Text(symbols)
+                .font(.system(size: typography.secondary))
+                .foregroundStyle(theme.subtext)
+                .lineLimit(1)
+                .frame(width: 90, alignment: .trailing)
+                .help(symbols)
+            if action == HerdrShortcutDefinition.previousContext.key {
+                textField(title, prompt: fallback, text: text)
+                    .focused($editedField, equals: path)
+            } else {
+                textField(title, prompt: fallback, text: text)
+                    .savesOnCommit(path, focus: $editedField, model: localModel)
+            }
+            Button {
+                // What is typed is handed over before the keys replace it.
+                endEditing()
+                recorder.start(path, recording: HerdrShortcutRecording(action: action, prefix: prefix),
+                               recorded: recorded)
+            } label: {
+                Image(systemName: recorder.target == path ? "record.circle.fill" : "record.circle")
+            }
+            .buttonStyle(.borderless)
+            .help("Record keys")
+            .accessibilityLabel("Record \(title)")
+            Button {
+                endEditing()
+                reset()
+            } label: {
+                Image(systemName: "arrow.uturn.backward")
+            }
+            .buttonStyle(.borderless)
+            .help("Reset to \(fallback)")
+            .accessibilityLabel("Reset \(title)")
+            .disabled(isDefault)
+            .opacity(isDefault ? 0 : 1)
+        }
+    }
+
+    @ViewBuilder
+    private func bindingNote(_ path: String, problem: String?) -> some View {
+        if recorder.target == path {
+            Text(recorder.hint ?? "Press the keys. Esc cancels.")
+                .font(.system(size: typography.secondary))
+                .foregroundStyle(theme.accent)
+        } else if let problem {
+            Label(problem, systemImage: "exclamationmark.triangle")
+                .font(.system(size: typography.secondary))
+                .foregroundStyle(theme.warning)
+                .fixedSize(horizontal: false, vertical: true)
         }
     }
 
@@ -638,38 +854,40 @@ struct HerdrSettingsView: View {
 
     @ViewBuilder
     private var popUpFields: some View {
+        // Only In wooloo pop-ups have a corner; a refused one still shows.
+        let placesPopUps = model.string("ui.toast", "delivery",
+                                        default: HerdrNotificationSettings.defaultDelivery.rawValue) == "herdr"
+            || model.rejection(at: ["ui.toast.herdr.position"]) != nil
         section("Pop-up notifications", hint: "Herdr's [ui.toast] delivery. Unset, wooloo uses System (Herdr itself defaults to Off). wooloo has no outer terminal, so Terminal uses system notifications. Shared with local Herdr.") {
             field("Delivery", keys: ["ui.toast.delivery"]) {
                 Picker("Delivery", selection: applied(string("ui.toast", "delivery",
                                                              default: HerdrNotificationSettings.defaultDelivery.rawValue))) {
                     Text("Off").tag("off")
                     Text("In wooloo").tag("herdr")
-                    Text("Terminal").tag("terminal")
+                    Text("Terminal (as System)").tag("terminal")
                     Text("System").tag("system")
                 }
                 .labelsHidden()
                 .fixedSize()
             }
         }
-        section(hint: "Delay is the number of seconds to wait before showing a pop-up; alerts you handle meanwhile are skipped. The position is the corner for In wooloo pop-ups.") {
+        section(hint: "Delay is the number of seconds to wait before showing a pop-up; alerts you handle meanwhile are skipped."
+                + (placesPopUps ? " The position is the corner for In wooloo pop-ups." : "")) {
             field("Delay", keys: ["ui.toast.delay_seconds"]) {
-                // A number field hands over its value on Return or when left.
-                TextField("Delay", value: applied(integer("ui.toast", "delay_seconds", default: 1)),
-                          format: .number, prompt: Text("1"))
-                    .labelsHidden()
-                    .textFieldStyle(.roundedBorder)
-                    .frame(width: 100)
+                numberField("Delay", .toastDelay) { localModel.submit(HerdrNumberSetting.toastDelay.path) }
             }
-            field("In-app position", keys: ["ui.toast.herdr.position"]) {
-                Picker("In-app position", selection: applied(string("ui.toast.herdr", "position",
-                                                                    default: "bottom-right"))) {
-                    Text("Top left").tag("top-left")
-                    Text("Top right").tag("top-right")
-                    Text("Bottom left").tag("bottom-left")
-                    Text("Bottom right").tag("bottom-right")
+            if placesPopUps {
+                field("In-app position", keys: ["ui.toast.herdr.position"]) {
+                    Picker("In-app position", selection: applied(string("ui.toast.herdr", "position",
+                                                                        default: "bottom-right"))) {
+                        Text("Top left").tag("top-left")
+                        Text("Top right").tag("top-right")
+                        Text("Bottom left").tag("bottom-left")
+                        Text("Bottom right").tag("bottom-right")
+                    }
+                    .labelsHidden()
+                    .fixedSize()
                 }
-                .labelsHidden()
-                .fixedSize()
             }
         }
     }
@@ -679,25 +897,6 @@ struct HerdrSettingsView: View {
         section("Window", hint: "This app only. Reduce the brightness of inactive windows when another window or app has focus.") {
             Toggle("Dim inactive windows", isOn: $dimsInactiveWindows)
                 .accessibilityIdentifier("dim-inactive-windows")
-        }
-        section("herdr-core (preview)", hint: coreHint) {
-            Toggle("Offer herdr-core sessions", isOn: $coreConnections)
-                .accessibilityIdentifier("herdr-core-connections")
-            DisclosureGroup("Advanced", isExpanded: $showsAdvancedCoreSettings) {
-                field("herdr-core Spaces") {
-                    Picker("herdr-core Spaces", selection: $coreLayoutStore) {
-                        Text("Share with Herdr app").tag(CoreLayoutStore.shared.rawValue)
-                        Text("Separate wooloo Spaces").tag(CoreLayoutStore.wooloo.rawValue)
-                    }
-                    .pickerStyle(.segmented)
-                    .labelsHidden()
-                    .fixedSize()
-                    .accessibilityIdentifier("herdr-core-layout-store")
-                    .onChange(of: coreLayoutStore) { _, _ in
-                        NotificationCenter.default.post(name: HerdrCoreSupport.layoutStoreDidChangeNotification, object: nil)
-                    }
-                }
-            }
         }
         section("Text size", hint: "Interface: sidebar, tabs, History, Files, and settings; default \(Int(WoolooTypography.defaultBase)) pt. Code: editor, diffs, commit messages, and search results; default \(Int(WoolooTypography.defaultCode)) pt. The terminal keeps Herdr's cell size.") {
             field("Interface text size") {
@@ -709,10 +908,13 @@ struct HerdrSettingsView: View {
                                 default: WoolooTypography.defaultCode)
             }
             VStack(alignment: .leading, spacing: 3) {
+                Text("Preview")
+                    .font(.system(size: typography.caption, weight: .semibold))
+                    .foregroundStyle(theme.subtext)
                 Text("Update package-lock.json").font(.system(size: typography.body))
                 Text("a2679a6 · Jane Doe · 3 days ago")
                     .font(.system(size: typography.caption))
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(theme.subtext)
                 Text("+  let total = items.count")
                     .font(.system(size: typography.code, design: .monospaced))
                     .foregroundStyle(theme.diffAdded)
@@ -741,21 +943,36 @@ struct HerdrSettingsView: View {
     }
 
     @ViewBuilder
-    private var serverFields: some View {
-        section("Headless terminal", hint: "Headless size applies when no client is attached. These values must be positive.") {
-            field("Headless columns", detail: "Default: 120", keys: ["server.headless_cols"]) {
-                TextField("Headless columns", value: integer("server", "headless_cols", default: 120),
-                          format: .number, prompt: Text("120"))
+    private var coreFields: some View {
+        section("herdr-core (preview)", hint: coreHint) {
+            Toggle("Offer herdr-core sessions", isOn: $coreConnections)
+                .accessibilityIdentifier("herdr-core-connections")
+            DisclosureGroup("Advanced", isExpanded: $showsAdvancedCoreSettings) {
+                field("herdr-core Spaces") {
+                    Picker("herdr-core Spaces", selection: $coreLayoutStore) {
+                        Text("Share with Herdr app").tag(CoreLayoutStore.shared.rawValue)
+                        Text("Separate wooloo Spaces").tag(CoreLayoutStore.wooloo.rawValue)
+                    }
+                    .pickerStyle(.segmented)
                     .labelsHidden()
-                    .textFieldStyle(.roundedBorder)
-                    .frame(width: 100)
+                    .fixedSize()
+                    .accessibilityIdentifier("herdr-core-layout-store")
+                    .onChange(of: coreLayoutStore) { _, _ in
+                        NotificationCenter.default.post(name: HerdrCoreSupport.layoutStoreDidChangeNotification, object: nil)
+                    }
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var serverFields: some View {
+        section("Headless terminal", hint: "Headless size applies when no client is attached.") {
+            field("Headless columns", detail: "Default: 120", keys: ["server.headless_cols"]) {
+                numberField("Headless columns", .headlessColumns)
             }
             field("Headless rows", detail: "Default: 40", keys: ["server.headless_rows"]) {
-                TextField("Headless rows", value: integer("server", "headless_rows", default: 40),
-                          format: .number, prompt: Text("40"))
-                    .labelsHidden()
-                    .textFieldStyle(.roundedBorder)
-                    .frame(width: 100)
+                numberField("Headless rows", .headlessRows)
             }
         }
     }
@@ -787,19 +1004,8 @@ struct HerdrSettingsView: View {
     @ViewBuilder
     private var localTunnelFields: some View {
         section("Local tunnel", hint: "wooloo only · applies immediately · stops when wooloo quits") {
-            description("Publishes this Mac's SSH server (Remote Login, localhost:22) through a Cloudflare Tunnel. Anyone who reaches the tunnel's address can try to sign in to any account allowed to use SSH, not only Herdr. No port opens on your network, and clients still sign in with SSH, then run Herdr's own commands.")
-            description("Before starting, wooloo asks sshd which sign-in methods it offers and starts at once only when that is keys alone. It does not change sshd's sign-in methods, firewall or sharing settings. Turn passwords off yourself, as the README explains.")
-            if remoteAccess.cloudflaredPath == nil {
-                warning("cloudflared is not installed. Install it with `brew install cloudflared`, then come back here.")
-            }
-            if remoteAccess.acceptsSSH == false {
-                HStack(spacing: 10) {
-                    warning("Remote Login is off, so the tunnel has no SSH server to reach. Turn it on in System Settings → General → Sharing.")
-                    Button("Open Sharing") {
-                        NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.Sharing-Settings.extension")!)
-                    }
-                }
-            }
+            RemoteAccessStatusView(model: remoteAccess)
+                .onAppear { remoteAccess.checkSSH() }
             if remoteAccess.acceptsSSH == true, let check = remoteAccess.sshCheck {
                 if check.isVerifiedKeysOnly {
                     Label(check.summary, systemImage: "checkmark.shield")
@@ -810,8 +1016,34 @@ struct HerdrSettingsView: View {
                     warning(check.summary)
                 }
             }
-            RemoteAccessStatusView(model: remoteAccess)
-                .onAppear { remoteAccess.checkSSH() }
+            if remoteAccess.cloudflaredPath == nil {
+                warning("cloudflared is not installed. Run this in Terminal, then come back here.")
+                HStack(spacing: 8) {
+                    Text(Self.installCloudflared)
+                        .font(typography.swiftUICodeFont)
+                        .textSelection(.enabled)
+                    Button("Copy") { copy(Self.installCloudflared) }
+                        .accessibilityLabel("Copy the install command")
+                }
+            }
+            if remoteAccess.acceptsSSH == false {
+                HStack(spacing: 10) {
+                    warning("Remote Login is off, so the tunnel has no SSH server to reach. Turn it on in System Settings → General → Sharing.")
+                    Button("Open Sharing") {
+                        NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.Sharing-Settings.extension")!)
+                    }
+                }
+            }
+            description("This puts your Mac’s SSH sign-in on the internet: allow only key authentication.")
+            DisclosureGroup("Details") {
+                VStack(alignment: .leading, spacing: 8) {
+                    description("Publishes this Mac's SSH server (Remote Login, localhost:22) through a Cloudflare Tunnel. Anyone who reaches the tunnel's address can try to sign in to any account allowed to use SSH, not only Herdr. No port opens on your network, and clients still sign in with SSH, then run Herdr's own commands.")
+                    description("Before starting, wooloo asks sshd which sign-in methods it offers and starts at once only when that is keys alone. It does not change sshd's sign-in methods, firewall or sharing settings.")
+                    Link("Turn passwords off yourself, as the README explains",
+                         destination: URL(string: "https://github.com/rarce/wooloo#remote-access")!)
+                        .font(.system(size: typography.body))
+                }
+            }
         }
         section(hint: tunnelTypeHint) {
             field("Type") {
@@ -855,6 +1087,8 @@ struct HerdrSettingsView: View {
             Toggle("Start the tunnel when wooloo opens", isOn: $remoteAccess.startsAtLaunch)
         }
     }
+
+    private static let installCloudflared = "brew install cloudflared"
 
     private var tunnelTypeHint: String {
         remoteAccess.mode == .quick
@@ -1008,6 +1242,13 @@ struct HerdrSettingsView: View {
                 set: { if model.canEditConfig { model.setInteger($0, section, key, default: fallback) } })
     }
 
+    private func numberField(_ title: String, _ setting: HerdrNumberSetting,
+                             submit: @escaping () -> Void = {}) -> some View {
+        HerdrNumberField(title: title, setting: setting,
+                         value: integer(setting.section, setting.key, default: setting.fallback),
+                         focus: $editedField, submit: submit)
+    }
+
     private func textSizeControl(_ value: Binding<Double>, range: ClosedRange<Double>,
                                  default fallback: Double) -> some View {
         HStack(spacing: 10) {
@@ -1054,6 +1295,134 @@ private extension View {
     func savesOnCommit(_ key: String, focus: FocusState<String?>.Binding, model: HerdrSettingsModel) -> some View {
         focused(focus, equals: key)
             .onSubmit { model.submit(key) }
+    }
+}
+
+/// A whole number with a stepper. Only a number Herdr accepts reaches the model: while the text
+/// is not one, the value from before the edit stays and the field says what it takes.
+private struct HerdrNumberField: View {
+    @Environment(\.woolooTheme) private var theme
+    @Environment(\.woolooTypography) private var typography
+    let title: String
+    let setting: HerdrNumberSetting
+    @Binding var value: Int
+    let focus: FocusState<String?>.Binding
+    let submit: () -> Void
+    /// What is typed; nil shows the value.
+    @State private var typed: String?
+    /// The value when typing began.
+    @State private var before: Int?
+
+    private var text: Binding<String> {
+        Binding(get: { typed ?? String(value) }, set: { entered in
+            let start = before ?? value
+            before = start
+            typed = entered
+            value = setting.value(of: entered) ?? start
+        })
+    }
+
+    private var isAccepted: Bool { setting.value(of: typed ?? String(value)) != nil }
+
+    var body: some View {
+        VStack(alignment: .trailing, spacing: 4) {
+            HStack(spacing: 4) {
+                TextField(title, text: text, prompt: Text(String(setting.fallback)))
+                    .labelsHidden()
+                    .textFieldStyle(.roundedBorder)
+                    .frame(width: 80)
+                    .focused(focus, equals: setting.path)
+                    .onSubmit {
+                        submit()
+                        settle()
+                    }
+                Stepper(title, onIncrement: { step(1) }, onDecrement: { step(-1) })
+                    .labelsHidden()
+            }
+            if !isAccepted {
+                Text(typed == nil ? setting.requirement : "\(setting.requirement) Kept \(value).")
+                    .font(.system(size: typography.secondary))
+                    .foregroundStyle(theme.warning)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .onChange(of: focus.wrappedValue) { _, field in
+            if field != setting.path { settle() }
+        }
+        // A newly read file replaces what was left in the field.
+        .onChange(of: value) { _, value in
+            if focus.wrappedValue != setting.path, let typed, setting.value(of: typed) != value {
+                self.typed = nil
+                before = nil
+            }
+        }
+    }
+
+    /// An accepted entry is the value now; one that is not stays to be corrected.
+    private func settle() {
+        guard isAccepted else { return }
+        typed = nil
+        before = nil
+    }
+
+    private func step(_ amount: Int) {
+        value = setting.stepped(value, by: amount)
+        typed = nil
+        before = nil
+        submit()
+    }
+}
+
+/// Listens for the keys of the one binding being recorded.
+@MainActor
+private final class HerdrShortcutRecorder: ObservableObject {
+    /// The field being recorded.
+    @Published private(set) var target: String?
+    @Published private(set) var hint: String?
+    private var recording: HerdrShortcutRecording?
+    private var recorded: ((String) -> Void)?
+    private var monitor: Any?
+
+    func start(_ target: String, recording: HerdrShortcutRecording, recorded: @escaping (String) -> Void) {
+        stop()
+        self.target = target
+        self.recording = recording
+        self.recorded = recorded
+        monitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .leftMouseDown]) { [weak self] event in
+            self?.handle(event) == true ? nil : event
+        }
+    }
+
+    func stop() {
+        if let monitor { NSEvent.removeMonitor(monitor) }
+        monitor = nil
+        recording = nil
+        recorded = nil
+        if target != nil { target = nil }
+        if hint != nil { hint = nil }
+    }
+
+    /// Whether the event was a key for the binding, which nothing else may act on. A click
+    /// elsewhere ends the recording.
+    private func handle(_ event: NSEvent) -> Bool {
+        guard event.type == .keyDown else {
+            stop()
+            return false
+        }
+        guard var recording else { return false }
+        guard !event.isARepeat else { return true }
+        let step = recording.take(event)
+        self.recording = recording
+        switch step {
+        case .recorded(let binding):
+            let recorded = recorded
+            stop()
+            recorded?(binding)
+        case .prefixed: hint = "Now press the key. Esc cancels."
+        case .cancelled: stop()
+        case .refused(let reason): hint = reason
+        }
+        return true
     }
 }
 

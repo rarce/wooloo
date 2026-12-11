@@ -117,6 +117,86 @@ enum HerdrSettingsDiscard {
     }
 }
 
+/// The groups of the shortcut table.
+enum HerdrShortcutGroup: String, CaseIterable {
+    case tabs = "Tabs"
+    case panes = "Panes"
+    case app = "App"
+
+    private var keys: [String] {
+        switch self {
+        case .tabs: ["new_tab", "previous_tab", "next_tab", "switch_tab"]
+        case .panes: ["focus_pane_left", "focus_pane_down", "focus_pane_up", "focus_pane_right",
+                      "split_vertical", "split_horizontal", "zoom"]
+        case .app: ["help", "settings", "new_workspace", "toggle_sidebar", "reload_config", "previous_context"]
+        }
+    }
+
+    var definitions: [HerdrShortcutDefinition] {
+        let all = HerdrShortcutDefinition.supported + [.previousContext]
+        return keys.compactMap { key in all.first { $0.key == key } }
+    }
+
+    /// Whether a search finds an action: by its name or its keys, as typed or as symbols.
+    static func matches(_ query: String, _ definition: HerdrShortcutDefinition, bindings: String,
+                        prefix: String) -> Bool {
+        let query = query.trimmingCharacters(in: .whitespaces)
+        guard !query.isEmpty else { return true }
+        let symbols = bindings.split(separator: ",")
+            .map { HerdrShortcutMap.display($0.trimmingCharacters(in: .whitespaces), prefix: prefix) }
+        return ([definition.title, bindings] + symbols).contains { $0.localizedCaseInsensitiveContains(query) }
+    }
+}
+
+/// A whole-number setting and the values Herdr accepts for it (`herdr config check`).
+enum HerdrNumberSetting {
+    case headlessColumns, headlessRows, toastDelay
+
+    var section: String { self == .toastDelay ? "ui.toast" : "server" }
+
+    var key: String {
+        switch self {
+        case .headlessColumns: "headless_cols"
+        case .headlessRows: "headless_rows"
+        case .toastDelay: "delay_seconds"
+        }
+    }
+
+    var path: String { "\(section).\(key)" }
+
+    var fallback: Int {
+        switch self {
+        case .headlessColumns: 120
+        case .headlessRows: 40
+        case .toastDelay: 1
+        }
+    }
+
+    var range: ClosedRange<Int> { self == .toastDelay ? 0...3600 : 1...65535 }
+
+    var requirement: String { "Enter a whole number from \(range.lowerBound) to \(range.upperBound)." }
+
+    /// The typed number, if it is one Herdr accepts.
+    func value(of text: String) -> Int? {
+        Int(text.trimmingCharacters(in: .whitespaces)).flatMap { range.contains($0) ? $0 : nil }
+    }
+
+    /// One step up or down, from a value outside the range to its nearest end.
+    func stepped(_ value: Int, by step: Int) -> Int {
+        guard range.contains(value) else { return min(max(value, range.lowerBound), range.upperBound) }
+        return min(max(value + step, range.lowerBound), range.upperBound)
+    }
+}
+
+/// Herdr's `terminal.new_cwd`: one of its words, or a folder.
+enum HerdrNewPaneDirectory: String, CaseIterable {
+    case follow, home, current, folder
+
+    init(_ value: String) {
+        self = Self(rawValue: value).flatMap { $0 == .folder ? nil : $0 } ?? .folder
+    }
+}
+
 extension Notification.Name {
     /// Only local file saves post this: SSH edits must never change local preferences.
     static let woolooLocalConfigSaved = Notification.Name("woolooLocalConfigSaved")
@@ -144,6 +224,8 @@ final class HerdrSettingsModel: ObservableObject {
     @Published private(set) var remoteConfig: HerdrRemoteConfig?
     @Published private(set) var outcome: HerdrSettingsOutcome?
     @Published private(set) var rejections: [HerdrSettingsRejection] = []
+    /// A change saved as it was made, which the running Herdr has not been asked to read.
+    @Published private(set) var awaitsReload = false
     @Published private(set) var conflict: HerdrSettingsConflict?
     /// Bumped when the whole text is replaced, for an editor that keeps its own copy.
     @Published private(set) var revision = 0
@@ -179,7 +261,9 @@ final class HerdrSettingsModel: ObservableObject {
     /// Fields that save on their own stay editable while they do.
     var canEditConfig: Bool { hasLoaded && !isLoading && outcome != .uncertain && (appliesOnChange || !isSaving) }
     var canSave: Bool { canEditConfig && !isSaving && hasChanges && conflict == nil }
-    var canRetryReload: Bool { !isBusy && !hasChanges && (outcome == .partial || outcome == .reloadFailed) }
+    var canRetryReload: Bool {
+        !isBusy && !hasChanges && (awaitsReload || outcome == .partial || outcome == .reloadFailed)
+    }
     var hasChanges: Bool { document.text != original }
     var messageIsSuccess: Bool { outcome == .saved || outcome == .reloaded }
     var footerState: HerdrSettingsFooterState {
@@ -252,6 +336,24 @@ final class HerdrSettingsModel: ObservableObject {
         let values = value.split(separator: ",", omittingEmptySubsequences: false)
             .map { $0.trimmingCharacters(in: .whitespaces) }
         record(.bindings(values), "keys", definition.key)
+    }
+
+    /// Removes a key from the file, so that its default applies again.
+    func reset(_ section: String, _ key: String) {
+        guard document.rawValue(section: section, key: key) != nil else { return }
+        record(.removed, section, key)
+    }
+
+    /// Why a binding would not do its action, counting this app's Back to Previous Context.
+    func shortcutProblems(previousContext: String) -> [String: String] {
+        var bindings: [String: [String]] = [:]
+        for definition in HerdrShortcutDefinition.supported {
+            bindings[definition.key] = document.bindings(definition.key, default: definition.defaultBindings)
+        }
+        bindings[HerdrShortcutDefinition.previousContext.key] = previousContext
+            .split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }
+        return HerdrShortcutMap.problems(prefix: string("keys", "prefix", default: HerdrShortcutMap.defaultPrefix),
+                                         bindings: bindings)
     }
 
     private func record(_ value: HerdrConfigEdit.Value, _ section: String, _ key: String) {
@@ -515,6 +617,7 @@ final class HerdrSettingsModel: ObservableObject {
         case .success(let remote):
             didSave(text, remote: remote, saved: batch)
             outcome = .saved
+            awaitsReload = destination.socketPath?.isEmpty == false
             effects.saved()
         case .failure(let error):
             didFail(error, text: text, sent: batch)
@@ -612,15 +715,27 @@ final class HerdrSettingsModel: ObservableObject {
     func retryReload() -> Task<Void, Never> {
         guard canRetryReload else { return Task {} }
         isSaving = true
+        message = "Reloading Herdr…"
         let task = Task {
             await performReload()
             isSaving = false
+            // A change made while Herdr reloaded still waits to be saved.
+            if commitsAgain {
+                commitsAgain = false
+                commit()
+            }
         }
         lastSave = task
         return task
     }
 
+    /// Herdr read the file after all, as when another page's save reloaded it.
+    func noteReloaded() {
+        awaitsReload = false
+    }
+
     private func performReload() async {
+        awaitsReload = false
         guard let path = destination.socketPath, !path.isEmpty else {
             outcome = .reloadFailed
             message = "Saved config.toml. No Herdr session was captured for reload."
@@ -636,8 +751,9 @@ final class HerdrSettingsModel: ObservableObject {
             switch result.status {
             case .applied:
                 outcome = .reloaded
+                // That SSH cannot verify which file the session uses is said under "About these settings".
                 message = destination.machine == nil ? "Saved and reloaded the selected Herdr session."
-                    : "Saved config.toml. \(label) confirmed its configuration reload; the session’s config path cannot be verified."
+                    : "Saved config.toml and reloaded \(label)."
             case .partial:
                 outcome = .partial
                 message = "Saved config.toml. \(label) reloaded only part of its configuration; some settings need a restart. \(details)"

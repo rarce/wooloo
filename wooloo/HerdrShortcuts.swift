@@ -176,6 +176,24 @@ private struct HerdrKeyChord: Hashable {
         self.modifiers = modifiers
     }
 
+    private static let namedKeys = ["-": "minus", ",": "comma", ".": "period", "/": "slash", "\\": "backslash",
+                                    ";": "semicolon", "'": "quote", " ": "space", "`": "backtick", "+": "plus"]
+    /// The keys with names of their own that Herdr binds; it refuses delete, home, end and paging.
+    private static let herdrSpecials: Set<String> = ["enter", "esc", "tab", "backspace", "left", "right", "up", "down"]
+
+    var hasCommandModifier: Bool { modifiers & ~4 != 0 }
+
+    /// In Herdr's syntax; nil for a key Herdr or wooloo cannot bind, such as a function key,
+    /// which macOS reports as a private-use character.
+    var binding: String? {
+        if !Self.herdrSpecials.contains(key) {
+            guard key.unicodeScalars.count == 1, let scalar = key.unicodeScalars.first?.value,
+                  scalar >= 0x20, scalar != 0x7f, !(0xf700...0xf8ff).contains(scalar) else { return nil }
+        }
+        let names = [(8, "cmd"), (1, "ctrl"), (2, "alt"), (4, "shift")].filter { modifiers & $0.0 != 0 }.map { $0.1 }
+        return (names + [Self.namedKeys[key] ?? key]).joined(separator: "+")
+    }
+
     static func candidates(for event: NSEvent) -> [Self] {
         let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
         let modifiers = (flags.contains(.control) ? 1 : 0)
@@ -196,8 +214,10 @@ private struct HerdrKeyChord: Hashable {
             base = String(UnicodeScalar(scalar + 96)!)
         }
         var candidates = [Self(key: base, modifiers: modifiers)]
-        if flags.contains(.shift), let shifted = event.characters?.lowercased(), shifted.count == 1,
-           shifted != base, !shifted.first!.isLetter {
+        // macOS keeps Shift in charactersIgnoringModifiers, so "?" is both: a "?" binding must match it.
+        if flags.contains(.shift), let shifted = event.characters?.lowercased(), let symbol = shifted.first,
+           shifted.count == 1, !symbol.isLetter,
+           shifted != base || symbol.isPunctuation || symbol.isSymbol {
             candidates.append(Self(key: shifted, modifiers: modifiers & ~4))
         }
         return candidates
@@ -270,10 +290,73 @@ struct HerdrShortcutMap {
     /// The first binding for an action in Mac notation, for example "⌃B V" for prefix+v.
     func displayLabel(for action: String) -> String? {
         guard let raw = labels[action]?.first(where: { !$0.isEmpty }) else { return nil }
-        if raw.lowercased().hasPrefix("prefix+") {
-            return Self.displayChord(prefixLabel) + " " + Self.displayChord(String(raw.dropFirst(7)))
+        return Self.display(raw, prefix: prefixLabel)
+    }
+
+    /// A binding in Mac notation, with the prefix written out.
+    static func display(_ binding: String, prefix: String) -> String {
+        if binding.lowercased().hasPrefix("prefix+") {
+            return displayChord(prefix) + " " + displayChord(String(binding.dropFirst(7)))
         }
-        return Self.displayChord(raw)
+        return displayChord(binding)
+    }
+
+    private struct Use: Hashable {
+        let prefixed: Bool
+        let chord: HerdrKeyChord
+    }
+
+    /// The key presses a binding answers to; nil when wooloo cannot read it.
+    private static func uses(of raw: String, for action: String) -> [Use]? {
+        let prefixed = raw.lowercased().hasPrefix("prefix+")
+        let body = prefixed ? String(raw.dropFirst(7)) : raw
+        if action == "switch_tab" {
+            guard body.hasSuffix("1..9") else { return nil }
+            let chords = (1...9).compactMap { HerdrKeyChord(String(body.dropLast(4)) + String($0)) }
+            return chords.count == 9 ? chords.map { Use(prefixed: prefixed, chord: $0) } : nil
+        }
+        return HerdrKeyChord(body).map { [Use(prefixed: prefixed, chord: $0)] }
+    }
+
+    /// Why a binding would not do its action as written, by action key, and "prefix" for the
+    /// prefix: unreadable, the same keys as the prefix or another action, or in the way of typing.
+    static func problems(prefix: String, bindings: [String: [String]]) -> [String: String] {
+        var problems: [String: String] = [:]
+        let readPrefix = HerdrKeyChord(prefix)
+        if readPrefix == nil {
+            problems["prefix"] = "wooloo can’t read “\(prefix)”, so it uses \(defaultPrefix)."
+        } else if let readPrefix, !readPrefix.hasCommandModifier, readPrefix.key.count == 1 {
+            problems["prefix"] = "“\(prefix)” would take over typing. Add ⌃, ⌥ or ⌘."
+        }
+        let prefixChord = readPrefix ?? HerdrKeyChord(defaultPrefix)!
+        let definitions = HerdrShortcutDefinition.supported + [.previousContext]
+        var used: [String: Set<Use>] = [:]
+        for definition in definitions {
+            for raw in bindings[definition.key] ?? definition.defaultBindings where !raw.isEmpty {
+                guard let pressed = uses(of: raw, for: definition.key) else {
+                    problems[definition.key] = definition.key == "switch_tab"
+                        ? "“\(raw)” needs the 1..9 form, such as prefix+1..9."
+                        : "wooloo can’t read “\(raw)”."
+                    continue
+                }
+                used[definition.key, default: []].formUnion(pressed)
+                if pressed.contains(where: { $0.chord == prefixChord }) {
+                    problems[definition.key] = "“\(raw)” is the prefix’s own keys, so it never runs."
+                } else if pressed.contains(where: { !$0.prefixed && !$0.chord.hasCommandModifier && $0.chord.key.count == 1 }) {
+                    problems[definition.key] = "“\(raw)” would take over typing. Start it with prefix+."
+                } else if pressed.contains(where: { $0.prefixed && $0.chord.key == "esc" && $0.chord.modifiers == 0 }) {
+                    problems[definition.key] = "Esc cancels the prefix, so “\(raw)” never runs."
+                }
+            }
+        }
+        for definition in definitions {
+            let mine = used[definition.key] ?? []
+            let others = definitions.filter { $0.key != definition.key && !mine.isDisjoint(with: used[$0.key] ?? []) }
+            if !others.isEmpty {
+                problems[definition.key] = "Same keys as \(others.map(\.title).joined(separator: ", "))."
+            }
+        }
+        return problems
     }
 
     private static func displayChord(_ raw: String) -> String {
@@ -311,6 +394,52 @@ struct HerdrShortcutMap {
             if let action = direct[chord] { return .action(action) }
         }
         return .pass
+    }
+}
+
+/// Turns the keys pressed for one binding into Herdr's syntax: the prefix and then a key, a
+/// shortcut with ⌃, ⌥ or ⌘ on its own, or a plain key, which goes after the prefix.
+struct HerdrShortcutRecording {
+    enum Step: Equatable {
+        case recorded(String)
+        /// The prefix was pressed: the next key completes the binding.
+        case prefixed
+        case cancelled
+        case refused(String)
+    }
+
+    /// The action's key, or "prefix" for the prefix itself.
+    let action: String
+    let prefix: String
+    private var awaitsPrefixedKey = false
+
+    init(action: String, prefix: String) {
+        self.action = action
+        self.prefix = prefix
+    }
+
+    mutating func take(_ event: NSEvent) -> Step {
+        let candidates = HerdrKeyChord.candidates(for: event)
+        if candidates.contains(HerdrKeyChord(key: "esc", modifiers: 0)) { return .cancelled }
+        // Shifted punctuation is written as itself, as in "prefix+?"; tab numbers keep their digit.
+        guard var chord = action == "switch_tab" ? candidates.first : candidates.last else {
+            return .refused("That key can’t be bound.")
+        }
+        if chord.key.count == 1, let symbol = chord.key.first, symbol.isPunctuation || symbol.isSymbol {
+            chord = HerdrKeyChord(key: chord.key, modifiers: chord.modifiers & ~4)
+        }
+        guard let keys = chord.binding else { return .refused("That key can’t be bound.") }
+        if action == "prefix" {
+            return chord.hasCommandModifier ? .recorded(keys) : .refused("The prefix needs ⌃, ⌥ or ⌘.")
+        }
+        if !awaitsPrefixedKey, let prefixChord = HerdrKeyChord(prefix), candidates.contains(prefixChord) {
+            awaitsPrefixedKey = true
+            return .prefixed
+        }
+        let binding = (awaitsPrefixedKey || !chord.hasCommandModifier ? "prefix+" : "") + keys
+        guard action == "switch_tab" else { return .recorded(binding) }
+        guard chord.key.count == 1, "123456789".contains(chord.key) else { return .refused("Press a digit from 1 to 9.") }
+        return .recorded(String(binding.dropLast()) + "1..9")
     }
 }
 

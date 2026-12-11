@@ -14,6 +14,28 @@ struct ThemeSettingsView: View {
 
     private var selectedID: String { WoolooTheme.canonicalName(name) }
 
+    /// The theme shown in the dark or light appearance while following macOS, as `ThemeStore`
+    /// resolves it.
+    static func followedID(dark: Bool, name: String, lightName: String, darkName: String) -> String {
+        if let chosen = WoolooTheme.named(dark ? darkName : lightName) { return chosen.id }
+        let base = WoolooTheme.named(name) ?? WoolooTheme.named(WoolooTheme.fallbackID)!
+        if base.isDark != dark, let sibling = base.sibling { return sibling.id }
+        return base.id
+    }
+
+    /// Following macOS, the dark and the light choice are both marked.
+    private func isSelected(_ card: WoolooTheme) -> Bool {
+        autoSwitch ? card.id == Self.followedID(dark: card.isDark, name: name, lightName: lightName, darkName: darkName)
+            : card.id == selectedID
+    }
+
+    /// Following macOS, a card sets the theme of its own appearance.
+    private func choose(_ card: WoolooTheme) {
+        if !autoSwitch { name = card.id }
+        else if card.isDark { darkName = card.id }
+        else { lightName = card.id }
+    }
+
     var body: some View {
         Section {
             Toggle("Follow macOS light/dark appearance", isOn: $autoSwitch)
@@ -22,28 +44,28 @@ struct ThemeSettingsView: View {
                 picker("Dark appearance", selection: $darkName, themes: WoolooTheme.all.filter(\.isDark))
             }
         } header: {
-            gallery
+            Text("Color theme").font(.system(size: typography.body, weight: .semibold))
         } footer: {
-            Text("Herdr switches when the host terminal's appearance changes; wooloo follows macOS. Shared with local Herdr.")
-                .font(.system(size: typography.secondary))
-                .foregroundStyle(theme.subtext)
-                .multilineTextAlignment(.leading)
-                .fixedSize(horizontal: false, vertical: true)
-                .frame(maxWidth: .infinity, alignment: .leading)
+            VStack(alignment: .leading, spacing: 14) {
+                Text("Herdr switches when the host terminal's appearance changes; wooloo follows macOS. Shared with local Herdr.")
+                    .font(.system(size: typography.secondary))
+                    .foregroundStyle(theme.subtext)
+                    .fixedSize(horizontal: false, vertical: true)
+                // The cards go under the switch that decides what a click on one sets.
+                gallery
+            }
+            .multilineTextAlignment(.leading)
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
     }
 
     private var gallery: some View {
         VStack(alignment: .leading, spacing: 18) {
-            VStack(alignment: .leading, spacing: 5) {
-                Text("Color theme")
-                    .font(.system(size: typography.body, weight: .semibold))
-                    .accessibilityAddTraits(.isHeader)
-                Text("Choose a shared palette for the sidebar, tabs, editor, and terminals.")
-                    .font(.system(size: typography.secondary))
-                    .foregroundStyle(theme.subtext)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
+            Text(autoSwitch ? "A dark card sets the theme for the dark appearance, a light card the one for the light appearance."
+                 : "Choose a shared palette for the sidebar, tabs, editor, and terminals.")
+                .font(.system(size: typography.secondary))
+                .foregroundStyle(theme.subtext)
+                .fixedSize(horizontal: false, vertical: true)
 
             section("Dark", themes: WoolooTheme.all.filter(\.isDark))
             section("Light", themes: WoolooTheme.all.filter { !$0.isDark })
@@ -63,13 +85,13 @@ struct ThemeSettingsView: View {
                 .tracking(0.6)
             LazyVGrid(columns: columns, alignment: .leading, spacing: 14) {
                 ForEach(themes) { theme in
-                    Button { name = theme.id } label: {
-                        ThemeCard(theme: theme, isSelected: theme.id == selectedID)
+                    Button { choose(theme) } label: {
+                        ThemeCard(theme: theme, isSelected: isSelected(theme))
                     }
                     .buttonStyle(.plain)
                     .help("Use \(theme.name) (\(theme.id))")
                     .accessibilityLabel(theme.name)
-                    .accessibilityAddTraits(theme.id == selectedID ? [.isSelected] : [])
+                    .accessibilityAddTraits(isSelected(theme) ? [.isSelected] : [])
                 }
             }
         }
