@@ -188,6 +188,12 @@ final class WorkspaceGitBarModelTests: XCTestCase {
         XCTAssertNil(model.status)
         XCTAssertNotNil(model.loadError)
 
+        model.select(repo)
+        XCTAssertNil(model.loadError, "Another Space has not failed")
+        // Back on it, with its error again to retry.
+        await model.load(plain)
+        XCTAssertNotNil(model.loadError)
+
         let again = model.retryLoad()
         XCTAssertNil(model.loadError, "The retry shows")
         await again?.value
@@ -199,10 +205,6 @@ final class WorkspaceGitBarModelTests: XCTestCase {
         await model.retryLoad()?.value
         XCTAssertNil(model.loadError)
         XCTAssertEqual(model.status?.branch, "main")
-
-        await model.load(plain)
-        model.select(repo)
-        XCTAssertNil(model.loadError, "Another Space has not failed")
     }
 
     func testCancelledDebounceDoesNotLoadGitBar() async throws {
