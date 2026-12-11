@@ -173,9 +173,9 @@ struct ContentCommandEffects {
     var copy: (String) -> Void = { AppActions.copy($0) }
     var reveal: (String) -> Void = { AppActions.reveal($0) }
     var beep: () -> Void = { NSSound.beep() }
-    /// Says something to VoiceOver.
     /// Opens the Spaces of the connection in front, if folded, as choosing a Space there would.
     var expandActiveConnection: @MainActor () -> Void = {}
+    /// Says something to VoiceOver.
     var announce: @MainActor (String) -> Void = { AccessibilityNotification.Announcement($0).post() }
     /// Takes the keyboard from the window's terminal, returning that terminal. `ContentView`
     /// passes its own window: the command may run while another window is key.

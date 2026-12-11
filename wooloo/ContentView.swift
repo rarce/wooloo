@@ -1667,10 +1667,10 @@ private struct DestinationContentView: View {
                         }, previousContext: { destinations.goBack() },
                         focusAgent: { focusAgent($0) },
                         createWorkspace: { destinations.createSpace(on: herdr) },
-                        expandActiveConnection: { destinations.expand(herdr) },
                         isCurrentDestination: { [contextID = herdr.contextID] in
                             destinations.canAccessActiveDestination && destinations.active === herdr && herdr.contextID == contextID
-                        }, releaseTerminalKeyboard: {
+                        }, expandActiveConnection: { destinations.expand(herdr) },
+                        releaseTerminalKeyboard: {
                             TerminalFindBar.releaseKeyboard(in: destinations.nativeWindow ?? NSApp.keyWindow)
                         }),
                         bindingLabel: { [shortcutMap] in shortcutMap.displayLabel(for: $0) })
