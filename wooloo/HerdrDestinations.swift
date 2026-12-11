@@ -615,8 +615,8 @@ enum SidebarSpaceCopy {
     static func showsNoSpaces(connected: Bool, spaces: Int?) -> Bool { connected && spaces == 0 }
 
     /// "3 commits ahead, 1 behind upstream": the row's ↑ and ↓ counts in words.
-    static func gitDivergence(ahead: Int, behind: Int) -> String? {
-        func commits(_ count: Int) -> String { count == 1 ? "1 commit" : "\(count) commits" }
+    static func gitDivergence(ahead: UInt64, behind: UInt64) -> String? {
+        func commits(_ count: UInt64) -> String { count == 1 ? "1 commit" : "\(count) commits" }
         switch (ahead > 0, behind > 0) {
         case (true, true): return "\(commits(ahead)) ahead, \(behind) behind upstream"
         case (true, false): return "\(commits(ahead)) ahead of upstream"

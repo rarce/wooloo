@@ -1661,7 +1661,7 @@ private struct DestinationContentView: View {
     /// The same, built from its parts for VoiceOver rather than read from the visual line.
     private var agentScopeSpoken: String? {
         AgentListScope.spoken(
-            connection: destinations.stores.count > 1 ? (herdr.machine?.label, herdr.sessionName) : nil,
+            connection: destinations.stores.count > 1 ? (machine: herdr.machine?.label, session: herdr.sessionName) : nil,
             space: agentsInSelectedSpaceOnly ? selectedWorkspace?.label : nil)
     }
 
