@@ -371,7 +371,11 @@ private struct DestinationContentView: View {
                 HerdrSettingsView(socketPath: herdr.backendKind == .tui ? herdr.socketPath : "", sessionName: herdr.sessionName,
                               machine: herdr.backendKind == .tui ? herdr.machine : nil,
                               showShortcuts: window.settingsShowShortcuts,
-                              showRemoteAccess: window.settingsShowRemoteAccess)
+                              showRemoteAccess: window.settingsShowRemoteAccess,
+                              // Help and Remote Access name their page; the gear returns to the last one.
+                              initialCategory: window.settingsShowShortcuts || window.settingsShowRemoteAccess
+                                  ? nil : window.settingsCategory,
+                              onCategoryChange: { window.settingsCategory = $0 })
                     .environment(\.woolooTheme, theme)
                     .environment(\.woolooTypography, textScale)
             } else {

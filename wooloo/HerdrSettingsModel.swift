@@ -115,6 +115,17 @@ enum HerdrSettingsDiscard {
     static func asksOnClose(hostHasChanges: Bool, localHasChanges: Bool) -> Bool {
         hostHasChanges || localHasChanges
     }
+
+    /// Whether the close question offers to save first: only edits of the Herdr host's file that
+    /// can be written now. A refused This Mac value, or a file that changed meanwhile, can only
+    /// be kept or discarded.
+    static func offersSave(hostCanSave: Bool) -> Bool { hostCanSave }
+}
+
+/// What holds Done, Esc, swipe-to-dismiss and Quit. Reading the Herdr host's file never does: a
+/// slow or unreachable SSH host must not trap someone who came to change the theme.
+enum HerdrSettingsClosing {
+    static func isHeld(saving: Bool, authorizing: Bool) -> Bool { saving || authorizing }
 }
 
 /// The groups of the shortcut table.
@@ -258,9 +269,15 @@ final class HerdrSettingsModel: ObservableObject {
     private var previewSound: NSSound?
     var effects = HerdrSettingsEffects()
 
-    init(destination: HerdrSettingsDestination = HerdrSettingsDestination(), appliesOnChange: Bool = false) {
+    /// Whether the Advanced TOML page edits this model's file. On a window for another machine it
+    /// edits that machine's file, so a This Mac model must point at its own.
+    let advancedEditsThisFile: Bool
+
+    init(destination: HerdrSettingsDestination = HerdrSettingsDestination(), appliesOnChange: Bool = false,
+         advancedEditsThisFile: Bool = true) {
         self.destination = destination
         self.appliesOnChange = appliesOnChange
+        self.advancedEditsThisFile = advancedEditsThisFile
         configPath = destination.machine == nil ? destination.localURL.path : ""
     }
 
@@ -272,6 +289,12 @@ final class HerdrSettingsModel: ObservableObject {
         !isBusy && !hasChanges && (awaitsReload || outcome == .partial || outcome == .reloadFailed)
     }
     var hasChanges: Bool { document.text != original }
+    /// After a save: the file was written and Herdr took it, so closing loses nothing and hides
+    /// no error. A save that was refused, conflicted, or could not be reloaded says so on the page.
+    var savedAndApplied: Bool {
+        hasLoaded && !isBusy && !hasChanges && conflict == nil && rejections.isEmpty
+            && outcome != .uncertain && outcome != .partial && outcome != .reloadFailed
+    }
     var messageIsSuccess: Bool { outcome == .saved || outcome == .reloaded }
     var footerState: HerdrSettingsFooterState {
         isLoading ? .loading : !hasLoaded ? .unavailable : hasChanges ? .unsaved : .saved
@@ -280,11 +303,6 @@ final class HerdrSettingsModel: ObservableObject {
     /// The refusal to show at the field for any of `paths`.
     func rejection(at paths: [String]) -> HerdrSettingsRejection? {
         rejections.first { $0.field.map(paths.contains) ?? false }
-    }
-
-    /// Refusals with no field on the page, shown at its top.
-    func pageRejections(where shows: (String) -> Bool) -> [HerdrSettingsRejection] {
-        rejections.filter { rejection in rejection.field.map { !shows($0) } ?? true }
     }
 
     // MARK: Fields
@@ -383,7 +401,8 @@ final class HerdrSettingsModel: ObservableObject {
 
     /// Says at the control that nothing was written, and where the change can be made.
     private func leaveToAdvanced(_ path: String) {
-        let issue = HerdrConfigIssue(uneditable: path, line: document.line(of: path))
+        let issue = HerdrConfigIssue(uneditable: path, line: document.line(of: path),
+                                     editedIn: advancedEditsThisFile ? nil : configPath)
         rejections.removeAll { $0.field == path }
         rejections.append(HerdrSettingsRejection(edits: [], issue: issue))
         failures += 1
@@ -418,15 +437,17 @@ final class HerdrSettingsModel: ObservableObject {
             hasLoaded = false
             message = "Loading configuration from \(machine.label)…"
             lastLoad = Task {
-                defer { isLoading = false }
+                defer { if !Task.isCancelled { isLoading = false } }
                 do {
                     let config = try await WorkspaceFiles.blocking(on: machine, priority: .userInitiated) {
                         try HerdrRemoteConfig.read(on: machine)
                     }
+                    // Closed meanwhile: the read finishes on its own, and nothing waits for it.
+                    guard !Task.isCancelled else { return }
                     remoteConfig = config
                     configPath = config.path
                     didLoad(config.text)
-                } catch { message = error.localizedDescription }
+                } catch { if !Task.isCancelled { message = error.localizedDescription } }
             }
         } else {
             let url = destination.localURL
@@ -438,6 +459,15 @@ final class HerdrSettingsModel: ObservableObject {
             do { didLoad(try HerdrConfigFile.read(at: destination.localURL)) }
             catch { hasLoaded = false; message = error.localizedDescription }
         }
+    }
+
+    /// Stops waiting for the file being read, as when Settings closes. What the read returns is
+    /// dropped.
+    func cancelLoad() {
+        guard isLoading else { return }
+        lastLoad?.cancel()
+        isLoading = false
+        message = nil
     }
 
     private func didLoad(_ text: String) {
@@ -746,7 +776,7 @@ final class HerdrSettingsModel: ObservableObject {
         awaitsReload = false
         guard let path = destination.socketPath, !path.isEmpty else {
             outcome = .reloadFailed
-            message = "Saved config.toml. No Herdr session was captured for reload."
+            message = "Saved config.toml, but Herdr was not reloaded: no session was captured to reload."
             return
         }
         let result = await WorkspaceFiles.blocking(on: destination.machine, priority: .userInitiated) {

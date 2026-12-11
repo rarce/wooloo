@@ -128,7 +128,8 @@ struct RemoteAccessStatusView: View {
         case .stopped: "circle"
         case .checking, .starting: "arrow.triangle.2.circlepath"
         case .running: model.runsWithoutVerifiedKeys ? "exclamationmark.circle.fill" : "checkmark.circle.fill"
-        case .needsConfirmation, .failed: "exclamationmark.triangle.fill"
+        case .needsConfirmation: "exclamationmark.triangle.fill"
+        case .failed: "xmark.octagon.fill"
         }
     }
 
@@ -136,7 +137,8 @@ struct RemoteAccessStatusView: View {
         switch model.state {
         case .stopped, .checking, .starting: theme.subtext
         case .running: model.runsWithoutVerifiedKeys ? theme.warning : theme.success
-        case .needsConfirmation, .failed: theme.warning
+        case .needsConfirmation: theme.warning
+        case .failed: theme.error
         }
     }
 }
@@ -166,7 +168,8 @@ struct RemoteAccessIndicator: View {
     private var color: Color {
         switch model.state {
         case .running: model.runsWithoutVerifiedKeys ? theme.warning : theme.success
-        case .failed, .needsConfirmation: theme.warning
+        case .failed: theme.error
+        case .needsConfirmation: theme.warning
         case .stopped, .checking, .starting: theme.subtext
         }
     }
