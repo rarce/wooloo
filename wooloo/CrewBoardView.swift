@@ -270,7 +270,7 @@ struct CrewBoardView: View {
                                     Divider()
                                     HStack {
                                         // The Agents inbox's mark and casing for the state the board declares.
-                                        let declared = AgentState(role.state.lowercased())
+                                        let declared = CrewRoster.declaredState(role.state)
                                         HStack(spacing: 7) {
                                             AgentStatusDot(state: declared).accessibilityHidden(true)
                                             Label(role.role, systemImage: CrewRoleSymbol.name(for: role.role)).font(.headline)

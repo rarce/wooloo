@@ -462,6 +462,8 @@ struct CrewRosterPanel: View {
     let focus: (String) -> Bool
     /// Opens the full crew board.
     var board: () -> Void = {}
+    /// Agent states by terminal address, which follow Herdr's events; a pane id is the address on Core.
+    var agentStates: [String: AgentState] = [:]
     @State private var missingTerminal: String?
     @State private var manifest: CrewReply?
     @State private var terminals: [CoreTerminal] = []
@@ -499,9 +501,14 @@ struct CrewRosterPanel: View {
                     } else {
                         let content = current ? boardModel.board?.content : nil
                         let decisions = CrewRoster.decisions(content)
+                        if current, let notice = CrewBoardNotice.make(
+                            message: boardModel.message, state: boardModel.board?.state,
+                            lastRead: boardModel.lastRead, hasContent: content != nil) {
+                            boardNotice(notice)
+                        }
                         if !decisions.isEmpty { urgentDecisions(decisions, manifest: manifest) }
                         ForEach(CrewRoster.rows(roles: manifest.roles.map(\.name), writer: manifest.writer,
-                                                terminals: terminals, board: content)) { row in
+                                                terminals: terminals, states: agentStates, board: content)) { row in
                             roleRow(row)
                         }
                     }
@@ -638,6 +645,34 @@ struct CrewRosterPanel: View {
         .accessibilityLabel("Crew Actions")
     }
 
+    /// Why the board's lines may be missing or old, with the way to try again.
+    private func boardNotice(_ notice: CrewBoardNotice) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            HStack(alignment: .firstTextBaseline, spacing: 5) {
+                Image(systemName: "exclamationmark.triangle").accessibilityHidden(true)
+                Text(notice.title).fixedSize(horizontal: false, vertical: true)
+                if notice.offersRetry {
+                    Text("·").accessibilityHidden(true)
+                    Button("Retry") { boardModel.refresh() }.buttonStyle(.link)
+                }
+                if notice.offersBoard {
+                    Text("·").accessibilityHidden(true)
+                    Button("Open Board…", action: board).buttonStyle(.link)
+                }
+            }
+            if let detail = notice.detail {
+                Text(detail).font(.system(size: typography.caption)).lineLimit(2)
+            }
+            if let last = notice.lastRead {
+                Text(CrewBoardNotice.lastReadLine(last)).font(.system(size: typography.caption))
+            }
+        }
+        .font(.system(size: typography.secondary))
+        .foregroundStyle(.secondary)
+        .padding(.horizontal, 8)
+        .accessibilityElement(children: .contain)
+    }
+
     /// What the crew waits on its owner for, above the roles as "Needs you" is above the agents.
     /// A decision opens the board writer's terminal, where the answer goes.
     private func urgentDecisions(_ decisions: [String], manifest: CrewReply) -> some View {
@@ -690,7 +725,6 @@ struct CrewRosterPanel: View {
         } label: {
             HStack(alignment: .firstTextBaseline, spacing: 7) {
                 AgentStatusDot(state: row.state)
-                    .opacity(row.live ? 1 : 0.55)
                     .accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 1) {
                     HStack(spacing: 6) {
@@ -701,6 +735,12 @@ struct CrewRosterPanel: View {
                                 .dimForeground()
                                 .lineLimit(1)
                         }
+                    }
+                    if let line = row.notRunningLine {
+                        Text(line)
+                            .font(.system(size: typography.caption))
+                            .dimForeground()
+                            .lineLimit(1)
                     }
                     if let now = row.now {
                         Text(now)

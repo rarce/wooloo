@@ -632,11 +632,15 @@ final class ContentPanelsTests: XCTestCase {
         XCTAssertEqual(dev.state, .working, "The terminal's state wins over what the board declares")
         XCTAssertEqual(dev.now, "Fix the parser")
         let reviewer = try XCTUnwrap(rows.first { $0.name == "reviewer" })
-        XCTAssertEqual(reviewer.state, .blocked, "With no terminal, the board's declared state")
+        XCTAssertNil(reviewer.state, "With no terminal the role has no state of its own")
+        XCTAssertEqual(reviewer.declared, "blocked")
+        XCTAssertEqual(reviewer.notRunningLine, "Not running · board: blocked")
         XCTAssertFalse(reviewer.live)
+        XCTAssertFalse(reviewer.needsYou, "The board's word is not Herdr's state")
         XCTAssertNil(reviewer.now, "A blank task is no task")
         XCTAssertEqual(reviewer.addresses, [])
-        XCTAssertEqual(reviewer.spokenState, "not running, the board says needs you")
+        XCTAssertEqual(reviewer.spokenState, "not running, the board says blocked")
+        XCTAssertNil(lead.notRunningLine)
         XCTAssertEqual(lead.spokenState, "working")
     }
 
@@ -675,12 +679,82 @@ final class ContentPanelsTests: XCTestCase {
     func testAnUnknownDeclaredStateIsShownNotHidden() throws {
         let content = try board(sessions: [("dev", "Waiting", "Waiting for review")])
         let row = try XCTUnwrap(CrewRoster.rows(roles: ["dev"], writer: nil, terminals: [], board: content).first)
-        XCTAssertEqual(row.state, .other("waiting"))
+        XCTAssertNil(row.state)
+        XCTAssertEqual(row.declared, "waiting")
         XCTAssertFalse(row.needsYou)
         XCTAssertEqual(row.spokenState, "not running, the board says waiting")
+        XCTAssertEqual(row.notRunningLine, "Not running · board: waiting")
         let bare = try XCTUnwrap(CrewRoster.rows(roles: ["x"], writer: nil, terminals: [], board: nil).first)
         XCTAssertNil(bare.state)
+        XCTAssertNil(bare.declared)
+        XCTAssertEqual(bare.notRunningLine, "Not running")
         XCTAssertEqual(bare.spokenState, "not running")
+    }
+
+    func testABlockedBoardEntryWithoutATerminalDoesNotSortFirst() throws {
+        let content = try board(sessions: [("lead", "working", "Plan"), ("reviewer", "blocked", "Waiting on you")])
+        let rows = CrewRoster.rows(roles: ["lead", "reviewer"], writer: "lead",
+                                   terminals: [roleTerminal("t1", role: "lead", state: "working")], board: content)
+        XCTAssertEqual(rows.map(\.name), ["lead", "reviewer"])
+        XCTAssertEqual(rows.map(\.needsYou), [false, false])
+        // The same role with a live blocked terminal does.
+        let live = CrewRoster.rows(roles: ["lead", "reviewer"], writer: "lead",
+                                   terminals: [roleTerminal("t1", role: "lead", state: "working"),
+                                               roleTerminal("t2", role: "reviewer", state: "blocked")], board: content)
+        XCTAssertEqual(live.map(\.name), ["reviewer", "lead"])
+    }
+
+    func testTheBoardsIdleIsNotATaskAndItsStatesMapExplicitly() throws {
+        let content = try board(sessions: [("lead", "idle", "idle"), ("dev", "working", " Idle "), ("qa", "working", "idle tests")])
+        let rows = CrewRoster.rows(roles: ["lead", "dev", "qa"], writer: nil, terminals: [], board: content)
+        XCTAssertEqual(rows.map(\.now), [nil, nil, "idle tests"], "Only the bare word is hidden")
+        XCTAssertEqual(CrewRoster.declaredState("working"), .working)
+        XCTAssertEqual(CrewRoster.declaredState("Blocked"), .blocked)
+        XCTAssertEqual(CrewRoster.declaredState("idle"), .idle)
+        XCTAssertEqual(CrewRoster.declaredState("waiting"), .idle, "Waiting on someone else is at rest, not other")
+        XCTAssertEqual(CrewRoster.declaredState("sleeping"), .unknown)
+    }
+
+    func testARolesLiveStateFollowsTheEventsNotTheTerminalListPoll() throws {
+        let polled = roleTerminal("t1", role: "dev", state: "working")
+        let rows = CrewRoster.rows(roles: ["dev"], writer: nil, terminals: [polled],
+                                   states: ["t1": .blocked], board: nil)
+        XCTAssertEqual(rows[0].state, .blocked, "The session's agent state is newer than the poll")
+        XCTAssertTrue(rows[0].needsYou)
+        let silent = CrewRoster.rows(roles: ["dev"], writer: nil, terminals: [polled], states: ["t9": .blocked], board: nil)
+        XCTAssertEqual(silent[0].state, .working, "Without an event state the terminal's own report stands")
+        let shell = CrewRoster.rows(roles: ["dev"], writer: nil, terminals: [roleTerminal("t3", role: "dev", state: nil)],
+                                    board: nil)
+        XCTAssertTrue(shell[0].live)
+        XCTAssertNil(shell[0].state)
+        XCTAssertEqual(shell[0].spokenState, "unknown")
+    }
+
+    func testTheCrewTabSaysWhenTheBoardCantBeUsed() {
+        let when = Date(timeIntervalSince1970: 1_800_000_000)
+        XCTAssertNil(CrewBoardNotice.make(message: nil, state: .ready, lastRead: when, hasContent: true))
+        XCTAssertNil(CrewBoardNotice.make(message: nil, state: nil, lastRead: nil, hasContent: false), "Still loading")
+        XCTAssertNil(CrewBoardNotice.make(message: nil, state: .noManifest, lastRead: nil, hasContent: false),
+                     "The roster says there's no crew itself")
+        let unreadable = CrewBoardNotice.make(message: "Missing board response.", state: nil, lastRead: nil, hasContent: false)
+        XCTAssertEqual(unreadable?.title, "Couldn’t read the crew board")
+        XCTAssertEqual(unreadable?.detail, "Missing board response.")
+        XCTAssertEqual(unreadable?.offersRetry, true)
+        XCTAssertEqual(unreadable?.offersBoard, true)
+        XCTAssertNil(unreadable?.lastRead)
+        let stale = CrewBoardNotice.make(message: "Invalid board.", state: .ready, lastRead: when, hasContent: true)
+        XCTAssertEqual(stale?.lastRead, when, "The rows stay, and the line says how old they are")
+        XCTAssertTrue(CrewBoardNotice.lastReadLine(when).hasPrefix("Showing the last read from "))
+        let noContent = CrewBoardNotice.make(message: "x", state: .ready, lastRead: when, hasContent: false)
+        XCTAssertNil(noContent?.lastRead, "Nothing is shown, so nothing to date")
+        let missing = CrewBoardNotice.make(message: nil, state: .missing, lastRead: nil, hasContent: false)
+        XCTAssertEqual(missing?.title, "Waiting for the crew board")
+        XCTAssertEqual(missing?.offersRetry, false)
+        XCTAssertEqual(CrewBoardNotice.make(message: nil, state: .wiki, lastRead: nil, hasContent: false)?.title,
+                       "Waiting for the crew wiki board")
+        let invalid = CrewBoardNotice.make(message: nil, state: .invalid, lastRead: nil, hasContent: false)
+        XCTAssertEqual(invalid?.kind, .unreadable)
+        XCTAssertEqual(invalid?.detail, "Invalid board.")
     }
 
     func testUrgentDecisionsLeadAndAnswersGoToTheBoardWriter() throws {

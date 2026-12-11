@@ -70,6 +70,8 @@ private struct DestinationContentView: View {
     @FocusState private var keyboardFocusedAgent: String?
     @AccessibilityFocusState(for: .voiceOver) private var voiceOverFocusedAgent: String?
     @State private var focusAfterFilterReset = false
+    /// The agent row to move to once the Agents tab replaces the Crew tab.
+    @State private var focusAfterShowingAgents: String?
     @State private var showCrew = false
     @State private var previewCrew = false
     @State private var initialRole: String?
@@ -560,6 +562,11 @@ private struct DestinationContentView: View {
                     ScrollView { sidebarSections(groups) }
                         // A floor for when even the summaries leave little room.
                         .frame(minHeight: min(agentRowsHeight, height / 2))
+                        .onChange(of: showCrew) { _, shows in
+                            guard !shows, let pane = focusAfterShowingAgents else { return }
+                            focusAfterShowingAgents = nil
+                            moveFocusToAgentRow(pane, using: proxy)
+                        }
                         .onChange(of: focusAfterFilterReset) { _, requested in
                             guard requested else { return }
                             focusAfterFilterReset = false
@@ -572,11 +579,9 @@ private struct DestinationContentView: View {
                         Divider()
                         Button {
                             if showsCrew {
+                                // The list is not drawn yet: the switch itself moves the focus.
+                                focusAfterShowingAgents = first.paneID
                                 showCrew = false
-                                Task {
-                                    try? await Task.sleep(for: .milliseconds(80))
-                                    moveFocusToAgentRow(first.paneID, using: proxy)
-                                }
                             } else {
                                 moveFocusToAgentRow(first.paneID, using: proxy)
                             }
@@ -795,7 +800,9 @@ private struct DestinationContentView: View {
                 if showsCrew {
                     CrewRosterPanel(space: selectedCrew, unavailable: crewUnavailable,
                                     editing: crewSpace != nil, boardModel: crewBoard, start: crewStart, manage: openCrew, focus: focusPane,
-                                    board: { boardSpace = selectedCrew })
+                                    board: { boardSpace = selectedCrew },
+                                    agentStates: Dictionary(herdr.session?.agents.map { ($0.paneID, $0.state) } ?? [],
+                                                            uniquingKeysWith: { first, _ in first }))
                         .id(selectedCrew?.identity)
                 } else { agentRows(groups) }
             }

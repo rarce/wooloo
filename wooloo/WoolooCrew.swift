@@ -94,40 +94,106 @@ struct CrewDraft: Equatable, Sendable {
 struct CrewRosterRow: Equatable, Identifiable {
     let name: String
     let isWriter: Bool
-    /// The role terminal's agent state; with no terminal, the state the board declares.
+    /// The role terminal's agent state, nil while the role has no live terminal. The board's
+    /// declaration is not Herdr's state and is never drawn as it.
     let state: AgentState?
-    /// Whether `state` is the terminal's, not the board's declaration.
+    /// Whether the role has a live terminal.
     let live: Bool
-    /// The board's current task for the role.
+    /// What the board declares for the role (`working`, `waiting`, `idle`, `blocked`), lowercased.
+    let declared: String?
+    /// The board's current task for the role, unless it only says "idle".
     let now: String?
     let addresses: [String]
 
     var id: String { name }
-    var needsYou: Bool { state?.needsAttention == true }
+    /// Only a live terminal can need a person: the board's word is stale once the role stops.
+    var needsYou: Bool { live && state?.needsAttention == true }
+
+    /// "Not running · board: blocked" for a role without a terminal; nil while it runs.
+    var notRunningLine: String? {
+        guard !live else { return nil }
+        return "Not running" + (declared.map { " · board: " + $0 } ?? "")
+    }
 
     /// The state in words, for VoiceOver where only its mark is drawn.
     var spokenState: String {
-        guard let state else { return live ? "unknown" : "not running" }
-        return live ? state.spokenName : "not running, the board says " + state.spokenName
+        if live { return state?.spokenName ?? "unknown" }
+        return "not running" + (declared.map { ", the board says " + $0 } ?? "")
+    }
+}
+
+/// The one line the Crew tab shows when the board can't be used as it should.
+struct CrewBoardNotice: Equatable {
+    enum Kind: Equatable {
+        /// The board couldn't be read; `detail` says why.
+        case unreadable
+        case waiting
+        case waitingForWiki
+    }
+    let kind: Kind
+    let detail: String?
+    /// The last valid read the rows still show.
+    let lastRead: Date?
+
+    var title: String {
+        switch kind {
+        case .unreadable: "Couldn’t read the crew board"
+        case .waiting: "Waiting for the crew board"
+        case .waitingForWiki: "Waiting for the crew wiki board"
+        }
+    }
+    var offersRetry: Bool { kind == .unreadable }
+    var offersBoard: Bool { kind == .unreadable }
+
+    static func lastReadLine(_ date: Date) -> String {
+        "Showing the last read from " + date.formatted(date: .omitted, time: .shortened)
+    }
+
+    /// Nil when the board is fine, still loading, or the crew has no manifest (the roster says that itself).
+    static func make(message: String?, state: CrewBoard.State?, lastRead: Date?, hasContent: Bool) -> CrewBoardNotice? {
+        let last = hasContent ? lastRead : nil
+        if let message { return CrewBoardNotice(kind: .unreadable, detail: message, lastRead: last) }
+        switch state {
+        case .missing: return CrewBoardNotice(kind: .waiting, detail: nil, lastRead: nil)
+        case .wiki: return CrewBoardNotice(kind: .waitingForWiki, detail: nil, lastRead: nil)
+        case .invalid: return CrewBoardNotice(kind: .unreadable, detail: "Invalid board.", lastRead: last)
+        case .ready, .noManifest, nil: return nil
+        }
     }
 }
 
 enum CrewRoster {
-    /// The roles in manifest order, those needing a person first. A role's state is its
-    /// terminal's, with the same reading of `herdr.seen` as the Agents inbox; without a terminal,
-    /// the board's declared state, and the board's `now` line either way.
+    /// The board's four declared states as Herdr's marks: "waiting" waits on someone else, so it
+    /// rests like idle; a state this build doesn't know has no mark.
+    static func declaredState(_ raw: String) -> AgentState {
+        switch raw.trimmingCharacters(in: .whitespaces).lowercased() {
+        case "working": .working
+        case "blocked": .blocked
+        case "idle", "waiting": .idle
+        default: .unknown
+        }
+    }
+
+    /// The roles in manifest order, those whose live terminal needs a person first. A role's state
+    /// is its terminal's: `states` by address when it has them (they follow Herdr's events),
+    /// else the terminal's own report, read as the Agents inbox reads `herdr.seen`. Without a
+    /// terminal the role is not running, whatever the board declares.
     static func rows(roles: [String], writer: String?, terminals: [CoreTerminal],
-                     board: CrewBoard.Content?) -> [CrewRosterRow] {
+                     states: [String: AgentState] = [:], board: CrewBoard.Content?) -> [CrewRosterRow] {
         let rows = roles.map { name -> CrewRosterRow in
             let matches = terminals.filter { $0.labels["crew.tab"] == name }
-            let reported = matches.compactMap(CoreSessionBackend.agentState).map { AgentState($0) }
+            let reported = matches.compactMap { terminal in
+                states[terminal.address] ?? CoreSessionBackend.agentState(terminal).map { AgentState($0) }
+            }
             let session = board?.sessions.first { $0.role == name }
-            let live = !reported.isEmpty
-            let state = live ? AgentState.mostUrgent(reported) ?? reported[0]
-                : session.map { AgentState($0.state.lowercased()) }
+            let live = !matches.isEmpty
+            let declared = session.map { $0.state.trimmingCharacters(in: .whitespaces).lowercased() }
             let now = session?.now.trimmingCharacters(in: .whitespacesAndNewlines)
-            return CrewRosterRow(name: name, isWriter: name == writer, state: state, live: live,
-                                 now: now?.isEmpty == false ? now : nil, addresses: matches.map(\.address))
+            let task = now.flatMap { $0.isEmpty || $0.lowercased() == "idle" ? nil : $0 }
+            return CrewRosterRow(name: name, isWriter: name == writer,
+                                 state: live ? AgentState.mostUrgent(reported) ?? reported.first : nil,
+                                 live: live, declared: declared?.isEmpty == false ? declared : nil,
+                                 now: task, addresses: matches.map(\.address))
         }
         return rows.filter(\.needsYou) + rows.filter { !$0.needsYou }
     }
