@@ -40,6 +40,8 @@ enum HerdrCommand: Equatable {
     /// Asks Sparkle for a newer wooloo release.
     case checkForUpdates
     case newWorkspace, renameWorkspace, closeWorkspace
+    /// Shifts the selected Space one place: −1 up, +1 down.
+    case moveWorkspace(Int)
     case newTab, renameTab, closeTab
     /// A new empty editor tab, "Untitled-N", saved later wherever the user chooses.
     case newUntitledFile
@@ -74,6 +76,16 @@ enum HerdrCommand: Equatable {
     /// Opens the pane of the next agent that finished and has not been seen, wrapping around.
     case nextFinishedAgent
 
+    /// Whether the command changes the Spaces, tabs or splits a herdr-core layout holds, which
+    /// a layout wooloo can't read refuses. Closing a pane and renaming an agent are not here.
+    var changesLayout: Bool {
+        switch self {
+        case .newWorkspace, .newTab, .renameWorkspace, .closeWorkspace, .renameTab, .closeTab, .splitPane,
+             .moveWorkspace: true
+        default: false
+        }
+    }
+
     init?(action: String) {
         switch action {
         case "help": self = .help
@@ -87,6 +99,8 @@ enum HerdrCommand: Equatable {
         case "new_workspace": self = .newWorkspace
         case "rename_workspace": self = .renameWorkspace
         case "close_workspace": self = .closeWorkspace
+        case "move_workspace_up": self = .moveWorkspace(-1)
+        case "move_workspace_down": self = .moveWorkspace(1)
         case "new_tab": self = .newTab
         case "new_untitled_file": self = .newUntitledFile
         case "rename_tab": self = .renameTab

@@ -158,7 +158,9 @@ final class TabDragModel: ObservableObject {
     }
 
     func accepts(_ group: TabDragGroup, _ info: DropInfo) -> Bool {
-        dragged?.group == group && info.hasItemsConforming(to: [Self.type(of: group)])
+        // A layout wooloo can't read takes no reordering.
+        if group == .terminal, spaceConnection?.store.layoutLocked == true { return false }
+        return dragged?.group == group && info.hasItemsConforming(to: [Self.type(of: group)])
     }
 
     func hover(_ target: Target?) {

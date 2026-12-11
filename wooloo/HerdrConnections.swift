@@ -66,6 +66,9 @@ struct HerdrConnectionWindowState: Codable {
     var opened: [HerdrWindowConnection]
     var retired: [HerdrWindowConnection]
     var selected: String?
+    /// Connections whose Spaces are collapsed in this window, as sorted context IDs. Absent when
+    /// none are, so records saved before it existed stay byte-identical.
+    var collapsed: [String]? = nil
 }
 
 /// Read-only discovery never prepares SSH servers or starts a stopped local session.

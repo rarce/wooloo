@@ -130,6 +130,24 @@ final class WoolooSessionTests: XCTestCase {
         }
     }
 
+    func testAReorderAnchorIsTheNeighbourOnTheSideMovedTo() throws {
+        let session = try snapshot().session(backend: backend)
+        XCTAssertEqual(session.spaces.map(\.id), ["w1", "w2"])
+        XCTAssertNil(session.spaceReorderAnchor("w1", offset: -1), "Nothing above the first Space")
+        XCTAssertEqual(session.spaceReorderAnchor("w1", offset: 1)?.anchor, "w2")
+        XCTAssertEqual(session.spaceReorderAnchor("w1", offset: 1)?.after, true)
+        XCTAssertEqual(session.spaceReorderAnchor("w2", offset: -1)?.anchor, "w1")
+        XCTAssertEqual(session.spaceReorderAnchor("w2", offset: -1)?.after, false)
+        XCTAssertNil(session.spaceReorderAnchor("w2", offset: 1), "Nothing below the last Space")
+        XCTAssertNil(session.spaceReorderAnchor("missing", offset: 1))
+        XCTAssertNil(session.spaceReorderAnchor("w1", offset: 0))
+        // Each anchor really moves the Space, as dragging beside it does.
+        for (space, offset) in [("w1", 1), ("w2", -1)] {
+            let move = try XCTUnwrap(session.spaceReorderAnchor(space, offset: offset))
+            XCTAssertNotNil(session.spaceMoveIndex(space, beside: move.anchor, after: move.after))
+        }
+    }
+
     func testCapabilitiesDriveTheMoveRules() throws {
         var open = BackendCapabilities.herdrTUI
         open.zoomedTabsRefuseMoves = false

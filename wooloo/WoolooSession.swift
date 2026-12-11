@@ -260,6 +260,15 @@ extension WoolooSession {
         return gap == from || gap == from + 1 ? nil : gap
     }
 
+    /// The Space to move `spaceID` beside to shift it one place: up goes before the previous Space,
+    /// down after the next. Nil at either end, or for an unknown Space; `offset` only gives the sign.
+    func spaceReorderAnchor(_ spaceID: String, offset: Int) -> (anchor: String, after: Bool)? {
+        guard offset != 0, let index = spaces.firstIndex(where: { $0.id == spaceID }) else { return nil }
+        let neighbour = index + (offset < 0 ? -1 : 1)
+        guard spaces.indices.contains(neighbour) else { return nil }
+        return (spaces[neighbour].id, offset > 0)
+    }
+
     /// Why a tab cannot move to `spaceID` (or to a new Space when nil); nil when it can.
     func tabSpaceMoveRefusal(_ tabID: String, to spaceID: String?) -> String? {
         guard let tab = tabs.first(where: { $0.id == tabID }) else { return "The source tab disappeared." }

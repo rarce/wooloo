@@ -473,13 +473,16 @@ private struct DestinationContentView: View {
                                      },
                                      onNewTab: { [contextID = herdr.contextID] cwd in
                                          guard destinations.active === herdr, herdr.contextID == contextID else { return }
+                                         guard !herdr.layoutLocked else { return commands.effects.beep() }
                                          herdr.createTab(cwd: cwd) { transitionToTerminal() }
                                      },
                                      onNewSpace: { [contextID = herdr.contextID] cwd, label in
                                          guard destinations.active === herdr, herdr.contextID == contextID else { return }
+                                         guard !herdr.layoutLocked else { return commands.effects.beep() }
                                          destinations.createSpace(on: herdr, cwd: cwd,
                                                                   label: herdr.namesOpenedSpaces ? label : nil)
                                      },
+                                     layoutLocked: herdr.layoutLocked,
                                      onFindInFolder: { location, path in
                                          guard canOpen(at: location) else { return }
                                          search.setLocation(location)
@@ -512,9 +515,9 @@ private struct DestinationContentView: View {
     @ViewBuilder
     private var globalActions: some View {
         Button("New Space on \(herdr.machine?.label ?? "Local") · \(herdr.sessionName)", systemImage: "plus.square") { commands.perform(.newWorkspace) }
-            .disabled(!herdr.isConnected)
+            .disabled(!herdr.isConnected || herdr.layoutLocked)
         Button("New Tab", systemImage: "plus") { commands.perform(.newTab) }
-            .disabled(!herdr.isConnected || herdr.selectedWorkspaceID == nil)
+            .disabled(!herdr.isConnected || herdr.selectedWorkspaceID == nil || herdr.layoutLocked)
         Divider()
         Button(window.showsSidebar ? "Hide Sidebar" : "Show Sidebar",
                systemImage: "sidebar.left") { commands.perform(.toggleSidebar) }
@@ -721,9 +724,9 @@ private struct DestinationContentView: View {
                             .frame(width: 23, height: typography.metric(20))
                     }
                     .buttonStyle(.plain)
-                    .help(addSpace)
+                    .help(herdr.layoutLocked ? CoreLayoutRefusal.unreadable.errorDescription ?? "" : addSpace)
                     .accessibilityLabel(addSpace)
-                    .disabled(!herdr.isConnected)
+                    .disabled(!herdr.isConnected || herdr.layoutLocked)
                 }
                 ForEach(destinations.stores, id: \.contextID) { store in
                     HerdrDestinationSection(store: store, notifier: notifier,
@@ -739,7 +742,10 @@ private struct DestinationContentView: View {
                         select: { destinations.select(store, workspaceID: $0) },
                         create: { destinations.createSpace(on: store) },
                         rename: { renameSpace($0, on: store) },
-                        close: { closeSpace($0, on: store) })
+                        close: { closeSpace($0, on: store) },
+                        collapsed: Binding(
+                            get: { destinations.collapsedConnections.contains(store.contextID) },
+                            set: { destinations.setCollapsed(store, $0) }))
                 }
                 if let error = destinations.catalogError {
                     SidebarNoticeView(message: error, actionTitle: "Connections…",
@@ -1033,6 +1039,8 @@ private struct DestinationContentView: View {
                 Label("No running terminals", systemImage: "terminal")
             } actions: {
                 Button("New Space and Terminal") { destinations.createSpace(on: herdr) }
+                    .disabled(herdr.layoutLocked)
+                    .help(herdr.layoutLocked ? CoreLayoutRefusal.unreadable.errorDescription ?? "" : "")
             }
         } else if herdr.isConnected && herdr.session?.spaces.isEmpty == true {
             ContentUnavailableView {
@@ -1041,6 +1049,7 @@ private struct DestinationContentView: View {
                 Text("A Space keeps a folder, its terminals and its agents together.")
             } actions: {
                 Button("New Space") { commands.perform(.newWorkspace) }
+                    .disabled(herdr.layoutLocked)
             }
         } else {
             emptyState("This tab has no panes")
@@ -1268,7 +1277,7 @@ private struct DestinationContentView: View {
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .help("New Terminal Tab")
+            .help(herdr.layoutLocked ? layoutLockedHelp : "New Terminal Tab")
             .accessibilityLabel("New Terminal Tab")
             .disabled(!canCreateTerminalTab)
             Button { commands.newUntitledFile() } label: {
@@ -1283,7 +1292,12 @@ private struct DestinationContentView: View {
         }
     }
 
-    private var canCreateTerminalTab: Bool { herdr.isConnected && herdr.selectedWorkspaceID != nil }
+    private var canCreateTerminalTab: Bool { herdr.isConnected && herdr.selectedWorkspaceID != nil && !herdr.layoutLocked }
+
+    /// Why a tab or pane change is off while wooloo can't read the layout; empty otherwise.
+    private var layoutLockedHelp: String {
+        herdr.layoutLocked ? CoreLayoutRefusal.unreadable.errorDescription ?? "" : ""
+    }
 
     private func newTerminalTab() {
         guard canCreateTerminalTab else { return }
@@ -1382,24 +1396,28 @@ private struct DestinationContentView: View {
             .accessibilityLabel(terminalTabAccessibilityLabel(tab))
             .accessibilityValue(tabAccessibilityState(tab.id))
             .accessibilityAddTraits(tabIsFocused(tab.id) ? .isSelected : [])
-            .simultaneousGesture(TapGesture(count: 2).onEnded { commands.requestRenameTab(tab) })
+            .simultaneousGesture(TapGesture(count: 2).onEnded { if !herdr.layoutLocked { commands.requestRenameTab(tab) } })
             tabCloseButton(title: tab.label, visible: hoveredTabID == tab.id || tabIsFocused(tab.id)) { closeTerminalTab(tab) }
+                .disabled(herdr.layoutLocked)
         }
         .modifier(EditorTabStyle(selected: tabIsFocused(tab.id),
                                  presence: tabBackground(nil, inMain: activeDocumentID == nil && herdr.selectedTabID == tab.id)))
         .fixedSize(horizontal: true, vertical: false)
-        .help(tab.label)
+        .help(herdr.layoutLocked ? layoutLockedHelp : tab.label)
         .onHover { hoveredTabID = $0 ? tab.id : nil }
-        .onMiddleClick { closeTerminalTab(tab) }
+        .onMiddleClick { if !herdr.layoutLocked { closeTerminalTab(tab) } }
         .contextMenu {
             Button("New Tab", systemImage: "plus") {
                 herdr.createTab { transitionToTerminal() }
             }
+            .disabled(herdr.layoutLocked).help(layoutLockedHelp)
             Button("Rename Tab…", systemImage: "pencil") {
                 commands.requestRenameTab(tab)
             }
+            .disabled(herdr.layoutLocked).help(layoutLockedHelp)
             Divider()
             Button("Close Tab…", systemImage: "xmark", role: .destructive) { closeTerminalTab(tab) }
+                .disabled(herdr.layoutLocked).help(layoutLockedHelp)
         }
         .tabReorder(.terminal, id: tab.id, index: index, drag: window.tabDrag,
                     connection: HerdrActionConnection(herdr), destinations: destinations,
@@ -1419,7 +1437,7 @@ private struct DestinationContentView: View {
     private var terminalTabDrop: TerminalTabDropHandler {
         TerminalTabDropHandler(
             accepts: { [herdr, drag = window.tabDrag] in
-                drag.draggedTerminalTab.map { herdr.canSplit(tabID: $0) } ?? false
+                !herdr.layoutLocked && (drag.draggedTerminalTab.map { herdr.canSplit(tabID: $0) } ?? false)
             },
             drop: { [herdr, drag = window.tabDrag] paneID, edge in
                 guard let tabID = drag.dropTerminalTab() else { return false }
@@ -1540,10 +1558,12 @@ private struct DestinationContentView: View {
                     herdr.selectedPaneID = pane.id
                     herdr.splitPane("right")
                 }
+                .disabled(herdr.layoutLocked).help(layoutLockedHelp)
                 Button("Split Down", systemImage: "rectangle.split.1x2") {
                     herdr.selectedPaneID = pane.id
                     herdr.splitPane("down")
                 }
+                .disabled(herdr.layoutLocked).help(layoutLockedHelp)
                 Button("Zoom Pane", systemImage: "arrow.up.left.and.arrow.down.right") {
                     herdr.selectedPaneID = pane.id
                     herdr.zoomPane()
@@ -1635,7 +1655,8 @@ private struct DestinationContentView: View {
                         createWorkspace: { destinations.createSpace(on: herdr) },
                         isCurrentDestination: { [contextID = herdr.contextID] in
                             destinations.canAccessActiveDestination && destinations.active === herdr && herdr.contextID == contextID
-                        }, releaseTerminalKeyboard: {
+                        }, expandActiveConnection: { destinations.expand(herdr) },
+                        releaseTerminalKeyboard: {
                             TerminalFindBar.releaseKeyboard(in: destinations.nativeWindow ?? NSApp.keyWindow)
                         }),
                         bindingLabel: { [shortcutMap] in shortcutMap.displayLabel(for: $0) })
@@ -2101,6 +2122,7 @@ private struct DestinationContentView: View {
 
     @discardableResult private func focusPane(_ paneID: String) -> Bool {
         guard herdr.isConnected, let pane = herdr.session?.panes.first(where: { $0.id == paneID }) else { return false }
+        destinations.expand(herdr)
         herdr.select(workspaceID: pane.spaceID, tabID: pane.tabID, paneID: pane.id)
         transitionToTerminal()
         notifier.acknowledge(paneID: paneID, contextID: herdr.contextID)

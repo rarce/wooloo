@@ -1503,6 +1503,32 @@ final class HerdrStore: ObservableObject {
         return true
     }
 
+    /// Whether the Space can shift one place (`offset` −1 up, +1 down) now. Unfiled stays where it
+    /// is on herdr-core, and nothing moves while a locked layout can't be written.
+    func canMoveWorkspace(_ workspaceID: String, by offset: Int) -> Bool {
+        guard isConnected, !spaceMoveInFlight, !layoutLocked, let session,
+              let move = session.spaceReorderAnchor(workspaceID, offset: offset),
+              session.spaceMoveIndex(workspaceID, beside: move.anchor, after: move.after) != nil else { return false }
+        return !pinsUnfiled(workspaceID) && !pinsUnfiled(move.anchor)
+    }
+
+    /// Unfiled stays last in the shared layout, where the Herdr app's own document has no place
+    /// for it. In wooloo's private layout it is a Space like the others.
+    func pinsUnfiled(_ spaceID: String?) -> Bool {
+        spaceID == CoreStructure.unfiledID && backendKind == .core && coreBackend?.currentLayoutStore == .shared
+    }
+
+    /// Shifts the Space one place, as dragging it beside its neighbour would.
+    @discardableResult
+    func moveWorkspace(_ workspaceID: String, by offset: Int) -> Bool {
+        guard canMoveWorkspace(workspaceID, by: offset),
+              let move = session?.spaceReorderAnchor(workspaceID, offset: offset) else { return false }
+        return moveWorkspace(workspaceID, beside: move.anchor, after: move.after)
+    }
+
+    /// A herdr-core layout wooloo can't read: it shows terminals only and changes no layout.
+    var layoutLocked: Bool { (snapshot ?? cachedSnapshot)?.layoutUnreadable == true }
+
     func tabSpaceMoveRefusal(_ tabID: String, to workspaceID: String?) -> String? {
         guard isConnected, !spaceMoveInFlight, let session else { return "Wait for the Space connection or move to finish." }
         if let reason = session.tabSpaceMoveRefusal(tabID, to: workspaceID) { return reason }

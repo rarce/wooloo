@@ -176,6 +176,10 @@ struct ContentCommandEffects {
     var copy: (String) -> Void = { AppActions.copy($0) }
     var reveal: (String) -> Void = { AppActions.reveal($0) }
     var beep: () -> Void = { NSSound.beep() }
+    /// Opens the Spaces of the connection in front, if folded, as choosing a Space there would.
+    var expandActiveConnection: @MainActor () -> Void = {}
+    /// Says something to VoiceOver.
+    var announce: @MainActor (String) -> Void = { AccessibilityNotification.Announcement($0).post() }
     /// Takes the keyboard from the window's terminal, returning that terminal. `ContentView`
     /// passes its own window: the command may run while another window is key.
     var releaseTerminalKeyboard: @MainActor () -> NSView? = { TerminalFindBar.releaseKeyboard(in: NSApp.keyWindow) }
@@ -225,7 +229,11 @@ struct ContentCommands {
                                          canCheckForUpdates: effects.canCheckForUpdates(),
                                          findsInTerminal: herdr.findsInTerminal && focusedDocumentID == nil,
                                          hasWaitingAgent: !waitingAgents.needsYou.isEmpty,
-                                         hasFinishedAgent: !waitingAgents.readyToReview.isEmpty)
+                                         hasFinishedAgent: !waitingAgents.readyToReview.isEmpty,
+                                         canMoveSpaceUp: herdr.selectedWorkspaceID.map { herdr.canMoveWorkspace($0, by: -1) } ?? false,
+                                         canMoveSpaceDown: herdr.selectedWorkspaceID.map { herdr.canMoveWorkspace($0, by: 1) } ?? false,
+                                         layoutLocked: herdr.layoutLocked,
+                                         hasFocusedDocument: focusedDocumentID != nil)
     }
 
     /// Every agent of this connection, whatever the sidebar's filters show: a request elsewhere
@@ -258,6 +266,12 @@ struct ContentCommands {
     }
 
     func perform(_ command: HerdrCommand) {
+        // A herdr-core layout wooloo can't read stays as it is, whatever asked: a menu, the
+        // palette, a Herdr key binding, or ⌘W's fall-through to the terminal tab.
+        if herdr.layoutLocked, command.changesLayout {
+            effects.beep()
+            return
+        }
         if herdr.surfaceLayout?.popupTerminalID != nil {
             switch command {
             case .focusPane, .splitPane, .zoom, .closePane: return
@@ -332,6 +346,12 @@ struct ContentCommands {
         case .closeWorkspace:
             guard let workspace = herdr.selectedWorkspace else { return }
             window.closeTarget = .workspace(workspace.id, workspace.label)
+        case .moveWorkspace(let offset):
+            guard let workspace = herdr.selectedWorkspace, herdr.moveWorkspace(workspace.id, by: offset) else {
+                effects.beep()
+                return
+            }
+            effects.announce(SidebarSpaceCopy.moved(workspace.label, by: offset))
         case .renameTab:
             guard let tab = tabs.first(where: { $0.id == herdr.selectedTabID }) else { return }
             requestRenameTab(tab)
@@ -625,11 +645,13 @@ struct ContentCommands {
     /// The last terminal is a decision about the Space. Keep its live agent/session intact
     /// until the user confirms, so cancelling cannot restart or resume a different session.
     func requestRenameTab(_ tab: WoolooTab) {
+        guard !herdr.layoutLocked else { return effects.beep() }
         window.renameTarget = .tab(tab.id)
         window.prefillRename(tab.label, automatic: tab.automaticName, on: herdr)
     }
 
     func requestCloseTab(_ tab: WoolooTab) {
+        guard !herdr.layoutLocked else { return effects.beep() }
         guard let session = herdr.session,
               session.tabs.contains(where: { $0.id == tab.id }) else { return }
         if session.tabs(in: tab.spaceID).count == 1,
@@ -657,6 +679,7 @@ struct ContentCommands {
         if let captured = window.closeConnection, captured.validStore !== herdr { return }
         if case .lastTab(let id, _) = window.closeTarget,
            herdr.session?.spaces.contains(where: { $0.id == id }) == true {
+            effects.expandActiveConnection()
             herdr.select(workspaceID: id)
             showTerminal()
         }

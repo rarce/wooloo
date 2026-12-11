@@ -84,6 +84,18 @@ final class PersistedKeyGoldenTests: XCTestCase {
         XCTAssertTrue(state.retired.isEmpty)
     }
 
+    func testCollapsedConnectionsAreSavedAsOneSortedField() throws {
+        // Keys are sorted, so the new one leads.
+        let saved = #"{"collapsed":["agents"],"# + savedWindowState.dropFirst()
+        let state = try JSONDecoder().decode(HerdrConnectionWindowState.self, from: Data(saved.utf8))
+        XCTAssertEqual(state.collapsed, ["agents"])
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+        XCTAssertEqual(String(decoding: try encoder.encode(state), as: UTF8.self), saved)
+        // Without the field, the record decodes and encodes as it always has.
+        XCTAssertNil(try JSONDecoder().decode(HerdrConnectionWindowState.self, from: Data(savedWindowState.utf8)).collapsed)
+    }
+
     func testWindowStateEncodesToTheSavedFormat() throws {
         let state = try JSONDecoder().decode(HerdrConnectionWindowState.self, from: Data(savedWindowState.utf8))
         let encoder = JSONEncoder()

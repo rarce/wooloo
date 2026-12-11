@@ -7,6 +7,8 @@ struct WorkspaceRepositoryView: View {
     let refreshVersion: Int
     let onChange: () -> Void
     let onNewSpace: ((String, String) -> Void)?
+    /// A herdr-core layout wooloo can't read takes no new Space.
+    var layoutLocked = false
     let onOpenCommitFile: (WorkspaceFileLocation, WorkspaceCommit, WorkspaceCommitFile) -> Void
     /// A Space-relative file whose history the History tab shows instead of the branch's.
     @Binding var historyPath: String?
@@ -370,6 +372,7 @@ struct WorkspaceRepositoryView: View {
                         Button("Open as Space", systemImage: "square.stack") {
                             onNewSpace(tree.path, tree.branch ?? (tree.path as NSString).lastPathComponent)
                         }
+                        .disabled(layoutLocked).help(layoutLocked ? CoreLayoutRefusal.unreadable.errorDescription ?? "" : "")
                         Divider()
                     }
                     Button("Copy Path", systemImage: "doc.on.doc") { AppActions.copy(tree.path) }
