@@ -12,12 +12,17 @@ struct AgentQuotaSection: View {
 
     let machine: HerdrMachineProfile?
     let spaceProviders: Set<AgentProvider>
+    /// The window is too short for the details; the saved choice stays.
+    let forcesSummary: Bool
+
+    private var showsSummary: Bool { collapsed || forcesSummary }
 
     @MainActor
     init(machine: HerdrMachineProfile?, spaceProviders: Set<AgentProvider> = [],
-         activation: AgentQuotaActivation? = nil) {
+         activation: AgentQuotaActivation? = nil, forcesSummary: Bool = false) {
         self.machine = machine
         self.spaceProviders = spaceProviders
+        self.forcesSummary = forcesSummary
         _activation = StateObject(wrappedValue: activation ?? AgentQuotaActivation())
     }
 
@@ -27,7 +32,8 @@ struct AgentQuotaSection: View {
         VStack(alignment: .leading, spacing: 3) {
             HStack(spacing: 2) {
                 SidebarSectionToggle(title: "QUOTAS", systemImage: "chart.bar.xaxis",
-                                     help: "Claude, Codex and Antigravity Quotas", collapsed: $collapsed)
+                                     help: "Claude, Codex and Antigravity Quotas", collapsed: $collapsed,
+                                     forced: forcesSummary)
                 if activation.consent.allows(machine) {
                     Button { spaceOnly.toggle() } label: {
                         Image(systemName: spaceOnly ? "line.3.horizontal.decrease.circle.fill"
@@ -45,9 +51,9 @@ struct AgentQuotaSection: View {
             }
             if activation.consent.allows(machine) {
                 AgentQuotaList(monitor: activation.acquired ?? AgentQuotaMonitor.shared(for: machine),
-                               collapsed: collapsed, spaceProviders: spaceOnly ? spaceProviders : nil)
+                               collapsed: showsSummary, spaceProviders: spaceOnly ? spaceProviders : nil)
             } else {
-                AgentQuotaOptIn(machine: machine, collapsed: collapsed, enable: activation.requestEnable)
+                AgentQuotaOptIn(machine: machine, collapsed: showsSummary, enable: activation.requestEnable)
             }
         }
         .contextMenu {

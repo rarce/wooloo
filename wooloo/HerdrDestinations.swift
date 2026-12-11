@@ -406,6 +406,35 @@ final class HerdrDestinations: ObservableObject {
     }
 
     func reportCatalogError(_ error: Error) { catalogError = error.localizedDescription }
+    func dismissCatalogError() { catalogError = nil }
+
+    /// Opens a connection this window closed, with the checks Connections makes; no server is
+    /// started. Returns why it could not.
+    func reopen(_ connection: HerdrWindowConnection, catalog: HerdrConnectionCatalog,
+                coreHosts: () -> [HerdrMachineProfile] = { WoolooHostProfiles.load() }) async -> String? {
+        guard isRunning else { return nil }
+        guard let machine = connection.machine else {
+            if connection.backendKind == .core { openCore(session: connection.session) }
+            else { localSession(connection.session) }
+            return nil
+        }
+        let intent = navigation
+        let profiles: [HerdrMachineProfile]?
+        if WoolooHostProfiles.isOwned(machine) { profiles = coreHosts() }
+        else { profiles = await catalog.freshMachines() }
+        // The window moved on while the profile was checked.
+        guard isRunning, navigation == intent else { return nil }
+        let problem = "Couldn’t open \(connection.label): its saved machine changed or is unavailable."
+        if connection.backendKind == .core {
+            guard let current = machine.enabledProfile(in: profiles ?? []) else { return problem }
+            openCore(session: connection.session, machine: current)
+        } else {
+            guard let profiles, machine.enabled, profiles.contains(machine) else { return problem }
+            refresh(profiles)
+            openMachine(machine)
+        }
+        return nil
+    }
 
     func select(_ store: HerdrStore, workspaceID: String? = nil) {
         guard stores.contains(where: { $0 === store }), store.destinationEnabled else { return }
@@ -556,6 +585,164 @@ struct DestinationWindowObserver: NSViewRepresentable {
     }
 }
 
+/// What the session bar's menu switches between: the connections this window has open, then
+/// those it closed, the latest first.
+struct HerdrSessionMenu: Equatable {
+    static let recentLimit = 5
+    let open: [HerdrWindowConnection]
+    let recent: [HerdrWindowConnection]
+
+    init(open: [HerdrWindowConnection], closed: [HerdrWindowConnection]) {
+        self.open = open
+        let opened = Set(open.map(\.id))
+        recent = Array(closed.reversed().filter { !opened.contains($0.id) }.prefix(Self.recentLimit))
+    }
+}
+
+/// The wording of SPACES that depends on the connections.
+enum SidebarSpaceCopy {
+    static let noSpaces = "No Spaces ·"
+
+    static func connection(machine: String?, session: String) -> String {
+        "\(machine ?? "Local") · \(session)"
+    }
+
+    static func addSpace(connections: Int, connection: String) -> String {
+        connections > 1 ? "New Space on \(connection)" : "New Space"
+    }
+
+    /// Only a connected session that has reported its Spaces can be said to have none.
+    static func showsNoSpaces(connected: Bool, spaces: Int?) -> Bool { connected && spaces == 0 }
+
+    static func actionFailed(connection: String, error: String) -> String {
+        "A Herdr action on \(connection) failed. \(error)"
+    }
+}
+
+/// The items of a Space's menu and of its connection's, in order.
+enum SpaceMenuItem: Hashable {
+    case newTab, rename, crewBoard, manageCrew, copyPath, reveal, portForwarding, close
+    case connections, removeHost, reconnect
+
+    static func hostActions(connected: Bool) -> [SpaceMenuItem] {
+        [.connections, .removeHost] + (connected ? [] : [.reconnect])
+    }
+
+    /// Groups separated by dividers: what acts in the Space, its folder and ports, closing it,
+    /// and its connection.
+    static func groups(crew: Bool, path: Bool, local: Bool, forwarding: Bool, host: Bool,
+                       connected: Bool) -> [[SpaceMenuItem]] {
+        let actions: [SpaceMenuItem] = [.newTab, .rename] + (crew ? [.crewBoard, .manageCrew] : [])
+        var folder: [SpaceMenuItem] = path ? [.copyPath] : []
+        if path && local { folder.append(.reveal) }
+        if forwarding { folder.append(.portForwarding) }
+        return [actions, folder, [.close], host ? hostActions(connected: connected) : []]
+            .filter { !$0.isEmpty }
+    }
+}
+
+/// A Space's menu, the same on its sidebar row and the status bar.
+struct SpaceMenu: View {
+    let store: HerdrStore
+    let space: WoolooSpace
+    /// The Space's listening ports: on an SSH machine, those no browser opens forward from here.
+    let ports: [ListeningPort]
+    var showsHostActions = true
+    let newTab: () -> Void
+    let rename: () -> Void
+    let close: () -> Void
+    let crewBoard: (CrewSpace) -> Void
+    let manageCrew: (CrewSpace) -> Void
+    let manage: () -> Void
+    let remove: () -> Void
+
+    private var location: WorkspaceFileLocation? {
+        store.session.flatMap {
+            WorkspaceFiles.location(in: $0, spaceID: space.id, session: store.sessionName, machine: store.machine)
+        }
+    }
+
+    /// Crew runs only in Spaces of a connected local herdr-core session with a folder.
+    private func crew(at location: WorkspaceFileLocation?) -> CrewSpace? {
+        guard store.isConnected, store.machine == nil, let root = location?.root,
+              let backend = store.backend as? CoreSessionBackend else { return nil }
+        return CrewSpace(id: space.id, label: space.label, root: root, context: store.contextID, backend: backend)
+    }
+
+    var body: some View {
+        let location = self.location
+        let crewSpace = crew(at: location)
+        let forwards = store.machine == nil ? [] : ports.filter { !$0.offersBrowserShortcut }
+        let groups = SpaceMenuItem.groups(crew: crewSpace != nil, path: location != nil, local: location?.isLocal == true,
+                                          forwarding: !forwards.isEmpty, host: showsHostActions,
+                                          connected: store.isConnected)
+        ForEach(Array(groups.enumerated()), id: \.offset) { index, group in
+            if index > 0 { Divider() }
+            ForEach(group, id: \.self) { item in
+                switch item {
+                case .newTab:
+                    Button("New Tab in Space", systemImage: "plus", action: newTab).disabled(!store.isConnected)
+                case .rename:
+                    Button("Rename Space…", systemImage: "pencil", action: rename).disabled(!store.isConnected)
+                case .crewBoard:
+                    if let crewSpace {
+                        Button("Crew Board…", systemImage: "list.bullet.rectangle") { crewBoard(crewSpace) }
+                    }
+                case .manageCrew:
+                    if let crewSpace {
+                        Button("Manage Crew…", systemImage: "person.3") { manageCrew(crewSpace) }
+                    }
+                case .copyPath:
+                    if let root = location?.root {
+                        Button("Copy Path", systemImage: "doc.on.doc") { AppActions.copy(root) }
+                    }
+                case .reveal:
+                    if let root = location?.root {
+                        Button("Reveal in Finder", systemImage: "folder") { AppActions.reveal(root) }
+                    }
+                case .portForwarding:
+                    if let machine = store.machine {
+                        Menu("TCP Port Forwarding") {
+                            ForEach(forwards) { port in
+                                Menu("\(port.process) · \(String(port.port))") {
+                                    PortForwardActions(port: port, machine: machine)
+                                }
+                            }
+                        }
+                    }
+                case .close:
+                    Button("Close Space…", systemImage: "xmark", role: .destructive, action: close)
+                        .disabled(!store.isConnected)
+                case .connections, .removeHost, .reconnect:
+                    HostMenuItem(item: item, store: store, manage: manage, remove: remove)
+                }
+            }
+        }
+    }
+}
+
+/// One of a connection's actions, in its header's menu and at the end of its Spaces' menus.
+struct HostMenuItem: View {
+    let item: SpaceMenuItem
+    let store: HerdrStore
+    let manage: () -> Void
+    let remove: () -> Void
+
+    var body: some View {
+        switch item {
+        case .connections:
+            Button("Connections…", systemImage: "network", action: manage)
+        case .removeHost:
+            Button("Remove Host from This Window", systemImage: "xmark", action: remove)
+        case .reconnect:
+            Button("Reconnect", systemImage: "arrow.clockwise") { store.stop(); store.start() }
+                .disabled(!store.destinationEnabled)
+        default:
+            EmptyView()
+        }
+    }
+}
+
 struct HerdrDestinationSection: View {
     @ObservedObject var store: HerdrStore
     @ObservedObject var notifier: HerdrNotifier
@@ -567,11 +754,16 @@ struct HerdrDestinationSection: View {
     var remove: () -> Void = {}
     /// Off when this is the only connection: the SPACES header's "+" already creates here.
     var offersCreate = true
+    var crewBoard: (CrewSpace) -> Void = { _ in }
+    var manageCrew: (CrewSpace) -> Void = { _ in }
+    /// The listening ports found, by Space, for the status bar's menu.
+    var portsChanged: ([String: [ListeningPort]]) -> Void = { _ in }
     let select: (String) -> Void
     let create: () -> Void
     let rename: (WoolooSpace) -> Void
     let close: (WoolooSpace) -> Void
     @State private var collapsed = false
+    @FocusState private var focusedSpace: String?
     @StateObject private var ports = ListeningPortsMonitor()
     @Environment(\.woolooTheme) private var theme
     @Environment(\.woolooTypography) private var typography
@@ -581,6 +773,10 @@ struct HerdrDestinationSection: View {
     private var portTarget: ListeningPortsMonitor.Target? {
         guard store.isConnected, activeState != .inactive else { return nil }
         return .init(machine: store.machine, session: store.sessionName)
+    }
+
+    private var connectionName: String {
+        SidebarSpaceCopy.connection(machine: store.machine?.label, session: store.sessionName)
     }
 
     /// The connection's Spaces, or the last known ones while it is disconnected.
@@ -609,11 +805,6 @@ struct HerdrDestinationSection: View {
             .compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: ", ")
     }
 
-    @ViewBuilder private var hostActions: some View {
-        Button("Connections…", action: manage)
-        Button("Remove Host from This Window", systemImage: "xmark", action: remove)
-    }
-
     private func updatePorts(_ target: ListeningPortsMonitor.Target?) {
         if let target { ports.start(target) } else { ports.stop() }
     }
@@ -625,7 +816,8 @@ struct HerdrDestinationSection: View {
                     Button { collapsed.toggle() } label: {
                         HStack(spacing: 4) {
                             Image(systemName: collapsed ? "chevron.right" : "chevron.down")
-                            Text("\(store.machine?.label ?? "Local") · \(store.sessionName)").lineLimit(1)
+                                .font(.system(size: typography.tiny, weight: .semibold))
+                            Text(connectionName).lineLimit(1)
                             Spacer(minLength: 0)
                         }
                     }
@@ -657,23 +849,38 @@ struct HerdrDestinationSection: View {
                     if offersCreate {
                         Button(action: create) { Image(systemName: "plus") }
                             .buttonStyle(.plain).disabled(!store.isConnected)
-                            .help("New Space on \(store.machine?.label ?? "Local") · \(store.sessionName)")
-                            .accessibilityLabel("New Space on \(store.machine?.label ?? "Local") · \(store.sessionName)")
+                            .help("New Space on \(connectionName)")
+                            .accessibilityLabel("New Space on \(connectionName)")
                     }
                 }
                 .font(.system(size: typography.secondary, weight: .medium))
                 .padding(.vertical, 4)
-                .contextMenu { if spaces.isEmpty { hostActions } }
+                .contentShape(Rectangle())
+                .contextMenu {
+                    ForEach(SpaceMenuItem.hostActions(connected: store.isConnected), id: \.self) {
+                        HostMenuItem(item: $0, store: store, manage: manage, remove: remove)
+                    }
+                }
             }
             if !collapsed || !grouped {
                 let states = spaceStates
                 if !store.isConnected {
                     Text(store.displaySession == nil ? "Connecting…" : "Disconnected · last known Spaces")
                         .font(.system(size: typography.caption)).foregroundStyle(.secondary)
+                        .padding(.horizontal, 8)
                     if store.errorMessage != nil {
-                        Button("Reconnect") { store.stop(); store.start() }.buttonStyle(.plain)
+                        Button("Reconnect") { store.stop(); store.start() }.buttonStyle(.link)
                             .font(.system(size: typography.caption)).disabled(!store.destinationEnabled)
+                            .padding(.horizontal, 8)
                     }
+                }
+                if SidebarSpaceCopy.showsNoSpaces(connected: store.isConnected, spaces: store.session?.spaces.count) {
+                    HStack(spacing: 4) {
+                        Text(SidebarSpaceCopy.noSpaces).dimForeground()
+                        Button("New Space", action: create).buttonStyle(.link)
+                    }
+                    .font(.system(size: typography.secondary))
+                    .padding(.horizontal, 8)
                 }
                 ForEach(spaces) { space in
                     let spacePorts = ports.ports(inSpace: space.id)
@@ -684,15 +891,19 @@ struct HerdrDestinationSection: View {
                                 // Herdr's own mark: a dot while working, as in its sidebar.
                                 // Disconnected, the last known state may be stale: the faint mark.
                                 AgentStatusDot(state: store.isConnected ? states[space.id] ?? space.state : nil)
-                                Text(space.label).lineLimit(1)
+                                Text(space.label).lineLimit(1).layoutPriority(1)
                                 Spacer(minLength: 0)
-                                if let git = store.workspaceGitStatuses[space.id] {
-                                    HStack(spacing: 4) {
-                                        if git.ahead > 0 { Text("↑\(git.ahead)") }
-                                        if git.behind > 0 { Text("↓\(git.behind)") }
+                                if let git = store.workspaceGitStatuses[space.id], git.ahead > 0 || git.behind > 0 {
+                                    // The counts go before the name truncates.
+                                    ViewThatFits(in: .horizontal) {
+                                        HStack(spacing: 4) {
+                                            if git.ahead > 0 { Text("↑\(git.ahead)") }
+                                            if git.behind > 0 { Text("↓\(git.behind)") }
+                                        }
+                                        .font(.system(size: typography.secondary)).monospacedDigit()
+                                        .foregroundStyle(.secondary).fixedSize()
+                                        Color.clear.frame(width: 0, height: 0)
                                     }
-                                    .font(.system(size: typography.secondary)).monospacedDigit()
-                                    .foregroundStyle(.secondary).fixedSize()
                                 }
                                 let marks = notifier.attentionCount(inWorkspace: space.id,
                                     session: store.displaySession, contextID: store.contextID)
@@ -706,45 +917,24 @@ struct HerdrDestinationSection: View {
                         .onDrag { spaceDrag.begin(space.id, store: store) }
                         .help(tabDrag.draggedTerminalTab.flatMap { store.tabSpaceMoveRefusal($0, to: space.id) }
                               ?? "Drag to reorder Spaces, or drop a terminal tab to move it here")
+                        .focused($focusedSpace, equals: space.id)
+                        // The row draws its own focus outline.
+                        .focusEffectDisabled()
                         .contextMenu {
-                            Button("New Tab in Space", systemImage: "plus") {
-                                store.createTab(in: space.id) { select(space.id) }
-                            }.disabled(!store.isConnected)
-                            Button("Rename Space…", systemImage: "pencil") { rename(space) }
-                                .disabled(!store.isConnected)
-                            if let model = store.session,
-                               let location = WorkspaceFiles.location(in: model, spaceID: space.id,
-                                   session: store.sessionName, machine: store.machine) {
-                                Button("Copy Path", systemImage: "doc.on.doc") { AppActions.copy(location.root) }
-                                if location.isLocal {
-                                    Button("Reveal in Finder", systemImage: "folder") { AppActions.reveal(location.root) }
-                                }
-                            }
-                            if let machine = store.machine {
-                                let tcpPorts = spacePorts.filter { !$0.offersBrowserShortcut }
-                                if !tcpPorts.isEmpty {
-                                    Menu("TCP Port Forwarding") {
-                                        ForEach(tcpPorts) { port in
-                                            Menu("\(port.process) · \(String(port.port))") {
-                                                PortForwardActions(port: port, machine: machine)
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                            Button("Close Space…", systemImage: "xmark", role: .destructive) { close(space) }.disabled(!store.isConnected)
-                            if grouped {
-                                Divider()
-                                hostActions
-                            }
+                            SpaceMenu(store: store, space: space, ports: spacePorts, showsHostActions: grouped,
+                                      newTab: { store.createTab(in: space.id) { select(space.id) } },
+                                      rename: { rename(space) }, close: { close(space) },
+                                      crewBoard: crewBoard, manageCrew: manageCrew,
+                                      manage: manage, remove: remove)
                         }
                         // Beside the row's button rather than in it, so a tag's click is its own.
                         if !browserPorts.isEmpty {
                             SpacePortTags(ports: browserPorts, machine: store.machine)
                         }
                     }
-                    .font(.system(size: typography.emphasis, weight: .medium))
-                    .sidebarRow(selected: active && store.selectedWorkspaceID == space.id)
+                    .font(.system(size: typography.body, weight: .medium))
+                    .sidebarRow(selected: active && store.selectedWorkspaceID == space.id,
+                                focused: focusedSpace == space.id)
                     .modifier(SpaceDropModifier(store: store, spaces: spaceDrag, tabs: tabDrag, workspaceID: space.id))
                     // Dimmed text, not transparency, keeps the names above the contrast floor.
                     .modifier(DisconnectedDim(disconnected: !store.isConnected))
@@ -763,13 +953,20 @@ struct HerdrDestinationSection: View {
                               ?? "Move a single-pane terminal tab into a new Space")
                 }
                 if let error = store.actionError {
-                    Text(error).font(.system(size: typography.caption)).foregroundStyle(theme.warning)
+                    SidebarNoticeView(message: SidebarSpaceCopy.actionFailed(connection: connectionName, error: error),
+                                      actionTitle: store.isConnected || !store.destinationEnabled ? nil : "Reconnect",
+                                      action: { store.stop(); store.start() },
+                                      dismiss: { store.clearActionError() }, inset: 8)
                 }
             }
         }
         .onAppear { updatePorts(portTarget) }
         .onChange(of: portTarget) { _, target in updatePorts(target) }
-        .onDisappear { ports.stop() }
+        .onChange(of: ports.scan.spaces) { _, spaces in portsChanged(spaces) }
+        .onDisappear {
+            ports.stop()
+            portsChanged([:])
+        }
         .onChange(of: active) { _, active in if active { collapsed = false } }
         .onChange(of: store.selectedWorkspaceID) { _, _ in if active { collapsed = false } }
     }

@@ -213,10 +213,67 @@ final class ContentPanelsTests: XCTestCase {
         }
         XCTAssertEqual(titles, ["No agents", "No agents in this Space", "No agents match this view",
                                 "No agents match this view in this Space"])
-        XCTAssertEqual(AgentListEmptyState.hint(filtersByView: false, connectionHasAgents: false),
-                       "Start an agent CLI such as claude or codex in a terminal. It shows here with its state.")
-        XCTAssertNil(AgentListEmptyState.hint(filtersByView: false, connectionHasAgents: true))
-        XCTAssertNil(AgentListEmptyState.hint(filtersByView: true, connectionHasAgents: false))
-        XCTAssertNil(AgentListEmptyState.hint(filtersByView: true, connectionHasAgents: true))
+        func hint(view: Bool = false, agents: Bool = false, spaces: Bool = true) -> String? {
+            AgentListEmptyState.hint(filtersByView: view, connectionHasAgents: agents, connectionHasSpaces: spaces)
+        }
+        XCTAssertEqual(hint(), "Start an agent CLI such as claude or codex in a terminal. It shows here with its state.")
+        XCTAssertNil(hint(agents: true))
+        XCTAssertNil(hint(view: true))
+        XCTAssertNil(hint(view: true, agents: true))
+        // With no Space there is no terminal: SPACES offers New Space instead.
+        XCTAssertNil(hint(spaces: false))
+    }
+
+    func testSidebarMetersCollapseOnlyWhenTheListWouldBeTooShort() {
+        func collapses(_ sidebar: CGFloat, meters: CGFloat?, other: CGFloat = 33) -> Bool {
+            SidebarMeterFit.collapses(sidebar: sidebar, list: 154, meters: meters, other: other)
+        }
+        XCTAssertFalse(collapses(600, meters: 250))
+        XCTAssertTrue(collapses(400, meters: 250))
+        XCTAssertFalse(collapses(437, meters: 250), "Exactly the minimum still fits")
+        XCTAssertTrue(collapses(437, meters: 250, other: 90), "A notice takes room too")
+        XCTAssertFalse(collapses(400, meters: nil), "Nothing is collapsed before the meters are measured")
+        XCTAssertFalse(collapses(0, meters: 250))
+    }
+
+    func testSpacesCopyNamesTheConnectionOnlyAmongSeveral() {
+        XCTAssertEqual(SidebarSpaceCopy.connection(machine: nil, session: "work"), "Local · work")
+        XCTAssertEqual(SidebarSpaceCopy.connection(machine: "Devbox", session: "agents"), "Devbox · agents")
+        XCTAssertEqual(SidebarSpaceCopy.addSpace(connections: 1, connection: "Local · work"), "New Space")
+        XCTAssertEqual(SidebarSpaceCopy.addSpace(connections: 2, connection: "Local · work"), "New Space on Local · work")
+        XCTAssertEqual(SidebarSpaceCopy.noSpaces, "No Spaces ·")
+        XCTAssertTrue(SidebarSpaceCopy.showsNoSpaces(connected: true, spaces: 0))
+        XCTAssertFalse(SidebarSpaceCopy.showsNoSpaces(connected: true, spaces: 2))
+        XCTAssertFalse(SidebarSpaceCopy.showsNoSpaces(connected: true, spaces: nil))
+        XCTAssertFalse(SidebarSpaceCopy.showsNoSpaces(connected: false, spaces: 0))
+        XCTAssertEqual(SidebarSpaceCopy.actionFailed(connection: "Local · work", error: "Name taken."),
+                       "A Herdr action on Local · work failed. Name taken.")
+    }
+
+    func testSpaceMenuGroupsAndOrder() {
+        XCTAssertEqual(SpaceMenuItem.groups(crew: true, path: true, local: true, forwarding: false, host: true, connected: true),
+                       [[.newTab, .rename, .crewBoard, .manageCrew], [.copyPath, .reveal], [.close],
+                        [.connections, .removeHost]])
+        XCTAssertEqual(SpaceMenuItem.groups(crew: false, path: true, local: false, forwarding: true, host: true, connected: false),
+                       [[.newTab, .rename], [.copyPath, .portForwarding], [.close],
+                        [.connections, .removeHost, .reconnect]])
+        XCTAssertEqual(SpaceMenuItem.groups(crew: false, path: false, local: false, forwarding: false, host: false, connected: true),
+                       [[.newTab, .rename], [.close]])
+    }
+
+    func testSessionMenuListsOpenConnectionsThenTheLatestClosed() {
+        func local(_ name: String) -> HerdrWindowConnection { HerdrWindowConnection(session: name) }
+        let menu = HerdrSessionMenu(open: [local("work"), local("default")],
+                                    closed: ["a", "b", "c", "d", "default", "e", "f"].map(local))
+        XCTAssertEqual(menu.open.map(\.session), ["work", "default"])
+        XCTAssertEqual(menu.recent.map(\.session), ["f", "e", "d", "c", "b"])
+        XCTAssertEqual(HerdrSessionMenu(open: [local("work")], closed: []).recent, [])
+    }
+
+    func testCrewRosterActions() {
+        XCTAssertEqual(CrewRosterAction.actions(exists: false, supported: true).map(\.title), ["Set Up Crew…"])
+        XCTAssertEqual(CrewRosterAction.actions(exists: true, supported: true).map(\.title),
+                       ["Manage Crew…", "Preview Startup…"])
+        XCTAssertEqual(CrewRosterAction.actions(exists: nil, supported: false).map(\.title), ["Manage Crew…"])
     }
 }

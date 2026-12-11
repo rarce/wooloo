@@ -287,6 +287,27 @@ final class ListeningPortsTests: XCTestCase {
     }
 }
 
+@MainActor
+final class SpacePortTagTests: XCTestCase {
+    private func port(_ number: Int, _ process: String) -> ListeningPort {
+        ListeningPort(port: number, bind: .loopback, pid: 1, process: process)
+    }
+
+    func testOnePortNamesItselfAndSeveralAreCounted() {
+        XCTAssertEqual(SpacePortTags.title([port(3000, "node")]), ":3000")
+        XCTAssertEqual(SpacePortTags.title([port(3000, "node"), port(8080, "")]), "2 ports")
+        XCTAssertEqual(SpacePortTags.list([port(3000, "node"), port(8080, "")]), ":3000 · node\n:8080")
+    }
+
+    func testTagShowsTheForwardThatNeedsAttentionMost() {
+        let active = PortForwards.State.active(localPort: 3000)
+        XCTAssertNil(SpacePortTags.summary([nil, nil]))
+        XCTAssertEqual(SpacePortTags.summary([nil, active]), active)
+        XCTAssertEqual(SpacePortTags.summary([active, .starting]), .starting)
+        XCTAssertEqual(SpacePortTags.summary([.starting, .failed("refused"), active]), .failed("refused"))
+    }
+}
+
 /// Arguments of each launched forward, recorded from the launcher's thread.
 private final class LaunchLog: @unchecked Sendable {
     private let lock = NSLock()

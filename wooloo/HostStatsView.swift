@@ -17,6 +17,10 @@ struct HostStatsSection: View {
     let machine: HerdrMachineProfile?
     /// The selected Space's folder on that machine, for its volume's free space.
     let directory: String?
+    /// The window is too short for the details; the saved choice stays.
+    var forcesSummary = false
+
+    private var showsSummary: Bool { collapsed || forcesSummary }
 
     private var wantedTarget: HostStatsMonitor.Target? {
         activeState == .inactive ? nil : .init(machine: machine, directory: directory)
@@ -26,8 +30,9 @@ struct HostStatsSection: View {
         VStack(alignment: .leading, spacing: 3) {
             SidebarSectionToggle(title: "HOST", systemImage: "gauge.with.dots.needle.33percent",
                                  help: "Host Stats", collapsed: $collapsed,
-                                 warning: monitor.failure.map { "Host stats are not updating: \($0)" })
-            if collapsed {
+                                 warning: monitor.failure.map { "Host stats are not updating: \($0)" },
+                                 forced: forcesSummary)
+            if showsSummary {
                 summary
             } else {
                 header
@@ -37,7 +42,7 @@ struct HostStatsSection: View {
         .onAppear { update(wantedTarget) }
         .onChange(of: wantedTarget) { _, target in update(target) }
         // A popover must not reopen by itself when its meter comes back.
-        .onChange(of: collapsed) { _, _ in openDetail = nil }
+        .onChange(of: showsSummary) { _, _ in openDetail = nil }
         .onChange(of: monitor.stats == nil) { _, missing in if missing { openDetail = nil } }
         .onDisappear { monitor.stop() }
     }
@@ -208,14 +213,18 @@ struct SidebarSectionToggle: View {
     @Binding var collapsed: Bool
     /// A problem with the section's data, marked beside its title even while collapsed.
     var warning: String? = nil
+    /// Collapsed for want of room: a click would only change the saved choice unseen.
+    var forced = false
+
+    private var showsCollapsed: Bool { collapsed || forced }
 
     var body: some View {
         Button {
-            collapsed.toggle()
+            if !forced { collapsed.toggle() }
         } label: {
             // Chevron leading, like GITHUB, CREW STATUS and the session rows.
             HStack(spacing: 7) {
-                Image(systemName: collapsed ? "chevron.right" : "chevron.down")
+                Image(systemName: showsCollapsed ? "chevron.right" : "chevron.down")
                     .font(.system(size: typography.tiny, weight: .semibold))
                     .accessibilityHidden(true)
                 Text(title)
@@ -238,8 +247,8 @@ struct SidebarSectionToggle: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .accessibilityValue(collapsed ? "Collapsed" : "Expanded")
-        .help(collapsed ? "Show \(help)" : "Hide \(help)")
+        .accessibilityValue(showsCollapsed ? "Collapsed" : "Expanded")
+        .help(forced ? "Make the window taller to show \(help)" : collapsed ? "Show \(help)" : "Hide \(help)")
     }
 }
 

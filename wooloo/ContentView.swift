@@ -56,6 +56,13 @@ private struct DestinationContentView: View {
         var disconnected = false
     }
     @State private var agentNavigationNotice: AgentNavigationNotice?
+    /// The row the "Needs you" jump went to, outlined for a moment.
+    @State private var flashedAgent: String?
+    /// HOST and QUOTAS as the user keeps them, and the notice above them, for `SidebarMeterFit`.
+    @State private var metersHeight: CGFloat?
+    @State private var noticeHeight: CGFloat = 0
+    /// Each connection's listening ports by Space, from its sidebar section, for the status bar's menu.
+    @State private var spacePorts: [String: [String: [ListeningPort]]] = [:]
     @FocusState private var keyboardFocusedAgent: String?
     @AccessibilityFocusState(for: .voiceOver) private var voiceOverFocusedAgent: String?
     @State private var focusAfterFilterReset = false
@@ -523,69 +530,92 @@ private struct DestinationContentView: View {
             .disabled(!herdr.isConnected)
         Button("Back to Previous Context", systemImage: "arrow.uturn.backward") { destinations.goBack() }
             .disabled(destinations.previous == nil)
-        Button("Connections…", systemImage: "network") { window.showsSessionPicker = true }
+        if selectedWorkspace == nil || !destinations.isActiveDestinationOpen {
+            Button("Connections…", systemImage: "network") { window.showsSessionPicker = true }
+        }
     }
 
     private var sidebar: some View {
-        VStack(alignment: .leading, spacing: 0) {
+        GeometryReader { geometry in
+            sidebarColumn(height: geometry.size.height)
+        }
+        .background(sidebarBackground)
+    }
+
+    private func sidebarColumn(height: CGFloat) -> some View {
+        let minimumList = textScale.metric(SidebarMeterFit.listHeight)
+        let collapsesMeters = SidebarMeterFit.collapses(sidebar: height, list: minimumList, meters: metersHeight,
+            other: typography.metric(29) + (agentNavigationNotice == nil ? 0 : noticeHeight))
+        return VStack(alignment: .leading, spacing: 0) {
             let groups = AgentListGroups(herdr.visibleAgents(inSelectedSpaceOnly: agentsInSelectedSpaceOnly,
                                                              followHerdrView: followsHerdrAgentView))
             ScrollViewReader { proxy in
-                let firstVisiblePane = (groups.needsYou.first ?? groups.readyToReview.first ?? groups.others.first)?.paneID
-                ScrollView { sidebarSections(groups) }
-                    .onChange(of: focusAfterFilterReset) { _, requested in
-                        guard requested else { return }
-                        focusAfterFilterReset = false
-                        if let firstVisiblePane {
-                            moveFocusToAgentRow(firstVisiblePane, using: proxy)
+                VStack(alignment: .leading, spacing: 0) {
+                    let firstVisiblePane = (groups.needsYou.first ?? groups.readyToReview.first ?? groups.others.first)?.paneID
+                    ScrollView { sidebarSections(groups) }
+                        .frame(minHeight: min(minimumList, height / 2))
+                        .onChange(of: focusAfterFilterReset) { _, requested in
+                            guard requested else { return }
+                            focusAfterFilterReset = false
+                            if let firstVisiblePane {
+                                moveFocusToAgentRow(firstVisiblePane, using: proxy)
+                            }
                         }
-                    }
-                if !showsCrew, firstRequestClipped, let first = groups.needsYou.first {
-                    Divider()
-                    Button {
-                        moveFocusToAgentRow(first.paneID, using: proxy)
-                    } label: {
-                        // The rows' own blocked mark, so it reads as the way to them.
-                        HStack(spacing: 7) {
-                            AgentStatusDot(state: .blocked)
-                            Text("Needs you · \(groups.needsYou.count)")
-                                .font(.system(size: typography.secondary, weight: .semibold))
-                                .foregroundStyle(theme.text)
+                    if !showsCrew, firstRequestClipped, let first = groups.needsYou.first {
+                        Divider()
+                        Button {
+                            moveFocusToAgentRow(first.paneID, using: proxy)
+                        } label: {
+                            // The rows' own blocked mark, so it reads as the way to them.
+                            HStack(spacing: 7) {
+                                AgentStatusDot(state: .blocked)
+                                Text("Needs you · \(groups.needsYou.count)")
+                                    .font(.system(size: typography.secondary, weight: .semibold))
+                                    .foregroundStyle(theme.text)
+                            }
+                            .sidebarRow(selected: false, height: 27)
                         }
-                        .sidebarRow(selected: false, height: 27)
+                        .buttonStyle(.plain)
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 2)
+                        .help("Show the first agent waiting for you. ⌥⌘J opens the next one.")
+                        .accessibilityHint("Moves focus to the first request in the agent list.")
                     }
-                    .buttonStyle(.plain)
-                    .padding(.horizontal, 7)
-                    .padding(.vertical, 2)
-                    .help("Show the first agent waiting for you. ⌥⌘J opens the next one.")
-                    .accessibilityHint("Moves focus to the first request in the agent list.")
                 }
             }
+            // The list is what the window is for: HOST and QUOTAS give way to it.
+            .layoutPriority(1)
             if let agentNavigationNotice {
                 AgentNavigationNoticeView(message: agentNavigationNotice.message,
                                           disconnected: agentNavigationNotice.disconnected,
                                           showConnections: { window.showsSessionPicker = true },
                                           dismiss: { self.agentNavigationNotice = nil })
+                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { noticeHeight = $0 }
             }
 
             if destinations.canAccessActiveDestination {
-                Divider()
-                HostStatsSection(machine: explorerMachine,
-                    directory: explorerLocation?.machine?.id == explorerMachine?.id ? explorerLocation?.root : nil)
-                    .padding(7)
-                Divider()
-                AgentQuotaSection(machine: explorerMachine, spaceProviders: quotaProvidersInSelectedSpace)
-                    .padding(7)
+                VStack(alignment: .leading, spacing: 0) {
+                    Divider()
+                    HostStatsSection(machine: explorerMachine,
+                        directory: explorerLocation?.machine?.id == explorerMachine?.id ? explorerLocation?.root : nil,
+                        forcesSummary: collapsesMeters)
+                        .padding(7)
+                    Divider()
+                    AgentQuotaSection(machine: explorerMachine, spaceProviders: quotaProvidersInSelectedSpace,
+                                      forcesSummary: collapsesMeters)
+                        .padding(7)
+                }
+                .fixedSize(horizontal: false, vertical: true)
+                .onGeometryChange(for: SidebarMeterFit.Measure.self) { geometry in
+                    SidebarMeterFit.Measure(height: geometry.size.height, collapsed: collapsesMeters)
+                } action: { measure in
+                    // Only their own height counts: the summaries they are collapsed to would always fit.
+                    if !measure.collapsed { metersHeight = measure.height }
+                }
             }
             Divider()
             HStack(spacing: 0) {
-                Button { window.showsSessionPicker = true } label: {
-                    Label("Connections…", systemImage: "network")
-                        .font(.system(size: typography.secondary))
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(.leading, 11)
-                        .frame(height: typography.metric(29))
-                }.buttonStyle(.plain)
+                sessionMenu
                 if destinations.canAccessActiveDestination {
                     RemoteAccessIndicator { commands.perform("remote_access") }
                 }
@@ -600,7 +630,65 @@ private struct DestinationContentView: View {
                 .disabled(!destinations.canAccessActiveDestination)
             }
         }
-        .background(sidebarBackground)
+        // Another machine or text size changes their height: measure it again.
+        .onChange(of: [explorerMachine?.id ?? "", "\(textScale.base)"]) { _, _ in
+            if collapsesMeters { metersHeight = nil }
+        }
+    }
+
+    /// Switches to a connection of this window in one step; Connections… has the rest.
+    private var sessionMenu: some View {
+        let entries = HerdrSessionMenu(open: destinations.stores.map { HerdrWindowConnection($0) },
+                                       closed: destinations.retired)
+        return Menu {
+            ForEach(entries.open) { sessionMenuItem($0) }
+            if !entries.recent.isEmpty {
+                Section("Recent") {
+                    ForEach(entries.recent) { sessionMenuItem($0) }
+                }
+            }
+            Divider()
+            Button("Connections…", systemImage: "network") { window.showsSessionPicker = true }
+        } label: {
+            HStack(spacing: 6) {
+                Image(systemName: "network")
+                Text("Connections")
+                    .lineLimit(1)
+                Image(systemName: "chevron.up.chevron.down")
+                    .font(.system(size: typography.tiny, weight: .semibold))
+                    .foregroundStyle(.secondary)
+                    .accessibilityHidden(true)
+            }
+            .font(.system(size: typography.secondary))
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.leading, 11)
+            .frame(height: typography.metric(29))
+            .contentShape(Rectangle())
+        }
+        .menuStyle(.button)
+        .buttonStyle(.plain)
+        .menuIndicator(.hidden)
+        .help("Switch to another connection")
+        .accessibilityIdentifier("session-menu")
+    }
+
+    private func sessionMenuItem(_ connection: HerdrWindowConnection) -> some View {
+        Toggle(connection.label, isOn: Binding(
+            get: { destinations.canAccessActiveDestination && destinations.active.contextID == connection.id },
+            set: { _ in show(connection) }))
+    }
+
+    private func show(_ connection: HerdrWindowConnection) {
+        if let store = destinations.stores.first(where: { $0.contextID == connection.id }) {
+            destinations.select(store)
+            return
+        }
+        Task {
+            if let problem = await destinations.reopen(connection, catalog: catalog) {
+                agentNavigationNotice = AgentNavigationNotice(message: problem, disconnected: true)
+                AccessibilityNotification.Announcement(problem).post()
+            }
+        }
     }
 
     private func sidebarSections(_ groups: AgentListGroups) -> some View {
@@ -609,6 +697,9 @@ private struct DestinationContentView: View {
                 HStack(spacing: 0) {
                     sectionTitle("SPACES", icon: "square.stack")
                     Spacer()
+                    // With several connections the button says where the Space goes.
+                    let addSpace = SidebarSpaceCopy.addSpace(connections: destinations.stores.count,
+                        connection: SidebarSpaceCopy.connection(machine: herdr.machine?.label, session: herdr.sessionName))
                     Button {
                         destinations.createSpace(on: herdr)
                     } label: {
@@ -617,8 +708,8 @@ private struct DestinationContentView: View {
                             .frame(width: 23, height: typography.metric(20))
                     }
                     .buttonStyle(.plain)
-                    .help("New Space")
-                    .accessibilityLabel("New Space")
+                    .help(addSpace)
+                    .accessibilityLabel(addSpace)
                     .disabled(!herdr.isConnected)
                 }
                 ForEach(destinations.stores, id: \.contextID) { store in
@@ -628,26 +719,25 @@ private struct DestinationContentView: View {
                         manage: { window.showsSessionPicker = true },
                         remove: { Task { await removeConnection(store) } },
                         offersCreate: destinations.stores.count > 1,
+                        crewBoard: { boardSpace = $0 },
+                        manageCrew: { manageCrew($0, on: store) },
+                        portsChanged: { spacePorts[store.contextID] = $0 },
                         select: { destinations.select(store, workspaceID: $0) },
                         create: { destinations.createSpace(on: store) },
-                        rename: { space in
-                            window.renameText = space.label
-                            window.renameTarget = .workspace(space.id)
-                            window.renameConnection = HerdrActionConnection(store)
-                        }, close: { space in
-                            window.closeTarget = .workspace(space.id, space.label)
-                            window.closeConnection = HerdrActionConnection(store)
-                        })
+                        rename: { renameSpace($0, on: store) },
+                        close: { closeSpace($0, on: store) })
                 }
                 if let error = destinations.catalogError {
-                    Text(error).font(.system(size: typography.caption)).foregroundStyle(theme.warning)
+                    SidebarNoticeView(message: error, actionTitle: "Connections…",
+                                      action: { window.showsSessionPicker = true },
+                                      dismiss: { destinations.dismissCatalogError() }, inset: 8)
                 }
             }
 
             VStack(alignment: .leading, spacing: 3) {
                 HStack(spacing: 0) {
-                    // The Agents tab below carries the icon.
-                    sectionTitle("AGENTS", icon: nil)
+                    // Where Crew applies, the Agents tab below carries the icon.
+                    sectionTitle("AGENTS", icon: crewApplies ? nil : "terminal")
                     Spacer()
                     if !showsCrew { agentFilters }
                 }
@@ -769,7 +859,7 @@ private struct DestinationContentView: View {
         .contentShape(Rectangle())
         .contextMenu {
             if let selectedWorkspace {
-                spaceActions(selectedWorkspace)
+                spaceMenu(selectedWorkspace)
                 Divider()
             }
             globalActions
@@ -1661,7 +1751,8 @@ private struct DestinationContentView: View {
                 .dimForeground()
                 .padding(.horizontal, 8)
                 .padding(.vertical, 3)
-            if let hint = AgentListEmptyState.hint(filtersByView: filtersByView, connectionHasAgents: !all.isEmpty) {
+            if let hint = AgentListEmptyState.hint(filtersByView: filtersByView, connectionHasAgents: !all.isEmpty,
+                                                   connectionHasSpaces: herdr.session?.spaces.isEmpty == false) {
                 Text(hint)
                     .font(.system(size: typography.secondary))
                     .foregroundStyle(.secondary)
@@ -1760,9 +1851,12 @@ private struct DestinationContentView: View {
             // Only rows taller than their minimum, such as a two-line question, gain space.
             .padding(.vertical, 3)
             .sidebarRow(selected: agent.paneID == herdr.selectedPaneID,
-                        height: agent.detail == nil ? 44 : 59)
+                        height: agent.detail == nil ? 44 : 59,
+                        focused: keyboardFocusedAgent == agent.paneID || flashedAgent == agent.paneID)
         }
         .buttonStyle(.plain)
+        // The row draws its own focus outline.
+        .focusEffectDisabled()
         .id(agent.paneID)
         .focused($keyboardFocusedAgent, equals: agent.paneID)
         .accessibilityFocused($voiceOverFocusedAgent, equals: agent.paneID)
@@ -1833,42 +1927,37 @@ private struct DestinationContentView: View {
         crewSpace = selectedCrew
     }
 
-    @ViewBuilder
-    private func spaceActions(_ workspace: WoolooSpace) -> some View {
-        let root = herdr.session.flatMap {
-            WorkspaceFiles.location(in: $0, spaceID: workspace.id,
-                                    session: herdr.sessionName, machine: herdr.machine)?.root
-        }
-        Button("New Tab in Space", systemImage: "plus") {
-            herdr.createTab(in: workspace.id) { transitionToTerminal() }
-        }
-        if let root, herdr.isConnected, herdr.machine == nil, let backend = herdr.backend as? CoreSessionBackend {
-            Button("Crew Board…", systemImage: "list.bullet.rectangle") {
-                boardSpace = CrewSpace(id: workspace.id, label: workspace.label, root: root, context: herdr.contextID, backend: backend)
-            }
-            Button("Manage Crew…", systemImage: "person.3") {
-                previewCrew = false
-                initialRole = nil
-                crewSpace = CrewSpace(id: workspace.id, label: workspace.label, root: root, context: herdr.contextID, backend: backend)
-            }
-        }
-        Button("Rename Space…", systemImage: "pencil") {
-            window.renameText = workspace.label
-            window.renameTarget = .workspace(workspace.id)
-            window.renameConnection = HerdrActionConnection(herdr)
-        }
-        if let root {
-            Divider()
-            Button("Copy Path", systemImage: "doc.on.doc") { AppActions.copy(root) }
-            if herdr.machine == nil {
-                Button("Reveal in Finder", systemImage: "folder") { AppActions.reveal(root) }
-            }
-        }
-        Divider()
-        Button("Close Space…", systemImage: "xmark", role: .destructive) {
-            window.closeTarget = .workspace(workspace.id, workspace.label)
-            window.closeConnection = HerdrActionConnection(herdr)
-        }
+    /// The status bar's menu for the selected Space: the same as its sidebar row's.
+    private func spaceMenu(_ workspace: WoolooSpace) -> some View {
+        SpaceMenu(store: herdr, space: workspace,
+                  ports: spacePorts[herdr.contextID]?[workspace.id] ?? [],
+                  showsHostActions: destinations.isActiveDestinationOpen,
+                  newTab: { herdr.createTab(in: workspace.id) { transitionToTerminal() } },
+                  rename: { renameSpace(workspace, on: herdr) },
+                  close: { closeSpace(workspace, on: herdr) },
+                  crewBoard: { boardSpace = $0 },
+                  manageCrew: { manageCrew($0, on: herdr) },
+                  manage: { window.showsSessionPicker = true },
+                  remove: { Task { await removeConnection(herdr) } })
+    }
+
+    private func renameSpace(_ space: WoolooSpace, on store: HerdrStore) {
+        window.renameText = space.label
+        window.renameTarget = .workspace(space.id)
+        window.renameConnection = HerdrActionConnection(store)
+    }
+
+    private func closeSpace(_ space: WoolooSpace, on store: HerdrStore) {
+        window.closeTarget = .workspace(space.id, space.label)
+        window.closeConnection = HerdrActionConnection(store)
+    }
+
+    private func manageCrew(_ space: CrewSpace, on store: HerdrStore) {
+        // The Crew sheet works on the connection in front.
+        if store !== herdr { destinations.select(store, workspaceID: space.id) }
+        previewCrew = false
+        initialRole = nil
+        crewSpace = space
     }
 
     @ViewBuilder
@@ -1935,6 +2024,12 @@ private struct DestinationContentView: View {
         proxy.scrollTo(paneID, anchor: .top)
         keyboardFocusedAgent = paneID
         voiceOverFocusedAgent = paneID
+        // Without keyboard navigation the focus above shows nothing: outline the row briefly.
+        flashedAgent = paneID
+        Task {
+            try? await Task.sleep(for: .seconds(1.5))
+            if flashedAgent == paneID { flashedAgent = nil }
+        }
     }
 
     @discardableResult private func focusAgent(_ agent: WoolooAgent) -> Bool {
@@ -2133,16 +2228,19 @@ private struct DestinationContentView: View {
 }
 
 extension View {
-    func sidebarRow(selected: Bool, height: CGFloat = 27) -> some View {
-        modifier(SidebarRowModifier(selected: selected, height: height))
+    func sidebarRow(selected: Bool, height: CGFloat = 27, focused: Bool = false) -> some View {
+        modifier(SidebarRowModifier(selected: selected, height: height, focused: focused))
     }
 }
 
 private struct SidebarRowModifier: ViewModifier {
     @Environment(\.woolooTypography) private var typography
+    @Environment(\.woolooTheme) private var theme
+    @State private var hovering = false
     let selected: Bool
     /// Height at 11 pt text; grows with the interface text size.
     let height: CGFloat
+    let focused: Bool
 
     func body(content: Content) -> some View {
         content
@@ -2150,11 +2248,19 @@ private struct SidebarRowModifier: ViewModifier {
             .frame(minHeight: typography.metric(height))
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(
-                selected ? Color.primary.opacity(0.08) : Color.clear,
+                selected ? Color.primary.opacity(0.08) : hovering ? theme.rowHover : Color.clear,
                 in: RoundedRectangle(cornerRadius: 4)
             )
+            .overlay {
+                if focused {
+                    RoundedRectangle(cornerRadius: 4)
+                        .strokeBorder(theme.accent, lineWidth: 1)
+                        .allowsHitTesting(false)
+                }
+            }
             // Plain buttons only hit-test drawn pixels; make the whole row clickable.
             .contentShape(Rectangle())
+            .onHover { hovering = $0 }
     }
 }
 
@@ -2183,9 +2289,10 @@ enum AgentListEmptyState {
             : (selectedSpaceOnly ? "No agents in this Space" : "No agents")
     }
 
-    /// How to get a first agent, while the connection has none at all.
-    static func hint(filtersByView: Bool, connectionHasAgents: Bool) -> String? {
-        filtersByView || connectionHasAgents ? nil
+    /// How to get a first agent, while the connection has none at all. Without a Space there is
+    /// no terminal to start one in: SPACES offers New Space instead.
+    static func hint(filtersByView: Bool, connectionHasAgents: Bool, connectionHasSpaces: Bool) -> String? {
+        filtersByView || connectionHasAgents || !connectionHasSpaces ? nil
             : "Start an agent CLI such as claude or codex in a terminal. It shows here with its state."
     }
 }
@@ -2324,6 +2431,25 @@ final class ResizeHandleView: NSView {
     }
 }
 
+/// Whether HOST and QUOTAS show their summaries, whatever their saved state, so that the
+/// Spaces and agents list keeps room for about three agent rows. Nothing is saved.
+enum SidebarMeterFit {
+    /// The list's minimum height at 11 pt text.
+    static let listHeight: CGFloat = 150
+
+    struct Measure: Equatable, Sendable {
+        let height: CGFloat
+        let collapsed: Bool
+    }
+
+    /// `meters` is the height HOST and QUOTAS take as the user keeps them, once measured, and
+    /// `other` what else sits under the list.
+    static func collapses(sidebar: CGFloat, list: CGFloat, meters: CGFloat?, other: CGFloat) -> Bool {
+        guard let meters, sidebar > 0 else { return false }
+        return sidebar - other - meters < list
+    }
+}
+
 enum AgentRequestVisibility {
     // The viewport is expressed in row-local coordinates. In a very short window,
     // showing as much of the row as fits is sufficient to dismiss the shortcut.
@@ -2376,13 +2502,29 @@ struct AgentStatusDot: View {
     }
 }
 
-/// Why the sidebar could not open an agent's pane. It stays until dismissed or the next agent
-/// opens, so it can be read at any pace, and offers Connections when the connection dropped.
+/// Why the sidebar could not open an agent's pane or connection. It stays until dismissed or
+/// the next agent opens, and offers Connections when the connection dropped.
 struct AgentNavigationNoticeView: View {
     let message: String
     let disconnected: Bool
     let showConnections: () -> Void
     let dismiss: () -> Void
+
+    var body: some View {
+        SidebarNoticeView(message: message, actionTitle: disconnected ? "Connections…" : nil,
+                          action: showConnections, dismiss: dismiss)
+    }
+}
+
+/// A problem in the sidebar: what failed, a way forward where there is one, and a dismiss
+/// button. It stays until dismissed, so it can be read at any pace.
+struct SidebarNoticeView: View {
+    let message: String
+    var actionTitle: String? = nil
+    var action: () -> Void = {}
+    let dismiss: () -> Void
+    /// The sidebar's own edge to the text; sections already add part of it.
+    var inset: CGFloat = 15
     @Environment(\.woolooTheme) private var theme
     @Environment(\.woolooTypography) private var typography
 
@@ -2395,8 +2537,8 @@ struct AgentNavigationNoticeView: View {
                 Text(message)
                     .foregroundStyle(theme.text)
                     .fixedSize(horizontal: false, vertical: true)
-                if disconnected {
-                    Button("Connections…", action: showConnections)
+                if let actionTitle {
+                    Button(actionTitle, action: action)
                         .buttonStyle(.link)
                 }
             }
@@ -2413,7 +2555,7 @@ struct AgentNavigationNoticeView: View {
             .accessibilityLabel("Dismiss")
         }
         .font(.system(size: typography.secondary))
-        .padding(.horizontal, 15)
+        .padding(.horizontal, inset)
         .padding(.vertical, 8)
         .frame(maxWidth: .infinity, alignment: .leading)
         .accessibilityElement(children: .contain)

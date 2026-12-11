@@ -2067,6 +2067,38 @@ final class HerdrStoreTests: XCTestCase {
         XCTAssertEqual(destinations.active.machine?.label, "New")
     }
 
+    func testSessionMenuReopensAClosedConnectionOnlyAfterItsChecks() async {
+        let oldSSH = WorkspaceFiles.sshExecutable
+        WorkspaceFiles.sshExecutable = "/usr/bin/false"
+        defer { WorkspaceFiles.sshExecutable = oldSSH }
+        let notifier = HerdrNotifier()
+        let destinations = HerdrDestinations(store: store, notifier: notifier)
+        destinations.start()
+        defer { destinations.stop(); notifier.reset() }
+        let catalog = HerdrConnectionCatalog(refreshesInventory: false)
+        let original = destinations.active
+        destinations.localSession("wooloo-ui-test")
+        let closed = destinations.active
+        destinations.remove(closed)
+        destinations.select(original)
+
+        let reopened = await destinations.reopen(HerdrWindowConnection(session: "wooloo-ui-test"), catalog: catalog)
+        XCTAssertNil(reopened)
+        XCTAssertTrue(destinations.active === closed)
+
+        let profile = HerdrMachineProfile(id: "gone", label: "Dev", target: "gone.invalid", session: "agents", enabled: true)
+        let owned = HerdrMachineProfile(id: WoolooHostProfiles.idPrefix + "gone", label: "Core", target: "gone.invalid",
+                                        session: "agents", enabled: true)
+        let opened = destinations.stores.count
+        for connection in [HerdrWindowConnection(session: "agents", machine: profile),
+                           HerdrWindowConnection(session: "agents", machine: owned, backend: .core)] {
+            let problem = await destinations.reopen(connection, catalog: catalog, coreHosts: { [] })
+            XCTAssertEqual(problem, "Couldn’t open \(connection.label): its saved machine changed or is unavailable.")
+        }
+        XCTAssertEqual(destinations.stores.count, opened)
+        XCTAssertTrue(destinations.active === closed)
+    }
+
     func testFirstSetupReplacesTheUnstartedDefaultInsteadOfOpeningAPhantomConnection() {
         let notifier = HerdrNotifier()
         let destinations = HerdrDestinations(store: store, notifier: notifier)
