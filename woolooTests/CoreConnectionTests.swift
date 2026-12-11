@@ -283,10 +283,24 @@ final class CoreConnectionTests: XCTestCase {
 
     // MARK: Session backend
 
-    private func backend(_ core: FakeCore, layoutStore: CoreLayoutStore = .wooloo) -> CoreSessionBackend {
+    private func backend(_ core: FakeCore, layoutStore: CoreLayoutStore = .wooloo,
+                         now: @escaping @Sendable () -> Date = { Date() }) -> CoreSessionBackend {
         CoreSessionBackend(target: .local(hc: "/usr/local/bin/hc", session: "wooloo-ui-test"),
                            layoutStore: { layoutStore },
-                           makeTransport: { _ in core.connect() })
+                           makeTransport: { _ in core.connect() }, now: now)
+    }
+
+    private final class TestClock: @unchecked Sendable { var now = Date(timeIntervalSince1970: 0) }
+
+    /// A shared layout with `t1`, and loose terminals labelled for the Space `X`.
+    private func coreWithTerminalsToAdopt(_ addresses: [String]) -> FakeCore {
+        let core = FakeCore()
+        core.terminals = [CoreTerminal(address: "t1", cwd: "/src/a")] + addresses.map {
+            CoreTerminal(address: $0, cwd: "/src/x", labels: [HerdrAppStructure.spaceLabel: "X"])
+        }
+        core.documents[HerdrAppStructure.documentName] =
+            (sharedLayout([["id": "p1", "type": "block", "content": ["terminal": "t1"]]]), 1)
+        return core
     }
 
     private func structure(_ core: FakeCore) -> CoreStructure? {
@@ -1244,6 +1258,54 @@ final class CoreConnectionTests: XCTestCase {
         XCTAssertEqual(core.callsTo("terminal.keep").count, 1, "Not asked again")
         core.update { $0.terminals.removeAll { $0.address == "t2" } }
         XCTAssertNil(try backend.snapshot().layoutNotice, "Forgotten once the terminal ends")
+    }
+
+    func testARefusedKeepIsAskedAgainLater() throws {
+        let core = coreWithTerminalsToAdopt(["t2"])
+        core.overrides["terminal.keep"] = { _ in nil }
+        let clock = TestClock()
+        let backend = backend(core, layoutStore: .shared, now: { clock.now })
+        try backend.perform(.renameSpace(spaceID: "s1", label: "One"))
+        clock.now += CoreSessionBackend.keepRetryDelay - 1
+        try backend.perform(.renameSpace(spaceID: "s1", label: "Two"))
+        XCTAssertEqual(core.callsTo("terminal.keep").count, 1)
+
+        core.update { $0.overrides["terminal.keep"] = { _ in [String: Any]() } }
+        clock.now += 1
+        try backend.perform(.renameSpace(spaceID: "s1", label: "Three"))
+        XCTAssertEqual(core.callsTo("terminal.keep").count, 2)
+        XCTAssertEqual(HerdrAppStructure.addresses(in: writtenApp(core)), ["t1", "t2"])
+        XCTAssertNil(try backend.snapshot().layoutNotice)
+    }
+
+    func testARefusedTerminalAnotherClientPlacesIsForgotten() throws {
+        let core = coreWithTerminalsToAdopt(["t2"])
+        core.overrides["terminal.keep"] = { _ in nil }
+        let backend = backend(core, layoutStore: .shared)
+        try backend.perform(.renameSpace(spaceID: "s1", label: "Mine"))
+        XCTAssertNotNil(try backend.snapshot().layoutNotice)
+
+        let block: (String) -> [String: Any] = { ["id": "p\($0)", "type": "block", "content": ["terminal": $0]] }
+        core.update {
+            $0.documents[HerdrAppStructure.documentName] = (self.sharedLayout([block("t1"), block("t2")]), 5)
+        }
+        let snapshot = try backend.snapshot()
+        XCTAssertNil(snapshot.layoutNotice)
+        XCTAssertEqual(snapshot.panes.first { $0.paneID == "t2" }?.workspaceID, "s1")
+    }
+
+    func testOneRefusedKeepDoesNotStopTheOtherAdoptions() throws {
+        let core = coreWithTerminalsToAdopt(["t2", "t3"])
+        core.overrides["terminal.keep"] = { params -> Any? in
+            if params["terminal"] as? String == "t3" { return nil }
+            return [String: Any]()
+        }
+        let backend = backend(core, layoutStore: .shared)
+        try backend.perform(.renameSpace(spaceID: "s1", label: "Mine"))
+        XCTAssertEqual(HerdrAppStructure.addresses(in: writtenApp(core)), ["t1", "t2"])
+        let snapshot = try backend.snapshot()
+        XCTAssertEqual(snapshot.panes.first { $0.paneID == "t3" }?.workspaceID, CoreStructure.unfiledID)
+        XCTAssertEqual(snapshot.layoutNotice?.contains("A terminal"), true)
     }
 
     func testASnapshotDuringASplitDoesNotAdoptTheNewTerminal() throws {

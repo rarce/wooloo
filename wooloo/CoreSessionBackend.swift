@@ -28,14 +28,17 @@ final class CoreSessionBackend: SessionBackend, @unchecked Sendable {
     let target: CoreTarget
     private let layoutStoreProvider: @Sendable () -> CoreLayoutStore
     private let makeTransport: @Sendable (CoreTarget) throws -> CoreTransport
+    private let now: @Sendable () -> Date
     private let lock = NSLock()
     private var shared: CoreConnection?
     // A newly opened Space can be connected solely through its metadata watcher.
     private weak var observed: CoreConnection?
     /// Terminals this client is opening or closing in the shared layout: not placed meanwhile.
     private var inFlight: [String: Int] = [:]
-    /// Terminals the core refused to keep, with why: not adopted while they live.
-    private var refusedKeeps: [String: String] = [:]
+    /// Terminals the core refused to keep, with why and when: not adopted for a while.
+    private var refusedKeeps: [String: (reason: String, at: Date)] = [:]
+    /// A refusal may pass, as while the core restarts, so it is asked again after this.
+    static let keepRetryDelay: TimeInterval = 60
 
     var currentLayoutStore: CoreLayoutStore { layoutStoreProvider() }
 
@@ -48,10 +51,12 @@ final class CoreSessionBackend: SessionBackend, @unchecked Sendable {
          makeTransport: @escaping @Sendable (CoreTarget) throws -> CoreTransport = {
              let environment = $0.banner == nil ? ProcessInfo.processInfo.environment.filter { $0.key != "HC_SOCKET" } : nil
              return try ProcessCoreTransport(executable: $0.executable, arguments: $0.arguments, environment: environment)
-         }) {
+         },
+         now: @escaping @Sendable () -> Date = { Date() }) {
         self.target = target
         self.layoutStoreProvider = layoutStore
         self.makeTransport = makeTransport
+        self.now = now
     }
 
     var kind: BackendKind { .core }
@@ -123,12 +128,16 @@ final class CoreSessionBackend: SessionBackend, @unchecked Sendable {
             let (appDoc, appVersion) = try Self.document(HerdrAppStructure.documentName, on: connection)
             let (metaDoc, metaVersion) = try Self.document(CoreStructure.sharedMetadataDocumentName, on: connection)
             let list = try connection.call("terminal.list", [:], as: CoreListResult.self)
-            // A refused terminal is forgotten once it ends, or once a client places it.
+            // A refused terminal is forgotten once it ends, once a client places it, or in time.
             let live = Set(list.terminals.filter { $0.state == "live" }.map(\.address))
             let placed = HerdrAppStructure.addresses(in: appDoc)
+            let time = now()
             let (excluding, refused) = lock.withLock { () -> (Set<String>, [String: String]) in
-                refusedKeeps = refusedKeeps.filter { live.contains($0.key) && !placed.contains($0.key) }
-                return (Set(inFlight.keys), refusedKeeps)
+                refusedKeeps = refusedKeeps.filter {
+                    live.contains($0.key) && !placed.contains($0.key)
+                        && time.timeIntervalSince($0.value.at) < Self.keepRetryDelay
+                }
+                return (Set(inFlight.keys), refusedKeeps.mapValues { $0.reason })
             }
             let reading = CoreStructure.reconciledShared(app: appDoc, metadata: metaDoc, terminals: list.terminals,
                                                          excluding: excluding, notAdopting: Set(refused.keys))
@@ -271,7 +280,8 @@ final class CoreSessionBackend: SessionBackend, @unchecked Sendable {
             }
         }
         guard !refused.isEmpty else { return true }
-        lock.withLock { refusedKeeps.merge(refused) { $1 } }
+        let time = now()
+        lock.withLock { for (address, reason) in refused { refusedKeeps[address] = (reason, time) } }
         return false
     }
 
