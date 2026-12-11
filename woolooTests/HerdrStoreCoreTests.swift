@@ -68,6 +68,25 @@ final class HerdrStoreCoreTests: XCTestCase {
         XCTAssertEqual(core.callsTo("doc.set").filter { $0.params["name"] as? String == HerdrAppStructure.documentName }.count, 1)
     }
 
+    func testConfirmingAnUnchangedAgentNameWritesNothing() async {
+        store.connect(toCore: "wooloo-ui-test")
+        await waitUntil("connected") { store.isConnected }
+        let window = ContentWindowModel()
+        let commands = ContentCommands(window: window, herdr: store, documents: WorkspaceDocumentStore(),
+                                       search: WorkspaceSearchModel(), explorerLocation: nil)
+        func names() -> [String] {
+            core.callsTo("terminal.label").compactMap { ($0.params["labels"] as? [String: String])?["wooloo.name"] }
+        }
+        for name in ["claude", "review"] {
+            window.renameTarget = .agent("t1")
+            window.prefillRename("claude", automatic: false, on: store)
+            window.renameText = name
+            commands.commitRename()
+        }
+        await waitUntil("renamed") { !names().isEmpty }
+        XCTAssertEqual(names(), ["review"])
+    }
+
     func testNamedCoreSessionKeepsItsIdentityWhenTheSavedMachineChangesLabelAndDefaultSession() {
         let old = HerdrMachineProfile(id: "dev", label: "Old", target: "host", session: "default", enabled: true)
         let updated = HerdrMachineProfile(id: "dev", label: "New", target: "host", session: "other", enabled: true)

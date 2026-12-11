@@ -207,9 +207,11 @@ final class CoreSessionBackend: SessionBackend, @unchecked Sendable {
     }
 
     /// `mutate` with the whole arrangement the change was made to. `renamedTabs` maps the tabs
-    /// the write gave new ids to.
+    /// the write gave new ids to. `editingApp` changes the app's document just before a
+    /// shared-layout write, for what the arrangement does not model.
     @discardableResult
-    private func mutateWithMode<Result>(_ change: (inout CoreStructure, Arrangement) throws -> Result) throws
+    private func mutateWithMode<Result>(editingApp: ((inout [String: Any]) -> Void)? = nil,
+                                        _ change: (inout CoreStructure, Arrangement) throws -> Result) throws
         -> (result: Result, renamedTabs: [String: String]) {
         let connection = try connection()
         var conflicts = 0
@@ -230,9 +232,10 @@ final class CoreSessionBackend: SessionBackend, @unchecked Sendable {
                     }
                 }
                 let renamed = HerdrAppStructure.giveAppTabIDs(&structure, visibleBefore: current.visibleAppSpaces)
-                let written = try HerdrAppStructure.documents(for: structure, over: current.base,
+                var written = try HerdrAppStructure.documents(for: structure, over: current.base,
                                                               visibleBefore: current.visibleAppSpaces,
                                                               metadata: current.metadataDocument, open: current.open)
+                editingApp?(&written.app)
                 let hasMetadata = written.metadata.keys.contains { $0 != "schema" }
                 let metaNeedsWrite = (current.metadataDocument != nil || hasMetadata)
                     && (current.metadataDocument as? NSDictionary)?.isEqual(to: written.metadata) != true
@@ -448,7 +451,8 @@ final class CoreSessionBackend: SessionBackend, @unchecked Sendable {
         }
         return Self.snapshot(of: current.structure, terminals: current.terminals, core: connection.hello?.core,
                              focus: focus, zoomed: zoom, layoutUnreadable: current.layoutUnreadable,
-                             layoutNotice: current.notice, folders: folders, shared: current.layoutStore == .shared)
+                             layoutNotice: current.notice, folders: folders, shared: current.layoutStore == .shared,
+                             paneTitles: current.layoutStore == .shared ? HerdrAppStructure.paneTitles(in: current.document) : [:])
     }
 
     /// The state `HerdrStore` keeps, from wooloo's arrangement of the core's live terminals.
@@ -456,7 +460,7 @@ final class CoreSessionBackend: SessionBackend, @unchecked Sendable {
                          focus: (space: String, tab: String, pane: String)? = nil,
                          zoomed: [String: String] = [:], layoutUnreadable: Bool = false,
                          layoutNotice: String? = nil, folders: CoreFolders = .local,
-                         shared: Bool = false) -> HerdrSnapshot {
+                         shared: Bool = false, paneTitles: [String: String] = [:]) -> HerdrSnapshot {
         let byAddress = Dictionary(terminals.map { ($0.address, $0) }, uniquingKeysWith: { first, _ in first })
         var workspaces: [HerdrWorkspace] = [], tabs: [HerdrTab] = [], panes: [HerdrPane] = []
         var agents: [HerdrAgent] = [], layouts: [HerdrLayout] = []
@@ -495,7 +499,10 @@ final class CoreSessionBackend: SessionBackend, @unchecked Sendable {
                         agents.append(HerdrAgent(paneID: address, workspaceID: space.id, tabID: tab.id,
                                                  agent: status.app, name: terminal.name, title: status.msg ?? terminal.title,
                                                  terminalTitleStripped: nil,
-                                                 displayAgent: terminal.labels["wooloo.name"].flatMap { $0.isEmpty ? nil : $0 } ?? status.app,
+                                                 // `wooloo.name`: the private layout's, Unfiled's, and names given
+                                                 // before the shared layout used the app's pane titles.
+                                                 displayAgent: paneTitles[address]
+                                                     ?? terminal.labels["wooloo.name"].flatMap { $0.isEmpty ? nil : $0 } ?? status.app,
                                                  agentStatus: state, stateLabels: nil, tokens: nil,
                                                  stateChangeSeq: terminal.turn ?? 0,
                                                  pinned: terminal.labels["herdr.pinned"] == "1"))
@@ -688,7 +695,13 @@ final class CoreSessionBackend: SessionBackend, @unchecked Sendable {
                 }
             }
         case let .renameAgent(paneID, name):
-            _ = try connection().call("terminal.label", ["terminal": paneID, "labels": ["wooloo.name": name ?? ""]], as: TerminalCommandReply.self)
+            // The app's pane title where the shared layout holds the pane, else wooloo's label.
+            var titled = false
+            if currentLayoutStore == .shared {
+                try mutateWithMode(editingApp: { titled = HerdrAppStructure.setPaneTitle(name ?? "", of: paneID, in: &$0) }) { _, _ in () }
+            }
+            _ = try connection().call("terminal.label", ["terminal": paneID, "labels": ["wooloo.name": titled ? "" : name ?? ""]],
+                                      as: TerminalCommandReply.self)
         case let .splitPane(spaceID, paneID, direction):
             let before = try arrangement(on: try connection())
             try Self.requireReadableLayout(before)

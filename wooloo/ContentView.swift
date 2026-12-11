@@ -1884,8 +1884,8 @@ private struct DestinationContentView: View {
             }
             Divider()
             Button("Rename Agent…", systemImage: "pencil") {
-                window.renameText = agent.name
                 window.renameTarget = .agent(agent.paneID)
+                window.prefillRename(agent.name, automatic: false, on: herdr)
             }
             Button("Copy Agent Name", systemImage: "doc.on.doc") {
                 AppActions.copy(agent.name)

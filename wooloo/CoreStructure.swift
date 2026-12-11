@@ -1229,6 +1229,54 @@ enum HerdrAppStructure {
         node["hidden"] as? Bool == true && reveal.isDisjoint(with: terminals(in: node))
     }
 
+    // MARK: Pane titles
+
+    /// The names people gave panes, by terminal: the block's `title`, set by the app's
+    /// `pane.rename`.
+    static func paneTitles(in document: Any?) -> [String: String] {
+        var result: [String: String] = [:]
+        func visit(_ value: Any) {
+            guard let node = value as? [String: Any] else { return }
+            if let terminal = address(of: node), let title = node["title"] as? String, !title.isEmpty, title.count <= 512 {
+                result[terminal] = title
+            }
+            for key in ["children", "floating"] { (node[key] as? [Any])?.forEach(visit) }
+        }
+        for tab in spaceEntries(in: document).flatMap({ tabEntries(of: $0) }) {
+            if let root = tab["root"] { visit(root) }
+        }
+        return result
+    }
+
+    /// Names the pane holding `terminal` as the app does; an empty name removes the title.
+    /// False when no pane of the document holds it.
+    static func setPaneTitle(_ title: String, of terminal: String, in document: inout [String: Any]) -> Bool {
+        let title = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        var found = false
+        func titled(_ value: Any) -> Any {
+            guard var node = value as? [String: Any] else { return value }
+            if address(of: node) == terminal {
+                node["title"] = title.isEmpty ? nil : title
+                found = true
+            }
+            for key in ["children", "floating"] {
+                if let nodes = node[key] as? [Any] { node[key] = nodes.map(titled) }
+            }
+            return node
+        }
+        guard let spaces = document["spaces"] as? [Any] else { return false }
+        document["spaces"] = spaces.map { entry -> Any in
+            guard var space = entry as? [String: Any], let tabs = space["tabs"] as? [Any] else { return entry }
+            space["tabs"] = tabs.map { entry -> Any in
+                guard var tab = entry as? [String: Any], let root = tab["root"] else { return entry }
+                tab["root"] = titled(root)
+                return tab
+            }
+            return space
+        }
+        return found
+    }
+
     // MARK: Looking up the document
 
     private static func spaceEntries(in document: Any?) -> [[String: Any]] {

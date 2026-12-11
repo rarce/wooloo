@@ -654,6 +654,35 @@ final class CoreConnectionTests: XCTestCase {
         XCTAssertEqual(try backend.snapshot().agents.first { $0.paneID == "t1" }?.pinned, false)
     }
 
+    func testSharedAgentNamesAreTheAppsPaneTitles() throws {
+        let core = FakeCore()
+        let status = CoreStatus(state: "idle", app: "claude", msg: nil, title: nil)
+        core.terminals = [CoreTerminal(address: "t1", cwd: "/src/a", status: status, turn: 0),
+                          CoreTerminal(address: "t2", cwd: "/src/a", labels: ["wooloo.name": "old"], status: status, turn: 0),
+                          CoreTerminal(address: "t3", cwd: "/src/a", status: status, turn: 0)]
+        core.documents[HerdrAppStructure.documentName] = (sharedLayout([
+            ["id": "p1", "type": "block", "title": "from the app", "content": ["terminal": "t1"]],
+            ["id": "p2", "type": "block", "content": ["terminal": "t2"]],
+        ]), 1)
+        let backend = backend(core, layoutStore: .shared)
+        func names() throws -> [String] {
+            try backend.snapshot().agents.sorted { $0.paneID < $1.paneID }.map(\.displayName)
+        }
+        XCTAssertEqual(try names(), ["from the app", "old", "claude"], "An earlier wooloo name still shows")
+
+        try backend.perform(.renameAgent(paneID: "t2", name: " review "))
+        XCTAssertEqual(HerdrAppStructure.paneTitles(in: writtenApp(core)), ["t1": "from the app", "t2": "review"])
+        XCTAssertNil(labels(core, "t2")["wooloo.name"])
+        try backend.perform(.renameAgent(paneID: "t1", name: nil))
+        XCTAssertEqual(HerdrAppStructure.paneTitles(in: writtenApp(core)), ["t2": "review"])
+
+        // Unfiled is not in the app's document, so its panes have no title to write.
+        try backend.perform(.renameAgent(paneID: "t3", name: "scratch"))
+        XCTAssertEqual(HerdrAppStructure.paneTitles(in: writtenApp(core)), ["t2": "review"])
+        XCTAssertEqual(labels(core, "t3")["wooloo.name"], "scratch")
+        XCTAssertEqual(try names(), ["claude", "review", "scratch"])
+    }
+
     func testTerminalLabelOperationsReportCoreRejections() throws {
         let core = FakeCore()
         core.terminals = [CoreTerminal(address: "t1", turn: 2)]
