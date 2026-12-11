@@ -360,6 +360,8 @@ final class HerdrShortcutsTests: XCTestCase {
         let submenu = NSMenu(title: "App")
         submenu.addItem(withTitle: "Reload", action: nil, keyEquivalent: "\u{f708}").keyEquivalentModifierMask = []
         submenu.addItem(withTitle: "Zoom All", action: nil, keyEquivalent: "\u{f709}").keyEquivalentModifierMask = .command
+        submenu.addItem(withTitle: "Run", action: nil, keyEquivalent: "\u{f70a}")
+            .keyEquivalentModifierMask = [.command, .function]
         parent.submenu = submenu
         bar.addItem(parent)
         let menu = HerdrMenuShortcuts(menu: bar)
@@ -367,6 +369,8 @@ final class HerdrShortcutsTests: XCTestCase {
                        .refused("F5 is “Reload” in wooloo’s menu."))
         XCTAssertEqual(record(key("\u{F709}", code: 97, [.command, .function]), menu: menu),
                        .refused("⌘F6 is “Zoom All” in wooloo’s menu."))
+        XCTAssertEqual(record(key("\u{F70A}", code: 98, [.command, .function]), menu: menu),
+                       .refused("⌘F7 is “Run” in wooloo’s menu."))
     }
 
     func testDisplayLabelsUseMacSymbols() {

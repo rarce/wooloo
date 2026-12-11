@@ -202,9 +202,10 @@ private struct HerdrKeyChord: Hashable {
                                          "\\": "|", ";": ":", "'": "\"", ",": "<", ".": ">", "/": "?", "`": "~"]
 
     /// A menu item's key equivalent, where an upper-case letter implies Shift. Nil for one with
-    /// the Globe key, which no binding can name.
+    /// the Globe key, which no binding can name; on a function key the same flag means nothing.
     init?(menuKey: String, mask: NSEvent.ModifierFlags) {
-        guard let first = menuKey.first, menuKey.count == 1, !mask.contains(.function) else { return nil }
+        guard let first = menuKey.first, menuKey.count == 1,
+              !mask.contains(.function) || TerminalKeyInput.functionKey(menuKey) != nil else { return nil }
         modifiers = (mask.contains(.control) ? 1 : 0)
             | (mask.contains(.option) ? 2 : 0)
             | (mask.contains(.shift) || first.isUppercase ? 4 : 0)
