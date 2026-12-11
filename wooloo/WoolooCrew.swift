@@ -245,52 +245,109 @@ extension CoreSessionBackend {
     }
 }
 
-/// What the helper's startup plan says, in words. `create` and `running` are the verbs known
-/// today; any other passes through as the helper wrote it.
+/// What the helper's startup plan says, in words. The helper's `wooloo-v1` reply gives each role
+/// one of six verdicts (Vendor/herdr-crew/wooloo.rs); any other verb passes through as written.
 enum CrewPlanWords {
+    /// What start does with a role.
+    enum Effect: Equatable {
+        /// Starts it in a new terminal.
+        case start
+        /// Starts its agent again: the recorded conversation resumes, or the board tab's idle shell runs it.
+        case recover
+        /// Nothing: the role runs, has no agent (start only warns how to restart it), or is not touched.
+        case none
+        /// A verb this build doesn't know; start is assumed to act on it.
+        case other
+    }
+
+    static func effect(_ action: String) -> Effect {
+        switch action {
+        case "create": .start
+        case "resume", "repair": .recover
+        case "running", "stopped", "skip": .none
+        default: .other
+        }
+    }
+
     static func isRunning(_ action: String) -> Bool { action == "running" }
 
-    /// How a role's action reads in the plan: "Starts in a new terminal", "Already running".
+    /// How a role's action reads in the plan.
     static func verb(_ action: String) -> String {
         switch action {
         case "create": "Starts in a new terminal"
         case "running": "Already running"
+        case "stopped": "No agent in its terminal; left as it is"
+        case "resume": "Resumes its session"
+        case "repair": "Starts in its idle terminal"
+        case "skip": "Left alone"
         default: action.capitalized
         }
     }
 
-    /// The roles a start would act on: those not already running.
+    /// The roles a start acts on: everything but those running, without an agent, or left alone.
     static func rolesToStart(_ actions: [CrewReply.Action]) -> [String] {
-        actions.filter { !isRunning($0.action) }.map(\.role)
+        actions.filter { effect($0.action) != .none }.map(\.role)
     }
 
     /// "Will start lead and dev. reviewer is already running." The plan page's first line.
     static func summary(_ actions: [CrewReply.Action]) -> String? {
         guard !actions.isEmpty else { return nil }
-        let todo = rolesToStart(actions)
-        let running = actions.filter { isRunning($0.action) }.map(\.role)
+        func roles(_ verbs: Set<String>) -> [String] { actions.filter { verbs.contains($0.action) }.map(\.role) }
+        let known: Set<String> = ["create", "resume", "repair", "running", "stopped", "skip"]
         var parts: [String] = []
-        if !todo.isEmpty { parts.append("Will start \(list(todo)).") }
+        let started = roles(["create"])
+        if !started.isEmpty { parts.append("Will start \(list(started)).") }
+        let resumed = roles(["resume"])
+        if !resumed.isEmpty { parts.append("Will resume \(list(resumed)).") }
+        let repaired = roles(["repair"])
+        if !repaired.isEmpty { parts.append("Will start \(list(repaired)) in \(repaired.count == 1 ? "its" : "their") idle terminal.") }
+        for action in actions where !known.contains(action.action) { parts.append("\(action.role): \(verb(action.action)).") }
+        let running = roles(["running"])
         if !running.isEmpty { parts.append("\(list(running)) \(running.count == 1 ? "is" : "are") already running.") }
+        let stopped = roles(["stopped"])
+        if !stopped.isEmpty {
+            parts.append("\(list(stopped)) \(stopped.count == 1 ? "has" : "have") no agent; start leaves \(stopped.count == 1 ? "it" : "them") and the warnings say how to restart.")
+        }
+        let skipped = roles(["skip"])
+        if !skipped.isEmpty { parts.append("\(list(skipped)) \(skipped.count == 1 ? "is" : "are") left alone.") }
         return parts.joined(separator: " ")
     }
 
-    /// The button that confirms the plan: "Start 2 Roles", or nil when every role already runs.
+    /// The button that confirms the plan: "Start 2 Roles", "Recover 1 Role", "Start 2, Recover 1";
+    /// nil when start would act on no role.
     static func startTitle(_ actions: [CrewReply.Action]) -> String? {
-        let count = rolesToStart(actions).count
-        guard count > 0 else { return actions.isEmpty ? "Start Crew" : nil }
-        return count == 1 ? "Start 1 Role" : "Start \(count) Roles"
+        if actions.isEmpty { return "Start Crew" }
+        let recovering = actions.filter { effect($0.action) == .recover }.count
+        let starting = actions.filter { [.start, .other].contains(effect($0.action)) }.count
+        func roles(_ count: Int) -> String { count == 1 ? "1 Role" : "\(count) Roles" }
+        switch (starting, recovering) {
+        case (0, 0): return nil
+        case (_, 0): return "Start \(roles(starting))"
+        case (0, _): return "Recover \(roles(recovering))"
+        default: return "Start \(starting), Recover \(recovering)"
+        }
     }
 
-    /// What a finished start did: "Crew started: 2 started, 1 already running."
+    /// Why the plan has nothing to start.
+    static func idleNote(_ actions: [CrewReply.Action]) -> String {
+        actions.allSatisfy { isRunning($0.action) } ? "Every role is already running." : "There is nothing for start to do."
+    }
+
+    /// What a finished start did: "Crew started: 2 started, 1 recovered, 1 already running."
     static func result(_ actions: [CrewReply.Action]) -> String {
-        let started = actions.filter { $0.action == "create" }.count
-        let running = actions.filter { isRunning($0.action) }.count
-        let other = actions.count - started - running
+        func count(_ verbs: Set<String>) -> Int { actions.filter { verbs.contains($0.action) }.count }
         var parts: [String] = []
+        let started = count(["create"]), recovered = count(["resume", "repair"])
+        let running = count(["running"]), stopped = count(["stopped"]), skipped = count(["skip"])
         if started > 0 { parts.append("\(started) started") }
-        if other > 0 { parts.append("\(other) recovered") }
+        if recovered > 0 { parts.append("\(recovered) recovered") }
         if running > 0 { parts.append("\(running) already running") }
+        if stopped > 0 { parts.append("\(stopped) without an agent") }
+        if skipped > 0 { parts.append("\(skipped) left alone") }
+        let known: Set<String> = ["create", "resume", "repair", "running", "stopped", "skip"]
+        for verb in Set(actions.map(\.action)).subtracting(known).sorted() {
+            parts.append("\(count([verb])) \(verb)")
+        }
         return parts.isEmpty ? "Crew started." : "Crew started: " + parts.joined(separator: ", ") + "."
     }
 

@@ -267,7 +267,7 @@ struct CrewSpaceView: View {
                                 .disabled(ownedElsewhere != nil || startBusy)
                                 .help(startHelp)
                             } else {
-                                Text("Every role is already running.").foregroundStyle(.secondary)
+                                Text(CrewPlanWords.idleNote(plan.actions)).foregroundStyle(.secondary)
                             }
                         }
                     } else if manifest?.exists == true {

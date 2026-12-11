@@ -397,25 +397,60 @@ final class ContentPanelsTests: XCTestCase {
     func testThePlanSaysWhatStartWillDoInItsOwnVerbs() throws {
         XCTAssertEqual(CrewPlanWords.verb("create"), "Starts in a new terminal")
         XCTAssertEqual(CrewPlanWords.verb("running"), "Already running")
-        XCTAssertEqual(CrewPlanWords.verb("resume"), "Resume", "Any other verb passes through")
+        XCTAssertEqual(CrewPlanWords.verb("stopped"), "No agent in its terminal; left as it is")
+        XCTAssertEqual(CrewPlanWords.verb("resume"), "Resumes its session")
+        XCTAssertEqual(CrewPlanWords.verb("repair"), "Starts in its idle terminal")
+        XCTAssertEqual(CrewPlanWords.verb("skip"), "Left alone")
+        XCTAssertEqual(CrewPlanWords.verb("new"), "New", "A verb of a later helper passes through")
         let mixed = try plan([("lead", "create"), ("dev", "create"), ("reviewer", "running")])
         XCTAssertEqual(CrewPlanWords.rolesToStart(mixed), ["lead", "dev"])
         XCTAssertEqual(CrewPlanWords.summary(mixed), "Will start lead and dev. reviewer is already running.")
         XCTAssertEqual(CrewPlanWords.startTitle(mixed), "Start 2 Roles")
         XCTAssertEqual(CrewPlanWords.startTitle(try plan([("lead", "create")])), "Start 1 Role")
-        XCTAssertEqual(CrewPlanWords.summary(try plan([("a", "create"), ("b", "create"), ("c", "resume")])),
-                       "Will start a, b and c.")
-        let running = try plan([("lead", "running"), ("dev", "running")])
-        XCTAssertNil(CrewPlanWords.startTitle(running), "Nothing to start")
-        XCTAssertEqual(CrewPlanWords.summary(running), "lead and dev are already running.")
         XCTAssertEqual(CrewPlanWords.startTitle([]), "Start Crew")
         XCTAssertNil(CrewPlanWords.summary([]))
+    }
+
+    func testEverySixVerbHasItsEffectAndItsLine() throws {
+        let all = try plan([("a", "create"), ("b", "resume"), ("c", "repair"), ("d", "running"), ("e", "stopped"),
+                            ("f", "skip")])
+        XCTAssertEqual(all.map { CrewPlanWords.effect($0.action) }, [.start, .recover, .recover, .none, .none, .none])
+        XCTAssertEqual(CrewPlanWords.rolesToStart(all), ["a", "b", "c"], "Start acts on these only")
+        XCTAssertEqual(CrewPlanWords.summary(all),
+                       "Will start a. Will resume b. Will start c in its idle terminal. d is already running. "
+                       + "e has no agent; start leaves it and the warnings say how to restart. f is left alone.")
+        XCTAssertEqual(CrewPlanWords.startTitle(all), "Start 1, Recover 2")
+        XCTAssertEqual(CrewPlanWords.startTitle(try plan([("b", "resume"), ("c", "repair")])), "Recover 2 Roles")
+        XCTAssertEqual(CrewPlanWords.startTitle(try plan([("b", "resume")])), "Recover 1 Role")
+        XCTAssertEqual(CrewPlanWords.startTitle(try plan([("a", "create"), ("n", "new")])), "Start 2 Roles",
+                       "An unknown verb is assumed to act")
+        XCTAssertEqual(CrewPlanWords.summary(try plan([("n", "new")])), "n: New.")
+        XCTAssertEqual(CrewPlanWords.summary(try plan([("d", "running"), ("e", "running")])),
+                       "d and e are already running.")
+        XCTAssertEqual(CrewPlanWords.summary(try plan([("e", "stopped"), ("g", "stopped")])),
+                       "e and g have no agent; start leaves them and the warnings say how to restart.")
+        XCTAssertEqual(CrewPlanWords.summary(try plan([("f", "skip"), ("h", "skip")])), "f and h are left alone.")
+    }
+
+    func testAPlanWithNothingToStartSaysWhy() throws {
+        let running = try plan([("lead", "running"), ("dev", "running")])
+        XCTAssertNil(CrewPlanWords.startTitle(running))
+        XCTAssertEqual(CrewPlanWords.idleNote(running), "Every role is already running.")
+        let idle = try plan([("lead", "running"), ("dev", "stopped"), ("board", "skip")])
+        XCTAssertNil(CrewPlanWords.startTitle(idle))
+        XCTAssertEqual(CrewPlanWords.idleNote(idle), "There is nothing for start to do.")
+        XCTAssertEqual(CrewPlanWords.rolesToStart(idle), [])
     }
 
     func testAFinishedStartReportsWhatItDid() throws {
         XCTAssertEqual(CrewPlanWords.result(try plan([("a", "create"), ("b", "create"), ("c", "running")])),
                        "Crew started: 2 started, 1 already running.")
         XCTAssertEqual(CrewPlanWords.result(try plan([("a", "resume")])), "Crew started: 1 recovered.")
+        XCTAssertEqual(CrewPlanWords.result(try plan([("a", "create"), ("b", "resume"), ("c", "repair"), ("d", "running"),
+                                                       ("e", "stopped"), ("f", "skip")])),
+                       "Crew started: 1 started, 2 recovered, 1 already running, 1 without an agent, 1 left alone.")
+        XCTAssertEqual(CrewPlanWords.result(try plan([("a", "create"), ("n", "new")])),
+                       "Crew started: 1 started, 1 new.", "An unknown verb is neither started nor recovered")
         XCTAssertEqual(CrewPlanWords.result([]), "Crew started.")
     }
 
