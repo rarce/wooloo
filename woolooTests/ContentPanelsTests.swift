@@ -238,10 +238,13 @@ final class ContentPanelsTests: XCTestCase {
         // The same room is enough under a short SPACES and not under a longer one.
         XCTAssertFalse(collapses(700, spaces: 30, meters: 400))
         XCTAssertTrue(collapses(700, spaces: 100, meters: 400))
-        // A long SPACES asks for no more than half the sidebar.
-        XCTAssertEqual(SidebarMeterFit.listMinimum(sidebar: 600, spaces: 900, agentsHeader: 24, agentRows: 154), 300)
-        XCTAssertFalse(collapses(600, spaces: 900, meters: 267))
-        XCTAssertTrue(collapses(600, spaces: 900, meters: 268))
+        // A long SPACES asks for no more than 0.6 of the sidebar.
+        XCTAssertEqual(SidebarMeterFit.listMinimum(sidebar: 600, spaces: 900, agentsHeader: 24, agentRows: 154),
+                       360, accuracy: 0.001)
+        XCTAssertFalse(collapses(600, spaces: 900, meters: 206))
+        XCTAssertTrue(collapses(600, spaces: 900, meters: 208))
+        // A window about 480 pt tall, HOST expanded: the agents come first.
+        XCTAssertTrue(collapses(446, spaces: 100, meters: 200))
         XCTAssertFalse(collapses(400, meters: nil), "Nothing is collapsed before the meters are measured")
         XCTAssertFalse(collapses(0, meters: 250))
     }

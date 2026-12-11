@@ -2452,6 +2452,8 @@ enum SidebarMeterFit {
     static let padding: CGFloat = 7
     static let sectionSpacing: CGFloat = 13
     static let rowSpacing: CGFloat = 3
+    /// The most of the sidebar the list asks for.
+    static let listShare: CGFloat = 0.6
 
     struct Measure: Equatable, Sendable {
         let height: CGFloat
@@ -2459,9 +2461,9 @@ enum SidebarMeterFit {
     }
 
     /// The height the list needs: down to the last of those agent rows, but never more than
-    /// half the sidebar, however long SPACES is.
+    /// `listShare` of the sidebar, however long SPACES is.
     static func listMinimum(sidebar: CGFloat, spaces: CGFloat, agentsHeader: CGFloat, agentRows: CGFloat) -> CGFloat {
-        min(padding + spaces + sectionSpacing + agentsHeader + rowSpacing + agentRows, sidebar / 2)
+        min(padding + spaces + sectionSpacing + agentsHeader + rowSpacing + agentRows, sidebar * listShare)
     }
 
     /// `meters` is the height HOST and QUOTAS take as the user keeps them, once measured, and
