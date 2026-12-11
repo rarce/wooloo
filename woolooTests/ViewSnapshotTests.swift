@@ -226,9 +226,11 @@ final class ViewSnapshotTests: XCTestCase {
     }
 
     func testThemePicker() throws {
-        let view = ThemeSettingsView(name: .constant("tokyo-night"), autoSwitch: .constant(true),
-                                     lightName: .constant("catppuccin-latte"), darkName: .constant("tokyo-night"))
-            .padding(20)
+        let view = Form {
+            ThemeSettingsView(name: .constant("tokyo-night"), autoSwitch: .constant(true),
+                              lightName: .constant("catppuccin-latte"), darkName: .constant("tokyo-night"))
+        }
+        .formStyle(.grouped)
         // Match the settings grid width and include every theme and the appearance controls.
         try assertSnapshot(render(view, size: NSSize(width: 636, height: 2200)), named: "theme-picker")
         try skipIfRecorded()

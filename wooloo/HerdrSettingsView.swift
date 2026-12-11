@@ -22,6 +22,7 @@ struct HerdrSettingsView: View {
     @State private var discarding = Discard.close
     @State private var confirmsOverwrite = false
     @State private var comparison: HerdrConfigComparison?
+    @State private var showsScope = false
     /// The This Mac text field being edited: leaving it saves it.
     @FocusState private var editedField: String?
     @ObservedObject private var remoteAccess = RemoteAccessModel.shared
@@ -53,7 +54,6 @@ struct HerdrSettingsView: View {
         /// Pages that edit the Herdr host's file and save when asked.
         var savesExplicitly: Bool { !isLocal && self != .remoteAccess }
 
-        static let themeKeys = ["theme.name", "theme.auto_switch", "theme.light_name", "theme.dark_name"]
         static let agentSoundKeys = HerdrNotificationSettings.knownAgents.map { "ui.sound.agents.\($0)" }
 
         /// Whether the page has a field for a `section.key`, so a refusal can show there.
@@ -65,22 +65,17 @@ struct HerdrSettingsView: View {
             case .notifications:
                 ["ui.sound.enabled", "ui.sound.path", "ui.sound.done_path", "ui.sound.request_path", "ui.toast.delivery",
                  "ui.toast.delay_seconds", "ui.toast.herdr.position"].contains(key) || Self.agentSoundKeys.contains(key)
-            case .appearance: Self.themeKeys.contains(key)
             case .server: ["server.headless_cols", "server.headless_rows"].contains(key)
-            case .remoteAccess, .advanced: false
+            // A refused theme shows at the top: its cards are a section header, which a Form
+            // may not scroll to.
+            case .appearance, .remoteAccess, .advanced: false
             }
         }
-        var subtitle: String {
-            switch self {
-            case .terminal: "Shell and working directory for new panes"
-            case .shortcuts: "Keyboard bindings for your terminal workflow"
-            case .worktrees: "Choose where new Git checkouts live"
-            case .notifications: "Sounds, alerts, and Dock activity"
-            case .appearance: "Text sizes, previews, and color themes"
-            case .server: "Terminal dimensions when no client is attached"
-            case .remoteAccess: "Connect your phone and authorize its SSH public key"
-            case .advanced: "Edit the complete Herdr configuration"
-            }
+        /// Whether the sidebar can open the page. Loading or writing the Herdr host's file holds
+        /// back only the pages that edit it; This Mac pages save in the background and never
+        /// lock. While a phone's key is being authorized, its page stays.
+        func isAvailable(on current: Category, hostBusy: Bool, authorizing: Bool) -> Bool {
+            authorizing ? self == current : !(hostBusy && savesExplicitly)
         }
 
         var icon: String {
@@ -113,39 +108,44 @@ struct HerdrSettingsView: View {
         _category = State(initialValue: initialCategory ?? (showShortcuts ? .shortcuts : showRemoteAccess ? .remoteAccess : .terminal))
     }
 
+    /// Grows with the interface text size.
+    private var sidebarWidth: CGFloat { typography.metric(14) * 11 }
+    private var minimumSize: CGSize { CGSize(width: sidebarWidth + 560, height: 480) }
+
     private var columns: some View {
-        HStack(spacing: 0) {
-            sidebar
-                .disabled(authorizingMobile || hostModel.isBusy)
-            Divider()
-            VStack(alignment: .leading, spacing: 0) {
-                header
+        VStack(spacing: 0) {
+            HStack(spacing: 0) {
+                sidebar
                 Divider()
-                if category != .remoteAccess {
-                    scopeSummary
-                    problems
-                }
-                Group {
-                    if category == .advanced {
-                        advancedEditor
-                    } else {
-                        categoryPage
-                    }
-                }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                // This Mac pages save as they change; Remote Access has nothing to save.
-                if category.savesExplicitly {
-                    Divider()
-                    footer
+                detail
+            }
+            Divider()
+            bottomBar
+        }
+    }
+
+    private var detail: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            header
+            Divider()
+            if category != .remoteAccess { problems }
+            Group {
+                if category == .advanced {
+                    advancedEditor
+                } else {
+                    categoryPage
                 }
             }
-            .background(theme.contentBackground)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
+        .background(theme.contentBackground)
     }
 
     private var window: some View {
         columns
-        .frame(width: 880, height: 620)
+        .frame(minWidth: minimumSize.width, idealWidth: 880, maxWidth: .infinity,
+               minHeight: minimumSize.height, idealHeight: 620, maxHeight: .infinity)
+        .background(ResizableSheet(minimumSize: minimumSize))
         .font(.system(size: typography.body))
         .foregroundStyle(theme.text)
         .tint(theme.accent)
@@ -198,14 +198,12 @@ struct HerdrSettingsView: View {
 
     private var categoryPage: some View {
         ScrollViewReader { proxy in
-            ScrollView {
-                VStack(alignment: .leading, spacing: 24) {
-                    categoryFields
-                        .disabled(category.savesExplicitly && (model.isSaving || !model.canEditConfig))
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(24)
+            Form {
+                categoryFields
+                    .disabled(category.savesExplicitly && (model.isSaving || !model.canEditConfig))
             }
+            .formStyle(.grouped)
+            .scrollContentBackground(.hidden)
             .onAppear { scrollToRejection(proxy) }
             .onChange(of: model.failures) { _, _ in scrollToRejection(proxy) }
         }
@@ -214,9 +212,8 @@ struct HerdrSettingsView: View {
 
     private func scrollToRejection(_ proxy: ScrollViewProxy) {
         guard let key = model.rejections.compactMap(\.field).first(where: category.shows) else { return }
-        // Theme cards and per-agent sounds share one field each, known by its first key.
-        let anchor = Category.themeKeys.contains(key) ? Category.themeKeys[0]
-            : Category.agentSoundKeys.contains(key) ? Category.agentSoundKeys[0] : key
+        // Per-agent sounds share one field, known by its first key.
+        let anchor = Category.agentSoundKeys.contains(key) ? Category.agentSoundKeys[0] : key
         withAnimation { proxy.scrollTo(anchor, anchor: .center) }
     }
 
@@ -237,7 +234,7 @@ struct HerdrSettingsView: View {
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.horizontal, 24)
+            .padding(.horizontal, 20)
             .padding(.vertical, 12)
             .background(theme.error.opacity(0.08))
         }
@@ -307,37 +304,16 @@ struct HerdrSettingsView: View {
     }
 
     private var sidebar: some View {
-        VStack(alignment: .leading, spacing: 20) {
-            HStack(spacing: 10) {
-                Image(systemName: "gearshape.fill")
-                    .font(.system(size: typography.title))
-                    .foregroundStyle(theme.accent)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("Settings")
-                        .font(.system(size: typography.heading, weight: .semibold))
-                    Text("wooloo & Herdr")
-                        .font(.system(size: typography.secondary))
-                        .foregroundStyle(theme.subtext)
-                }
-            }
-            .padding(.horizontal, 8)
-            .padding(.top, 8)
-
-            VStack(alignment: .leading, spacing: 5) {
-                sidebarGroup("wooloo · This Mac", items: [.appearance, .shortcuts, .notifications])
-                sidebarGroup("Herdr · " + (remoteHost ?? "This Mac"), items: [.terminal, .worktrees, .server, .advanced])
-                sidebarGroup("Connection", items: [.remoteAccess])
-            }
-            Spacer(minLength: 0)
-            Text("The editing destination stays fixed until you close Settings.")
-                .font(.system(size: typography.caption))
-                .foregroundStyle(theme.subtext)
-                .fixedSize(horizontal: false, vertical: true)
-                .padding(8)
+        let selection = Binding<Category?>(get: { category }, set: { if let item = $0 { selectCategory(item) } })
+        return List(selection: selection) {
+            sidebarGroup("wooloo · This Mac", items: [.appearance, .shortcuts, .notifications])
+            sidebarGroup("Herdr · " + (remoteHost ?? "This Mac"), items: [.terminal, .worktrees, .server, .advanced])
+            sidebarGroup("Connection", items: [.remoteAccess])
         }
-        .padding(12)
-        .frame(width: 196)
+        .listStyle(.sidebar)
+        .scrollContentBackground(.hidden)
         .background(theme.sidebarBackground)
+        .frame(width: sidebarWidth)
     }
 
     private func loadHostIfNeeded() {
@@ -353,7 +329,8 @@ struct HerdrSettingsView: View {
 
     /// Ends text editing, so a field hands over its value before it is saved or left.
     private func endEditing() {
-        NSApp.keyWindow?.makeFirstResponder(nil)
+        // Only a text field gives up focus: the sidebar keeps it for the arrow keys.
+        if NSApp.keyWindow?.firstResponder is NSText { NSApp.keyWindow?.makeFirstResponder(nil) }
         localModel.editingPath = nil
     }
 
@@ -379,403 +356,466 @@ struct HerdrSettingsView: View {
     }
 
     private func sidebarGroup(_ title: String, items: [Category]) -> some View {
-        VStack(alignment: .leading, spacing: 3) {
+        Section {
+            ForEach(items) { item in
+                let isAvailable = item.isAvailable(on: category, hostBusy: hostModel.isBusy,
+                                                   authorizing: authorizingMobile)
+                HerdrSettingsSidebarRow(item: item)
+                    .tag(item)
+                    .disabled(!isAvailable)
+                    .selectionDisabled(!isAvailable)
+                    .accessibilityIdentifier("preferences-" + item.rawValue)
+            }
+        } header: {
             Text(title)
                 .font(.system(size: typography.caption, weight: .semibold))
                 .foregroundStyle(theme.subtext)
-                .lineLimit(2)
-                .padding(.top, 8)
-                .padding(.horizontal, 8)
-            ForEach(items) { item in
-                Button { selectCategory(item) } label: {
-                    Label(item.rawValue, systemImage: item.icon)
-                        .font(.system(size: typography.body, weight: category == item ? .semibold : .regular))
-                        .frame(maxWidth: .infinity, minHeight: 30, alignment: .leading)
-                        .padding(.horizontal, 10)
-                        .background(category == item ? theme.accent.opacity(0.14) : .clear,
-                                    in: RoundedRectangle(cornerRadius: 8))
-                        .contentShape(RoundedRectangle(cornerRadius: 8))
-                }
-                .buttonStyle(.plain)
-                .accessibilityIdentifier("preferences-" + item.rawValue)
-                .accessibilityAddTraits(category == item ? [.isSelected] : [])
-            }
         }
-    }
-
-    private var scopeSummary: some View {
-        VStack(alignment: .leading, spacing: 3) {
-            if category.isLocal {
-                Text("wooloo · This Mac · All windows and connections")
-                    .fontWeight(.semibold)
-                Text("Changes save as you make them, in this Mac’s Herdr configuration. Other Herdr clients apply them on reload.")
-            } else {
-                Text("Herdr · \(remoteHost ?? "This Mac") · Session: \(sessionName)")
-                    .fontWeight(.semibold)
-                if let machine {
-                    Text(model.remoteConfig.map { "\($0.user)@\($0.host) · SSH: \(machine.target)" } ?? "SSH: \(machine.target)")
-                }
-                Text("Shared by sessions in this account using this file. Only \(sessionName) receives a reload request.")
-                if machine != nil {
-                    Text("SSH discovers the file path; Herdr’s API cannot verify that this session uses it.")
-                        .foregroundStyle(theme.warning)
-                }
-            }
-            Text(model.configPath.isEmpty ? "Loading configuration path…" : model.configPath)
-                .font(.system(size: typography.caption, design: .monospaced))
-                .textSelection(.enabled)
-                .lineLimit(2)
-        }
-        .font(.system(size: typography.caption))
-        .foregroundStyle(theme.subtext)
-        .fixedSize(horizontal: false, vertical: true)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.horizontal, 24)
-        .padding(.vertical, 10)
-        .background(theme.sidebarBackground.opacity(0.5))
     }
 
     private var header: some View {
-        HStack(alignment: .center, spacing: 16) {
-            VStack(alignment: .leading, spacing: 4) {
-                Text(category.rawValue)
-                    .font(.system(size: typography.title, weight: .semibold))
-                Text(category.subtitle)
-                    .font(.system(size: typography.secondary))
-                    .foregroundStyle(theme.subtext)
+        VStack(alignment: .leading, spacing: 4) {
+            Text(category.rawValue)
+                .font(.system(size: typography.title, weight: .semibold))
+                .accessibilityAddTraits(.isHeader)
+            if category != .remoteAccess {
+                HStack(spacing: 6) {
+                    Text(category.isLocal ? "wooloo · This Mac · all windows and connections"
+                         : "Herdr on \(remoteHost ?? "this Mac") · session \(sessionName)")
+                        .font(.system(size: typography.secondary))
+                        .foregroundStyle(theme.subtext)
+                        .lineLimit(2)
+                    Button { showsScope.toggle() } label: { Image(systemName: "info.circle") }
+                        .buttonStyle(.borderless)
+                        .help("About these settings")
+                        .accessibilityLabel("About these settings")
+                        .popover(isPresented: $showsScope, arrowEdge: .bottom) { scopeExplanation }
+                }
             }
-            Spacer(minLength: 0)
-            Button("Done") { close() }
-                .keyboardShortcut(.cancelAction)
-                .disabled(hostModel.isBusy || authorizingMobile)
         }
-        .padding(.horizontal, 24)
-        .padding(.vertical, 18)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, 20)
+        .padding(.vertical, 12)
     }
 
-    private var footer: some View {
+    /// Where the page's settings are written and who else reads them.
+    private var scopeExplanation: some View {
         VStack(alignment: .leading, spacing: 8) {
-            // Refusals and conflicts show at the top or at their field.
-            if let message = model.message, model.rejections.isEmpty, model.conflict == nil {
-                Label(message, systemImage: model.isBusy ? "arrow.triangle.2.circlepath"
-                      : model.messageIsSuccess ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
-                    .font(.system(size: typography.secondary))
-                    .foregroundStyle(model.isBusy ? theme.subtext
-                                     : model.messageIsSuccess ? theme.success : theme.warning)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .textSelection(.enabled)
-            }
-            if model.outcome == .uncertain && model.hasChanges && !model.isBusy {
-                Button("Copy Edits") { copy(model.document.text) }
-            }
-            HStack(spacing: 10) {
-                Label(model.footerState.title, systemImage: model.footerState.icon)
-                    .font(.system(size: typography.secondary))
-                    .foregroundStyle(model.footerState == .unsaved ? theme.warning : theme.subtext)
-                Spacer(minLength: 0)
-                if model.hasChanges {
-                    Button("Revert…") {
-                        discarding = .revert
-                        confirmsDiscard = true
-                    }
-                    .disabled(model.isBusy)
-                } else {
-                    Button("Reload file") { model.load() }
-                        .disabled(model.isBusy)
+            if category.isLocal {
+                Text("Changes save as you make them, in this Mac’s Herdr configuration. Other Herdr clients apply them on reload.")
+            } else {
+                if let machine {
+                    Text(hostModel.remoteConfig.map { "\($0.user)@\($0.host) · SSH: \(machine.target)" }
+                         ?? "SSH: \(machine.target)")
+                        .textSelection(.enabled)
                 }
-                if model.canRetryReload {
-                    Button("Retry session reload") { model.retryReload() }
+                Text("Shared by sessions in this account using this file. Only \(sessionName) receives a reload request.")
+                Text("The editing destination stays fixed until you close Settings.")
+                if machine != nil {
+                    Text("SSH discovers the file path; Herdr’s API cannot verify that this session uses it.")
+                        .foregroundStyle(theme.dimText)
                 }
-                Button("Save & reload") {
-                    model.save(onSaved: onSaved)
-                }
-                .keyboardShortcut("s", modifiers: .command)
-                .buttonStyle(.borderedProminent)
-                .disabled(!model.canSave)
             }
         }
-        .padding(.horizontal, 24)
-        .padding(.vertical, 14)
+        .font(.system(size: typography.secondary))
+        .foregroundStyle(theme.text)
+        .fixedSize(horizontal: false, vertical: true)
+        .frame(width: 300, alignment: .leading)
+        .padding(12)
+        .background(theme.contentBackground)
+    }
+
+    /// While a tunnel start waits for confirmation on the page, Escape is its Cancel, not Done.
+    private var tunnelCancelIsShown: Bool {
+        guard category == .remoteAccess, machine == nil, case .needsConfirmation = remoteAccess.state else {
+            return false
+        }
+        return true
+    }
+
+    /// Where a macOS sheet has its buttons: Done and the default action on the right, what only
+    /// concerns the file on the left.
+    private var bottomBar: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            if category.savesExplicitly {
+                // Refusals and conflicts show at the top or at their field.
+                if let message = model.message, model.rejections.isEmpty, model.conflict == nil {
+                    Label(message, systemImage: model.isBusy ? "arrow.triangle.2.circlepath"
+                          : model.messageIsSuccess ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
+                        .font(.system(size: typography.secondary))
+                        .foregroundStyle(model.isBusy ? theme.subtext
+                                         : model.messageIsSuccess ? theme.success : theme.warning)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .textSelection(.enabled)
+                }
+                if model.outcome == .uncertain && model.hasChanges && !model.isBusy {
+                    Button("Copy Edits") { copy(model.document.text) }
+                }
+            }
+            HStack(spacing: 10) {
+                if category.savesExplicitly {
+                    Label(model.footerState.title, systemImage: model.footerState.icon)
+                        .font(.system(size: typography.secondary))
+                        .foregroundStyle(model.footerState == .unsaved ? theme.warning : theme.subtext)
+                        .lineLimit(2)
+                    if model.hasChanges {
+                        Button("Revert…") {
+                            discarding = .revert
+                            confirmsDiscard = true
+                        }
+                        .disabled(model.isBusy)
+                    } else {
+                        Button("Reload file") { model.load() }
+                            .disabled(model.isBusy)
+                    }
+                    if model.canRetryReload {
+                        Button("Retry session reload") { model.retryReload() }
+                    }
+                }
+                Spacer(minLength: 0)
+                // Never squeezed or pushed off the sheet: the file's side gives way first.
+                HStack(spacing: 10) {
+                    // This Mac pages save as they change; Remote Access has nothing to save.
+                    Button("Done") { close() }
+                        .keyboardShortcut(tunnelCancelIsShown ? nil : KeyboardShortcut.cancelAction)
+                        .disabled(hostModel.isBusy || authorizingMobile)
+                    if category.savesExplicitly {
+                        Button("Save & reload") {
+                            model.save(onSaved: onSaved)
+                        }
+                        .keyboardShortcut("s", modifiers: .command)
+                        .buttonStyle(.borderedProminent)
+                        .disabled(!model.canSave)
+                    }
+                }
+                .fixedSize()
+                .layoutPriority(1)
+            }
+        }
+        .padding(.horizontal, 20)
+        .padding(.vertical, 12)
         .background(theme.sidebarBackground)
     }
 
     @ViewBuilder
     private var categoryFields: some View {
         switch category {
-        case .terminal:
-            description("Defaults for new panes. Existing shells keep running with their current settings.")
-            settingsGroup("New panes") {
-                field("Default shell", hint: "Executable name or path; blank uses $SHELL",
-                      keys: ["terminal.default_shell"]) {
-                    TextField("Use $SHELL", text: string("terminal", "default_shell", default: ""))
-                        .textFieldStyle(.roundedBorder)
-                }
-                field("Shell startup", hint: "Auto starts login shells on macOS", keys: ["terminal.shell_mode"]) {
-                    Picker("", selection: string("terminal", "shell_mode", default: "auto")) {
-                        Text("Auto").tag("auto")
-                        Text("Login").tag("login")
-                        Text("Non-login").tag("non_login")
-                    }
-                    .labelsHidden()
-                    .frame(width: 220, alignment: .leading)
-                }
-                field("New pane directory", hint: "Follow, home, current, or an explicit path", keys: ["terminal.new_cwd"]) {
-                    TextField("follow", text: string("terminal", "new_cwd", default: "follow"))
-                        .textFieldStyle(.roundedBorder)
-                }
+        case .terminal: terminalFields
+        case .shortcuts: shortcutFields
+        case .worktrees: worktreeFields
+        case .notifications:
+            appNotificationFields
+            Group {
+                soundFields
+                popUpFields
             }
-        case .shortcuts:
-            description("Press the prefix, release it, then press the action key. These bindings follow Herdr's [keys] format and apply in the wooloo terminal. Separate alternatives with commas. wooloo defaults to ⌃⌘B to leave agent Control shortcuts available. Press a non-Command prefix twice to send it to the terminal.")
-            settingsGroup("Key bindings") {
-                field("Prefix", hint: "wooloo default: cmd+ctrl+b. Explicit Herdr prefixes are preserved.",
+            .disabled(!model.canEditConfig)
+        case .appearance: appearanceFields
+        case .server: serverFields
+        case .remoteAccess: remoteAccessFields
+        case .advanced: EmptyView()
+        }
+    }
+
+    @ViewBuilder
+    private var terminalFields: some View {
+        section("New panes", hint: "Executable name or path; blank uses $SHELL. Existing shells keep running with their current settings.") {
+            field("Default shell", keys: ["terminal.default_shell"]) {
+                textField("Default shell", prompt: "Use $SHELL",
+                          text: string("terminal", "default_shell", default: ""))
+            }
+        }
+        section(hint: "Auto starts login shells on macOS.") {
+            field("Shell startup", keys: ["terminal.shell_mode"]) {
+                Picker("Shell startup", selection: string("terminal", "shell_mode", default: "auto")) {
+                    Text("Auto").tag("auto")
+                    Text("Login").tag("login")
+                    Text("Non-login").tag("non_login")
+                }
+                .labelsHidden()
+                .fixedSize()
+            }
+        }
+        section(hint: "Follow, home, current, or an explicit path.") {
+            field("New pane directory", keys: ["terminal.new_cwd"]) {
+                textField("New pane directory", prompt: "follow",
+                          text: string("terminal", "new_cwd", default: "follow"))
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var shortcutFields: some View {
+        Group {
+            section("Prefix", hint: "Press the prefix, release it, then press the action key. These bindings follow Herdr's [keys] format and apply in the wooloo terminal. wooloo defaults to ⌃⌘B to leave agent Control shortcuts available. Press a non-Command prefix twice to send it to the terminal.") {
+                field("Prefix", detail: "wooloo default: cmd+ctrl+b. Explicit Herdr prefixes are preserved.",
                       keys: ["keys.prefix"]) {
-                    TextField(HerdrShortcutMap.defaultPrefix,
+                    textField("Prefix", prompt: HerdrShortcutMap.defaultPrefix,
                               text: string("keys", "prefix", default: HerdrShortcutMap.defaultPrefix))
-                        .textFieldStyle(.roundedBorder)
                         .savesOnCommit("keys.prefix", focus: $editedField, model: localModel)
                 }
+            }
+            section("Key bindings", hint: "Separate alternatives with commas.") {
                 ForEach(HerdrShortcutDefinition.supported) { definition in
-                    field(definition.title, hint: "Default: \(definition.defaultBindings.joined(separator: ", "))",
+                    field(definition.title, detail: "Default: \(definition.defaultBindings.joined(separator: ", "))",
                           keys: ["keys.\(definition.key)"]) {
-                        TextField(definition.defaultBindings.joined(separator: ", "),
+                        textField(definition.title, prompt: definition.defaultBindings.joined(separator: ", "),
                                   text: shortcutBindings(definition))
-                            .textFieldStyle(.roundedBorder)
                             .savesOnCommit("keys.\(definition.key)", focus: $editedField, model: localModel)
                     }
                 }
             }
-            .disabled(!model.canEditConfig)
-            settingsGroup("wooloo", subtitle: "This app only · applies immediately") {
-                field("Back to Previous Context", hint: "Default: prefix+backspace. Separate alternatives with commas.") {
-                    TextField("prefix+backspace", text: $previousContextShortcut).textFieldStyle(.roundedBorder)
-                }
+        }
+        .disabled(!model.canEditConfig)
+        section("Previous context", hint: "This app only. Separate alternatives with commas.") {
+            field("Back to Previous Context", detail: "Default: prefix+backspace") {
+                textField("Back to Previous Context", prompt: "prefix+backspace", text: $previousContextShortcut)
             }
-        case .worktrees:
-            description("Where Herdr creates Git worktree checkouts from the sidebar.")
-            settingsGroup("Git worktrees") {
-                field("Worktree directory", hint: "A path such as ~/Projects/herdr-worktrees",
-                      keys: ["worktrees.directory"]) {
-                    TextField("~/.herdr/worktrees", text: string("worktrees", "directory", default: "~/.herdr/worktrees"))
-                        .textFieldStyle(.roundedBorder)
-                }
+        }
+    }
+
+    @ViewBuilder
+    private var worktreeFields: some View {
+        section("Git worktrees", hint: "Where Herdr creates Git worktree checkouts from the sidebar: a path such as ~/Projects/herdr-worktrees.") {
+            field("Worktree directory", keys: ["worktrees.directory"]) {
+                textField("Worktree directory", prompt: "~/.herdr/worktrees",
+                          text: string("worktrees", "directory", default: "~/.herdr/worktrees"))
             }
-        case .notifications:
-            description("Alerts fire when an agent finishes (done) or needs input (request). Unread marks stay on agents, Spaces, and tabs until you open the pane.")
-            settingsGroup("wooloo", subtitle: "This app only · applies immediately") {
-                field("macOS permission", hint: "Needed for System delivery. Herdr does not use this permission.") {
-                    NotificationPermissionView()
-                }
-                field("Dock", hint: "wooloo's Dock icon") {
-                    VStack(alignment: .leading, spacing: 6) {
-                        Toggle("Show unread count on the Dock icon", isOn: $showsDockBadge)
-                        Toggle("Bounce the Dock icon when an agent needs input", isOn: $bouncesDock)
-                    }
-                }
+        }
+    }
+
+    @ViewBuilder
+    private var appNotificationFields: some View {
+        section("macOS permission", hint: "This app only. Needed for System delivery; Herdr does not use this permission.") {
+            NotificationPermissionView()
+        }
+        section("Dock icon", hint: "This app only.") {
+            Toggle("Show unread count on the Dock icon", isOn: $showsDockBadge)
+            Toggle("Bounce the Dock icon when an agent needs input", isOn: $bouncesDock)
+        }
+    }
+
+    @ViewBuilder
+    private var soundFields: some View {
+        section("Sounds", hint: "Alerts fire when an agent finishes (done) or needs input (request). Sounds play for agents outside the pane you are viewing, or when wooloo is in the background. Shared with local Herdr.") {
+            marked(["ui.sound.enabled"]) {
+                Toggle("Play sounds", isOn: applied(bool("ui.sound", "enabled", default: true)))
             }
-            settingsGroup("Sounds", subtitle: "This Mac · shared with local Herdr · applies immediately") {
-                description("Sounds play for agents outside the pane you are viewing, or when wooloo is in the background.")
-                marked(["ui.sound.enabled"]) {
-                    Toggle("Play sounds", isOn: applied(bool("ui.sound", "enabled", default: true)))
-                }
-                field("Sound file", hint: "Optional mp3 for all alerts. Relative paths resolve from config.toml's folder. Blank uses the system sound.",
-                      keys: ["ui.sound.path"]) {
-                    soundField("path", placeholder: "sounds/notification.mp3", kind: nil)
-                }
-                field("Done sound", hint: "Overrides only finished alerts", keys: ["ui.sound.done_path"]) {
-                    soundField("done_path", placeholder: "sounds/done.mp3", kind: .done)
-                }
-                field("Request sound", hint: "Overrides only needs-input alerts", keys: ["ui.sound.request_path"]) {
-                    soundField("request_path", placeholder: "sounds/request.mp3", kind: .request)
-                }
-                field("Per-agent sounds", hint: "Default follows Play sounds; droid is muted by default.",
-                      keys: Category.agentSoundKeys) {
-                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 170), spacing: 12, alignment: .leading)],
-                              alignment: .leading, spacing: 6) {
-                        ForEach(HerdrNotificationSettings.knownAgents, id: \.self) { agent in
-                            HStack(spacing: 6) {
-                                Text(agent).font(.system(size: typography.body, design: .monospaced))
-                                    .frame(width: 70, alignment: .leading)
-                                Picker("", selection: applied(agentSound(agent))) {
-                                    Text("Default").tag("default")
-                                    Text("On").tag("on")
-                                    Text("Off").tag("off")
-                                }
-                                .labelsHidden()
-                                .frame(width: 90)
+        }
+        section(hint: "An optional mp3 for all alerts; Done and Request override it for finished and needs-input alerts. Relative paths resolve from config.toml's folder. Blank uses the system sound.") {
+            field("Sound file", keys: ["ui.sound.path"]) {
+                soundField("path", title: "Sound file", placeholder: "sounds/notification.mp3", kind: nil)
+            }
+            field("Done sound", keys: ["ui.sound.done_path"]) {
+                soundField("done_path", title: "Done sound", placeholder: "sounds/done.mp3", kind: .done)
+            }
+            field("Request sound", keys: ["ui.sound.request_path"]) {
+                soundField("request_path", title: "Request sound", placeholder: "sounds/request.mp3",
+                           kind: .request)
+            }
+        }
+        section("Per-agent sounds", hint: "Default follows Play sounds; droid is muted by default.") {
+            marked(Category.agentSoundKeys) {
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: 170), spacing: 12, alignment: .leading)],
+                          alignment: .leading, spacing: 6) {
+                    ForEach(HerdrNotificationSettings.knownAgents, id: \.self) { agent in
+                        HStack(spacing: 6) {
+                            Text(agent).font(.system(size: typography.body, design: .monospaced))
+                                .frame(width: 70, alignment: .leading)
+                            Picker(agent, selection: applied(agentSound(agent))) {
+                                Text("Default").tag("default")
+                                Text("On").tag("on")
+                                Text("Off").tag("off")
                             }
-                        }
-                    }
-                }
-            }
-            .disabled(!model.canEditConfig)
-            settingsGroup("Pop-up notifications", subtitle: "This Mac · shared with local Herdr · applies immediately") {
-                field("Delivery", hint: "Herdr's [ui.toast] delivery. Unset, wooloo uses System (Herdr itself defaults to Off). wooloo has no outer terminal, so Terminal uses system notifications.",
-                      keys: ["ui.toast.delivery"]) {
-                    Picker("", selection: applied(string("ui.toast", "delivery",
-                                                         default: HerdrNotificationSettings.defaultDelivery.rawValue))) {
-                        Text("Off").tag("off")
-                        Text("In wooloo").tag("herdr")
-                        Text("Terminal").tag("terminal")
-                        Text("System").tag("system")
-                    }
-                    .labelsHidden()
-                    .frame(width: 220, alignment: .leading)
-                }
-                field("Delay", hint: "Seconds to wait before showing a pop-up; alerts you handle meanwhile are skipped",
-                      keys: ["ui.toast.delay_seconds"]) {
-                    // A number field hands over its value on Return or when left.
-                    TextField("1", value: applied(integer("ui.toast", "delay_seconds", default: 1)), format: .number)
-                        .textFieldStyle(.roundedBorder)
-                        .frame(width: 100)
-                }
-                field("In-app position", hint: "Corner for In wooloo pop-ups", keys: ["ui.toast.herdr.position"]) {
-                    Picker("", selection: applied(string("ui.toast.herdr", "position", default: "bottom-right"))) {
-                        Text("Top left").tag("top-left")
-                        Text("Top right").tag("top-right")
-                        Text("Bottom left").tag("bottom-left")
-                        Text("Bottom right").tag("bottom-right")
-                    }
-                    .labelsHidden()
-                    .frame(width: 220, alignment: .leading)
-                }
-            }
-            .disabled(!model.canEditConfig)
-        case .appearance:
-            settingsGroup("wooloo", subtitle: "This app only · applies immediately") {
-                field("Window focus", hint: "Reduce the brightness of inactive windows when another window or app has focus.") {
-                    Toggle("Dim inactive windows", isOn: $dimsInactiveWindows)
-                        .toggleStyle(.switch)
-                        .accessibilityIdentifier("dim-inactive-windows")
-                }
-                field("herdr-core (preview)", hint: "Offer sessions of herdr-core (hc), the server behind the official Herdr app, in the setup and Connections windows, on this Mac or over SSH. By default wooloo shares Spaces with the official Herdr app; the Herdr TUI keeps working as before. Applies to new connections.") {
-                    Toggle("Offer herdr-core sessions", isOn: $coreConnections)
-                        .toggleStyle(.switch)
-                        .accessibilityIdentifier("herdr-core-connections")
-                }
-                DisclosureGroup("Advanced", isExpanded: $showsAdvancedCoreSettings) {
-                    VStack(alignment: .leading, spacing: 12) {
-                        field("herdr-core Spaces", hint: "Share with Herdr app keeps Spaces, tabs and splits in sync with the official Herdr app (herdr-app). Separate wooloo Spaces keeps wooloo's own arrangement in wooloo and reads herdr-app read-only.") {
-                            Picker("", selection: $coreLayoutStore) {
-                                Text("Share with Herdr app").tag(CoreLayoutStore.shared.rawValue)
-                                Text("Separate wooloo Spaces").tag(CoreLayoutStore.wooloo.rawValue)
-                            }
-                            .pickerStyle(.segmented)
                             .labelsHidden()
-                            .fixedSize()
-                            .accessibilityIdentifier("herdr-core-layout-store")
-                            .onChange(of: coreLayoutStore) { _, _ in
-                                NotificationCenter.default.post(name: HerdrCoreSupport.layoutStoreDidChangeNotification, object: nil)
-                            }
+                            .frame(width: 90)
                         }
                     }
-                    .padding(.top, 8)
                 }
-                field("Interface text size", hint: "Sidebar, tabs, History, Files, and settings. Default: \(Int(WoolooTypography.defaultBase)) pt") {
-                    textSizeControl($interfaceTextSize, range: WoolooTypography.baseRange,
-                                    default: WoolooTypography.defaultBase)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var popUpFields: some View {
+        section("Pop-up notifications", hint: "Herdr's [ui.toast] delivery. Unset, wooloo uses System (Herdr itself defaults to Off). wooloo has no outer terminal, so Terminal uses system notifications. Shared with local Herdr.") {
+            field("Delivery", keys: ["ui.toast.delivery"]) {
+                Picker("Delivery", selection: applied(string("ui.toast", "delivery",
+                                                             default: HerdrNotificationSettings.defaultDelivery.rawValue))) {
+                    Text("Off").tag("off")
+                    Text("In wooloo").tag("herdr")
+                    Text("Terminal").tag("terminal")
+                    Text("System").tag("system")
                 }
-                field("Code text size", hint: "Editor, diffs, commit messages, and search results. Default: \(Int(WoolooTypography.defaultCode)) pt. The terminal keeps Herdr's cell size.") {
-                    textSizeControl($codeTextSize, range: WoolooTypography.codeRange,
-                                    default: WoolooTypography.defaultCode)
+                .labelsHidden()
+                .fixedSize()
+            }
+        }
+        section(hint: "Delay is the number of seconds to wait before showing a pop-up; alerts you handle meanwhile are skipped. The position is the corner for In wooloo pop-ups.") {
+            field("Delay", keys: ["ui.toast.delay_seconds"]) {
+                // A number field hands over its value on Return or when left.
+                TextField("Delay", value: applied(integer("ui.toast", "delay_seconds", default: 1)),
+                          format: .number, prompt: Text("1"))
+                    .labelsHidden()
+                    .textFieldStyle(.roundedBorder)
+                    .frame(width: 100)
+            }
+            field("In-app position", keys: ["ui.toast.herdr.position"]) {
+                Picker("In-app position", selection: applied(string("ui.toast.herdr", "position",
+                                                                    default: "bottom-right"))) {
+                    Text("Top left").tag("top-left")
+                    Text("Top right").tag("top-right")
+                    Text("Bottom left").tag("bottom-left")
+                    Text("Bottom right").tag("bottom-right")
                 }
-                VStack(alignment: .leading, spacing: 3) {
-                    Text("Update package-lock.json").font(.system(size: typography.body))
-                    Text("a2679a6 · Jane Doe · 3 days ago")
-                        .font(.system(size: typography.caption))
-                        .foregroundStyle(.secondary)
-                    Text("+  let total = items.count")
-                        .font(.system(size: typography.code, design: .monospaced))
-                        .foregroundStyle(theme.diffAdded)
-                }
-                .padding(10)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .background(theme.contentBackground, in: RoundedRectangle(cornerRadius: 8))
-                field("Markdown preview", hint: "Document shows a white page with GitHub's README typography whatever the theme. Also switchable from the preview's toolbar.") {
-                    Picker("", selection: $markdownPreviewStyle) {
-                        ForEach(MarkdownPreviewStyle.allCases) { style in
-                            Text(style.rawValue).tag(style)
-                        }
+                .labelsHidden()
+                .fixedSize()
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var appearanceFields: some View {
+        section("Window", hint: "This app only. Reduce the brightness of inactive windows when another window or app has focus.") {
+            Toggle("Dim inactive windows", isOn: $dimsInactiveWindows)
+                .accessibilityIdentifier("dim-inactive-windows")
+        }
+        section("herdr-core (preview)", hint: coreHint) {
+            Toggle("Offer herdr-core sessions", isOn: $coreConnections)
+                .accessibilityIdentifier("herdr-core-connections")
+            DisclosureGroup("Advanced", isExpanded: $showsAdvancedCoreSettings) {
+                field("herdr-core Spaces") {
+                    Picker("herdr-core Spaces", selection: $coreLayoutStore) {
+                        Text("Share with Herdr app").tag(CoreLayoutStore.shared.rawValue)
+                        Text("Separate wooloo Spaces").tag(CoreLayoutStore.wooloo.rawValue)
                     }
                     .pickerStyle(.segmented)
                     .labelsHidden()
-                    .frame(width: 200)
+                    .fixedSize()
+                    .accessibilityIdentifier("herdr-core-layout-store")
+                    .onChange(of: coreLayoutStore) { _, _ in
+                        NotificationCenter.default.post(name: HerdrCoreSupport.layoutStoreDidChangeNotification, object: nil)
+                    }
                 }
             }
-            settingsGroup("Color theme", subtitle: "This Mac · shared with local Herdr · applies immediately") {
-                marked(Category.themeKeys) {
-                    ThemeSettingsView(name: applied(string("theme", "name", default: WoolooTheme.fallbackID)),
-                                      autoSwitch: applied(bool("theme", "auto_switch", default: false)),
-                                      lightName: applied(optionalString("theme", "light_name")),
-                                      darkName: applied(optionalString("theme", "dark_name")))
-                }
-            }
-            .disabled(!model.canEditConfig)
-        case .server:
-            description("Headless size applies when no client is attached. These values must be positive.")
-            settingsGroup("Headless terminal") {
-                field("Headless columns", hint: "Default: 120", keys: ["server.headless_cols"]) {
-                    TextField("120", value: integer("server", "headless_cols", default: 120), format: .number)
-                        .textFieldStyle(.roundedBorder)
-                        .frame(width: 100)
-                }
-                field("Headless rows", hint: "Default: 40", keys: ["server.headless_rows"]) {
-                    TextField("40", value: integer("server", "headless_rows", default: 40), format: .number)
-                        .textFieldStyle(.roundedBorder)
-                        .frame(width: 100)
-                }
-            }
-        case .remoteAccess:
-            remoteAccessFields
-        case .advanced:
-            EmptyView()
         }
+        section("Text size", hint: "Interface: sidebar, tabs, History, Files, and settings; default \(Int(WoolooTypography.defaultBase)) pt. Code: editor, diffs, commit messages, and search results; default \(Int(WoolooTypography.defaultCode)) pt. The terminal keeps Herdr's cell size.") {
+            field("Interface text size") {
+                textSizeControl($interfaceTextSize, range: WoolooTypography.baseRange,
+                                default: WoolooTypography.defaultBase)
+            }
+            field("Code text size") {
+                textSizeControl($codeTextSize, range: WoolooTypography.codeRange,
+                                default: WoolooTypography.defaultCode)
+            }
+            VStack(alignment: .leading, spacing: 3) {
+                Text("Update package-lock.json").font(.system(size: typography.body))
+                Text("a2679a6 · Jane Doe · 3 days ago")
+                    .font(.system(size: typography.caption))
+                    .foregroundStyle(.secondary)
+                Text("+  let total = items.count")
+                    .font(.system(size: typography.code, design: .monospaced))
+                    .foregroundStyle(theme.diffAdded)
+            }
+            .padding(10)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(theme.contentBackground, in: RoundedRectangle(cornerRadius: 8))
+        }
+        section(hint: "Document shows a white page with GitHub's README typography whatever the theme. Also switchable from the preview's toolbar.") {
+            field("Markdown preview") {
+                Picker("Markdown preview", selection: $markdownPreviewStyle) {
+                    ForEach(MarkdownPreviewStyle.allCases) { style in
+                        Text(style.rawValue).tag(style)
+                    }
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .frame(width: 200)
+            }
+        }
+        ThemeSettingsView(name: applied(string("theme", "name", default: WoolooTheme.fallbackID)),
+                          autoSwitch: applied(bool("theme", "auto_switch", default: false)),
+                          lightName: applied(optionalString("theme", "light_name")),
+                          darkName: applied(optionalString("theme", "dark_name")))
+            .disabled(!model.canEditConfig)
+    }
+
+    @ViewBuilder
+    private var serverFields: some View {
+        section("Headless terminal", hint: "Headless size applies when no client is attached. These values must be positive.") {
+            field("Headless columns", detail: "Default: 120", keys: ["server.headless_cols"]) {
+                TextField("Headless columns", value: integer("server", "headless_cols", default: 120),
+                          format: .number, prompt: Text("120"))
+                    .labelsHidden()
+                    .textFieldStyle(.roundedBorder)
+                    .frame(width: 100)
+            }
+            field("Headless rows", detail: "Default: 40", keys: ["server.headless_rows"]) {
+                TextField("Headless rows", value: integer("server", "headless_rows", default: 40),
+                          format: .number, prompt: Text("40"))
+                    .labelsHidden()
+                    .textFieldStyle(.roundedBorder)
+                    .frame(width: 100)
+            }
+        }
+    }
+
+    private var coreHint: String {
+        let offer = "Offer sessions of herdr-core (hc), the server behind the official Herdr app, in the setup and Connections windows, on this Mac or over SSH. By default wooloo shares Spaces with the official Herdr app; the Herdr TUI keeps working as before. Applies to new connections."
+        let spaces = " Share with Herdr app keeps Spaces, tabs and splits in sync with the official Herdr app (herdr-app). Separate wooloo Spaces keeps wooloo's own arrangement in wooloo and reads herdr-app read-only."
+        return showsAdvancedCoreSettings ? offer + spaces : offer
     }
 
     @ViewBuilder
     private var remoteAccessFields: some View {
         if machine == nil { localTunnelFields }
-        MobileSSHAccessView(machine: machine, session: sessionName, tunnelHostname: remoteAccess.runningHostname,
-                            authorizing: $authorizingMobile)
-            .id("\(machine?.id ?? "local")|\(sessionName)")
+        section("Mobile access") {
+            MobileSSHAccessView(machine: machine, session: sessionName, tunnelHostname: remoteAccess.runningHostname,
+                                authorizing: $authorizingMobile)
+                .id("\(machine?.id ?? "local")|\(sessionName)")
+        }
         if machine != nil && remoteAccess.isActive {
-            HStack {
-                description("This Mac also has a local tunnel active, separate from the selected remote server.")
-                Button("Stop Local Tunnel") { remoteAccess.stop() }
+            Section {
+                HStack {
+                    description("This Mac also has a local tunnel active, separate from the selected remote server.")
+                    Button("Stop Local Tunnel") { remoteAccess.stop() }
+                }
             }
         }
     }
 
     @ViewBuilder
     private var localTunnelFields: some View {
-        description("Publishes this Mac's SSH server (Remote Login, localhost:22) through a Cloudflare Tunnel. Anyone who reaches the tunnel's address can try to sign in to any account allowed to use SSH, not only Herdr. No port opens on your network, and clients still sign in with SSH, then run Herdr's own commands.")
-        description("Before starting, wooloo asks sshd which sign-in methods it offers and starts at once only when that is keys alone. It does not change sshd's sign-in methods, firewall or sharing settings. Turn passwords off yourself, as the README explains.")
-        if remoteAccess.cloudflaredPath == nil {
-            warning("cloudflared is not installed. Install it with `brew install cloudflared`, then come back here.")
-        }
-        if remoteAccess.acceptsSSH == false {
-            HStack(spacing: 10) {
-                warning("Remote Login is off, so the tunnel has no SSH server to reach. Turn it on in System Settings → General → Sharing.")
-                Button("Open Sharing") {
-                    NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.Sharing-Settings.extension")!)
+        section("Local tunnel", hint: "wooloo only · applies immediately · stops when wooloo quits") {
+            description("Publishes this Mac's SSH server (Remote Login, localhost:22) through a Cloudflare Tunnel. Anyone who reaches the tunnel's address can try to sign in to any account allowed to use SSH, not only Herdr. No port opens on your network, and clients still sign in with SSH, then run Herdr's own commands.")
+            description("Before starting, wooloo asks sshd which sign-in methods it offers and starts at once only when that is keys alone. It does not change sshd's sign-in methods, firewall or sharing settings. Turn passwords off yourself, as the README explains.")
+            if remoteAccess.cloudflaredPath == nil {
+                warning("cloudflared is not installed. Install it with `brew install cloudflared`, then come back here.")
+            }
+            if remoteAccess.acceptsSSH == false {
+                HStack(spacing: 10) {
+                    warning("Remote Login is off, so the tunnel has no SSH server to reach. Turn it on in System Settings → General → Sharing.")
+                    Button("Open Sharing") {
+                        NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.Sharing-Settings.extension")!)
+                    }
                 }
             }
-        }
-        if remoteAccess.acceptsSSH == true, let check = remoteAccess.sshCheck {
-            if check.isVerifiedKeysOnly {
-                Label(check.summary, systemImage: "checkmark.shield")
-                    .font(.system(size: typography.body))
-                    .foregroundStyle(theme.subtext)
-                    .fixedSize(horizontal: false, vertical: true)
-            } else {
-                warning(check.summary)
+            if remoteAccess.acceptsSSH == true, let check = remoteAccess.sshCheck {
+                if check.isVerifiedKeysOnly {
+                    Label(check.summary, systemImage: "checkmark.shield")
+                        .font(.system(size: typography.body))
+                        .foregroundStyle(theme.subtext)
+                        .fixedSize(horizontal: false, vertical: true)
+                } else {
+                    warning(check.summary)
+                }
             }
-        }
-        settingsGroup("Tunnel", subtitle: "wooloo only · applies immediately · stops when wooloo quits") {
             RemoteAccessStatusView(model: remoteAccess)
-            field("Type", hint: remoteAccess.mode == .quick
-                  ? "No Cloudflare account needed. The address changes every time the tunnel starts, so scan the new QR code each time. Anyone who learns it can reach your SSH login: use key authentication."
-                  : "A tunnel you created in Cloudflare, with a hostname of your own that stays the same. Protect it with Cloudflare Access to stop others from reaching your SSH login; wooloo cannot check whether Access is set up.") {
-                Picker("", selection: $remoteAccess.mode) {
+                .onAppear { remoteAccess.checkSSH() }
+        }
+        section(hint: tunnelTypeHint) {
+            field("Type") {
+                Picker("Type", selection: $remoteAccess.mode) {
                     ForEach(RemoteAccessMode.allCases) { Text($0.title).tag($0) }
                 }
                 .pickerStyle(.segmented)
@@ -783,18 +823,20 @@ struct HerdrSettingsView: View {
                 .fixedSize()
                 .disabled(remoteAccess.isActive)
             }
-            if remoteAccess.mode == .named {
-                field("Public hostname", hint: "The hostname you added to the tunnel, with ssh://localhost:22 as its service") {
-                    TextField("ssh.example.com", text: $remoteAccess.hostname)
-                        .textFieldStyle(.roundedBorder)
+        }
+        if remoteAccess.mode == .named {
+            section(hint: "The hostname you added to the tunnel, with ssh://localhost:22 as its service.") {
+                field("Public hostname") {
+                    textField("Public hostname", prompt: "ssh.example.com", text: $remoteAccess.hostname)
                         .disabled(remoteAccess.isActive)
                 }
-                field("Tunnel token", hint: (remoteAccess.hasToken
-                      ? "Saved in this Mac's Keychain. Paste a new one to replace it."
-                      : "From Cloudflare Zero Trust → Networks → Tunnels: the token in the tunnel's install command. Saved in this Mac's Keychain.")
-                      + " wooloo is signed ad hoc for now, so after an update macOS may ask again to let it read the token.") {
+            }
+            section(hint: tunnelTokenHint) {
+                field("Tunnel token") {
                     HStack(spacing: 6) {
-                        SecureField(remoteAccess.hasToken ? "Saved" : "eyJ…", text: $tunnelToken)
+                        SecureField("Tunnel token", text: $tunnelToken,
+                                    prompt: Text(remoteAccess.hasToken ? "Saved" : "eyJ…"))
+                            .labelsHidden()
                             .textFieldStyle(.roundedBorder)
                         Button("Save") {
                             remoteAccess.setToken(tunnelToken)
@@ -808,14 +850,29 @@ struct HerdrSettingsView: View {
                     .disabled(remoteAccess.isActive)
                 }
             }
-            field("At launch", hint: "Starts only if the check finds key-only SSH, since nobody is there to confirm anything else."
-                  + (remoteAccess.mode == .named
-                     ? " After a wooloo update, macOS may first ask for Keychain access to the token; until someone answers, an unattended Mac keeps the tunnel down."
-                     : "")) {
-                Toggle("Start the tunnel when wooloo opens", isOn: $remoteAccess.startsAtLaunch)
-            }
         }
-        .onAppear { remoteAccess.checkSSH() }
+        section(hint: atLaunchHint) {
+            Toggle("Start the tunnel when wooloo opens", isOn: $remoteAccess.startsAtLaunch)
+        }
+    }
+
+    private var tunnelTypeHint: String {
+        remoteAccess.mode == .quick
+            ? "No Cloudflare account needed. The address changes every time the tunnel starts, so scan the new QR code each time. Anyone who learns it can reach your SSH login: use key authentication."
+            : "A tunnel you created in Cloudflare, with a hostname of your own that stays the same. Protect it with Cloudflare Access to stop others from reaching your SSH login; wooloo cannot check whether Access is set up."
+    }
+
+    private var tunnelTokenHint: String {
+        let source = remoteAccess.hasToken
+            ? "Saved in this Mac's Keychain. Paste a new one to replace it."
+            : "From Cloudflare Zero Trust → Networks → Tunnels: the token in the tunnel's install command. Saved in this Mac's Keychain."
+        return source + " wooloo is signed ad hoc for now, so after an update macOS may ask again to let it read the token."
+    }
+
+    private var atLaunchHint: String {
+        let condition = "Starts only if the check finds key-only SSH, since nobody is there to confirm anything else."
+        guard remoteAccess.mode == .named else { return condition }
+        return condition + " After a wooloo update, macOS may first ask for Keychain access to the token; until someone answers, an unattended Mac keeps the tunnel down."
     }
 
     private func warning(_ text: String) -> some View {
@@ -854,18 +911,45 @@ struct HerdrSettingsView: View {
             .fixedSize(horizontal: false, vertical: true)
     }
 
-    private func field<Content: View>(_ title: String, hint: String, keys: [String] = [],
-                                      @ViewBuilder content: () -> Content) -> some View {
-        marked(keys, id: keys.first ?? title) {
-            VStack(alignment: .leading, spacing: 8) {
-                Text(title).font(.system(size: typography.body, weight: .medium))
-                content()
+    /// A group of rows with its explanation underneath, as macOS Settings has it.
+    private func section<Content: View>(_ title: String? = nil, hint: String? = nil,
+                                        @ViewBuilder content: () -> Content) -> some View {
+        Section {
+            content()
+        } header: {
+            if let title {
+                Text(title).font(.system(size: typography.body, weight: .semibold))
+            }
+        } footer: {
+            if let hint {
                 Text(hint)
                     .font(.system(size: typography.secondary))
                     .foregroundStyle(theme.subtext)
+                    .multilineTextAlignment(.leading)
                     .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
             }
         }
+    }
+
+    /// A labeled row. A refusal of any of `keys` shows under it, and scrolling finds it by the
+    /// first of them.
+    private func field<Content: View>(_ title: String, detail: String? = nil, keys: [String] = [],
+                                      @ViewBuilder content: () -> Content) -> some View {
+        marked(keys, id: keys.first ?? title) {
+            LabeledContent {
+                content()
+            } label: {
+                Text(title)
+                if let detail { Text(detail) }
+            }
+        }
+    }
+
+    private func textField(_ title: String, prompt: String, text: Binding<String>) -> some View {
+        TextField(title, text: text, prompt: Text(prompt))
+            .labelsHidden()
+            .textFieldStyle(.roundedBorder)
     }
 
     /// Outlines a control Herdr refused and says why under it. The outline is always there, so
@@ -878,9 +962,9 @@ struct HerdrSettingsView: View {
             if let rejection { rejectionNote(rejection) }
         }
         .overlay {
-            RoundedRectangle(cornerRadius: 8)
+            RoundedRectangle(cornerRadius: 4)
                 .stroke(rejection == nil ? Color.clear : theme.error)
-                .padding(-8)
+                .padding(-4)
                 .allowsHitTesting(false)
         }
         .id(id ?? keys.first ?? "")
@@ -924,31 +1008,6 @@ struct HerdrSettingsView: View {
                 set: { if model.canEditConfig { model.setInteger($0, section, key, default: fallback) } })
     }
 
-    private func groupHeader(_ title: String, subtitle: String?) -> some View {
-        VStack(alignment: .leading, spacing: 5) {
-            Text(title).font(.system(size: typography.heading, weight: .semibold))
-            if let subtitle {
-                Text(subtitle)
-                    .font(.system(size: typography.secondary))
-                    .foregroundStyle(theme.subtext)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-        }
-    }
-
-    /// Shared visual grouping for app preferences and Herdr configuration.
-    private func settingsGroup<Content: View>(_ title: String, subtitle: String? = nil,
-                                              @ViewBuilder content: () -> Content) -> some View {
-        VStack(alignment: .leading, spacing: 20) {
-            groupHeader(title, subtitle: subtitle)
-            content()
-        }
-        .padding(18)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(theme.sidebarBackground, in: RoundedRectangle(cornerRadius: 12))
-        .overlay(RoundedRectangle(cornerRadius: 12).stroke(theme.text.opacity(0.1)))
-    }
-
     private func textSizeControl(_ value: Binding<Double>, range: ClosedRange<Double>,
                                  default fallback: Double) -> some View {
         HStack(spacing: 10) {
@@ -963,10 +1022,9 @@ struct HerdrSettingsView: View {
         }
     }
 
-    private func soundField(_ key: String, placeholder: String, kind: HerdrAlertKind?) -> some View {
+    private func soundField(_ key: String, title: String, placeholder: String, kind: HerdrAlertKind?) -> some View {
         HStack(spacing: 6) {
-            TextField(placeholder, text: optionalString("ui.sound", key))
-                .textFieldStyle(.roundedBorder)
+            textField(title, prompt: placeholder, text: optionalString("ui.sound", key))
                 .savesOnCommit("ui.sound.\(key)", focus: $editedField, model: localModel)
             Button {
                 model.playPreview(key: key, kind: kind ?? .done)
@@ -996,6 +1054,59 @@ private extension View {
     func savesOnCommit(_ key: String, focus: FocusState<String?>.Binding, model: HerdrSettingsModel) -> some View {
         focused(focus, equals: key)
             .onSubmit { model.submit(key) }
+    }
+}
+
+private struct HerdrSettingsSidebarRow: View {
+    let item: HerdrSettingsView.Category
+
+    @Environment(\.woolooTheme) private var theme
+    @Environment(\.woolooTypography) private var typography
+    @Environment(\.backgroundProminence) private var prominence
+    @Environment(\.isEnabled) private var isEnabled
+
+    var body: some View {
+        Label(item.rawValue, systemImage: item.icon)
+            .font(.system(size: typography.body))
+            // White over the selection's fill, as the system draws it; dim text would not read there.
+            .foregroundStyle(prominence == .increased ? Color.white : isEnabled ? theme.text : theme.dimText)
+    }
+}
+
+/// SwiftUI can leave a sheet's window at a fixed size; this lets it be dragged larger, and keeps
+/// it no smaller than its content as the text size changes.
+private struct ResizableSheet: NSViewRepresentable {
+    let minimumSize: CGSize
+
+    func makeNSView(context: Context) -> ResizableSheetView { ResizableSheetView() }
+
+    func updateNSView(_ view: ResizableSheetView, context: Context) {
+        view.minimumSize = minimumSize
+    }
+}
+
+private final class ResizableSheetView: NSView {
+    var minimumSize = CGSize.zero {
+        didSet { if minimumSize != oldValue { applyLater() } }
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        window?.styleMask.insert(.resizable)
+        applyLater()
+    }
+
+    /// After SwiftUI's own update, which a window resize must not interrupt.
+    private func applyLater() {
+        DispatchQueue.main.async { [weak self] in
+            guard let self, let window = self.window else { return }
+            window.contentMinSize = self.minimumSize
+            // A new minimum does not grow a window that is already smaller.
+            let size = window.contentRect(forFrameRect: window.frame).size
+            let grown = CGSize(width: max(size.width, self.minimumSize.width),
+                               height: max(size.height, self.minimumSize.height))
+            if grown != size { window.setContentSize(grown) }
+        }
     }
 }
 

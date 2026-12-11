@@ -4,6 +4,7 @@ import SwiftUI
 /// Scanning a connection QR never silently grants a new device access to an account.
 struct MobileSSHAccessView: View {
     @Environment(\.woolooTheme) private var theme
+    @Environment(\.woolooTypography) private var typography
     let machine: HerdrMachineProfile?
     let session: String
     let tunnelHostname: String?
@@ -33,7 +34,6 @@ struct MobileSSHAccessView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            Text("Mobile access").font(.headline)
             if loading { ProgressView("Reading the selected SSH account…") }
             if let connection {
                 Text("Destination: \(connection.label) · \(connection.account) · session \(connection.session)")
@@ -47,9 +47,11 @@ struct MobileSSHAccessView: View {
                             .foregroundStyle(theme.warning)
                     }
                     HStack {
-                        TextField("Hostname reachable from the phone", text: $hostname)
-                        TextField("SSH port", text: $port).frame(width: 90)
+                        TextField("Hostname reachable from the phone", text: $hostname,
+                                  prompt: Text("Hostname reachable from the phone"))
+                        TextField("SSH port", text: $port, prompt: Text("SSH port")).frame(width: 90)
                     }
+                    .labelsHidden()
                     .textFieldStyle(.roundedBorder)
                     .disabled(authorizing)
                     if connection.link(hostname: hostname, port: port) != nil, let number = Int(port) {
@@ -73,16 +75,18 @@ struct MobileSSHAccessView: View {
                 Text("Authorize the phone's public key").fontWeight(.medium)
                 Text("In wooloo mobile, generate or select an SSH key and copy/share its public key. Paste that single public-key line here. The private key stays on the phone.")
                     .foregroundStyle(theme.subtext)
-                TextField("ssh-ed25519 AAAA… wooloo-mobile", text: $publicKey, axis: .vertical)
+                TextField("Phone’s public key", text: $publicKey,
+                          prompt: Text("ssh-ed25519 AAAA… wooloo-mobile"), axis: .vertical)
+                    .labelsHidden()
                     .lineLimit(2...4)
-                    .font(.system(.body, design: .monospaced))
+                    .font(.system(size: typography.body, design: .monospaced))
                     .textFieldStyle(.roundedBorder)
                     .disabled(authorizing)
                     .onChange(of: publicKey) { _, _ in result = nil; error = nil }
                 if !publicKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                     switch parsedKey {
                     case .success(let key):
-                        Text(key.fingerprint).font(.system(.body, design: .monospaced)).textSelection(.enabled)
+                        Text(key.fingerprint).font(.system(size: typography.body, design: .monospaced)).textSelection(.enabled)
                     case .failure(let error):
                         Text(error.localizedDescription).foregroundStyle(theme.warning)
                     }
@@ -106,6 +110,7 @@ struct MobileSSHAccessView: View {
                 Button("Retry") { Task { await load() } }
             }
         }
+        .font(.system(size: typography.body))
         .fixedSize(horizontal: false, vertical: true)
         .task { await load() }
         .alert("Authorize mobile SSH access?", isPresented: Binding(
