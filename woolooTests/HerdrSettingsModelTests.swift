@@ -476,6 +476,179 @@ final class HerdrSettingsModelTests: XCTestCase {
         XCTAssertTrue(fileText.contains("path = \"sounds/a.mp3\""))
     }
 
+    // MARK: Reloading after a change saved as it was made
+
+    func testASavedChangeOnThisMacOffersToReloadHerdr() async throws {
+        try useFakeHerdr()
+        let server = try FakeHerdrServer(path: socket) { _, _ in
+            ["result": ["status": "failed", "diagnostics": ["rejected"]]]
+        }
+        defer { server.stop() }
+        let local = HerdrSettingsModel(destination: HerdrSettingsDestination(socketPath: socket, session: "work"),
+                                       appliesOnChange: true)
+        local.load()
+        XCTAssertFalse(local.awaitsReload)
+        XCTAssertFalse(local.canRetryReload)
+
+        local.setBool(true, "ui.sound", "enabled", default: true)
+        await local.flush()
+        XCTAssertTrue(local.awaitsReload)
+        XCTAssertTrue(local.canRetryReload)
+        XCTAssertNil(local.message)
+        XCTAssertEqual(server.requests.count, 0, "Saving alone never reloads")
+
+        await local.retryReload().value
+        XCTAssertFalse(local.awaitsReload)
+        XCTAssertEqual(local.outcome, .reloadFailed)
+        XCTAssertTrue(local.canRetryReload)
+        XCTAssertFalse(local.messageIsSuccess)
+
+        server.setResponder { _, _ in ["result": ["status": "applied"]] }
+        await local.retryReload().value
+        XCTAssertEqual(local.outcome, .reloaded)
+        XCTAssertEqual(local.message, "Saved and reloaded the selected Herdr session.")
+        XCTAssertTrue(local.messageIsSuccess)
+        XCTAssertFalse(local.canRetryReload)
+
+        local.setBool(false, "ui.sound", "enabled", default: true)
+        await local.flush()
+        XCTAssertTrue(local.awaitsReload)
+        local.noteReloaded()
+        XCTAssertFalse(local.canRetryReload, "Another page's save reloaded Herdr")
+    }
+
+    func testAChangeMadeWhileHerdrReloadsIsSavedAfterwards() async throws {
+        try useFakeHerdr()
+        let server = try FakeHerdrServer(path: socket) { _, _ in ["result": ["status": "applied"]] }
+        defer { server.stop() }
+        let local = HerdrSettingsModel(destination: HerdrSettingsDestination(socketPath: socket, session: "work"),
+                                       appliesOnChange: true)
+        local.load()
+        local.setBool(true, "ui.sound", "enabled", default: true)
+        await local.flush()
+
+        let reload = local.retryReload()
+        local.setBool(false, "ui.sound", "enabled", default: true)
+        local.commit()
+        await reload.value
+        XCTAssertNotEqual(local.lastSave, reload, "The change made meanwhile saves next")
+        await local.flush()
+        XCTAssertTrue(fileText.contains("enabled = false"))
+        XCTAssertTrue(local.awaitsReload)
+    }
+
+    func testWithoutASessionThereIsNothingToReload() async throws {
+        try useFakeHerdr()
+        let local = autosaving()
+        local.setBool(true, "ui.sound", "enabled", default: true)
+        await local.flush()
+        XCTAssertFalse(local.awaitsReload)
+        XCTAssertFalse(local.canRetryReload)
+    }
+
+    // MARK: Controls
+
+    func testNumberSettingsAcceptOnlyTheirRange() {
+        let delay = HerdrNumberSetting.toastDelay
+        XCTAssertEqual(delay.path, "ui.toast.delay_seconds")
+        XCTAssertEqual(delay.requirement, "Enter a whole number from 0 to 3600.")
+        XCTAssertEqual(delay.value(of: "0"), 0)
+        XCTAssertEqual(delay.value(of: " 3600 "), 3600)
+        for text in ["", "-1", "3601", "1.5", "ten"] { XCTAssertNil(delay.value(of: text), text) }
+        let columns = HerdrNumberSetting.headlessColumns
+        XCTAssertNil(columns.value(of: "0"))
+        XCTAssertEqual(columns.value(of: "65535"), 65535)
+        XCTAssertNil(columns.value(of: "65536"))
+        XCTAssertEqual(delay.stepped(3600, by: 1), 3600)
+        XCTAssertEqual(delay.stepped(0, by: -1), 0)
+        XCTAssertEqual(columns.stepped(120, by: 1), 121)
+        XCTAssertEqual(columns.stepped(0, by: -1), 1, "A value outside the range steps to its nearest end")
+        XCTAssertEqual(columns.stepped(70000, by: 1), 65535)
+    }
+
+    /// The ranges, and the keys the recorder writes, are what the bundled Herdr accepts.
+    func testBundledHerdrAcceptsTheRangesAndRecordedKeys() throws {
+        let executable = HerdrRuntimePaths.bundledExecutable.path
+        let candidates = WorkspaceFiles.herdrCandidates
+        WorkspaceFiles.herdrCandidates = [executable]
+        restoreCandidates = { WorkspaceFiles.herdrCandidates = candidates }
+        let url = URL(fileURLWithPath: config.path)
+        let save = { (text: String) in
+            try HerdrConfigFile.save(text, original: try HerdrConfigFile.read(at: url), at: url)
+        }
+        for setting in [HerdrNumberSetting.headlessColumns, .headlessRows, .toastDelay] {
+            let range = setting.range
+            for value in [range.lowerBound - 1, range.lowerBound, range.upperBound, range.upperBound + 1] {
+                let text = "[\(setting.section)]\n\(setting.key) = \(value)\n"
+                if range.contains(value) { XCTAssertNoThrow(try save(text), text) }
+                else { XCTAssertThrowsError(try save(text), text) }
+            }
+        }
+        for keys in ["prefix+?", "ctrl+?", "prefix+shift+n", "prefix+shift+space", "prefix+backspace",
+                     "prefix+minus", "prefix+quote", "cmd+ctrl+alt+shift+left"] {
+            XCTAssertNoThrow(try save("[keys]\nzoom = \"\(keys)\"\n"), keys)
+        }
+        XCTAssertNoThrow(try save("[keys]\nswitch_tab = \"cmd+ctrl+1..9\"\n"))
+    }
+
+    func testResetRemovesTheKeySoItsDefaultApplies() throws {
+        let newTab = try XCTUnwrap(HerdrShortcutDefinition.supported.first { $0.key == "new_tab" })
+        XCTAssertEqual(model.shortcutBindings(newTab), "prefix+c, prefix+t")
+        model.reset("keys", "new_tab")
+        XCTAssertEqual(model.shortcutBindings(newTab), "prefix+c")
+        XCTAssertFalse(model.document.text.contains("new_tab"))
+        XCTAssertTrue(model.document.text.contains("prefix = \"ctrl+a\""))
+        let edited = model.document.text
+        model.reset("keys", "zoom")
+        XCTAssertEqual(model.document.text, edited, "Nothing to remove")
+    }
+
+    func testShortcutProblemsCountThisAppsOwnShortcut() {
+        XCTAssertEqual(model.shortcutProblems(previousContext: "prefix+backspace"), [:])
+        let problems = model.shortcutProblems(previousContext: "prefix+t")
+        XCTAssertEqual(problems["new_tab"], "Same keys as Back to Previous Context.")
+        XCTAssertEqual(problems["previous_context"], "Same keys as New Tab.")
+    }
+
+    func testTheShortcutTableListsEveryActionOnceAndSearches() throws {
+        let listed = HerdrShortcutGroup.allCases.flatMap { $0.definitions.map(\.key) }
+        XCTAssertEqual(listed.sorted(),
+                       (HerdrShortcutDefinition.supported + [.previousContext]).map(\.key).sorted())
+        let zoom = try XCTUnwrap(HerdrShortcutDefinition.supported.first { $0.key == "zoom" })
+        let matches = { (query: String) in
+            HerdrShortcutGroup.matches(query, zoom, bindings: "prefix+z", prefix: "cmd+ctrl+b")
+        }
+        for query in ["", " pane ", "ZOOM", "prefix+z", "⌃⌘B Z"] { XCTAssertTrue(matches(query), query) }
+        XCTAssertFalse(matches("split"))
+    }
+
+    func testNewPaneDirectoryIsAWordOrAFolder() {
+        XCTAssertEqual(HerdrNewPaneDirectory("follow"), .follow)
+        XCTAssertEqual(HerdrNewPaneDirectory("home"), .home)
+        XCTAssertEqual(HerdrNewPaneDirectory("current"), .current)
+        for path in ["folder", "~/Projects", ""] { XCTAssertEqual(HerdrNewPaneDirectory(path), .folder, path) }
+    }
+
+    func testAFolderNamedLikeAHerdrWordIsWrittenAsAPath() {
+        for word in ["follow", "home", "current"] {
+            XCTAssertEqual(HerdrNewPaneDirectory.value(forFolder: word), "./" + word)
+        }
+        for path in ["folder", "~/Projects", "./home", "home/code"] {
+            XCTAssertEqual(HerdrNewPaneDirectory.value(forFolder: path), path)
+        }
+        XCTAssertEqual(HerdrNewPaneDirectory.value(forFolder: ""), "follow")
+    }
+
+    func testFollowingMacOSMarksTheThemeOfEachAppearance() {
+        let followed = { (dark: Bool, name: String, light: String, darkName: String) in
+            ThemeSettingsView.followedID(dark: dark, name: name, lightName: light, darkName: darkName)
+        }
+        XCTAssertEqual(followed(true, "rose-pine", "", ""), "rose-pine")
+        XCTAssertEqual(followed(false, "rose-pine", "", ""), "rose-pine-dawn")
+        XCTAssertEqual(followed(true, "rose-pine", "catppuccin-latte", "catppuccin"), "catppuccin")
+        XCTAssertEqual(followed(false, "rose-pine", "catppuccin-latte", "catppuccin"), "catppuccin-latte")
+    }
+
     // MARK: Concurrent saves and leftovers
 
     /// This Mac and Herdr host pages can write one file at once.
@@ -632,7 +805,7 @@ final class HerdrSettingsModelTests: XCTestCase {
             }
         }
         XCTAssertEqual(available(false, false), Category.allCases)
-        XCTAssertEqual(available(true, false), [.shortcuts, .notifications, .appearance, .remoteAccess])
+        XCTAssertEqual(available(true, false), [.shortcuts, .notifications, .appearance, .core, .remoteAccess])
         XCTAssertEqual(available(false, true), [.remoteAccess], "Leaving would abandon the authorization")
     }
 
@@ -883,7 +1056,7 @@ final class HerdrRemoteSettingsTests: XCTestCase {
         XCTAssertEqual(try String(contentsOfFile: sandbox.path("validation.log"), encoding: .utf8), "validate\n")
         let attributes = try FileManager.default.attributesOfItem(atPath: configPath)
         XCTAssertEqual((attributes[.posixPermissions] as? NSNumber)?.intValue, 0o640)
-        XCTAssertTrue(model.message?.contains("cannot be verified") == true)
+        XCTAssertTrue(model.message?.hasPrefix("Saved config.toml and reloaded ") == true, model.message ?? "")
         XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: sandbox.path("remote")), ["config.toml"])
     }
 

@@ -38,7 +38,7 @@ Herdr's [official mobile app](https://herdr.dev/mobile/) already connects direct
 ## Turning it on
 
 1. Install herdr-core on this Mac with its [official installer](https://herdr.dev/core), or let the first-run wizard do it (**Install herdr-core 0.1.22…**, step 3). Either way, Core's own updater keeps it current; wooloo does not bundle a core.
-2. In **Settings → Appearance**, turn on **herdr-core (preview)**.
+2. In **Settings → herdr-core** (under Connection), turn on **Offer herdr-core sessions**.
 3. Open a session:
    - **First run:** choose **Use herdr-core (preview)**.
    - **Later:** in **Manage Connections**, add a connection with **herdr-core session (preview)** turned on. It can be on this Mac or on an SSH host.
@@ -56,7 +56,7 @@ Herdr's [official mobile app](https://herdr.dev/mobile/) already connects direct
 
 herdr-core keeps terminals, not layout. By default, wooloo shares Spaces, tabs and splits with the official Herdr app through the core's `herdr-app` document (and keeps wooloo-only metadata such as Git worktree associations and Crew ownership in `wooloo-shared`). A change to the arrangement is only written if no one else changed it since it was read; when they did, wooloo reads it again and applies the change on top.
 
-- **Separate wooloo Spaces (Advanced):** in **Settings → Appearance → Advanced**, you can switch **herdr-core Spaces** to **Separate wooloo Spaces**, which stores wooloo's arrangement in its own `wooloo` document and reads `herdr-app` read-only.
+- **Separate wooloo Spaces (Advanced):** in **Settings → herdr-core → Advanced**, you can switch **herdr-core Spaces** to **Separate wooloo Spaces**, which stores wooloo's arrangement in its own `wooloo` document and reads `herdr-app` read-only.
 - **Terminals no tab holds,** such as ones started from `hc run` or before a client files them:
   - with shared Spaces, one labelled `herdr.space` (and `herdr.tab`) is adopted much as the official app adopts it: the Space and tab are made if needed, and a second terminal for the same tab splits it. (If the labelled tab can’t be split, wooloo gives the new tab an id of its own.) wooloo saves this, and keeps the terminal, on its next change. If the core refuses to keep it, it stays in Unfiled, your change goes ahead and the sidebar says why; a change made a minute later asks again;
   - otherwise it appears in the Space its `wooloo.space` label names, or in an **Unfiled** Space. Unfiled is wooloo's alone: its arrangement is kept in `wooloo-shared`, never in `herdr-app`. An Unfiled Space that an earlier build already wrote to `herdr-app` stays there, as an ordinary Space of the official app's.

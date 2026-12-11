@@ -503,7 +503,7 @@ Still open:
 - **Adopting.** A write leaves out the app's Spaces that the change did not touch. A Space the user changes in wooloo (rename, split, move) is kept in the `wooloo` document from then on, and keeps getting the app's newer tabs by id.
 - **Setup and settings:**
   - the first-run wizard offers **Use herdr-core (preview)**, with the detected `hc`, or a link to the official installer and **Check Again**;
-  - **Settings → Appearance** has the off-by-default **herdr-core (preview)** switch. It sits among the app-only settings so a Core-only Mac without `config.toml` can turn it on.
+  - **Settings → herdr-core** has the off-by-default **Offer herdr-core sessions** switch. The page holds app-only settings so a Core-only Mac without `config.toml` can turn it on.
 - **Docs:**
   - the user guide and parity matrix now live in [herdr-core setup and supported features](../herdr-core.md#turning-it-on);
   - the README links it from Features and Design notes.

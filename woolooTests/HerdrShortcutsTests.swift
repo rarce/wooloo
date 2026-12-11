@@ -74,6 +74,187 @@ final class HerdrShortcutsTests: XCTestCase {
         XCTAssertEqual(action(defaults.match(key("?", ignoringModifiers: "/", .shift), prefixPending: true)), "help")
     }
 
+    /// macOS applies Shift to charactersIgnoringModifiers too.
+    func testShiftedSymbolMatchesWhenShiftStaysInTheCharacters() {
+        XCTAssertEqual(action(defaults.match(key("?", .shift), prefixPending: true)), "help")
+    }
+
+    // MARK: Recording
+
+    private func record(_ events: NSEvent..., for name: String = "zoom") -> HerdrShortcutRecording.Step {
+        var recording = HerdrShortcutRecording(action: name, prefix: "ctrl+a")
+        var step = HerdrShortcutRecording.Step.cancelled
+        for event in events { step = recording.take(event) }
+        return step
+    }
+
+    private var prefixKey: NSEvent { key("\u{1}", ignoringModifiers: "a", .control) }
+
+    func testRecordingWritesHerdrSyntax() {
+        XCTAssertEqual(record(key("x")), .recorded("prefix+x"))
+        XCTAssertEqual(record(key("-")), .recorded("prefix+minus"))
+        XCTAssertEqual(record(key("N", .shift)), .recorded("prefix+shift+n"))
+        XCTAssertEqual(record(key("?", .shift)), .recorded("prefix+?"))
+        XCTAssertEqual(record(key("?", ignoringModifiers: "/", .shift)), .recorded("prefix+?"))
+        XCTAssertEqual(record(key("\u{7f}", code: 51)), .recorded("prefix+backspace"))
+        XCTAssertEqual(record(key("k", .command)), .recorded("cmd+k"))
+        XCTAssertEqual(record(key("\u{18}", ignoringModifiers: "x", [.control, .option])), .recorded("ctrl+alt+x"))
+        XCTAssertEqual(record(prefixKey), .prefixed)
+        XCTAssertEqual(record(prefixKey, key("z")), .recorded("prefix+z"))
+        XCTAssertEqual(record(prefixKey, key("k", .command)), .recorded("prefix+cmd+k"))
+        XCTAssertEqual(record(key("\u{1b}", code: 53)), .cancelled)
+        XCTAssertEqual(record(prefixKey, key("\u{1b}", code: 53)), .cancelled)
+    }
+
+    func testRecordingRefusesKeysThatCannotBeBound() {
+        let refused = HerdrShortcutRecording.Step.refused("That key can’t be bound.")
+        XCTAssertEqual(record(key("\u{F708}", code: 96)), refused, "F5")
+        XCTAssertEqual(record(key("\u{F728}", code: 117)), refused, "Forward delete")
+        XCTAssertEqual(record(key("\u{F729}", code: 115)), refused, "Home")
+    }
+
+    func testRecordingTabNumbersAndThePrefix() {
+        XCTAssertEqual(record(key("3"), for: "switch_tab"), .recorded("prefix+1..9"))
+        XCTAssertEqual(record(key("3", [.command, .control]), for: "switch_tab"), .recorded("cmd+ctrl+1..9"))
+        XCTAssertEqual(record(key("x"), for: "switch_tab"), .refused("Press a digit from 1 to 9."))
+        XCTAssertEqual(record(prefixKey, for: "prefix"), .recorded("ctrl+a"))
+        XCTAssertEqual(record(key("x"), for: "prefix"), .refused("The prefix needs ⌃, ⌥ or ⌘."))
+    }
+
+    func testRecordedKeysRunTheirAction() {
+        for event in [key("x"), key("?", .shift), key("-"), key("N", .shift), key("k", .command)] {
+            guard case .recorded(let binding) = record(event) else { return XCTFail("Nothing recorded") }
+            let map = HerdrShortcutMap(document: HerdrConfigDocument(text: "[keys]\nzoom = \"\(binding)\"\n"))
+            XCTAssertEqual(action(map.match(event, prefixPending: binding.hasPrefix("prefix+"))), "zoom", binding)
+        }
+    }
+
+    // MARK: Menu keys
+
+    /// A menu bar with the shapes AppKit and SwiftUI use for shortcuts.
+    @MainActor
+    private func menuShortcuts() -> HerdrMenuShortcuts {
+        let submenu = NSMenu(title: "App")
+        let add = { (title: String, key: String, mask: NSEvent.ModifierFlags) in
+            submenu.addItem(withTitle: title, action: nil, keyEquivalent: key).keyEquivalentModifierMask = mask
+        }
+        add("Quit wooloo", "q", .command)
+        add("Close Window", "w", [.command, .shift])
+        add("Redo", "Z", .command)
+        add("Help", "/", [.command, .shift])
+        add("Delete", "\u{8}", .command)
+        add("First Tab", "1", .command)
+        add("Dictation", "d", .function)
+        let bar = NSMenu()
+        let parent = NSMenuItem(title: "App", action: nil, keyEquivalent: "")
+        parent.submenu = submenu
+        bar.addItem(parent)
+        return HerdrMenuShortcuts(menu: bar)
+    }
+
+    private func record(_ events: NSEvent..., for name: String = "zoom",
+                        menu: HerdrMenuShortcuts) -> HerdrShortcutRecording.Step {
+        var recording = HerdrShortcutRecording(action: name, prefix: "ctrl+a", menu: menu)
+        var step = HerdrShortcutRecording.Step.cancelled
+        for event in events { step = recording.take(event) }
+        return step
+    }
+
+    @MainActor
+    func testRecordingRefusesTheMenusKeys() {
+        let menu = menuShortcuts()
+        let quit = HerdrShortcutRecording.Step.refused("⌘Q is “Quit wooloo” in wooloo’s menu.")
+        XCTAssertEqual(record(key("q", .command), menu: menu), quit)
+        XCTAssertEqual(record(key("q", .command), for: "prefix", menu: menu), quit)
+        XCTAssertEqual(record(prefixKey, key("q", .command), menu: menu), .recorded("prefix+cmd+q"))
+        XCTAssertEqual(record(key("W", [.command, .shift]), menu: menu),
+                       .refused("⇧⌘W is “Close Window” in wooloo’s menu."))
+        XCTAssertEqual(record(key("Z", [.command, .shift]), menu: menu),
+                       .refused("⇧⌘Z is “Redo” in wooloo’s menu."))
+        XCTAssertEqual(record(key("?", [.command, .shift]), menu: menu),
+                       .refused("⌘? is “Help” in wooloo’s menu."))
+        XCTAssertEqual(record(key("\u{7f}", code: 51, .command), menu: menu),
+                       .refused("⌘⌫ is “Delete” in wooloo’s menu."))
+        XCTAssertEqual(record(key("3", .command), for: "switch_tab", menu: menu),
+                       .refused("⌘1 is “First Tab” in wooloo’s menu."))
+        XCTAssertEqual(record(prefixKey, key("3", .command), for: "switch_tab", menu: menu),
+                       .recorded("prefix+cmd+1..9"))
+        XCTAssertEqual(record(key("k", .command), menu: menu), .recorded("cmd+k"))
+        XCTAssertEqual(record(key("q"), menu: menu), .recorded("prefix+q"))
+        // AppKit may or may not keep the Globe flag on the fixture's Dictation item.
+        XCTAssertEqual(record(key("d"), menu: menu), .recorded("prefix+d"), "A Globe-key shortcut is not d")
+        XCTAssertEqual(record(key("d", .command), menu: menu), .recorded("cmd+d"))
+        XCTAssertEqual(HerdrShortcutMap.problems(prefix: "ctrl+a", bindings: ["zoom": ["d"]], menu: menu)["zoom"],
+                       "“d” would take over typing. Start it with prefix+.")
+    }
+
+    /// The menus the running app actually has, which the settings screen reads.
+    @MainActor
+    func testTheAppsMenuKeysAreFound() {
+        let menu = HerdrMenuShortcuts(menu: NSApp.mainMenu)
+        for event in [key("q", .command), key("W", [.command, .shift])] {
+            guard case .refused = record(event, menu: menu) else {
+                XCTFail("\(event.charactersIgnoringModifiers ?? "") is a menu shortcut")
+                continue
+            }
+        }
+    }
+
+    @MainActor
+    func testBindingsOnTheMenusKeysAreFlagged() {
+        let menu = menuShortcuts()
+        let problems = HerdrShortcutMap.problems(prefix: "ctrl+a", bindings: [
+            "zoom": ["cmd+q"], "help": ["cmd+shift+/"], "switch_tab": ["cmd+1..9"], "new_tab": ["prefix+cmd+q"]
+        ], menu: menu)
+        XCTAssertEqual(problems["zoom"], "“cmd+q” would take the keys of “Quit wooloo” in wooloo’s menu.")
+        XCTAssertEqual(problems["help"], "“cmd+shift+/” would take the keys of “Help” in wooloo’s menu.")
+        XCTAssertEqual(problems["switch_tab"], "“cmd+1..9” would take the keys of “First Tab” in wooloo’s menu.")
+        XCTAssertNil(problems["new_tab"], "After the prefix, the menu keeps its keys")
+        XCTAssertEqual(HerdrShortcutMap.problems(prefix: "cmd+q", bindings: [:], menu: menu)["prefix"],
+                       "“cmd+q” would take the keys of “Quit wooloo” in wooloo’s menu.")
+    }
+
+    // MARK: Conflicts
+
+    func testNamedKeysThatTypeAreFlagged() {
+        let problems = HerdrShortcutMap.problems(prefix: "ctrl+a", bindings: [
+            "zoom": ["enter"], "help": ["tab"], "settings": ["backspace"], "new_tab": ["shift+enter"],
+            "next_tab": ["ctrl+tab"]
+        ])
+        for (key, binding) in [("zoom", "enter"), ("help", "tab"), ("settings", "backspace"), ("new_tab", "shift+enter")] {
+            XCTAssertEqual(problems[key], "“\(binding)” would take over typing. Start it with prefix+.", binding)
+        }
+        XCTAssertNil(problems["next_tab"])
+        XCTAssertEqual(HerdrShortcutMap.problems(prefix: "tab", bindings: [:])["prefix"],
+                       "“tab” would take over typing. Add ⌃, ⌥ or ⌘.")
+    }
+
+    func testBindingsThatCannotRunAsWrittenSayWhy() {
+        XCTAssertEqual(HerdrShortcutMap.problems(prefix: "ctrl+a", bindings: [:]), [:])
+        let problems = HerdrShortcutMap.problems(prefix: "ctrl+a", bindings: [
+            "zoom": ["prefix+c"], "help": ["ctrl+a"], "settings": ["x"], "toggle_sidebar": ["prefix+esc"],
+            "reload_config": ["hyper+r"], "switch_tab": ["prefix+t"]
+        ])
+        XCTAssertEqual(problems["zoom"], "Same keys as New Tab.")
+        XCTAssertEqual(problems["new_tab"], "Same keys as Zoom Pane.")
+        XCTAssertEqual(problems["help"], "“ctrl+a” is the prefix’s own keys, so it never runs.")
+        XCTAssertEqual(problems["settings"], "“x” would take over typing. Start it with prefix+.")
+        XCTAssertEqual(problems["toggle_sidebar"], "Esc cancels the prefix, so “prefix+esc” never runs.")
+        XCTAssertEqual(problems["reload_config"], "wooloo can’t read “hyper+r”.")
+        XCTAssertEqual(problems["switch_tab"], "“prefix+t” needs the 1..9 form, such as prefix+1..9.")
+        XCTAssertEqual(problems.count, 7)
+    }
+
+    func testTabNumbersConflictAndThePrefixIsChecked() {
+        XCTAssertEqual(HerdrShortcutMap.problems(prefix: "ctrl+a", bindings: ["zoom": ["prefix+3"]])["zoom"],
+                       "Same keys as Switch to Tab 1–9.")
+        XCTAssertEqual(HerdrShortcutMap.problems(prefix: "x", bindings: [:])["prefix"],
+                       "“x” would take over typing. Add ⌃, ⌥ or ⌘.")
+        XCTAssertEqual(HerdrShortcutMap.problems(prefix: "hyper+x", bindings: [:])["prefix"],
+                       "wooloo can’t read “hyper+x”, so it uses cmd+ctrl+b.")
+        XCTAssertEqual(HerdrShortcutMap.display("prefix+shift+n", prefix: "cmd+ctrl+b"), "⌃⌘B ⇧N")
+    }
+
     func testPendingPrefixConsumesEscapeAndUnboundKeys() {
         guard case .consumed = defaults.match(key("\u{1b}", code: 53), prefixPending: true) else {
             return XCTFail("Escape should cancel the prefix")
