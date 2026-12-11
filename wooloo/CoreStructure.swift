@@ -539,6 +539,8 @@ struct CoreLayoutRefusal: LocalizedError, Equatable {
         errorDescription: "The Herdr app keeps this split’s sizes fixed.")
     static let unsupported = CoreLayoutRefusal(
         errorDescription: "wooloo can’t make this change without losing part of the Herdr app’s layout.")
+    static let crewRole = CoreLayoutRefusal(
+        errorDescription: "This Crew role keeps its Space, so it can’t go to Unfiled.")
     static let notClosable = CoreLayoutRefusal(
         errorDescription: "The Herdr app marks this pane as one that can’t be closed.")
 }

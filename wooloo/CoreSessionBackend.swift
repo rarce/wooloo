@@ -222,6 +222,7 @@ final class CoreSessionBackend: SessionBackend, @unchecked Sendable {
             let result = try change(&structure, current)
             switch current.layoutStore {
             case .shared:
+                try Self.requireRolesFreeToUnfile(structure, changedFrom: current)
                 HerdrAppStructure.leaveOutTransientLooseTabs(&structure, visibleBefore: current.visibleAppSpaces,
                                                            terminals: current.terminals)
                 // A terminal that could not be adopted only passes through Unfiled: saved
@@ -334,10 +335,39 @@ final class CoreSessionBackend: SessionBackend, @unchecked Sendable {
         }
     }
 
+    private static func hasCrewProject(_ record: CoreTerminal) -> Bool {
+        record.labels["crew.project"]?.isEmpty == false
+    }
+
+    /// The Crew terminals whose labels a move leaves as they are. Helpers of a crew from before
+    /// `crew.project` find it by `herdr.space`, and a Codex role's hooks are tied to its labels.
+    private static func keepingLabels(_ terminals: [CoreTerminal]) -> Set<String> {
+        let roles = terminals.filter { $0.labels["crew.core"] != nil }
+        let olderCrews = Set(roles.filter { $0.state == "live" && !hasCrewProject($0) }.compactMap(\.crewID))
+        return Set(roles.filter {
+            !hasCrewProject($0) || $0.labels["crew.kind"] == "codex" || olderCrews.contains($0.crewID ?? "")
+        }.map(\.address))
+    }
+
+    /// A role that keeps its `herdr.space` cannot go to Unfiled: a running app would take it
+    /// back from there.
+    private static func requireRolesFreeToUnfile(_ structure: CoreStructure, changedFrom before: Arrangement) throws {
+        func unfiled(_ structure: CoreStructure) -> Set<String> {
+            Set(structure.spaces.filter { $0.id == CoreStructure.unfiledID }.flatMap(\.tabs).flatMap(\.root.terminals))
+        }
+        let arriving = unfiled(structure).subtracting(unfiled(before.structure))
+        let kept = keepingLabels(before.terminals)
+        if before.terminals.contains(where: {
+            arriving.contains($0.address) && kept.contains($0.address)
+                && $0.labels[HerdrAppStructure.spaceLabel]?.isEmpty == false
+        }) {
+            throw CoreLayoutRefusal.crewRole
+        }
+    }
+
     /// The place labels a change of the layout makes stale, with their new values: empty for a
     /// terminal now in Unfiled. A crew's terminal only says anew which Space it is in: its tab
-    /// is the engine's. Helpers of a crew from before `crew.project` find it by `herdr.space`,
-    /// and a Codex role's hooks are tied to its labels, so those are left alone.
+    /// is the engine's. Those `keepingLabels` names are left alone.
     private static func relabels(_ structure: CoreStructure, changedFrom before: Arrangement)
         -> [(terminal: String, unfiled: Bool, labels: [String: String])] {
         func places(_ structure: CoreStructure) -> [String: [String]] {
@@ -353,17 +383,13 @@ final class CoreSessionBackend: SessionBackend, @unchecked Sendable {
         }
         let old = places(before.structure)
         let records = Dictionary(before.terminals.map { ($0.address, $0) }, uniquingKeysWith: { first, _ in first })
-        func hasProject(_ record: CoreTerminal) -> Bool { record.labels["crew.project"]?.isEmpty == false }
-        let olderCrews = Set(before.terminals.filter {
-            $0.state == "live" && $0.labels["crew.core"] != nil && !hasProject($0)
-        }.compactMap(\.crewID))
+        let kept = keepingLabels(before.terminals)
         return places(structure).sorted { $0.key < $1.key }.compactMap { address, place in
             guard old[address] != place, let record = records[address], record.state == "live",
                   !address.contains("/") else { return nil }
             var labels = [HerdrAppStructure.spaceLabel: place[0], HerdrAppStructure.tabLabel: place[1]]
             if record.labels["crew.core"] != nil {
-                guard hasProject(record), record.labels["crew.kind"] != "codex",
-                      !olderCrews.contains(record.crewID ?? "") else { return nil }
+                guard !kept.contains(address) else { return nil }
                 labels[HerdrAppStructure.tabLabel] = nil
             }
             guard labels.contains(where: { record.labels[$0.key] ?? "" != $0.value }) else { return nil }

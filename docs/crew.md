@@ -6,7 +6,7 @@ The role list displays the manifest’s roles, board writer and native tree work
 
 ### Where a crew's terminals show
 
-A new crew's terminals go to the Space you start it from, in wooloo and in the official Herdr app. Each carries `crew.project`, which identifies the crew, and `herdr.space`, which says where it is. While a crew has terminals running, new roles join the oldest one; with shared Spaces, moving that one to another Space moves the crew there, and you manage it from that Space. Moving a Claude role to another Space updates its `herdr.space`; a Codex role keeps its labels, which its hooks depend on.
+A new crew's terminals go to the Space you start it from, in wooloo and in the official Herdr app. Each carries `crew.project`, which identifies the crew, and `herdr.space`, which says where it is. While a crew has terminals running, new roles join the oldest one; with shared Spaces, moving that one to another Space moves the crew there, and you manage it from that Space. Moving a Claude role to another Space updates its `herdr.space`; a Codex role keeps its labels, which its hooks depend on. With shared Spaces, a Codex role, or any role of an older crew, can’t be moved to Unfiled, since the official app would take it back.
 
 A crew started by an earlier wooloo build keeps its labels, so it goes on working and the official app shows it in a Space of its own. It moves to your Space after you close all its role terminals and start it again.
 

@@ -1342,6 +1342,17 @@ final class CoreConnectionTests: XCTestCase {
         XCTAssertEqual(core.callsTo("terminal.label").first?.params["labels"] as? [String: String],
                        [HerdrAppStructure.spaceLabel: "s2"])
 
+        // Those left alone would be taken back from Unfiled by the app, so they stay out of it.
+        let writes = core.callsTo("doc.set").count
+        for tab in ["tb2", "tb3", "tb4"] {
+            XCTAssertThrowsError(try backend.moveTab(tab, toSpace: CoreStructure.unfiledID, lastTabWasChecked: true,
+                                                     checkpoint: {}), tab) {
+                XCTAssertEqual($0 as? CoreLayoutRefusal, .crewRole)
+            }
+        }
+        XCTAssertEqual(core.callsTo("doc.set").count, writes)
+        XCTAssertEqual(core.callsTo("terminal.label").count, 1)
+
         _ = try backend.moveTab("tb1", toSpace: CoreStructure.unfiledID, lastTabWasChecked: true, checkpoint: {})
         XCTAssertNil(labels(core, "t1")[HerdrAppStructure.spaceLabel])
         XCTAssertEqual(labels(core, "t1")[HerdrAppStructure.tabLabel], "crew-tab")
