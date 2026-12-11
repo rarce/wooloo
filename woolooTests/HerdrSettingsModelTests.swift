@@ -629,6 +629,16 @@ final class HerdrSettingsModelTests: XCTestCase {
         for path in ["folder", "~/Projects", ""] { XCTAssertEqual(HerdrNewPaneDirectory(path), .folder, path) }
     }
 
+    func testAFolderNamedLikeAHerdrWordIsWrittenAsAPath() {
+        for word in ["follow", "home", "current"] {
+            XCTAssertEqual(HerdrNewPaneDirectory.value(forFolder: word), "./" + word)
+        }
+        for path in ["folder", "~/Projects", "./home", "home/code"] {
+            XCTAssertEqual(HerdrNewPaneDirectory.value(forFolder: path), path)
+        }
+        XCTAssertEqual(HerdrNewPaneDirectory.value(forFolder: ""), "follow")
+    }
+
     func testFollowingMacOSMarksTheThemeOfEachAppearance() {
         let followed = { (dark: Bool, name: String, light: String, darkName: String) in
             ThemeSettingsView.followedID(dark: dark, name: name, lightName: light, darkName: darkName)

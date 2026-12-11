@@ -618,7 +618,7 @@ struct HerdrSettingsView: View {
             // A focused field may write back what it shows.
             if typedDirectory == nil && typed.isEmpty { return }
             typedDirectory = typed
-            value.wrappedValue = typed.isEmpty ? "follow" : typed
+            value.wrappedValue = HerdrNewPaneDirectory.value(forFolder: typed)
         })
     }
 
@@ -628,14 +628,19 @@ struct HerdrSettingsView: View {
         panel.canChooseFiles = false
         panel.canCreateDirectories = true
         panel.prompt = "Choose"
-        guard panel.runModal() == .OK, let url = panel.url else { return }
-        typedDirectory = nil
-        value.wrappedValue = (url.path as NSString).abbreviatingWithTildeInPath
+        // A sheet on the settings sheet, whose window has the click.
+        guard let window = NSApp.keyWindow else { return }
+        panel.beginSheetModal(for: window) { response in
+            guard response == .OK, let url = panel.url else { return }
+            typedDirectory = nil
+            value.wrappedValue = (url.path as NSString).abbreviatingWithTildeInPath
+        }
     }
 
     @ViewBuilder
     private var shortcutFields: some View {
-        let problems = model.shortcutProblems(previousContext: previousContextShortcut)
+        let problems = model.shortcutProblems(previousContext: previousContextShortcut,
+                                              menu: HerdrMenuShortcuts(menu: NSApp.mainMenu))
         let prefix = model.string("keys", "prefix", default: HerdrShortcutMap.defaultPrefix)
         let groups = HerdrShortcutGroup.allCases.map { group in
             (title: group.rawValue, rows: group.definitions.filter { isListed($0, prefix: prefix) })
@@ -754,8 +759,9 @@ struct HerdrSettingsView: View {
             Button {
                 // What is typed is handed over before the keys replace it.
                 endEditing()
-                recorder.start(path, recording: HerdrShortcutRecording(action: action, prefix: prefix),
-                               recorded: recorded)
+                let recording = HerdrShortcutRecording(action: action, prefix: prefix,
+                                                       menu: HerdrMenuShortcuts(menu: NSApp.mainMenu))
+                recorder.start(path, recording: recording, recorded: recorded)
             } label: {
                 Image(systemName: recorder.target == path ? "record.circle.fill" : "record.circle")
             }

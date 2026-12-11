@@ -195,6 +195,13 @@ enum HerdrNewPaneDirectory: String, CaseIterable {
     init(_ value: String) {
         self = Self(rawValue: value).flatMap { $0 == .folder ? nil : $0 } ?? .folder
     }
+
+    /// What to write for a typed folder. One named like one of Herdr's words is written as a
+    /// relative path, which Herdr reads as a folder; no folder at all means Follow.
+    static func value(forFolder path: String) -> String {
+        if path.isEmpty { return follow.rawValue }
+        return Self(path) == .folder ? path : "./" + path
+    }
 }
 
 extension Notification.Name {
@@ -345,7 +352,8 @@ final class HerdrSettingsModel: ObservableObject {
     }
 
     /// Why a binding would not do its action, counting this app's Back to Previous Context.
-    func shortcutProblems(previousContext: String) -> [String: String] {
+    func shortcutProblems(previousContext: String,
+                          menu: HerdrMenuShortcuts = HerdrMenuShortcuts()) -> [String: String] {
         var bindings: [String: [String]] = [:]
         for definition in HerdrShortcutDefinition.supported {
             bindings[definition.key] = document.bindings(definition.key, default: definition.defaultBindings)
@@ -353,7 +361,7 @@ final class HerdrSettingsModel: ObservableObject {
         bindings[HerdrShortcutDefinition.previousContext.key] = previousContext
             .split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }
         return HerdrShortcutMap.problems(prefix: string("keys", "prefix", default: HerdrShortcutMap.defaultPrefix),
-                                         bindings: bindings)
+                                         bindings: bindings, menu: menu)
     }
 
     private func record(_ value: HerdrConfigEdit.Value, _ section: String, _ key: String) {
