@@ -187,7 +187,7 @@ struct HerdrSettingsView: View {
                 model.overwrite(reload: category.savesExplicitly, onSaved: onSaved)
             }
         } message: {
-            Text("The changes made outside wooloo to \(model.configPath) will be lost.")
+            Text("\(model.conflict?.overwriteWarning ?? "Other changes") to \(model.configPath) will be lost.")
         }
         .sheet(item: $comparison) { comparison in
             HerdrConfigComparisonView(comparison: comparison)
@@ -252,7 +252,7 @@ struct HerdrSettingsView: View {
 
     private var conflictNote: some View {
         VStack(alignment: .leading, spacing: 8) {
-            errorTitle("config.toml changed outside wooloo")
+            errorTitle(model.conflict?.title ?? "")
             Text("Nothing was written, and your changes are still here.")
                 .font(.system(size: typography.secondary))
             HStack(spacing: 8) {

@@ -38,11 +38,21 @@ enum HerdrSettingsOutcome: Equatable {
     case saved, reloaded, partial, reloadFailed, uncertain
 }
 
-/// The file changed outside wooloo since it was read.
+/// The file changed since it was read.
 struct HerdrSettingsConflict: Sendable {
     /// The file as it is now.
     let theirs: String
     let remote: HerdrRemoteConfig?
+    /// wooloo's own save made the change, such as one from a This Mac page.
+    var isOwnSave = false
+
+    var title: String {
+        isOwnSave ? "config.toml changed since you started editing" : "config.toml changed outside wooloo"
+    }
+
+    var overwriteWarning: String {
+        isOwnSave ? "The changes saved since you started editing" : "The changes made outside wooloo"
+    }
 }
 
 /// Why guided changes cannot be applied to a newer file without asking.
@@ -56,7 +66,7 @@ enum HerdrReplayBlocker: Equatable {
         case .editedText:
             "Edits made to the whole text can’t be reapplied. Copy what you need from your version, then revert."
         case .changedKey(let path):
-            "\(path) was also changed outside wooloo, so your changes weren’t reapplied."
+            "\(path) was also changed in the file, so your changes weren’t reapplied."
         case .uneditableKey(let path):
             "\(path) is now written in a form wooloo can’t edit, so your changes weren’t reapplied."
         }
@@ -403,7 +413,7 @@ final class HerdrSettingsModel: ObservableObject {
         return nil
     }
 
-    /// Writes this version over the one changed outside wooloo.
+    /// Writes this version over the newer one.
     func overwrite(reload: Bool = true, onSaved: @escaping () -> Void = {}) {
         guard let conflict, !isBusy else { return }
         take(conflict)
@@ -545,7 +555,9 @@ final class HerdrSettingsModel: ObservableObject {
                     try HerdrConfigFile.save(text, original: old, at: destination.localURL)
                 } catch HerdrConfigError.changedOnDisk {
                     let theirs = try HerdrConfigFile.read(at: destination.localURL)
-                    throw ChangedOnDisk(conflict: HerdrSettingsConflict(theirs: theirs, remote: nil))
+                    let isOwnSave = HerdrConfigFile.isOwnWrite(theirs, at: destination.localURL)
+                    throw ChangedOnDisk(conflict: HerdrSettingsConflict(theirs: theirs, remote: nil,
+                                                                        isOwnSave: isOwnSave))
                 }
                 return nil
             }

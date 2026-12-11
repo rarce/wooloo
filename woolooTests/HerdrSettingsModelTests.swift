@@ -536,6 +536,7 @@ final class HerdrSettingsModelTests: XCTestCase {
         local.commit()
         await local.flush()
         XCTAssertEqual(local.conflict?.theirs, theirs)
+        XCTAssertEqual(local.conflict?.title, "config.toml changed outside wooloo")
         XCTAssertEqual(fileText, theirs)
         XCTAssertTrue(local.rejections.isEmpty)
 
@@ -563,6 +564,17 @@ final class HerdrSettingsModelTests: XCTestCase {
 
         model.document.text += "# mine\n"
         XCTAssertEqual(model.replayBlocker(onto: theirs), .editedText)
+    }
+
+    func testAConflictWithWooloosOwnSaveIsNotCalledAnOutsideEdit() async throws {
+        try useFakeHerdr()
+        model.setInteger(80, "server", "headless_rows", default: 40)
+        let local = autosaving()
+        local.setBool(true, "ui.sound", "enabled", default: true)
+        local.commit()
+        await local.flush()
+        await model.save(reload: false).value
+        XCTAssertEqual(model.conflict?.title, "config.toml changed since you started editing")
     }
 
     func testOverwritingWritesThisVersion() async throws {

@@ -144,6 +144,17 @@ enum HerdrConfigFile {
     /// One save at a time: two could otherwise both pass the outside-edit check while Herdr
     /// validates, and the later write would silently drop the earlier change.
     private static let saveLock = NSLock()
+    /// What this process last wrote to each file. Guarded by `saveLock`.
+    private nonisolated(unsafe) static var written: [String: String] = [:]
+
+    /// Whether `text` is what wooloo itself last saved to `url`.
+    @available(*, noasync, message: "Blocks its thread: call it inside BlockingWork.run")
+    static func isOwnWrite(_ text: String, at url: URL) -> Bool {
+        saveLock.lock()
+        defer { saveLock.unlock() }
+        guard let target = try? writeTarget(of: url) else { return false }
+        return written[target.path] == text
+    }
 
     @available(*, noasync, message: "Blocks its thread: call it inside BlockingWork.run")
     static func save(_ text: String, original: String, at url: URL) throws {
@@ -161,6 +172,8 @@ enum HerdrConfigFile {
         try FileManager.default.createDirectory(at: target.deletingLastPathComponent(),
                                                 withIntermediateDirectories: true)
         try text.write(to: target, atomically: true, encoding: .utf8)
+        // Keyed as the next save will resolve it, now that the file exists.
+        written[(try? writeTarget(of: url))?.path ?? target.path] = text
     }
 
     /// Saves a validated config and asks the running session to reload it. Returns what to
@@ -260,7 +273,8 @@ struct HerdrConfigIssue: Equatable, Sendable {
     /// `text` is the configuration that was checked, to find what a line number refers to.
     init(output: String, text: String, isRejection: Bool = false) {
         isUneditable = false
-        details = output.trimmingCharacters(in: .whitespacesAndNewlines)
+        let details = output.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.details = details
         // Over SSH, other messages can precede Herdr's own.
         let marker = details.range(of: "config: issues found")
         self.isRejection = isRejection || marker != nil
@@ -528,7 +542,7 @@ struct HerdrTomlOutline {
                 let isArray = scalar(at: index + 1) == "["
                 let headerLine = line
                 index += isArray ? 2 : 1
-                if let path = key() {
+                if let path = dottedKey() {
                     let table = Table(path: path, line: headerLine, isArray: isArray)
                     tables.append(table)
                     header = table
@@ -589,7 +603,7 @@ struct HerdrTomlOutline {
     }
 
     /// A bare, quoted or dotted key.
-    private mutating func key() -> [String]? {
+    private mutating func dottedKey() -> [String]? {
         var parts: [String] = []
         while true {
             skipSpaces()
@@ -616,7 +630,7 @@ struct HerdrTomlOutline {
 
     private mutating func assignment(in prefix: [String], headerDepth: Int, inArray: Bool, inline: Bool) {
         let startLine = line
-        guard let key = key(), next == "=" else { return }
+        guard let key = dottedKey(), next == "=" else { return }
         advance()
         skipSpaces()
         let start = index
@@ -629,7 +643,7 @@ struct HerdrTomlOutline {
 
     /// Moves past a value, recording the keys of an inline table at `path`.
     private mutating func skipValue(path: [String], headerDepth: Int, inArray: Bool) {
-        switch next {
+        switch next ?? "\n" {
         case "\"", "'":
             skipString()
         case "[", "{":
