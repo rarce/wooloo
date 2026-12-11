@@ -147,8 +147,12 @@ extension CoreSessionBackend {
                         "CREW_HC_SPACE=" + manifest.crew, "/bin/sh", "-c", script, "crew-up",
                         executable.path, manifest.root]
             let tab = HerdrAppStructure.newTabID()
-            let labels = [CoreStructure.spaceLabel: space, "wooloo.crew.up": manifest.crew,
-                          HerdrAppStructure.spaceLabel: space, HerdrAppStructure.tabLabel: tab]
+            var labels = [CoreStructure.spaceLabel: space, "wooloo.crew.up": manifest.crew]
+            // Unfiled is wooloo's alone: labelled for the app, it would make a Space of it.
+            if space != CoreStructure.unfiledID {
+                labels[HerdrAppStructure.spaceLabel] = space
+                labels[HerdrAppStructure.tabLabel] = tab
+            }
             let params: [String: Any] = ["argv": args, "name": "up-" + manifest.crew, "cwd": manifest.root,
                                          "labels": labels, "no_parent": true]
             let address = try connection.call("terminal.run", params, as: CoreTerminal.self).address

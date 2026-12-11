@@ -571,10 +571,11 @@ final class HerdrStoreCoreTests: XCTestCase {
         // A dragged split moves at once and is written to the document once it rests.
         store.setSplitRatio(path: [], ratio: 0.25)
         await waitUntil("moved split") { (store.surface?.paneRects["t1"]?.width ?? 0) < left.width }
+        // Unfiled's arrangement is wooloo's alone, so it is not in the app's document.
         await waitUntil("written ratio") {
             self.core.lock.withLock {
-                HerdrAppStructure.spaces(in: self.core.documents[HerdrAppStructure.documentName]?.value ?? nil,
-                                         live: ["t1", "t2"], idPrefix: "").first?.tabs.first?.root
+                CoreStructure.decodeUnfiled(self.core.documents[CoreStructure.sharedMetadataDocumentName]?.value ?? nil)
+                    .tabs.first?.root
             } == .split(.right, ratio: 0.25, first: .terminal("t1"), second: .terminal("t2"))
         }
     }

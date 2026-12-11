@@ -57,9 +57,10 @@ Herdr's [official mobile app](https://herdr.dev/mobile/) already connects direct
 herdr-core keeps terminals, not layout. By default, wooloo shares Spaces, tabs and splits with the official Herdr app through the core's `herdr-app` document (and keeps wooloo-only metadata such as Git worktree associations and Crew ownership in `wooloo-shared`). A change to the arrangement is only written if no one else changed it since it was read; when they did, wooloo reads it again and applies the change on top.
 
 - **Separate wooloo Spaces (Advanced):** in **Settings → Appearance → Advanced**, you can switch **herdr-core Spaces** to **Separate wooloo Spaces**, which stores wooloo's arrangement in its own `wooloo` document and reads `herdr-app` read-only.
-- **Terminals no tab holds,** such as ones started from `hc run` or before a client files them, appear:
-  - in the Space their labels name;
-  - otherwise in an **Unfiled** Space (kept out of `herdr-app` while untouched).
+- **Terminals no tab holds,** such as ones started from `hc run` or before a client files them:
+  - with shared Spaces, one labelled `herdr.space` (and `herdr.tab`) is adopted as the official app adopts it: the Space and tab are made if needed, and a second terminal for the same tab splits it. wooloo saves this, and keeps the terminal, on its next change;
+  - otherwise it appears in the Space its `wooloo.space` label names, or in an **Unfiled** Space. Unfiled is wooloo's alone: its arrangement is kept in `wooloo-shared`, never in `herdr-app`.
+- **Closing and hidden panes (shared Spaces):** a pane the app marks as not closable stays open, and a pane the app hides is not shown unless an agent runs in it. Closing a tab or Space also ends its hidden terminals.
 - **Unread and pinned agents** use the labels every Herdr client shares, so marking an agent read, unread or pinned shows in the official app too.
 - **Zoom** belongs to each window.
 
