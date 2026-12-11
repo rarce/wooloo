@@ -204,6 +204,11 @@ final class HerdrStoreCoreTests: XCTestCase {
         store.updateTerminalHost(theme: theme, focused: false)
         store.updateTerminalHost(theme: theme, focused: true)
         await waitUntil("authoritative attach") { core.callsTo("terminal.attach").count == 4 }
+        // The fake counts the attach when it reads the request. The old stream takes input
+        // until the new one is installed, and is closed then.
+        await waitUntil("fresh stream installed") {
+            server.recordedFrames().contains { $0.channel == current && $0.kind == .close }
+        }
         store.sendText("fresh", to: "t1")
         await waitUntil("input on fresh stream") {
             server.recordedFrames().contains { $0.channel != current && $0.kind == .data && $0.payload == Data("fresh".utf8) }
@@ -917,7 +922,9 @@ final class HerdrStoreCoreTests: XCTestCase {
         }
         store.resizeSurface(cols: 450, rows: 360, cellWidth: 8, cellHeight: 16)
         await startTerminal()
-        let (server, original) = try XCTUnwrap(attachedServer())
+        let (server, _) = try XCTUnwrap(attachedServer())
+        // On a busy machine the replacement is attached by now: the original is the first.
+        let original = try XCTUnwrap(core.lock.withLock { server.attachChannels.first })
         store.sendPaste("safe", to: "t1")
         await waitUntil("history zero replacement") { core.callsTo("terminal.attach").contains { $0.params["history"] as? Int == 0 } }
         await waitUntil("paste on replacement") { server.recordedFrames().contains { $0.kind == .data } }

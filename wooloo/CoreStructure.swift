@@ -1274,7 +1274,9 @@ enum HerdrAppStructure {
     /// `document` with the live terminals the app's labels place put where the app would put
     /// them (its `adopt_layout`): in the labelled Space, made if need be, and in the labelled
     /// tab, beside its last pane, or else in a new tab. Ids come from the terminal's address
-    /// and terminals are taken in address order, so every client writes the same document.
+    /// and terminals are taken in address order, so clients write the same document. The
+    /// exception is a labelled tab id that is taken but cannot be split here, such as one with
+    /// no pane: the new tab gets an `adopt:tb:` id, where the app would repeat the taken one.
     static func adopting(_ document: Any?, terminals records: [CoreTerminal],
                          excluding: Set<String> = []) -> (document: Any?, adopted: [String]) {
         guard isReadable(document) else { return (document, []) }

@@ -183,6 +183,7 @@ final class CoreSessionBackend: SessionBackend, @unchecked Sendable {
                 let appNeedsWrite = (current.document as? NSDictionary)?.isEqual(to: written.app) != true
                 if !metaNeedsWrite && !appNeedsWrite { return (result, renamed) }
                 do {
+                    try Self.prepareRecords(for: structure, changedFrom: current, on: connection)
                     if metaNeedsWrite {
                         _ = try connection.call("doc.set", ["name": CoreStructure.sharedMetadataDocumentName,
                                                             "value": written.metadata, "version": current.metadataVersion],
@@ -193,7 +194,7 @@ final class CoreSessionBackend: SessionBackend, @unchecked Sendable {
                                                             "value": written.app, "version": current.version],
                                                 as: DocVersion.self)
                     }
-                    updateRecords(for: structure, changedFrom: current, on: connection)
+                    try Self.labelMoved(structure, changedFrom: current, on: connection)
                     return (result, renamed)
                 } catch CoreProtocolError.remote(kind: "conflict", _) {
                     continue
@@ -224,17 +225,43 @@ final class CoreSessionBackend: SessionBackend, @unchecked Sendable {
         throw CoreProtocolError.remote(kind: "conflict", message: "Another client kept changing the layout. Try again.")
     }
 
-    /// Brings the terminals' records up to date with a layout just written, as the app does:
-    /// adopted ones are kept, and moved ones are labelled with where they are now, which for
-    /// Unfiled is nowhere, or the app would adopt them back. The layout is saved either way, so
-    /// failures are left alone. A crew's labels say whose it is, so they stay.
-    private func updateRecords(for structure: CoreStructure, changedFrom before: Arrangement,
-                               on connection: CoreConnection) {
-        let records = Dictionary(before.terminals.map { ($0.address, $0) }, uniquingKeysWith: { first, _ in first })
+    /// What the records need before the layout is written, as the app does it: adopted
+    /// terminals are kept, and those leaving for Unfiled lose their place labels, or they would
+    /// be adopted back. Until the write lands the document still holds their panes. A failure
+    /// stops the write.
+    private static func prepareRecords(for structure: CoreStructure, changedFrom before: Arrangement,
+                                       on connection: CoreConnection) throws {
         let placed = structure.terminals
-        for address in before.adopted where placed.contains(address) && records[address]?.keep != true {
-            _ = try? connection.call("terminal.keep", ["terminal": address, "keep": true], as: TerminalCommandReply.self)
+        let kept = Set(before.terminals.filter { $0.keep == true }.map(\.address))
+        for address in before.adopted where placed.contains(address) && !kept.contains(address) {
+            try writeRecord("terminal.keep", ["terminal": address, "keep": true], on: connection)
         }
+        for change in relabels(structure, changedFrom: before) where change.unfiled {
+            try writeRecord("terminal.label", ["terminal": change.terminal, "labels": change.labels], on: connection)
+        }
+    }
+
+    /// Labels the other terminals a written layout moved with where they are now.
+    private static func labelMoved(_ structure: CoreStructure, changedFrom before: Arrangement,
+                                   on connection: CoreConnection) throws {
+        var failure: Error?
+        for change in relabels(structure, changedFrom: before) where !change.unfiled {
+            do {
+                try writeRecord("terminal.label", ["terminal": change.terminal, "labels": change.labels], on: connection)
+            } catch {
+                failure = failure ?? error
+            }
+        }
+        if let failure {
+            throw WorkspaceFileError.message(
+                "The layout was saved, but a terminal couldn’t be labelled with its new place: \(failure.localizedDescription)")
+        }
+    }
+
+    /// The place labels a change of the layout makes stale, with their new values: empty for a
+    /// terminal now in Unfiled. A crew's labels say whose it is, so they stay.
+    private static func relabels(_ structure: CoreStructure, changedFrom before: Arrangement)
+        -> [(terminal: String, unfiled: Bool, labels: [String: String])] {
         func places(_ structure: CoreStructure) -> [String: [String]] {
             var result: [String: [String]] = [:]
             for space in structure.spaces {
@@ -247,14 +274,22 @@ final class CoreSessionBackend: SessionBackend, @unchecked Sendable {
             return result
         }
         let old = places(before.structure)
-        for (address, place) in places(structure).sorted(by: { $0.key < $1.key }) where old[address] != place {
-            guard let record = records[address],
-                  record.state == "live", !address.contains("/"), record.labels["crew.core"] == nil,
+        let records = Dictionary(before.terminals.map { ($0.address, $0) }, uniquingKeysWith: { first, _ in first })
+        return places(structure).sorted { $0.key < $1.key }.compactMap { address, place in
+            guard old[address] != place, let record = records[address], record.state == "live",
+                  !address.contains("/"), record.labels["crew.core"] == nil,
                   record.labels[HerdrAppStructure.spaceLabel] ?? "" != place[0]
-                    || record.labels[HerdrAppStructure.tabLabel] ?? "" != place[1] else { continue }
-            let labels = [HerdrAppStructure.spaceLabel: place[0], HerdrAppStructure.tabLabel: place[1]]
-            _ = try? connection.call("terminal.label", ["terminal": address, "labels": labels], as: TerminalCommandReply.self)
+                    || record.labels[HerdrAppStructure.tabLabel] ?? "" != place[1] else { return nil }
+            return (address, place[0].isEmpty,
+                    [HerdrAppStructure.spaceLabel: place[0], HerdrAppStructure.tabLabel: place[1]])
         }
+    }
+
+    /// Writes to a terminal's record; one that has ended meanwhile has none to write.
+    private static func writeRecord(_ method: String, _ params: [String: Any], on connection: CoreConnection) throws {
+        do {
+            _ = try connection.call(method, params, as: TerminalCommandReply.self)
+        } catch CoreProtocolError.remote(kind: "not_found", _) {}
     }
 
     private func hold(_ terminals: [String]) {
