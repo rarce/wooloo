@@ -99,13 +99,9 @@ enum HerdrSettingsFooterState: Equatable {
     }
 }
 
-/// When leaving asks to discard. This Mac pages save as they change, so only unsaved Herdr host
-/// edits stop a move to them; closing also asks about a This Mac value that could not be saved.
+/// When closing asks to discard: for unsaved Herdr host edits, or a This Mac value that could not
+/// be saved. Moving between pages loses nothing, so it never asks.
 enum HerdrSettingsDiscard {
-    static func asks(entersLocalPage: Bool, hostHasChanges: Bool) -> Bool {
-        entersLocalPage && hostHasChanges
-    }
-
     static func asksOnClose(hostHasChanges: Bool, localHasChanges: Bool) -> Bool {
         hostHasChanges || localHasChanges
     }
@@ -149,6 +145,14 @@ final class HerdrSettingsModel: ObservableObject {
     private var editsText = false
     private var isApplyingEdit = false
     private var commitsAgain = false
+    /// The text field being typed in: its value is not saved until it is submitted or left.
+    var editingPath: String? {
+        didSet { submittedPath = nil }
+    }
+    /// The field Return was pressed on, while nothing more is typed in it.
+    private var submittedPath: String?
+    /// Counts refused changes, so that the same error can be scrolled to again.
+    @Published private(set) var failures = 0
     private(set) var lastLoad: Task<Void, Never>?
     /// The last save started, for tests to wait on.
     private(set) var lastSave: Task<Void, Never>?
@@ -251,6 +255,7 @@ final class HerdrSettingsModel: ObservableObject {
         isApplyingEdit = false
         edits.removeAll { $0.path == edit.path }
         edits.append(edit)
+        if submittedPath == edit.path { submittedPath = nil }
         rejections.removeAll { $0.edits.contains(edit.path) || $0.field == edit.path }
         // While a save runs, "back to the old value" is still a change to what is being written.
         if !hasChanges && !isSaving { clearPending() }
@@ -261,6 +266,7 @@ final class HerdrSettingsModel: ObservableObject {
         let issue = HerdrConfigIssue(uneditable: path, line: document.line(of: path))
         rejections.removeAll { $0.field == path }
         rejections.append(HerdrSettingsRejection(edits: [], issue: issue))
+        failures += 1
     }
 
     // MARK: Sound preview
@@ -303,6 +309,12 @@ final class HerdrSettingsModel: ObservableObject {
                 } catch { message = error.localizedDescription }
             }
         } else {
+            let url = destination.localURL
+            Task {
+                _ = try? await WorkspaceFiles.blocking(on: nil, priority: .utility) {
+                    HerdrConfigFile.removeStaleCheckCopies(beside: url)
+                }
+            }
             do { didLoad(try HerdrConfigFile.read(at: destination.localURL)) }
             catch { hasLoaded = false; message = error.localizedDescription }
         }
@@ -333,11 +345,21 @@ final class HerdrSettingsModel: ObservableObject {
 
     /// Picks up a local file written since it was read, by wooloo's other pages or an editor,
     /// keeping guided changes that still apply.
-    func refresh() {
-        guard destination.machine == nil, hasLoaded, !isBusy, conflict == nil,
-              let text = try? HerdrConfigFile.read(at: destination.localURL), text != original else { return }
-        if !hasChanges { didLoad(text) }
-        else if replayBlocker(onto: text) == nil { replay(onto: text) }
+    @discardableResult
+    func refresh() -> Task<Void, Never> {
+        guard destination.machine == nil, hasLoaded, !isBusy, conflict == nil else { return Task {} }
+        let url = destination.localURL
+        let known = original
+        return Task {
+            let read = await WorkspaceFiles.blocking(on: nil, priority: .userInitiated) {
+                Result { try HerdrConfigFile.read(at: url) }
+            }
+            // A save or another read may have happened meanwhile.
+            guard !isBusy, conflict == nil, original == known,
+                  case .success(let text) = read, text != known else { return }
+            if !hasChanges { didLoad(text) }
+            else if replayBlocker(onto: text) == nil { replay(onto: text) }
+        }
     }
 
     // MARK: Conflicts
@@ -438,13 +460,15 @@ final class HerdrSettingsModel: ObservableObject {
             return
         }
         let refused = rejections.reduce(into: Set<String>()) { $0.formUnion($1.edits) }
-        let fresh = edits.filter { !refused.contains($0.path) }
-        guard hasChanges, editsText || retrying || !fresh.isEmpty else { return }
+        let held = editingPath == submittedPath ? nil : editingPath
+        let ready = edits.filter { $0.path != held }
+        let fresh = ready.filter { !refused.contains($0.path) }
+        guard hasChanges, editsText || (retrying && !ready.isEmpty) || !fresh.isEmpty else { return }
         isSaving = true
         outcome = nil
         message = nil
         lastSave = Task {
-            await saveChanges(refused: refused)
+            await saveChanges(ready, refused: refused)
             isSaving = false
             if commitsAgain {
                 commitsAgain = false
@@ -453,14 +477,20 @@ final class HerdrSettingsModel: ObservableObject {
         }
     }
 
+    /// Return in a text field: saves it, and sends a refused value again.
+    func submit(_ path: String) {
+        submittedPath = path
+        commit(retrying: true)
+    }
+
     /// Saves what is pending and waits for it.
     func flush() async {
         commit()
         while isSaving, let task = lastSave { await task.value }
     }
 
-    private func saveChanges(refused: Set<String>) async {
-        var batch = edits
+    private func saveChanges(_ pending: [HerdrConfigEdit], refused: Set<String>) async {
+        var batch = pending
         let fresh = batch.filter { !refused.contains($0.path) }
         var text = editsText ? document.text : HerdrConfigEdit.applying(batch, to: original)
         var result = await write(text)
@@ -563,6 +593,7 @@ final class HerdrSettingsModel: ObservableObject {
         let issue = HerdrConfigIssue(output: error.localizedDescription, text: text, isRejection: rejected)
         rejections.removeAll { $0.edits.isEmpty || !$0.edits.isDisjoint(with: paths) }
         rejections.append(HerdrSettingsRejection(edits: paths, issue: issue))
+        failures += 1
     }
 
     @discardableResult

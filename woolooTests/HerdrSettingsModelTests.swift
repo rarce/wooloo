@@ -49,13 +49,18 @@ final class HerdrSettingsModelTests: XCTestCase {
     private var fileText: String { (try? String(contentsOfFile: config.path, encoding: .utf8)) ?? "" }
 
     /// Replaces Herdr with a script whose `config check` rejects configs containing "invalid".
-    private func useFakeHerdr() throws {
+    private func useFakeHerdr(checkSeconds: Double = 0) throws {
         let script = config.directory + "/bin/herdr"
         try FileManager.default.createDirectory(atPath: config.directory + "/bin", withIntermediateDirectories: true)
         try """
             #!/bin/sh
             [ "$1 $2" = "config check" ] || exit 2
-            if grep -q invalid "$HERDR_CONFIG_PATH"; then echo "error: invalid key on line 1" >&2; exit 1; fi
+            sleep \(checkSeconds)
+            if grep -q invalid "$HERDR_CONFIG_PATH"; then
+                touch '\(config.directory)/saw-invalid'
+                echo "error: invalid key on line 1" >&2
+                exit 1
+            fi
             """.write(toFile: script, atomically: true, encoding: .utf8)
         chmod(script, 0o755)
         let saved = WorkspaceFiles.herdrCandidates
@@ -374,10 +379,12 @@ final class HerdrSettingsModelTests: XCTestCase {
         let local = autosaving()
         local.setString("invalid", "ui.toast", "delivery", default: "system")
         local.commit()
-        await Task.yield()
+        XCTAssertTrue(local.isSaving)
         local.setString("off", "ui.toast", "delivery", default: "system")
         local.commit()
         await local.flush()
+        XCTAssertTrue(FileManager.default.fileExists(atPath: config.directory + "/saw-invalid"),
+                      "The first value was being checked")
         XCTAssertTrue(fileText.contains("delivery = \"off\""))
         XCTAssertTrue(local.rejections.isEmpty)
     }
@@ -434,10 +441,86 @@ final class HerdrSettingsModelTests: XCTestCase {
         XCTAssertFalse(files.fileExists(atPath: target))
     }
 
-    func testAnotherModelsSaveIsPickedUp() throws {
+    // MARK: The field being typed in
+
+    func testAnotherControlsCommitLeavesTheFieldBeingTypedIn() async throws {
+        try useFakeHerdr()
+        let local = autosaving()
+        local.editingPath = "ui.sound.path"
+        local.setOptionalString("sounds/d", "ui.sound", "path")
+        local.setBool(true, "ui.sound", "enabled", default: true)
+        local.commit()
+        await local.flush()
+        XCTAssertTrue(fileText.contains("enabled = true"))
+        XCTAssertTrue(fileText.contains("sounds/all.mp3"), "The half-typed path is not written")
+        XCTAssertEqual(local.string("ui.sound", "path", default: ""), "sounds/d")
+
+        local.editingPath = nil
+        local.commit()
+        await local.flush()
+        XCTAssertTrue(fileText.contains("path = \"sounds/d\""))
+    }
+
+    func testReturnSavesTheFieldButNotWhatIsTypedAfterIt() async throws {
+        try useFakeHerdr()
+        let local = autosaving()
+        local.editingPath = "ui.sound.path"
+        local.setOptionalString("sounds/a.mp3", "ui.sound", "path")
+        local.submit("ui.sound.path")
+        await local.flush()
+        XCTAssertTrue(fileText.contains("path = \"sounds/a.mp3\""))
+
+        local.setOptionalString("sounds/b", "ui.sound", "path")
+        local.commit()
+        await local.flush()
+        XCTAssertTrue(fileText.contains("path = \"sounds/a.mp3\""))
+    }
+
+    // MARK: Concurrent saves and leftovers
+
+    /// This Mac and Herdr host pages can write one file at once.
+    func testConcurrentSavesToOneFileLoseNeitherChange() async throws {
+        try useFakeHerdr(checkSeconds: 0.3)
+        let url = URL(fileURLWithPath: config.path)
+        let original = Self.initial
+        async let first = WorkspaceFiles.blocking(on: nil) {
+            Result { try HerdrConfigFile.save(original + "# first\n", original: original, at: url) }
+        }
+        async let second = WorkspaceFiles.blocking(on: nil) {
+            Result { try HerdrConfigFile.save(original + "# second\n", original: original, at: url) }
+        }
+        let results = await [first, second]
+        let failures = results.compactMap { result -> Error? in
+            if case .failure(let error) = result { return error }
+            return nil
+        }
+        XCTAssertEqual(failures.count, 1)
+        XCTAssertEqual(failures.first?.localizedDescription, HerdrConfigError.changedOnDisk.localizedDescription)
+        XCTAssertTrue([original + "# first\n", original + "# second\n"].contains(fileText))
+    }
+
+    func testOnlyOldCheckCopiesAreRemoved() throws {
+        let files = FileManager.default
+        let stale = ".config.toml.check-\(UUID().uuidString)"
+        let recent = ".config.toml.check-\(UUID().uuidString)"
+        let other = ".config.toml.check-notes"
+        for name in [stale, recent, other] {
+            try Data().write(to: URL(fileURLWithPath: config.directory + "/" + name))
+        }
+        for name in [stale, other] {
+            try files.setAttributes([.modificationDate: Date(timeIntervalSinceNow: -600)],
+                                    ofItemAtPath: config.directory + "/" + name)
+        }
+        HerdrConfigFile.removeStaleCheckCopies(beside: URL(fileURLWithPath: config.path))
+        let remaining = Set(try files.contentsOfDirectory(atPath: config.directory))
+        XCTAssertFalse(remaining.contains(stale))
+        XCTAssertTrue(remaining.isSuperset(of: [recent, other, "config.toml"]))
+    }
+
+    func testAnotherModelsSaveIsPickedUp() async throws {
         let local = autosaving()
         try config.write(Self.initial + "[theme]\nname = \"nord\"\n")
-        local.refresh()
+        await local.refresh().value
         XCTAssertEqual(local.string("theme", "name", default: ""), "nord")
         XCTAssertFalse(local.hasChanges)
     }
@@ -499,10 +582,8 @@ final class HerdrSettingsModelTests: XCTestCase {
 
     // MARK: Leaving and the footer
 
-    func testOnlyUnsavedHostEditsStopAMoveToThisMacPages() {
-        XCTAssertTrue(HerdrSettingsDiscard.asks(entersLocalPage: true, hostHasChanges: true))
-        XCTAssertFalse(HerdrSettingsDiscard.asks(entersLocalPage: true, hostHasChanges: false))
-        XCTAssertFalse(HerdrSettingsDiscard.asks(entersLocalPage: false, hostHasChanges: true))
+    func testClosingAsksOnlyWhenSomethingWouldBeLost() {
+        XCTAssertTrue(HerdrSettingsDiscard.asksOnClose(hostHasChanges: true, localHasChanges: false))
         XCTAssertTrue(HerdrSettingsDiscard.asksOnClose(hostHasChanges: false, localHasChanges: true))
         XCTAssertFalse(HerdrSettingsDiscard.asksOnClose(hostHasChanges: false, localHasChanges: false))
     }

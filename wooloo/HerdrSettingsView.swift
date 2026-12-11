@@ -99,7 +99,7 @@ struct HerdrSettingsView: View {
 
     /// What the discard confirmation was asked for.
     private enum Discard: Equatable {
-        case page(Category), close, revert
+        case close, revert
     }
 
     init(socketPath: String, sessionName: String, machine: HerdrMachineProfile? = nil, showShortcuts: Bool = false,
@@ -163,7 +163,10 @@ struct HerdrSettingsView: View {
             model.refresh()
             loadHostIfNeeded()
         }
-        .onChange(of: editedField) { _, _ in localModel.commit() }
+        .onChange(of: editedField) { _, field in
+            localModel.editingPath = field
+            localModel.commit()
+        }
         // Both may edit one file: what one wrote, the other reads before its next save.
         .onReceive(NotificationCenter.default.publisher(for: .woolooLocalConfigSaved)) { _ in
             localModel.refresh()
@@ -204,7 +207,7 @@ struct HerdrSettingsView: View {
                 .padding(24)
             }
             .onAppear { scrollToRejection(proxy) }
-            .onChange(of: model.rejections) { _, _ in scrollToRejection(proxy) }
+            .onChange(of: model.failures) { _, _ in scrollToRejection(proxy) }
         }
         .id(category)
     }
@@ -345,15 +348,13 @@ struct HerdrSettingsView: View {
 
     private func selectCategory(_ item: Category) {
         endEditing()
-        if HerdrSettingsDiscard.asks(entersLocalPage: item.isLocal, hostHasChanges: hostModel.hasChanges) {
-            discarding = .page(item)
-            confirmsDiscard = true
-        } else { category = item }
+        category = item
     }
 
     /// Ends text editing, so a field hands over its value before it is saved or left.
     private func endEditing() {
         NSApp.keyWindow?.makeFirstResponder(nil)
+        localModel.editingPath = nil
     }
 
     private func close() {
@@ -370,9 +371,6 @@ struct HerdrSettingsView: View {
 
     private func performDiscard() {
         switch discarding {
-        case .page(let item):
-            hostModel.load()
-            category = item
         case .close:
             dismiss()
         case .revert:
@@ -837,7 +835,7 @@ struct HerdrSettingsView: View {
                 .foregroundStyle(theme.subtext)
                 .textSelection(.enabled)
             HerdrConfigEditor(text: configText, isEditable: model.canEditConfig,
-                              errorLine: model.rejections.first?.issue.line)
+                              errorLine: model.rejections.first?.issue.line, failures: model.failures)
                 // The editor keeps its own copy of the text: a newly read file needs a new one.
                 .id(model.revision)
                 .clipShape(RoundedRectangle(cornerRadius: 8))
@@ -997,7 +995,7 @@ private extension View {
     @MainActor
     func savesOnCommit(_ key: String, focus: FocusState<String?>.Binding, model: HerdrSettingsModel) -> some View {
         focused(focus, equals: key)
-            .onSubmit { model.commit(retrying: true) }
+            .onSubmit { model.submit(key) }
     }
 }
 
@@ -1006,8 +1004,10 @@ private extension View {
 private struct HerdrConfigEditor: View {
     @Binding var text: String
     let isEditable: Bool
-    /// The line Herdr refused: the cursor goes there, and the editor highlights it.
+    /// The line Herdr refused: the cursor goes there.
     let errorLine: Int?
+    /// Changes with each refusal, so a repeated error scrolls back to its line.
+    let failures: Int
 
     @Environment(\.woolooTheme) private var theme
     @Environment(\.woolooTypography) private var typography
@@ -1032,6 +1032,7 @@ private struct HerdrConfigEditor: View {
         )
         .onAppear { show(errorLine) }
         .onChange(of: errorLine) { _, line in show(line) }
+        .onChange(of: failures) { _, _ in show(errorLine) }
     }
 
     private func show(_ line: Int?) {

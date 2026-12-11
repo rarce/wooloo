@@ -42,6 +42,7 @@ enum HerdrConfigFile {
     /// Whether `url` is wooloo's own settings file rather than Herdr's.
     static func isWoolooOwned(_ url: URL) -> Bool { url.standardizedFileURL == woolooURL.standardizedFileURL }
 
+    @available(*, noasync, message: "Blocks its thread: call it inside BlockingWork.run")
     static func read(at url: URL) throws -> String {
         guard FileManager.default.fileExists(atPath: url.path) else { return "" }
         return try String(contentsOf: url, encoding: .utf8)
@@ -73,6 +74,25 @@ enum HerdrConfigFile {
         guard process.terminationStatus == 0 else {
             let message = String(data: data, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines)
             throw HerdrConfigError.validation(message?.isEmpty == false ? message! : "Herdr rejected config.toml")
+        }
+    }
+
+    /// Removes the check copies a crash left beside config.toml. Recent ones are left alone, in
+    /// case another process is checking.
+    @available(*, noasync, message: "Blocks its thread: call it inside BlockingWork.run")
+    static func removeStaleCheckCopies(beside url: URL) {
+        saveLock.lock()
+        defer { saveLock.unlock() }
+        let files = FileManager.default
+        let directory = url.deletingLastPathComponent()
+        let prefix = ".\(url.lastPathComponent).check-"
+        for name in (try? files.contentsOfDirectory(atPath: directory.path)) ?? []
+        where name.hasPrefix(prefix) && UUID(uuidString: String(name.dropFirst(prefix.count))) != nil {
+            let path = directory.appendingPathComponent(name).path
+            if let modified = (try? files.attributesOfItem(atPath: path))?[.modificationDate] as? Date,
+               Date().timeIntervalSince(modified) > 60 {
+                try? files.removeItem(atPath: path)
+            }
         }
     }
 
@@ -121,8 +141,14 @@ enum HerdrConfigFile {
         return url
     }
 
+    /// One save at a time: two could otherwise both pass the outside-edit check while Herdr
+    /// validates, and the later write would silently drop the earlier change.
+    private static let saveLock = NSLock()
+
     @available(*, noasync, message: "Blocks its thread: call it inside BlockingWork.run")
     static func save(_ text: String, original: String, at url: URL) throws {
+        saveLock.lock()
+        defer { saveLock.unlock() }
         let target = try writeTarget(of: url)
         guard try read(at: target) == original else { throw HerdrConfigError.changedOnDisk }
         // wooloo's own copy has no Herdr to check it; the settings screens write known keys.
