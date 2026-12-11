@@ -1,3 +1,4 @@
+import os
 import XCTest
 @testable import wooloo
 
@@ -985,6 +986,40 @@ final class CoreConnectionTests: XCTestCase {
         }
         XCTAssertEqual(core.callsTo("terminal.kill").compactMap { $0.params["terminal"] as? String }, ["t3"])
         XCTAssertTrue(core.callsTo("doc.set").isEmpty)
+    }
+
+    @MainActor
+    func testARefusedDividerDragSaysWhyAndShowsTheStoredRatioAgain() async throws {
+        let core = FakeCore()
+        core.terminals = [CoreTerminal(address: "t1", cwd: "/src/a"), CoreTerminal(address: "t2", cwd: "/src/a")]
+        core.documents[HerdrAppStructure.documentName] =
+            (sharedLayout([["id": "p1", "type": "block", "content": ["terminal": "t1"]],
+                           ["id": "p2", "type": "block", "content": ["terminal": "t2"], "size": ["px": 320]]]), 1)
+        let presentation = CoreTerminalPresentation(backend: backend(core, layoutStore: .shared))
+        let positions = OSAllocatedUnfairLock(initialState: [Int]())
+        let errors = OSAllocatedUnfairLock(initialState: [String]())
+        presentation.onLayoutError = { message in errors.withLock { $0.append(message) } }
+        presentation.updateHost(theme: WoolooTheme.named(WoolooTheme.fallbackID)!, focused: false)
+        presentation.focus(tabID: "tb1")
+        let worker = Task.detached {
+            try presentation.run(cols: 80, rows: 24, cellWidth: 8, cellHeight: 16, onReady: {}, onSurface: { surface in
+                if let split = surface.splits.first { positions.withLock { $0.append(split.pos) } }
+            }, onAgents: nil, onClipboard: nil)
+        }
+        defer { presentation.cancel() }
+        for _ in 0..<500 where positions.withLock({ $0.isEmpty }) { try await Task.sleep(for: .milliseconds(10)) }
+        let stored = try XCTUnwrap(positions.withLock { $0.last })
+
+        XCTAssertTrue(presentation.setSplitRatio(tabID: "tb1", path: [], ratio: 0.2))
+        for _ in 0..<500 where errors.withLock({ $0.isEmpty }) || positions.withLock({ $0.last != stored }) {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertEqual(errors.withLock { $0 }, [CoreLayoutRefusal.fixedSize.localizedDescription])
+        XCTAssertTrue(positions.withLock { $0.contains { $0 != stored } }, "The drag was shown")
+        XCTAssertEqual(positions.withLock { $0.last }, stored)
+        XCTAssertTrue(core.callsTo("doc.set").isEmpty)
+        presentation.cancel()
+        try await worker.value
     }
 
     func testHerdrCoreLayoutStoreSettingDefaultsToSharedAndPersistsChoice() {

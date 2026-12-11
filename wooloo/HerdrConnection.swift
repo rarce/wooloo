@@ -1023,6 +1023,14 @@ final class HerdrStore: ObservableObject {
             guard let store = self else { return }
             while !Task.isCancelled {
                 let stream = provider.makePresentation(timeouts: endpointTimeouts)
+                if let core = stream as? CoreTerminalPresentation {
+                    core.onLayoutError = { [weak store, weak core] message in
+                        Task { @MainActor [weak store, weak core] in
+                            guard let store, let core, store.surfaceStream === core else { return }
+                            store.reportFailure("resize the pane", message)
+                        }
+                    }
+                }
                 let mailbox = HerdrSurfaceMailbox()
                 let size = await MainActor.run { () -> (Int, Int, Int, Int)? in
                     guard store.generation == currentGeneration, store.presentationEpoch == epoch else { return nil }
