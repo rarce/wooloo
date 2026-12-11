@@ -619,6 +619,8 @@ final class WorkspaceExplorerModelTests: XCTestCase {
         XCTAssertEqual(WorkspaceExplorerFailure.title("Move", ["notes.md"], " to the Trash"),
                        "Couldn't Move “notes.md” to the Trash")
         XCTAssertEqual(WorkspaceExplorerFailure.title("Stage", [""]), "Couldn't Stage All Changes")
+        XCTAssertEqual(WorkspaceExplorerFailure.title("Discard Changes to", ["a", "b", "c"]),
+                       "Couldn't Discard Changes to 3 Items")
     }
 
     func testAFailedOperationTitlesItsAlert() async {

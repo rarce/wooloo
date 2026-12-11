@@ -69,6 +69,8 @@ struct WorkspaceGitBar: View {
                 branchPicker(status)
                 Spacer(minLength: 6)
                 syncButton(status)
+            } else if let error = model.loadError {
+                loadFailure(error)
             } else {
                 Spacer()
             }
@@ -76,6 +78,26 @@ struct WorkspaceGitBar: View {
         .font(.system(size: typography.body))
         .padding(.horizontal, 9)
         .frame(height: typography.metric(32))
+        .background(model.loadError == nil ? Color.clear : theme.warning.opacity(0.12))
+    }
+
+    /// `DocumentBanner` on one line, as tall as the bar; the error itself is its tooltip.
+    private func loadFailure(_ error: String) -> some View {
+        let message = "Couldn't read Git status"
+        return HStack(spacing: 8) {
+            Image(systemName: "exclamationmark.triangle.fill")
+                .foregroundStyle(theme.warning)
+                .accessibilityHidden(true)
+            Text(message)
+                .lineLimit(1)
+                .help(error)
+                .accessibilityHint(error)
+            Spacer(minLength: 0)
+            Button("Try Again") { model.retryLoad() }
+                .controlSize(.small)
+                .fixedSize()
+        }
+        .onAppear { AccessibilityNotification.Announcement(message + ". " + error).post() }
     }
 
     // MARK: Commit
@@ -129,10 +151,12 @@ struct WorkspaceGitBar: View {
                                                     : "arrow.up.left.and.arrow.down.right")
                         .font(.system(size: typography.secondary))
                         .foregroundStyle(.secondary)
-                        .frame(width: 18, height: typography.metric(18))
+                        .frame(width: 22, height: max(22, typography.metric(18)))
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+                // The larger target reaches past the corner, so the glyph stays in place.
+                .offset(x: 2, y: (typography.metric(18) - max(22, typography.metric(18))) / 2)
                 .help(expandsEditor ? "Shrink message editor" : "Expand message editor")
                 .accessibilityLabel(expandsEditor ? "Shrink Message Editor" : "Expand Message Editor")
             }
@@ -473,6 +497,8 @@ struct WorkspaceSyncPlan {
 final class WorkspaceGitBarModel: ObservableObject {
     @Published private(set) var status: WorkspaceBranchStatus?
     @Published private(set) var repository: WorkspaceRepositoryListing?
+    /// Why the status could not be read; nil once it is.
+    @Published private(set) var loadError: String?
     /// The running operation's label, such as "Committing…".
     @Published private(set) var running: String?
     @Published var message = ""
@@ -552,6 +578,7 @@ final class WorkspaceGitBarModel: ObservableObject {
             loadGeneration += 1
             loadedLocationIdentity = nil
             pendingSyncStrategy = nil
+            loadError = nil
             message = ""
         }
         self.location = location
@@ -574,9 +601,25 @@ final class WorkspaceGitBarModel: ObservableObject {
         case .success(let (status, repository)):
             self.status = status
             self.repository = repository
-        case .failure:
+            loadError = nil
+        case .failure(let failure):
             status = nil
             repository = nil
+            loadError = failure.localizedDescription
+        }
+    }
+
+    /// Reads the status again after a failed read. The error goes first, so the retry shows.
+    @discardableResult
+    func retryLoad() -> Task<Void, Never>? {
+        guard let location, loadError != nil else { return nil }
+        loadError = nil
+        // As on an explicit refresh, nothing read a moment ago stands in for a new read.
+        WorkspaceFiles.forgetRecentResults(at: location)
+        return Task {
+            // Not if another Space was chosen in the meantime.
+            guard self.location?.identity == location.identity else { return }
+            await load(location)
         }
     }
 

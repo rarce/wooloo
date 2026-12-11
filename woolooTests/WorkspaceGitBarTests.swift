@@ -179,6 +179,32 @@ final class WorkspaceGitBarModelTests: XCTestCase {
         XCTAssertFalse(model.canCommit(WorkspaceCommitPlan(changes: [])))
     }
 
+    func testAFailedLoadSaysWhyAndCanBeTriedAgain() async throws {
+        XCTAssertNil(model.loadError)
+        XCTAssertNil(model.retryLoad(), "Nothing has failed")
+        try sandbox.write(["plain/x.txt": "x\n"], in: ".")
+        let plain = sandbox.location("plain")
+        await model.load(plain)
+        XCTAssertNil(model.status)
+        XCTAssertNotNil(model.loadError)
+
+        let again = model.retryLoad()
+        XCTAssertNil(model.loadError, "The retry shows")
+        await again?.value
+        XCTAssertNotNil(model.loadError, "It failed again")
+
+        try sandbox.sh("git init -q -b main", in: "plain")
+        try sandbox.configure("plain")
+        try sandbox.sh("git add -A && git commit -q -m Initial", in: "plain")
+        await model.retryLoad()?.value
+        XCTAssertNil(model.loadError)
+        XCTAssertEqual(model.status?.branch, "main")
+
+        await model.load(plain)
+        model.select(repo)
+        XCTAssertNil(model.loadError, "Another Space has not failed")
+    }
+
     func testCancelledDebounceDoesNotLoadGitBar() async throws {
         let unloaded = WorkspaceGitBarModel()
         let task = Task { await unloaded.load(repo) }

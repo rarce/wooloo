@@ -149,7 +149,7 @@ struct WorkspaceBrowserView: View {
             get: { model.operationError != nil }, set: { if !$0 { model.operationError = nil } }
         )) {
             if let retry = model.pendingTransferRetry, retry.location == location {
-                Button("Retry remaining items") { model.retryTransfer(retry) }
+                Button("Retry Remaining Items") { model.retryTransfer(retry) }
             }
             Button("OK", role: .cancel) { model.operationError = nil }
         } message: {
@@ -409,14 +409,15 @@ struct WorkspaceBrowserView: View {
                      : target.isDirectory ? "The folder and everything in it are deleted permanently."
                      : "The file is deleted permanently.")
             } else {
-                Text("You can restore it from the Trash.")
+                Text(target.paths.count > 1 ? "You can restore them from the Trash." : "You can restore it from the Trash.")
             }
         }
         .confirmationDialog(pendingDiscard.map { "Discard changes to \($0.name)?" } ?? "",
                             isPresented: Binding(get: { pendingDiscard != nil }, set: { if !$0 { pendingDiscard = nil } }),
                             presenting: pendingDiscard) { target in
             Button("Discard Changes", role: .destructive) {
-                model.runOperation(target.location, title: "Couldn't Discard Changes to \(target.name)") {
+                model.runOperation(target.location,
+                                   title: WorkspaceExplorerFailure.title("Discard Changes to", target.paths)) {
                     for change in target.changes { try WorkspaceFiles.discard(change, at: target.location) }
                 }
             }
@@ -842,7 +843,7 @@ struct WorkspaceBrowserView: View {
             .disabled(!changes.contains { $0.indexStatus != " " && $0.indexStatus != "?" })
             if model.showsChanges {
                 Button("Discard Changes…", systemImage: "arrow.uturn.backward", role: .destructive) {
-                    pendingDiscard = PendingDiscard(location: location, name: "\(paths.count) items", changes: changes)
+                    pendingDiscard = PendingDiscard(location: location, name: "\(paths.count) items", paths: paths, changes: changes)
                 }
             }
         }
@@ -948,7 +949,7 @@ struct WorkspaceBrowserView: View {
             ? (model.listing?.changes ?? []).filter { $0.path.hasPrefix(node.path + "/") }
             : change.map { [$0] } ?? []
         Button("Discard Changes…", systemImage: "arrow.uturn.backward", role: .destructive) {
-            pendingDiscard = PendingDiscard(location: location, name: "“\(node.displayName)”", changes: changes)
+            pendingDiscard = PendingDiscard(location: location, name: "“\(node.displayName)”", paths: [node.path], changes: changes)
         }
         .disabled(changes.isEmpty)
         if let change, !node.isDirectory {
@@ -1163,6 +1164,8 @@ struct WorkspaceChangeCountLabel: View {
 private struct PendingDiscard {
     let location: WorkspaceFileLocation
     let name: String
+    /// The rows chosen, which title the alert if discarding fails.
+    let paths: [String]
     let changes: [WorkspaceFileChange]
 }
 
