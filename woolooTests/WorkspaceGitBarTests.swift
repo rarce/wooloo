@@ -38,6 +38,29 @@ final class WorkspaceGitBarPlanTests: XCTestCase {
         XCTAssertTrue(one.isAvailable(.tracked, typed: ""), "The suggestion stands in for a message")
     }
 
+    func testADisabledCommitSaysWhy() {
+        XCTAssertEqual(WorkspaceCommitPlan(changes: []).disabledReason(typed: "Fix"), "No changes to commit")
+        let untracked = WorkspaceCommitPlan(changes: [change("new.txt", "?", "?")])
+        XCTAssertEqual(untracked.disabledReason(typed: "Fix"), "Stage changes to commit")
+        let two = WorkspaceCommitPlan(changes: [change("a", " ", "M"), change("b", " ", "M")])
+        XCTAssertEqual(two.disabledReason(typed: " \n"), "Write a commit message")
+        XCTAssertNil(two.disabledReason(typed: "Fix"))
+        let one = WorkspaceCommitPlan(changes: [change("a", " ", "M")])
+        XCTAssertNil(one.disabledReason(typed: ""), "The suggestion stands in for a message")
+    }
+
+    func testSyncFailuresNameTheAction() {
+        XCTAssertEqual(WorkspaceGitSync.pull.failureTitle, "Couldn't Pull")
+        XCTAssertEqual(WorkspaceGitSync.forcePush.failureTitle, "Couldn't Force Push")
+        XCTAssertEqual(WorkspaceGitSync.publish(remote: "origin", branch: "topic").failureTitle, "Couldn't Publish “topic”")
+    }
+
+    @MainActor
+    func testTheWorktreePickerDoesNotRepeatTheRootRowsName() {
+        XCTAssertNil(WorkspaceGitBarModel.pickerTitle(worktree: "repo", root: "/code/repo"))
+        XCTAssertEqual(WorkspaceGitBarModel.pickerTitle(worktree: "repo", root: "/code/repo/docs"), "repo")
+    }
+
     func testMessageFallsBackToTheSuggestionExceptForAmend() {
         let plan = WorkspaceCommitPlan(changes: [change("a.txt", " ", "M")])
         XCTAssertEqual(plan.message(for: .tracked, typed: "  Fix it \n"), "Fix it")

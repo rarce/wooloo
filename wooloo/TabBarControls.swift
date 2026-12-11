@@ -429,6 +429,8 @@ struct PanelTab: Identifiable, Equatable {
     let icon: String
     var count: Int? = nil
     var displayTitle: String { title + (count.map { " (\($0.formatted()))" } ?? "") }
+    /// "Changes 4", for a strip with no room for parentheses.
+    var shortTitle: String { title + (count.map { " \($0.formatted())" } ?? "") }
 
     static let explorer = [
         PanelTab(id: "files", title: "Files", icon: "doc.text"),
@@ -453,10 +455,35 @@ struct PanelTabStrip: View {
     @Binding var selection: String
 
     var prefersTitles = false
+    /// Explorer's: titles keep their text, without icons, wherever they fit; when they do not,
+    /// every tab is an icon. Either way no width depends on which tab is selected.
+    var keepsTitles = false
 
-    private func width(_ tab: PanelTab) -> CGFloat {
+    private func title(_ tab: PanelTab) -> String { keepsTitles ? tab.shortTitle : tab.displayTitle }
+
+    /// Measured in the selected tab's weight, so selecting one never makes it wider.
+    private func textWidth(_ tab: PanelTab) -> CGFloat {
         let font = NSFont.systemFont(ofSize: typography.secondary, weight: .semibold)
-        return ceil((tab.displayTitle as NSString).size(withAttributes: [.font: font]).width) + 38
+        return ceil((title(tab) as NSString).size(withAttributes: [.font: font]).width)
+    }
+
+    private func width(_ tab: PanelTab) -> CGFloat { textWidth(tab) + 38 }
+
+    /// The room around each title when the strip shows text alone, or nil when it does not:
+    /// every tab fits with its icon, or not even the titles fit.
+    func titlePadding(in width: CGFloat) -> CGFloat? {
+        guard prefersTitles || keepsTitles, !tabs.isEmpty,
+              tabs.reduce(0, { $0 + self.width($1) }) > width else { return nil }
+        let count = CGFloat(tabs.count)
+        let room = ((width - tabs.reduce(0, { $0 + textWidth($1) })) / count).rounded(.down)
+        // Explorer's titles close up before they give way to icons.
+        return room >= (keepsTitles ? 8 : 14) ? min(room, 14) : nil
+    }
+
+    /// Whether every tab, the selected one too, is only its icon and count.
+    func showsOnlyIcons(in width: CGFloat) -> Bool {
+        keepsTitles && tabs.reduce(0, { $0 + self.width($1) }) > width && titlePadding(in: width) == nil
+            && tabs.reduce(0, { $0 + compactWidth($1) }) <= width
     }
 
     /// An unselected tab shown as its icon, and its count, when the titles do not all fit.
@@ -490,13 +517,14 @@ struct PanelTabStrip: View {
 
     var body: some View {
         GeometryReader { geometry in
-            let titleOnly = prefersTitles && tabs.reduce(0, { $0 + width($1) }) > geometry.size.width
-                && tabs.reduce(0, { $0 + width($1) - 24 }) <= geometry.size.width
-            let visible = titleOnly ? tabs : visibleTabs(in: geometry.size.width)
-            let compact = !titleOnly && isCompact(in: geometry.size.width)
+            let room = titlePadding(in: geometry.size.width)
+            let allIcons = showsOnlyIcons(in: geometry.size.width)
+            let visible = room != nil || allIcons ? tabs : visibleTabs(in: geometry.size.width)
+            let compact = room == nil && isCompact(in: geometry.size.width)
             HStack(spacing: 0) {
                 ForEach(visible) { tab in
-                    let iconOnly = compact && selection != tab.id
+                    let iconOnly = allIcons || (compact && selection != tab.id)
+                    let tabWidth: CGFloat = iconOnly ? compactWidth(tab) : room.map { textWidth(tab) + $0 } ?? width(tab)
                     Button { selection = tab.id } label: {
                         Group {
                             if iconOnly {
@@ -506,15 +534,15 @@ struct PanelTabStrip: View {
                                         Text(count.formatted()).font(.system(size: typography.caption)).monospacedDigit()
                                     }
                                 }
-                            } else if titleOnly {
-                                Text(tab.displayTitle)
+                            } else if room != nil {
+                                Text(title(tab)).lineLimit(1)
                             } else {
-                                Label(tab.displayTitle, systemImage: tab.icon)
+                                Label(title(tab), systemImage: tab.icon)
                             }
                         }
                             .font(.system(size: typography.secondary, weight: selection == tab.id ? .semibold : .regular))
                             .foregroundStyle(selection == tab.id ? Color.primary : .secondary)
-                            .frame(width: iconOnly ? compactWidth(tab) : width(tab) - (titleOnly ? 24 : 0), height: typography.metric(32))
+                            .frame(width: tabWidth, height: typography.metric(32))
                             .background(selection == tab.id ? theme.barBackground : .clear)
                             .overlay(alignment: .bottom) {
                                 if selection == tab.id { theme.accent.frame(height: 1) }

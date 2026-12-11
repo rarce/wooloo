@@ -13,7 +13,8 @@ struct WorkspaceGitBar: View {
     let onChange: () -> Void
     /// Opens a worktree checkout's Space, given the repository's main checkout.
     let onOpenWorktree: ((_ path: String, _ repository: String?) -> Void)?
-    let onError: (String) -> Void
+    /// Takes a title naming the operation that failed, and its error.
+    let onError: (_ title: String, _ message: String) -> Void
     /// The Herdr Spaces of this Mac, to tell which worktrees already have one.
     var spaces: [WoolooSpace] = []
 
@@ -83,20 +84,41 @@ struct WorkspaceGitBar: View {
         let coherent = model.canMutate(at: location.identity) && listingIdentity == location.identity
         let plan = WorkspaceCommitPlan(changes: coherent ? changes : [], locationIdentity: listingIdentity)
         let mode = plan.defaultMode
+        // A commit message is code-like text, so it and its placeholder use the code font.
         let font = typography.swiftUICodeFont
         let available = { (mode: WorkspaceCommitMode) in plan.isAvailable(mode, typed: model.message) }
+        // Until the Space's changes are known, there is no reason to give.
+        let reason = coherent ? plan.disabledReason(typed: model.message) : nil
+        let placeholder = coherent ? plan.suggestion ?? plan.disabledReason(typed: "") : nil
         return VStack(alignment: .trailing, spacing: 6) {
+            // Two lines when idle, growing with the message up to the editor's height.
             ZStack(alignment: .topLeading) {
-                TextEditor(text: $model.message)
-                    .font(font)
-                    .scrollContentBackground(.hidden)
-                    .padding(.trailing, 18)
-                if model.message.isEmpty {
-                    Text(plan.suggestion ?? "Commit message")
+                Text(verbatim: " \n ")
+                Text(model.message + " ")
+            }
+            .font(font)
+            .padding(.leading, 5)
+            .padding(.trailing, 23)
+            .padding(.bottom, 4)
+            .frame(maxWidth: .infinity, alignment: .topLeading)
+            .frame(maxHeight: 84, alignment: .topLeading)
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(height: expandsEditor ? 220 : nil, alignment: .top)
+            .hidden()
+            .overlay {
+                ZStack(alignment: .topLeading) {
+                    TextEditor(text: $model.message)
                         .font(font)
-                        .dimForeground()
-                        .padding(.leading, 5)
-                        .allowsHitTesting(false)
+                        .scrollContentBackground(.hidden)
+                        .padding(.trailing, 18)
+                    if model.message.isEmpty {
+                        Text(placeholder ?? "Commit message")
+                            .font(font)
+                            .dimForeground()
+                            .padding(.leading, 5)
+                            .padding(.trailing, 18)
+                            .allowsHitTesting(false)
+                    }
                 }
             }
             .overlay(alignment: .topTrailing) {
@@ -114,16 +136,18 @@ struct WorkspaceGitBar: View {
                 .help(expandsEditor ? "Shrink message editor" : "Expand message editor")
                 .accessibilityLabel(expandsEditor ? "Shrink Message Editor" : "Expand Message Editor")
             }
-            .frame(height: expandsEditor ? 220 : 84)
 
             splitButton(title: running ?? mode.title, icon: nil, enabled: available(mode),
-                        help: "Commit (⌘↩)", action: { model.commit(mode, plan: plan, finished: finished) }) {
+                        help: reason ?? "Commit (⌘↩)",
+                        action: { model.commit(mode, plan: plan, finished: finished("Couldn't Commit")) }) {
                 ForEach([WorkspaceCommitMode.staged, .tracked, .all], id: \.title) { item in
-                    Button(item.title) { model.commit(item, plan: plan, finished: finished) }
+                    Button(item.title) { model.commit(item, plan: plan, finished: finished("Couldn't Commit")) }
                         .disabled(!available(item))
                 }
                 Divider()
-                Button("Amend Last Commit") { model.commit(.amend, plan: plan, finished: finished) }
+                Button("Amend Last Commit") {
+                    model.commit(.amend, plan: plan, finished: finished("Couldn't Amend the Last Commit"))
+                }
             }
             .keyboardShortcut(.return, modifiers: .command)
         }
@@ -133,10 +157,12 @@ struct WorkspaceGitBar: View {
         .disabled(!coherent || running != nil)
     }
 
-    /// Reports an operation's failure, then lets the explorer refresh.
-    private func finished(_ error: String?) {
-        if let error { onError(error) }
-        onChange()
+    /// Reports an operation's failure under `title`, then lets the explorer refresh.
+    private func finished(_ title: String) -> (String?) -> Void {
+        { [onError, onChange] error in
+            if let error { onError(title, error) }
+            onChange()
+        }
     }
 
     // MARK: Pickers
@@ -149,6 +175,8 @@ struct WorkspaceGitBar: View {
         let withSpaces = WorkspaceGitBarModel.spaces(of: others, in: spaces)
         let open = withSpaces.filter { $0.space != nil }
         let closed = withSpaces.filter { $0.space == nil }.map(\.tree)
+        let name = model.currentWorktree.map(worktreeName) ?? (location.root as NSString).lastPathComponent
+        let title = WorkspaceGitBarModel.pickerTitle(worktree: name, root: location.root)
         if !others.isEmpty {
             Menu {
                 if let currentWorktree = model.currentWorktree {
@@ -183,14 +211,14 @@ struct WorkspaceGitBar: View {
                     }
                 }
             } label: {
-                pickerLabel(model.currentWorktree.map(worktreeName) ?? (location.root as NSString).lastPathComponent,
-                            icon: "folder")
+                pickerLabel(title, icon: "folder")
             }
             .menuStyle(.borderlessButton)
             .menuIndicator(.hidden)
             .fixedSize(horizontal: false, vertical: true)
             .help("Open a worktree in its Space")
-            Text("/").foregroundStyle(.tertiary)
+            .accessibilityLabel("Worktree " + name)
+            if title != nil { Text("/").foregroundStyle(.tertiary) }
         }
     }
 
@@ -227,20 +255,22 @@ struct WorkspaceGitBar: View {
             // A deleted worktree still holds its branch until pruned; there is nothing to open.
             if !tree.isPrunable { onOpenWorktree?(tree.path, model.repositoryCheckout) }
         case .branch(let branch, worktree: nil):
-            if !branch.isCurrent { model.switchBranch(branch, finished: finished) }
+            if !branch.isCurrent { model.switchBranch(branch, finished: finished("Couldn't Switch to “\(branch.name)”")) }
         case .create(let name):
-            model.createBranch(name, finished: finished)
+            model.createBranch(name, finished: finished("Couldn't Create Branch “\(name)”"))
         }
     }
 
-    private func pickerLabel(_ title: String, icon: String) -> some View {
+    private func pickerLabel(_ title: String?, icon: String) -> some View {
         HStack(spacing: 5) {
             Image(systemName: icon)
                 .font(.system(size: typography.secondary))
                 .foregroundStyle(.secondary)
-            Text(title)
-                .lineLimit(1)
-                .truncationMode(.middle)
+            if let title {
+                Text(title)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+            }
         }
     }
 
@@ -252,7 +282,7 @@ struct WorkspaceGitBar: View {
 
     private func perform(_ action: WorkspaceGitSync) {
         guard model.canMutate(at: location.identity) else { return }
-        model.perform(action, finished: finished)
+        model.perform(action, finished: finished(action.failureTitle))
     }
 
     private func syncButton(_ status: WorkspaceBranchStatus) -> some View {
@@ -302,6 +332,7 @@ struct WorkspaceGitBar: View {
             .buttonStyle(.plain)
             .disabled(!enabled)
             .help(help)
+            .accessibilityHint(help)
 
             Rectangle()
                 .fill(Color.primary.opacity(0.14))
@@ -364,11 +395,28 @@ struct WorkspaceCommitPlan {
         }
     }
 
+    /// Why the commit button's own action is off, or nil when it is on.
+    func disabledReason(typed: String) -> String? {
+        if isAvailable(defaultMode, typed: typed) { return nil }
+        if changes.isEmpty { return "No changes to commit" }
+        // Only untracked files: nothing is committed until some are staged.
+        if staged.isEmpty && tracked.isEmpty { return "Stage changes to commit" }
+        return "Write a commit message"
+    }
+
     /// The typed message, or the suggestion when nothing was typed. An amend with no message
     /// keeps the last commit's.
     func message(for mode: WorkspaceCommitMode, typed: String) -> String {
         let trimmed = typed.trimmingCharacters(in: .whitespacesAndNewlines)
         return trimmed.isEmpty && mode != .amend ? (suggestion ?? "") : trimmed
+    }
+}
+
+extension WorkspaceGitSync {
+    /// Heads the alert when the action fails.
+    var failureTitle: String {
+        if case .publish(_, let branch) = self { return "Couldn't Publish “\(branch)”" }
+        return "Couldn't \(title)"
     }
 }
 
@@ -447,6 +495,12 @@ final class WorkspaceGitBarModel: ObservableObject {
     /// Nil for a bare repository, which has none.
     var repositoryCheckout: String? {
         repository?.worktrees.first.flatMap { $0.isBare ? nil : $0.path }
+    }
+
+    /// The worktree picker's text; nil, leaving its icon, when the explorer's root row above
+    /// already shows that name.
+    static func pickerTitle(worktree: String, root: String) -> String? {
+        worktree == (root as NSString).lastPathComponent ? nil : worktree
     }
 
     /// Each worktree with the Herdr Space open on it, if any.
