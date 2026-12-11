@@ -284,6 +284,7 @@ final class HerdrStoreTests: XCTestCase {
         store.openWorktree("/r/gone", repository: "/r")
         await waitUntil("error reported") { store.actionError != nil }
         XCTAssertEqual(store.actionError, "worktree path not found")
+        XCTAssertEqual(store.failedAction, "open the worktree")
         XCTAssertEqual(store.selectedWorkspaceID, "w1")
         XCTAssertTrue(server.requests.filter { $0.method == "workspace.create" }.isEmpty)
     }
@@ -310,6 +311,7 @@ final class HerdrStoreTests: XCTestCase {
         await connect()
         store.renameWorkspace("w1", to: "x")
         await waitUntil("action error") { store.actionError == "workspace.rename is not allowed here" }
+        XCTAssertEqual(store.failedAction, "rename the Space")
         store.clearActionError()
         XCTAssertNil(store.actionError)
     }
@@ -470,6 +472,7 @@ final class HerdrStoreTests: XCTestCase {
         await waitUntil("move rejected") { !store.spaceMoveInFlight }
         XCTAssertEqual(store.snapshot?.workspaces.map(\.workspaceID), ["w1", "w2"])
         XCTAssertEqual(store.actionError, "move rejected")
+        XCTAssertEqual(store.failedAction, "move the Space")
     }
 
     func testTabMoveToExistingSpaceUsesNewTabAndReturnedIDs() async {
@@ -816,6 +819,7 @@ final class HerdrStoreTests: XCTestCase {
         state.update { $0.zoomedTabs = ["w1:t1"] }
         XCTAssertTrue(store.splitTab("w1:t2", nextTo: "w1:p1", edge: .left))
         await waitUntil("error") { store.actionError == "Herdr could not move the pane: zoomed tab" }
+        XCTAssertEqual(store.failedAction, "move the pane")
         XCTAssertFalse(server.requests.contains { $0.method == "pane.swap" })
         XCTAssertEqual(store.selectedTabID, "w1:t1")
     }
@@ -854,6 +858,7 @@ final class HerdrStoreTests: XCTestCase {
         state.update { $0.reload = ["status": "rejected", "diagnostics": ["unknown key `foo`", "line 3"]] }
         store.reloadConfig()
         await waitUntil("reload error") { store.actionError == "Herdr reload: rejected. unknown key `foo`\nline 3" }
+        XCTAssertEqual(store.failedAction, "reload the configuration")
     }
 
     /// Switching session resets the selection, remembers the name and connects to the new socket.
@@ -2065,6 +2070,38 @@ final class HerdrStoreTests: XCTestCase {
         destinations.openMachine(renamed)
         XCTAssertTrue(destinations.active === archived)
         XCTAssertEqual(destinations.active.machine?.label, "New")
+    }
+
+    func testSessionMenuReopensAClosedConnectionOnlyAfterItsChecks() async {
+        let oldSSH = WorkspaceFiles.sshExecutable
+        WorkspaceFiles.sshExecutable = "/usr/bin/false"
+        defer { WorkspaceFiles.sshExecutable = oldSSH }
+        let notifier = HerdrNotifier()
+        let destinations = HerdrDestinations(store: store, notifier: notifier)
+        destinations.start()
+        defer { destinations.stop(); notifier.reset() }
+        let catalog = HerdrConnectionCatalog(refreshesInventory: false)
+        let original = destinations.active
+        destinations.localSession("wooloo-ui-test")
+        let closed = destinations.active
+        destinations.remove(closed)
+        destinations.select(original)
+
+        let reopened = await destinations.reopen(HerdrWindowConnection(session: "wooloo-ui-test"), catalog: catalog)
+        XCTAssertNil(reopened)
+        XCTAssertTrue(destinations.active === closed)
+
+        let profile = HerdrMachineProfile(id: "gone", label: "Dev", target: "gone.invalid", session: "agents", enabled: true)
+        let owned = HerdrMachineProfile(id: WoolooHostProfiles.idPrefix + "gone", label: "Core", target: "gone.invalid",
+                                        session: "agents", enabled: true)
+        let opened = destinations.stores.count
+        for connection in [HerdrWindowConnection(session: "agents", machine: profile),
+                           HerdrWindowConnection(session: "agents", machine: owned, backend: .core)] {
+            let problem = await destinations.reopen(connection, catalog: catalog, coreHosts: { [] })
+            XCTAssertEqual(problem, "Couldn’t open \(connection.label): its saved machine changed or is unavailable.")
+        }
+        XCTAssertEqual(destinations.stores.count, opened)
+        XCTAssertTrue(destinations.active === closed)
     }
 
     func testFirstSetupReplacesTheUnstartedDefaultInsteadOfOpeningAPhantomConnection() {

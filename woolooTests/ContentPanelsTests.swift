@@ -213,10 +213,84 @@ final class ContentPanelsTests: XCTestCase {
         }
         XCTAssertEqual(titles, ["No agents", "No agents in this Space", "No agents match this view",
                                 "No agents match this view in this Space"])
-        XCTAssertEqual(AgentListEmptyState.hint(filtersByView: false, connectionHasAgents: false),
-                       "Start an agent CLI such as claude or codex in a terminal. It shows here with its state.")
-        XCTAssertNil(AgentListEmptyState.hint(filtersByView: false, connectionHasAgents: true))
-        XCTAssertNil(AgentListEmptyState.hint(filtersByView: true, connectionHasAgents: false))
-        XCTAssertNil(AgentListEmptyState.hint(filtersByView: true, connectionHasAgents: true))
+        func hint(view: Bool = false, agents: Bool = false, spaces: Bool = true) -> String? {
+            AgentListEmptyState.hint(filtersByView: view, connectionHasAgents: agents, connectionHasSpaces: spaces)
+        }
+        XCTAssertEqual(hint(), "Start an agent CLI such as claude or codex in a terminal. It shows here with its state.")
+        XCTAssertNil(hint(agents: true))
+        XCTAssertNil(hint(view: true))
+        XCTAssertNil(hint(view: true, agents: true))
+        // With no Space there is no terminal: SPACES offers New Space instead.
+        XCTAssertNil(hint(spaces: false))
+    }
+
+    func testSidebarMetersCollapseWhenAgentRowsWouldNotShow() {
+        func collapses(_ sidebar: CGFloat, spaces: CGFloat = 100, meters: CGFloat?, other: CGFloat = 33) -> Bool {
+            SidebarMeterFit.collapses(sidebar: sidebar, spaces: spaces, agentsHeader: 24, agentRows: 154,
+                                      meters: meters, other: other)
+        }
+        // 7 + 100 of SPACES + 13 + 24 + 3 + 154 of agent rows.
+        XCTAssertEqual(SidebarMeterFit.listMinimum(sidebar: 800, spaces: 100, agentsHeader: 24, agentRows: 154), 301)
+        XCTAssertFalse(collapses(800, meters: 250))
+        XCTAssertFalse(collapses(800, meters: 466), "Exactly the minimum still fits")
+        XCTAssertTrue(collapses(800, meters: 467))
+        XCTAssertTrue(collapses(800, meters: 466, other: 90), "A notice takes room too")
+        // The same room is enough under a short SPACES and not under a longer one.
+        XCTAssertFalse(collapses(700, spaces: 30, meters: 400))
+        XCTAssertTrue(collapses(700, spaces: 100, meters: 400))
+        // A long SPACES asks for no more than 0.6 of the sidebar.
+        XCTAssertEqual(SidebarMeterFit.listMinimum(sidebar: 600, spaces: 900, agentsHeader: 24, agentRows: 154),
+                       360, accuracy: 0.001)
+        XCTAssertFalse(collapses(600, spaces: 900, meters: 206))
+        XCTAssertTrue(collapses(600, spaces: 900, meters: 208))
+        // A window about 480 pt tall, HOST expanded: the agents come first.
+        XCTAssertTrue(collapses(446, spaces: 100, meters: 200))
+        XCTAssertFalse(collapses(400, meters: nil), "Nothing is collapsed before the meters are measured")
+        XCTAssertFalse(collapses(0, meters: 250))
+    }
+
+    func testSpacesCopyNamesTheConnectionOnlyAmongSeveral() {
+        XCTAssertEqual(SidebarSpaceCopy.connection(machine: nil, session: "work"), "Local · work")
+        XCTAssertEqual(SidebarSpaceCopy.connection(machine: "Devbox", session: "agents"), "Devbox · agents")
+        XCTAssertEqual(SidebarSpaceCopy.addSpace(connections: 1, connection: "Local · work"), "New Space")
+        XCTAssertEqual(SidebarSpaceCopy.addSpace(connections: 2, connection: "Local · work"), "New Space on Local · work")
+        XCTAssertEqual(SidebarSpaceCopy.noSpaces, "No Spaces ·")
+        XCTAssertTrue(SidebarSpaceCopy.showsNoSpaces(connected: true, spaces: 0))
+        XCTAssertFalse(SidebarSpaceCopy.showsNoSpaces(connected: true, spaces: 2))
+        XCTAssertFalse(SidebarSpaceCopy.showsNoSpaces(connected: true, spaces: nil))
+        XCTAssertFalse(SidebarSpaceCopy.showsNoSpaces(connected: false, spaces: 0))
+        XCTAssertEqual(SidebarSpaceCopy.actionFailed(action: "rename the Space", connection: "Local · work",
+                                                     error: "Name taken."),
+                       "Couldn’t rename the Space on Local · work. Name taken.")
+        XCTAssertEqual(SidebarSpaceCopy.actionFailed(action: nil, connection: "Local · work",
+                                                     error: "The move was sent."),
+                       "Local · work: The move was sent.")
+    }
+
+    func testSpaceMenuGroupsAndOrder() {
+        XCTAssertEqual(SpaceMenuItem.groups(crew: true, path: true, local: true, forwarding: false, host: true, connected: true),
+                       [[.newTab, .rename, .crewBoard, .manageCrew], [.copyPath, .reveal], [.close],
+                        [.connections, .removeHost]])
+        XCTAssertEqual(SpaceMenuItem.groups(crew: false, path: true, local: false, forwarding: true, host: true, connected: false),
+                       [[.newTab, .rename], [.copyPath, .portForwarding], [.close],
+                        [.connections, .removeHost, .reconnect]])
+        XCTAssertEqual(SpaceMenuItem.groups(crew: false, path: false, local: false, forwarding: false, host: false, connected: true),
+                       [[.newTab, .rename], [.close]])
+    }
+
+    func testSessionMenuListsOpenConnectionsThenTheLatestClosed() {
+        func local(_ name: String) -> HerdrWindowConnection { HerdrWindowConnection(session: name) }
+        let menu = HerdrSessionMenu(open: [local("work"), local("default")],
+                                    closed: ["a", "b", "c", "d", "default", "e", "f"].map(local))
+        XCTAssertEqual(menu.open.map(\.session), ["work", "default"])
+        XCTAssertEqual(menu.recent.map(\.session), ["f", "e", "d", "c", "b"])
+        XCTAssertEqual(HerdrSessionMenu(open: [local("work")], closed: []).recent, [])
+    }
+
+    func testCrewRosterActions() {
+        XCTAssertEqual(CrewRosterAction.actions(exists: false, supported: true).map(\.title), ["Set Up Crew…"])
+        XCTAssertEqual(CrewRosterAction.actions(exists: true, supported: true).map(\.title),
+                       ["Manage Crew…", "Preview Startup…"])
+        XCTAssertEqual(CrewRosterAction.actions(exists: nil, supported: false).map(\.title), ["Manage Crew…"])
     }
 }

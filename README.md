@@ -28,7 +28,7 @@ wooloo is an independent project, not affiliated with or endorsed by Herdr, Anth
 - The Agents section shows every agent with its Space, tab, summary and status, and can be filtered to the selected Space.
 - Alerts when an agent finishes or needs input: Herdr's sounds, in-app toasts or system notifications, with unread marks until you look at the pane.
 - The connected host's CPU, memory, disk and uptime, local or over SSH.
-- `HTTP` tags on a Space for the TCP ports its processes listen on. Hover for the port; click to open it in the browser. On an SSH machine, a click first forwards the port to this Mac with `ssh -L`, and the tag turns green while forwarded. Forwards end when the port closes or wooloo quits.
+- A tag on a Space for the TCP ports its processes listen on: the port (`:3000`) when there is one, otherwise how many (`2 ports`), with a menu of them. Opening one shows it in the browser. On an SSH machine, opening a port first forwards it to this Mac with `ssh -L`, and the tag turns green while forwarded. Forwards end when the port closes or wooloo quits.
 - Optional Claude Code, Codex and Antigravity plan usage in the sidebar (see [Agent quotas](#agent-quotas)).
 - A session picker for any Herdr session on the machine.
 - Preview, off by default: sessions of [herdr-core](https://herdr.dev/core), the server behind the official Herdr app, on this Mac or over SSH, next to the Herdr TUI. See [herdr-core setup and supported features](docs/herdr-core.md#turning-it-on).

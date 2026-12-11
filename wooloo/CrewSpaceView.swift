@@ -393,53 +393,50 @@ struct CrewRosterPanel: View {
     @State private var terminals: [CoreTerminal] = []
     @State private var problem: String?
     @State private var retry = 0
+    @Environment(\.woolooTypography) private var typography
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
+        VStack(alignment: .leading, spacing: 3) {
             if let space {
-                Text(space.label).font(.headline)
+                HStack(spacing: 4) {
+                    Text(space.label)
+                        .font(.system(size: typography.secondary, weight: .semibold))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                    Spacer(minLength: 0)
+                    // With no crew yet, the link below is the one thing to do.
+                    if let manifest, manifest.exists != false { actionsMenu(manifest) }
+                }
+                .padding(.leading, 8)
                 if let manifest {
                     if manifest.exists == false {
-                        Text("Create a crew to define roles for this project.")
-                        Button("Set up crew…") { manage(false, nil) }
+                        note("Create a crew to define roles for this project.")
+                        Button(CrewRosterAction.setUp.title) { manage(false, nil) }
+                            .buttonStyle(.link)
+                            .font(.system(size: typography.secondary))
+                            .padding(.horizontal, 8)
                     } else {
                         ForEach(manifest.roles, id: \.name) { role in
-                            HStack {
-                                Button { manage(false, role.name) } label: {
-                                    Label(role.name, systemImage: CrewRoleSymbol.name(for: role.name))
-                                }.buttonStyle(.plain)
-                                Spacer()
-                                if role.name == manifest.writer {
-                                    Text("Board writer").font(.caption).foregroundStyle(.secondary)
-                                }
-                                let matches = terminals.filter { $0.labels["crew.tab"] == role.name }
-                                if !matches.isEmpty {
-                                    Menu {
-                                        ForEach(matches, id: \.address) { terminal in
-                                            Button("Open " + terminal.address) {
-                                                if !focus(terminal.address) {
-                                                    missingTerminal = terminal.address
-                                                    retry += 1
-                                                }
-                                            }
-                                        }
-                                    } label: { Image(systemName: "terminal") }
-                                    .accessibilityLabel("Open terminal for " + role.name)
-                                    .fixedSize()
-                                }
-                            }
-                        }
-                        Button("Manage crew…") { manage(false, nil) }
-                        if manifest.supported {
-                            Button("Preview startup…") { manage(true, nil) }
+                            roleRow(role.name, writer: role.name == manifest.writer)
                         }
                     }
-                } else if problem == nil { ProgressView().controlSize(.small) }
-                if let problem {
-                    Text(problem).foregroundStyle(.secondary)
-                    Button("Retry") { retry += 1 }
+                } else if problem == nil {
+                    HStack(spacing: 6) {
+                        ProgressView().controlSize(.small)
+                        Text("Loading crew…")
+                            .font(.system(size: typography.secondary))
+                            .dimForeground()
+                    }
+                    .padding(.horizontal, 8)
                 }
-            } else { Text(unavailable).foregroundStyle(.secondary) }
+                if let problem {
+                    note(problem)
+                    Button("Retry") { retry += 1 }
+                        .buttonStyle(.link)
+                        .font(.system(size: typography.secondary))
+                        .padding(.horizontal, 8)
+                }
+            } else { note(unavailable) }
         }
         .alert("Terminal unavailable", isPresented: Binding(get: { missingTerminal != nil }, set: { if !$0 { missingTerminal = nil } })) {
             Button("OK") { missingTerminal = nil }
@@ -475,5 +472,101 @@ struct CrewRosterPanel: View {
                 problem = error.localizedDescription
             }
         }
+    }
+
+    private func note(_ text: String) -> some View {
+        Text(text)
+            .font(.system(size: typography.secondary))
+            .dimForeground()
+            .fixedSize(horizontal: false, vertical: true)
+            .padding(.horizontal, 8)
+    }
+
+    private func actionsMenu(_ manifest: CrewReply) -> some View {
+        Menu {
+            ForEach(CrewRosterAction.actions(exists: manifest.exists, supported: manifest.supported), id: \.self) { action in
+                Button(action.title) { manage(action == .preview, nil) }
+            }
+        } label: {
+            Image(systemName: "ellipsis")
+                .font(.system(size: typography.body, weight: .semibold))
+                .foregroundStyle(.secondary)
+                .frame(width: 23, height: typography.metric(20))
+                .contentShape(Rectangle())
+        }
+        .menuStyle(.button)
+        .buttonStyle(.plain)
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .help("Crew actions")
+        .accessibilityLabel("Crew Actions")
+    }
+
+    private func roleRow(_ name: String, writer: Bool) -> some View {
+        HStack(spacing: 4) {
+            Button { manage(false, name) } label: {
+                HStack(spacing: 7) {
+                    Image(systemName: CrewRoleSymbol.name(for: name))
+                        .font(.system(size: typography.secondary))
+                        .foregroundStyle(.secondary)
+                        .frame(width: 14)
+                        .accessibilityHidden(true)
+                    Text(name).lineLimit(1).layoutPriority(1)
+                    if writer {
+                        Text("Board writer")
+                            .font(.system(size: typography.caption))
+                            .dimForeground()
+                            .lineLimit(1)
+                    }
+                    Spacer(minLength: 0)
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            let matches = terminals.filter { $0.labels["crew.tab"] == name }
+            if !matches.isEmpty {
+                Menu {
+                    ForEach(matches, id: \.address) { terminal in
+                        Button("Open " + terminal.address) {
+                            if !focus(terminal.address) {
+                                missingTerminal = terminal.address
+                                retry += 1
+                            }
+                        }
+                    }
+                } label: {
+                    Image(systemName: "terminal")
+                        .font(.system(size: typography.secondary))
+                        .foregroundStyle(.secondary)
+                        .contentShape(Rectangle())
+                }
+                .menuStyle(.button)
+                .buttonStyle(.plain)
+                .menuIndicator(.hidden)
+                .fixedSize()
+                .help("Open terminal for " + name)
+                .accessibilityLabel("Open terminal for " + name)
+            }
+        }
+        .font(.system(size: typography.body))
+        .sidebarRow(selected: false)
+    }
+}
+
+/// What the roster offers for the project's crew: "Set Up" as a link while there is none, the
+/// rest in its "⋯" menu.
+enum CrewRosterAction: Hashable {
+    case setUp, manage, preview
+
+    var title: String {
+        switch self {
+        case .setUp: "Set Up Crew…"
+        case .manage: "Manage Crew…"
+        case .preview: "Preview Startup…"
+        }
+    }
+
+    static func actions(exists: Bool?, supported: Bool) -> [CrewRosterAction] {
+        exists == false ? [.setUp] : supported ? [.manage, .preview] : [.manage]
     }
 }
