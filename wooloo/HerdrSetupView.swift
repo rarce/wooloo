@@ -15,6 +15,8 @@ struct HerdrSetupView: View {
     @State private var detectedSession: String?
     /// Setup preselects nothing once the user has made a choice of their own.
     @State private var hasChosen = false
+    /// A reopened setup whose managed session has Spaces only connects to it.
+    @State private var hasSpaces = false
     /// The herdr-core option, offered while herdr-core connections are turned on in Settings.
     @State private var usesCore = false
     @State private var coreExecutable = HerdrCoreSupport.locateLocal()
@@ -125,8 +127,12 @@ struct HerdrSetupView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(theme.contentBackground)
         .task(id: executable) { await findSessions() }
+        .task { hasSpaces = await runtime.managedSessionHasSpaces() }
         .onChange(of: runtime.error) { _, error in
-            if let error { AccessibilityNotification.Announcement(error).post() }
+            guard let error else { return }
+            AccessibilityNotification.Announcement(error).post()
+            // A server that stopped since setup opened asks for a folder again.
+            Task { hasSpaces = await runtime.managedSessionHasSpaces() }
         }
     }
 
@@ -175,18 +181,22 @@ struct HerdrSetupView: View {
 
     @ViewBuilder private var bundledOptions: some View {
         paragraph("wooloo includes Herdr, the server that runs your terminals and agents. Nothing to download and no administrator password.")
-        VStack(alignment: .leading, spacing: 8) {
-            Text("Folder for your first Space").font(.system(size: typography.emphasis, weight: .semibold))
-            HStack {
-                Text(folder?.path ?? "No folder chosen")
-                    .font(.system(size: typography.body))
-                    .lineLimit(2).textSelection(.enabled).foregroundStyle(.secondary)
-                Spacer()
-                Button("Choose Folder…") { chooseFolder() }
-            }
-            note("A Space is a project: its terminals, agents and files.")
-            if let folder, HerdrRuntimePaths.isPrivacyProtected(folder) {
-                note("macOS may ask to allow access to this folder the first time a terminal or wooloo reads it.")
+        if hasSpaces {
+            paragraph("Your “\(runtime.managedSessionName)” session already has Spaces, so there is no folder to choose.")
+        } else {
+            VStack(alignment: .leading, spacing: 8) {
+                Text("Folder for your first Space").font(.system(size: typography.emphasis, weight: .semibold))
+                HStack {
+                    Text(folder?.path ?? "No folder chosen")
+                        .font(.system(size: typography.body))
+                        .lineLimit(2).textSelection(.enabled).foregroundStyle(.secondary)
+                    Spacer()
+                    Button("Choose Folder…") { chooseFolder() }
+                }
+                note("A Space is a project: its terminals, agents and files.")
+                if let folder, HerdrRuntimePaths.isPrivacyProtected(folder) {
+                    note("macOS may ask to allow access to this folder the first time a terminal or wooloo reads it.")
+                }
             }
         }
         paragraph("Herdr runs in the background, so your terminals and agents keep running after you quit wooloo. Git and agent CLIs such as claude or codex are installed separately.")
@@ -252,14 +262,14 @@ struct HerdrSetupView: View {
                     .keyboardShortcut(.defaultAction)
                     .disabled(coreExecutable == nil || coreSession.trimmingCharacters(in: .whitespaces).isEmpty)
                 } else {
-                    Button(useBundled ? "Create Space and Start" : "Connect") {
+                    Button(useBundled && !hasSpaces ? "Create Space and Start" : "Connect") {
                         runtime.startSetup(useBundled: useBundled, executable: executable,
                                            session: useBundled ? runtime.managedSessionName : trimmedSession,
-                                           folder: folder)
+                                           folder: hasSpaces ? nil : folder)
                     }
                     .buttonStyle(.borderedProminent)
                     .keyboardShortcut(.defaultAction)
-                    .disabled(useBundled ? folder == nil
+                    .disabled(useBundled ? !hasSpaces && folder == nil
                               : executable == nil || !HerdrSessionName.isValid(trimmedSession))
                 }
             }

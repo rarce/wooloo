@@ -132,6 +132,19 @@ actor HerdrRuntimeService {
     private let readyTimeout: TimeInterval
     private let launcher: Launcher
 
+    /// A server that takes connections may own live terminals, so it is never replaced.
+    private static let notAnswering = HerdrRuntimeError.message(
+        "Herdr is running for this session but isn't answering. Wait a moment and try again. wooloo won't restart it, so its terminals keep running.")
+    /// `HerdrSocket.request`'s errors for a server that accepts a connection and sends nothing back.
+    private static let silentSocketErrors: Set<String> = ["Herdr socket closed or timed out",
+                                                         "Failed to write to Herdr socket"]
+
+    private enum ServerState {
+        case answering, stopped
+        /// Still starting, or hung.
+        case silent
+    }
+
     init(supportRoot: URL = HerdrRuntimePaths.supportRoot,
          configRoot: URL = HerdrRuntimePaths.configRoot,
          bundledExecutable: URL = HerdrRuntimePaths.bundledExecutable,
@@ -190,7 +203,9 @@ actor HerdrRuntimeService {
         try HerdrRuntimePaths.validateSession(session)
         let selectedFolder = try folder.map(Self.validateFolder)
         let path = HerdrRuntimePaths.socket(in: configRoot, session: session)
-        if try !isHealthy(path) {
+        var server = try probe(path)
+        if server == .silent { throw Self.notAnswering }
+        if server == .stopped {
             guard mayStart else {
                 throw HerdrRuntimeError.message("Session “\(session)” isn't running. Start it with `herdr --session \(session) server`, then connect, or use the included Herdr.")
             }
@@ -199,14 +214,12 @@ actor HerdrRuntimeService {
             try launch(executable, session: session, path: path)
             let deadline = Date().addingTimeInterval(readyTimeout)
             var nextLaunchCheck = Date().addingTimeInterval(1)
-            var ready = false
             while Date() < deadline {
                 try Task.checkCancellation()
-                if try isHealthy(path) {
-                    ready = true
-                    break
-                }
-                if Date() >= nextLaunchCheck {
+                // A server still starting may take a connection before it can answer.
+                server = try probe(path)
+                if server == .answering { break }
+                if server == .stopped, Date() >= nextLaunchCheck {
                     // A previous job may have been exiting when setup began. Recheck without
                     // killing it, and bootstrap the current helper only once it has exited.
                     try launcher(executable, session, serverEnvironment(executable: executable), configRoot, supportRoot)
@@ -214,7 +227,8 @@ actor HerdrRuntimeService {
                 }
                 try await Task.sleep(nanoseconds: 150_000_000)
             }
-            guard ready else {
+            if server == .silent { throw Self.notAnswering }
+            guard server == .answering else {
                 throw HerdrRuntimeError.notReady(log: Self.logURL(supportRoot: supportRoot, configRoot: configRoot,
                                                                   session: session))
             }
@@ -223,12 +237,22 @@ actor HerdrRuntimeService {
     }
 
     /// Whether a compatible server answers on `path`. Throws for a server wooloo cannot use.
-    private func isHealthy(_ path: String) throws -> Bool {
+    private func probe(_ path: String) throws -> ServerState {
         do {
             let health = try HerdrSocket.request(path: path, method: "ping")
             try Self.validateHealth(health)
-            return true
-        } catch HerdrSocketError.notRunning { return false }
+            return .answering
+        } catch HerdrSocketError.notRunning {
+            return .stopped
+        } catch HerdrSocketError.message(let text) where Self.silentSocketErrors.contains(text) {
+            return .silent
+        }
+    }
+
+    /// Whether the session's server answers and has a Space already.
+    func hasSpaces(session: String) -> Bool {
+        let path = HerdrRuntimePaths.socket(in: configRoot, session: session)
+        return (try? HerdrSocket.snapshot(path: path))?.workspaces.isEmpty == false
     }
 
     private func launch(_ executable: URL, session: String, path: String) throws {
@@ -236,7 +260,7 @@ actor HerdrRuntimeService {
         do {
             let fd = try HerdrSocket.open(path: path)
             close(fd)
-            throw HerdrRuntimeError.message("Herdr is running for this session but isn't answering. Wait a moment and try again. wooloo won't restart it, so its terminals keep running.")
+            throw Self.notAnswering
         } catch HerdrSocketError.notRunning { /* Only a verified absent listener may be started. */ }
         guard FileManager.default.isExecutableFile(atPath: executable.path) else {
             throw HerdrRuntimeError.message("The Herdr executable is missing. Run setup again to repair it.")
@@ -371,6 +395,9 @@ final class HerdrRuntimeModel: ObservableObject {
     private let service: HerdrRuntimeService
     private var startup: Task<Bool, Never>?
     private var setupTask: Task<Void, Never>?
+    /// Sessions already started or checked since wooloo launched: opening another window does
+    /// not restart a server the user has stopped since.
+    private var resumedSessions: Set<String> = []
     /// Which `finish` a progress step belongs to.
     private var attempt = 0
 
@@ -425,14 +452,22 @@ final class HerdrRuntimeModel: ObservableObject {
         showsSetup = false
     }
 
+    /// Whether the managed session is running with Spaces, so setup has no folder to ask for.
+    func managedSessionHasSpaces() async -> Bool {
+        guard let session = managedSession else { return false }
+        return await service.hasSpaces(session: session)
+    }
+
     /// Starts the managed session's server, with the Herdr this wooloo ships, when wooloo opens
-    /// and finds it stopped. Other sessions are left alone. A failure is reported where the
-    /// session shows, never by reopening setup.
+    /// and finds it stopped, once per launch. Other sessions are left alone. A failure is
+    /// reported where the session shows, never by reopening setup.
     @discardableResult
     func resumeManagedSession(_ session: String) async -> Bool {
         guard !showsSetup, session == managedSession else { return true }
         if let startup { return await startup.value }
+        guard !resumedSessions.contains(session) else { return true }
         guard !isBusy, !isStartingServer else { return false }
+        resumedSessions.insert(session)
         beginStarting()
         let operation = Task { () -> Bool in
             defer { isStartingServer = false; startup = nil }
@@ -460,6 +495,7 @@ final class HerdrRuntimeModel: ObservableObject {
         defer { isStartingServer = false }
         do {
             if session == managedSession {
+                resumedSessions.insert(session)
                 try await startManagedServer(session)
                 return true
             }
@@ -531,8 +567,14 @@ final class HerdrRuntimeModel: ObservableObject {
             try HerdrRuntimePaths.validateSession(session)
             let selected: URL
             if useBundled {
-                guard let folder else { throw HerdrRuntimeError.message("Choose a folder for your first Space.") }
-                _ = try HerdrRuntimeService.validateFolder(folder)
+                if let folder {
+                    _ = try HerdrRuntimeService.validateFolder(folder)
+                } else {
+                    // A session that already has Spaces needs no folder for a first one.
+                    guard await service.hasSpaces(session: session) else {
+                        throw HerdrRuntimeError.message("Choose a folder for your first Space.")
+                    }
+                }
                 selected = try await service.installBundledExecutable()
             } else {
                 guard let executable, FileManager.default.isExecutableFile(atPath: executable.path) else {
@@ -556,6 +598,7 @@ final class HerdrRuntimeModel: ObservableObject {
             defaults.set(useBundled ? session : nil, forKey: HerdrRuntimePaths.managedSessionKey)
             defaults.set(session, forKey: "HerdrLastSession")
             defaults.set(true, forKey: HerdrRuntimePaths.completedKey)
+            if useBundled { resumedSessions.insert(session) }
             connectedSession = session
             setupDismissed = false
             showsSetup = false

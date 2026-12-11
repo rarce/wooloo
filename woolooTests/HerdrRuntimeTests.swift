@@ -218,6 +218,99 @@ final class HerdrRuntimeTests: XCTestCase {
         }
     }
 
+    /// A starting server can take connections before it answers; that is not the end of the wait.
+    func testAServerSilentWhileStartingIsWaitedFor() async throws {
+        let box = RuntimeLaunchBox()
+        defer { box.server?.stop() }
+        let path = socketPath
+        let pings = Locked(0)
+        let runtime = service { _, _, _, _, _ in
+            box.launches += 1
+            box.server = try FakeHerdrServer(path: path) { method, _ in
+                guard method == "ping" else { return fakeSnapshot() }
+                let ping = pings.withLock { count -> Int in
+                    count += 1
+                    return count
+                }
+                // Closing without a reply is what a client sees of a server not yet answering.
+                return ping < 3 ? nil
+                    : ["result": ["type": "pong", "capabilities": ["endpoint_protocol_generation": 1]]]
+            }
+        }
+        try await runtime.ensureServer(executable: helper, session: "wooloo-ui-test")
+        XCTAssertEqual(pings.value, 3)
+        XCTAssertEqual(box.launches, 1, "A server taking connections is not launched again")
+    }
+
+    func testAHungServerIsReportedAndLeftRunning() async throws {
+        let notAnswering = "Herdr is running for this session but isn't answering. Wait a moment and try again. "
+            + "wooloo won't restart it, so its terminals keep running."
+        let hung = try FakeHerdrServer(path: socketPath) { _, _ in nil }
+        do {
+            try await service().ensureServer(executable: helper, session: "wooloo-ui-test")
+            XCTFail("Nothing answers")
+        } catch {
+            XCTAssertEqual(error.localizedDescription, notAnswering)
+        }
+        hung.stop()
+
+        // One that never answers after being launched says the same once the wait is over.
+        let box = RuntimeLaunchBox()
+        defer { box.server?.stop() }
+        let path = socketPath
+        let runtime = service(readyTimeout: 0.3) { _, _, _, _, _ in
+            box.server = try FakeHerdrServer(path: path) { _, _ in nil }
+        }
+        do {
+            try await runtime.ensureServer(executable: helper, session: "wooloo-ui-test")
+            XCTFail("Nothing answers")
+        } catch {
+            XCTAssertEqual(error.localizedDescription, notAnswering)
+        }
+    }
+
+    @MainActor
+    func testResumeRunsOncePerLaunchAndStartStillWorks() async throws {
+        let box = RuntimeLaunchBox()
+        defer { box.server?.stop() }
+        let model = HerdrRuntimeModel(defaults: managedDefaults(), service: service(launcher: servingLauncher(box)))
+        _ = await model.resumeManagedSession("wooloo-ui-test")
+        XCTAssertEqual(box.launches, 1)
+        // The user stops the server; another window opens.
+        box.server?.stop()
+        box.server = nil
+        let again = await model.resumeManagedSession("wooloo-ui-test")
+        XCTAssertTrue(again)
+        XCTAssertEqual(box.launches, 1)
+        let started = await model.startServer(session: "wooloo-ui-test")
+        XCTAssertTrue(started)
+        XCTAssertEqual(box.launches, 2)
+    }
+
+    @MainActor
+    func testASessionWithSpacesNeedsNoFolder() async throws {
+        let running = try server()
+        let model = HerdrRuntimeModel(defaults: isolatedDefaults(), service: service())
+        let before = await model.managedSessionHasSpaces()
+        XCTAssertFalse(before, "Nothing is managed before setup")
+        await model.finish(useBundled: true, executable: nil, session: "wooloo-ui-test", folder: root)
+        model.reopenSetup()
+        let withSpaces = await model.managedSessionHasSpaces()
+        XCTAssertTrue(withSpaces)
+        await model.finish(useBundled: true, executable: nil, session: "wooloo-ui-test", folder: nil)
+        XCTAssertNil(model.error)
+        XCTAssertFalse(model.showsSetup)
+        XCTAssertFalse(running.requests.contains { $0.method == "workspace.create" })
+
+        // Setup already started it, so a window opened after the user stops it leaves it stopped.
+        running.stop()
+        servers.removeAll { $0 === running }
+        let resumed = await model.resumeManagedSession("wooloo-ui-test")
+        XCTAssertTrue(resumed)
+        let stopped = await model.managedSessionHasSpaces()
+        XCTAssertFalse(stopped)
+    }
+
     func testSetupReportsCreatingSpaceStep() async throws {
         var empty = fakeSnapshot()
         var result = try XCTUnwrap(empty["result"] as? [String: Any])
@@ -335,7 +428,7 @@ final class HerdrRuntimeTests: XCTestCase {
         XCTAssertTrue(model.showsSetup)
         XCTAssertTrue(model.canDismissSetup)
         XCTAssertNil(model.connectedSession, "Cancelling returns to what the window showed")
-        await model.finish(useBundled: true, executable: nil, session: "wooloo-ui-test", folder: nil)
+        await model.finish(useBundled: true, executable: nil, session: "wooloo-ui-test", folder: helper)
         XCTAssertNotNil(model.error)
         XCTAssertTrue(defaults.bool(forKey: HerdrRuntimePaths.completedKey))
         XCTAssertEqual(defaults.string(forKey: HerdrRuntimePaths.managedSessionKey), "wooloo-ui-test")
