@@ -88,7 +88,7 @@ struct MobileSSHAccessView: View {
                     case .success(let key):
                         Text(key.fingerprint).font(.system(size: typography.body, design: .monospaced)).textSelection(.enabled)
                     case .failure(let error):
-                        Text(error.localizedDescription).foregroundStyle(theme.warning)
+                        Label(error.localizedDescription, systemImage: "xmark.octagon.fill").foregroundStyle(theme.error)
                     }
                 }
                 Text("wooloo will add this public key to \(connection.authorizedKeysPath) on \(connection.account)"
@@ -104,7 +104,9 @@ struct MobileSSHAccessView: View {
                     if authorizing { ProgressView().controlSize(.small) }
                 }
             }
-            if let error { Text(error).foregroundStyle(theme.warning).textSelection(.enabled) }
+            if let error {
+                Label(error, systemImage: "xmark.octagon.fill").foregroundStyle(theme.error).textSelection(.enabled)
+            }
             if let result { Text(result).foregroundStyle(theme.success).textSelection(.enabled) }
             if connection == nil && !loading {
                 Button("Retry") { Task { await load() } }
