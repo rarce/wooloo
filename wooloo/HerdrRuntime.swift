@@ -145,6 +145,7 @@ actor HerdrRuntimeService {
         case silent
     }
 
+    // The not-ready message says "12 seconds", the default `readyTimeout`; only tests change it.
     init(supportRoot: URL = HerdrRuntimePaths.supportRoot,
          configRoot: URL = HerdrRuntimePaths.configRoot,
          bundledExecutable: URL = HerdrRuntimePaths.bundledExecutable,

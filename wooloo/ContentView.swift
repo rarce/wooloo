@@ -914,7 +914,7 @@ private struct DestinationContentView: View {
             } actions: {
                 Button("New Space and Terminal") { destinations.createSpace(on: herdr) }
             }
-        } else if herdr.session?.spaces.isEmpty == true {
+        } else if herdr.isConnected && herdr.session?.spaces.isEmpty == true {
             ContentUnavailableView {
                 Label("No Spaces in \(herdr.sessionName)", systemImage: "square.stack")
             } description: {

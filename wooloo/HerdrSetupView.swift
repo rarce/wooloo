@@ -45,8 +45,9 @@ struct HerdrSetupView: View {
         let path = executable.path
         let listed = await BlockingWork.run { Result { try WorkspaceFiles.localSessions(executable: path) } }
         guard !Task.isCancelled, case .success(let sessions) = listed else { return }
-        // The managed session is wooloo's own, not a Herdr the user already had.
-        let others = sessions.filter { $0.name != runtime.managedSession }
+        // The managed session is wooloo's own, not a Herdr the user already had; so is a server an
+        // earlier install left under its default name.
+        let others = sessions.filter { $0.name != runtime.managedSessionName }
         let suggestion = HerdrSetupSuggestion.choose(externalExecutable: executable, sessions: others)
         guard let session = suggestion.session else { return }
         runningSessions = HerdrSetupSuggestion.running(others)
@@ -182,7 +183,7 @@ struct HerdrSetupView: View {
     @ViewBuilder private var bundledOptions: some View {
         paragraph("wooloo includes Herdr, the server that runs your terminals and agents. Nothing to download and no administrator password.")
         if hasSpaces {
-            paragraph("Your “\(runtime.managedSessionName)” session already has Spaces, so there is no folder to choose.")
+            paragraph("Your “\(runtime.managedSessionName)” session already has Spaces. Connect to open them.")
         } else {
             VStack(alignment: .leading, spacing: 8) {
                 Text("Folder for your first Space").font(.system(size: typography.emphasis, weight: .semibold))
