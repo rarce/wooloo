@@ -444,10 +444,11 @@ struct PanelTab: Identifiable, Equatable {
         PanelTab(id: "issues", title: "Issues", icon: "circle.dotted"),
         PanelTab(id: "prs", title: "Pull Requests", icon: "arrow.triangle.pull")
     ]
-    static let agents = [
-        PanelTab(id: "agents", title: "Agents", icon: "terminal"),
-        PanelTab(id: "crew", title: "Crew", icon: "person.3")
-    ]
+    /// The crew's pending decisions are counted on its tab, so they show while the list is Agents.
+    static func agents(crewDecisions: Int) -> [PanelTab] {
+        [PanelTab(id: "agents", title: "Agents", icon: "terminal"),
+         PanelTab(id: "crew", title: "Crew", icon: "person.3", count: crewDecisions > 0 ? crewDecisions : nil)]
+    }
 }
 
 struct PanelTabStrip: View {

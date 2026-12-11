@@ -89,6 +89,61 @@ struct CrewDraft: Equatable, Sendable {
     }
 }
 
+/// One role in the Crew tab: its state as the Agents inbox draws it, what the board says it is
+/// doing, and the terminals that clicking it focuses.
+struct CrewRosterRow: Equatable, Identifiable {
+    let name: String
+    let isWriter: Bool
+    /// The role terminal's agent state; with no terminal, the state the board declares.
+    let state: AgentState?
+    /// Whether `state` is the terminal's, not the board's declaration.
+    let live: Bool
+    /// The board's current task for the role.
+    let now: String?
+    let addresses: [String]
+
+    var id: String { name }
+    var needsYou: Bool { state?.needsAttention == true }
+
+    /// The state in words, for VoiceOver where only its mark is drawn.
+    var spokenState: String {
+        guard let state else { return live ? "unknown" : "not running" }
+        return live ? state.spokenName : "not running, the board says " + state.spokenName
+    }
+}
+
+enum CrewRoster {
+    /// The roles in manifest order, those needing a person first. A role's state is its
+    /// terminal's, with the same reading of `herdr.seen` as the Agents inbox; without a terminal,
+    /// the board's declared state, and the board's `now` line either way.
+    static func rows(roles: [String], writer: String?, terminals: [CoreTerminal],
+                     board: CrewBoard.Content?) -> [CrewRosterRow] {
+        let rows = roles.map { name -> CrewRosterRow in
+            let matches = terminals.filter { $0.labels["crew.tab"] == name }
+            let reported = matches.compactMap(CoreSessionBackend.agentState).map { AgentState($0) }
+            let session = board?.sessions.first { $0.role == name }
+            let live = !reported.isEmpty
+            let state = live ? AgentState.mostUrgent(reported) ?? reported[0]
+                : session.map { AgentState($0.state.lowercased()) }
+            let now = session?.now.trimmingCharacters(in: .whitespacesAndNewlines)
+            return CrewRosterRow(name: name, isWriter: name == writer, state: state, live: live,
+                                 now: now?.isEmpty == false ? now : nil, addresses: matches.map(\.address))
+        }
+        return rows.filter(\.needsYou) + rows.filter { !$0.needsYou }
+    }
+
+    /// The decisions the crew waits on the owner for, most urgent first.
+    static func decisions(_ board: CrewBoard.Content?) -> [String] {
+        board?.owner.urgent.filter { !$0.trimmingCharacters(in: .whitespaces).isEmpty } ?? []
+    }
+
+    /// Where an answer goes: the board writer's terminal.
+    static func writerAddress(writer: String?, terminals: [CoreTerminal]) -> String? {
+        guard let writer else { return nil }
+        return terminals.first { $0.labels["crew.tab"] == writer }?.address
+    }
+}
+
 enum CrewRoleSymbol {
     static func name(for role: String) -> String {
         var parts = role.lowercased().split { $0 == "-" || $0 == "_" }.map(String.init)

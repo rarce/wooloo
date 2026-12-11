@@ -11,11 +11,14 @@ Wooloo SHALL provide Agents and Crew tabs and preserve the existing Agents contr
 - **WHEN** a local Core Space has no manifest
 - **THEN** Crew offers an editable preset, writing only on explicit creation.
 
-### Requirement: Declared work in the inspector
-Wooloo SHALL present a collapsible Crew Status section between Explorer and GitHub with urgent decisions and current tasks from the selected crew.
+### Requirement: Declared work in the Crew tab
+Wooloo SHALL present the selected crew's urgent decisions above its roles in the Crew tab, each role with its status mark and the board's current task.
 #### Scenario: Read current work
 - **WHEN** the board contains sessions
-- **THEN** show up to three declared states and tasks and provide access to the full board.
+- **THEN** show each role's state (its terminal's, else the board's declared state) and task, roles that need the owner first, and provide access to the full board.
+#### Scenario: Act on what the crew shows
+- **WHEN** the user clicks a role or a decision
+- **THEN** open the role's terminal, or the board writer's terminal for a decision, and open the board when there is no such terminal.
 #### Scenario: Switch Space
 - **WHEN** the selected Space changes
 - **THEN** discard previous context data and pending results.

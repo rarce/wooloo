@@ -71,7 +71,6 @@ private struct DestinationContentView: View {
     @AccessibilityFocusState(for: .voiceOver) private var voiceOverFocusedAgent: String?
     @State private var focusAfterFilterReset = false
     @State private var showCrew = false
-    @State private var crewDisclosure: [[String]: Bool] = [:]
     @State private var previewCrew = false
     @State private var initialRole: String?
     @StateObject private var crewBoard = CrewBoardModel()
@@ -504,10 +503,7 @@ private struct DestinationContentView: View {
                                          openDocument(.change, path: path, at: location, scope: scope)
                                      },
                                      commandTarget: window.explorer,
-                                     spaces: herdr.session?.spaces ?? [],
-                                     crewStatus: crewApplies ? CrewStatusPanel(model: crewBoard, space: selectedCrew,
-                                         unavailable: crewUnavailable, manage: { openCrew(false, nil) },
-                                         board: { boardSpace = selectedCrew }, disclosure: $crewDisclosure) : nil)
+                                     spaces: herdr.session?.spaces ?? [])
                     .frame(width: filesSidebarWidth)
             }
         }
@@ -571,10 +567,19 @@ private struct DestinationContentView: View {
                                 moveFocusToAgentRow(firstVisiblePane, using: proxy)
                             }
                         }
-                    if !showsCrew, firstRequestClipped, let first = groups.needsYou.first {
+                    // The Crew tab hides the list, so there the jump is always on offer.
+                    if showsCrew || firstRequestClipped, let first = groups.needsYou.first {
                         Divider()
                         Button {
-                            moveFocusToAgentRow(first.paneID, using: proxy)
+                            if showsCrew {
+                                showCrew = false
+                                Task {
+                                    try? await Task.sleep(for: .milliseconds(80))
+                                    moveFocusToAgentRow(first.paneID, using: proxy)
+                                }
+                            } else {
+                                moveFocusToAgentRow(first.paneID, using: proxy)
+                            }
                         } label: {
                             // The rows' own blocked mark, so it reads as the way to them.
                             HStack(spacing: 7) {
@@ -767,7 +772,7 @@ private struct DestinationContentView: View {
                     }
                     // The same switch as Files/Changes and Issues/Pull Requests, where Crew can run.
                     if crewApplies {
-                        PanelTabStrip(tabs: PanelTab.agents, selection: Binding(
+                        PanelTabStrip(tabs: PanelTab.agents(crewDecisions: crewDecisionCount), selection: Binding(
                             get: { showCrew ? "crew" : "agents" },
                             set: { showCrew = $0 == "crew" }
                         ))
@@ -789,7 +794,8 @@ private struct DestinationContentView: View {
                 .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { agentsHeaderHeight = $0 }
                 if showsCrew {
                     CrewRosterPanel(space: selectedCrew, unavailable: crewUnavailable,
-                                    editing: crewSpace != nil, boardModel: crewBoard, start: crewStart, manage: openCrew, focus: focusPane)
+                                    editing: crewSpace != nil, boardModel: crewBoard, start: crewStart, manage: openCrew, focus: focusPane,
+                                    board: { boardSpace = selectedCrew })
                         .id(selectedCrew?.identity)
                 } else { agentRows(groups) }
             }
@@ -1990,6 +1996,12 @@ private struct DestinationContentView: View {
     /// Crew runs only in Spaces of a local herdr-core session; elsewhere its tab and status stay hidden.
     private var crewApplies: Bool { herdr.isConnected && herdr.machine == nil && herdr.backendKind == .core }
     private var showsCrew: Bool { showCrew && crewApplies }
+
+    /// The decisions the selected Space's crew waits on its owner for, once its board is read.
+    private var crewDecisionCount: Int {
+        guard crewApplies, let space = selectedCrew, crewBoard.identity == space.identity else { return 0 }
+        return CrewRoster.decisions(crewBoard.board?.content).count
+    }
 
     private var crewUnavailable: String {
         if !herdr.isConnected { return "Connect to a local Core session to use Crew." }

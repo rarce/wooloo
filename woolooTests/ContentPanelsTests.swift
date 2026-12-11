@@ -593,7 +593,109 @@ final class ContentPanelsTests: XCTestCase {
     func testCrewRosterActions() {
         XCTAssertEqual(CrewRosterAction.actions(exists: false, supported: true).map(\.title), ["Set Up Crew…"])
         XCTAssertEqual(CrewRosterAction.actions(exists: true, supported: true).map(\.title),
-                       ["Manage Crew…", "Start Crew…"])
-        XCTAssertEqual(CrewRosterAction.actions(exists: nil, supported: false).map(\.title), ["Manage Crew…"])
+                       ["Manage Crew…", "Start Crew…", "Open Crew Board…"])
+        XCTAssertEqual(CrewRosterAction.actions(exists: nil, supported: false).map(\.title),
+                       ["Manage Crew…", "Open Crew Board…"])
+    }
+
+    // MARK: The Crew tab's rows
+
+    private func board(sessions: [(role: String, state: String, now: String)], urgent: [String] = []) throws -> CrewBoard.Content {
+        let payload: [String: Any] = [
+            "updatedAt": "2026-12-11T10:00:00Z",
+            "sessions": sessions.map { ["role": $0.role, "state": $0.state, "now": $0.now, "next": []] },
+            "owner": ["urgent": urgent, "beforeMain": [], "optional": []],
+            "recent": []]
+        return try JSONDecoder().decode(CrewBoard.Content.self, from: JSONSerialization.data(withJSONObject: payload))
+    }
+
+    private func roleTerminal(_ address: String, role: String, state: String?, turn: UInt64 = 1,
+                              labels: [String: String] = [:]) -> CoreTerminal {
+        CoreTerminal(address: address, labels: ["crew.tab": role].merging(labels) { $1 },
+                     status: state.map { CoreStatus(state: $0, app: "claude", msg: nil, title: nil) }, turn: turn)
+    }
+
+    func testARoleShowsItsTerminalsStateAndTheBoardsCurrentTask() throws {
+        let content = try board(sessions: [("lead", "working", "Plan the release"), ("dev", "idle", "Fix the parser"),
+                                           ("reviewer", "blocked", "  ")])
+        let rows = CrewRoster.rows(roles: ["lead", "dev", "reviewer"], writer: "lead",
+                                   terminals: [roleTerminal("t1", role: "lead", state: "working"),
+                                               roleTerminal("t2", role: "dev", state: "working")],
+                                   board: content)
+        let lead = try XCTUnwrap(rows.first { $0.name == "lead" })
+        XCTAssertEqual(lead.state, .working)
+        XCTAssertTrue(lead.live)
+        XCTAssertTrue(lead.isWriter)
+        XCTAssertEqual(lead.now, "Plan the release")
+        XCTAssertEqual(lead.addresses, ["t1"])
+        let dev = try XCTUnwrap(rows.first { $0.name == "dev" })
+        XCTAssertEqual(dev.state, .working, "The terminal's state wins over what the board declares")
+        XCTAssertEqual(dev.now, "Fix the parser")
+        let reviewer = try XCTUnwrap(rows.first { $0.name == "reviewer" })
+        XCTAssertEqual(reviewer.state, .blocked, "With no terminal, the board's declared state")
+        XCTAssertFalse(reviewer.live)
+        XCTAssertNil(reviewer.now, "A blank task is no task")
+        XCTAssertEqual(reviewer.addresses, [])
+        XCTAssertEqual(reviewer.spokenState, "not running, the board says needs you")
+        XCTAssertEqual(lead.spokenState, "working")
+    }
+
+    func testARoleReadsHerdrSeenLikeTheAgentInbox() throws {
+        // A finished turn nobody has looked at is done; once seen, idle.
+        let unseen = roleTerminal("t1", role: "dev", state: "idle", turn: 5, labels: ["herdr.seen": "3"])
+        let seen = roleTerminal("t2", role: "lead", state: "idle", turn: 5, labels: ["herdr.seen": "5"])
+        let rows = CrewRoster.rows(roles: ["lead", "dev"], writer: nil, terminals: [unseen, seen], board: nil)
+        XCTAssertEqual(rows.first { $0.name == "dev" }?.state, .done)
+        XCTAssertEqual(rows.first { $0.name == "lead" }?.state, .idle)
+        XCTAssertEqual(rows.map(\.name), ["lead", "dev"], "Manifest order when nobody needs you")
+        XCTAssertNil(rows[0].now)
+    }
+
+    func testRolesThatNeedYouComeFirstAndKeepTheirOrder() throws {
+        let rows = CrewRoster.rows(roles: ["lead", "dev", "reviewer", "designer"], writer: "lead",
+                                   terminals: [roleTerminal("t1", role: "lead", state: "working"),
+                                               roleTerminal("t2", role: "dev", state: "blocked"),
+                                               roleTerminal("t3", role: "reviewer", state: "working"),
+                                               roleTerminal("t4", role: "designer", state: "error")],
+                                   board: nil)
+        XCTAssertEqual(rows.map(\.name), ["dev", "designer", "lead", "reviewer"])
+        XCTAssertEqual(rows.map(\.needsYou), [true, true, false, false])
+    }
+
+    func testARoleWithSeveralTerminalsShowsTheMostUrgentAndOpensTheFirst() throws {
+        let rows = CrewRoster.rows(roles: ["dev"], writer: nil,
+                                   terminals: [roleTerminal("t1", role: "dev", state: "working"),
+                                               roleTerminal("t2", role: "dev", state: "blocked"),
+                                               roleTerminal("t3", role: "other", state: "blocked")],
+                                   board: nil)
+        XCTAssertEqual(rows[0].state, .blocked)
+        XCTAssertEqual(rows[0].addresses, ["t1", "t2"], "Clicking opens the first; the menu lists each")
+    }
+
+    func testAnUnknownDeclaredStateIsShownNotHidden() throws {
+        let content = try board(sessions: [("dev", "Waiting", "Waiting for review")])
+        let row = try XCTUnwrap(CrewRoster.rows(roles: ["dev"], writer: nil, terminals: [], board: content).first)
+        XCTAssertEqual(row.state, .other("waiting"))
+        XCTAssertFalse(row.needsYou)
+        XCTAssertEqual(row.spokenState, "not running, the board says waiting")
+        let bare = try XCTUnwrap(CrewRoster.rows(roles: ["x"], writer: nil, terminals: [], board: nil).first)
+        XCTAssertNil(bare.state)
+        XCTAssertEqual(bare.spokenState, "not running")
+    }
+
+    func testUrgentDecisionsLeadAndAnswersGoToTheBoardWriter() throws {
+        let content = try board(sessions: [], urgent: ["Ship 0.4 today?", "  ", "Drop the Windows build?"])
+        XCTAssertEqual(CrewRoster.decisions(content), ["Ship 0.4 today?", "Drop the Windows build?"])
+        XCTAssertEqual(CrewRoster.decisions(nil), [])
+        let terminals = [roleTerminal("t7", role: "dev", state: nil), roleTerminal("t9", role: "lead", state: "idle")]
+        XCTAssertEqual(CrewRoster.writerAddress(writer: "lead", terminals: terminals), "t9")
+        XCTAssertNil(CrewRoster.writerAddress(writer: "reviewer", terminals: terminals), "No terminal: the board opens")
+        XCTAssertNil(CrewRoster.writerAddress(writer: nil, terminals: terminals))
+    }
+
+    func testTheCrewTabCountsPendingDecisions() {
+        XCTAssertNil(PanelTab.agents(crewDecisions: 0)[1].count)
+        XCTAssertEqual(PanelTab.agents(crewDecisions: 2)[1].displayTitle, "Crew (2)")
+        XCTAssertNil(PanelTab.agents(crewDecisions: 2)[0].count)
     }
 }

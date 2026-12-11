@@ -223,6 +223,7 @@ struct CrewBoardView: View {
     @StateObject var model = CrewBoardModel()
     var shared = false
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.woolooTheme) private var theme
     @State private var terminals: [CoreTerminal] = []
     @State private var terminalError: String?
     @State private var detailed = true
@@ -258,7 +259,7 @@ struct CrewBoardView: View {
                                 Text("Pending decisions").font(.headline)
                                 let owner = content.owner
                                 if owner.urgent.isEmpty && owner.beforeMain.isEmpty && owner.optional.isEmpty { Text("No pending decisions.") }
-                                items("Urgent", owner.urgent)
+                                items("Urgent", owner.urgent, color: theme.agentStateColor(.blocked))
                                 if detailed {
                                     items("Before main", owner.beforeMain)
                                     items("Optional", owner.optional)
@@ -268,9 +269,14 @@ struct CrewBoardView: View {
                                 ForEach(content.sessions, id: \.role) { role in
                                     Divider()
                                     HStack {
-                                        Label(role.role, systemImage: CrewRoleSymbol.name(for: role.role)).font(.headline)
+                                        // The Agents inbox's mark and casing for the state the board declares.
+                                        let declared = AgentState(role.state.lowercased())
+                                        HStack(spacing: 7) {
+                                            AgentStatusDot(state: declared).accessibilityHidden(true)
+                                            Label(role.role, systemImage: CrewRoleSymbol.name(for: role.role)).font(.headline)
+                                        }
                                         Spacer()
-                                        Text(role.state.capitalized).font(.subheadline)
+                                        Text(role.state.lowercased()).font(.subheadline)
                                             .accessibilityLabel("Declared state: " + role.state)
                                     }
                                     Text("Now · " + role.now)
@@ -334,118 +340,10 @@ struct CrewBoardView: View {
         }
     }
 
-    @ViewBuilder private func items(_ title: String, _ values: [String]) -> some View {
+    @ViewBuilder private func items(_ title: String, _ values: [String], color: Color? = nil) -> some View {
         if !values.isEmpty {
-            Text(title).font(.subheadline.bold())
+            Text(title).font(.subheadline.bold()).foregroundStyle(color ?? Color.primary)
             ForEach(Array(values.enumerated()), id: \.offset) { _, value in Text("• " + value) }
         }
-    }
-}
-
-extension EnvironmentValues {
-    @Entry var crewStatusHeight: CGFloat = 145
-}
-
-struct CrewStatusPanel: View {
-    @Environment(\.crewStatusHeight) private var maximumHeight
-    @Environment(\.woolooTheme) private var theme
-    @ObservedObject var model: CrewBoardModel
-    let space: CrewSpace?
-    let unavailable: String
-    let manage: () -> Void
-    let board: () -> Void
-    @Environment(\.woolooTypography) private var typography
-    @Binding var disclosure: [[String]: Bool]
-
-    var body: some View {
-        let key = space?.identity ?? []
-        let current = space != nil && model.identity == key
-        let expanded = disclosure[key] ?? (current && model.board?.state == .ready)
-        VStack(alignment: .leading, spacing: 4) {
-            HStack(spacing: 4) {
-                Button {
-                    disclosure[key] = !expanded
-                } label: {
-                    // Same section label as GITHUB and EXPLORER beside it.
-                    HStack(spacing: 7) {
-                        Image(systemName: expanded ? "chevron.down" : "chevron.right")
-                            .font(.system(size: typography.tiny, weight: .semibold))
-                        Text("CREW STATUS").tracking(0.7)
-                        if !expanded, current, let blocked = model.board?.content?.sessions.filter({ $0.state == "blocked" }).count, blocked > 0 {
-                            Label(blocked.formatted(), systemImage: "pause.circle")
-                                .accessibilityLabel("\(blocked) blocked roles")
-                        }
-                        if !expanded, current, let urgent = model.board?.content?.owner.urgent.count, urgent > 0 {
-                            Label(urgent.formatted(), systemImage: "exclamationmark.circle")
-                                .foregroundStyle(theme.warning)
-                                .accessibilityLabel("\(urgent) urgent decisions")
-                        }
-                    }
-                    .font(.system(size: typography.secondary, weight: .semibold))
-                    .foregroundStyle(.secondary)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .contentShape(Rectangle())
-                }.buttonStyle(.plain).accessibilityValue(expanded ? "Expanded" : "Collapsed")
-                if expanded, current, let state = model.board?.state, state != .noManifest {
-                    Button("Open crew board", systemImage: "arrow.up.left.and.arrow.down.right", action: board)
-                        .labelStyle(.iconOnly).buttonStyle(.borderless).help("Open crew board")
-                }
-            }
-            if expanded {
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 4) {
-                        if space == nil { Text(unavailable) }
-                        else if !current { ProgressView().controlSize(.small) }
-                        else {
-                            if let message = model.message {
-                                Text(message)
-                                if let read = model.lastRead { Text("Last valid read: " + read.formatted()) }
-                                Button("Retry") { model.refresh() }
-                            }
-                            switch model.board?.state {
-                            case .ready:
-                                if let content = model.board?.content {
-                                    if let decision = content.owner.urgent.first {
-                                        Button(action: board) {
-                                            VStack(alignment: .leading, spacing: 2) {
-                                                Label(content.owner.urgent.count == 1 ? "1 urgent decision" : "\(content.owner.urgent.count) urgent decisions",
-                                                      systemImage: "exclamationmark.circle")
-                                                    .fontWeight(.semibold).foregroundStyle(theme.warning)
-                                                Text(decision).lineLimit(2)
-                                            }
-                                        }.buttonStyle(.plain).help("Review pending decisions in the crew board")
-                                        Divider()
-                                    }
-                                    let prioritized = content.sessions.filter { $0.state == "blocked" }
-                                        + content.sessions.filter { $0.state != "blocked" }
-                                    ForEach(prioritized.prefix(3), id: \.role) { role in
-                                        VStack(alignment: .leading) {
-                                            HStack(alignment: .firstTextBaseline, spacing: 6) {
-                                                Label(role.role, systemImage: CrewRoleSymbol.name(for: role.role)).fontWeight(.semibold)
-                                                Spacer(minLength: 0)
-                                                Text(role.state).font(.system(size: typography.caption)).foregroundStyle(.secondary)
-                                            }
-                                            Text(role.now).lineLimit(2)
-                                        }.accessibilityElement(children: .combine)
-                                    }
-                                    if content.sessions.isEmpty { Text("No tasks reported.") }
-                                }
-                            case .noManifest:
-                                Button("Set up crew…", action: manage)
-                            case .missing:
-                                Text("Waiting for the crew board.")
-                            case .wiki:
-                                Text("Waiting for the crew wiki board.")
-                            case .invalid, nil:
-                                if model.message == nil { ProgressView().controlSize(.small) }
-                            }
-                            if let count = model.board?.content?.sessions.count, count > 3 {
-                                Button("View all \(count) roles", action: board).buttonStyle(.link)
-                            }
-                        }
-                    }.frame(maxWidth: .infinity, alignment: .leading)
-                }.frame(maxHeight: min(145, max(28, maximumHeight))).fixedSize(horizontal: false, vertical: true)
-            }
-        }.font(.system(size: typography.secondary)).padding(.horizontal, 8).padding(.vertical, 5)
     }
 }

@@ -112,11 +112,9 @@ final class ViewSnapshotTests: XCTestCase {
         let previousTerminalRequests = core.callsTo("terminal.list").count
         let panels = HStack(alignment: .top, spacing: 8) {
             CrewRosterPanel(space: space, unavailable: "", editing: false, boardModel: model, start: CrewStartModel(),
-                            manage: { _, _ in }, focus: { _ in false }).frame(width: 160)
-            Divider()
-            CrewStatusPanel(model: model, space: space, unavailable: "", manage: {}, board: {}, disclosure: .constant([:])).frame(width: 200)
+                            manage: { _, _ in }, focus: { _ in false }).frame(width: 260)
         }.padding(8)
-        let status = render(panels, size: NSSize(width: 396, height: 220), settle: 2) {
+        let status = render(panels, size: NSSize(width: 276, height: 220), settle: 2) {
             model.board?.state == .ready && core.callsTo("terminal.list").count > previousTerminalRequests
         }
         let statusAttachment = XCTAttachment(data: try XCTUnwrap(status.representation(using: .png, properties: [:])),
