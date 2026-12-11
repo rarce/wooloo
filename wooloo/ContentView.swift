@@ -2002,7 +2002,8 @@ private struct DestinationContentView: View {
         guard let token = plan.preview else { return }
         window.showsSidebar = true
         showCrew = true
-        crewStart.begin(identity: space.identity, space: space.label, roles: CrewPlanWords.rolesToStart(plan.actions),
+        crewStart.begin(identity: space.identity, space: space.label, roles: CrewPlanWords.rolesToStart(plan.actions, roles: plan.roles.map(\.name)),
+                        board: CrewPlanWords.boardToStart(plan.actions, roles: plan.roles.map(\.name)),
                         start: { cancellation in
             guard let live = liveCrew(space) else { throw WorkspaceFileError.message("Reconnect to this Space to continue.") }
             let helper = Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/herdr-crew")

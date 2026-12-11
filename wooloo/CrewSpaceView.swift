@@ -94,11 +94,11 @@ struct CrewSpaceView: View {
                 if let preview {
                     ScrollView {
                         VStack(alignment: .leading, spacing: 10) {
-                            if let summary = CrewPlanWords.summary(preview.actions) { Text(summary) }
+                            if let summary = CrewPlanWords.summary(preview.actions, roles: preview.roles.map(\.name)) { Text(summary) }
                             if !preview.actions.isEmpty { Text("Role actions").font(.headline) }
                             ForEach(preview.actions, id: \.role) { action in
                                 HStack {
-                                    Text(action.role)
+                                    Text(CrewPlanWords.isBoard(action, roles: preview.roles.map(\.name)) ? "Board" : action.role)
                                     Spacer()
                                     Text(CrewPlanWords.verb(action.action)).foregroundStyle(.secondary)
                                 }
@@ -258,7 +258,7 @@ struct CrewSpaceView: View {
                     } else if let plan = preview {
                         Button("Refresh Plan") { perform(.plan) }.disabled(ownedElsewhere != nil)
                         if plan.preview != nil {
-                            if let title = CrewPlanWords.startTitle(plan.actions) {
+                            if let title = CrewPlanWords.startTitle(plan.actions, roles: plan.roles.map(\.name)) {
                                 Button(title) {
                                     startCrew(plan)
                                     dismiss()
@@ -295,7 +295,7 @@ struct CrewSpaceView: View {
         .task {
             await run(.inspect)
             if let initialRole { selected = draft?.roles.first { $0.name == initialRole }?.id ?? selected }
-            if previewOnOpen && editable && manifest?.exists == true { await run(.plan) }
+            if previewOnOpen && editable && manifest?.exists == true && ownedElsewhere == nil { await run(.plan) }
         }
         .sheet(isPresented: Binding(get: { skill != nil }, set: { if !$0 { skill = nil } })) {
             if let skill {
@@ -435,8 +435,9 @@ struct CrewSpaceView: View {
                 manifest = result
                 selected = newDraft.roles.first { $0.name == selectedName }?.id ?? newDraft.roles.first?.id
                 preview = nil
-                owner = result.exists == true ? await findOwner(result.crew) : nil
+                let found = result.exists == true ? await findOwner(result.crew) : nil
                 guard generation == connectionGeneration else { return }
+                owner = found
             } else if result.revision != manifest?.revision {
                 preview = nil
                 message = CrewMessage(text: "The manifest changed. Reload to see the current roles.")
@@ -553,7 +554,7 @@ struct CrewRosterPanel: View {
 
     /// The start under way: what it is starting, how many roles are up, and a way to stop it.
     private func startProgress(_ run: CrewStartModel.Run) -> some View {
-        let title = run.cancelling ? "Stopping…" : "Starting \(run.roles.isEmpty ? "the crew" : run.roles.joined(separator: ", "))…"
+        let title = run.cancelling ? "Stopping…" : "Starting \(run.roles.isEmpty && run.board == nil ? "the crew" : (run.roles + (run.board == nil ? [] : ["the board"])).joined(separator: ", "))…"
         let count = run.started > 0 && !run.cancelling ? "\(run.started) started" : nil
         return HStack(alignment: .firstTextBaseline, spacing: 6) {
             ProgressView().controlSize(.small)

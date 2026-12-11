@@ -284,47 +284,80 @@ enum CrewPlanWords {
         }
     }
 
+    /// The helper plans the crew's board tab beside the roles, keyed by the board's own tab label.
+    /// `roles` are the manifest's role names: whatever else a plan names is the board.
+    static func isBoard(_ action: CrewReply.Action, roles: [String]) -> Bool {
+        !roles.isEmpty && !roles.contains(action.role)
+    }
+
+    /// How a plan row names its subject.
+    static func name(_ action: CrewReply.Action, roles: [String]) -> String {
+        isBoard(action, roles: roles) ? "the board" : action.role
+    }
+
+    private static func acts(_ action: CrewReply.Action) -> Bool { effect(action.action) != .none }
+
     /// The roles a start acts on: everything but those running, without an agent, or left alone.
-    static func rolesToStart(_ actions: [CrewReply.Action]) -> [String] {
-        actions.filter { effect($0.action) != .none }.map(\.role)
+    /// The board is not a role: see `boardActs`.
+    static func rolesToStart(_ actions: [CrewReply.Action], roles: [String]) -> [String] {
+        actions.filter { !isBoard($0, roles: roles) && acts($0) }.map(\.role)
+    }
+
+    /// The board's tab label when a start acts on it.
+    static func boardToStart(_ actions: [CrewReply.Action], roles: [String]) -> String? {
+        actions.first { isBoard($0, roles: roles) && acts($0) }?.role
     }
 
     /// "Will start lead and dev. reviewer is already running." The plan page's first line.
-    static func summary(_ actions: [CrewReply.Action]) -> String? {
+    static func summary(_ actions: [CrewReply.Action], roles: [String]) -> String? {
         guard !actions.isEmpty else { return nil }
-        func roles(_ verbs: Set<String>) -> [String] { actions.filter { verbs.contains($0.action) }.map(\.role) }
+        func names(_ verbs: Set<String>) -> [String] {
+            actions.filter { verbs.contains($0.action) }.map { name($0, roles: roles) }
+        }
         let known: Set<String> = ["create", "resume", "repair", "running", "stopped", "skip"]
         var parts: [String] = []
-        let started = roles(["create"])
+        let started = names(["create"])
         if !started.isEmpty { parts.append("Will start \(list(started)).") }
-        let resumed = roles(["resume"])
+        let resumed = names(["resume"])
         if !resumed.isEmpty { parts.append("Will resume \(list(resumed)).") }
-        let repaired = roles(["repair"])
+        let repaired = names(["repair"])
         if !repaired.isEmpty { parts.append("Will start \(list(repaired)) in \(repaired.count == 1 ? "its" : "their") idle terminal.") }
-        for action in actions where !known.contains(action.action) { parts.append("\(action.role): \(verb(action.action)).") }
-        let running = roles(["running"])
-        if !running.isEmpty { parts.append("\(list(running)) \(running.count == 1 ? "is" : "are") already running.") }
-        let stopped = roles(["stopped"])
-        if !stopped.isEmpty {
-            parts.append("\(list(stopped)) \(stopped.count == 1 ? "has" : "have") no agent; start leaves \(stopped.count == 1 ? "it" : "them") and the warnings say how to restart.")
+        for action in actions where !known.contains(action.action) {
+            parts.append("\(sentence(name(action, roles: roles))): \(verb(action.action)).")
         }
-        let skipped = roles(["skip"])
-        if !skipped.isEmpty { parts.append("\(list(skipped)) \(skipped.count == 1 ? "is" : "are") left alone.") }
+        let running = names(["running"])
+        if !running.isEmpty { parts.append("\(sentence(list(running))) \(running.count == 1 ? "is" : "are") already running.") }
+        let stopped = names(["stopped"])
+        if !stopped.isEmpty {
+            parts.append("\(sentence(list(stopped))) \(stopped.count == 1 ? "has" : "have") no agent; start leaves \(stopped.count == 1 ? "it" : "them") and the warnings say how to restart.")
+        }
+        let skipped = names(["skip"])
+        if !skipped.isEmpty { parts.append("\(sentence(list(skipped))) \(skipped.count == 1 ? "is" : "are") left alone.") }
         return parts.joined(separator: " ")
     }
 
-    /// The button that confirms the plan: "Start 2 Roles", "Recover 1 Role", "Start 2, Recover 1";
-    /// nil when start would act on no role.
-    static func startTitle(_ actions: [CrewReply.Action]) -> String? {
+    /// The button that confirms the plan: "Start 2 Roles", "Recover 1 Role", "Start 2 Roles and the Board",
+    /// "Start 1, Recover 2"; nil when start would act on nothing. Only roles are counted.
+    static func startTitle(_ actions: [CrewReply.Action], roles: [String]) -> String? {
         if actions.isEmpty { return "Start Crew" }
-        let recovering = actions.filter { effect($0.action) == .recover }.count
-        let starting = actions.filter { [.start, .other].contains(effect($0.action)) }.count
-        func roles(_ count: Int) -> String { count == 1 ? "1 Role" : "\(count) Roles" }
+        let own = actions.filter { !isBoard($0, roles: roles) }
+        let recovering = own.filter { effect($0.action) == .recover }.count
+        let starting = own.filter { [.start, .other].contains(effect($0.action)) }.count
+        func count(_ n: Int) -> String { n == 1 ? "1 Role" : "\(n) Roles" }
+        let board = actions.first { isBoard($0, roles: roles) && acts($0) }
+        let boardVerb = board.map { effect($0.action) == .recover ? "Recover" : "Start" }
+        let base: String?
         switch (starting, recovering) {
-        case (0, 0): return nil
-        case (_, 0): return "Start \(roles(starting))"
-        case (0, _): return "Recover \(roles(recovering))"
-        default: return "Start \(starting), Recover \(recovering)"
+        case (0, 0): base = nil
+        case (_, 0): base = "Start \(count(starting))"
+        case (0, _): base = "Recover \(count(recovering))"
+        default: base = "Start \(starting), Recover \(recovering)"
+        }
+        switch (base, boardVerb) {
+        case (nil, nil): return nil
+        case (let base?, nil): return base
+        case (nil, let verb?): return "\(verb) the Board"
+        case (let base?, _?): return base + " and the Board"
         }
     }
 
@@ -334,8 +367,10 @@ enum CrewPlanWords {
     }
 
     /// What a finished start did: "Crew started: 2 started, 1 recovered, 1 already running."
-    static func result(_ actions: [CrewReply.Action]) -> String {
-        func count(_ verbs: Set<String>) -> Int { actions.filter { verbs.contains($0.action) }.count }
+    /// Roles are counted; the board is named after them.
+    static func result(_ actions: [CrewReply.Action], roles: [String]) -> String {
+        let own = actions.filter { !isBoard($0, roles: roles) }
+        func count(_ verbs: Set<String>) -> Int { own.filter { verbs.contains($0.action) }.count }
         var parts: [String] = []
         let started = count(["create"]), recovered = count(["resume", "repair"])
         let running = count(["running"]), stopped = count(["stopped"]), skipped = count(["skip"])
@@ -345,10 +380,25 @@ enum CrewPlanWords {
         if stopped > 0 { parts.append("\(stopped) without an agent") }
         if skipped > 0 { parts.append("\(skipped) left alone") }
         let known: Set<String> = ["create", "resume", "repair", "running", "stopped", "skip"]
-        for verb in Set(actions.map(\.action)).subtracting(known).sorted() {
+        for verb in Set(own.map(\.action)).subtracting(known).sorted() {
             parts.append("\(count([verb])) \(verb)")
         }
+        for board in actions.filter({ isBoard($0, roles: roles) }) {
+            switch board.action {
+            case "create": parts.append("the board started")
+            case "resume", "repair": parts.append("the board recovered")
+            case "running": parts.append("the board already running")
+            case "stopped": parts.append("the board without an agent")
+            case "skip": parts.append("the board left alone")
+            default: parts.append("the board \(board.action)")
+            }
+        }
         return parts.isEmpty ? "Crew started." : "Crew started: " + parts.joined(separator: ", ") + "."
+    }
+
+    /// A list that starts a sentence: "the board" gets its capital.
+    private static func sentence(_ text: String) -> String {
+        text.hasPrefix("the board") ? "T" + text.dropFirst() : text
     }
 
     private static func list(_ names: [String]) -> String {
@@ -369,6 +419,8 @@ final class CrewStartModel: ObservableObject {
         let space: String
         /// The roles the start will act on.
         let roles: [String]
+        /// The board's tab label when the start acts on it too.
+        var board: String?
         /// How many of them have a new live terminal.
         var started = 0
         var cancelling = false
@@ -384,26 +436,28 @@ final class CrewStartModel: ObservableObject {
     @Published private(set) var run: Run?
     @Published private(set) var outcome: Outcome?
     /// Said to VoiceOver on start and on each result.
-    var announce: (String) -> Void = { AccessibilityNotification.Announcement($0).post() }
+    var announce: @MainActor (String) -> Void = { AccessibilityNotification.Announcement($0).post() }
     var pollInterval: Duration = .seconds(2)
 
     private var task: Task<Void, Never>?
     private var cancellation: ProcessCancellation?
 
-    static let stoppedMessage = "Crew start stopped. Roles already started keep running; preview the startup again to recover the rest."
+    static let stoppedMessage = "Crew start stopped. Roles already started keep running; Start Crew… again shows what’s left."
+    static let failureAdvice = " Some roles may have started; Start Crew… again shows what’s left."
 
     /// Starts the crew in the background. `space` is the Space's label. `start` runs the helper,
     /// which `cancel()` can stop; `live` names the roles that have a live terminal now. False
     /// while another start runs.
     @discardableResult
-    func begin(identity: [String], space: String, roles: [String],
+    func begin(identity: [String], space: String, roles: [String], board: String? = nil,
                start: @escaping @MainActor (ProcessCancellation) async throws -> CrewReply,
                live: @escaping @MainActor () async throws -> Set<String>) -> Bool {
         guard run == nil else { return false }
         outcome = nil
         let cancellation = ProcessCancellation()
         self.cancellation = cancellation
-        run = Run(identity: identity, space: space, roles: roles)
+        run = Run(identity: identity, space: space, roles: roles, board: board)
+        let watched = Set(roles).union(board.map { [$0] } ?? [])
         announce("Starting the crew in \(space).")
         task = Task { [weak self] in
             let baseline = (try? await live()) ?? []
@@ -411,20 +465,20 @@ final class CrewStartModel: ObservableObject {
                 while !Task.isCancelled {
                     try? await Task.sleep(for: self?.pollInterval ?? .seconds(2))
                     guard !Task.isCancelled, let now = try? await live() else { continue }
-                    self?.recordStarted(now.subtracting(baseline).intersection(roles).count)
+                    self?.recordStarted(now.subtracting(baseline).intersection(watched).count)
                 }
             }
             do {
                 let reply = try await start(cancellation)
                 poller.cancel()
-                self?.finish(identity, .started, CrewPlanWords.result(reply.actions))
+                self?.finish(identity, .started, CrewPlanWords.result(reply.actions, roles: reply.roles.map(\.name)))
             } catch {
                 poller.cancel()
                 if cancellation.isCancelled || error is CancellationError {
                     self?.finish(identity, .stopped, Self.stoppedMessage)
                 } else {
                     self?.finish(identity, .failed, error.localizedDescription
-                        + " Some roles may have started; preview the startup again before retrying.")
+                        + Self.failureAdvice)
                 }
             }
         }
