@@ -190,7 +190,7 @@ enum HerdrSocket {
               let result = root["result"] as? [String: Any],
               let workspace = result["workspace"] as? [String: Any],
               let id = workspace["workspace_id"] as? String else {
-            throw HerdrSocketError.message("Herdr did not return the new space")
+            throw HerdrSocketError.message("Herdr did not return the new Space")
         }
         return id
     }
@@ -205,7 +205,7 @@ enum HerdrSocket {
               let result = root["result"] as? [String: Any],
               let workspace = result["workspace"] as? [String: Any],
               let id = workspace["workspace_id"] as? String else {
-            throw HerdrSocketError.message("Herdr did not return the worktree's space")
+            throw HerdrSocketError.message("Herdr did not return the worktree's Space")
         }
         return id
     }

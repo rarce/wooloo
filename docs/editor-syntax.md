@@ -7,7 +7,7 @@ the document across tab switches, session restoration and saving a draft.
 
 **File Associations…** in the selector creates and removes persistent, app-wide rules.
 Saving a rule returns the current document to Auto. A pattern without `/` matches a
-filename; a pattern with `/` matches the workspace-relative path. Supported wildcards:
+filename; a pattern with `/` matches the path relative to the Space's folder. Supported wildcards:
 
 - `*`: zero or more characters within one path component.
 - `?`: one character within one path component.

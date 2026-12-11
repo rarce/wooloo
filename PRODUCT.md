@@ -30,7 +30,7 @@ A native Herdr client: an agent development environment (ADE), not an IDE with a
 ## Capabilities and Constraints
 
 - Terminal: live surfaces over Herdr's binary client endpoint drawn with Core Text at Herdr's frame rate; typing, paste, mouse reporting, split resizing, selection, links, OSC 52 copy.
-- Files and editor: Zed-style explorer, Go to File (⌘P), command palette (⇧⌘P), editor tabs on CodeEditSourceEditor, Markdown/Mermaid, notebook, image and PDF previews, project search and replace.
+- Files and editor: Zed-style explorer, Go to File (⌘P), command palette (⇧⌘P), editor tabs on CodeEditSourceEditor, Markdown/Mermaid, notebook, image and PDF previews, search and replace across a Space.
 - Git: Changes tree with staging, branch bar, commit editor, unified/split diffs, history, branches, worktrees.
 - **Herdr · the selected host** edits terminal defaults, worktree settings, server settings and Advanced TOML for the selected local or SSH account. Preferences keeps the account, host, config path and session fixed while open. Saving validates the config and checks for external edits. Sessions using that path share the saved file, but wooloo requests a reload only for the displayed session.
 - Terminal and typing latency is a hard constraint: surfaces bypass SwiftUI, and terminal or rendering changes are measured against the perf baselines in `docs/perf/`.
