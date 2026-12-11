@@ -145,8 +145,11 @@ struct CrewBoardNotice: Equatable {
     var offersRetry: Bool { kind == .unreadable }
     var offersBoard: Bool { kind == .unreadable }
 
-    static func lastReadLine(_ date: Date) -> String {
-        "Showing the last read from " + date.formatted(date: .omitted, time: .shortened)
+    /// The time of a read from today; a read from an earlier day also says which, so it never looks current.
+    static func lastReadLine(_ date: Date, now: Date = Date(), calendar: Calendar = .current) -> String {
+        let today = calendar.isDate(date, inSameDayAs: now)
+        return "Showing the last read from " + (today ? date.formatted(date: .omitted, time: .shortened)
+                                                     : date.formatted(date: .abbreviated, time: .shortened))
     }
 
     /// Nil when the board is fine, still loading, or the crew has no manifest (the roster says that itself).

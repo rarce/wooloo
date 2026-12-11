@@ -745,6 +745,13 @@ final class ContentPanelsTests: XCTestCase {
         let stale = CrewBoardNotice.make(message: "Invalid board.", state: .ready, lastRead: when, hasContent: true)
         XCTAssertEqual(stale?.lastRead, when, "The rows stay, and the line says how old they are")
         XCTAssertTrue(CrewBoardNotice.lastReadLine(when).hasPrefix("Showing the last read from "))
+        let calendar = Calendar(identifier: .gregorian)
+        let sameDay = CrewBoardNotice.lastReadLine(when, now: when.addingTimeInterval(60), calendar: calendar)
+        XCTAssertEqual(sameDay, "Showing the last read from " + when.formatted(date: .omitted, time: .shortened))
+        let earlier = CrewBoardNotice.lastReadLine(when, now: when.addingTimeInterval(3 * 86_400), calendar: calendar)
+        XCTAssertEqual(earlier, "Showing the last read from " + when.formatted(date: .abbreviated, time: .shortened),
+                       "An earlier day says which")
+        XCTAssertNotEqual(earlier, sameDay)
         let noContent = CrewBoardNotice.make(message: "x", state: .ready, lastRead: when, hasContent: false)
         XCTAssertNil(noContent?.lastRead, "Nothing is shown, so nothing to date")
         let missing = CrewBoardNotice.make(message: nil, state: .missing, lastRead: nil, hasContent: false)
