@@ -522,7 +522,7 @@ private struct DestinationContentView: View {
         Button("Command Palette…", systemImage: "command") { commands.perform(.commandPalette) }
         Divider()
         Button("Keyboard Shortcuts…", systemImage: "keyboard") { commands.perform(.help) }
-        Button("Herdr Settings…", systemImage: "gearshape") { commands.perform(.settings) }
+        Button("Settings…", systemImage: "gearshape") { commands.perform(.settings) }
         Button("Reload Herdr Config", systemImage: "arrow.triangle.2.circlepath") { commands.perform(.reloadConfig) }
             .disabled(!herdr.isConnected)
         Button("Back to Previous Context", systemImage: "arrow.uturn.backward") { destinations.goBack() }
@@ -633,7 +633,7 @@ private struct DestinationContentView: View {
                 } label: {
                     Image(systemName: "gearshape")
                         .frame(width: 29, height: typography.metric(29))
-                }.buttonStyle(.plain).help("Herdr settings").accessibilityLabel("Herdr Settings")
+                }.buttonStyle(.plain).help("Settings").accessibilityLabel("Settings")
                 .disabled(!destinations.canAccessActiveDestination)
             }
         }

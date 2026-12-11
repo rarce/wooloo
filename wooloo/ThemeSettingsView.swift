@@ -1,6 +1,7 @@
 import SwiftUI
 
-/// Theme picker for Herdr's `[theme]` section with a color preview of each built-in theme.
+/// Theme picker for Herdr's `[theme]` section with a color preview of each built-in theme. A
+/// section of a grouped `Form`: the cards are its header, so that nothing boxes them.
 struct ThemeSettingsView: View {
     @Environment(\.woolooTypography) private var typography
     @Environment(\.woolooTheme) private var theme
@@ -8,36 +9,62 @@ struct ThemeSettingsView: View {
     @Binding var autoSwitch: Bool
     @Binding var lightName: String
     @Binding var darkName: String
+    /// Where scrolling to a refused theme setting lands.
+    var anchor = "theme.name"
+    /// Why a theme setting was refused, shown above the cards.
+    var problem: AnyView? = nil
 
     private let columns = [GridItem(.adaptive(minimum: 230, maximum: 320), spacing: 14)]
 
     private var selectedID: String { WoolooTheme.canonicalName(name) }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 18) {
-            Text("Choose a shared palette for the sidebar, tabs, editor, and terminals.")
-                .font(.system(size: typography.body))
-                .foregroundStyle(.secondary)
+        Section {
+            Toggle("Follow macOS light/dark appearance", isOn: $autoSwitch)
+            if autoSwitch {
+                picker("Light appearance", selection: $lightName, themes: WoolooTheme.all.filter { !$0.isDark })
+                picker("Dark appearance", selection: $darkName, themes: WoolooTheme.all.filter(\.isDark))
+            }
+        } header: {
+            gallery
+        } footer: {
+            Text("Herdr switches when the host terminal's appearance changes; wooloo follows macOS. Shared with local Herdr.")
+                .font(.system(size: typography.secondary))
+                .foregroundStyle(theme.subtext)
+                .multilineTextAlignment(.leading)
                 .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+
+    private var gallery: some View {
+        VStack(alignment: .leading, spacing: 18) {
+            VStack(alignment: .leading, spacing: 5) {
+                Text("Color theme")
+                    .font(.system(size: typography.body, weight: .semibold))
+                    .accessibilityAddTraits(.isHeader)
+                Text("Choose a shared palette for the sidebar, tabs, editor, and terminals.")
+                    .font(.system(size: typography.secondary))
+                    .foregroundStyle(theme.subtext)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            if let problem { problem }
 
             section("Dark", themes: WoolooTheme.all.filter(\.isDark))
             section("Light", themes: WoolooTheme.all.filter { !$0.isDark })
-
-            Divider()
-            VStack(alignment: .leading, spacing: 10) {
-                Toggle("Follow macOS light/dark appearance", isOn: $autoSwitch)
-                    .font(.system(size: typography.body, weight: .medium))
-                Text("Herdr switches when the host terminal's appearance changes; wooloo follows macOS.")
-                    .font(.system(size: typography.secondary))
-                    .foregroundStyle(theme.subtext)
-                if autoSwitch {
-                    HStack(spacing: 18) {
-                        picker("Light appearance", selection: $lightName, themes: WoolooTheme.all.filter { !$0.isDark })
-                        picker("Dark appearance", selection: $darkName, themes: WoolooTheme.all.filter(\.isDark))
-                    }
-                }
-            }
         }
+        .font(.system(size: typography.body))
+        .foregroundStyle(theme.text)
+        .textCase(nil)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .overlay {
+            RoundedRectangle(cornerRadius: 8)
+                .stroke(problem == nil ? Color.clear : theme.error)
+                .padding(-4)
+                .allowsHitTesting(false)
+        }
+        .id(anchor)
+        .padding(.bottom, 8)
     }
 
     private func section(_ title: String, themes: [WoolooTheme]) -> some View {
@@ -61,18 +88,13 @@ struct ThemeSettingsView: View {
     }
 
     private func picker(_ title: String, selection: Binding<String>, themes: [WoolooTheme]) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Text(title).font(.system(size: typography.secondary, weight: .medium))
-            Picker(title, selection: Binding(
-                get: { selection.wrappedValue.isEmpty ? "" : WoolooTheme.canonicalName(selection.wrappedValue) },
-                set: { selection.wrappedValue = $0 }
-            )) {
-                Text("Automatic").tag("")
-                Divider()
-                ForEach(themes) { theme in Text(theme.name).tag(theme.id) }
-            }
-            .labelsHidden()
-            .frame(maxWidth: .infinity, alignment: .leading)
+        Picker(title, selection: Binding(
+            get: { selection.wrappedValue.isEmpty ? "" : WoolooTheme.canonicalName(selection.wrappedValue) },
+            set: { selection.wrappedValue = $0 }
+        )) {
+            Text("Automatic").tag("")
+            Divider()
+            ForEach(themes) { theme in Text(theme.name).tag(theme.id) }
         }
     }
 }
@@ -92,7 +114,7 @@ struct ThemeCard: View {
         VStack(alignment: .leading, spacing: 10) {
             preview
                 .frame(height: 112)
-                .clipShape(RoundedRectangle(cornerRadius: 6))
+                .clipShape(RoundedRectangle(cornerRadius: 4))
             HStack(spacing: 8) {
                 Text(theme.name)
                     .font(.system(size: typography.secondary,
@@ -106,11 +128,11 @@ struct ThemeCard: View {
         }
         .padding(10)
         .background(isSelected ? interfaceTheme.accent.opacity(0.1) : interfaceTheme.contentBackground,
-                    in: RoundedRectangle(cornerRadius: 10))
-        .overlay(RoundedRectangle(cornerRadius: 10)
+                    in: RoundedRectangle(cornerRadius: 8))
+        .overlay(RoundedRectangle(cornerRadius: 8)
             .stroke(isSelected ? interfaceTheme.accent : interfaceTheme.text.opacity(isHovered ? 0.3 : 0.12),
                     lineWidth: isSelected ? 2 : 1))
-        .contentShape(RoundedRectangle(cornerRadius: 10))
+        .contentShape(RoundedRectangle(cornerRadius: 8))
         .onHover { isHovered = $0 }
     }
 

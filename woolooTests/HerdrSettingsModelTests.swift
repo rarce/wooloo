@@ -517,6 +517,21 @@ final class HerdrSettingsModelTests: XCTestCase {
         XCTAssertTrue(remaining.isSuperset(of: [recent, other, "config.toml"]))
     }
 
+    func testADanglingLinkIsAFailureToSaveNotARefusal() async throws {
+        try useFakeHerdr()
+        try FileManager.default.removeItem(atPath: config.path)
+        try FileManager.default.createSymbolicLink(atPath: config.path, withDestinationPath: "gone/herdr.toml")
+        let local = autosaving()
+        local.setBool(true, "ui.sound", "enabled", default: false)
+        local.commit()
+        await local.flush()
+        let rejection = try XCTUnwrap(local.rejections.first)
+        XCTAssertFalse(rejection.issue.isRejection, "Herdr was never asked")
+        XCTAssertNil(rejection.field)
+        XCTAssertEqual(rejection.issue.summary, HerdrConfigError.danglingLink.localizedDescription)
+        XCTAssertEqual(try FileManager.default.destinationOfSymbolicLink(atPath: config.path), "gone/herdr.toml")
+    }
+
     func testAnotherModelsSaveIsPickedUp() async throws {
         let local = autosaving()
         try config.write(Self.initial + "[theme]\nname = \"nord\"\n")
@@ -607,6 +622,18 @@ final class HerdrSettingsModelTests: XCTestCase {
         model.document.text = Self.initial
         XCTAssertEqual(model.footerState, .saved)
         XCTAssertEqual(HerdrSettingsModel().footerState.title, "Configuration unavailable")
+    }
+
+    func testABusyHerdrHostFileHoldsBackOnlyTheSidebarPagesThatEditIt() {
+        typealias Category = HerdrSettingsView.Category
+        let available = { (hostBusy: Bool, authorizing: Bool) -> [Category] in
+            Category.allCases.filter {
+                $0.isAvailable(on: .remoteAccess, hostBusy: hostBusy, authorizing: authorizing)
+            }
+        }
+        XCTAssertEqual(available(false, false), Category.allCases)
+        XCTAssertEqual(available(true, false), [.shortcuts, .notifications, .appearance, .remoteAccess])
+        XCTAssertEqual(available(false, true), [.remoteAccess], "Leaving would abandon the authorization")
     }
 
     func testRefusalsShowAtTheFieldOnlyOnPagesThatHaveIt() {

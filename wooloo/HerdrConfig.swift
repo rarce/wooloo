@@ -9,12 +9,14 @@ struct HerdrConfigReloadResult: Sendable {
 enum HerdrConfigError: LocalizedError {
     case changedOnDisk
     case herdrUnavailable
+    case danglingLink
     case validation(String)
 
     var errorDescription: String? {
         switch self {
         case .changedOnDisk: return "config.toml changed outside wooloo. Reload it before saving."
         case .herdrUnavailable: return "The Herdr executable was not found; configuration cannot be validated."
+        case .danglingLink: return "config.toml is a link to a file that cannot be reached."
         case .validation(let message): return message
         }
     }
@@ -135,9 +137,7 @@ enum HerdrConfigFile {
             return URL(fileURLWithPath: String(cString: resolved))
         }
         var info = stat()
-        guard lstat(url.path, &info) != 0 else {
-            throw HerdrConfigError.validation("config.toml is a link to a file that cannot be reached.")
-        }
+        guard lstat(url.path, &info) != 0 else { throw HerdrConfigError.danglingLink }
         return url
     }
 
@@ -671,9 +671,10 @@ struct HerdrTomlOutline {
             }
         default:
             var end = index
-            while let next, !"\n#,]}".unicodeScalars.contains(next) {
+            // `passed` is the scalar `advance()` leaves behind, not the one `next` reads after it.
+            while let passed = next, !"\n#,]}".unicodeScalars.contains(passed) {
                 advance()
-                if next != " " && next != "\t" && next != "\r" { end = index }
+                if passed != " " && passed != "\t" && passed != "\r" { end = index }
             }
             index = end
         }
