@@ -249,6 +249,80 @@ final class ContentPanelsTests: XCTestCase {
         XCTAssertFalse(collapses(0, meters: 250))
     }
 
+    func testAgentsScopeLineNamesWhatLimitsTheList() {
+        XCTAssertNil(AgentListScope.caption(connection: nil, space: nil))
+        XCTAssertEqual(AgentListScope.caption(connection: "Local · work", space: nil), "On Local · work")
+        XCTAssertEqual(AgentListScope.caption(connection: nil, space: "greeter"), "In greeter")
+        XCTAssertEqual(AgentListScope.caption(connection: "Local · work", space: "greeter"), "Local · work › greeter")
+    }
+
+    func testFunnelTooltipsNameTheSpace() {
+        XCTAssertEqual(AgentListScope.agentsFunnelHelp(spaceOnly: false, space: "greeter"), "Show Only Agents in greeter")
+        XCTAssertEqual(AgentListScope.agentsFunnelHelp(spaceOnly: true, space: "greeter"), "Show Agents in All Spaces")
+        XCTAssertEqual(AgentListScope.quotasFunnelHelp(spaceOnly: false, space: "greeter"),
+                       "Show Only Quotas for Agents in greeter")
+        XCTAssertEqual(AgentListScope.quotasFunnelHelp(spaceOnly: true, space: "greeter"), "Show All Quotas")
+        XCTAssertEqual(AgentListScope.quotasFunnelHelp(spaceOnly: false, space: nil),
+                       "Show Only Quotas for Agents in This Space")
+    }
+
+    func testEmptyAgentsListNamesTheSelectedSpace() {
+        XCTAssertEqual(AgentListEmptyState.title(filtersByView: false, selectedSpaceOnly: true, space: "greeter"),
+                       "No agents in greeter")
+        XCTAssertEqual(AgentListEmptyState.title(filtersByView: true, selectedSpaceOnly: true, space: "greeter"),
+                       "No agents match this view in greeter")
+        XCTAssertEqual(AgentListEmptyState.title(filtersByView: false, selectedSpaceOnly: true, space: nil),
+                       "No agents in this Space")
+        XCTAssertEqual(AgentListEmptyState.title(filtersByView: false, selectedSpaceOnly: false, space: "greeter"),
+                       "No agents")
+    }
+
+    func testTheAgentViewLabelSaysWhetherItIsFollowed() {
+        XCTAssertEqual(AgentViewCopy.label(label: "Active", unavailable: false, following: true), "Active")
+        XCTAssertEqual(AgentViewCopy.label(label: "Active", unavailable: false, following: false), "Active · Off")
+        XCTAssertEqual(AgentViewCopy.label(label: "Active", unavailable: true, following: true), "View unavailable")
+        XCTAssertEqual(AgentViewCopy.label(label: "Active", unavailable: true, following: false), "View unavailable")
+    }
+
+    func testABlockedAgentMarksItsSpaceWithoutAnAlert() {
+        // The larger of the two, never their sum: one waiting agent usually has one alert.
+        XCTAssertEqual(SpaceAttention.marks(alerts: (0, 2), blockedAgents: 1).requests, 1)
+        XCTAssertEqual(SpaceAttention.marks(alerts: (1, 2), blockedAgents: 1).requests, 1)
+        XCTAssertEqual(SpaceAttention.marks(alerts: (3, 0), blockedAgents: 1).requests, 3)
+        XCTAssertEqual(SpaceAttention.marks(alerts: (0, 2), blockedAgents: 0).requests, 0)
+        XCTAssertEqual(SpaceAttention.marks(alerts: (0, 2), blockedAgents: 4).done, 2, "Finished work is left as it was")
+        XCTAssertEqual(SpaceAttention.help(requests: 0), nil)
+        XCTAssertEqual(SpaceAttention.help(requests: 1), "1 agent needs you")
+        XCTAssertEqual(SpaceAttention.help(requests: 3), "3 agents need you")
+    }
+
+    func testBlockedAgentsAreCountedPerSpace() {
+        func agent(_ id: String, _ space: String?, _ state: AgentState) -> WoolooAgent {
+            WoolooAgent(paneID: id, spaceID: space, tabID: nil, kind: "claude", name: id, detail: nil,
+                        state: state, statusLabel: "", progress: 0)
+        }
+        let counts = SpaceAttention.blockedAgents(in: [
+            agent("a", "w1", .blocked), agent("b", "w1", .blocked), agent("c", "w1", .working),
+            agent("d", "w2", .done), agent("e", "w3", .blocked), agent("f", nil, .blocked)])
+        XCTAssertEqual(counts, ["w1": 2, "w3": 1])
+        XCTAssertEqual(SpaceAttention.blockedAgents(in: []), [:])
+    }
+
+    func testSpaceTooltipSaysWhereTheBranchStands() {
+        XCTAssertEqual(SidebarSpaceCopy.gitDivergence(ahead: 3, behind: 1), "3 commits ahead, 1 behind upstream")
+        XCTAssertEqual(SidebarSpaceCopy.gitDivergence(ahead: 1, behind: 4), "1 commit ahead, 4 behind upstream")
+        XCTAssertEqual(SidebarSpaceCopy.gitDivergence(ahead: 1, behind: 0), "1 commit ahead of upstream")
+        XCTAssertEqual(SidebarSpaceCopy.gitDivergence(ahead: 2, behind: 0), "2 commits ahead of upstream")
+        XCTAssertEqual(SidebarSpaceCopy.gitDivergence(ahead: 0, behind: 1), "1 commit behind upstream")
+        XCTAssertEqual(SidebarSpaceCopy.gitDivergence(ahead: 0, behind: 2), "2 commits behind upstream")
+        XCTAssertNil(SidebarSpaceCopy.gitDivergence(ahead: 0, behind: 0))
+        XCTAssertEqual(SidebarSpaceCopy.spaceTooltip(label: "work", path: "~/devel/work", divergence: "1 commit ahead of upstream"),
+                       "work\n~/devel/work\n1 commit ahead of upstream")
+        XCTAssertEqual(SidebarSpaceCopy.spaceTooltip(label: "work", path: nil, divergence: nil), "work")
+        XCTAssertEqual(SidebarSpaceCopy.spaceTooltip(label: "work", path: nil, divergence: "2 commits behind upstream"),
+                       "work\n2 commits behind upstream")
+    }
+
     func testSpacesCopyNamesTheConnectionOnlyAmongSeveral() {
         XCTAssertEqual(SidebarSpaceCopy.connection(machine: nil, session: "work"), "Local · work")
         XCTAssertEqual(SidebarSpaceCopy.connection(machine: "Devbox", session: "agents"), "Devbox · agents")

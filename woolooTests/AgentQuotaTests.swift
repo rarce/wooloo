@@ -5,6 +5,25 @@ import XCTest
 @testable import wooloo
 
 final class AgentQuotaTests: XCTestCase {
+    func testQuotaHealthSeparatesAnOldReadingFromNoReading() {
+        let quota = AgentQuota(windows: [], plan: nil, capturedAt: Date(timeIntervalSince1970: 0))
+        XCTAssertEqual(AgentQuotaHealth(.init(quota: quota, failure: nil)), .healthy)
+        XCTAssertEqual(AgentQuotaHealth(.init(quota: nil, failure: nil)), .healthy)
+        XCTAssertEqual(AgentQuotaHealth(.init(quota: quota, failure: "HTTP 500")), .stale)
+        XCTAssertEqual(AgentQuotaHealth(.init(quota: nil, failure: "No sign-in")), .failed)
+        XCTAssertNil(AgentQuotaHealth.healthy.label, "Healthy draws nothing")
+        XCTAssertEqual(AgentQuotaHealth.stale.label, "Showing an earlier reading")
+        XCTAssertEqual(AgentQuotaHealth.failed.label, "Couldn’t read this quota")
+    }
+
+    func testTheQuotasTitleNamesTheProvidersThatFailed() {
+        XCTAssertNil(AgentQuotaHealth.warning(unhealthy: []))
+        XCTAssertEqual(AgentQuotaHealth.warning(unhealthy: ["Claude"]), "Couldn’t read the Claude quota")
+        XCTAssertEqual(AgentQuotaHealth.warning(unhealthy: ["Claude", "Codex"]), "Couldn’t read the Claude and Codex quotas")
+        XCTAssertEqual(AgentQuotaHealth.warning(unhealthy: ["Claude", "Codex", "Antigravity"]),
+                       "Couldn’t read the Claude, Codex and Antigravity quotas")
+    }
+
     func testClaudeUsageMapsSessionWeeklyAndScopedLimits() {
         let json = """
             {"five_hour": {"utilization": 40.0, "resets_at": "2026-09-30T21:30:00.226707+00:00"},

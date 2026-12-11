@@ -594,6 +594,33 @@ actor AgentQuotaReader {
     private func quotaError(_ message: String) -> Error { WorkspaceFileError.message(message) }
 }
 
+/// How a provider's last reading went, for the mark beside its name.
+enum AgentQuotaHealth: Equatable {
+    case healthy, stale, failed
+
+    init(_ state: AgentQuotaMonitor.State) {
+        self = state.failure == nil ? .healthy : state.quota == nil ? .failed : .stale
+    }
+
+    /// Spoken and shown on hover; nil while healthy, which draws nothing.
+    var label: String? {
+        switch self {
+        case .healthy: nil
+        case .stale: "Showing an earlier reading"
+        case .failed: "Couldn’t read this quota"
+        }
+    }
+
+    /// For the QUOTAS title, once for all the providers shown: "Couldn’t read the Claude and Codex quotas".
+    static func warning(unhealthy titles: [String]) -> String? {
+        switch titles.count {
+        case 0: nil
+        case 1: "Couldn’t read the \(titles[0]) quota"
+        default: "Couldn’t read the \(titles.dropLast().joined(separator: ", ")) and \(titles[titles.count - 1]) quotas"
+        }
+    }
+}
+
 /// Polls one machine's agents while at least one sidebar section shows them. There is one per
 /// machine, shared by every window so several windows do not multiply the requests, and it is
 /// kept out of `HerdrStore` so an update only redraws the section.
