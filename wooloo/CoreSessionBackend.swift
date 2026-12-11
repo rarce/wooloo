@@ -94,6 +94,8 @@ final class CoreSessionBackend: SessionBackend, @unchecked Sendable {
         let metadataDocument: Any?
         let metadataVersion: Int
         let visibleAppSpaces: [CoreStructure.Space]
+        /// The shared layout is there but cannot be read, so it is not changed.
+        var layoutUnreadable: Bool { layoutStore == .shared && !HerdrAppStructure.isReadable(document) }
     }
 
     func arrangement(on connection: CoreConnection) throws -> Arrangement {
@@ -148,6 +150,7 @@ final class CoreSessionBackend: SessionBackend, @unchecked Sendable {
         let connection = try connection()
         for _ in 0..<3 {
             let current = try arrangement(on: connection)
+            try Self.requireReadableLayout(current)
             var structure = current.structure
             let result = try change(&structure, current.terminals, current.layoutStore)
             switch current.layoutStore {
@@ -156,7 +159,8 @@ final class CoreSessionBackend: SessionBackend, @unchecked Sendable {
                 HerdrAppStructure.leaveOutTransientLooseTabs(&structure, visibleBefore: current.visibleAppSpaces,
                                                            terminals: current.terminals)
                 HerdrAppStructure.leaveOutUntouchedUnfiled(&structure, previousDocument: current.document)
-                let appValue = HerdrAppStructure.encode(structure, over: current.document, visibleBefore: current.visibleAppSpaces)
+                let appValue = try HerdrAppStructure.encode(structure, over: current.document,
+                                                            visibleBefore: current.visibleAppSpaces)
                 let hasMetadata = !structure.worktrees.isEmpty || !structure.foreignWorktrees.isEmpty || !structure.crewSpaces.isEmpty
                 let metaValue = structure.encodedSharedMetadata(over: current.metadataDocument)
                 let metaNeedsWrite = (current.metadataDocument != nil || hasMetadata)
@@ -202,6 +206,21 @@ final class CoreSessionBackend: SessionBackend, @unchecked Sendable {
             }
         }
         throw CoreProtocolError.remote(kind: "conflict", message: "Another client kept changing the layout. Try again.")
+    }
+
+    /// A shared layout that cannot be read is not changed, nor written over.
+    private static func requireReadableLayout(_ arrangement: Arrangement) throws {
+        guard !arrangement.layoutUnreadable else { throw CoreLayoutRefusal.unreadable }
+    }
+
+    /// Records a shell just started for a change; one the layout refuses is closed again.
+    private func placing<Result>(_ terminal: String, _ change: () throws -> Result) throws -> Result {
+        do {
+            return try change()
+        } catch let refusal as CoreLayoutRefusal {
+            _ = try? kill([terminal])
+            throw refusal
+        }
     }
 
     /// A terminal the official app started (`herdr.space`) but has not placed in its document
@@ -256,13 +275,13 @@ final class CoreSessionBackend: SessionBackend, @unchecked Sendable {
             return zoomed
         }
         return Self.snapshot(of: current.structure, terminals: current.terminals, core: connection.hello?.core,
-                             focus: focus, zoomed: zoom)
+                             focus: focus, zoomed: zoom, layoutUnreadable: current.layoutUnreadable)
     }
 
     /// The state `HerdrStore` keeps, from wooloo's arrangement of the core's live terminals.
     static func snapshot(of structure: CoreStructure, terminals: [CoreTerminal], core: CoreInfo?,
                          focus: (space: String, tab: String, pane: String)? = nil,
-                         zoomed: [String: String] = [:]) -> HerdrSnapshot {
+                         zoomed: [String: String] = [:], layoutUnreadable: Bool = false) -> HerdrSnapshot {
         let byAddress = Dictionary(terminals.map { ($0.address, $0) }, uniquingKeysWith: { first, _ in first })
         var workspaces: [HerdrWorkspace] = [], tabs: [HerdrTab] = [], panes: [HerdrPane] = []
         var agents: [HerdrAgent] = [], layouts: [HerdrLayout] = []
@@ -306,7 +325,8 @@ final class CoreSessionBackend: SessionBackend, @unchecked Sendable {
         }
         _ = core
         return HerdrSnapshot(workspaces: workspaces, tabs: tabs, panes: panes, agents: agents, layouts: layouts,
-                             focusedWorkspaceID: focus?.space, focusedTabID: focus?.tab, focusedPaneID: focus?.pane)
+                             focusedWorkspaceID: focus?.space, focusedTabID: focus?.tab, focusedPaneID: focus?.pane,
+                             layoutUnreadable: layoutUnreadable)
     }
 
     /// An agent's state as wooloo shows it: blocked and working as reported; otherwise done
@@ -464,10 +484,11 @@ final class CoreSessionBackend: SessionBackend, @unchecked Sendable {
             _ = try connection().call("terminal.label", ["terminal": paneID, "labels": ["wooloo.name": name ?? ""]], as: TerminalCommandReply.self)
         case let .splitPane(spaceID, paneID, direction):
             let before = try arrangement(on: try connection())
+            try Self.requireReadableLayout(before)
             let cwd = before.terminals.first { $0.address == paneID }?.currentDirectory
             let tabID = before.structure.tab(of: paneID).map { before.structure.spaces[$0.space].tabs[$0.tab].id }
             let new = try run(in: spaceID, tab: tabID, cwd: cwd, layoutStore: before.layoutStore)
-            let tab = try mutate { structure, _ -> String? in
+            let tab = try placing(new) { try mutate { structure, _ -> String? in
                 // Reconciliation files the new terminal as a loose tab until this write places it.
                 for index in structure.spaces.indices {
                     structure.spaces[index].tabs.removeAll { $0.root.terminals == [new] }
@@ -476,7 +497,7 @@ final class CoreSessionBackend: SessionBackend, @unchecked Sendable {
                 structure.spaces[s].tabs[t].root = structure.spaces[s].tabs[t].root
                     .splitting(paneID, with: new, direction: direction == "down" ? .down : .right)
                 return structure.spaces[s].tabs[t].id
-            }
+            } }
             if let tab { lock.withLock { pendingFocus = (spaceID, tab, new) } }
         case let .moveTab(tabID, insertIndex):
             try mutate { structure, _ in
@@ -516,6 +537,7 @@ final class CoreSessionBackend: SessionBackend, @unchecked Sendable {
             return try newSpace(folder: checkout, name: (checkout as NSString).lastPathComponent, worktree: true)
         case let .tab(spaceID, cwd):
             let before = try arrangement(on: connection())
+            try Self.requireReadableLayout(before)
             let mode = before.layoutStore
             guard let destination = before.structure.spaces.first(where: { $0.id == spaceID }) else {
                 throw Self.closedTabDestination
@@ -537,7 +559,7 @@ final class CoreSessionBackend: SessionBackend, @unchecked Sendable {
             }
             let tabID = mode == .shared ? HerdrAppStructure.newTabID() : CoreStructure.newID()
             let address = try run(in: spaceID, tab: tabID, cwd: cwd ?? defaultFolder, layoutStore: mode)
-            try mutate { structure, _ in
+            try placing(address) { try mutate { structure, _ -> Void in
                 // Recheck the original membership on every document-write retry.
                 guard let index = structure.spaces.firstIndex(where: { $0.id == spaceID }),
                       spaceID != CoreStructure.unfiledID || structure.spaces[index].tabs.contains(where: {
@@ -548,7 +570,7 @@ final class CoreSessionBackend: SessionBackend, @unchecked Sendable {
                 }
                 structure.spaces[index].tabs.removeAll { $0.root.terminals == [address] }
                 structure.spaces[index].tabs.append(.init(id: tabID, name: nil, root: .terminal(address)))
-            }
+            } }
             return tabID
         }
     }
@@ -579,11 +601,12 @@ final class CoreSessionBackend: SessionBackend, @unchecked Sendable {
     /// checkout while this shell started wins, also on a retried write, and the shell is closed.
     private func newSpace(folder: String?, name: String?, worktree: Bool = false) throws -> String {
         let mode = currentLayoutStore
+        if mode == .shared { try Self.requireReadableLayout(arrangement(on: connection())) }
         let spaceID = mode == .shared ? HerdrAppStructure.newSpaceID() : CoreStructure.newID()
         let tabID = mode == .shared ? HerdrAppStructure.newTabID() : CoreStructure.newID()
         let address = try run(in: spaceID, tab: tabID, cwd: folder, layoutStore: mode)
         let fallback = folder.map { ($0 as NSString).lastPathComponent } ?? "Space"
-        let placed = try mutate { structure, _ -> String in
+        let placed = try placing(address) { try mutate { structure, _ -> String in
             for index in structure.spaces.indices { structure.spaces[index].tabs.removeAll { $0.root.terminals == [address] } }
             structure.removeEmptySpaces()
             if worktree, let folder, let open = Self.claimWorktree(folder, in: &structure) { return open }
@@ -591,7 +614,7 @@ final class CoreSessionBackend: SessionBackend, @unchecked Sendable {
                                           tabs: [.init(id: tabID, name: nil, root: .terminal(address))]))
             if worktree, let folder { structure.worktrees[spaceID] = folder }
             return spaceID
-        }
+        } }
         // The Space is open either way; a shell that failed to close shows in Unfiled.
         if placed != spaceID { _ = try? kill([address]) }
         return placed

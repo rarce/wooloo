@@ -1023,6 +1023,14 @@ final class HerdrStore: ObservableObject {
             guard let store = self else { return }
             while !Task.isCancelled {
                 let stream = provider.makePresentation(timeouts: endpointTimeouts)
+                if let core = stream as? CoreTerminalPresentation {
+                    core.onLayoutError = { [weak store, weak core] message in
+                        Task { @MainActor [weak store, weak core] in
+                            guard let store, let core, store.surfaceStream === core else { return }
+                            store.reportFailure("resize the pane", message)
+                        }
+                    }
+                }
                 let mailbox = HerdrSurfaceMailbox()
                 let size = await MainActor.run { () -> (Int, Int, Int, Int)? in
                     guard store.generation == currentGeneration, store.presentationEpoch == epoch else { return nil }
@@ -2043,7 +2051,7 @@ final class HerdrStore: ObservableObject {
         let onlyLayouts = old.workspaces == newSnapshot.workspaces && old.tabs == newSnapshot.tabs
             && old.panes == newSnapshot.panes && old.agents == newSnapshot.agents
             && old.focusedWorkspaceID == newSnapshot.focusedWorkspaceID && old.focusedTabID == newSnapshot.focusedTabID
-            && old.focusedPaneID == newSnapshot.focusedPaneID
+            && old.focusedPaneID == newSnapshot.focusedPaneID && old.layoutUnreadable == newSnapshot.layoutUnreadable
         let tabPanes = Set(newSnapshot.panes.filter { $0.tabID == selectedTabID }.map(\.paneID))
         // Reordering the layout's first pane can change the file root even with the same panes.
         let fileRootChanged = onlyLayouts && selectedWorkspaceID.map { workspaceID in

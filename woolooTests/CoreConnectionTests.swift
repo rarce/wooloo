@@ -1,3 +1,4 @@
+import os
 import XCTest
 @testable import wooloo
 
@@ -923,6 +924,153 @@ final class CoreConnectionTests: XCTestCase {
         let spaces = HerdrAppStructure.spaces(in: appDoc, live: ["t1", "t2"], idPrefix: "")
         XCTAssertEqual(spaces.first?.name, "renamed elsewhere")
         XCTAssertEqual(spaces.first?.tabs.map(\.id), ["tb1", added])
+    }
+
+    private func sharedLayout(_ children: [[String: Any]], _ more: [String: Any] = [:]) -> [String: Any] {
+        let root = more.merging(["id": "tb1", "type": "row", "children": children]) { $1 }
+        return ["spaces": [["id": "s1", "name": "a", "folder": "/src/a", "tabs": [["id": "tb1", "root": root]]]]]
+    }
+
+    func testUndecodableHerdrAppIsNeverOverwritten() throws {
+        for document in ["no", ["spaces": "no"], ["spaces": NSNull()]] as [Any] {
+            let core = FakeCore()
+            core.terminals = [CoreTerminal(address: "t1", cwd: "/src/a")]
+            core.documents[HerdrAppStructure.documentName] = (document, 3)
+            let backend = backend(core, layoutStore: .shared)
+            XCTAssertEqual(try backend.snapshot().tabs.map(\.tabID), ["tab-t1"], "Terminals are still shown")
+            XCTAssertTrue(try backend.snapshot().layoutUnreadable)
+            XCTAssertFalse(try self.backend(core).snapshot().layoutUnreadable, "wooloo's own layout is not affected")
+
+            let changes: [() throws -> Void] = [
+                { _ = try backend.create(.space(sourceSpaceID: nil, cwd: "/src/a", label: nil)) },
+                { _ = try backend.create(.tab(spaceID: CoreStructure.unfiledID, cwd: nil)) },
+                { try backend.perform(.splitPane(spaceID: CoreStructure.unfiledID, paneID: "t1", direction: "right")) },
+                { try backend.perform(.renameTab(tabID: "tab-t1", label: "x")) },
+                { try backend.perform(.closeTab(tabID: "tab-t1")) },
+                { _ = try backend.moveTab("tab-t1", toSpace: nil, lastTabWasChecked: true, checkpoint: {}) },
+            ]
+            for change in changes {
+                XCTAssertThrowsError(try change()) { XCTAssertEqual($0 as? CoreLayoutRefusal, .unreadable) }
+            }
+            XCTAssertTrue(core.callsTo("doc.set").isEmpty)
+            XCTAssertTrue(core.callsTo("terminal.run").isEmpty, "No shell starts that no layout could hold")
+            XCTAssertTrue(core.callsTo("terminal.kill").isEmpty)
+        }
+    }
+
+    func testSharedModeSplitsAndResizesBesideAModPane() throws {
+        let core = FakeCore()
+        core.terminals = [CoreTerminal(address: "t1", cwd: "/src/a")]
+        let mod: [String: Any] = ["id": "p9", "type": "block", "content": ["mod": "markdown", "props": ["path": "/n.md"]]]
+        core.documents[HerdrAppStructure.documentName] =
+            (sharedLayout([["id": "p1", "type": "block", "content": ["terminal": "t1"]], mod]), 1)
+        let backend = backend(core, layoutStore: .shared)
+        try backend.perform(.splitPane(spaceID: "s1", paneID: "t1", direction: "right"))
+        try backend.setSplitRatio(tabID: "tb1", path: [], ratio: 0.3)
+        XCTAssertFalse(try backend.snapshot().layoutUnreadable)
+
+        let written = try XCTUnwrap(core.documents[HerdrAppStructure.documentName]?.value as? [String: Any])
+        let tab = try XCTUnwrap(((written["spaces"] as? [[String: Any]])?.first?["tabs"] as? [[String: Any]])?.first)
+        let children = try XCTUnwrap((tab["root"] as? [String: Any])?["children"] as? [[String: Any]])
+        XCTAssertEqual(children.last.map { $0 as NSDictionary }, mod as NSDictionary)
+        XCTAssertEqual(HerdrAppStructure.spaces(in: written, live: ["t1", "t2"], idPrefix: "").first?.tabs.first?.root,
+                       .split(.right, ratio: 0.3, first: .terminal("t1"), second: .terminal("t2")))
+    }
+
+    func testADividerTheAppKeepsFixedIsNotResized() throws {
+        let core = FakeCore()
+        core.terminals = [CoreTerminal(address: "t1", cwd: "/src/a"), CoreTerminal(address: "t2", cwd: "/src/a")]
+        core.documents[HerdrAppStructure.documentName] =
+            (sharedLayout([["id": "p1", "type": "block", "content": ["terminal": "t1"], "size": ["weight": 1]],
+                           ["id": "p2", "type": "block", "content": ["terminal": "t2"], "size": ["weight": 1]]],
+                          ["resizable": false]), 1)
+        let backend = backend(core, layoutStore: .shared)
+        XCTAssertThrowsError(try backend.setSplitRatio(tabID: "tb1", path: [], ratio: 0.3)) {
+            XCTAssertEqual($0 as? CoreLayoutRefusal, .keptSizes)
+        }
+        XCTAssertTrue(core.callsTo("doc.set").isEmpty)
+    }
+
+    func testASplitThatLosesTheWriteKeepsWhatTheOtherClientAdded() throws {
+        let core = FakeCore()
+        core.terminals = [CoreTerminal(address: "t1", cwd: "/src/a")]
+        let pane: [String: Any] = ["id": "p1", "type": "block", "content": ["terminal": "t1"]]
+        let mod: [String: Any] = ["id": "p9", "type": "block", "content": ["mod": "markdown"]]
+        let name = HerdrAppStructure.documentName
+        core.documents[name] = (sharedLayout([pane]), 1)
+        let theirs = sharedLayout([pane, mod])
+        var raced = false
+        // Another client adds a mod pane between the split's read for its write and the write.
+        core.overrides["doc.get"] = { [unowned core] params in
+            let asked = params["name"] as? String ?? ""
+            let document = core.documents[asked]
+            let reply: [String: Any] = ["value": document?.value ?? NSNull(), "version": document?.version ?? 0]
+            if asked == name, !raced, core.calls.contains(where: { $0.method == "terminal.run" }) {
+                raced = true
+                core.documents[name] = (theirs, 2)
+            }
+            return reply
+        }
+        let backend = backend(core, layoutStore: .shared)
+        try backend.perform(.splitPane(spaceID: "s1", paneID: "t1", direction: "right"))
+
+        let writes = core.callsTo("doc.set").filter { $0.params["name"] as? String == name }
+        XCTAssertEqual(writes.map { $0.params["version"] as? Int }, [1, 2])
+        XCTAssertEqual(core.callsTo("terminal.run").count, 1)
+        let written = try XCTUnwrap(core.documents[name]?.value as? [String: Any])
+        let tab = try XCTUnwrap(((written["spaces"] as? [[String: Any]])?.first?["tabs"] as? [[String: Any]])?.first)
+        let children = try XCTUnwrap((tab["root"] as? [String: Any])?["children"] as? [[String: Any]])
+        XCTAssertEqual(children.last.map { $0 as NSDictionary }, mod as NSDictionary)
+        XCTAssertEqual(HerdrAppStructure.spaces(in: written, live: ["t1", "t2"], idPrefix: "").first?.tabs.first?.root,
+                       .split(.right, ratio: 0.5, first: .terminal("t1"), second: .terminal("t2")))
+    }
+
+    func testARefusedSplitClosesTheShellItStarted() throws {
+        let core = FakeCore()
+        core.terminals = [CoreTerminal(address: "t1", cwd: "/src/a"), CoreTerminal(address: "t2", cwd: "/src/a")]
+        core.documents[HerdrAppStructure.documentName] =
+            (sharedLayout([["id": "p1", "type": "block", "content": ["terminal": "t1"]]],
+                          ["floating": [["id": "p2", "content": ["terminal": "t2"]]]]), 1)
+        let backend = backend(core, layoutStore: .shared)
+        XCTAssertThrowsError(try backend.perform(.splitPane(spaceID: "s1", paneID: "t2", direction: "right"))) {
+            XCTAssertEqual($0 as? CoreLayoutRefusal, .floating)
+        }
+        XCTAssertEqual(core.callsTo("terminal.kill").compactMap { $0.params["terminal"] as? String }, ["t3"])
+        XCTAssertTrue(core.callsTo("doc.set").isEmpty)
+    }
+
+    @MainActor
+    func testARefusedDividerDragSaysWhyAndShowsTheStoredRatioAgain() async throws {
+        let core = FakeCore()
+        core.terminals = [CoreTerminal(address: "t1", cwd: "/src/a"), CoreTerminal(address: "t2", cwd: "/src/a")]
+        core.documents[HerdrAppStructure.documentName] =
+            (sharedLayout([["id": "p1", "type": "block", "content": ["terminal": "t1"]],
+                           ["id": "p2", "type": "block", "content": ["terminal": "t2"], "size": ["px": 320]]]), 1)
+        let presentation = CoreTerminalPresentation(backend: backend(core, layoutStore: .shared))
+        let positions = OSAllocatedUnfairLock(initialState: [Int]())
+        let errors = OSAllocatedUnfairLock(initialState: [String]())
+        presentation.onLayoutError = { message in errors.withLock { $0.append(message) } }
+        presentation.updateHost(theme: WoolooTheme.named(WoolooTheme.fallbackID)!, focused: false)
+        presentation.focus(tabID: "tb1")
+        let worker = Task.detached {
+            try presentation.run(cols: 80, rows: 24, cellWidth: 8, cellHeight: 16, onReady: {}, onSurface: { surface in
+                if let split = surface.splits.first { positions.withLock { $0.append(split.pos) } }
+            }, onAgents: nil, onClipboard: nil)
+        }
+        defer { presentation.cancel() }
+        for _ in 0..<500 where positions.withLock({ $0.isEmpty }) { try await Task.sleep(for: .milliseconds(10)) }
+        let stored = try XCTUnwrap(positions.withLock { $0.last })
+
+        XCTAssertTrue(presentation.setSplitRatio(tabID: "tb1", path: [], ratio: 0.2))
+        for _ in 0..<500 where errors.withLock({ $0.isEmpty }) || positions.withLock({ $0.last != stored }) {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertEqual(errors.withLock { $0 }, [CoreLayoutRefusal.fixedSize.localizedDescription])
+        XCTAssertTrue(positions.withLock { $0.contains { $0 != stored } }, "The drag was shown")
+        XCTAssertEqual(positions.withLock { $0.last }, stored)
+        XCTAssertTrue(core.callsTo("doc.set").isEmpty)
+        presentation.cancel()
+        try await worker.value
     }
 
     func testHerdrCoreLayoutStoreSettingDefaultsToSharedAndPersistsChoice() {
