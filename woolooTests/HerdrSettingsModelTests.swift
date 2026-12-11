@@ -788,6 +788,101 @@ final class HerdrSettingsModelTests: XCTestCase {
         XCTAssertFalse(HerdrSettingsDiscard.asksOnClose(hostHasChanges: false, localHasChanges: false))
     }
 
+    func testOnlyASaveOrAnAuthorizationHoldsSettingsOpen() {
+        XCTAssertFalse(HerdrSettingsClosing.isHeld(saving: false, authorizing: false),
+                       "Reading the host's file, however slowly, never holds Done, Esc or Quit")
+        XCTAssertTrue(HerdrSettingsClosing.isHeld(saving: true, authorizing: false))
+        XCTAssertTrue(HerdrSettingsClosing.isHeld(saving: false, authorizing: true))
+    }
+
+    func testClosingOffersToSaveOnlyEditsThatCanBeWritten() {
+        XCTAssertFalse(model.canSave)
+        XCTAssertFalse(HerdrSettingsDiscard.offersSave(hostCanSave: model.canSave))
+        model.setInteger(80, "server", "headless_rows", default: 40)
+        XCTAssertTrue(model.canSave)
+        XCTAssertTrue(HerdrSettingsDiscard.offersSave(hostCanSave: model.canSave))
+    }
+
+    private func refusal(_ key: String, refused: Bool = true) -> HerdrSettingsRejection {
+        let output = refused ? "config: issues found\n\(key) is not valid" : "Could not write the file"
+        return HerdrSettingsRejection(edits: [key],
+                                      issue: HerdrConfigIssue(output: output, text: "", isRejection: refused))
+    }
+
+    func testARefusalKeepsItsNoteOnItsOwnPageOnly() {
+        typealias Category = HerdrSettingsView.Category
+        let shortcut = [refusal("keys.new_tab")]
+        XCTAssertEqual(Category.shortcuts.topRefusals(shortcut).notes, [], "It shows at the field")
+        XCTAssertEqual(Category.shortcuts.topRefusals(shortcut).pointers, [])
+        for page in [Category.appearance, .notifications] {
+            let top = page.topRefusals(shortcut)
+            XCTAssertEqual(top.notes, [], "\(page) shows no banner for a Shortcuts refusal")
+            XCTAssertEqual(top.pointers, [.init(page: .shortcuts, count: 1)])
+            XCTAssertEqual(top.pointers.first?.text, "1 change on Shortcuts wasn’t saved")
+        }
+        XCTAssertEqual(Category.core.topRefusals(shortcut).notes, [])
+        XCTAssertEqual(Category.core.topRefusals(shortcut).pointers, [], "herdr-core settings are not in the file")
+    }
+
+    func testAHostRefusalPointsFromTheOtherHostPages() {
+        typealias Category = HerdrSettingsView.Category
+        let worktree = [refusal("worktrees.directory"), refusal("worktrees.directory")]
+        XCTAssertEqual(Category.terminal.topRefusals(worktree).pointers, [.init(page: .worktrees, count: 2)])
+        XCTAssertEqual(Category.terminal.topRefusals(worktree).pointers.first?.text, "2 changes on Worktrees weren’t saved")
+        XCTAssertEqual(Category.worktrees.topRefusals(worktree).pointers, [])
+        XCTAssertEqual(Category.advanced.topRefusals(worktree).notes, worktree,
+                       "The editor shows the whole refusal, with its line")
+    }
+
+    func testAThemeRefusalBelongsToAppearance() {
+        typealias Category = HerdrSettingsView.Category
+        XCTAssertEqual(Category.owner(of: "theme.name"), .appearance)
+        XCTAssertEqual(Category.owner(of: "keys.prefix"), .shortcuts)
+        XCTAssertNil(Category.owner(of: "ui.confirm_close"))
+        let theme = [refusal("theme.name")]
+        XCTAssertEqual(Category.appearance.topRefusals(theme).notes, theme, "Its cards have no field to outline")
+        XCTAssertEqual(Category.shortcuts.topRefusals(theme).notes, [])
+        XCTAssertEqual(Category.shortcuts.topRefusals(theme).pointers, [.init(page: .appearance, count: 1)])
+    }
+
+    func testARefusalNoPageOwnsStaysAsAFullNote() {
+        typealias Category = HerdrSettingsView.Category
+        let unowned = [refusal("ui.confirm_close"), refusal("", refused: false)]
+        XCTAssertEqual(Category.shortcuts.topRefusals(unowned).notes, unowned)
+        XCTAssertEqual(Category.terminal.topRefusals(unowned).notes, unowned)
+        XCTAssertEqual(Category.core.topRefusals(unowned).notes, [])
+        // A key of the other group was refused by the other model, so this model cannot open its page.
+        let foreign = [refusal("terminal.new_cwd")]
+        XCTAssertEqual(Category.appearance.topRefusals(foreign).notes, foreign)
+        XCTAssertEqual(Category.appearance.topRefusals(foreign).pointers, [])
+    }
+
+    func testAnUneditableKeyOnAnSSHWindowNamesTheLocalFile() async throws {
+        try useFakeHerdr()
+        let text = "[ui]\nsound = { enabled = false }\n"
+        try config.write(text)
+        let local = HerdrSettingsModel(destination: HerdrSettingsDestination(session: "work"), appliesOnChange: true,
+                                       advancedEditsThisFile: false)
+        local.load()
+        local.setBool(true, "ui.sound", "enabled", default: true)
+        local.commit()
+        await local.flush()
+        let issue = try XCTUnwrap(local.rejection(at: ["ui.sound.enabled"])).issue
+        XCTAssertTrue(issue.isUneditable)
+        XCTAssertEqual(issue.editFile, local.configPath)
+        XCTAssertFalse(issue.summary.contains("Advanced TOML"), issue.summary)
+        XCTAssertTrue(issue.summary.contains((local.configPath as NSString).abbreviatingWithTildeInPath), issue.summary)
+        XCTAssertEqual(fileText, text, "Nothing was written")
+    }
+
+    func testTheTildeNamesTheUsersConfigFile() {
+        let path = NSHomeDirectory() + "/.config/herdr/config.toml"
+        let issue = HerdrConfigIssue(uneditable: "ui.sound.enabled", line: 2, editedIn: path)
+        XCTAssertEqual(issue.summary,
+                       "ui.sound.enabled is written as an inline table or dotted keys. Edit it in ~/.config/herdr/config.toml.")
+        XCTAssertNil(HerdrConfigIssue(uneditable: "ui.sound.enabled", line: 2).editFile)
+    }
+
     func testFooterSaysWhetherChangesAreSaved() {
         XCTAssertEqual(model.footerState.title, "All changes saved")
         model.setInteger(80, "server", "headless_rows", default: 40)
@@ -1130,6 +1225,62 @@ final class HerdrRemoteSettingsTests: XCTestCase {
         XCTAssertTrue(model.hasChanges)
         XCTAssertFalse(model.messageIsSuccess)
         XCTAssertTrue(model.message?.contains("changed outside wooloo") == true, model.message ?? "")
+    }
+
+    func testClosingDuringARemoteLoadDropsTheRead() async throws {
+        let model = HerdrSettingsModel(destination: HerdrSettingsDestination(machine: machine, socketPath: socketPath,
+                                                                            session: machine.session))
+        model.load()
+        XCTAssertTrue(model.isLoading)
+        XCTAssertFalse(HerdrSettingsClosing.isHeld(saving: model.isSaving, authorizing: false))
+        model.cancelLoad()
+        XCTAssertFalse(model.isLoading)
+        XCTAssertNil(model.message)
+        await model.lastLoad?.value
+        XCTAssertFalse(model.hasLoaded, "What the read returned is dropped")
+        XCTAssertFalse(model.isLoading)
+        XCTAssertNil(model.message)
+    }
+
+    func testCancellingWhenNothingLoadsChangesNothing() async {
+        let model = await loadedModel()
+        model.cancelLoad()
+        XCTAssertTrue(model.hasLoaded)
+        XCTAssertEqual(model.document.text, initial)
+    }
+
+    func testSavingBeforeClosingDismissesOnlyOnceHerdrTookTheFile() async throws {
+        let server = try FakeHerdrServer(path: socketPath) { _, _ in ["result": ["status": "applied"]] }
+        defer { server.stop() }
+        let model = await loadedModel()
+        XCTAssertFalse(model.canSave)
+        model.setBool(false, "ui", "pane_gaps", default: true)
+        XCTAssertTrue(model.canSave, "Closing offers Save & Reload")
+        XCTAssertFalse(model.savedAndApplied)
+        await model.save().value
+        XCTAssertEqual(model.outcome, .reloaded)
+        XCTAssertTrue(model.savedAndApplied)
+    }
+
+    func testARefusedSaveBeforeClosingKeepsSettingsOpen() async throws {
+        let model = await loadedModel()
+        model.document.text = "invalid"
+        XCTAssertTrue(model.canSave)
+        await model.save().value
+        XCTAssertFalse(model.savedAndApplied)
+        XCTAssertTrue(model.hasChanges)
+        XCTAssertFalse(model.rejections.isEmpty)
+    }
+
+    func testASaveHerdrCouldNotReloadKeepsSettingsOpenToSayWhy() async throws {
+        // Nothing listens on the session socket: the file is written, and the page says it was not applied.
+        let model = await loadedModel()
+        model.setBool(false, "ui", "pane_gaps", default: true)
+        await model.save().value
+        XCTAssertTrue(try readRemote().contains("pane_gaps = false"))
+        XCTAssertFalse(model.hasChanges)
+        XCTAssertEqual(model.outcome, .reloadFailed)
+        XCTAssertFalse(model.savedAndApplied)
     }
 
     func testInvalidRemoteConfigDoesNotChangeEitherFile() async throws {

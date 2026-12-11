@@ -10,6 +10,8 @@ struct HerdrSettingsView: View {
     private var machine: HerdrMachineProfile? { hostModel.destination.machine }
     private var remoteHost: String? { machine?.label }
     let onSaved: () -> Void
+    /// Tells the window which page was last open, to reopen on it.
+    let onCategoryChange: (Category) -> Void
 
     @Environment(\.dismiss) private var dismiss
     @State private var category: Category = .terminal
@@ -17,7 +19,9 @@ struct HerdrSettingsView: View {
     @StateObject private var hostModel: HerdrSettingsModel
     private var model: HerdrSettingsModel { category.isLocal ? localModel : hostModel }
     private var hasUnsavedChanges: Bool { localModel.hasChanges || hostModel.hasChanges }
-    private var isBusy: Bool { localModel.isBusy || hostModel.isBusy }
+    private func closeIsHeld(saving: Bool) -> Bool {
+        HerdrSettingsClosing.isHeld(saving: saving, authorizing: authorizingMobile)
+    }
     @State private var confirmsDiscard = false
     @State private var discarding = Discard.close
     @State private var confirmsOverwrite = false
@@ -76,6 +80,33 @@ struct HerdrSettingsView: View {
             case .appearance, .core, .remoteAccess, .advanced: false
             }
         }
+        /// The page that owns a refused `section.key`. A theme has no field to outline (its cards
+        /// are a section footer a Form may not scroll to), so Appearance owns it by name.
+        static func owner(of key: String) -> Category? {
+            key == "theme" || key.hasPrefix("theme.") ? .appearance : allCases.first { $0.shows(key) }
+        }
+
+        /// What a page says of `rejections`, which its group's model refused, besides what shows at
+        /// the fields: a full note for what it owns or no page owns, and for a refusal another
+        /// page owns, only a line that opens that page. Nothing on herdr-core, whose settings are
+        /// not in the file.
+        func topRefusals(_ rejections: [HerdrSettingsRejection])
+            -> (notes: [HerdrSettingsRejection], pointers: [RefusalPointer]) {
+            guard self != .core else { return ([], []) }
+            var notes: [HerdrSettingsRejection] = []
+            var counts: [Category: Int] = [:]
+            for rejection in rejections {
+                let key = rejection.field
+                if let key, shows(key) { continue }
+                // A key of the other group was refused by the other model: it is not this page's to point at.
+                let owner = key.flatMap(Self.owner(of:)).flatMap { $0.isLocal == isLocal ? $0 : nil }
+                if let owner, owner != self, self != .advanced { counts[owner, default: 0] += 1 } else { notes.append(rejection) }
+            }
+            return (notes, Category.allCases.compactMap { page in
+                counts[page].map { RefusalPointer(page: page, count: $0) }
+            })
+        }
+
         /// Whether the sidebar can open the page. Loading or writing the Herdr host's file holds
         /// back only the pages that edit it; This Mac pages save in the background and never
         /// lock. While a phone's key is being authorized, its page stays.
@@ -98,21 +129,34 @@ struct HerdrSettingsView: View {
         }
     }
 
+    /// "1 change on Shortcuts wasn’t saved", with the page that has the field.
+    struct RefusalPointer: Equatable {
+        let page: Category
+        let count: Int
+
+        var text: String {
+            count == 1 ? "1 change on \(page.rawValue) wasn’t saved"
+                : "\(count) changes on \(page.rawValue) weren’t saved"
+        }
+    }
+
     /// What the discard confirmation was asked for.
     private enum Discard: Equatable {
         case close, revert
     }
 
     init(socketPath: String, sessionName: String, machine: HerdrMachineProfile? = nil, showShortcuts: Bool = false,
-         showRemoteAccess: Bool = false, initialCategory: Category? = nil, onSaved: @escaping () -> Void = {}) {
+         showRemoteAccess: Bool = false, initialCategory: Category? = nil, onCategoryChange: @escaping (Category) -> Void = { _ in },
+         onSaved: @escaping () -> Void = {}) {
         // Two models even for one file: This Mac pages save as they change, host pages when asked.
         // A window on this Mac's Herdr can ask it to read what This Mac pages save.
         _localModel = StateObject(wrappedValue: HerdrSettingsModel(
             destination: HerdrSettingsDestination(socketPath: machine == nil ? socketPath : nil, session: sessionName),
-            appliesOnChange: true))
+            appliesOnChange: true, advancedEditsThisFile: machine == nil))
         _hostModel = StateObject(wrappedValue: HerdrSettingsModel(
             destination: HerdrSettingsDestination(machine: machine, socketPath: socketPath, session: sessionName)))
         self.onSaved = onSaved
+        self.onCategoryChange = onCategoryChange
         _category = State(initialValue: initialCategory ?? (showShortcuts ? .shortcuts : showRemoteAccess ? .remoteAccess : .terminal))
     }
 
@@ -158,9 +202,10 @@ struct HerdrSettingsView: View {
         .foregroundStyle(theme.text)
         .tint(theme.accent)
         .preferredColorScheme(theme.colorScheme)
-        // Like Done, which is disabled while the configuration is written.
-        .allowsQuitWhileShown(!isBusy && !hasUnsavedChanges && !authorizingMobile)
-        .interactiveDismissDisabled(isBusy || hasUnsavedChanges || authorizingMobile)
+        // Like Done, which is disabled while the configuration is written. Reading the host's
+        // file holds nothing: the read is dropped when Settings closes.
+        .allowsQuitWhileShown(!closeIsHeld(saving: localModel.isSaving || hostModel.isSaving) && !hasUnsavedChanges)
+        .interactiveDismissDisabled(closeIsHeld(saving: localModel.isSaving || hostModel.isSaving) || hasUnsavedChanges)
         .onAppear {
             localModel.effects.saved = onSaved
             localModel.load()
@@ -172,6 +217,7 @@ struct HerdrSettingsView: View {
             localModel.commit()
             model.refresh()
             loadHostIfNeeded()
+            onCategoryChange(category)
         }
         .onChange(of: editedField) { _, field in
             localModel.editingPath = field
@@ -181,7 +227,10 @@ struct HerdrSettingsView: View {
         .onChange(of: hostModel.outcome) { _, outcome in
             if outcome == .reloaded && machine == nil { localModel.noteReloaded() }
         }
-        .onDisappear { recorder.stop() }
+        .onDisappear {
+            recorder.stop()
+            hostModel.cancelLoad()
+        }
         // Both may edit one file: what one wrote, the other reads before its next save.
         .onReceive(NotificationCenter.default.publisher(for: .woolooLocalConfigSaved)) { _ in
             localModel.refresh()
@@ -191,11 +240,21 @@ struct HerdrSettingsView: View {
 
     var body: some View {
         window
-        .alert("Discard unsaved configuration changes?", isPresented: $confirmsDiscard) {
-            Button("Keep editing", role: .cancel) {}
-            Button("Discard changes", role: .destructive) { performDiscard() }
+        .alert(offersSave ? "Save changes to the Herdr configuration?" : "Discard unsaved configuration changes?",
+               isPresented: $confirmsDiscard) {
+            if offersSave {
+                Button("Save & Reload") { saveAndClose() }
+                    .keyboardShortcut(.defaultAction)
+                Button("Don’t Save", role: .destructive) { performDiscard() }
+                Button("Cancel", role: .cancel) {}
+            } else {
+                Button("Keep Editing", role: .cancel) {}
+                Button("Discard Changes", role: .destructive) { performDiscard() }
+            }
         } message: {
-            Text("Your edits to \(discarding == .close && !hostModel.hasChanges ? localModel.configPath : hostModel.configPath) have not been saved.")
+            Text(offersSave
+                 ? "Your edits to \(hostModel.configPath) have not been saved."
+                 : "Your edits to \(discarding == .close && !hostModel.hasChanges ? localModel.configPath : hostModel.configPath) have not been saved.")
         }
         .confirmationDialog("Overwrite config.toml?", isPresented: $confirmsOverwrite) {
             Button("Overwrite", role: .destructive) {
@@ -235,17 +294,29 @@ struct HerdrSettingsView: View {
     /// A write conflict, refusals with no field here, and a This Mac file that cannot be read.
     @ViewBuilder
     private var problems: some View {
-        let rejections = model.pageRejections(where: category.shows)
+        let refusals = category.topRefusals(model.rejections)
+        let rejections = refusals.notes
         let unreadable = category.isLocal && category != .core && !model.hasLoaded ? model.message : nil
-        if model.conflict != nil || !rejections.isEmpty || unreadable != nil {
+        if model.conflict != nil || !rejections.isEmpty || !refusals.pointers.isEmpty || unreadable != nil {
             VStack(alignment: .leading, spacing: 10) {
                 if model.conflict != nil { conflictNote }
                 ForEach(Array(rejections.enumerated()), id: \.offset) { _, rejection in
                     rejectionNote(rejection)
                 }
+                ForEach(refusals.pointers, id: \.page) { pointer in
+                    HStack(spacing: 6) {
+                        Label(pointer.text, systemImage: "xmark.octagon.fill")
+                            .font(.system(size: typography.body, weight: .semibold))
+                            .foregroundStyle(theme.error)
+                        Button("Show") { selectCategory(pointer.page) }
+                            .buttonStyle(.link)
+                            .disabled(!pointer.page.isAvailable(on: category, hostBusy: hostModel.isBusy,
+                                                                authorizing: authorizingMobile))
+                    }
+                }
                 if let unreadable {
                     errorTitle(unreadable)
-                    Button("Reload file") { localModel.load() }
+                    Button("Reload File") { localModel.load() }
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -273,6 +344,7 @@ struct HerdrSettingsView: View {
                         compare(blocker.explanation)
                     }
                 }
+                .buttonStyle(.borderedProminent)
                 Button("Compare…") { compare(nil) }
                 Button("Copy My Version") { copy(model.document.text) }
                 Button("Overwrite…") { confirmsOverwrite = true }
@@ -313,7 +385,12 @@ struct HerdrSettingsView: View {
                     .frame(height: 100)
                 }
                 .font(.system(size: typography.secondary))
-                Button("Copy Edits") { copy(model.document.text) }
+                Button("Copy My Version") { copy(model.document.text) }
+            }
+            if let file = rejection.issue.editFile {
+                Button("Reveal in Finder") {
+                    NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: file)])
+                }
             }
         }
     }
@@ -359,6 +436,20 @@ struct HerdrSettingsView: View {
                 discarding = .close
                 confirmsDiscard = true
             } else { dismiss() }
+        }
+    }
+
+    /// Closing asked what to do with edits that can still be written to the Herdr host's file.
+    private var offersSave: Bool {
+        discarding == .close && HerdrSettingsDiscard.offersSave(hostCanSave: hostModel.canSave)
+    }
+
+    /// Saves the host's edits, and closes once Herdr has taken them. A refusal, a conflict or a
+    /// failed reload keeps Settings open with the error where it belongs.
+    private func saveAndClose() {
+        Task {
+            await hostModel.save(onSaved: onSaved).value
+            if hostModel.savedAndApplied { close() }
         }
     }
 
@@ -462,16 +553,16 @@ struct HerdrSettingsView: View {
                     status(message, of: model)
                 }
                 if model.outcome == .uncertain && model.hasChanges && !model.isBusy {
-                    Button("Copy Edits") { copy(model.document.text) }
+                    Button("Copy My Version") { copy(model.document.text) }
                 }
             } else if category.isLocal, category != .core, localModel.hasLoaded, localModel.rejections.isEmpty,
                       localModel.conflict == nil,
                       let message = localModel.message
-                          ?? (localModel.awaitsReload ? "Saved. Herdr uses it after a reload." : nil) {
+                          ?? (localModel.awaitsReload ? "Saved and applied in wooloo. Herdr picks it up on reload." : nil) {
                 HStack(spacing: 10) {
                     status(message, of: localModel)
                     if localModel.awaitsReload || localModel.canRetryReload {
-                        Button("Reload Herdr now") { localModel.retryReload() }
+                        Button("Reload Herdr Now") { localModel.retryReload() }
                             .disabled(!localModel.canRetryReload)
                     }
                 }
@@ -489,11 +580,11 @@ struct HerdrSettingsView: View {
                         }
                         .disabled(model.isBusy)
                     } else {
-                        Button("Reload file") { model.load() }
+                        Button("Reload File") { model.load() }
                             .disabled(model.isBusy)
                     }
                     if model.canRetryReload {
-                        Button("Reload Herdr now") { model.retryReload() }
+                        Button("Reload Herdr Now") { model.retryReload() }
                     }
                 }
                 Spacer(minLength: 0)
@@ -502,9 +593,9 @@ struct HerdrSettingsView: View {
                     // This Mac pages save as they change; Remote Access has nothing to save.
                     Button("Done") { close() }
                         .keyboardShortcut(tunnelCancelIsShown ? nil : KeyboardShortcut.cancelAction)
-                        .disabled(hostModel.isBusy || authorizingMobile)
+                        .disabled(closeIsHeld(saving: hostModel.isSaving))
                     if category.savesExplicitly {
-                        Button("Save & reload") {
+                        Button("Save & Reload") {
                             model.save(onSaved: onSaved)
                         }
                         .keyboardShortcut("s", modifiers: .command)

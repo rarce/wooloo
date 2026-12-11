@@ -250,6 +250,8 @@ struct HerdrConfigIssue: Equatable, Sendable {
     let isRejection: Bool
     /// wooloo did not write the change at all: only Advanced TOML can make it.
     let isUneditable: Bool
+    /// For an uneditable key, the file to edit by hand when Advanced TOML shows another one.
+    let editFile: String?
     let summary: String
     /// Everything that came back.
     let details: String
@@ -261,10 +263,13 @@ struct HerdrConfigIssue: Equatable, Sendable {
         pattern: #"(?<![\w./-])(?:keys|terminal|worktrees|server|theme|ui)(?:\.[A-Za-z0-9_-]+)+"#)
 
     /// A control wooloo leaves alone, because writing it could define `path` twice.
-    init(uneditable path: String, line: Int?) {
+    /// `file` is given when Advanced TOML edits another machine's file than the one `path` is in.
+    init(uneditable path: String, line: Int?, editedIn file: String? = nil) {
         isRejection = true
         isUneditable = true
-        summary = "\(path) is written as an inline table or dotted keys. Edit it in Advanced TOML."
+        editFile = file
+        summary = "\(path) is written as an inline table or dotted keys. Edit it in "
+            + (file.map { ($0 as NSString).abbreviatingWithTildeInPath } ?? "Advanced TOML") + "."
         details = summary
         self.line = line
         paths = [path]
@@ -273,6 +278,7 @@ struct HerdrConfigIssue: Equatable, Sendable {
     /// `text` is the configuration that was checked, to find what a line number refers to.
     init(output: String, text: String, isRejection: Bool = false) {
         isUneditable = false
+        editFile = nil
         let details = output.trimmingCharacters(in: .whitespacesAndNewlines)
         self.details = details
         // Over SSH, other messages can precede Herdr's own.
