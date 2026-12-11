@@ -717,7 +717,11 @@ final class CoreSessionBackend: SessionBackend, @unchecked Sendable {
             // The app's pane title where the shared layout holds the pane, else wooloo's label.
             var titled = false
             if currentLayoutStore == .shared {
-                try mutateWithMode(editingApp: { titled = HerdrAppStructure.setPaneTitle(name ?? "", of: paneID, in: &$0) }) { _, _ in () }
+                do {
+                    try mutateWithMode(editingApp: { titled = HerdrAppStructure.setPaneTitle(name ?? "", of: paneID, in: &$0) }) { _, _ in () }
+                } catch let refusal as CoreLayoutRefusal where refusal == .unreadable {
+                    // The layout is not touched; the label still names the agent here.
+                }
             }
             _ = try connection().call("terminal.label", ["terminal": paneID, "labels": ["wooloo.name": titled ? "" : name ?? ""]],
                                       as: TerminalCommandReply.self)

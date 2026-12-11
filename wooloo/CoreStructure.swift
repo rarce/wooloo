@@ -238,11 +238,22 @@ struct CoreStructure: Equatable, Sendable {
             return tab
         }
         held.formUnion(ownTabs.flatMap(\.root.terminals))
-        let rawCrewSpaces = decodeSharedMetadata(metadata, validSpaceIDs: nil).crewSpaces
+        // A crew's claim follows it to the Space its oldest terminal says it is in, which is
+        // where the helper puts new roles. `herdr.space` decides; the stored claim is what
+        // holds while it names no Space of the app.
+        var claims = decodeSharedMetadata(metadata, validSpaceIDs: nil).crewSpaces
+        for crew in claims.keys {
+            let oldest = live.filter {
+                $0.labels["crew.core"] != nil && $0.crewID == crew && $0.labels["herdr.space"]?.isEmpty == false
+            }.min { ($0.createdMs ?? .max) < ($1.createdMs ?? .max) }
+            if let space = oldest?.labels["herdr.space"], space != crew, HerdrAppStructure.hasSpace(space, in: app) {
+                claims[crew] = space
+            }
+        }
         var incomingCrew: [String: String] = [:]
         for terminal in live where !held.contains(terminal.address) {
             if terminal.labels["crew.core"] != nil, let crew = terminal.crewID,
-               let owner = rawCrewSpaces[crew] {
+               let owner = claims[crew] {
                 incomingCrew[terminal.address] = owner
             }
         }
@@ -272,7 +283,7 @@ struct CoreStructure: Equatable, Sendable {
             let index = unfiled()
             result.spaces[index].tabs += ownTabs
         }
-        if rawCrewSpaces.values.contains(Self.unfiledID) { _ = unfiled() }
+        if claims.values.contains(Self.unfiledID) { _ = unfiled() }
 
         for terminal in live where !held.contains(terminal.address) && !excluding.contains(terminal.address) {
             let wanted = incomingCrew[terminal.address] ?? terminal.labels[Self.spaceLabel]
@@ -283,7 +294,7 @@ struct CoreStructure: Equatable, Sendable {
 
         let survivingSpaces = Set(result.spaces.map(\.id))
         let decodedMeta = decodeSharedMetadata(metadata, validSpaceIDs: survivingSpaces)
-        result.crewSpaces = decodedMeta.crewSpaces
+        result.crewSpaces = claims.filter { survivingSpaces.contains($0.value) }
         result.worktrees = decodedMeta.worktrees
         result.foreignWorktrees = decodedMeta.foreignWorktrees
         return (result, appSpaces, adoption.document, adoption.adopted)
@@ -1248,7 +1259,8 @@ enum HerdrAppStructure {
             if let terminal = address(of: node), let title = node["title"] as? String, !title.isEmpty, title.count <= 512 {
                 result[terminal] = title
             }
-            for key in ["children", "floating"] { (node[key] as? [Any])?.forEach(visit) }
+            // Not `floating`: a float holds content, not a pane, and the app gives it no title.
+            (node["children"] as? [Any])?.forEach(visit)
         }
         for tab in spaceEntries(in: document).flatMap({ tabEntries(of: $0) }) {
             if let root = tab["root"] { visit(root) }
@@ -1257,7 +1269,7 @@ enum HerdrAppStructure {
     }
 
     /// Names the pane holding `terminal` as the app does; an empty name removes the title.
-    /// False when no pane of the document holds it.
+    /// False when no pane of the document holds it; a float is not one.
     static func setPaneTitle(_ title: String, of terminal: String, in document: inout [String: Any]) -> Bool {
         let title = title.trimmingCharacters(in: .whitespacesAndNewlines)
         var found = false
@@ -1267,9 +1279,7 @@ enum HerdrAppStructure {
                 node["title"] = title.isEmpty ? nil : title
                 found = true
             }
-            for key in ["children", "floating"] {
-                if let nodes = node[key] as? [Any] { node[key] = nodes.map(titled) }
-            }
+            if let children = node["children"] as? [Any] { node["children"] = children.map(titled) }
             return node
         }
         guard let spaces = document["spaces"] as? [Any] else { return false }

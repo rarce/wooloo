@@ -183,9 +183,11 @@ struct CoreTerminal: Codable, Equatable, Sendable {
     var reason: String? = nil
     /// Whether the core starts a new shell at this address when the program is lost.
     var keep: Bool? = nil
+    var createdMs: UInt64? = nil
 
     enum CodingKeys: String, CodingKey {
         case address, argv, cols, rows, cwd, foreground, labels, name, state, status, title, turn, reason, keep
+        case createdMs = "created_ms"
     }
 
     init(address: String, argv: [String] = [], cols: Int = 80, rows: Int = 24, cwd: String = "/",
@@ -221,6 +223,7 @@ struct CoreTerminal: Codable, Equatable, Sendable {
         turn = try values.decodeIfPresent(UInt64.self, forKey: .turn)
         reason = try values.decodeIfPresent(String.self, forKey: .reason)
         keep = try values.decodeIfPresent(Bool.self, forKey: .keep)
+        createdMs = try values.decodeIfPresent(UInt64.self, forKey: .createdMs)
     }
 }
 

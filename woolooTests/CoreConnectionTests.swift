@@ -683,6 +683,34 @@ final class CoreConnectionTests: XCTestCase {
         XCTAssertEqual(try names(), ["claude", "review", "scratch"])
     }
 
+    func testAFloatingPaneIsNamedInWoolooOnly() throws {
+        let core = FakeCore()
+        let status = CoreStatus(state: "idle", app: "claude", msg: nil, title: nil)
+        core.terminals = [CoreTerminal(address: "t1", cwd: "/src/a"),
+                          CoreTerminal(address: "t2", cwd: "/src/a", status: status, turn: 0)]
+        let float: [String: Any] = ["id": "f1", "title": "not a pane's", "content": ["terminal": "t2"]]
+        let app = sharedLayout([["id": "p1", "type": "block", "content": ["terminal": "t1"]]], ["floating": [float]])
+        core.documents[HerdrAppStructure.documentName] = (app, 1)
+        let backend = backend(core, layoutStore: .shared)
+        XCTAssertEqual(try backend.snapshot().agents.map(\.displayName), ["claude"])
+
+        try backend.perform(.renameAgent(paneID: "t2", name: "aside"))
+        XCTAssertEqual(try backend.snapshot().agents.map(\.displayName), ["aside"])
+        XCTAssertEqual(labels(core, "t2")["wooloo.name"], "aside")
+        XCTAssertEqual(writtenApp(core) as? NSDictionary, app as NSDictionary)
+    }
+
+    func testAnUnreadableSharedLayoutStillLetsAnAgentBeRenamed() throws {
+        let core = FakeCore()
+        let status = CoreStatus(state: "idle", app: "claude", msg: nil, title: nil)
+        core.terminals = [CoreTerminal(address: "t1", cwd: "/src/a", status: status, turn: 0)]
+        core.documents[HerdrAppStructure.documentName] = (["spaces": "no"], 3)
+        let backend = backend(core, layoutStore: .shared)
+        try backend.perform(.renameAgent(paneID: "t1", name: "build"))
+        XCTAssertEqual(try backend.snapshot().agents.map(\.displayName), ["build"])
+        XCTAssertTrue(core.callsTo("doc.set").isEmpty)
+    }
+
     func testTerminalLabelOperationsReportCoreRejections() throws {
         let core = FakeCore()
         core.terminals = [CoreTerminal(address: "t1", turn: 2)]

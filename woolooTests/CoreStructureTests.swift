@@ -950,6 +950,40 @@ final class CoreStructureTests: XCTestCase {
         XCTAssertEqual(edited.spaces[0].tabs.map(\.id), ["tb-persisted", "tab-t3", "tab-t4"])
     }
 
+    func testACrewClaimFollowsItsOldestRoleToTheSpaceItIsLabelledWith() throws {
+        func space(_ id: String, _ terminal: String) -> [String: Any] {
+            let block: [String: Any] = ["id": "p-" + terminal, "type": "block", "content": ["terminal": terminal]]
+            return ["id": id, "tabs": [["id": "tb-" + id, "root": ["id": "tb-" + id, "type": "row", "children": [block]]]]]
+        }
+        func role(_ address: String, space: String, created: UInt64) -> CoreTerminal {
+            var role = CoreTerminal(address: address, labels: ["crew.core": address, "crew.project": "crew-x",
+                                                               "herdr.space": space])
+            role.createdMs = created
+            return role
+        }
+        // The app may hold a Space under the crew's own id, which a claim must not follow.
+        let app: [String: Any] = ["spaces": [space("s1", "t1"), space("s2", "t2"), space("crew-x", "t3")]]
+        let metadata: [String: Any] = ["schema": 1, "crewSpaces": ["crew-x": "s1"]]
+        let others = [terminal("t1"), terminal("t2"), terminal("t3")]
+        func claim(after roles: [CoreTerminal]) throws -> (claim: String?, newest: String?) {
+            let result = CoreStructure.reconciledShared(app: app, metadata: metadata, terminals: others + roles).structure
+            let newest = try XCTUnwrap(roles.last?.address)
+            return (result.crewSpaces["crew-x"], result.space(of: newest).map { result.spaces[$0].id })
+        }
+
+        // The oldest role was moved to s2, so the helper labels the next one s2.
+        let moved = try claim(after: [role("t5", space: "s2", created: 1), role("t4", space: "s2", created: 2)])
+        XCTAssertEqual(moved.claim, "s2")
+        XCTAssertEqual(moved.newest, "s2")
+        for label in ["crew-x", "gone"] {
+            let stayed = try claim(after: [role("t4", space: label, created: 1)])
+            XCTAssertEqual(stayed.claim, "s1", label)
+            XCTAssertEqual(stayed.newest, "s1", label)
+        }
+        let newer = try claim(after: [role("t5", space: "s2", created: 2), role("t4", space: "s1", created: 1)])
+        XCTAssertEqual(newer.claim, "s1", "A newer role moved away does not take the claim")
+    }
+
     // MARK: Adopting labelled terminals
 
     private func labelled(_ address: String, space: String, tab: String? = nil) -> CoreTerminal {
