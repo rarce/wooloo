@@ -447,12 +447,13 @@ final class ContentPanelsTests: XCTestCase {
         model.pollInterval = .milliseconds(10)
         model.announce = { _ in }
         let gate = Gate()
-        final class Roles { var live: Set<String> = [] }
+        final class Roles { var live: Set<String> = ["other"]; var reads = 0 }
         let roles = Roles()
         let finished = try reply([("lead", "create"), ("board", "create")], roles: ["lead"])
         model.begin(identity: ["c"], space: "api", roles: ["lead"], board: "board",
-                    start: { _ in await gate.wait(); return finished }, live: { roles.live })
+                    start: { _ in await gate.wait(); return finished }, live: { roles.reads += 1; return roles.live })
         XCTAssertEqual(model.run?.board, "board")
+        await waitUntil("baseline read") { roles.reads >= 1 }
         roles.live = ["lead", "board", "other"]
         await waitUntil("both counted") { model.run?.started == 2 }
         gate.open()
@@ -532,17 +533,19 @@ final class ContentPanelsTests: XCTestCase {
         let said = Said()
         model.announce = { said.lines.append($0) }
         let gate = Gate()
-        final class Roles { var live: Set<String> = ["reviewer"] }
+        final class Roles { var live: Set<String> = ["reviewer"]; var reads = 0 }
         let roles = Roles()
         let finished = try reply([("lead", "create"), ("dev", "create"), ("reviewer", "running")])
         XCTAssertTrue(model.begin(identity: ["c", "s1", "/p"], space: "api", roles: ["lead", "dev"],
                                   start: { _ in await gate.wait(); return finished },
-                                  live: { roles.live }))
+                                  live: { roles.reads += 1; return roles.live }))
         XCTAssertEqual(model.run?.roles, ["lead", "dev"])
         XCTAssertEqual(model.run?.started, 0)
         XCTAssertFalse(model.begin(identity: ["c", "s2", "/q"], space: "docs", roles: ["x"],
                                    start: { _ in finished }, live: { [] }), "One start at a time")
-        // A role that was already live when the start began is not counted; a new one is.
+        // The start reads who is live before it begins, as it does with a real terminal list,
+        // which takes a moment: only roles that appear after that read are counted.
+        await waitUntil("baseline read") { roles.reads >= 1 }
         roles.live.insert("lead")
         await waitUntil("progress") { model.run?.started == 1 }
         gate.open()
