@@ -593,6 +593,72 @@ final class WorkspaceExplorerModelTests: XCTestCase {
         XCTAssertNil(model.error)
     }
 
+    /// Try Again shows that it is reading: a spinner without a listing, and no stale error
+    /// over a cached one.
+    func testRetryingAFailedListingDropsTheErrorWhileItReads() async throws {
+        XCTAssertNil(model.retryListing(), "Nothing has failed")
+        model.readListing = { _ in throw WorkspaceFileError.message("unreachable") }
+        await load()
+        let again = model.retryListing()
+        XCTAssertNotNil(again)
+        XCTAssertNil(model.error)
+        XCTAssertTrue(model.isLoading)
+        guard case .loading = model.shown(for: repo) else { return XCTFail("A spinner while reading again") }
+        await again?.value
+        guard case .error = model.shown(for: repo) else { return XCTFail("It failed again") }
+
+        model.readListing = { try WorkspaceFiles.listing(at: $0) }
+        await model.retryListing()?.value
+        guard case .listing = model.shown(for: repo) else { return XCTFail("A listing replaces the error") }
+        XCTAssertNil(model.error)
+    }
+
+    func testFailureTitlesNameTheActionAndItsTarget() {
+        XCTAssertEqual(WorkspaceExplorerFailure.title("Rename", ["src/foo.swift"]), "Couldn't Rename “foo.swift”")
+        XCTAssertEqual(WorkspaceExplorerFailure.title("Paste", ["/a/one", "/a/two", "/a/three"]), "Couldn't Paste 3 Items")
+        XCTAssertEqual(WorkspaceExplorerFailure.title("Move", ["notes.md"], " to the Trash"),
+                       "Couldn't Move “notes.md” to the Trash")
+        XCTAssertEqual(WorkspaceExplorerFailure.title("Stage", [""]), "Couldn't Stage All Changes")
+        XCTAssertEqual(WorkspaceExplorerFailure.title("Discard Changes to", ["a", "b", "c"]),
+                       "Couldn't Discard Changes to 3 Items")
+    }
+
+    func testAFailedOperationTitlesItsAlert() async {
+        await load()
+        model.startRename("a.txt", isDirectory: false, at: repo)
+        await commit("src")
+        XCTAssertEqual(model.operationErrorTitle, "Couldn't Rename “a.txt”")
+        model.operationError = nil
+        XCTAssertNil(model.operationErrorTitle, "The title goes with its error")
+
+        await model.stageToggle(.none, path: "missing.txt", location: repo).value
+        XCTAssertEqual(model.operationErrorTitle, "Couldn't Stage “missing.txt”")
+
+        XCTAssertNil(model.paste(into: "", in: repo))
+        XCTAssertEqual(model.operationErrorTitle, "Couldn't Paste")
+
+        await model.duplicate(["missing.txt", "gone.txt"], in: repo).value
+        XCTAssertEqual(model.operationErrorTitle, "Couldn't Duplicate 2 Items")
+    }
+
+    func testAFolderSaysWhatItHoldsAndMarksItWithAShape() {
+        let kinds: [WorkspaceFileChange.Kind] = [.modified, .untracked, .added, .deleted, .renamed, .conflicted]
+        XCTAssertEqual(kinds.map(\.folderDescription), [
+            "Contains modified files", "Contains new files", "Contains new files",
+            "Contains deleted files", "Contains renamed files", "Contains conflicts",
+        ])
+        XCTAssertEqual(kinds.map(\.folderSymbol), [nil, "plus", "plus", "minus", "arrow.right", "exclamationmark"])
+    }
+
+    func testChangeCountsLeaveOutZeros() {
+        let added = WorkspaceLineCounts(additions: 2, deletions: 0)
+        XCTAssertEqual(WorkspaceChangeCountLabel.added(added), "+2")
+        XCTAssertNil(WorkspaceChangeCountLabel.removed(added))
+        let removed = WorkspaceLineCounts(additions: 0, deletions: 3)
+        XCTAssertNil(WorkspaceChangeCountLabel.added(removed))
+        XCTAssertEqual(WorkspaceChangeCountLabel.removed(removed), "−3")
+    }
+
     /// Reloading the location already shown, as after a save, keeps the tree instead of a spinner.
     func testReloadingTheSameLocationKeepsTheTreeShown() async throws {
         await load()
@@ -1527,9 +1593,9 @@ final class WorkspaceExplorerModelTests: XCTestCase {
     func testOverlappingTransfersShowTheLatestAndHowManyMoreRun() async {
         let (first, finishFirst) = AsyncStream<Void>.makeStream()
         let (second, finishSecond) = AsyncStream<Void>.makeStream()
-        let one = model.runTransfer(repo, status: "Copying one…", action: "copy one", reloads: false) { for await _ in first { break } }
+        let one = model.runTransfer(repo, status: "Copying one…", title: "Couldn't Copy one", reloads: false) { for await _ in first { break } }
         XCTAssertEqual(model.transferStatus, "Copying one…")
-        let two = model.runTransfer(repo, status: "Copying two…", action: "copy two", reloads: false) { for await _ in second { break } }
+        let two = model.runTransfer(repo, status: "Copying two…", title: "Couldn't Copy two", reloads: false) { for await _ in second { break } }
         XCTAssertEqual(model.transferStatus, "Copying two… and 1 more")
         finishSecond.yield()
         await two.value
@@ -1571,7 +1637,8 @@ final class WorkspaceExplorerModelTests: XCTestCase {
         XCTAssertEqual(model.transferStatus, "Copying missing.txt to this Mac…")
         await paste?.value
         XCTAssertNil(model.transferStatus)
-        XCTAssertTrue(model.operationError?.hasPrefix("Couldn't copy missing.txt to this Mac: ") == true, model.operationError ?? "")
+        XCTAssertEqual(model.operationErrorTitle, "Couldn't Paste “missing.txt” to this Mac")
+        XCTAssertNotNil(model.operationError)
         XCTAssertNil(model.undoName(at: repo))
     }
 
@@ -1603,7 +1670,8 @@ final class WorkspaceExplorerModelTests: XCTestCase {
         model.effects.chooseDownloadFolder = { _ in downloads }
         await model.download(["nope.txt"], in: remote)?.value
         XCTAssertNil(model.transferStatus)
-        XCTAssertTrue(model.operationError?.hasPrefix("Couldn't download nope.txt from Box: ") == true, model.operationError ?? "")
+        XCTAssertEqual(model.operationErrorTitle, "Couldn't Download “nope.txt” from Box")
+        XCTAssertNotNil(model.operationError)
         XCTAssertEqual(revealedDownloads.count, 1)
     }
 
@@ -1629,7 +1697,8 @@ final class WorkspaceExplorerModelTests: XCTestCase {
         model.effects.chooseUploads = { _ in [self.sandbox.path("elsewhere/gone.txt")] }
         await model.upload(into: "", in: remote)?.value
         XCTAssertNil(model.transferStatus)
-        XCTAssertTrue(model.operationError?.hasPrefix("Couldn't upload gone.txt to Box: ") == true, model.operationError ?? "")
+        XCTAssertEqual(model.operationErrorTitle, "Couldn't Upload “gone.txt” to Box")
+        XCTAssertNotNil(model.operationError)
     }
 
     func testPartialUploadRecordsUndoAndRetriesOnlyRemainingItems() async throws {

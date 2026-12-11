@@ -163,6 +163,20 @@ final class WorkspaceListingCache {
     }
 }
 
+/// Titles the alert of a file or Git operation that failed, naming what it was doing.
+enum WorkspaceExplorerFailure {
+    static func title(_ verb: String, _ paths: [String], _ rest: String = "") -> String {
+        "Couldn't \(verb) \(subject(paths))\(rest)"
+    }
+
+    /// One item by its name, several by their number; "" is the Space root, which stands for
+    /// all its changes.
+    static func subject(_ paths: [String]) -> String {
+        guard paths.count == 1 else { return "\(paths.count) Items" }
+        return paths[0].isEmpty ? "All Changes" : "“\((paths[0] as NSString).lastPathComponent)”"
+    }
+}
+
 /// The explorer's listing, trees, name field, clipboard and the file and Git operations run
 /// from it. `WorkspaceBrowserView` renders it and keeps focus and windows to itself.
 @MainActor
@@ -177,6 +191,7 @@ final class WorkspaceExplorerModel: ObservableObject {
         case upload, drop
         case paste(machine: HerdrMachineProfile?, cut: WorkspaceFileClipboard?)
 
+        /// What Undo calls it, which also titles its failure.
         var undoName: String {
             switch self {
             case .upload: "Upload"
@@ -194,8 +209,13 @@ final class WorkspaceExplorerModel: ObservableObject {
     }
     private(set) var pendingTransferRetry: TransferRetry?
     @Published var operationError: String? {
-        didSet { pendingTransferRetry = nil }
+        didSet {
+            pendingTransferRetry = nil
+            operationErrorTitle = nil
+        }
     }
+    /// What `operationError` was doing, such as "Couldn't Rename “a.txt”".
+    private(set) var operationErrorTitle: String?
     /// Something that worked, but not as one might expect, such as a cut that only copied.
     @Published var notice: String?
     /// What a transfer between machines is doing, such as "Downloading…", while one runs: the
@@ -394,6 +414,16 @@ final class WorkspaceExplorerModel: ObservableObject {
             refreshVersion += 1
         }
         TerminalPipelineMetrics.spanShown("file-list", start: start, detail: location.isLocal ? "local" : "ssh")
+    }
+
+    /// Reads a listing that failed again. The error goes first, so the retry shows: a spinner
+    /// where there is no listing, and the error again if it fails again.
+    @discardableResult
+    func retryListing() -> Task<Void, Never>? {
+        guard let location, failedIdentity == location.identity else { return nil }
+        error = nil
+        failedIdentity = nil
+        return loadListing(at: location)
     }
 
     private func publish(_ snapshot: WorkspaceListingCache.Snapshot, at location: WorkspaceFileLocation) {
@@ -616,7 +646,7 @@ final class WorkspaceExplorerModel: ObservableObject {
                     updated = true
                 case .failure(let failure):
                     tree.expanded.remove("\(location.identity)|files|" + folder)
-                    operationError = "\(folder): \(failure.localizedDescription)"
+                    report(WorkspaceExplorerFailure.title("Open", [folder]), failure.localizedDescription)
                 }
             }
             guard updated else { return }
@@ -683,9 +713,16 @@ final class WorkspaceExplorerModel: ObservableObject {
 
     // MARK: Operations
 
-    /// Runs a Git or file operation off the main thread, then reloads the listing unless told not to.
+    /// Shows a failure under a title that says what was being done.
+    func report(_ title: String, _ message: String) {
+        operationError = message
+        operationErrorTitle = title
+    }
+
+    /// Runs a Git or file operation off the main thread, then reloads the listing unless told not
+    /// to. `title` heads the alert if it fails.
     @discardableResult
-    func runOperation<Value: Sendable>(_ location: WorkspaceFileLocation, reloads: Bool = true,
+    func runOperation<Value: Sendable>(_ location: WorkspaceFileLocation, title: String, reloads: Bool = true,
                              _ operation: @escaping @Sendable () throws -> Value,
                              completion: @escaping (Value) -> Void = { _ in },
                              failure: @escaping () -> Void = {}) -> Task<Void, Never> {
@@ -694,7 +731,7 @@ final class WorkspaceExplorerModel: ObservableObject {
             switch result {
             case .success(let value): completion(value)
             case .failure(let error):
-                operationError = error.localizedDescription
+                report(title, error.localizedDescription)
                 failure()
             }
             // Reload in place, so staging does not blank the tree behind a spinner.
@@ -708,10 +745,10 @@ final class WorkspaceExplorerModel: ObservableObject {
 
     /// Like `runOperation` for transfers, whose steps reach different machines, so `operation`
     /// is asynchronous and starts each step with `WorkspaceFiles.blocking`. `status`, such as
-    /// "Uploading 2 items to devbox…", shows in `transferStatus` while it runs; a failure is
-    /// reported as "Couldn't <action>: <reason>".
+    /// "Uploading 2 items to devbox…", shows in `transferStatus` while it runs; `title` heads
+    /// the alert if it fails.
     @discardableResult
-    func runTransfer<Value: Sendable>(_ location: WorkspaceFileLocation, status: String, action: String, reloads: Bool = true,
+    func runTransfer<Value: Sendable>(_ location: WorkspaceFileLocation, status: String, title: String, reloads: Bool = true,
                                       _ operation: @escaping @Sendable () async throws -> Value,
                                       completion: @escaping (Value) -> Void = { _ in }) -> Task<Void, Never> {
         transferCounter += 1
@@ -726,7 +763,7 @@ final class WorkspaceExplorerModel: ObservableObject {
             do {
                 completion(try await operation())
             } catch {
-                operationError = "Couldn't \(action): \(error.localizedDescription)"
+                report(title, error.localizedDescription)
             }
             if reloads, self.location?.identity == location.identity {
                 await loadListing(at: location)?.value
@@ -752,7 +789,7 @@ final class WorkspaceExplorerModel: ObservableObject {
     @discardableResult
     func stageToggle(_ state: WorkspaceFileChange.StageState, path: String,
                      location: WorkspaceFileLocation) -> Task<Void, Never> {
-        runOperation(location) {
+        runOperation(location, title: WorkspaceExplorerFailure.title(state == .all ? "Unstage" : "Stage", [path])) {
             if state == .all { try WorkspaceFiles.unstage(path, at: location) }
             else { try WorkspaceFiles.stage(path, at: location) }
         }
@@ -781,13 +818,15 @@ final class WorkspaceExplorerModel: ObservableObject {
         let location = draft.location
         if let original = draft.renaming {
             guard name != (original as NSString).lastPathComponent else { return nil }
-            return runOperation(location) { try WorkspaceFiles.renameItem(original, to: name, at: location) } completion: {
+            return runOperation(location, title: WorkspaceExplorerFailure.title("Rename", [original])) {
+                try WorkspaceFiles.renameItem(original, to: name, at: location)
+            } completion: {
                 self.tree.move(from: original, to: $0, in: self.treeIdentity(location), location: location.identity)
                 self.record("Rename", .moved([WorkspaceMove(from: original, to: $0)]), at: location)
             }
         }
         let path = WorkspaceExplorer.path(of: name, in: draft.folder)
-        return runOperation(location) {
+        return runOperation(location, title: WorkspaceExplorerFailure.title("Create", [path])) {
             if draft.isFolder { try WorkspaceFiles.createFolder(path, at: location) }
             else { try WorkspaceFiles.createFile(path, at: location) }
         } completion: {
@@ -970,13 +1009,15 @@ final class WorkspaceExplorerModel: ObservableObject {
             pasteboardFiles: effects.pasteboardFiles
         )
         guard !sources.isEmpty else {
-            operationError = "Nothing to paste. Copy or cut a file first."
+            report("Couldn't Paste", "Nothing to paste. Copy or cut a file first.")
             return nil
         }
         if sourceID != location.machine?.id {
             return pasteFromOtherMachine(sources, move: move, sourceID: sourceID, into: directory, in: location)
         }
-        return runOperation(location) { try WorkspaceFiles.paste(sources, into: directory, move: move, at: location) } completion: {
+        return runOperation(location, title: WorkspaceExplorerFailure.title("Paste", sources)) {
+            try WorkspaceFiles.paste(sources, into: directory, move: move, at: location)
+        } completion: {
             // A cut from this Space can be moved back; one from elsewhere cannot.
             let moved = move ? Self.moves(from: sources, to: $0, in: location) : nil
             if move { self.clipboard = nil }
@@ -1006,7 +1047,8 @@ final class WorkspaceExplorerModel: ObservableObject {
         let items = Self.describe(paths)
         let destination = (folder as NSString).lastPathComponent
         return runTransfer(location, status: "Downloading \(items) to \(destination)…",
-                           action: "download \(items) from \(machine.label)", reloads: false) {
+                           title: WorkspaceExplorerFailure.title("Download", paths, " from \(machine.label)"),
+                           reloads: false) {
             try await WorkspaceFiles.blocking(on: machine) { try WorkspaceFiles.exportItems(sources, from: machine, into: folder) }
         } completion: {
             self.effects.revealDownloads($0)
@@ -1035,11 +1077,11 @@ final class WorkspaceExplorerModel: ObservableObject {
         let description = "\(items) to \(destination)"
         let upload: Bool
         if case .upload = origin { upload = true } else { upload = false }
-        let action = (upload ? "upload " : "copy ") + description
         let status = (upload ? "Uploading " : "Copying ") + description + "…"
+        let title = WorkspaceExplorerFailure.title(origin.undoName, files, " to \(destination)")
         let source: HerdrMachineProfile?
         if case .paste(let machine, _) = origin { source = machine } else { source = nil }
-        return runTransfer(location, status: status, action: action) { () -> ([String], String?) in
+        return runTransfer(location, status: status, title: title) { () -> ([String], String?) in
             var copied: [String] = []
             for file in files {
                 do {
@@ -1064,7 +1106,7 @@ final class WorkspaceExplorerModel: ObservableObject {
             }
             if let failure {
                 let progress = files.count > 1 ? "\(copied.count) of \(files.count) copied. " : ""
-                self.operationError = "Couldn't \(action): \(progress)\(failure)"
+                self.report(title, progress + failure)
                 self.pendingTransferRetry = TransferRetry(files: Array(files.dropFirst(copied.count)), folder: folder,
                                                          location: location, origin: origin)
             }
@@ -1074,7 +1116,7 @@ final class WorkspaceExplorerModel: ObservableObject {
     /// Copies each item beside itself.
     @discardableResult
     func duplicate(_ paths: [String], in location: WorkspaceFileLocation) -> Task<Void, Never> {
-        runOperation(location) {
+        runOperation(location, title: WorkspaceExplorerFailure.title("Duplicate", paths)) {
             try paths.flatMap { path in
                 try WorkspaceFiles.paste([location.absolutePath(path)], into: (path as NSString).deletingLastPathComponent,
                                          move: false, at: location)
@@ -1099,7 +1141,7 @@ final class WorkspaceExplorerModel: ObservableObject {
 
     @discardableResult
     func trash(_ paths: [String], in location: WorkspaceFileLocation) -> Task<Void, Never> {
-        runOperation(location) {
+        runOperation(location, title: WorkspaceExplorerFailure.title("Move", paths, " to the Trash")) {
             try paths.map { WorkspaceTrashedItem(path: $0, trashPath: try WorkspaceFiles.trash($0, at: location)) }
         } completion: {
             for path in paths { self.tree.forget(path, location: location.identity) }
@@ -1112,7 +1154,9 @@ final class WorkspaceExplorerModel: ObservableObject {
     func delete(_ target: WorkspaceFileTarget) -> Task<Void, Never> {
         let location = target.location
         guard target.permanently else { return trash(target.paths, in: location) }
-        return runOperation(location) { for path in target.paths { try WorkspaceFiles.delete(path, at: location) } } completion: {
+        return runOperation(location, title: WorkspaceExplorerFailure.title("Delete", target.paths)) {
+            for path in target.paths { try WorkspaceFiles.delete(path, at: location) }
+        } completion: {
             for path in target.paths { self.tree.forget(path, location: location.identity) }
         }
     }
@@ -1151,7 +1195,9 @@ final class WorkspaceExplorerModel: ObservableObject {
         let key = location.identity
         guard !isUndoing, let entry = (redoing ? redoStacks : undoStacks)[key]?.last else { return nil }
         isUndoing = true
-        return runOperation(location) { try Self.apply(entry.edit, at: location) } completion: { inverse in
+        return runOperation(location, title: "Couldn't \(redoing ? "Redo" : "Undo") \(entry.name)") {
+            try Self.apply(entry.edit, at: location)
+        } completion: { inverse in
             self.isUndoing = false
             if redoing { self.redoStacks[key]?.removeLast() } else { self.undoStacks[key]?.removeLast() }
             let done = WorkspaceUndoEntry(name: entry.name, edit: inverse)
@@ -1266,7 +1312,9 @@ final class WorkspaceExplorerModel: ObservableObject {
     func dropItems(_ paths: [String], into folder: String, copy: Bool, in location: WorkspaceFileLocation) -> Task<Void, Never>? {
         guard dropAction(of: paths, into: folder, copy: copy) != nil else { return nil }
         let sources = paths.map(location.absolutePath)
-        return runOperation(location) { try WorkspaceFiles.paste(sources, into: folder, move: !copy, at: location) } completion: {
+        return runOperation(location, title: WorkspaceExplorerFailure.title(copy ? "Copy" : "Move", paths)) {
+            try WorkspaceFiles.paste(sources, into: folder, move: !copy, at: location)
+        } completion: {
             let moves = zip(paths, $0).map { WorkspaceMove(from: $0, to: $1) }.filter { $0.from != $0.to }
             if !copy {
                 for move in moves {
@@ -1286,7 +1334,9 @@ final class WorkspaceExplorerModel: ObservableObject {
         if location.machine != nil {
             return copyBatch(paths, into: folder, at: location, origin: .drop)
         }
-        return runOperation(location) { try WorkspaceFiles.importItems(paths, into: folder, at: location) } completion: {
+        return runOperation(location, title: WorkspaceExplorerFailure.title("Copy", paths)) {
+            try WorkspaceFiles.importItems(paths, into: folder, at: location)
+        } completion: {
             self.placePasted($0, in: location)
             self.record("Copy", .created($0), at: location)
         }

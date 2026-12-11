@@ -38,6 +38,29 @@ final class WorkspaceGitBarPlanTests: XCTestCase {
         XCTAssertTrue(one.isAvailable(.tracked, typed: ""), "The suggestion stands in for a message")
     }
 
+    func testADisabledCommitSaysWhy() {
+        XCTAssertEqual(WorkspaceCommitPlan(changes: []).disabledReason(typed: "Fix"), "No changes to commit")
+        let untracked = WorkspaceCommitPlan(changes: [change("new.txt", "?", "?")])
+        XCTAssertEqual(untracked.disabledReason(typed: "Fix"), "Stage changes to commit")
+        let two = WorkspaceCommitPlan(changes: [change("a", " ", "M"), change("b", " ", "M")])
+        XCTAssertEqual(two.disabledReason(typed: " \n"), "Write a commit message")
+        XCTAssertNil(two.disabledReason(typed: "Fix"))
+        let one = WorkspaceCommitPlan(changes: [change("a", " ", "M")])
+        XCTAssertNil(one.disabledReason(typed: ""), "The suggestion stands in for a message")
+    }
+
+    func testSyncFailuresNameTheAction() {
+        XCTAssertEqual(WorkspaceGitSync.pull.failureTitle, "Couldn't Pull")
+        XCTAssertEqual(WorkspaceGitSync.forcePush.failureTitle, "Couldn't Force Push")
+        XCTAssertEqual(WorkspaceGitSync.publish(remote: "origin", branch: "topic").failureTitle, "Couldn't Publish “topic”")
+    }
+
+    @MainActor
+    func testTheWorktreePickerDoesNotRepeatTheRootRowsName() {
+        XCTAssertNil(WorkspaceGitBarModel.pickerTitle(worktree: "repo", root: "/code/repo"))
+        XCTAssertEqual(WorkspaceGitBarModel.pickerTitle(worktree: "repo", root: "/code/repo/docs"), "repo")
+    }
+
     func testMessageFallsBackToTheSuggestionExceptForAmend() {
         let plan = WorkspaceCommitPlan(changes: [change("a.txt", " ", "M")])
         XCTAssertEqual(plan.message(for: .tracked, typed: "  Fix it \n"), "Fix it")
@@ -154,6 +177,34 @@ final class WorkspaceGitBarModelTests: XCTestCase {
         XCTAssertNil(model.running)
         XCTAssertTrue(model.canCommit(WorkspaceCommitPlan(changes: [], locationIdentity: another.identity)))
         XCTAssertFalse(model.canCommit(WorkspaceCommitPlan(changes: [])))
+    }
+
+    func testAFailedLoadSaysWhyAndCanBeTriedAgain() async throws {
+        XCTAssertNil(model.loadError)
+        XCTAssertNil(model.retryLoad(), "Nothing has failed")
+        try sandbox.write(["plain/x.txt": "x\n"], in: ".")
+        let plain = sandbox.location("plain")
+        await model.load(plain)
+        XCTAssertNil(model.status)
+        XCTAssertNotNil(model.loadError)
+
+        model.select(repo)
+        XCTAssertNil(model.loadError, "Another Space has not failed")
+        // Back on it, with its error again to retry.
+        await model.load(plain)
+        XCTAssertNotNil(model.loadError)
+
+        let again = model.retryLoad()
+        XCTAssertNil(model.loadError, "The retry shows")
+        await again?.value
+        XCTAssertNotNil(model.loadError, "It failed again")
+
+        try sandbox.sh("git init -q -b main", in: "plain")
+        try sandbox.configure("plain")
+        try sandbox.sh("git add -A && git commit -q -m Initial", in: "plain")
+        await model.retryLoad()?.value
+        XCTAssertNil(model.loadError)
+        XCTAssertEqual(model.status?.branch, "main")
     }
 
     func testCancelledDebounceDoesNotLoadGitBar() async throws {

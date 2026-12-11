@@ -112,7 +112,7 @@ struct WorkspaceRepositoryView: View {
                 }
             }
         }
-        .alert("Repository operation failed", isPresented: Binding(
+        .alert(model.operationErrorTitle ?? "Operation Failed", isPresented: Binding(
             get: { model.operationError != nil }, set: { if !$0 { model.clearOperationError() } }
         )) {
             Button("OK") { model.clearOperationError() }
@@ -520,6 +520,8 @@ final class WorkspaceRepositoryModel: ObservableObject {
     /// Bumped after an operation changes the repository, so the panel loads it again.
     @Published private(set) var reloadVersion = 0
     @Published private(set) var operationError: String?
+    /// What `operationError` was doing, such as "Couldn't Delete Branch “topic”".
+    private(set) var operationErrorTitle: String?
     @Published private(set) var isDeletingBranch = false
     @Published private(set) var commitFiles: [WorkspaceCommitFile]?
     @Published private(set) var commitFilesError: String?
@@ -534,7 +536,10 @@ final class WorkspaceRepositoryModel: ObservableObject {
 
     func reload() { reloadVersion += 1 }
 
-    func clearOperationError() { operationError = nil }
+    func clearOperationError() {
+        operationError = nil
+        operationErrorTitle = nil
+    }
 
     /// Loads the repository of `location`; reloading the one already shown keeps it on screen.
     func load(_ location: WorkspaceFileLocation?) async {
@@ -595,30 +600,35 @@ final class WorkspaceRepositoryModel: ObservableObject {
     func addWorktree(at location: WorkspaceFileLocation, branch: WorkspaceBranch, path: String, newBranch: String) {
         let path = path.trimmingCharacters(in: .whitespacesAndNewlines)
         let name = newBranch.trimmingCharacters(in: .whitespacesAndNewlines)
-        run(at: location) {
+        run(at: location, title: "Couldn't Add Worktree “\((path as NSString).lastPathComponent)”") {
             try WorkspaceFiles.addWorktree(at: location, path: path, branch: branch, newBranch: name.isEmpty ? nil : name)
         }
     }
 
     func switchBranch(_ branch: WorkspaceBranch, at location: WorkspaceFileLocation, onSwitched: @escaping () -> Void) {
-        run(at: location, onSuccess: onSwitched) { try WorkspaceFiles.switchBranch(branch, at: location) }
+        run(at: location, title: "Couldn't Switch to “\(branch.name)”", onSuccess: onSwitched) {
+            try WorkspaceFiles.switchBranch(branch, at: location)
+        }
     }
 
     /// Git refuses to remove a worktree with uncommitted changes; that refusal is reported.
     func removeWorktree(_ tree: WorkspaceWorktree, at location: WorkspaceFileLocation) {
-        run(at: location) { try WorkspaceFiles.removeWorktree(at: location, path: tree.path) }
+        run(at: location, title: "Couldn't Remove Worktree “\((tree.path as NSString).lastPathComponent)”") {
+            try WorkspaceFiles.removeWorktree(at: location, path: tree.path)
+        }
     }
 
     func deleteBranch(_ branch: WorkspaceBranchDeletion, at location: WorkspaceFileLocation,
                       onDeleted: @escaping () -> Void) {
         guard !isDeletingBranch else { return }
         isDeletingBranch = true
-        run(at: location, onSuccess: onDeleted, onFinish: { self.isDeletingBranch = false }) {
+        run(at: location, title: "Couldn't Delete Branch “\(branch.name)”", onSuccess: onDeleted,
+            onFinish: { self.isDeletingBranch = false }) {
             try WorkspaceFiles.deleteBranch(branch, at: location)
         }
     }
 
-    private func run(at location: WorkspaceFileLocation, onSuccess: @escaping () -> Void = {},
+    private func run(at location: WorkspaceFileLocation, title: String, onSuccess: @escaping () -> Void = {},
                      onFinish: @escaping () -> Void = {},
                      _ operation: @escaping @Sendable () throws -> Void) {
         Task {
@@ -628,7 +638,9 @@ final class WorkspaceRepositoryModel: ObservableObject {
             case .success:
                 reloadVersion += 1
                 onSuccess()
-            case .failure(let failure): operationError = failure.localizedDescription
+            case .failure(let failure):
+                operationErrorTitle = title
+                operationError = failure.localizedDescription
             }
         }
     }

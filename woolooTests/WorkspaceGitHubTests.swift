@@ -276,6 +276,27 @@ final class WorkspaceGitHubTests: XCTestCase {
         XCTAssertEqual(strip.visibleTabs(in: 560), PanelTab.explorer)
     }
 
+    func testExplorerTabsKeepTheirTitlesAtTheDefaultWidthAndNeverFollowTheSelection() {
+        var tabs = PanelTab.explorer
+        tabs[1].count = 4
+        XCTAssertEqual(tabs.map(\.shortTitle), ["Files", "Changes 4", "History", "Branches"])
+        let strips = ["files", "branches"].map {
+            PanelTabStrip(tabs: tabs, selection: .constant($0), keepsTitles: true)
+        }
+        // The sidebar's default width: every title, without icons.
+        let room = strips[0].titlePadding(in: 244)
+        XCTAssertNotNil(room)
+        XCTAssertEqual(strips[1].titlePadding(in: 244), room)
+        XCTAssertFalse(strips[0].showsOnlyIcons(in: 244))
+        // Its narrowest: every tab is an icon, the selected one too.
+        for strip in strips {
+            XCTAssertNil(strip.titlePadding(in: 180))
+            XCTAssertTrue(strip.showsOnlyIcons(in: 180))
+            XCTAssertNil(strip.titlePadding(in: 560))
+            XCTAssertFalse(strip.showsOnlyIcons(in: 560))
+        }
+    }
+
     func testCommandPassesArgumentsLiterallyWithoutExecutingShellSyntax() throws {
         let directory = URL(fileURLWithPath: "/private/tmp").appendingPathComponent("wooloo-gh-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)

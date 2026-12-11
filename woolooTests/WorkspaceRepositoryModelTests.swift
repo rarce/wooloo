@@ -147,10 +147,22 @@ final class WorkspaceRepositoryModelTests: XCTestCase {
         model.removeWorktree(tree, at: repo)
         await settle(from: version)
         XCTAssertNotNil(model.operationError)
+        XCTAssertEqual(model.operationErrorTitle, "Couldn't Remove Worktree “repo-dirty”")
         XCTAssertEqual(try sandbox.read("a.txt", in: "repo-dirty"), "unsaved work\n")
         XCTAssertEqual(worktrees, ["repo", "repo-dirty"])
         model.clearOperationError()
         XCTAssertNil(model.operationError)
+        XCTAssertNil(model.operationErrorTitle)
+    }
+
+    /// Git refuses a second checkout of the current branch.
+    func testAFailedWorktreeAddNamesIt() async throws {
+        let main = try XCTUnwrap(model.listing?.branches.first { $0.name == "main" })
+        let version = model.reloadVersion
+        model.addWorktree(at: repo, branch: main, path: sandbox.path("repo-again"), newBranch: "")
+        await settle(from: version)
+        XCTAssertNotNil(model.operationError)
+        XCTAssertEqual(model.operationErrorTitle, "Couldn't Add Worktree “repo-again”")
     }
 
     func testSwitchingBranchNotifiesTheExplorer() async throws {

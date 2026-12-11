@@ -402,7 +402,7 @@ final class ViewSnapshotTests: XCTestCase {
         let changes = [WorkspaceFileChange(path: "README.md", indexStatus: " ", worktreeStatus: "M", originalPath: nil)]
         let model = WorkspaceGitBarModel()
         let bar = WorkspaceGitBar(location: repo, reloadToken: 0, listingIdentity: repo.identity, changes: changes, onChange: {},
-                                  onOpenWorktree: nil, onError: { XCTFail($0) }, model: model)
+                                  onOpenWorktree: nil, onError: { XCTFail($0 + ": " + $1) }, model: model)
         let bitmap = render(bar, size: NSSize(width: 300, height: 150), settle: 2) {
             model.status != nil && model.repository != nil
         }
@@ -422,7 +422,7 @@ final class ViewSnapshotTests: XCTestCase {
         try sandbox.sh("echo local > local.txt && git add . && git commit -qm Local && git fetch -q", in: "repo")
         let model = WorkspaceGitBarModel()
         let bar = WorkspaceGitBar(location: repo, reloadToken: 0, changes: nil, onChange: {},
-                                  onOpenWorktree: nil, onError: { XCTFail($0) }, model: model)
+                                  onOpenWorktree: nil, onError: { XCTFail($0 + ": " + $1) }, model: model)
         let bitmap = render(bar, size: NSSize(width: 300, height: 50), settle: 2) { model.status?.syncTarget != nil }
         try assertSnapshot(bitmap, named: "git-bar-diverged")
         try skipIfRecorded()
@@ -608,7 +608,8 @@ final class ViewSnapshotTests: XCTestCase {
                 Text("EXPLORER").font(.system(size: 11, weight: .semibold)).foregroundStyle(.secondary)
                     .tracking(0.7).padding(.horizontal, 11).frame(height: 35)
                 Divider()
-                PanelTabStrip(tabs: PanelTab.explorer, selection: .constant(tab == 0 ? "history" : "branches"))
+                PanelTabStrip(tabs: PanelTab.explorer, selection: .constant(tab == 0 ? "history" : "branches"),
+                              keepsTitles: true)
                 Divider()
                 panel
             }

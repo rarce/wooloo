@@ -145,11 +145,11 @@ struct WorkspaceBrowserView: View {
         } message: {
             Text(model.notice ?? "")
         }
-        .alert("Operation failed", isPresented: Binding(
+        .alert(model.operationErrorTitle ?? "Operation Failed", isPresented: Binding(
             get: { model.operationError != nil }, set: { if !$0 { model.operationError = nil } }
         )) {
             if let retry = model.pendingTransferRetry, retry.location == location {
-                Button("Retry remaining items") { model.retryTransfer(retry) }
+                Button("Retry Remaining Items") { model.retryTransfer(retry) }
             }
             Button("OK", role: .cancel) { model.operationError = nil }
         } message: {
@@ -229,49 +229,37 @@ struct WorkspaceBrowserView: View {
                     .foregroundStyle(.secondary)
                     .tracking(0.7)
                 machineIcon
-                Spacer()
-                if explorerTab == "files" {
-                    // A plain button, because a borderless Menu ignores its label's color and weight.
-                    Button { model.modifiedOnly.toggle() } label: {
-                        HStack(spacing: 4) {
-                            Image(systemName: model.modifiedOnly ? "line.3.horizontal.decrease.circle.fill"
-                                                           : "line.3.horizontal.decrease.circle")
-                            if model.modifiedOnly { Text("Modified") }
-                        }
-                        .font(.system(size: typography.secondary, weight: model.modifiedOnly ? .semibold : .regular))
-                        .foregroundStyle(model.modifiedOnly ? theme.accent : Color.secondary)
+                Spacer(minLength: 4)
+                // No spacing: each button's 22 pt target already holds its glyph apart.
+                HStack(spacing: 0) {
+                    modifiedFilter
+                    Button { refresh() } label: {
+                        Image(systemName: "arrow.clockwise")
+                            .font(.system(size: typography.secondary))
+                            .frame(minWidth: 22, minHeight: 22)
+                            .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
-                    .help(model.modifiedOnly ? "Showing modified files; click to show all" : "Show modified files only")
-                    .accessibilityLabel("Modified Files Only")
-                    .accessibilityAddTraits(model.modifiedOnly ? .isSelected : [])
+                    .help("Refresh Explorer")
+                    .accessibilityLabel("Refresh Explorer")
                 }
-                Button { refresh() } label: {
-                    Image(systemName: "arrow.clockwise")
-                        .font(.system(size: typography.secondary))
-                }
-                .buttonStyle(.plain)
-                .help("Refresh Explorer")
-                .accessibilityLabel("Refresh Explorer")
             }
-            .padding(.horizontal, 11)
+            .padding(.leading, 11)
+            .padding(.trailing, 7)
             .frame(height: typography.metric(35))
             Divider()
 
-            PanelTabStrip(tabs: tabs, selection: $explorerTab)
+            PanelTabStrip(tabs: tabs, selection: $explorerTab, keepsTitles: true)
             Divider()
 
             if explorerTab == "history" || explorerTab == "branches" {
                 repository
             } else if case .error(let error) = shown {
-                Text(error)
-                    .font(.system(size: typography.body))
-                    .foregroundStyle(theme.warning)
-                    .padding(11)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                listingBanner("Couldn't list files. " + error)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
             } else if case .listing(let listing) = shown, let location {
                 if let error = model.error, model.failedIdentity == location.identity {
-                    hint("Showing cached files. " + error)
+                    listingBanner("Showing cached files. " + error)
                 }
                 let shownTree = model.shownTree(listing, location: location)
                 let changesByPath = Dictionary(listing.changes.map { ($0.path, $0) },
@@ -398,7 +386,7 @@ struct WorkspaceBrowserView: View {
                                     loadListing()
                                 },
                                 onOpenWorktree: onOpenWorktree,
-                                onError: { model.operationError = $0 },
+                                onError: { model.report($0, $1) },
                                 spaces: spaces)
             }
         }
@@ -421,14 +409,15 @@ struct WorkspaceBrowserView: View {
                      : target.isDirectory ? "The folder and everything in it are deleted permanently."
                      : "The file is deleted permanently.")
             } else {
-                Text("You can restore it from the Trash.")
+                Text(target.paths.count > 1 ? "You can restore them from the Trash." : "You can restore it from the Trash.")
             }
         }
         .confirmationDialog(pendingDiscard.map { "Discard changes to \($0.name)?" } ?? "",
                             isPresented: Binding(get: { pendingDiscard != nil }, set: { if !$0 { pendingDiscard = nil } }),
                             presenting: pendingDiscard) { target in
             Button("Discard Changes", role: .destructive) {
-                model.runOperation(target.location) {
+                model.runOperation(target.location,
+                                   title: WorkspaceExplorerFailure.title("Discard Changes to", target.paths)) {
                     for change in target.changes { try WorkspaceFiles.discard(change, at: target.location) }
                 }
             }
@@ -436,6 +425,37 @@ struct WorkspaceBrowserView: View {
             Text(target.changes.contains { $0.kind == .untracked || $0.kind == .added }
                  ? "Files are restored to their last commit, and new files are deleted. This cannot be undone."
                  : "Files are restored to their last commit. This cannot be undone.")
+        }
+    }
+
+    /// Keeps its place on every tab, hidden where it does not apply, and names itself to the
+    /// left of its icon, so neither the icon nor the rest of the header moves.
+    private var modifiedFilter: some View {
+        let applies = explorerTab == "files"
+        // A plain button, because a borderless Menu ignores its label's color and weight.
+        return Button { model.modifiedOnly.toggle() } label: {
+            HStack(spacing: 0) {
+                if model.modifiedOnly { Text("Modified").lineLimit(1).fixedSize() }
+                Image(systemName: model.modifiedOnly ? "line.3.horizontal.decrease.circle.fill"
+                                                     : "line.3.horizontal.decrease.circle")
+                    .frame(minWidth: 22, minHeight: 22)
+            }
+            .font(.system(size: typography.secondary, weight: model.modifiedOnly ? .semibold : .regular))
+            .foregroundStyle(model.modifiedOnly ? theme.accent : Color.secondary)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .opacity(applies ? 1 : 0)
+        .disabled(!applies)
+        .help(applies ? (model.modifiedOnly ? "Showing modified files; click to show all" : "Show modified files only") : "")
+        .accessibilityLabel("Modified Files Only")
+        .accessibilityAddTraits(model.modifiedOnly ? .isSelected : [])
+        .accessibilityHidden(!applies)
+    }
+
+    private func listingBanner(_ message: String) -> some View {
+        DocumentBanner(message: message) {
+            Button("Try Again") { model.retryListing() }
         }
     }
 
@@ -630,10 +650,10 @@ struct WorkspaceBrowserView: View {
             HStack(spacing: 6) {
                 Image(systemName: node.isDirectory
                       ? (isExpanded ? "folder.fill" : "folder")
-                      : (model.showsChanges ? "arrow.left.arrow.right" : WorkspaceExplorer.fileIcon(node.path)))
+                      : WorkspaceExplorer.fileIcon(node.path))
                     .font(.system(size: typography.body))
                     .frame(width: 17)
-                    .foregroundStyle(node.isDirectory ? Color.secondary : (model.showsChanges ? theme.accent : .secondary))
+                    .foregroundStyle(.secondary)
                 if node.symbolicLink != nil {
                     Image(systemName: "arrow.turn.down.right")
                         .font(.system(size: typography.caption))
@@ -648,7 +668,7 @@ struct WorkspaceBrowserView: View {
                 Spacer(minLength: 0)
                 if let change, !node.isDirectory {
                     if let lineCounts, change.kind != .conflicted {
-                        WorkspaceLineCountLabel(additions: lineCounts.additions, deletions: lineCounts.deletions)
+                        WorkspaceChangeCountLabel(counts: lineCounts)
                             .font(.system(size: typography.caption, design: .monospaced))
                     }
                     Text(change.statusLabel)
@@ -656,10 +676,7 @@ struct WorkspaceBrowserView: View {
                         .foregroundStyle(statusColor(change.kind))
                         .accessibilityHidden(true)
                 } else if let kind {
-                    Circle()
-                        .fill(statusColor(kind).opacity(0.8))
-                        .frame(width: 5, height: 5)
-                        .padding(.trailing, 2)
+                    folderMark(kind)
                 }
             }
             .font(.system(size: typography.body))
@@ -693,8 +710,7 @@ struct WorkspaceBrowserView: View {
         .onDrag { model.startDrag(node.path, in: location) }
         .onDrop(of: ExplorerDropDelegate.types,
                 delegate: ExplorerDropDelegate(row: node.path, folder: dropFolder, location: location, model: model))
-        .help((node.symbolicLink.flatMap { $0.target.isEmpty ? nil : node.path + " → " + $0.target } ?? node.path)
-              + (isIgnored ? " (ignored by Git)" : ""))
+        .help(treeRowHelp(node, kind: kind, isIgnored: isIgnored))
         .accessibilityValue(treeRowValue(node, isExpanded: isExpanded, kind: kind, isIgnored: isIgnored))
         .contextMenu {
             let targets = model.menuTargets(node.path, in: location)
@@ -734,13 +750,17 @@ struct WorkspaceBrowserView: View {
                     if let kind {
                         if node.isDirectory || change?.worktreeStatus != " " {
                             Button(node.isDirectory ? "Stage Folder" : "Stage Changes", systemImage: "plus.circle") {
-                                model.runOperation(location) { try WorkspaceFiles.stage(node.path, at: location) }
+                                model.runOperation(location, title: WorkspaceExplorerFailure.title("Stage", [node.path])) {
+                                    try WorkspaceFiles.stage(node.path, at: location)
+                                }
                             }
                         }
                         if node.isDirectory ? kind != .untracked
                             : (change?.indexStatus != " " && change?.indexStatus != "?") {
                             Button(node.isDirectory ? "Unstage Folder" : "Unstage Changes", systemImage: "minus.circle") {
-                                model.runOperation(location) { try WorkspaceFiles.unstage(node.path, at: location) }
+                                model.runOperation(location, title: WorkspaceExplorerFailure.title("Unstage", [node.path])) {
+                                    try WorkspaceFiles.unstage(node.path, at: location)
+                                }
                             }
                         }
                     }
@@ -808,11 +828,13 @@ struct WorkspaceBrowserView: View {
         if hasGit && !changes.isEmpty {
             Divider()
             Button("Stage Changes", systemImage: "plus.circle") {
-                model.runOperation(location) { for path in paths { try WorkspaceFiles.stage(path, at: location) } }
+                model.runOperation(location, title: WorkspaceExplorerFailure.title("Stage", paths)) {
+                    for path in paths { try WorkspaceFiles.stage(path, at: location) }
+                }
             }
             .disabled(!changes.contains { $0.worktreeStatus != " " })
             Button("Unstage Changes", systemImage: "minus.circle") {
-                model.runOperation(location) {
+                model.runOperation(location, title: WorkspaceExplorerFailure.title("Unstage", paths)) {
                     for change in changes where change.indexStatus != " " && change.indexStatus != "?" {
                         try WorkspaceFiles.unstage(change.path, at: location)
                     }
@@ -821,7 +843,7 @@ struct WorkspaceBrowserView: View {
             .disabled(!changes.contains { $0.indexStatus != " " && $0.indexStatus != "?" })
             if model.showsChanges {
                 Button("Discard Changes…", systemImage: "arrow.uturn.backward", role: .destructive) {
-                    pendingDiscard = PendingDiscard(location: location, name: "\(paths.count) items", changes: changes)
+                    pendingDiscard = PendingDiscard(location: location, name: "\(paths.count) items", paths: paths, changes: changes)
                 }
             }
         }
@@ -888,12 +910,14 @@ struct WorkspaceBrowserView: View {
         if !node.isDirectory, change?.kind != .untracked, change?.kind != .added {
             Button("View File History", systemImage: "clock.arrow.circlepath") { showHistory(node.path) }
             Button("Open File Permalink", systemImage: "link") {
-                model.runOperation(location, reloads: false, { try WorkspaceFiles.permalink(node.path, at: location) }) {
+                model.runOperation(location, title: WorkspaceExplorerFailure.title("Open Permalink to", [node.path]),
+                                   reloads: false, { try WorkspaceFiles.permalink(node.path, at: location) }) {
                     NSWorkspace.shared.open($0)
                 }
             }
             Button("Copy File Permalink") {
-                model.runOperation(location, reloads: false, { try WorkspaceFiles.permalink(node.path, at: location) }) {
+                model.runOperation(location, title: WorkspaceExplorerFailure.title("Copy Permalink to", [node.path]),
+                                   reloads: false, { try WorkspaceFiles.permalink(node.path, at: location) }) {
                     AppActions.copy($0.absoluteString)
                 }
             }
@@ -903,13 +927,13 @@ struct WorkspaceBrowserView: View {
     @ViewBuilder
     private func ignoreActions(_ location: WorkspaceFileLocation, node: WorkspaceTreeNode, enabled: Bool) -> some View {
         Button("Add to .gitignore", systemImage: "eye.slash") {
-            model.runOperation(location) {
+            model.runOperation(location, title: WorkspaceExplorerFailure.title("Ignore", [node.path])) {
                 try WorkspaceFiles.ignore(node.path, isDirectory: node.isDirectory, inExclude: false, at: location)
             }
         }
         .disabled(!enabled)
         Button("Add to .git/info/exclude") {
-            model.runOperation(location) {
+            model.runOperation(location, title: WorkspaceExplorerFailure.title("Ignore", [node.path])) {
                 try WorkspaceFiles.ignore(node.path, isDirectory: node.isDirectory, inExclude: true, at: location)
             }
         }
@@ -925,7 +949,7 @@ struct WorkspaceBrowserView: View {
             ? (model.listing?.changes ?? []).filter { $0.path.hasPrefix(node.path + "/") }
             : change.map { [$0] } ?? []
         Button("Discard Changes…", systemImage: "arrow.uturn.backward", role: .destructive) {
-            pendingDiscard = PendingDiscard(location: location, name: "“\(node.displayName)”", changes: changes)
+            pendingDiscard = PendingDiscard(location: location, name: "“\(node.displayName)”", paths: [node.path], changes: changes)
         }
         .disabled(changes.isEmpty)
         if let change, !node.isDirectory {
@@ -954,12 +978,35 @@ struct WorkspaceBrowserView: View {
         }
     }
 
+    /// A folder's Git state as a shape as well as a color, so it does not rest on telling
+    /// hues apart.
+    private func folderMark(_ kind: WorkspaceFileChange.Kind) -> some View {
+        Group {
+            if let symbol = kind.folderSymbol {
+                Image(systemName: symbol).font(.system(size: typography.tiny, weight: .bold))
+            } else {
+                Circle().frame(width: 5, height: 5)
+            }
+        }
+        .foregroundStyle(statusColor(kind).opacity(0.8))
+        .frame(width: 9)
+        .accessibilityHidden(true)
+    }
+
+    private func treeRowHelp(_ node: WorkspaceTreeNode, kind: WorkspaceFileChange.Kind?, isIgnored: Bool) -> String {
+        var help = node.path
+        if let target = node.symbolicLink?.target, !target.isEmpty { help += " → " + target }
+        if isIgnored { help += " (ignored by Git)" }
+        if node.isDirectory, let kind { help += "\n" + kind.folderDescription }
+        return help
+    }
+
     /// What VoiceOver says after a row's name: folder state or "File", then the Git status the
     /// row shows only as a color or a letter.
     private func treeRowValue(_ node: WorkspaceTreeNode, isExpanded: Bool,
                               kind: WorkspaceFileChange.Kind?, isIgnored: Bool) -> String {
         var parts = [node.isDirectory ? (isExpanded ? "Expanded" : "Collapsed") : "File"]
-        if let kind { parts.append(node.isDirectory ? "Contains changes" : kind.spokenName) }
+        if let kind { parts.append(node.isDirectory ? kind.folderDescription : kind.spokenName) }
         if isIgnored { parts.append("Ignored by Git") }
         return parts.joined(separator: ", ")
     }
@@ -1060,10 +1107,65 @@ struct WorkspaceBrowserView: View {
     }
 }
 
+extension WorkspaceFileChange.Kind {
+    /// What a folder's mark says: the strongest change under it.
+    var folderDescription: String {
+        switch self {
+        case .modified: return "Contains modified files"
+        // Both are marked alike, and a folder may hold each.
+        case .untracked, .added: return "Contains new files"
+        case .deleted: return "Contains deleted files"
+        case .renamed: return "Contains renamed files"
+        case .conflicted: return "Contains conflicts"
+        }
+    }
+
+    /// The SF Symbol that marks such a folder; nil keeps the dot of a modification.
+    var folderSymbol: String? {
+        switch self {
+        case .modified: return nil
+        case .untracked, .added: return "plus"
+        case .deleted: return "minus"
+        case .renamed: return "arrow.right"
+        case .conflicted: return "exclamationmark"
+        }
+    }
+}
+
+/// A Changes row's line counts, leaving out the side with nothing to count.
+struct WorkspaceChangeCountLabel: View {
+    @Environment(\.woolooTheme) private var theme
+    let counts: WorkspaceLineCounts
+
+    static func added(_ counts: WorkspaceLineCounts) -> String? {
+        counts.additions > 0 ? "+\(counts.additions)" : nil
+    }
+
+    static func removed(_ counts: WorkspaceLineCounts) -> String? {
+        counts.deletions > 0 ? "−\(counts.deletions)" : nil
+    }
+
+    var body: some View {
+        let added = Self.added(counts)
+        let removed = Self.removed(counts)
+        if added != nil || removed != nil {
+            HStack(spacing: 4) {
+                if let added { Text(added).foregroundStyle(theme.diffAdded) }
+                if let removed { Text(removed).foregroundStyle(theme.diffRemoved) }
+            }
+            .fixedSize()
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel("Added lines \(counts.additions), removed lines \(counts.deletions)")
+        }
+    }
+}
+
 /// Changes to discard once the user confirms.
 private struct PendingDiscard {
     let location: WorkspaceFileLocation
     let name: String
+    /// The rows chosen, which title the alert if discarding fails.
+    let paths: [String]
     let changes: [WorkspaceFileChange]
 }
 
