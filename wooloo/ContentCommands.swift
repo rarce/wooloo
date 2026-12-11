@@ -90,6 +90,9 @@ final class ContentWindowModel: ObservableObject {
     @Published var showsSettings = false
     @Published var settingsShowShortcuts = false
     @Published var settingsShowRemoteAccess = false
+    /// The Settings page last open in this window, to reopen on it: not saved anywhere, and not
+    /// published, since nothing draws it.
+    var settingsCategory: HerdrSettingsView.Category?
     @Published var requestedSessionName = ""
     /// A document with unsaved edits the user asked to close.
     @Published var pendingCloseDocumentID: String?
