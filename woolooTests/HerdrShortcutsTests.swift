@@ -81,8 +81,9 @@ final class HerdrShortcutsTests: XCTestCase {
 
     // MARK: Recording
 
-    private func record(_ events: NSEvent..., for name: String = "zoom") -> HerdrShortcutRecording.Step {
-        var recording = HerdrShortcutRecording(action: name, prefix: "ctrl+a")
+    private func record(_ events: NSEvent..., for name: String = "zoom",
+                        prefix: String = "ctrl+a") -> HerdrShortcutRecording.Step {
+        var recording = HerdrShortcutRecording(action: name, prefix: prefix)
         var step = HerdrShortcutRecording.Step.cancelled
         for event in events { step = recording.take(event) }
         return step
@@ -108,9 +109,33 @@ final class HerdrShortcutsTests: XCTestCase {
 
     func testRecordingRefusesKeysThatCannotBeBound() {
         let refused = HerdrShortcutRecording.Step.refused("That key can’t be bound.")
-        XCTAssertEqual(record(key("\u{F708}", code: 96)), refused, "F5")
-        XCTAssertEqual(record(key("\u{F728}", code: 117)), refused, "Forward delete")
-        XCTAssertEqual(record(key("\u{F729}", code: 115)), refused, "Home")
+        let keys: [(String, UInt16, String)] = [("\u{F728}", 117, "Forward delete"), ("\u{F729}", 115, "Home"),
+                                               ("\u{F72B}", 119, "End"), ("\u{F72C}", 116, "Page Up"),
+                                               ("\u{F72D}", 121, "Page Down")]
+        for (characters, code, name) in keys {
+            XCTAssertEqual(record(key(characters, code: code, .function)), refused, name)
+            XCTAssertEqual(record(key(characters, code: code, [.command, .function]), for: "prefix"), refused, name)
+        }
+        XCTAssertEqual(record(key("\u{F71C}", .function)), refused, "F25")
+    }
+
+    func testRecordingFunctionKeys() {
+        let f5 = key("\u{F708}", code: 96, .function)
+        let f12 = key("\u{F70F}", code: 111, .function)
+        XCTAssertEqual(record(key("\u{F704}", code: 122, .function)), .recorded("f1"))
+        XCTAssertEqual(record(key("\u{F71B}", .function)), .recorded("f24"))
+        XCTAssertEqual(record(f5), .recorded("f5"))
+        XCTAssertEqual(record(key("\u{F708}", code: 96, [.shift, .function])), .recorded("shift+f5"))
+        XCTAssertEqual(record(key("\u{F708}", code: 96, [.command, .function])), .recorded("cmd+f5"))
+        XCTAssertEqual(record(prefixKey, f5), .recorded("prefix+f5"))
+
+        XCTAssertEqual(record(f12, for: "prefix"), .recorded("f12"))
+        XCTAssertEqual(record(key("\u{F70F}", code: 111, [.control, .function]), for: "prefix"), .recorded("ctrl+f12"))
+        XCTAssertEqual(record(f12, prefix: "f12"), .prefixed)
+        XCTAssertEqual(record(f12, key("x"), prefix: "f12"), .recorded("prefix+x"))
+        XCTAssertEqual(record(f12, f5, prefix: "f12"), .recorded("prefix+f5"))
+        XCTAssertEqual(record(f12, key("3"), for: "switch_tab", prefix: "f12"), .recorded("prefix+1..9"))
+        XCTAssertEqual(record(f5, for: "switch_tab"), .refused("Press a digit from 1 to 9."))
     }
 
     func testRecordingTabNumbersAndThePrefix() {
@@ -118,11 +143,12 @@ final class HerdrShortcutsTests: XCTestCase {
         XCTAssertEqual(record(key("3", [.command, .control]), for: "switch_tab"), .recorded("cmd+ctrl+1..9"))
         XCTAssertEqual(record(key("x"), for: "switch_tab"), .refused("Press a digit from 1 to 9."))
         XCTAssertEqual(record(prefixKey, for: "prefix"), .recorded("ctrl+a"))
-        XCTAssertEqual(record(key("x"), for: "prefix"), .refused("The prefix needs ⌃, ⌥ or ⌘."))
+        XCTAssertEqual(record(key("x"), for: "prefix"), .refused("The prefix needs ⌃, ⌥ or ⌘, or a function key."))
     }
 
     func testRecordedKeysRunTheirAction() {
-        for event in [key("x"), key("?", .shift), key("-"), key("N", .shift), key("k", .command)] {
+        for event in [key("x"), key("?", .shift), key("-"), key("N", .shift), key("k", .command),
+                      key("\u{F708}", code: 96, .function), key("\u{F708}", code: 96, [.shift, .function])] {
             guard case .recorded(let binding) = record(event) else { return XCTFail("Nothing recorded") }
             let map = HerdrShortcutMap(document: HerdrConfigDocument(text: "[keys]\nzoom = \"\(binding)\"\n"))
             XCTAssertEqual(action(map.match(event, prefixPending: binding.hasPrefix("prefix+"))), "zoom", binding)
@@ -294,6 +320,24 @@ final class HerdrShortcutsTests: XCTestCase {
         let map = HerdrShortcutMap(document: HerdrConfigDocument(text: "[keys]\nprefix = \"hyper+x\"\n"))
         guard case .prefix = map.match(key("\u{2}", ignoringModifiers: "b", code: 11, [.control, .command]), prefixPending: false) else {
             return XCTFail("An unreadable prefix should fall back to ctrl+cmd+b")
+        }
+    }
+
+    func testFunctionKeyBindingsRun() {
+        let map = HerdrShortcutMap(document: HerdrConfigDocument(text: """
+        [keys]
+        prefix = "f12"
+        zoom = ["f5", "prefix+F3"]
+        new_tab = "ctrl+shift+f24"
+        """))
+        guard case .prefix = map.match(key("\u{f70f}", code: 111, .function), prefixPending: false) else {
+            return XCTFail("F12 should be the prefix")
+        }
+        XCTAssertEqual(action(map.match(key("\u{f708}", code: 96, .function), prefixPending: false)), "zoom")
+        XCTAssertEqual(action(map.match(key("\u{f706}", code: 99, .function), prefixPending: true)), "zoom")
+        XCTAssertEqual(action(map.match(key("\u{f71b}", [.control, .shift, .function]), prefixPending: false)), "new_tab")
+        guard case .pass = map.match(key("\u{f709}", code: 97, .function), prefixPending: false) else {
+            return XCTFail("An unbound function key belongs to the pane")
         }
     }
 

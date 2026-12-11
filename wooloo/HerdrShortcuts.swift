@@ -164,7 +164,7 @@ private struct HerdrKeyChord: Hashable {
         let normalized = aliases[last] ?? last
         guard normalized.count == 1 || ["enter", "esc", "tab", "backspace", "delete", "left", "right",
                                            "up", "down", "home", "end", "pageup", "pagedown"].contains(normalized)
-              || normalized.range(of: "^f([1-9]|1[0-9]|2[0-4])$", options: .regularExpression) != nil else { return nil }
+              || normalized.range(of: Self.functionKeyName, options: .regularExpression) != nil else { return nil }
         if last.count == 1, let first = raw.split(separator: "+").last?.first,
            first.isASCII && first.isUppercase { flags |= 4 }
         key = normalized
@@ -182,6 +182,9 @@ private struct HerdrKeyChord: Hashable {
     private static let herdrSpecials: Set<String> = ["enter", "esc", "tab", "backspace", "left", "right", "up", "down"]
 
     var hasCommandModifier: Bool { modifiers & ~4 != 0 }
+
+    private static let functionKeyName = "^f([1-9]|1[0-9]|2[0-4])$"
+    var isFunctionKey: Bool { key.range(of: Self.functionKeyName, options: .regularExpression) != nil }
 
     /// Whether the keys on their own are part of typing in a terminal.
     var takesOverTyping: Bool {
@@ -219,10 +222,10 @@ private struct HerdrKeyChord: Hashable {
         return Self(key: key, modifiers: modifiers)
     }
 
-    /// In Herdr's syntax; nil for a key Herdr or wooloo cannot bind, such as a function key,
-    /// which macOS reports as a private-use character.
+    /// In Herdr's syntax; nil for a key Herdr or wooloo cannot bind, such as forward delete or
+    /// Home.
     var binding: String? {
-        if !Self.herdrSpecials.contains(key) {
+        if !Self.herdrSpecials.contains(key), !isFunctionKey {
             guard key.unicodeScalars.count == 1, let scalar = key.unicodeScalars.first?.value,
                   scalar >= 0x20, scalar != 0x7f, !(0xf700...0xf8ff).contains(scalar) else { return nil }
         }
@@ -243,6 +246,11 @@ private struct HerdrKeyChord: Hashable {
         ]
         if let special = specials[event.keyCode] {
             return [Self(key: special, modifiers: modifiers)]
+        }
+        // macOS reports a function key as a private-use character: F1 is U+F704, F24 U+F71B.
+        if let scalar = event.charactersIgnoringModifiers?.unicodeScalars.first?.value,
+           (0xf704...0xf71b).contains(scalar) {
+            return [Self(key: "f\(scalar - 0xf703)", modifiers: modifiers)]
         }
         guard var base = event.charactersIgnoringModifiers?.lowercased(), base.count == 1 else { return [] }
         if flags.contains(.control), let scalar = base.unicodeScalars.first?.value,
@@ -272,8 +280,9 @@ struct HerdrMenuShortcuts {
         if let menu { add(menu) }
     }
 
-    /// Items without ⌘, ⌃ or ⌥ are skipped: wooloo binds such keys only after the prefix. AppKit
-    /// can also drop the Globe flag from an item, as with Dictation, leaving a bare letter.
+    /// Items without ⌘, ⌃ or ⌥ are skipped: wooloo binds such keys only after the prefix, except
+    /// function keys, which none of its menus use on their own. AppKit can also drop the Globe
+    /// flag from an item, as with Dictation, leaving a bare letter.
     @MainActor
     private mutating func add(_ menu: NSMenu) {
         for item in menu.items {
@@ -473,7 +482,8 @@ struct HerdrShortcutMap {
 }
 
 /// Turns the keys pressed for one binding into Herdr's syntax: the prefix and then a key, a
-/// shortcut with ⌃, ⌥ or ⌘ on its own, or a plain key, which goes after the prefix.
+/// function key or a shortcut with ⌃, ⌥ or ⌘ on its own, or a plain key, which goes after the
+/// prefix.
 struct HerdrShortcutRecording {
     enum Step: Equatable {
         case recorded(String)
@@ -513,7 +523,9 @@ struct HerdrShortcutRecording {
         }
         guard let keys = chord.binding else { return .refused("That key can’t be bound.") }
         if action == "prefix" {
-            guard chord.hasCommandModifier else { return .refused("The prefix needs ⌃, ⌥ or ⌘.") }
+            guard chord.hasCommandModifier || chord.isFunctionKey else {
+                return .refused("The prefix needs ⌃, ⌥ or ⌘, or a function key.")
+            }
             return refusal(candidates, keys) ?? .recorded(keys)
         }
         if !awaitsPrefixedKey, let prefixChord = HerdrKeyChord(prefix), candidates.contains(prefixChord) {
@@ -521,7 +533,7 @@ struct HerdrShortcutRecording {
             return .prefixed
         }
         // After the prefix the menus never see the key, so only a binding on its own can clash.
-        let prefixed = awaitsPrefixedKey || !chord.hasCommandModifier
+        let prefixed = awaitsPrefixedKey || !(chord.hasCommandModifier || chord.isFunctionKey)
         if !prefixed, let refused = refusal(candidates, keys) { return refused }
         let binding = (prefixed ? "prefix+" : "") + keys
         guard action == "switch_tab" else { return .recorded(binding) }
