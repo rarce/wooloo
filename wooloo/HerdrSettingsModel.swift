@@ -49,6 +49,7 @@ struct HerdrSettingsConflict: Sendable {
 enum HerdrReplayBlocker: Equatable {
     case editedText
     case changedKey(String)
+    case uneditableKey(String)
 
     var explanation: String {
         switch self {
@@ -56,6 +57,8 @@ enum HerdrReplayBlocker: Equatable {
             "Edits made to the whole text can’t be reapplied. Copy what you need from your version, then revert."
         case .changedKey(let path):
             "\(path) was also changed outside wooloo, so your changes weren’t reapplied."
+        case .uneditableKey(let path):
+            "\(path) is now written in a form wooloo can’t edit, so your changes weren’t reapplied."
         }
     }
 }
@@ -239,6 +242,10 @@ final class HerdrSettingsModel: ObservableObject {
 
     private func record(_ value: HerdrConfigEdit.Value, _ section: String, _ key: String) {
         let edit = HerdrConfigEdit(section: section, key: key, value: value)
+        guard document.canEdit(section: section, key: key, removing: value == .removed) else {
+            leaveToAdvanced(edit.path)
+            return
+        }
         isApplyingEdit = true
         edit.apply(to: &document)
         isApplyingEdit = false
@@ -247,6 +254,13 @@ final class HerdrSettingsModel: ObservableObject {
         rejections.removeAll { $0.edits.contains(edit.path) || $0.field == edit.path }
         // While a save runs, "back to the old value" is still a change to what is being written.
         if !hasChanges && !isSaving { clearPending() }
+    }
+
+    /// Says at the control that nothing was written, and where the change can be made.
+    private func leaveToAdvanced(_ path: String) {
+        let issue = HerdrConfigIssue(uneditable: path, line: document.line(of: path))
+        rejections.removeAll { $0.field == path }
+        rejections.append(HerdrSettingsRejection(edits: [], issue: issue))
     }
 
     // MARK: Sound preview
@@ -333,6 +347,9 @@ final class HerdrSettingsModel: ObservableObject {
         let before = HerdrConfigDocument(text: original)
         let now = HerdrConfigDocument(text: theirs)
         for edit in edits {
+            guard now.canEdit(section: edit.section, key: edit.key, removing: edit.value == .removed) else {
+                return .uneditableKey(edit.path)
+            }
             let current = now.rawValue(section: edit.section, key: edit.key)
             var mine = now
             edit.apply(to: &mine)

@@ -72,14 +72,14 @@ wooloo is an independent project, not affiliated with or endorsed by Herdr, Anth
 
 > **Unofficial.** This section uses Claude Code's and Codex's own sign-ins against endpoints that Anthropic and OpenAI do not document for third-party apps. It is not endorsed by either company, may conflict with their terms, and can stop working at any time. Use it at your own risk.
 
-The QUOTAS section stays off until you choose **Turn On** in the consent dialog. Open it with **Turn On Quotas…** in the section or its context menu. Consent applies to the selected machine. Wooloo asks again when an SSH target changes or when the consent text changes to cover a new provider. Once on, every two minutes while a window is active, wooloo:
+The QUOTAS section stays off until you choose **Turn On** in the consent dialog. Open it with **Turn On Quotas…** in the section or its context menu. Consent applies to the selected machine. wooloo asks again when an SSH target changes or when the consent text changes to cover a new provider. Once on, every two minutes while a window is active, wooloo:
 
 - reads Claude Code's sign-in from `~/.claude/.credentials.json`, or else from the Keychain item `Claude Code-credentials` (macOS asks you to allow wooloo the first time);
 - reads Codex's sign-in from `${CODEX_HOME:-~/.codex}/auth.json` and the rate limits in its newest session logs;
 - sends those tokens to the usage endpoints that Claude Code (`api.anthropic.com/api/oauth/usage`) and the Codex CLI (`chatgpt.com/backend-api/wham/usage`) use themselves;
 - runs `agy /usage` in print mode on the selected machine if Antigravity CLI 1.1.11 or later is installed. The CLI uses its own sign-in to contact Google and returns usage and reset times by model group.
 
-For an SSH machine, Wooloo reads Claude Code and Codex sign-ins from the remote account and sends their usage requests from this Mac. Wooloo keeps those tokens in memory only and never refreshes, writes or logs them. Antigravity makes its own request from the machine running `agy`. **Turn Off Quotas** in the section's context menu turns it off on every machine.
+For an SSH machine, wooloo reads Claude Code and Codex sign-ins from the remote account and sends their usage requests from this Mac. wooloo keeps those tokens in memory only and never refreshes, writes or logs them. Antigravity makes its own request from the machine running `agy`. **Turn Off Quotas** in the section's context menu turns it off on every machine.
 
 Releases up to 0.3.23 were signed ad hoc, and macOS tied an "Always Allow" on Claude Code's Keychain item to one build. Later releases are signed with wooloo's own certificate, so macOS asks once more after updating from one of those, and then remembers the answer across updates.
 

@@ -382,6 +382,58 @@ final class HerdrSettingsModelTests: XCTestCase {
         XCTAssertTrue(local.rejections.isEmpty)
     }
 
+    func testAControlWrittenAsAnInlineTableIsLeftToAdvancedTOML() async throws {
+        try useFakeHerdr()
+        let text = "[ui]\nsound = { enabled = false }\n"
+        try config.write(text)
+        let local = autosaving()
+        local.setBool(true, "ui.sound", "enabled", default: true)
+        local.commit()
+        await local.flush()
+        XCTAssertFalse(local.bool("ui.sound", "enabled", default: true))
+        XCTAssertFalse(local.hasChanges)
+        XCTAssertEqual(fileText, text)
+        let rejection = try XCTUnwrap(local.rejection(at: ["ui.sound.enabled"]))
+        XCTAssertTrue(rejection.issue.isUneditable)
+        XCTAssertTrue(rejection.issue.summary.contains("Advanced TOML"), rejection.issue.summary)
+        XCTAssertEqual(rejection.issue.line, 2)
+    }
+
+    func testReapplyingIsRefusedWhenTheKeyCanNoLongerBeEdited() {
+        model.setBool(true, "ui.sound", "enabled", default: false)
+        XCTAssertEqual(model.replayBlocker(onto: "[ui]\nsound = { enabled = false }\n"),
+                       .uneditableKey("ui.sound.enabled"))
+    }
+
+    // MARK: Symlinked config
+
+    func testSavingKeepsASymlinkedConfigALink() throws {
+        try useFakeHerdr()
+        let files = FileManager.default
+        let dotfiles = config.directory + "/dotfiles"
+        let target = dotfiles + "/herdr.toml"
+        try files.createDirectory(atPath: dotfiles, withIntermediateDirectories: true)
+        try Self.initial.write(toFile: target, atomically: true, encoding: .utf8)
+        try files.setAttributes([.posixPermissions: 0o640], ofItemAtPath: target)
+        try files.removeItem(atPath: config.path)
+        try files.createSymbolicLink(atPath: config.path, withDestinationPath: "dotfiles/herdr.toml")
+        let url = URL(fileURLWithPath: config.path)
+
+        try HerdrConfigFile.save("[ui]\n", original: Self.initial, at: url)
+        XCTAssertEqual(try files.destinationOfSymbolicLink(atPath: config.path), "dotfiles/herdr.toml")
+        XCTAssertEqual(try String(contentsOfFile: target, encoding: .utf8), "[ui]\n")
+        XCTAssertEqual(try files.attributesOfItem(atPath: target)[.posixPermissions] as? Int, 0o640)
+
+        try "[theme]\n".write(toFile: target, atomically: true, encoding: .utf8)
+        XCTAssertThrowsError(try HerdrConfigFile.save("[keys]\n", original: "[ui]\n", at: url))
+        XCTAssertEqual(try String(contentsOfFile: target, encoding: .utf8), "[theme]\n")
+
+        try files.removeItem(atPath: target)
+        XCTAssertThrowsError(try HerdrConfigFile.save("[keys]\n", original: "", at: url))
+        XCTAssertEqual(try files.destinationOfSymbolicLink(atPath: config.path), "dotfiles/herdr.toml")
+        XCTAssertFalse(files.fileExists(atPath: target))
+    }
+
     func testAnotherModelsSaveIsPickedUp() throws {
         let local = autosaving()
         try config.write(Self.initial + "[theme]\nname = \"nord\"\n")

@@ -278,7 +278,8 @@ struct HerdrSettingsView: View {
 
     private func rejectionNote(_ rejection: HerdrSettingsRejection) -> some View {
         VStack(alignment: .leading, spacing: 6) {
-            errorTitle(rejection.issue.isRejection ? "Herdr rejected this change" : "Couldn’t save config.toml")
+            errorTitle(rejection.issue.isUneditable ? "Not changed"
+                       : rejection.issue.isRejection ? "Herdr rejected this change" : "Couldn’t save config.toml")
             if category == .advanced, let line = rejection.issue.line {
                 Text("Line \(line)").font(.system(size: typography.secondary, weight: .semibold))
             }
@@ -286,17 +287,19 @@ struct HerdrSettingsView: View {
                 .font(.system(size: typography.secondary))
                 .lineLimit(4)
                 .textSelection(.enabled)
-            DisclosureGroup("Details") {
-                ScrollView {
-                    Text(rejection.issue.details)
-                        .font(typography.swiftUICodeFont)
-                        .textSelection(.enabled)
-                        .frame(maxWidth: .infinity, alignment: .leading)
+            if !rejection.issue.isUneditable {
+                DisclosureGroup("Details") {
+                    ScrollView {
+                        Text(rejection.issue.details)
+                            .font(typography.swiftUICodeFont)
+                            .textSelection(.enabled)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    .frame(height: 100)
                 }
-                .frame(height: 100)
+                .font(.system(size: typography.secondary))
+                Button("Copy Edits") { copy(model.document.text) }
             }
-            .font(.system(size: typography.secondary))
-            Button("Copy Edits") { copy(model.document.text) }
         }
     }
 

@@ -107,14 +107,34 @@ enum HerdrConfigFile {
         }
     }
 
+    /// The file a save replaces: config.toml itself, or what it links to, so that a link into a
+    /// dotfiles folder stays a link.
+    private static func writeTarget(of url: URL) throws -> URL {
+        if let resolved = realpath(url.path, nil) {
+            defer { free(resolved) }
+            return URL(fileURLWithPath: String(cString: resolved))
+        }
+        var info = stat()
+        guard lstat(url.path, &info) != 0 else {
+            throw HerdrConfigError.validation("config.toml is a link to a file that cannot be reached.")
+        }
+        return url
+    }
+
     @available(*, noasync, message: "Blocks its thread: call it inside BlockingWork.run")
     static func save(_ text: String, original: String, at url: URL) throws {
-        guard try read(at: url) == original else { throw HerdrConfigError.changedOnDisk }
+        let target = try writeTarget(of: url)
+        guard try read(at: target) == original else { throw HerdrConfigError.changedOnDisk }
         // wooloo's own copy has no Herdr to check it; the settings screens write known keys.
+        // Herdr resolves relative paths beside the configured path, even when it is a link.
         if !(isWoolooOwned(url) && !herdrAvailable) { try validate(text, beside: url) }
-        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(),
+        // The link or the file may have changed while Herdr checked.
+        guard try writeTarget(of: url) == target, try read(at: target) == original else {
+            throw HerdrConfigError.changedOnDisk
+        }
+        try FileManager.default.createDirectory(at: target.deletingLastPathComponent(),
                                                 withIntermediateDirectories: true)
-        try text.write(to: url, atomically: true, encoding: .utf8)
+        try text.write(to: target, atomically: true, encoding: .utf8)
     }
 
     /// Saves a validated config and asks the running session to reload it. Returns what to
@@ -189,6 +209,8 @@ struct HerdrConfigEdit: Equatable, Sendable {
 struct HerdrConfigIssue: Equatable, Sendable {
     /// Herdr's `config check` refused the file, as opposed to a failure to reach or write it.
     let isRejection: Bool
+    /// wooloo did not write the change at all: only Advanced TOML can make it.
+    let isUneditable: Bool
     let summary: String
     /// Everything that came back.
     let details: String
@@ -199,8 +221,19 @@ struct HerdrConfigIssue: Equatable, Sendable {
     private static let keyPattern = try! NSRegularExpression(
         pattern: #"(?<![\w./-])(?:keys|terminal|worktrees|server|theme|ui)(?:\.[A-Za-z0-9_-]+)+"#)
 
+    /// A control wooloo leaves alone, because writing it could define `path` twice.
+    init(uneditable path: String, line: Int?) {
+        isRejection = true
+        isUneditable = true
+        summary = "\(path) is written as an inline table or dotted keys. Edit it in Advanced TOML."
+        details = summary
+        self.line = line
+        paths = [path]
+    }
+
     /// `text` is the configuration that was checked, to find what a line number refers to.
     init(output: String, text: String, isRejection: Bool = false) {
+        isUneditable = false
         details = output.trimmingCharacters(in: .whitespacesAndNewlines)
         // Over SSH, other messages can precede Herdr's own.
         let marker = details.range(of: "config: issues found")
@@ -237,16 +270,39 @@ struct HerdrConfigIssue: Equatable, Sendable {
     }
 }
 
-/// Edits one scalar in a TOML section while keeping unrelated tables and comments intact.
+/// Edits one scalar in a TOML section while keeping unrelated tables and comments intact. Keys
+/// are found however they are written; an edit that could define one twice is not made.
 struct HerdrConfigDocument {
     var text: String
 
     func scalar(section: String, key: String) -> String? {
-        let lines = text.components(separatedBy: "\n")
-        guard let range = sectionRange(section, in: lines) else { return nil }
-        guard let line = lines[range].first(where: { assignment($0, key: key) }) else { return nil }
-        let raw = line.split(separator: "=", maxSplits: 1).last.map(String.init) ?? ""
-        return valueWithoutComment(raw).trimmingCharacters(in: .whitespaces)
+        let outline = HerdrTomlOutline(text)
+        return outline.entry(Self.path(section, key)).map { outline.text(of: $0) }
+    }
+
+    /// Whether `section.key` can be written, or removed, without risking a second definition. It
+    /// cannot inside an inline table, or when it would reopen a table written as dotted keys.
+    func canEdit(section: String, key: String, removing: Bool = false) -> Bool {
+        let outline = HerdrTomlOutline(text)
+        let path = Self.path(section, key)
+        let table = Array(path.dropLast())
+        // Anything below an `[[array]]` belongs to one of its elements.
+        if outline.tables.contains(where: { $0.isArray && table.starts(with: $0.path) }) { return false }
+        if let entry = outline.entry(path) { return entry.form != .inline }
+        if removing { return true }
+        // The key already names a table.
+        if outline.tables.contains(where: { $0.path.starts(with: path) })
+            || outline.entries.contains(where: { !$0.inArray && $0.path.starts(with: path) }) { return false }
+        if outline.tables.contains(where: { $0.path == table }) { return true }
+        // A header for the table can only be added if nothing else has already defined it.
+        return !outline.entries.contains { entry in
+            !entry.inArray && (table.starts(with: entry.path)
+                || (entry.path.starts(with: table) && entry.headerDepth < table.count))
+        }
+    }
+
+    private static func path(_ section: String, _ key: String) -> [String] {
+        section.components(separatedBy: ".") + [key]
     }
 
     func string(section: String, key: String, default fallback: String) -> String {
@@ -270,71 +326,35 @@ struct HerdrConfigDocument {
     }
 
     func bindings(_ key: String, default fallback: [String]) -> [String] {
-        let lines = text.components(separatedBy: "\n")
-        guard let range = sectionRange("keys", in: lines),
-              let index = range.first(where: { assignment(lines[$0], key: key) }) else { return fallback }
-        let raw = lines[index].split(separator: "=", maxSplits: 1).last.map(String.init)?
-            .trimmingCharacters(in: .whitespaces) ?? ""
-        if raw.hasPrefix("[") {
-            let end = arrayEnd(startingAt: index, in: lines) ?? index
-            let value = ([raw] + (end > index ? Array(lines[(index + 1)...end]) : [])).joined(separator: "\n")
-            return quotedStrings(in: value) ?? fallback
-        }
-        if raw.hasPrefix("'") {
-            let literal = valueWithoutComment(raw).trimmingCharacters(in: .whitespaces)
-            if literal.count >= 2, literal.hasSuffix("'") {
-                return [String(literal.dropFirst().dropLast())]
-            }
+        guard let raw = scalar(section: "keys", key: key) else { return fallback }
+        if raw.hasPrefix("[") { return quotedStrings(in: raw) ?? fallback }
+        if raw.hasPrefix("'"), raw.count >= 2, raw.hasSuffix("'") {
+            return [String(raw.dropFirst().dropLast())]
         }
         return [string(section: "keys", key: key, default: "")]
     }
 
-    /// What follows `key =` as written, including the lines of a multi-line array.
+    /// The value of `key` as written, without comments around it.
     func rawValue(section: String, key: String) -> String? {
-        let lines = text.components(separatedBy: "\n")
-        guard let range = sectionRange(section, in: lines),
-              let index = range.first(where: { assignment(lines[$0], key: key) }),
-              let equals = lines[index].firstIndex(of: "=") else { return nil }
-        let end = arrayEnd(startingAt: index, in: lines) ?? index
-        let first = String(lines[index][lines[index].index(after: equals)...])
-        return ([first] + (end > index ? Array(lines[(index + 1)...end]) : []))
-            .map { $0.trimmingCharacters(in: .whitespaces) }
-            .joined(separator: "\n")
+        scalar(section: section, key: key).map { value in
+            value.components(separatedBy: "\n")
+                .map { $0.trimmingCharacters(in: .whitespaces) }
+                .joined(separator: "\n")
+        }
     }
 
     /// The 1-based line that sets a `section.key` path.
     func line(of path: String) -> Int? {
-        guard let dot = path.lastIndex(of: ".") else { return nil }
-        let lines = text.components(separatedBy: "\n")
-        let key = String(path[path.index(after: dot)...])
-        return sectionRange(String(path[..<dot]), in: lines)?
-            .first { assignment(lines[$0], key: key) }
-            .map { $0 + 1 }
+        HerdrTomlOutline(text).entry(path.components(separatedBy: "."))
+            .map { $0.lines.lowerBound + 1 }
     }
 
     /// The `section.key` a 1-based line belongs to, also inside a multi-line array.
     func path(atLine line: Int) -> String? {
-        let lines = text.components(separatedBy: "\n")
-        guard lines.indices.contains(line - 1) else { return nil }
-        var key: String?
-        for index in stride(from: line - 1, through: 0, by: -1) {
-            let content = lines[index].trimmingCharacters(in: .whitespaces)
-            if let section = tableName(content) { return key.map { section + "." + $0 } }
-            if content.hasPrefix("#") {
-                if index == line - 1 { return nil }
-            } else if key == nil, let equals = content.firstIndex(of: "=") {
-                key = content[..<equals].trimmingCharacters(in: .whitespaces)
-            }
-        }
-        return key
-    }
-
-    /// The name in a `[section]` header line.
-    private func tableName(_ line: String) -> String? {
-        guard line.hasPrefix("["), let close = line.firstIndex(of: "]") else { return nil }
-        let rest = line[line.index(after: close)...].trimmingCharacters(in: .whitespaces)
-        guard rest.isEmpty || rest.hasPrefix("#") else { return nil }
-        return String(line[line.index(after: line.startIndex)..<close])
+        HerdrTomlOutline(text).entries
+            .filter { $0.lines.contains(line - 1) }
+            .min { $0.path.count < $1.path.count }
+            .map { $0.path.joined(separator: ".") }
     }
 
     /// Writes a TOML basic string. JSON escapes are valid TOML except `\/`, which is turned off.
@@ -364,102 +384,36 @@ struct HerdrConfigDocument {
 
     /// Removes `key` from `section`, including a multi-line array value.
     mutating func remove(section: String, key: String) {
+        guard canEdit(section: section, key: key, removing: true),
+              let entry = HerdrTomlOutline(text).entry(Self.path(section, key)) else { return }
         var lines = text.components(separatedBy: "\n")
-        guard let range = sectionRange(section, in: lines),
-              let index = range.first(where: { assignment(lines[$0], key: key) }) else { return }
-        let end = arrayEnd(startingAt: index, in: lines) ?? index
-        lines.removeSubrange(index...end)
+        lines.removeSubrange(entry.lines)
         text = lines.joined(separator: "\n")
     }
 
     private mutating func set(_ value: String, section: String, key: String) {
+        guard canEdit(section: section, key: key) else { return }
+        let outline = HerdrTomlOutline(text)
+        let path = Self.path(section, key)
+        if let entry = outline.entry(path) {
+            // Only the value is replaced: the key stays as written, and so does its comment.
+            text = outline.text(replacing: entry, with: value)
+            if !text.hasSuffix("\n") { text += "\n" }
+            return
+        }
+        let table = Array(path.dropLast())
         var lines = text.components(separatedBy: "\n")
-        if let range = sectionRange(section, in: lines) {
-            if let index = range.first(where: { assignment(lines[$0], key: key) }) {
-                let end = arrayEnd(startingAt: index, in: lines) ?? index
-                let suffix = commentSuffix(lines[index].split(separator: "=", maxSplits: 1).last.map(String.init) ?? "")
-                lines[index] = "\(key) = \(value)\(suffix)"
-                if end > index { lines.removeSubrange((index + 1)...end) }
-            } else {
-                lines.insert("\(key) = \(value)", at: range.upperBound)
-            }
+        if let header = outline.tables.first(where: { $0.path == table }) {
+            let end = outline.tables.first { $0.line > header.line }?.line ?? lines.count
+            lines.insert("\(key) = \(value)", at: end)
+        } else if let child = outline.tables.first(where: { $0.path.starts(with: table) }) {
+            lines.insert(contentsOf: ["[\(section)]", "\(key) = \(value)", ""], at: child.line)
         } else {
-            let childIndex = lines.firstIndex {
-                let header = $0.trimmingCharacters(in: .whitespaces)
-                return header.hasPrefix("[\(section).") || header.hasPrefix("[[\(section).")
-            }
-            if let childIndex {
-                lines.insert(contentsOf: ["[\(section)]", "\(key) = \(value)", ""], at: childIndex)
-            } else {
-                while lines.last == "" { lines.removeLast() }
-                if !lines.isEmpty { lines.append("") }
-                lines += ["[\(section)]", "\(key) = \(value)"]
-            }
+            while lines.last == "" { lines.removeLast() }
+            if !lines.isEmpty { lines.append("") }
+            lines += ["[\(section)]", "\(key) = \(value)"]
         }
         text = lines.joined(separator: "\n") + (lines.last == "" ? "" : "\n")
-    }
-
-    private func sectionRange(_ section: String, in lines: [String]) -> Range<Int>? {
-        guard let start = lines.firstIndex(where: {
-            let header = $0.trimmingCharacters(in: .whitespaces)
-            return header == "[\(section)]" || header.hasPrefix("[\(section)] #")
-        }) else {
-            return nil
-        }
-        let end = lines[(start + 1)...].firstIndex(where: { $0.trimmingCharacters(in: .whitespaces).hasPrefix("[") }) ?? lines.count
-        return (start + 1)..<end
-    }
-
-    private func assignment(_ line: String, key: String) -> Bool {
-        guard let equals = line.firstIndex(of: "=") else { return false }
-        return line[..<equals].trimmingCharacters(in: .whitespaces) == key
-    }
-
-    private func valueWithoutComment(_ value: String) -> String {
-        var inString = false
-        var escaped = false
-        for index in value.indices {
-            let character = value[index]
-            if character == "\\" && inString && !escaped { escaped = true; continue }
-            if character == "\"" && !escaped { inString.toggle() }
-            if character == "#" && !inString { return String(value[..<index]) }
-            escaped = false
-        }
-        return value
-    }
-
-    private func commentSuffix(_ value: String) -> String {
-        let withoutValue = value.dropFirst(valueWithoutComment(value).count)
-        return withoutValue.isEmpty ? "" : " " + withoutValue.trimmingCharacters(in: .whitespaces)
-    }
-
-    private func arrayEnd(startingAt start: Int, in lines: [String]) -> Int? {
-        guard let equals = lines[start].firstIndex(of: "=") else { return nil }
-        let first = String(lines[start][lines[start].index(after: equals)...])
-            .trimmingCharacters(in: .whitespaces)
-        guard first.hasPrefix("[") else { return nil }
-        var depth = 0
-        var quote: Character?
-        var escaped = false
-        for index in start..<lines.count {
-            let characters = index == start ? first : lines[index]
-            for character in characters {
-                if let current = quote {
-                    if character == "\\" && current == "\"" && !escaped { escaped = true; continue }
-                    if character == current && !escaped { quote = nil }
-                    escaped = false
-                    continue
-                }
-                if character == "#" { break }
-                if character == "\"" || character == "'" { quote = character; continue }
-                if character == "[" { depth += 1 }
-                if character == "]" {
-                    depth -= 1
-                    if depth == 0 { return index }
-                }
-            }
-        }
-        return nil
     }
 
     private func quotedStrings(in array: String) -> [String]? {
@@ -505,5 +459,204 @@ struct HerdrConfigDocument {
             index = array.index(after: index)
         }
         return values
+    }
+}
+
+/// Where a TOML text defines tables and keys: enough of the grammar to find a key written bare,
+/// quoted, dotted or inside an inline table, and to skip over multi-line values.
+struct HerdrTomlOutline {
+    struct Table {
+        let path: [String]
+        let line: Int
+        let isArray: Bool
+    }
+
+    struct Entry {
+        enum Form { case plain, dotted, inline }
+        /// The full path, including the table it is written in.
+        let path: [String]
+        let form: Form
+        /// How many parts of the path come from the `[header]` above it.
+        let headerDepth: Int
+        /// Whether it belongs to one element of an `[[array]]`.
+        let inArray: Bool
+        /// The value, as offsets in the text's Unicode scalars.
+        let value: Range<Int>
+        /// 0-based.
+        let lines: ClosedRange<Int>
+    }
+
+    private(set) var tables: [Table] = []
+    private(set) var entries: [Entry] = []
+    private let scalars: [Unicode.Scalar]
+    private var index = 0
+    private var line = 0
+
+    init(_ text: String) {
+        scalars = Array(text.unicodeScalars)
+        var header: Table?
+        while true {
+            skipTrivia()
+            guard let next else { break }
+            if next == "[" {
+                let isArray = scalar(at: index + 1) == "["
+                let headerLine = line
+                index += isArray ? 2 : 1
+                if let path = key() {
+                    let table = Table(path: path, line: headerLine, isArray: isArray)
+                    tables.append(table)
+                    header = table
+                }
+            } else {
+                assignment(in: header?.path ?? [], headerDepth: header?.path.count ?? 0,
+                           inArray: header?.isArray ?? false, inline: false)
+            }
+            skipRestOfLine()
+        }
+    }
+
+    /// The definition of `path` outside any `[[array]]`.
+    func entry(_ path: [String]) -> Entry? {
+        entries.first { !$0.inArray && $0.path == path }
+    }
+
+    func text(of entry: Entry) -> String { text(entry.value) }
+
+    func text(replacing entry: Entry, with value: String) -> String {
+        let after = text(entry.value.upperBound..<scalars.count)
+        return text(0..<entry.value.lowerBound) + value + (after.hasPrefix("#") ? " " : "") + after
+    }
+
+    private func text(_ range: Range<Int>) -> String {
+        var view = String.UnicodeScalarView()
+        view.append(contentsOf: scalars[range])
+        return String(view)
+    }
+
+    private var next: Unicode.Scalar? { scalar(at: index) }
+
+    private func scalar(at offset: Int) -> Unicode.Scalar? {
+        offset < scalars.count ? scalars[offset] : nil
+    }
+
+    private mutating func advance() {
+        if next == "\n" { line += 1 }
+        index += 1
+    }
+
+    private mutating func skipSpaces() {
+        while next == " " || next == "\t" || next == "\r" { advance() }
+    }
+
+    /// Spaces, line breaks and comments.
+    private mutating func skipTrivia() {
+        while true {
+            skipSpaces()
+            if next == "\n" { advance() }
+            else if next == "#" { skipRestOfLine() }
+            else { return }
+        }
+    }
+
+    private mutating func skipRestOfLine() {
+        while next != nil && next != "\n" { advance() }
+    }
+
+    /// A bare, quoted or dotted key.
+    private mutating func key() -> [String]? {
+        var parts: [String] = []
+        while true {
+            skipSpaces()
+            let start: Int
+            let end: Int
+            if next == "\"" || next == "'" {
+                start = index + 1
+                skipString()
+                end = max(start, index - 1)
+            } else {
+                start = index
+                while let next, next.properties.isAlphabetic || "0123456789_-".unicodeScalars.contains(next) {
+                    advance()
+                }
+                end = index
+                if start == end { return nil }
+            }
+            parts.append(text(start..<end))
+            skipSpaces()
+            if next != "." { return parts }
+            advance()
+        }
+    }
+
+    private mutating func assignment(in prefix: [String], headerDepth: Int, inArray: Bool, inline: Bool) {
+        let startLine = line
+        guard let key = key(), next == "=" else { return }
+        advance()
+        skipSpaces()
+        let start = index
+        let path = prefix + key
+        skipValue(path: path, headerDepth: headerDepth, inArray: inArray)
+        entries.append(Entry(path: path, form: inline ? .inline : key.count > 1 ? .dotted : .plain,
+                             headerDepth: headerDepth, inArray: inArray, value: start..<index,
+                             lines: startLine...line))
+    }
+
+    /// Moves past a value, recording the keys of an inline table at `path`.
+    private mutating func skipValue(path: [String], headerDepth: Int, inArray: Bool) {
+        switch next {
+        case "\"", "'":
+            skipString()
+        case "[", "{":
+            let isTable = next == "{"
+            let close: Unicode.Scalar = isTable ? "}" : "]"
+            advance()
+            while true {
+                skipTrivia()
+                guard let next else { return }
+                if next == close {
+                    advance()
+                    return
+                }
+                let before = index
+                if next != "," {
+                    if isTable {
+                        assignment(in: path, headerDepth: headerDepth, inArray: inArray, inline: true)
+                    } else {
+                        // Keys of tables inside an array have no path of their own.
+                        skipValue(path: path, headerDepth: headerDepth, inArray: true)
+                    }
+                }
+                // A comma, or something unexpected: always move on.
+                if index == before { advance() }
+            }
+        default:
+            var end = index
+            while let next, !"\n#,]}".unicodeScalars.contains(next) {
+                advance()
+                if next != " " && next != "\t" && next != "\r" { end = index }
+            }
+            index = end
+        }
+    }
+
+    /// Moves past a basic or literal string, on one line or between three quotes.
+    private mutating func skipString() {
+        guard let quote = next else { return }
+        let isLong = scalar(at: index + 1) == quote && scalar(at: index + 2) == quote
+        index += isLong ? 3 : 1
+        while let next {
+            if next == "\\" && quote == "\"" {
+                advance()
+                if self.next != nil { advance() }
+            } else if next == quote && (!isLong || (scalar(at: index + 1) == quote && scalar(at: index + 2) == quote
+                                                    && scalar(at: index + 3) != quote)) {
+                index += isLong ? 3 : 1
+                return
+            } else if next == "\n" && !isLong {
+                return
+            } else {
+                advance()
+            }
+        }
     }
 }
