@@ -168,9 +168,12 @@ final class HerdrNotifier: NSObject, ObservableObject, UNUserNotificationCenterD
         }
     }
 
-    func reloadSettings() {
+    /// `requestsAuthorization` is false while setup is on screen, so macOS does not ask about
+    /// notifications over it.
+    func reloadSettings(requestsAuthorization: Bool = true) {
         settings = HerdrNotificationSettings.load()
         sounds = [:]
+        guard requestsAuthorization else { return }
         if settings.delivery == .system || settings.delivery == .terminal { requestAuthorization() }
     }
 

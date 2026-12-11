@@ -162,6 +162,7 @@ struct ContentCommandEffects {
     var releaseTerminalKeyboard: @MainActor () -> NSView? = { TerminalFindBar.releaseKeyboard(in: NSApp.keyWindow) }
     var canCheckForUpdates: @MainActor () -> Bool = { AppUpdater.shared.canCheckForUpdates }
     var checkForUpdates: @MainActor () -> Void = { AppUpdater.shared.checkForUpdates() }
+    var reopenSetup: @MainActor () -> Void = { HerdrRuntimeModel.shared.reopenSetup() }
 }
 
 /// What shortcuts, menu items and the window's dialogs do to Herdr, the open documents, project
@@ -258,6 +259,7 @@ struct ContentCommands {
             window.settingsShowShortcuts = false
             window.settingsShowRemoteAccess = true
             window.showsSettings = true
+        case .setUpHerdr: effects.reopenSetup()
         case .checkForUpdates:
             guard effects.canCheckForUpdates() else { return }
             effects.checkForUpdates()

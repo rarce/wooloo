@@ -206,4 +206,17 @@ final class ContentPanelsTests: XCTestCase {
         commands.closeSearch()
         XCTAssertEqual(commands.panelLayout, .single)
     }
+
+    func testEmptyAgentsListSaysHowToStartOnlyWhileThereAreNone() {
+        let titles = [(false, false), (false, true), (true, false), (true, true)].map {
+            AgentListEmptyState.title(filtersByView: $0.0, selectedSpaceOnly: $0.1)
+        }
+        XCTAssertEqual(titles, ["No agents", "No agents in this Space", "No agents match this view",
+                                "No agents match this view in this Space"])
+        XCTAssertEqual(AgentListEmptyState.hint(filtersByView: false, connectionHasAgents: false),
+                       "Start an agent CLI such as claude or codex in a terminal. It shows here with its state.")
+        XCTAssertNil(AgentListEmptyState.hint(filtersByView: false, connectionHasAgents: true))
+        XCTAssertNil(AgentListEmptyState.hint(filtersByView: true, connectionHasAgents: false))
+        XCTAssertNil(AgentListEmptyState.hint(filtersByView: true, connectionHasAgents: true))
+    }
 }
