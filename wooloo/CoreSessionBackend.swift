@@ -94,6 +94,8 @@ final class CoreSessionBackend: SessionBackend, @unchecked Sendable {
         let metadataDocument: Any?
         let metadataVersion: Int
         let visibleAppSpaces: [CoreStructure.Space]
+        /// The shared layout is there but cannot be read, so it is not changed.
+        var layoutUnreadable: Bool { layoutStore == .shared && !HerdrAppStructure.isReadable(document) }
     }
 
     func arrangement(on connection: CoreConnection) throws -> Arrangement {
@@ -208,9 +210,7 @@ final class CoreSessionBackend: SessionBackend, @unchecked Sendable {
 
     /// A shared layout that cannot be read is not changed, nor written over.
     private static func requireReadableLayout(_ arrangement: Arrangement) throws {
-        guard arrangement.layoutStore != .shared || HerdrAppStructure.isReadable(arrangement.document) else {
-            throw CoreLayoutRefusal.unreadable
-        }
+        guard !arrangement.layoutUnreadable else { throw CoreLayoutRefusal.unreadable }
     }
 
     /// Records a shell just started for a change; one the layout refuses is closed again.
@@ -275,13 +275,13 @@ final class CoreSessionBackend: SessionBackend, @unchecked Sendable {
             return zoomed
         }
         return Self.snapshot(of: current.structure, terminals: current.terminals, core: connection.hello?.core,
-                             focus: focus, zoomed: zoom)
+                             focus: focus, zoomed: zoom, layoutUnreadable: current.layoutUnreadable)
     }
 
     /// The state `HerdrStore` keeps, from wooloo's arrangement of the core's live terminals.
     static func snapshot(of structure: CoreStructure, terminals: [CoreTerminal], core: CoreInfo?,
                          focus: (space: String, tab: String, pane: String)? = nil,
-                         zoomed: [String: String] = [:]) -> HerdrSnapshot {
+                         zoomed: [String: String] = [:], layoutUnreadable: Bool = false) -> HerdrSnapshot {
         let byAddress = Dictionary(terminals.map { ($0.address, $0) }, uniquingKeysWith: { first, _ in first })
         var workspaces: [HerdrWorkspace] = [], tabs: [HerdrTab] = [], panes: [HerdrPane] = []
         var agents: [HerdrAgent] = [], layouts: [HerdrLayout] = []
@@ -325,7 +325,8 @@ final class CoreSessionBackend: SessionBackend, @unchecked Sendable {
         }
         _ = core
         return HerdrSnapshot(workspaces: workspaces, tabs: tabs, panes: panes, agents: agents, layouts: layouts,
-                             focusedWorkspaceID: focus?.space, focusedTabID: focus?.tab, focusedPaneID: focus?.pane)
+                             focusedWorkspaceID: focus?.space, focusedTabID: focus?.tab, focusedPaneID: focus?.pane,
+                             layoutUnreadable: layoutUnreadable)
     }
 
     /// An agent's state as wooloo shows it: blocked and working as reported; otherwise done

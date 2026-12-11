@@ -868,7 +868,30 @@ final class CoreStructureTests: XCTestCase {
         change(&structure)
         HerdrAppStructure.leaveOutTransientLooseTabs(&structure, visibleBefore: shared.visibleAppSpaces,
                                                      terminals: terminals)
-        return try HerdrAppStructure.encode(structure, over: document, visibleBefore: shared.visibleAppSpaces)
+        let written = try HerdrAppStructure.encode(structure, over: document, visibleBefore: shared.visibleAppSpaces)
+        assertNoDuplicates(written)
+        return written
+    }
+
+    /// Every node of the written tabs, depth first.
+    private func nodes(of document: [String: Any]) -> [[String: Any]] {
+        func walk(_ node: [String: Any]) -> [[String: Any]] {
+            var below = node["children"] as? [[String: Any]] ?? []
+            below += node["floating"] as? [[String: Any]] ?? []
+            return [node] + below.flatMap(walk)
+        }
+        let spaces = document["spaces"] as? [[String: Any]] ?? []
+        let tabs = spaces.flatMap { $0["tabs"] as? [[String: Any]] ?? [] }
+        return tabs.compactMap { $0["root"] as? [String: Any] }.flatMap(walk)
+    }
+
+    /// No node id and no terminal appears twice.
+    private func assertNoDuplicates(_ document: [String: Any]) {
+        let all = nodes(of: document)
+        let ids = all.compactMap { $0["id"] as? String }
+        let terminals = all.compactMap { ($0["content"] as? [String: Any])?["terminal"] as? String }
+        XCTAssertEqual(ids.count, Set(ids).count, "Duplicate node ids: \(ids)")
+        XCTAssertEqual(terminals.count, Set(terminals).count, "Duplicate terminals: \(terminals)")
     }
 
     private func tabs(of document: [String: Any], space: Int = 0) throws -> [[String: Any]] {
@@ -972,6 +995,27 @@ final class CoreStructureTests: XCTestCase {
         let written = try rewrite(document, live: ["t1", "t2", "t3"]) { $0.spaces[0].tabs[0].root = after }
         XCTAssertEqual(shownRoot(written, ["t1", "t2", "t3"])?.terminals, ["t2", "t1", "t3"])
         assertEqual(find(appID("p", "9"), in: try root(of: written)), modPane)
+        let blocks = nodes(of: written).filter { $0["type"] as? String == "block" }
+        XCTAssertEqual(Set(blocks.compactMap { $0["id"] as? String }),
+                       Set(["1", "2", "3", "9"].map { appID("p", Character($0)) }))
+        XCTAssertEqual(blocks.count, 4)
+        for container in nodes(of: written).dropFirst() where container["type"] as? String != "block" {
+            let id = try XCTUnwrap(container["id"] as? String)
+            XCTAssertEqual(id.count, 33, "A new row or column takes an id like the app's")
+            XCTAssertTrue(id.hasPrefix("s"))
+        }
+    }
+
+    func testARemovedPanesShareGoesToItsNeighbour() throws {
+        let document = appLayout([appTab(appTabID, [appTerminal("1", "t1"), appTerminal("2", "t2"),
+                                                    appTerminal("3", "t3")])])
+        for (closed, weights) in [("t3", [1.0, 2.0]), ("t2", [2.0, 1.0]), ("t1", [2.0, 1.0])] {
+            let written = try rewrite(document, live: ["t1", "t2", "t3"]) {
+                $0.spaces[0].tabs[0].root = $0.spaces[0].tabs[0].root.filtered { $0 != closed } ?? .terminal(closed)
+            }
+            let children = try XCTUnwrap(try root(of: written)["children"] as? [[String: Any]])
+            XCTAssertEqual(children.map { ($0["size"] as? [String: Double])?["weight"] ?? 1 }, weights, closed)
+        }
     }
 
     func testMovingTheLastTerminalOutLeavesTheTabsModPanes() throws {
@@ -984,7 +1028,9 @@ final class CoreStructureTests: XCTestCase {
         XCTAssertEqual(try tabs(of: written).map { $0["id"] as? String }, [appTabID, otherTabID])
         let left = try XCTUnwrap(try root(of: written)["children"] as? [[String: Any]])
         XCTAssertEqual(left.count, 1)
-        assertEqual(left.first, modPane)
+        var wider = modPane
+        wider["size"] = ["weight": 2.0]
+        assertEqual(left.first, wider)
         XCTAssertNotNil(find(appID("p", "1"), in: try root(of: written, tab: 1)), "The moved pane keeps its id")
 
         let closed = try rewrite(document, live: ["t1", "t2"]) { $0.spaces[0].tabs.remove(at: 0) }

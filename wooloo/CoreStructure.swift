@@ -454,6 +454,8 @@ struct CoreLayoutRefusal: LocalizedError, Equatable {
         errorDescription: "This pane floats over its tab in the Herdr app, so wooloo can’t split or resize it.")
     static let fixedSize = CoreLayoutRefusal(
         errorDescription: "The Herdr app gave this pane a fixed size, so wooloo can’t resize it.")
+    static let keptSizes = CoreLayoutRefusal(
+        errorDescription: "The Herdr app keeps this split’s sizes fixed.")
     static let unsupported = CoreLayoutRefusal(
         errorDescription: "wooloo can’t make this change without losing part of the Herdr app’s layout.")
 }
@@ -473,7 +475,7 @@ enum HerdrAppStructure {
     static func newSpaceID() -> String { "sp" + UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased() }
     static func newTabID() -> String { "tb" + UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased() }
     static func newPaneID() -> String { "p" + UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased() }
-    static func newNodeID() -> String { "n" + UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased() }
+    static func newNodeID() -> String { "s" + UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased() }
 
     static func spaceMetadata(in space: [String: Any]) -> (name: String, folder: String?, automaticName: Bool) {
         let folder = (space["folder"] as? String).flatMap { $0.hasPrefix("/") && $0.count <= 4096 ? $0 : nil }
@@ -892,8 +894,18 @@ enum HerdrAppStructure {
         return empty
     }
 
+    /// `value` with a removed pane's share added to its own; one of a fixed size takes none.
+    private static func adding(_ share: Double, to value: Any) -> Any {
+        guard share > 0, var node = value as? [String: Any], !hasFixedSize(node) else { return value }
+        var size = node["size"] as? [String: Any] ?? [:]
+        size["weight"] = weight(of: node) + share
+        node["size"] = size
+        return node
+    }
+
     /// `node` without the panes of `gone`, and without the rows and columns that then hold
-    /// nothing, or one child, unless they have something of their own.
+    /// nothing, or one child, unless they have something of their own. As in the app, a pane's
+    /// share of a row or column goes to the child before it, or to the next one if it was first.
     private static func removing(_ gone: Set<String>, from node: [String: Any]) -> [String: Any] {
         var node = node
         var floating = node["floating"] as? [Any] ?? []
@@ -903,7 +915,10 @@ enum HerdrAppStructure {
         if let children = node["children"] as? [Any] {
             // A stack's children are its tabs: they stay what they are.
             let isStack = node["type"] as? String == "stack"
+            let sharesSpace = ["row", "column"].contains(node["type"] as? String ?? "")
             var result: [Any] = []
+            // The share of the first panes removed, until a child that stays takes it.
+            var carried = 0.0
             for child in children {
                 guard let object = child as? [String: Any] else {
                     result.append(child)
@@ -915,6 +930,13 @@ enum HerdrAppStructure {
                     let over = pruned["floating"] as? [Any] ?? []
                     floating += over
                     floatingChanged = floatingChanged || !over.isEmpty
+                    if !sharesSpace || hasFixedSize(object) {
+                        carried = 0
+                    } else if let previous = result.indices.last {
+                        result[previous] = adding(weight(of: object), to: result[previous])
+                    } else {
+                        carried += weight(of: object)
+                    }
                     continue
                 }
                 if !isStack, isPlain(pruned), !(pruned as NSDictionary).isEqual(to: object),
@@ -922,11 +944,13 @@ enum HerdrAppStructure {
                     if kids.isEmpty { continue }
                     if kids.count == 1, var only = kids[0] as? [String: Any], !hasFixedSize(only) {
                         only["size"] = pruned["size"]
-                        result.append(only)
+                        result.append(adding(carried, to: only))
+                        carried = 0
                         continue
                     }
                 }
-                result.append(pruned)
+                result.append(adding(carried, to: pruned))
+                carried = 0
             }
             node["children"] = result
             let ids = result.map { ($0 as? [String: Any])?["id"] as? String }
@@ -1041,6 +1065,7 @@ enum HerdrAppStructure {
             node["children"] = children
             return node
         }
+        guard node["resizable"] as? Bool != false else { throw CoreLayoutRefusal.keptSizes }
         // A pane of either side that no child holds floats over this node.
         guard all.isSubset(of: held.reduce(into: Set<String>()) { $0.formUnion($1) }) else { throw CoreLayoutRefusal.floating }
         let sides = [change.first, change.second].map { side in held.indices.filter { !held[$0].isDisjoint(with: side) } }
