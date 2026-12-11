@@ -628,6 +628,11 @@ enum SidebarSpaceCopy {
         connections > 1 ? "New Space on \(connection)" : "New Space"
     }
 
+    /// What VoiceOver hears once a Space shifts one place: "Moved work up".
+    static func moved(_ space: String, by offset: Int) -> String {
+        "Moved \(space) \(offset < 0 ? "up" : "down")"
+    }
+
     /// Only a connected session that has reported its Spaces can be said to have none.
     static func showsNoSpaces(connected: Bool, spaces: Int?) -> Bool { connected && spaces == 0 }
 
@@ -695,22 +700,22 @@ struct HerdrActionNotice: View {
 
 /// The items of a Space's menu and of its connection's, in order.
 enum SpaceMenuItem: Hashable {
-    case newTab, rename, crewBoard, manageCrew, copyPath, reveal, portForwarding, close
+    case newTab, rename, crewBoard, manageCrew, moveUp, moveDown, copyPath, reveal, portForwarding, close
     case connections, removeHost, reconnect
 
     static func hostActions(connected: Bool) -> [SpaceMenuItem] {
         [.connections, .removeHost] + (connected ? [] : [.reconnect])
     }
 
-    /// Groups separated by dividers: what acts in the Space, its folder and ports, closing it,
-    /// and its connection.
+    /// Groups separated by dividers: what acts in the Space, where it sits in the list, its folder
+    /// and ports, closing it, and its connection.
     static func groups(crew: Bool, path: Bool, local: Bool, forwarding: Bool, host: Bool,
                        connected: Bool) -> [[SpaceMenuItem]] {
         let actions: [SpaceMenuItem] = [.newTab, .rename] + (crew ? [.crewBoard, .manageCrew] : [])
         var folder: [SpaceMenuItem] = path ? [.copyPath] : []
         if path && local { folder.append(.reveal) }
         if forwarding { folder.append(.portForwarding) }
-        return [actions, folder, [.close], host ? hostActions(connected: connected) : []]
+        return [actions, [.moveUp, .moveDown], folder, [.close], host ? hostActions(connected: connected) : []]
             .filter { !$0.isEmpty }
     }
 }
@@ -729,6 +734,9 @@ struct SpaceMenu: View {
     let manageCrew: (CrewSpace) -> Void
     let manage: () -> Void
     let remove: () -> Void
+
+    /// Why a layout change is off while wooloo can't read the layout.
+    private var lockedHelp: String { store.layoutLocked ? CoreLayoutRefusal.unreadable.errorDescription ?? "" : "" }
 
     private var location: WorkspaceFileLocation? {
         store.session.flatMap {
@@ -755,9 +763,11 @@ struct SpaceMenu: View {
             ForEach(group, id: \.self) { item in
                 switch item {
                 case .newTab:
-                    Button("New Tab in Space", systemImage: "plus", action: newTab).disabled(!store.isConnected)
+                    Button("New Tab in Space", systemImage: "plus", action: newTab)
+                        .disabled(!store.isConnected || store.layoutLocked).help(lockedHelp)
                 case .rename:
-                    Button("Rename Space…", systemImage: "pencil", action: rename).disabled(!store.isConnected)
+                    Button("Rename Space…", systemImage: "pencil", action: rename)
+                        .disabled(!store.isConnected || store.layoutLocked).help(lockedHelp)
                 case .crewBoard:
                     if let crewSpace {
                         Button("Crew Board…", systemImage: "list.bullet.rectangle") { crewBoard(crewSpace) }
@@ -766,6 +776,15 @@ struct SpaceMenu: View {
                     if let crewSpace {
                         Button("Manage Crew…", systemImage: "person.3") { manageCrew(crewSpace) }
                     }
+                case .moveUp, .moveDown:
+                    let offset = item == .moveUp ? -1 : 1
+                    Button(item == .moveUp ? "Move Up" : "Move Down", systemImage: item == .moveUp ? "arrow.up" : "arrow.down") {
+                        if store.moveWorkspace(space.id, by: offset) {
+                            AccessibilityNotification.Announcement(SidebarSpaceCopy.moved(space.label, by: offset)).post()
+                        }
+                    }
+                    .disabled(!store.canMoveWorkspace(space.id, by: offset))
+                    .help(lockedHelp)
                 case .copyPath:
                     if let root = location?.root {
                         Button("Copy Path", systemImage: "doc.on.doc") { AppActions.copy(root) }
@@ -786,7 +805,7 @@ struct SpaceMenu: View {
                     }
                 case .close:
                     Button("Close Space…", systemImage: "xmark", role: .destructive, action: close)
-                        .disabled(!store.isConnected)
+                        .disabled(!store.isConnected || store.layoutLocked).help(lockedHelp)
                 case .connections, .removeHost, .reconnect:
                     HostMenuItem(item: item, store: store, manage: manage, remove: remove)
                 }
@@ -901,6 +920,23 @@ struct HerdrDestinationSection: View {
             .compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: ", ")
     }
 
+    /// VoiceOver's Move Up and Move Down: the row stays where focus is, as the Space moves.
+    private func moveSpace(_ space: WoolooSpace, by offset: Int) {
+        if store.moveWorkspace(space.id, by: offset) {
+            AccessibilityNotification.Announcement(SidebarSpaceCopy.moved(space.label, by: offset)).post()
+        }
+    }
+
+    /// A note about the layout, led by the mark that says it is information, not an error.
+    private func layoutNote(_ text: String) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 7) {
+            Image(systemName: "info.circle").accessibilityHidden(true)
+            Text(text).fixedSize(horizontal: false, vertical: true)
+        }
+        .font(.system(size: typography.caption)).dimForeground()
+        .padding(.horizontal, 8)
+    }
+
     /// Hovering a Space: its name, its folder on this Mac, and how far its branch is from upstream.
     private func spaceHelp(_ space: WoolooSpace) -> String {
         if let tab = tabDrag.draggedTerminalTab {
@@ -958,8 +994,9 @@ struct HerdrDestinationSection: View {
                     }
                     if offersCreate {
                         Button(action: create) { Image(systemName: "plus") }
-                            .buttonStyle(.plain).disabled(!store.isConnected)
-                            .help("New Space on \(connectionName)")
+                            .buttonStyle(.plain).disabled(!store.isConnected || store.layoutLocked)
+                            .help(store.layoutLocked ? CoreLayoutRefusal.unreadable.errorDescription ?? ""
+                                                     : "New Space on \(connectionName)")
                             .accessibilityLabel("New Space on \(connectionName)")
                     }
                 }
@@ -989,22 +1026,18 @@ struct HerdrDestinationSection: View {
                     HStack(spacing: 4) {
                         Text(SidebarSpaceCopy.noSpaces).dimForeground()
                         Button("New Space", action: create).buttonStyle(.link)
+                            .disabled(store.layoutLocked)
+                            .help(store.layoutLocked ? CoreLayoutRefusal.unreadable.errorDescription ?? "" : "")
                     }
                     .font(.system(size: typography.secondary))
                     .padding(.horizontal, 8)
                 }
                 // Said before anything is tried: the terminals are all that can be shown.
-                if (store.snapshot ?? store.cachedSnapshot)?.layoutUnreadable == true {
-                    Text("This machine’s Space layout can’t be read, so wooloo shows its terminals here and won’t change the layout.")
-                        .font(.system(size: typography.caption)).dimForeground()
-                        .fixedSize(horizontal: false, vertical: true)
-                        .padding(.horizontal, 8)
+                if store.layoutLocked {
+                    layoutNote("This machine’s Space layout can’t be read, so wooloo shows its terminals here and won’t change the layout.")
                 }
                 if let notice = (store.snapshot ?? store.cachedSnapshot)?.layoutNotice {
-                    Text(notice)
-                        .font(.system(size: typography.caption)).dimForeground()
-                        .fixedSize(horizontal: false, vertical: true)
-                        .padding(.horizontal, 8)
+                    layoutNote(notice)
                 }
                 ForEach(spaces) { space in
                     let spacePorts = ports.ports(inSpace: space.id)
@@ -1044,6 +1077,8 @@ struct HerdrDestinationSection: View {
                         }
                         .buttonStyle(.plain)
                         .accessibilityValue(spaceAccessibilityValue(space, state: states[space.id], blocked: blocked))
+                        .accessibilityAction(named: "Move Up") { moveSpace(space, by: -1) }
+                        .accessibilityAction(named: "Move Down") { moveSpace(space, by: 1) }
                         .onDrag { spaceDrag.begin(space.id, store: store) }
                         .help(spaceHelp(space))
                         .focused($focusedSpace, equals: space.id)

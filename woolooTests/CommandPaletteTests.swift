@@ -47,6 +47,47 @@ final class CommandPaletteTests: XCTestCase {
         XCTAssertNil(WoolooCommandItem.named("close_pane")?.shortcutLabel)
     }
 
+    func testMoveSpaceCommandsFollowTheirNeighbours() {
+        let up = WoolooCommandItem.named("move_workspace_up")!
+        let down = WoolooCommandItem.named("move_workspace_down")!
+        XCTAssertEqual(up.shortcutLabel, "⌃⌥⌘↑")
+        XCTAssertEqual(down.shortcutLabel, "⌃⌥⌘↓")
+        XCTAssertEqual([up.title, down.title, up.category], ["Move Space Up", "Move Space Down", "Space"])
+        XCTAssertEqual(HerdrCommand(action: "move_workspace_up"), .moveWorkspace(-1))
+        XCTAssertEqual(HerdrCommand(action: "move_workspace_down"), .moveWorkspace(1))
+        XCTAssertFalse(up.isAvailable(everything))
+        XCTAssertFalse(down.isAvailable(everything))
+        var first = everything
+        first.canMoveSpaceDown = true
+        XCTAssertFalse(up.isAvailable(first))
+        XCTAssertTrue(down.isAvailable(first))
+        var last = everything
+        last.canMoveSpaceUp = true
+        XCTAssertTrue(up.isAvailable(last))
+        XCTAssertFalse(down.isAvailable(last))
+        var offline = last
+        offline.isConnected = false
+        XCTAssertFalse(up.isAvailable(offline))
+    }
+
+    func testALockedLayoutTurnsOffEveryChangeToSpacesAndTabs() {
+        var locked = everything
+        locked.canMoveSpaceUp = true
+        locked.canMoveSpaceDown = true
+        locked.tabCount = 3
+        for action in WoolooCommandItem.changesLayout {
+            XCTAssertTrue(WoolooCommandItem.named(action)!.isAvailable(locked), "\(action) is on while the layout is readable")
+        }
+        locked.layoutLocked = true
+        for action in WoolooCommandItem.changesLayout {
+            XCTAssertFalse(WoolooCommandItem.named(action)!.isAvailable(locked), "\(action) is off")
+        }
+        // Closing a pane, moving between tabs and the rest are not layout changes.
+        for action in ["close_pane", "previous_tab", "next_tab", "zoom", "focus_pane_left", "settings"] {
+            XCTAssertTrue(WoolooCommandItem.named(action)!.isAvailable(locked), "\(action) still works")
+        }
+    }
+
     func testFindInTerminalNeedsASearchableTerminal() {
         let command = WoolooCommandItem.named("find_in_terminal")
         XCTAssertEqual(command?.shortcutLabel, "⌘F")

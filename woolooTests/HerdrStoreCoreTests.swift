@@ -892,6 +892,49 @@ final class HerdrStoreCoreTests: XCTestCase {
                                                 fromRow: 1, column: 0, toRow: 2, column: 6))
     }
 
+    func testALockedLayoutDisablesActionsThatWouldChangeIt() async throws {
+        core.documents[HerdrAppStructure.documentName] = ("no", 3)
+        store.connect(toCore: "wooloo-ui-test")
+        await waitUntil("connected") { store.isConnected && store.session != nil }
+        XCTAssertTrue(store.layoutLocked, "The herdr-app document can't be read")
+        let commands = ContentCommands(window: ContentWindowModel(), herdr: store, documents: WorkspaceDocumentStore(),
+                                       search: WorkspaceSearchModel(), explorerLocation: nil)
+        let availability = commands.availability
+        XCTAssertTrue(availability.layoutLocked)
+        for action in ["new_workspace", "new_tab", "rename_workspace", "close_workspace", "rename_tab", "close_tab",
+                       "split_vertical", "split_horizontal"] {
+            XCTAssertFalse(WoolooCommandItem.named(action)!.isAvailable(availability), "\(action) is off")
+        }
+        XCTAssertFalse(store.canMoveWorkspace(CoreStructure.unfiledID, by: 1))
+        XCTAssertTrue(WoolooCommandItem.named("close_pane")!.isAvailable(availability), "Closing a pane still works")
+    }
+
+    func testAReadableLayoutIsNotLocked() async throws {
+        store.connect(toCore: "wooloo-ui-test")
+        await waitUntil("connected") { store.isConnected && store.session != nil }
+        XCTAssertFalse(store.layoutLocked)
+        XCTAssertFalse(ContentCommands(window: ContentWindowModel(), herdr: store, documents: WorkspaceDocumentStore(),
+                                       search: WorkspaceSearchModel(), explorerLocation: nil).availability.layoutLocked)
+    }
+
+    func testUnfiledStaysLastWhenSpacesMoveOnHerdrCore() async throws {
+        core.terminals = [CoreTerminal(address: "t1", cwd: "/src/a"), CoreTerminal(address: "t2", cwd: "/src/b"),
+                          CoreTerminal(address: "t3", cwd: "/src/c")]
+        func space(_ id: String, _ terminal: String) -> [String: Any] {
+            ["id": id, "name": id, "tabs": [["id": "tb-\(id)", "root": ["type": "row",
+                "children": [["type": "block", "content": ["terminal": terminal]]]]]]]
+        }
+        core.documents[HerdrAppStructure.documentName] = (["spaces": [space("s1", "t1"), space("s2", "t2")]], 1)
+        store.connect(toCore: "wooloo-ui-test")
+        await waitUntil("spaces shown") { store.session?.spaces.map(\.id) == ["s1", "s2", CoreStructure.unfiledID] }
+        XCTAssertTrue(store.canMoveWorkspace("s1", by: 1))
+        XCTAssertFalse(store.canMoveWorkspace("s2", by: 1), "Below it is Unfiled")
+        XCTAssertFalse(store.canMoveWorkspace(CoreStructure.unfiledID, by: -1), "Unfiled keeps its place")
+        XCTAssertTrue(store.moveWorkspace("s1", by: 1))
+        await waitUntil("moved") { !store.spaceMoveInFlight && store.session?.spaces.map(\.id) == ["s2", "s1", CoreStructure.unfiledID] }
+        XCTAssertEqual(store.session?.spaces.map(\.id), ["s2", "s1", CoreStructure.unfiledID])
+    }
+
     func testChangingLayoutStoreReloadsOpenCoreSession() async throws {
         let defaults = UserDefaults.standard
         let saved = defaults.object(forKey: HerdrCoreSupport.layoutStoreKey)

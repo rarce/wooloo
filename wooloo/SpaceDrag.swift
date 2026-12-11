@@ -112,7 +112,7 @@ struct SpaceDropDelegate: DropDelegate {
     }
 
     private func accepts(_ info: DropInfo) -> Bool {
-        guard store.isConnected, !store.spaceMoveInFlight else { return false }
+        guard store.isConnected, !store.spaceMoveInFlight, !store.layoutLocked else { return false }
         if terminal(info),
            let id = tabs.draggedTerminalTab {
             return store.tabSpaceMoveRefusal(id, to: workspaceID) == nil

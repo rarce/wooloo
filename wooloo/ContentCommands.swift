@@ -173,6 +173,8 @@ struct ContentCommandEffects {
     var copy: (String) -> Void = { AppActions.copy($0) }
     var reveal: (String) -> Void = { AppActions.reveal($0) }
     var beep: () -> Void = { NSSound.beep() }
+    /// Says something to VoiceOver.
+    var announce: (String) -> Void = { AccessibilityNotification.Announcement($0).post() }
     /// Takes the keyboard from the window's terminal, returning that terminal. `ContentView`
     /// passes its own window: the command may run while another window is key.
     var releaseTerminalKeyboard: @MainActor () -> NSView? = { TerminalFindBar.releaseKeyboard(in: NSApp.keyWindow) }
@@ -222,7 +224,10 @@ struct ContentCommands {
                                          canCheckForUpdates: effects.canCheckForUpdates(),
                                          findsInTerminal: herdr.findsInTerminal && focusedDocumentID == nil,
                                          hasWaitingAgent: !waitingAgents.needsYou.isEmpty,
-                                         hasFinishedAgent: !waitingAgents.readyToReview.isEmpty)
+                                         hasFinishedAgent: !waitingAgents.readyToReview.isEmpty,
+                                         canMoveSpaceUp: herdr.selectedWorkspaceID.map { herdr.canMoveWorkspace($0, by: -1) } ?? false,
+                                         canMoveSpaceDown: herdr.selectedWorkspaceID.map { herdr.canMoveWorkspace($0, by: 1) } ?? false,
+                                         layoutLocked: herdr.layoutLocked)
     }
 
     /// Every agent of this connection, whatever the sidebar's filters show: a request elsewhere
@@ -329,6 +334,12 @@ struct ContentCommands {
         case .closeWorkspace:
             guard let workspace = herdr.selectedWorkspace else { return }
             window.closeTarget = .workspace(workspace.id, workspace.label)
+        case .moveWorkspace(let offset):
+            guard let workspace = herdr.selectedWorkspace, herdr.moveWorkspace(workspace.id, by: offset) else {
+                effects.beep()
+                return
+            }
+            effects.announce(SidebarSpaceCopy.moved(workspace.label, by: offset))
         case .renameTab:
             guard let tab = tabs.first(where: { $0.id == herdr.selectedTabID }) else { return }
             requestRenameTab(tab)

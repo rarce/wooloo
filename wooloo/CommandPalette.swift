@@ -26,6 +26,11 @@ struct WoolooCommandAvailability: Equatable {
     var hasWaitingAgent = false
     /// An agent in this connection finished and has not been seen.
     var hasFinishedAgent = false
+    /// The selected Space has a neighbour on that side, and a move can start now.
+    var canMoveSpaceUp = false
+    var canMoveSpaceDown = false
+    /// herdr-core's layout can't be read, so wooloo changes no Space or tab.
+    var layoutLocked = false
 }
 
 /// Actions of the open file's editor that the command palette offers. The document view runs
@@ -207,7 +212,16 @@ struct WoolooCommandItem: Identifiable, Equatable {
         case waitingAgent
         /// An agent in this connection finished and has not been seen.
         case finishedAgent
+        /// The selected Space can shift one place up or down.
+        case canMoveSpaceUp, canMoveSpaceDown
     }
+
+    /// What changes the Space and tab layout, so a locked herdr-core layout turns it off. Closing
+    /// a pane and renaming an agent are not here: they keep working.
+    static let changesLayout: Set<String> = [
+        "new_workspace", "new_tab", "rename_workspace", "close_workspace", "rename_tab", "close_tab",
+        "split_vertical", "split_horizontal", "move_workspace_up", "move_workspace_down"
+    ]
 
     let action: String
     let category: String
@@ -231,6 +245,7 @@ struct WoolooCommandItem: Identifiable, Equatable {
     func isAvailable(_ availability: WoolooCommandAvailability) -> Bool {
         if availability.hasReadOnlyDocument,
            action == EditorCommand.save.rawValue || action == EditorCommand.findAndReplace.rawValue { return false }
+        if availability.layoutLocked, Self.changesLayout.contains(action) { return false }
         switch requirement {
         case .window: return true
         case .connected: return availability.isConnected
@@ -245,6 +260,8 @@ struct WoolooCommandItem: Identifiable, Equatable {
         case .terminalFind: return availability.isConnected && availability.findsInTerminal
         case .waitingAgent: return availability.isConnected && availability.hasWaitingAgent
         case .finishedAgent: return availability.isConnected && availability.hasFinishedAgent
+        case .canMoveSpaceUp: return availability.isConnected && availability.canMoveSpaceUp
+        case .canMoveSpaceDown: return availability.isConnected && availability.canMoveSpaceDown
         }
     }
 
@@ -306,6 +323,10 @@ struct WoolooCommandItem: Identifiable, Equatable {
         .init("toggle_wrap_lines", "View", "Toggle Line Wrapping"),
         .init("rename_workspace", "Space", "Rename Space…", requires: .space),
         .init("close_workspace", "Space", "Close Space…", requires: .space),
+        .init("move_workspace_up", "Space", "Move Space Up", KeyboardShortcut(.upArrow, modifiers: [.control, .option, .command]),
+              requires: .canMoveSpaceUp),
+        .init("move_workspace_down", "Space", "Move Space Down",
+              KeyboardShortcut(.downArrow, modifiers: [.control, .option, .command]), requires: .canMoveSpaceDown),
         .init("previous_tab", "Space", "Previous Tab", KeyboardShortcut("[", modifiers: [.command, .shift]),
               requires: .tabs(2)),
         .init("next_tab", "Space", "Next Tab", KeyboardShortcut("]", modifiers: [.command, .shift]), requires: .tabs(2)),

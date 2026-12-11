@@ -508,9 +508,9 @@ private struct DestinationContentView: View {
     @ViewBuilder
     private var globalActions: some View {
         Button("New Space on \(herdr.machine?.label ?? "Local") · \(herdr.sessionName)", systemImage: "plus.square") { commands.perform(.newWorkspace) }
-            .disabled(!herdr.isConnected)
+            .disabled(!herdr.isConnected || herdr.layoutLocked)
         Button("New Tab", systemImage: "plus") { commands.perform(.newTab) }
-            .disabled(!herdr.isConnected || herdr.selectedWorkspaceID == nil)
+            .disabled(!herdr.isConnected || herdr.selectedWorkspaceID == nil || herdr.layoutLocked)
         Divider()
         Button(window.showsSidebar ? "Hide Sidebar" : "Show Sidebar",
                systemImage: "sidebar.left") { commands.perform(.toggleSidebar) }
@@ -717,9 +717,9 @@ private struct DestinationContentView: View {
                             .frame(width: 23, height: typography.metric(20))
                     }
                     .buttonStyle(.plain)
-                    .help(addSpace)
+                    .help(herdr.layoutLocked ? CoreLayoutRefusal.unreadable.errorDescription ?? "" : addSpace)
                     .accessibilityLabel(addSpace)
-                    .disabled(!herdr.isConnected)
+                    .disabled(!herdr.isConnected || herdr.layoutLocked)
                 }
                 ForEach(destinations.stores, id: \.contextID) { store in
                     HerdrDestinationSection(store: store, notifier: notifier,
@@ -1032,6 +1032,8 @@ private struct DestinationContentView: View {
                 Label("No running terminals", systemImage: "terminal")
             } actions: {
                 Button("New Space and Terminal") { destinations.createSpace(on: herdr) }
+                    .disabled(herdr.layoutLocked)
+                    .help(herdr.layoutLocked ? CoreLayoutRefusal.unreadable.errorDescription ?? "" : "")
             }
         } else if herdr.isConnected && herdr.session?.spaces.isEmpty == true {
             ContentUnavailableView {
@@ -1040,6 +1042,7 @@ private struct DestinationContentView: View {
                 Text("A Space keeps a folder, its terminals and its agents together.")
             } actions: {
                 Button("New Space") { commands.perform(.newWorkspace) }
+                    .disabled(herdr.layoutLocked)
             }
         } else {
             emptyState("This tab has no panes")

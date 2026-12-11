@@ -356,13 +356,18 @@ final class ContentPanelsTests: XCTestCase {
 
     func testSpaceMenuGroupsAndOrder() {
         XCTAssertEqual(SpaceMenuItem.groups(crew: true, path: true, local: true, forwarding: false, host: true, connected: true),
-                       [[.newTab, .rename, .crewBoard, .manageCrew], [.copyPath, .reveal], [.close],
+                       [[.newTab, .rename, .crewBoard, .manageCrew], [.moveUp, .moveDown], [.copyPath, .reveal], [.close],
                         [.connections, .removeHost]])
         XCTAssertEqual(SpaceMenuItem.groups(crew: false, path: true, local: false, forwarding: true, host: true, connected: false),
-                       [[.newTab, .rename], [.copyPath, .portForwarding], [.close],
+                       [[.newTab, .rename], [.moveUp, .moveDown], [.copyPath, .portForwarding], [.close],
                         [.connections, .removeHost, .reconnect]])
         XCTAssertEqual(SpaceMenuItem.groups(crew: false, path: false, local: false, forwarding: false, host: false, connected: true),
-                       [[.newTab, .rename], [.close]])
+                       [[.newTab, .rename], [.moveUp, .moveDown], [.close]])
+    }
+
+    func testAMovedSpaceIsAnnounced() {
+        XCTAssertEqual(SidebarSpaceCopy.moved("work", by: -1), "Moved work up")
+        XCTAssertEqual(SidebarSpaceCopy.moved("work", by: 1), "Moved work down")
     }
 
     func testSessionMenuListsOpenConnectionsThenTheLatestClosed() {
