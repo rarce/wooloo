@@ -92,6 +92,8 @@ final class HerdrDestinations: ObservableObject {
     @Published private(set) var catalogError: String?
     @Published private(set) var sessionSelectionError: String?
     @Published private(set) var retired: [HerdrWindowConnection] = []
+    /// The connections whose Spaces this window shows collapsed, by context ID.
+    @Published private(set) var collapsedConnections: Set<String> = []
     var isActiveDestinationOpen: Bool { stores.contains { $0 === active } }
     var canAccessActiveDestination: Bool { isActiveDestinationOpen && active.destinationEnabled }
     var openedContextIDs: Set<String> { Set(stores.filter(\.destinationEnabled).map(\.contextID)) }
@@ -159,6 +161,8 @@ final class HerdrDestinations: ObservableObject {
             }
             stores = state.opened.map { makeStore($0) }
             retired = state.retired
+            // An ID this window no longer knows is dropped, not a reason to refuse the record.
+            collapsedConnections = Set(state.collapsed ?? []).intersection((state.opened + state.retired).map(\.id))
             if let selected = state.selected, let store = stores.first(where: { $0.contextID == selected }) {
                 active = store
             } else if state.selected != nil, let first = stores.first {
@@ -214,11 +218,24 @@ final class HerdrDestinations: ObservableObject {
         persistWindow()
     }
 
+    /// Whether a connection's Spaces are collapsed in this window; remembered with its other state.
+    func setCollapsed(_ store: HerdrStore, _ collapsed: Bool) {
+        let id = store.contextID
+        guard collapsedConnections.contains(id) != collapsed else { return }
+        if collapsed { collapsedConnections.insert(id) } else { collapsedConnections.remove(id) }
+        persistWindow()
+    }
+
     private func persistWindow() {
         guard hasWindowClaim, !restorationFailed, let restorationKey, let defaults = restorationDefaults else { return }
+        // Only connections this window still has, opened or retired.
+        let known = Set(stores.map(\.contextID)).union(retired.map(\.id))
+        let collapsed = collapsedConnections.intersection(known)
+        if collapsed != collapsedConnections { collapsedConnections = collapsed }
         let state = HerdrConnectionWindowState(root: HerdrStore.sessionRoot.standardizedFileURL.path,
             opened: stores.map(descriptor), retired: retired,
-            selected: isActiveDestinationOpen ? active.contextID : nil)
+            selected: isActiveDestinationOpen ? active.contextID : nil,
+            collapsed: collapsed.isEmpty ? nil : collapsed.sorted())
         if let data = try? JSONEncoder().encode(state) {
             defaults.set(data, forKey: "HerdrConnectionsWindow.\(restorationKey)")
         }
@@ -821,7 +838,8 @@ struct HerdrDestinationSection: View {
     let create: () -> Void
     let rename: (WoolooSpace) -> Void
     let close: (WoolooSpace) -> Void
-    @State private var collapsed = false
+    /// Whether this connection's Spaces are folded away, kept by the window.
+    @Binding var collapsed: Bool
     @FocusState private var focusedSpace: String?
     @StateObject private var ports = ListeningPortsMonitor()
     @Environment(\.woolooTheme) private var theme

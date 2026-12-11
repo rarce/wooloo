@@ -735,7 +735,10 @@ private struct DestinationContentView: View {
                         select: { destinations.select(store, workspaceID: $0) },
                         create: { destinations.createSpace(on: store) },
                         rename: { renameSpace($0, on: store) },
-                        close: { closeSpace($0, on: store) })
+                        close: { closeSpace($0, on: store) },
+                        collapsed: Binding(
+                            get: { destinations.collapsedConnections.contains(store.contextID) },
+                            set: { destinations.setCollapsed(store, $0) }))
                 }
                 if let error = destinations.catalogError {
                     SidebarNoticeView(message: error, actionTitle: "Connections…",

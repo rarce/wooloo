@@ -1249,9 +1249,9 @@ final class ViewSnapshotTests: XCTestCase {
         defer { notifier.reset() }
         let view = VStack(alignment: .leading, spacing: 14) {
             HerdrDestinationSection(store: local, notifier: notifier, spaceDrag: SpaceDragModel(), tabDrag: TabDragModel(), active: true, grouped: true,
-                select: { _ in }, create: {}, rename: { _ in }, close: { _ in })
+                select: { _ in }, create: {}, rename: { _ in }, close: { _ in }, collapsed: .constant(false))
             HerdrDestinationSection(store: remote, notifier: notifier, spaceDrag: SpaceDragModel(), tabDrag: TabDragModel(), active: false, grouped: true,
-                select: { _ in }, create: {}, rename: { _ in }, close: { _ in })
+                select: { _ in }, create: {}, rename: { _ in }, close: { _ in }, collapsed: .constant(false))
             Spacer()
         }.padding(10)
         try assertSnapshot(render(view, size: NSSize(width: 246, height: 340)), named: "destination-groups")

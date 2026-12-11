@@ -2008,6 +2008,95 @@ final class HerdrStoreTests: XCTestCase {
         XCTAssertEqual(destinations.recoverySpaces, descriptor.spaces)
     }
 
+    // MARK: Collapsed connections
+
+    private func collapsedRecord(_ collapsed: [String]?, defaults: UserDefaults) throws -> String {
+        let descriptors = [HerdrWindowConnection(session: "agents"), HerdrWindowConnection(session: "docs")]
+        let record = HerdrConnectionWindowState(root: root.standardizedFileURL.path, opened: descriptors, retired: [],
+                                                selected: "agents", collapsed: collapsed)
+        let key = UUID().uuidString
+        defaults.set(try JSONEncoder().encode(record), forKey: "HerdrConnectionsWindow.\(key)")
+        return key
+    }
+
+    private func savedCollapsed(_ key: String, defaults: UserDefaults) throws -> [String]? {
+        let data = try XCTUnwrap(defaults.data(forKey: "HerdrConnectionsWindow.\(key)"))
+        return try JSONDecoder().decode(HerdrConnectionWindowState.self, from: data).collapsed
+    }
+
+    func testACollapsedConnectionSurvivesRestoringTheWindow() throws {
+        let suite = "connections-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let key = try collapsedRecord(nil, defaults: defaults)
+        let first = makeDestinations()
+        first.restoreWindow(key, defaults: defaults)
+        XCTAssertTrue(first.collapsedConnections.isEmpty)
+        let docs = try XCTUnwrap(first.stores.first { $0.contextID == "docs" })
+        first.setCollapsed(docs, true)
+        XCTAssertEqual(first.collapsedConnections, ["docs"])
+        XCTAssertEqual(try savedCollapsed(key, defaults: defaults), ["docs"])
+        first.stop()
+        // Another window keeps its own state.
+        let other = makeDestinations()
+        let otherKey = other.restoreWindow(try collapsedRecord(nil, defaults: defaults), defaults: defaults)
+        XCTAssertNotEqual(otherKey, key)
+        XCTAssertTrue(other.collapsedConnections.isEmpty)
+        other.stop()
+
+        let restored = makeDestinations()
+        restored.restoreWindow(key, defaults: defaults)
+        defer { restored.stop() }
+        XCTAssertEqual(restored.collapsedConnections, ["docs"])
+        let restoredDocs = try XCTUnwrap(restored.stores.first { $0.contextID == "docs" })
+        restored.setCollapsed(restoredDocs, false)
+        XCTAssertNil(try savedCollapsed(key, defaults: defaults), "Nothing collapsed saves no field")
+    }
+
+    func testUnknownCollapsedConnectionsAreDroppedNotRefused() throws {
+        let suite = "connections-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let key = try collapsedRecord(["ghost", "docs"], defaults: defaults)
+        let destinations = makeDestinations()
+        destinations.restoreWindow(key, defaults: defaults)
+        defer { destinations.stop() }
+        XCTAssertEqual(destinations.stores.map(\.contextID), ["agents", "docs"], "The record was accepted")
+        XCTAssertEqual(destinations.collapsedConnections, ["docs"])
+        // Saving prunes what the window no longer has.
+        destinations.setCollapsed(try XCTUnwrap(destinations.stores.first), true)
+        XCTAssertEqual(try savedCollapsed(key, defaults: defaults), ["agents", "docs"])
+    }
+
+    func testACollapsedConnectionStaysWhileItIsClosedInTheWindow() throws {
+        let suite = "connections-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let key = try collapsedRecord(["docs"], defaults: defaults)
+        let destinations = makeDestinations()
+        destinations.restoreWindow(key, defaults: defaults)
+        defer { destinations.stop() }
+        destinations.remove(try XCTUnwrap(destinations.stores.first { $0.contextID == "docs" }))
+        XCTAssertEqual(destinations.retired.map(\.id), ["docs"])
+        XCTAssertEqual(try savedCollapsed(key, defaults: defaults), ["docs"], "Reopening it finds it as it was")
+    }
+
+    func testARecordWithoutTheCollapsedFieldRestoresExpanded() throws {
+        let suite = "connections-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let key = UUID().uuidString
+        let old = #"{"opened":[{"session":"agents","spaces":[]}],"retired":[],"root":"\#(root.standardizedFileURL.path)","selected":"agents","version":1}"#
+        defaults.set(Data(old.utf8), forKey: "HerdrConnectionsWindow.\(key)")
+        let destinations = makeDestinations()
+        destinations.restoreWindow(key, defaults: defaults)
+        defer { destinations.stop() }
+        XCTAssertEqual(destinations.stores.map(\.contextID), ["agents"])
+        XCTAssertTrue(destinations.collapsedConnections.isEmpty)
+        let saved = String(decoding: try XCTUnwrap(defaults.data(forKey: "HerdrConnectionsWindow.\(key)")), as: UTF8.self)
+        XCTAssertFalse(saved.contains("collapsed"))
+    }
+
     func testRestoredRemoteIgnoresThePoolsPreviouslyCachedCatalog() throws {
         let suite = "connections-\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
