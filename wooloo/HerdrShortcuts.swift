@@ -244,6 +244,11 @@ private struct HerdrKeyChord: Hashable {
         if let special = specials[event.keyCode] {
             return [Self(key: special, modifiers: modifiers)]
         }
+        // macOS reports a function key as a private-use character: F1 is U+F704, F24 U+F71B.
+        if let scalar = event.charactersIgnoringModifiers?.unicodeScalars.first?.value,
+           (0xf704...0xf71b).contains(scalar) {
+            return [Self(key: "f\(scalar - 0xf703)", modifiers: modifiers)]
+        }
         guard var base = event.charactersIgnoringModifiers?.lowercased(), base.count == 1 else { return [] }
         if flags.contains(.control), let scalar = base.unicodeScalars.first?.value,
            scalar >= 1, scalar <= 26 {

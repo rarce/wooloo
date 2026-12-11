@@ -297,6 +297,24 @@ final class HerdrShortcutsTests: XCTestCase {
         }
     }
 
+    func testFunctionKeyBindingsRun() {
+        let map = HerdrShortcutMap(document: HerdrConfigDocument(text: """
+        [keys]
+        prefix = "f12"
+        zoom = ["f5", "prefix+F3"]
+        new_tab = "ctrl+shift+f24"
+        """))
+        guard case .prefix = map.match(key("\u{f70f}", code: 111, .function), prefixPending: false) else {
+            return XCTFail("F12 should be the prefix")
+        }
+        XCTAssertEqual(action(map.match(key("\u{f708}", code: 96, .function), prefixPending: false)), "zoom")
+        XCTAssertEqual(action(map.match(key("\u{f706}", code: 99, .function), prefixPending: true)), "zoom")
+        XCTAssertEqual(action(map.match(key("\u{f71b}", [.control, .shift, .function]), prefixPending: false)), "new_tab")
+        guard case .pass = map.match(key("\u{f709}", code: 97, .function), prefixPending: false) else {
+            return XCTFail("An unbound function key belongs to the pane")
+        }
+    }
+
     func testDisplayLabelsUseMacSymbols() {
         XCTAssertEqual(defaults.displayLabel(for: "split_horizontal"), "⌃⌘B -")
         XCTAssertEqual(defaults.displayLabel(for: "new_workspace"), "⌃⌘B ⇧N")
