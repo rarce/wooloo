@@ -220,7 +220,10 @@ extension DocumentFindModel: FindNavigation {
 
 struct FindNavigationRow<Model: FindNavigation, Fields: View, Actions: View>: View {
     let model: Model
+    /// Why the query cannot be searched, shown under the row.
     var error: String?
+    /// How far into the row the query field starts, to line the error up with it.
+    var errorInset: CGFloat = 0
     var shortcuts = false
     var nextIsOlder = false
     @ViewBuilder let fields: () -> Fields
@@ -229,6 +232,24 @@ struct FindNavigationRow<Model: FindNavigation, Fields: View, Actions: View>: Vi
     @Environment(\.woolooTheme) private var theme
 
     var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            row
+            if let error {
+                Text(error)
+                    .font(.system(size: typography.secondary))
+                    .foregroundStyle(theme.error)
+                    .lineLimit(1)
+                    .help(error)
+                    .padding(.leading, errorInset)
+            }
+        }
+        // Once for each new reason, not for each keystroke that leaves it the same.
+        .onChange(of: error, initial: true) { _, error in
+            if let error { AccessibilityNotification.Announcement(error).post() }
+        }
+    }
+
+    private var row: some View {
         HStack(spacing: 6) {
             fields()
             Text(model.matchStatus)
@@ -280,7 +301,8 @@ struct DocumentFindBar: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            FindNavigationRow(model: model, error: model.error) {
+            // The inset is the replace chevron's width and the space after it.
+            FindNavigationRow(model: model, error: model.error, errorInset: allowsReplace ? 30 : 0) {
                 if allowsReplace {
                     iconButton(model.showsReplace ? "chevron.down" : "chevron.right",
                                help: "Show or hide replace (⌥⌘F)") {
