@@ -4,6 +4,7 @@ import SwiftUI
 /// Scanning a connection QR never silently grants a new device access to an account.
 struct MobileSSHAccessView: View {
     @Environment(\.woolooTheme) private var theme
+    @Environment(\.woolooTypography) private var typography
     let machine: HerdrMachineProfile?
     let session: String
     let tunnelHostname: String?
@@ -78,14 +79,14 @@ struct MobileSSHAccessView: View {
                           prompt: Text("ssh-ed25519 AAAA… wooloo-mobile"), axis: .vertical)
                     .labelsHidden()
                     .lineLimit(2...4)
-                    .font(.system(.body, design: .monospaced))
+                    .font(.system(size: typography.body, design: .monospaced))
                     .textFieldStyle(.roundedBorder)
                     .disabled(authorizing)
                     .onChange(of: publicKey) { _, _ in result = nil; error = nil }
                 if !publicKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                     switch parsedKey {
                     case .success(let key):
-                        Text(key.fingerprint).font(.system(.body, design: .monospaced)).textSelection(.enabled)
+                        Text(key.fingerprint).font(.system(size: typography.body, design: .monospaced)).textSelection(.enabled)
                     case .failure(let error):
                         Text(error.localizedDescription).foregroundStyle(theme.warning)
                     }
@@ -109,6 +110,7 @@ struct MobileSSHAccessView: View {
                 Button("Retry") { Task { await load() } }
             }
         }
+        .font(.system(size: typography.body))
         .fixedSize(horizontal: false, vertical: true)
         .task { await load() }
         .alert("Authorize mobile SSH access?", isPresented: Binding(

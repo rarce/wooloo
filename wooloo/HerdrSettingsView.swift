@@ -425,6 +425,14 @@ struct HerdrSettingsView: View {
         .background(theme.contentBackground)
     }
 
+    /// While a tunnel start waits for confirmation on the page, Escape is its Cancel, not Done.
+    private var tunnelCancelIsShown: Bool {
+        guard category == .remoteAccess, machine == nil, case .needsConfirmation = remoteAccess.state else {
+            return false
+        }
+        return true
+    }
+
     /// Where a macOS sheet has its buttons: Done and the default action on the right, what only
     /// concerns the file on the left.
     private var bottomBar: some View {
@@ -449,6 +457,7 @@ struct HerdrSettingsView: View {
                     Label(model.footerState.title, systemImage: model.footerState.icon)
                         .font(.system(size: typography.secondary))
                         .foregroundStyle(model.footerState == .unsaved ? theme.warning : theme.subtext)
+                        .lineLimit(2)
                     if model.hasChanges {
                         Button("Revert…") {
                             discarding = .revert
@@ -464,18 +473,23 @@ struct HerdrSettingsView: View {
                     }
                 }
                 Spacer(minLength: 0)
-                // This Mac pages save as they change; Remote Access has nothing to save.
-                Button("Done") { close() }
-                    .keyboardShortcut(.cancelAction)
-                    .disabled(hostModel.isBusy || authorizingMobile)
-                if category.savesExplicitly {
-                    Button("Save & reload") {
-                        model.save(onSaved: onSaved)
+                // Never squeezed or pushed off the sheet: the file's side gives way first.
+                HStack(spacing: 10) {
+                    // This Mac pages save as they change; Remote Access has nothing to save.
+                    Button("Done") { close() }
+                        .keyboardShortcut(tunnelCancelIsShown ? nil : KeyboardShortcut.cancelAction)
+                        .disabled(hostModel.isBusy || authorizingMobile)
+                    if category.savesExplicitly {
+                        Button("Save & reload") {
+                            model.save(onSaved: onSaved)
+                        }
+                        .keyboardShortcut("s", modifiers: .command)
+                        .buttonStyle(.borderedProminent)
+                        .disabled(!model.canSave)
                     }
-                    .keyboardShortcut("s", modifiers: .command)
-                    .buttonStyle(.borderedProminent)
-                    .disabled(!model.canSave)
                 }
+                .fixedSize()
+                .layoutPriority(1)
             }
         }
         .padding(.horizontal, 20)
