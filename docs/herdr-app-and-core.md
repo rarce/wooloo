@@ -51,10 +51,10 @@ As of 2026-12-11: #63 has no new maintainer answer, and #115 and #33 still have 
 The method list in the OpenRPC schema is unchanged from 0.1.18 to `master`: no methods were added or removed. As of 2026-12-11 that no longer holds: 0.1.22 and 0.1.23 have 36 methods (adding `terminal.put_begin`/`put_chunk`/`put_finish`/`put_abort` for pasting files in pieces), and `master` has 47 (adding `machine.access`, `machine.block` and nine `network.*` methods, unreleased). `doc.get` and `doc.set` are unchanged. Changes that matter for a future wooloo client:
 
 - **`events.subscribe` accepts `docs`** (unreleased, [#273](https://github.com/herdrdev/herdr-core/pull/273); released in 0.1.22, 2026-11-22). A subscriber can name the documents it wants, or a prefix ending in `*`. A client following only `herdr-app` no longer receives every document change. Naming only documents also narrows terminals: the initial and `missed` snapshots then list no terminals ([schema/README.md](https://github.com/herdrdev/herdr-core/blob/aa3714387d2acdc988d4a55feaebe51f4a582644/schema/README.md#documents)), so a client that needs both names a terminal filter too or stays unfiltered.
-- **Kept terminals resume their program** (0.1.23). A program that reports how to resume it with OSC 7577 is started again in its folder after a reboot, crash or core stop; others still get a shell.
+- **Kept terminals resume their program** (0.1.23). A program that reports how to resume it with OSC 7577 is started again in its folder after a reboot, crash or core stop; others still get a shell. The app's guide lags this: `defaults/AGENTS.md` at `master` [`97a21d50`](https://github.com/herdrdev/herdr-app/blob/97a21d50a1d0a2aaab85bc3d80c6612352cf8e45/defaults/AGENTS.md) still says a lost terminal gets a shell and "its original command is never run again".
 - **`server.restart` accepts `environment`** (0.1.20, `hc server restart --fresh`). Restarts and updates keep the environment the core started with, unless asked for a fresh one.
 - **macOS service model** (0.1.18–0.1.20). The core is its own app, "Herdr Core", started by launchd separately from the window. It asks once for local network and microphone access. Holders register as background apps. This is the same problem wooloo solves for the TUI with its own launchd job (`HerdrRuntime.swift`).
-- **Kept-terminal recovery.** `restore_screen = true` shows a lost program's last screen above the new shell. Recovery still starts a shell and never reruns the program. A recovery-command prototype for #15 exists only on a fork.
+- **Kept-terminal recovery** (0.1.21 through 0.1.22). `restore_screen = true` shows a lost program's last screen above the new shell. Recovery still starts a shell and never reruns the program. A recovery-command prototype for #15 exists only on a fork. 0.1.23 changed this for programs that report OSC 7577 (above).
 - **Attach fixes.** The primary screen is replayed when attaching on the alternate screen. A character cut by the first paint is kept. Observers no longer resize. Image queries are answered by the viewer. Any client that renders Core's attach stream depends on these.
 - **Status fixes.** Status resets when an agent exits back to the shell, and is announced after crash adoption. `terminal.list` always includes `machines`.
 
@@ -97,7 +97,7 @@ This is the first written contract aimed at third-party clients other than the O
 
 ## How the app models and names Spaces and tabs
 
-Checked on 2026-12-11 against herdr-app 0.1.21 ([`4e6c8b3b`](https://github.com/herdrdev/herdr-app/commit/4e6c8b3b3a146925aeae9069d4c06d328c2c44a1)) and `master` ([`97a21d50`](https://github.com/herdrdev/herdr-app/commit/97a21d50a1d0a2aaab85bc3d80c6612352cf8e45)); the code below is the same in both. Paths are in the herdr-app repository. None of this is a published contract: [#43](https://github.com/herdrdev/herdr-app/issues/43), [#313](https://github.com/herdrdev/herdr-app/issues/313) and [#1800](https://github.com/herdrdev/herdr-app/issues/1800) ask for one and are unanswered.
+Checked on 2026-12-11 against herdr-app 0.1.21 ([`4e6c8b3b`](https://github.com/herdrdev/herdr-app/commit/4e6c8b3b3a146925aeae9069d4c06d328c2c44a1)) and `master` ([`97a21d50`](https://github.com/herdrdev/herdr-app/commit/97a21d50a1d0a2aaab85bc3d80c6612352cf8e45)); the code cited below is the same in both, except where noted. Paths are in the herdr-app repository. None of this is a published contract: [#43](https://github.com/herdrdev/herdr-app/issues/43), [#313](https://github.com/herdrdev/herdr-app/issues/313) and [#1800](https://github.com/herdrdev/herdr-app/issues/1800) ask for one and are unanswered.
 
 ### The `herdr-app` document
 
@@ -145,7 +145,7 @@ The rules are in `src/model.rs` (`space_name`, `tab_name`, `folder_name`), the m
 
 | Label | Value | Written by the app |
 | --- | --- | --- |
-| `herdr.space` | The Space id, local to the terminal's machine (no `<machine>/` prefix) | At `terminal.run` for every terminal it starts, with `herdr.tab`, `herdr.seen=0` and `herdr.launch=<pane id>` (`start_launch` in `src/window.rs`). On `terminal.keep` (giving a paneless terminal a pane). `terminal.park` writes it empty |
+| `herdr.space` | The Space id, local to the terminal's machine (no `<machine>/` prefix) | At `terminal.run` for every terminal it starts, with `herdr.tab` and `herdr.seen=0` (0.1.21: inline in `spawn`, `src/window.rs:2877` at `4e6c8b3b`). `master` moves this to `start_launch` and adds `herdr.launch=<pane id>`, which 0.1.21 does not write. On `terminal.keep` (giving a paneless terminal a pane). `terminal.park` writes it empty |
 | `herdr.tab` | The tab id, local to the machine | Same as `herdr.space` |
 | `where` | Names, not ids: `<Space name> / <tab name>`, with the automatic names above (tab numbers) | For every terminal in a pane, and for paneless sub-agents with their parent's, whenever it changes (`write_where`). `hc ls` and Core's picker show it. "The ids … are what the app groups by; only this follows renames and moves" |
 
@@ -154,8 +154,8 @@ The app never moves a pane to another tab or a tab to another Space (`Model::mov
 **Adoption of terminals no pane holds** (`reconcile`, `adopt_layout`, `adoptable` in `src/window.rs`). On each terminal listing, the app takes every live terminal on a machine whose document it has read, that no pane holds and that has a non-empty `herdr.space`. It checks again with `terminal.get`, turns on `keep`, then places it:
 
 - a `herdr.space` id the document does not have becomes a new, unnamed Space with that id, in the terminal's live folder;
-- a `herdr.tab` id the Space has adds the terminal as a split beside that tab's last pane; an unknown one becomes a new unnamed tab with that id; without `herdr.tab`, a new tab `adopt:tb:<terminal>`;
-- pane and container ids are `adopt:p:<terminal>` and `adopt:s:<terminal>`, and a machine's batch is applied in address order, so two screens produce the same document.
+- in a new Space, the first terminal's tab gets its `herdr.tab` id, or `adopt:tb:<terminal>` without one. In an existing Space, a `herdr.tab` id that exists anywhere in the model adds the terminal as a split beside that tab's last pane: the lookup (`model.tab(&ctx_id)`) is not limited to the labelled Space, so a tab id held by another Space gets the split there. An unknown id, or none (`adopt:tb:<terminal>`), becomes a new unnamed tab at the end of the labelled Space;
+- pane and container ids are `adopt:p:<terminal>` and `adopt:s:<terminal>`. When an `adopt:<kind>:<terminal>` id is already taken, `adoption_id` appends `:1`, `:2`, … until it is free. A machine's batch is applied in address order, so two screens produce the same document.
 
 Terminals without `herdr.space` (another program's) stay out of the app. A pane whose terminal exited or was killed is removed; a failed lookup is not taken as an exit. Only labels can make a terminal appear: there is no label for a name, a split direction or a position ([#313](https://github.com/herdrdev/herdr-app/issues/313)).
 
