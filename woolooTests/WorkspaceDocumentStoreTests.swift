@@ -22,6 +22,48 @@ final class WorkspaceDocumentStoreTests: XCTestCase {
         sandbox.tearDown()
     }
 
+    func testOpenCoreConnectionLoadsAndSavesItsDocuments() async throws {
+        let destinations = HerdrDestinations()
+        destinations.configureInitialSession(repo.session, backend: .core)
+        let space = WoolooSpace(id: repo.workspaceID, label: repo.workspaceLabel, state: nil,
+                                activeTabID: nil, worktreePath: repo.root)
+        let model = WoolooSession(backend: .init(kind: .core, context: repo.session),
+                                 capabilities: CoreSessionBackend.capabilities,
+                                 spaces: [space], tabs: [], panes: [], agents: [], layouts: [],
+                                 focusedSpaceID: space.id, focusedTabID: nil, focusedPaneID: nil)
+        let location = try XCTUnwrap(WorkspaceFiles.location(in: model, spaceID: space.id,
+                                                             session: repo.session, machine: nil))
+        store.permitsBackgroundAccess = { destinations.canAccessFiles(at: $0) }
+        XCTAssertFalse(destinations.canAccessFiles(at: repo))
+        XCTAssertNotEqual(location.identity, repo.identity)
+
+        store.showSpace(model.spaceKey(space.id))
+        store.open(.file, path: "a.txt", at: location)
+        await settle()
+        let document = try XCTUnwrap(store.documents.first)
+        XCTAssertEqual(document.text, "one\n")
+        edit("a.txt", "saved by Core\n")
+        store.save(document.id)
+        await settle()
+        XCTAssertEqual(try WorkspaceFiles.read("a.txt", at: repo).text, "saved by Core\n")
+
+        destinations.configureInitialSession(repo.session)
+        XCTAssertFalse(destinations.canAccessFiles(at: location))
+        XCTAssertTrue(destinations.canAccessFiles(at: repo))
+    }
+
+    func testRestoredCoreDocumentRecoversBackendFromItsOriginalSpaceKey() throws {
+        let space = "core:\(repo.session)|\(repo.workspaceID)"
+        var oldDocument = WorkspaceDocument(space: space, location: repo, path: "a.txt", kind: .file)
+        oldDocument.text = "unsaved draft"
+        let oldSnapshot = try JSONEncoder().encode(WorkspaceDocumentSnapshot(oldDocument))
+        let restored = try JSONDecoder().decode(WorkspaceDocumentSnapshot.self, from: oldSnapshot).document()
+        XCTAssertEqual(restored.location.connectionContextID, "core:\(repo.session)")
+        XCTAssertNotEqual(restored.location.identity, repo.identity)
+        XCTAssertEqual(restored.text, oldDocument.text)
+        XCTAssertEqual(restored.backupID, oldDocument.backupID)
+    }
+
     func testClosedConnectionKeepsDirtyTextWithoutDiskChecksSavesOrReloads() async throws {
         let opened = await open("a.txt")
         let document = try XCTUnwrap(opened)

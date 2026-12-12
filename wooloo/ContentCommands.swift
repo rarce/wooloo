@@ -450,6 +450,7 @@ struct ContentCommands {
         guard acceptsFileAction(at: explorerLocation) else { return Task {} }
         let machine = herdr.machine
         let session = herdr.sessionName
+        let backend: BackendKind? = herdr.backendKind == .core ? .core : nil
         let space = explorerLocation
         let workspaceID = space?.workspaceID ?? herdr.selectedWorkspaceID ?? ""
         let documentSpace = documents.space
@@ -475,7 +476,7 @@ struct ContentCommands {
             let folder = (found.path as NSString).deletingLastPathComponent
             let location = WorkspaceFileLocation(machine: machine, session: session, workspaceID: workspaceID,
                                                  workspaceLabel: machine == nil ? (folder as NSString).abbreviatingWithTildeInPath : folder,
-                                                 root: folder)
+                                                 root: folder, backend: backend)
             documents.open(.file, path: (found.path as NSString).lastPathComponent, at: location, reveal: reveal, focus: true)
         }
     }

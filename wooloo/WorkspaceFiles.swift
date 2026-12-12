@@ -29,10 +29,17 @@ struct WorkspaceFileLocation: Codable, Hashable {
     let workspaceID: String
     let workspaceLabel: String
     let root: String
+    /// Saved locations without a backend use the original TUI namespace.
+    var backend: BackendKind? = nil
+
+    var connectionContextID: String {
+        BackendID(kind: backend ?? .tui, context: machine?.contextID(session: session) ?? session).persistentKey
+    }
 
     var identity: String {
         let destination = machine?.contextID(session: session) ?? "local|\(session)"
-        return "\(destination)|\(workspaceID)|\(root)"
+        let scoped = BackendID(kind: backend ?? .tui, context: destination).persistentKey
+        return "\(scoped)|\(workspaceID)|\(root)"
     }
     var machineLabel: String { machine?.label ?? "Local" }
     var isLocal: Bool { machine == nil }
@@ -506,7 +513,8 @@ enum WorkspaceFiles {
             ?? model.panes.first(where: { $0.spaceID == spaceID })?.cwd
         guard let root, root.hasPrefix("/") else { return nil }
         return WorkspaceFileLocation(machine: machine, session: session,
-                                     workspaceID: spaceID, workspaceLabel: space.label, root: root)
+                                     workspaceID: spaceID, workspaceLabel: space.label, root: root,
+                                     backend: model.backend.kind == .core ? .core : nil)
     }
 
     /// What a path printed in a terminal names on the machine running it: its real path, whether

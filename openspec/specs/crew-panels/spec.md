@@ -2,9 +2,7 @@
 
 ## Purpose
 Help people configure the selected local Space’s crew and follow its reported work alongside the terminal.
-
 ## Requirements
-
 ### Requirement: Space crew navigation
 Wooloo SHALL provide Agents and Crew tabs and preserve the existing Agents controls.
 #### Scenario: Set up a Space
@@ -67,3 +65,10 @@ Wooloo SHALL open a role's terminal from the full board.
 #### Scenario: Act on the board
 - **WHEN** the user chooses a role's heading, or a decision, in the board
 - **THEN** wooloo focuses the role's terminal, or the board writer's terminal for a decision, and the board closes; when no such terminal runs it says so instead.
+
+### Requirement: Crew sheets follow window appearance
+The Crew management sheet and the Crew Board SHALL use the window's active theme and interface text size.
+
+#### Scenario: Open Crew with a light theme and large text
+- **WHEN** the window uses a light theme and the interface text size is 17 pt
+- **THEN** both Crew sheets use that text size and the light theme's readable warning and error colors.
