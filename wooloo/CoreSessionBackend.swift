@@ -85,7 +85,7 @@ final class CoreSessionBackend: SessionBackend, @unchecked Sendable {
     /// Reading a crew preview must never open a transport: hc connect can start a daemon.
     func connectedCrewSession() throws -> CoreConnection {
         guard let connection = lock.withLock({ [observed, shared].compactMap { $0 }.first { !$0.isClosed } }) else {
-            throw WorkspaceFileError.message("Connect to the local core before planning a crew.")
+            throw WorkspaceFileError.message("Connect to the local herdr-core session before planning a crew.")
         }
         return connection
     }

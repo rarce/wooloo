@@ -43,6 +43,16 @@ final class CoreStructureTests: XCTestCase {
         XCTAssertEqual(CrewSpaceView.skillDiff(copy), "  same\n- custom\n+ updated\n  end")
     }
 
+    @MainActor
+    func testSkillDiffLinesCarryTheirKindForColouring() {
+        let copy = CrewReply.Skill(existing: "same\ncustom\nend", template: "same\nupdated\nend", revision: "test")
+        XCTAssertEqual(CrewSpaceView.skillDiffLines(copy).map(\.kind), [.unchanged, .removed, .added, .unchanged])
+        XCTAssertEqual(CrewSpaceView.skillDiffLines(copy).map(\.text), ["  same", "- custom", "+ updated", "  end"])
+        let new = CrewReply.Skill(existing: nil, template: "a\nb", revision: "test")
+        XCTAssertEqual(CrewSpaceView.skillDiffLines(new).map(\.text), ["a", "b"], "A new skill is shown as it is")
+        XCTAssertEqual(CrewSpaceView.skillDiff(new), "a\nb")
+    }
+
     private typealias Node = CoreStructure.Node
 
     private func terminal(_ address: String, space: String? = nil, state: String = "live") -> CoreTerminal {

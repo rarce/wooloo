@@ -2015,8 +2015,8 @@ private struct DestinationContentView: View {
     }
 
     private var crewUnavailable: String {
-        if !herdr.isConnected { return "Connect to a local Core session to use Crew." }
-        if herdr.machine != nil || herdr.backendKind != .core { return "Crew requires a local Core connection." }
+        if !herdr.isConnected { return "Connect to a local herdr-core session to use Crew." }
+        if herdr.machine != nil || herdr.backendKind != .core { return "Crew requires a local herdr-core connection." }
         return "Select a Space with a local folder."
     }
 

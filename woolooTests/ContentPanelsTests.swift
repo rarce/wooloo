@@ -767,6 +767,52 @@ final class ContentPanelsTests: XCTestCase {
         XCTAssertEqual(invalid?.detail, "Invalid board.")
     }
 
+    func testBoardTimesReadRelativeWithTheFullTimeInTheTooltip() throws {
+        let locale = Locale(identifier: "en_US")
+        let utc = try XCTUnwrap(TimeZone(identifier: "UTC"))
+        let written = try XCTUnwrap(CrewBoardWords.parse("2026-12-02T11:45:00Z"))
+        let later = CrewBoardWords.time("2026-12-02T11:45:00Z", now: written.addingTimeInterval(2 * 3600),
+                                        locale: locale, timeZone: utc)
+        XCTAssertEqual(later.text, "2 hours ago")
+        let help = try XCTUnwrap(later.help)
+        XCTAssertTrue(help.contains("2026") && help.contains("11:45"), help)
+        XCTAssertEqual(CrewBoardWords.time("2026-12-02T11:45:00Z", now: written.addingTimeInterval(3 * 86_400),
+                                           locale: locale, timeZone: utc).text, "3 days ago")
+        let zoned = try XCTUnwrap(CrewBoardWords.parse("2026-12-02T13:45:00+02:00"))
+        XCTAssertEqual(zoned, written, "An offset is honoured")
+        XCTAssertNotNil(CrewBoardWords.parse("2026-12-02T11:45:00.250Z"), "Fractional seconds parse too")
+        let local = CrewBoardWords.time("2026-12-02T13:45:00+02:00", now: written.addingTimeInterval(2 * 3600),
+                                        locale: locale, timeZone: utc)
+        let localHelp = try XCTUnwrap(local.help)
+        XCTAssertTrue(localHelp.contains("11:45"), "The tooltip is in the local zone")
+    }
+
+    func testBoardTimesThatAreNotISOShowAsWritten() {
+        for raw in ["yesterday around noon", "", "2026-12-02"] {
+            let time = CrewBoardWords.time(raw)
+            XCTAssertEqual(time, CrewBoardWords.Time(text: raw, help: nil), raw)
+        }
+    }
+
+    func testTheUpdatedLineDropsTheWriterWhenThereIsNone() {
+        let time = CrewBoardWords.Time(text: "2 hours ago", help: nil)
+        XCTAssertEqual(CrewBoardWords.updatedLine(writer: "lead", at: time), "Updated by lead · 2 hours ago")
+        XCTAssertEqual(CrewBoardWords.updatedLine(writer: nil, at: time), "Updated · 2 hours ago")
+        XCTAssertEqual(CrewBoardWords.updatedLine(writer: "  ", at: time), "Updated · 2 hours ago")
+    }
+
+    func testAnEmptyBoardNamesTheWriterAndTheNextStep() {
+        XCTAssertEqual(CrewBoardWords.emptyBoard(.missing, writer: "lead"),
+                       "lead creates the board on its first update. Start the crew if it isn’t running.")
+        XCTAssertEqual(CrewBoardWords.emptyBoard(.missing, writer: nil),
+                       "The board writer creates the board on its first update. Start the crew if it isn’t running.")
+        XCTAssertTrue(CrewBoardWords.emptyBoard(.wiki, writer: "lead")?.hasPrefix("Waiting for the crew wiki board.") == true)
+        XCTAssertEqual(CrewBoardWords.emptyBoard(.noManifest, writer: nil),
+                       "This Space has no crew manifest. Set up a crew from the Crew tab.")
+        XCTAssertNil(CrewBoardWords.emptyBoard(.ready, writer: "lead"))
+        XCTAssertNil(CrewBoardWords.emptyBoard(.invalid, writer: "lead"))
+    }
+
     func testUrgentDecisionsLeadAndAnswersGoToTheBoardWriter() throws {
         let content = try board(sessions: [], urgent: ["Ship 0.4 today?", "  ", "Drop the Windows build?"])
         XCTAssertEqual(CrewRoster.decisions(content), ["Ship 0.4 today?", "Drop the Windows build?"])
