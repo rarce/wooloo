@@ -56,7 +56,7 @@ struct CrewReply: Decodable, Sendable {
         }
         if let memory, memory.lowercased() != "json" { reasons.append("\(memory) memory") }
         let because = reasons.isEmpty ? "" : " because of its " + reasons.joined(separator: " and ")
-        return "wooloo can’t edit this crew" + because + ". It edits crews of Claude roles with JSON memory. Edit it with herdr-crew, or choose Bring Up in Terminal…."
+        return "wooloo can’t edit this crew" + because + ". It edits crews of Claude roles with JSON memory. Edit it with herdr-crew, or choose Bring Up in Terminal…"
     }
 
     func workerNames(for prompt: String) -> [String] {
@@ -136,6 +136,14 @@ struct CrewDraft: Equatable, Sendable {
 /// The Crew commands of the menu bar and the command palette, which `ContentView` carries out
 /// where the sheets live.
 enum CrewCommand: Equatable { case manage, board, bringUp }
+
+/// When the Crew commands apply: a crew Space of a local herdr-core connection, with no crew
+/// sheet already up. The sheets are siblings, so one asked for meanwhile would queue behind it.
+enum CrewCommandGate {
+    static func offers(applies: Bool, hasCrewSpace: Bool, crewSheetOpen: Bool, boardSheetOpen: Bool) -> Bool {
+        applies && hasCrewSpace && !crewSheetOpen && !boardSheetOpen
+    }
+}
 
 /// Terminals by the role they run, never by core address: "Open dev Terminal", numbered only
 /// when a role has several.

@@ -84,14 +84,30 @@ final class CommandPaletteTests: XCTestCase {
             crew.hasCrew = true
             XCTAssertTrue(item.isAvailable(crew), item.action)
             crew.layoutLocked = true
-            XCTAssertTrue(item.isAvailable(crew), "\(item.action): the crew's sheets don't change the layout")
+            // Bring Crew Up opens a tab, which a layout wooloo can't read refuses; the sheets don't.
+            XCTAssertEqual(item.isAvailable(crew), item.action != "bring_crew_up", "\(item.action) on a locked layout")
             crew.isConnected = false
             XCTAssertFalse(item.isAvailable(crew), "\(item.action): disconnected")
         }
     }
 
+    func testTheCrewCommandsWaitForAnOpenCrewSheet() {
+        func offers(applies: Bool = true, space: Bool = true, crew: Bool = false, board: Bool = false) -> Bool {
+            CrewCommandGate.offers(applies: applies, hasCrewSpace: space, crewSheetOpen: crew, boardSheetOpen: board)
+        }
+        XCTAssertTrue(offers())
+        XCTAssertFalse(offers(applies: false), "Not a local herdr-core connection")
+        XCTAssertFalse(offers(space: false), "No crew Space")
+        XCTAssertFalse(offers(crew: true), "A second sheet would queue behind the crew sheet")
+        XCTAssertFalse(offers(board: true), "A second sheet would queue behind the board")
+        var availability = everything
+        availability.hasCrew = offers(crew: true)
+        XCTAssertFalse(WoolooCommandItem.named("crew_board")!.isAvailable(availability))
+    }
+
     func testALockedLayoutTurnsOffEveryChangeToSpacesAndTabs() {
         var locked = everything
+        locked.hasCrew = true
         locked.canMoveSpaceUp = true
         locked.canMoveSpaceDown = true
         locked.tabCount = 3

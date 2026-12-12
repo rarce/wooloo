@@ -226,7 +226,9 @@ struct WoolooCommandItem: Identifiable, Equatable {
     /// a pane and renaming an agent are not here: they keep working.
     static let changesLayout: Set<String> = [
         "new_workspace", "new_tab", "rename_workspace", "close_workspace", "rename_tab", "close_tab",
-        "split_vertical", "split_horizontal", "move_workspace_up", "move_workspace_down"
+        "split_vertical", "split_horizontal", "move_workspace_up", "move_workspace_down",
+        // Bring Crew Up creates a tab; Manage Crew and Crew Board only open sheets.
+        "bring_crew_up"
     ]
 
     let action: String

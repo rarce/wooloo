@@ -84,6 +84,8 @@ enum HerdrCommand: Equatable {
         switch self {
         case .newWorkspace, .newTab, .renameWorkspace, .closeWorkspace, .renameTab, .closeTab, .splitPane,
              .moveWorkspace: true
+        // Bring Crew Up opens a terminal tab; Manage and Board only open sheets.
+        case .crew(.bringUp): true
         default: false
         }
     }

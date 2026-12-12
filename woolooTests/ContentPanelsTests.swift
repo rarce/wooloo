@@ -596,9 +596,9 @@ final class ContentPanelsTests: XCTestCase {
     func testCrewRosterActions() {
         XCTAssertEqual(CrewRosterAction.actions(exists: false, supported: true).map(\.title), ["Set Up Crew…"])
         XCTAssertEqual(CrewRosterAction.actions(exists: true, supported: true).map(\.title),
-                       ["Manage Crew…", "Start Crew…", "Open Crew Board…", "Bring Crew Up…"])
+                       ["Manage Crew…", "Start Crew…", "Crew Board…", "Bring Crew Up…"])
         XCTAssertEqual(CrewRosterAction.actions(exists: nil, supported: false).map(\.title),
-                       ["Manage Crew…", "Open Crew Board…", "Bring Crew Up…"])
+                       ["Manage Crew…", "Crew Board…", "Bring Crew Up…"])
     }
 
     // MARK: Behaviour of the sheet

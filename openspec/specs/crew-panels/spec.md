@@ -31,3 +31,39 @@ Wooloo SHALL present the team startup plan separately from role editing and requ
 #### Scenario: Preview a saved configuration
 - **WHEN** the user requests a startup preview
 - **THEN** present the planned role actions before enabling Start.
+
+### Requirement: Crew commands
+Wooloo SHALL offer Manage Crew…, Crew Board… and Bring Crew Up… in the Space menu and the command palette, and in the roster's “⋯” menu, for the selected local herdr-core Space with a folder. None adds a keyboard shortcut.
+#### Scenario: No crew Space
+- **WHEN** the selection is not a local herdr-core Space with a folder, the connection is down, or a crew sheet or the board is already open
+- **THEN** the commands are off, and asking for one anyway is refused out loud.
+#### Scenario: Locked layout
+- **WHEN** wooloo can't read the herdr-core layout and has locked it
+- **THEN** Bring Crew Up…, which opens a terminal tab, is off with the layout's explanation as its tooltip and refuses with a beep, while Manage Crew… and Crew Board…, which only open sheets, stay available.
+
+### Requirement: Role names and saving
+Wooloo SHALL require every role to have a name no other role has, and keep Save off until the definition can be saved.
+#### Scenario: A name is empty or taken
+- **WHEN** a role's name is empty, or another role already has it, ignoring case and surrounding spaces
+- **THEN** the role's row is marked, with the reason as its tooltip and its VoiceOver label, the reason shows under the name field, and Save Changes or Create Crew is disabled with the reason beside it.
+#### Scenario: Save with the keyboard
+- **WHEN** the crew sheet can be edited and ⌘S is pressed
+- **THEN** the key is taken by the sheet: it saves when there is something to save and nothing blocks it, and otherwise only beeps, never reaching the document behind the sheet.
+
+### Requirement: Read-only crews
+Wooloo SHALL say why it can't edit a crew it can only run.
+#### Scenario: A crew wooloo can't edit
+- **WHEN** the manifest has roles of another agent than Claude, or memory that is not JSON
+- **THEN** the sheet names those roles or that memory as the reason, shows the definition read-only, and points to editing with herdr-crew or Bring Up in Terminal….
+
+### Requirement: Terminals named by role
+Wooloo SHALL name a crew's terminals by the role they run, never by core address.
+#### Scenario: Open a role's terminal
+- **WHEN** a menu or the Start plan offers to open a role's terminal
+- **THEN** it reads “Open dev Terminal”, numbered only when the role has several, and messages about a new terminal say it is in this Space without giving its address.
+
+### Requirement: Terminals from the board
+Wooloo SHALL open a role's terminal from the full board.
+#### Scenario: Act on the board
+- **WHEN** the user chooses a role's heading, or a decision, in the board
+- **THEN** wooloo focuses the role's terminal, or the board writer's terminal for a decision, and the board closes; when no such terminal runs it says so instead.

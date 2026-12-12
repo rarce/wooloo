@@ -933,9 +933,15 @@ final class HerdrStoreCoreTests: XCTestCase {
         final class Beeps { var count = 0 }
         let beeps = Beeps()
         commands.effects.beep = { beeps.count += 1 }
+        // Bring Crew Up opens a tab, so it is refused even for a Space with a crew; the sheets are not.
+        final class Opened { var commands: [CrewCommand] = [] }
+        let opened = Opened()
+        commands.hasCrew = true
+        commands.effects.openCrew = { opened.commands.append($0) }
         let tab = try XCTUnwrap(store.session?.tabs.first)
         let guarded: [HerdrCommand] = [.newWorkspace, .newTab, .renameWorkspace, .closeWorkspace, .renameTab, .closeTab,
-                                       .splitPane("right"), .splitPane("down"), .moveWorkspace(1), .moveWorkspace(-1)]
+                                       .splitPane("right"), .splitPane("down"), .moveWorkspace(1), .moveWorkspace(-1),
+                                       .crew(.bringUp)]
         for command in guarded { XCTAssertTrue(command.changesLayout, "\(command)") }
         // Only what changes the core: background reads and polling go on regardless.
         let writes: Set<String> = ["doc.set", "terminal.run", "terminal.kill", "terminal.label", "terminal.keep"]
@@ -950,6 +956,12 @@ final class HerdrStoreCoreTests: XCTestCase {
         XCTAssertEqual(writeCount(), before, "Nothing was written to the core")
         XCTAssertNil(commands.window.renameTarget)
         XCTAssertNil(commands.window.closeTarget)
+        XCTAssertEqual(opened.commands, [], "Bring Crew Up opened nothing")
+        for command in [CrewCommand.manage, .board] {
+            XCTAssertFalse(HerdrCommand.crew(command).changesLayout, "\(command) only opens a sheet")
+            commands.perform(.crew(command))
+        }
+        XCTAssertEqual(opened.commands, [.manage, .board])
         XCTAssertFalse(HerdrCommand.closePane.changesLayout, "Closing a pane still works")
         XCTAssertFalse(HerdrCommand.zoom.changesLayout)
     }

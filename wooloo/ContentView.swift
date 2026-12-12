@@ -336,7 +336,7 @@ private struct DestinationContentView: View {
     private var windowSheets: some View {
         windowBehavior
         .sheet(item: $crewSpace) { space in
-            CrewSpaceView(space: space, connected: liveCrew(space) != nil, previewOnOpen: previewCrew, bringUpOnOpen: bringUpCrew, initialRole: initialRole, request: { operation, draft, revision, preview in
+            CrewSpaceView(space: space, connected: liveCrew(space) != nil, previewOnOpen: previewCrew, bringUpOnOpen: bringUpCrew, bringUpRefusal: bringUpRefusal, initialRole: initialRole, request: { operation, draft, revision, preview in
                 guard let space = liveCrew(space) else { throw WorkspaceFileError.message("Reconnect to this Space to continue.") }
                 let helper = Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/herdr-crew")
                 return try await space.backend.crew(operation, root: space.root, space: space.id, helper: helper,
@@ -808,6 +808,7 @@ private struct DestinationContentView: View {
                                     editing: crewSpace != nil, boardModel: crewBoard, start: crewStart, manage: openCrew, focus: focusPane,
                                     board: { boardSpace = selectedCrew },
                                     bringUp: { runCrewCommand(.bringUp) },
+                                    bringUpRefusal: bringUpRefusal,
                                     agentStates: Dictionary(herdr.session?.agents.map { ($0.paneID, $0.state) } ?? [],
                                                             uniquingKeysWith: { first, _ in first }))
                         .id(selectedCrew?.identity)
@@ -1316,6 +1317,9 @@ private struct DestinationContentView: View {
     private var canCreateTerminalTab: Bool { herdr.isConnected && herdr.selectedWorkspaceID != nil && !herdr.layoutLocked }
 
     /// Why a tab or pane change is off while wooloo can't read the layout; empty otherwise.
+    /// Why Bring Crew Up is off: it opens a terminal tab, which a locked herdr-core layout refuses.
+    private var bringUpRefusal: String? { herdr.layoutLocked ? CoreLayoutRefusal.unreadable.errorDescription : nil }
+
     private var layoutLockedHelp: String {
         herdr.layoutLocked ? CoreLayoutRefusal.unreadable.errorDescription ?? "" : ""
     }
@@ -1682,7 +1686,8 @@ private struct DestinationContentView: View {
                             TerminalFindBar.releaseKeyboard(in: destinations.nativeWindow ?? NSApp.keyWindow)
                         }),
                         bindingLabel: { [shortcutMap] in shortcutMap.displayLabel(for: $0) },
-                        hasCrew: crewApplies && selectedCrew != nil)
+                        hasCrew: CrewCommandGate.offers(applies: crewApplies, hasCrewSpace: selectedCrew != nil,
+                                                        crewSheetOpen: crewSpace != nil, boardSheetOpen: boardSpace != nil))
     }
 
     private func openSearch(replace: Bool) {

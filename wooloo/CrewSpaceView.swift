@@ -44,6 +44,8 @@ struct CrewSpaceView: View {
     var previewOnOpen = false
     /// Brings the crew up in a terminal once the sheet has read it, as the Bring Crew Up command does.
     var bringUpOnOpen = false
+    /// Why a terminal tab can't be opened now (a herdr-core layout wooloo can't read); nil when it can.
+    var bringUpRefusal: String?
     var initialRole: String?
     let request: (CrewOperation, CrewDraft?, String?, String?) async throws -> CrewReply
     let focus: (String) -> Bool
@@ -75,6 +77,8 @@ struct CrewSpaceView: View {
 
     private enum DiscardAction { case reload, close, connections }
     private var dirty: Bool { draft != saved }
+    /// Whether the footer offers Save: changes to keep, or a crew still to create.
+    private var offersSave: Bool { dirty || (manifest?.exists == false && manualSetup) }
     private var editable: Bool { manifest?.supported == true }
     /// The crew runs in another Space: starting it from here would be refused.
     private var ownedElsewhere: CrewOwner? { owner.flatMap { $0.id == space.id ? nil : $0 } }
@@ -160,7 +164,7 @@ struct CrewSpaceView: View {
                                             Image(systemName: "exclamationmark.triangle")
                                                 .foregroundStyle(theme.errorText)
                                                 .help(draft.nameProblem(for: role.id) ?? "")
-                                                .accessibilityLabel("Needs a name")
+                                                .accessibilityLabel(draft.nameProblem(for: role.id) ?? "Needs a name")
                                         }
                                         if draft.writer == role.id {
                                             Text("Board writer").font(.system(size: typography.caption)).foregroundStyle(.secondary)
@@ -239,7 +243,17 @@ struct CrewSpaceView: View {
                 Spacer()
                 Button("Done") { discard(.close) }.keyboardShortcut(.cancelAction)
                 if connected && editable {
-                    if dirty || (manifest?.exists == false && manualSetup) {
+                    // ⌘S is taken whenever this sheet can be edited: a missing or disabled shortcut
+                    // lets the key fall through to the menu's Save, which saves the document behind
+                    // the sheet. It saves when there is something to save, else it only beeps.
+                    Button("Save") {
+                        if offersSave, draft?.saveBlocker == nil { perform(.save) } else { NSSound.beep() }
+                    }
+                    .keyboardShortcut("s", modifiers: .command)
+                    .opacity(0)
+                    .frame(width: 0, height: 0)
+                    .accessibilityHidden(true)
+                    if offersSave {
                         let blocker = draft?.saveBlocker
                         if let blocker {
                             Text(blocker)
@@ -254,15 +268,6 @@ struct CrewSpaceView: View {
                             .keyboardShortcut(.defaultAction)
                             .disabled(blocker != nil)
                             .help(blocker ?? "")
-                            // ⌘S saves too, which Return can't while the instructions have the keyboard.
-                            .background {
-                                Button("Save") { perform(.save) }
-                                    .keyboardShortcut("s", modifiers: .command)
-                                    .disabled(blocker != nil)
-                                    .opacity(0)
-                                    .frame(width: 0, height: 0)
-                                    .accessibilityHidden(true)
-                            }
                     } else if let plan = preview {
                         Button("Refresh Plan") { perform(.plan) }.disabled(ownedElsewhere != nil)
                         if plan.preview != nil {
@@ -294,8 +299,8 @@ struct CrewSpaceView: View {
                         Task { await openUp() }
                     }
                     .modifier(ProminentUnless(secondary: nativeStart))
-                    .disabled(ownedElsewhere != nil)
-                    .help(manifest.exists == true ? Self.bringUpHelp : "")
+                    .disabled(ownedElsewhere != nil || bringUpRefusal != nil)
+                    .help(bringUpRefusal ?? (manifest.exists == true ? Self.bringUpHelp : ""))
                 }
             }.padding()
         }
@@ -308,7 +313,7 @@ struct CrewSpaceView: View {
             await run(.inspect)
             if let initialRole { selected = draft?.roles.first { $0.name == initialRole }?.id ?? selected }
             if previewOnOpen && editable && manifest?.exists == true && ownedElsewhere == nil { await run(.plan) }
-            else if bringUpOnOpen && ownedElsewhere == nil { await openUp() }
+            else if bringUpOnOpen && ownedElsewhere == nil && bringUpRefusal == nil { await openUp() }
         }
         .sheet(isPresented: Binding(get: { skill != nil }, set: { if !$0 { skill = nil } })) {
             if let skill {
@@ -373,8 +378,6 @@ struct CrewSpaceView: View {
             }
             if let reason = manifest.readOnlyReason {
                 Label(reason, systemImage: "eye").foregroundStyle(.secondary)
-            } else if !editable {
-                Label("Edit this configuration in herdr-crew.", systemImage: "eye")
             }
             if let roleIndex {
                 let role = draft.roles[roleIndex]
@@ -527,7 +530,7 @@ struct CrewSpaceView: View {
     }
 
     @MainActor private func openUp() async {
-        guard connected, !busy else { return }
+        guard connected, !busy, bringUpRefusal == nil else { return }
         busy = true
         defer { busy = false }
         let generation = connectionGeneration
@@ -539,7 +542,7 @@ struct CrewSpaceView: View {
                 if focus(address) { dismiss(); return }
                 try await Task.sleep(for: .milliseconds(100))
             }
-            message = CrewMessage(text: "Crew setup is open in terminal " + address + ".")
+            message = CrewMessage(text: "Crew setup is open in a new terminal in this Space.")
         } catch { message = CrewMessage(text: error.localizedDescription, isError: true) }
     }
 
@@ -595,6 +598,8 @@ struct CrewRosterPanel: View {
     var board: () -> Void = {}
     /// Brings the crew up in a terminal, with the helper's recovery options.
     var bringUp: () -> Void = {}
+    /// Why Bring Crew Up is off (it opens a tab, which a layout wooloo can't read refuses); nil when it works.
+    var bringUpRefusal: String?
     /// Agent states by terminal address, which follow Herdr's events; a pane id is the address on Core.
     var agentStates: [String: AgentState] = [:]
     @State private var missingTerminal: String?
@@ -766,6 +771,8 @@ struct CrewRosterPanel: View {
                     default: manage(action == .preview, nil)
                     }
                 }
+                .disabled(action == .bringUp && bringUpRefusal != nil)
+                .help(action == .bringUp ? bringUpRefusal ?? "" : "")
             }
         } label: {
             Image(systemName: "ellipsis")
@@ -921,7 +928,7 @@ enum CrewRosterAction: Hashable {
         case .setUp: "Set Up Crew…"
         case .manage: "Manage Crew…"
         case .preview: "Start Crew…"
-        case .board: "Open Crew Board…"
+        case .board: "Crew Board…"
         case .bringUp: "Bring Crew Up…"
         }
     }
