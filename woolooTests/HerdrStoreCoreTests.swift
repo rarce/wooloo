@@ -1291,17 +1291,27 @@ final class HerdrStoreCoreTests: XCTestCase {
     func testReturningToKeyWindowAuthoritativelyAttachesEveryVisibleSplitPane() async throws {
         await startTerminal()
         store.splitPane("right")
+        // The surface lists the panes of the layout, so the new one shows before its attach.
         await waitUntil("split") { store.surface?.paneIDs == ["t1", "t2"] }
-        // The surface lists the new pane before its own attach has reached the core. Counting
-        // from earlier would take that late attach for one of the window's, and it may still be
-        // a watching one.
         func attaches() -> [FakeCore.Call] { core.callsTo("terminal.attach") }
         await waitUntil("the split pane's own attach") { attaches().contains { $0.params["terminal"] as? String == "t2" } }
+        let (server, _) = try XCTUnwrap(attachedServer())
+        // The fake records the call and hands out the channel in one pass.
+        func channels() -> [UInt32] { core.lock.withLock { server.attachChannels } }
+        XCTAssertEqual(channels().count, attaches().count, "One channel for each attach, from one connection")
+        // Recorded is not installed: an active attach whose reply lands after the window loses
+        // focus is dropped, and the pane is attached again as a watcher. Installing is what
+        // sends the pane its focus frame, so count from there.
+        let first = try XCTUnwrap(attaches().firstIndex { $0.params["terminal"] as? String == "t2" })
+        let firstChannel = channels()[first]
+        await waitUntil("a focus frame on t2's first channel \(firstChannel): its attach was installed") {
+            server.recordedFrames().contains { $0.channel == firstChannel && $0.kind == .focus }
+        }
         let before = attaches().count
         let theme = WoolooTheme.named(WoolooTheme.fallbackID)!
         store.updateTerminalHost(theme: theme, focused: false)
         store.updateTerminalHost(theme: theme, focused: true)
-        // The newest attach of each pane after the window came back, active and not watching.
+        // The newest attach of each pane after the window came back.
         func renewed() -> [String: Int] {
             var latest: [String: Int] = [:]
             for (index, call) in attaches().enumerated() where index >= before {
@@ -1312,25 +1322,23 @@ final class HerdrStoreCoreTests: XCTestCase {
         await waitUntil("a new attach of both t1 and t2 after the window returned") {
             Set(renewed().keys) == ["t1", "t2"]
         }
-        let after = Array(attaches().dropFirst(before))
-        XCTAssertTrue(after.allSatisfy { $0.params["observe"] as? Bool == false },
-                      "Every attach after the window returned is an active one: \(after.map(\.params))")
-        let (server, _) = try XCTUnwrap(attachedServer())
-        func channels() -> [UInt32] { core.lock.withLock { server.attachChannels } }
-        // The fake records a call before it hands out its channel.
-        let needed = (renewed().values.max() ?? 0) + 1
-        await waitUntil("a channel for each of the first \(needed) attaches on the one connection") { channels().count >= needed }
+        let latest = renewed()
+        for (terminal, index) in latest.sorted(by: { $0.key < $1.key }) {
+            XCTAssertEqual(attaches()[index].params["observe"] as? Bool, false,
+                           "\(terminal)'s newest attach after the window returned is an active one")
+        }
+        // Each newest channel must end up told whether its pane has the keyboard. Every attach
+        // re-sends focus to all active panes, so wait for the right frame, not for any.
         let focused = store.selectedPaneID
-        // The channel of each pane's newest attach must end up told whether it has the keyboard.
-        // A focus frame is sent with each attach to every active pane, so wait for the one that
-        // is right rather than for any.
-        for (terminal, index) in renewed().sorted(by: { $0.key < $1.key }) where index < channels().count {
+        for (terminal, index) in latest.sorted(by: { $0.key < $1.key }) {
             let channel = channels()[index]
             let expected = Data([terminal == focused ? 1 : 0])
             await waitUntil("\(terminal)'s newest channel \(channel) ends focused=\(terminal == focused)") {
                 server.recordedFrames().last { $0.channel == channel && $0.kind == .focus }?.payload == expected
             }
         }
+        XCTAssertEqual(attaches().count, before + 2,
+                       "The window's return attaches each visible pane once: \(attaches().dropFirst(before).map(\.params))")
     }
 
     func testAllContinuityBreakEventsDiscardRetainedPaneFIFO() async throws {
