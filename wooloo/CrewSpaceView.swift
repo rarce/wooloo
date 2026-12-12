@@ -83,6 +83,7 @@ struct CrewSpaceView: View {
     /// The crew runs in another Space: starting it from here would be refused.
     private var ownedElsewhere: CrewOwner? { owner.flatMap { $0.id == space.id ? nil : $0 } }
     private var roleIndex: Int? { draft?.roles.firstIndex(where: { $0.id == selected }) }
+    private let minimumSize = CGSize(width: 700, height: 480)
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -292,11 +293,17 @@ struct CrewSpaceView: View {
                     .disabled(ownedElsewhere != nil || bringUpRefusal != nil)
                     .help(bringUpRefusal ?? (manifest.exists == true ? Self.bringUpHelp : ""))
                 }
-            }.padding()
+            }
+            .padding()
+            .padding(.trailing, 10)
+            .overlay(alignment: .bottomTrailing) {
+                SheetResizeGrip(tint: theme.subtext, minimumSize: minimumSize)
+                    .frame(width: 24, height: 22)
+            }
         }
         .font(.system(size: typography.body))
-        .frame(minWidth: 700, idealWidth: 700, maxWidth: .infinity,
-               minHeight: 480, idealHeight: 480, maxHeight: .infinity)
+        .frame(minWidth: minimumSize.width, idealWidth: minimumSize.width, maxWidth: .infinity,
+               minHeight: minimumSize.height, idealHeight: minimumSize.height, maxHeight: .infinity)
         .disabled(busy)
         // After `.disabled(busy)`, which would otherwise turn the key off while the sheet reads or
         // saves, and outside the footer, which exists only when the crew can be edited.
