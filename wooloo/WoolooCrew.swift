@@ -1,5 +1,6 @@
 import CryptoKit
 import Foundation
+import SwiftUI
 
 enum CrewOperation: String, Sendable { case inspect, save, plan, start, board, skill, installSkill = "installskill" }
 
@@ -88,6 +89,130 @@ struct CrewDraft: Equatable, Sendable {
     }
 }
 
+/// One role in the Crew tab: its state as the Agents inbox draws it, what the board says it is
+/// doing, and the terminals that clicking it focuses.
+struct CrewRosterRow: Equatable, Identifiable {
+    let name: String
+    let isWriter: Bool
+    /// The role terminal's agent state, nil while the role has no live terminal. The board's
+    /// declaration is not Herdr's state and is never drawn as it.
+    let state: AgentState?
+    /// Whether the role has a live terminal.
+    let live: Bool
+    /// What the board declares for the role (`working`, `waiting`, `idle`, `blocked`), lowercased.
+    let declared: String?
+    /// The board's current task for the role, unless it only says "idle".
+    let now: String?
+    let addresses: [String]
+
+    var id: String { name }
+    /// Only a live terminal can need a person: the board's word is stale once the role stops.
+    var needsYou: Bool { live && state?.needsAttention == true }
+
+    /// "Not running · board: blocked" for a role without a terminal; nil while it runs.
+    var notRunningLine: String? {
+        guard !live else { return nil }
+        return "Not running" + (declared.map { " · board: " + $0 } ?? "")
+    }
+
+    /// The state in words, for VoiceOver where only its mark is drawn.
+    var spokenState: String {
+        if live { return state?.spokenName ?? "unknown" }
+        return "not running" + (declared.map { ", the board says " + $0 } ?? "")
+    }
+}
+
+/// The one line the Crew tab shows when the board can't be used as it should.
+struct CrewBoardNotice: Equatable {
+    enum Kind: Equatable {
+        /// The board couldn't be read; `detail` says why.
+        case unreadable
+        case waiting
+        case waitingForWiki
+    }
+    let kind: Kind
+    let detail: String?
+    /// The last valid read the rows still show.
+    let lastRead: Date?
+
+    var title: String {
+        switch kind {
+        case .unreadable: "Couldn’t read the crew board"
+        case .waiting: "Waiting for the crew board"
+        case .waitingForWiki: "Waiting for the crew wiki board"
+        }
+    }
+    var offersRetry: Bool { kind == .unreadable }
+    var offersBoard: Bool { kind == .unreadable }
+
+    /// The time of a read from today; a read from an earlier day also says which, so it never looks current.
+    static func lastReadLine(_ date: Date, now: Date = Date(), calendar: Calendar = .current) -> String {
+        let today = calendar.isDate(date, inSameDayAs: now)
+        return "Showing the last read from " + (today ? date.formatted(date: .omitted, time: .shortened)
+                                                     : date.formatted(date: .abbreviated, time: .shortened))
+    }
+
+    /// Nil when the board is fine, still loading, or the crew has no manifest (the roster says that itself).
+    static func make(message: String?, state: CrewBoard.State?, lastRead: Date?, hasContent: Bool) -> CrewBoardNotice? {
+        let last = hasContent ? lastRead : nil
+        if let message { return CrewBoardNotice(kind: .unreadable, detail: message, lastRead: last) }
+        switch state {
+        case .missing: return CrewBoardNotice(kind: .waiting, detail: nil, lastRead: nil)
+        case .wiki: return CrewBoardNotice(kind: .waitingForWiki, detail: nil, lastRead: nil)
+        case .invalid: return CrewBoardNotice(kind: .unreadable, detail: "Invalid board.", lastRead: last)
+        case .ready, .noManifest, nil: return nil
+        }
+    }
+}
+
+enum CrewRoster {
+    /// The board's four declared states as Herdr's marks: "waiting" waits on someone else, so it
+    /// rests like idle; a state this build doesn't know has no mark.
+    static func declaredState(_ raw: String) -> AgentState {
+        switch raw.trimmingCharacters(in: .whitespaces).lowercased() {
+        case "working": .working
+        case "blocked": .blocked
+        case "idle", "waiting": .idle
+        default: .unknown
+        }
+    }
+
+    /// The roles in manifest order, those whose live terminal needs a person first. A role's state
+    /// is its terminal's: `states` by address when it has them (they follow Herdr's events),
+    /// else the terminal's own report, read as the Agents inbox reads `herdr.seen`. Without a
+    /// terminal the role is not running, whatever the board declares.
+    static func rows(roles: [String], writer: String?, terminals: [CoreTerminal],
+                     states: [String: AgentState] = [:], board: CrewBoard.Content?) -> [CrewRosterRow] {
+        let rows = roles.map { name -> CrewRosterRow in
+            let matches = terminals.filter { $0.labels["crew.tab"] == name }
+            let reported = matches.compactMap { terminal in
+                states[terminal.address] ?? CoreSessionBackend.agentState(terminal).map { AgentState($0) }
+            }
+            let session = board?.sessions.first { $0.role == name }
+            let live = !matches.isEmpty
+            let declared = session.map { $0.state.trimmingCharacters(in: .whitespaces).lowercased() }
+            let now = session?.now.trimmingCharacters(in: .whitespacesAndNewlines)
+            let task = now.flatMap { $0.isEmpty || $0.lowercased() == "idle" ? nil : $0 }
+            return CrewRosterRow(name: name, isWriter: name == writer,
+                                 state: live ? AgentState.mostUrgent(reported) ?? reported.first : nil,
+                                 live: live, declared: declared?.isEmpty == false ? declared : nil,
+                                 now: task, addresses: matches.map(\.address))
+        }
+        return rows.filter(\.needsYou) + rows.filter { !$0.needsYou }
+    }
+
+    /// The decisions the crew waits on the owner for, most urgent first.
+    static func decisions(_ board: CrewBoard.Content?) -> [String] {
+        board?.owner.urgent.filter { !$0.trimmingCharacters(in: .whitespaces).isEmpty } ?? []
+    }
+
+    /// Where an answer goes: the board writer's terminal.
+    static func writerAddress(writer: String?, terminals: [CoreTerminal]) -> String? {
+        guard let writer else { return nil }
+        return terminals.first { $0.labels["crew.tab"] == writer }?.address
+    }
+}
+
 enum CrewRoleSymbol {
     static func name(for role: String) -> String {
         var parts = role.lowercased().split { $0 == "-" || $0 == "_" }.map(String.init)
@@ -172,9 +297,18 @@ extension CoreSessionBackend {
         }
     }
 
+    /// The Space that holds the crew's claim, if any. Reads the layout only: it never opens a transport.
+    func crewOwner(of crew: String) async throws -> String? {
+        try await BlockingWork.run {
+            let connection = try self.connectedCrewSession()
+            return try self.arrangement(on: connection).structure.crewSpaces[crew]
+        }
+    }
+
     /// Phase 1 entry point for the Space controls. The caller supplies the pinned helper.
     func crew(_ operation: CrewOperation, root: String, space: String, helper: URL, draft: CrewDraft? = nil,
-              revision: String? = nil, preview: String? = nil, runtimeRoot: URL = HerdrRuntimePaths.supportRoot) async throws -> CrewReply {
+              revision: String? = nil, preview: String? = nil, runtimeRoot: URL = HerdrRuntimePaths.supportRoot,
+              cancellation: ProcessCancellation? = nil) async throws -> CrewReply {
         try await BlockingWork.run {
             guard self.target.banner == nil, self.target.arguments.count == 3,
                   self.target.arguments.prefix(2) == ["connect", "--session"] else {
@@ -194,7 +328,8 @@ extension CoreSessionBackend {
                 let executable = try (operation == .plan || operation == .start)
                     ? CrewRuntime.executable(from: helper, in: runtimeRoot) : helper
                 let data = try WorkspaceFiles.run(executable.path, ["wooloo-v1"], environment: environment,
-                                                  input: input, limit: 4 << 20, timeout: operation == .start ? 900 : 30)
+                                                  input: input, limit: 4 << 20, timeout: operation == .start ? 900 : 30,
+                                                  cancellation: operation == .start ? cancellation : nil)
                 let result = try JSONDecoder().decode(CrewReply.self, from: data)
                 guard result.version == 1 else { throw WorkspaceFileError.message("Unsupported Crew protocol.") }
                 return result
@@ -222,6 +357,7 @@ extension CoreSessionBackend {
                 return try request(.plan, project: manifest.root, terminals: terminals)
             }
             guard manifest.supported else { throw WorkspaceFileError.message("Crew requires Claude roles and JSON memory.") }
+            if cancellation?.isCancelled == true { throw CancellationError() }
             try self.mutate { structure, terminals in
                 try structure.claimCrew(manifest.crew, in: space, terminals: terminals)
             }
@@ -230,5 +366,270 @@ extension CoreSessionBackend {
             try self.mutate { _, _ in () }
             return reply
         }
+    }
+}
+
+/// What the helper's startup plan says, in words. The helper's `wooloo-v1` reply gives each role
+/// one of six verdicts (Vendor/herdr-crew/wooloo.rs); any other verb passes through as written.
+enum CrewPlanWords {
+    /// What start does with a role.
+    enum Effect: Equatable {
+        /// Starts it in a new terminal.
+        case start
+        /// Starts its agent again: the recorded conversation resumes, or the board tab's idle shell runs it.
+        case recover
+        /// Nothing: the role runs, has no agent (start only warns how to restart it), or is not touched.
+        case none
+        /// A verb this build doesn't know; start is assumed to act on it.
+        case other
+    }
+
+    static func effect(_ action: String) -> Effect {
+        switch action {
+        case "create": .start
+        case "resume", "repair": .recover
+        case "running", "stopped", "skip": .none
+        default: .other
+        }
+    }
+
+    static func isRunning(_ action: String) -> Bool { action == "running" }
+
+    /// How a role's action reads in the plan.
+    static func verb(_ action: String) -> String {
+        switch action {
+        case "create": "Starts in a new terminal"
+        case "running": "Already running"
+        case "stopped": "No agent in its terminal; left as it is"
+        case "resume": "Resumes its session"
+        case "repair": "Starts in its idle terminal"
+        case "skip": "Left alone"
+        default: action.capitalized
+        }
+    }
+
+    /// The helper plans the crew's board tab beside the roles, keyed by the board's own tab label.
+    /// `roles` are the manifest's role names: whatever else a plan names is the board.
+    static func isBoard(_ action: CrewReply.Action, roles: [String]) -> Bool {
+        !roles.isEmpty && !roles.contains(action.role)
+    }
+
+    /// How a plan row names its subject.
+    static func name(_ action: CrewReply.Action, roles: [String]) -> String {
+        isBoard(action, roles: roles) ? "the board" : action.role
+    }
+
+    private static func acts(_ action: CrewReply.Action) -> Bool { effect(action.action) != .none }
+
+    /// The roles a start acts on: everything but those running, without an agent, or left alone.
+    /// The board is not a role: see `boardActs`.
+    static func rolesToStart(_ actions: [CrewReply.Action], roles: [String]) -> [String] {
+        actions.filter { !isBoard($0, roles: roles) && acts($0) }.map(\.role)
+    }
+
+    /// The board's tab label when a start acts on it.
+    static func boardToStart(_ actions: [CrewReply.Action], roles: [String]) -> String? {
+        actions.first { isBoard($0, roles: roles) && acts($0) }?.role
+    }
+
+    /// "Will start lead and dev. reviewer is already running." The plan page's first line.
+    static func summary(_ actions: [CrewReply.Action], roles: [String]) -> String? {
+        guard !actions.isEmpty else { return nil }
+        func names(_ verbs: Set<String>) -> [String] {
+            actions.filter { verbs.contains($0.action) }.map { name($0, roles: roles) }
+        }
+        let known: Set<String> = ["create", "resume", "repair", "running", "stopped", "skip"]
+        var parts: [String] = []
+        let started = names(["create"])
+        if !started.isEmpty { parts.append("Will start \(list(started)).") }
+        let resumed = names(["resume"])
+        if !resumed.isEmpty { parts.append("Will resume \(list(resumed)).") }
+        let repaired = names(["repair"])
+        if !repaired.isEmpty { parts.append("Will start \(list(repaired)) in \(repaired.count == 1 ? "its" : "their") idle terminal.") }
+        for action in actions where !known.contains(action.action) {
+            parts.append("\(sentence(name(action, roles: roles))): \(verb(action.action)).")
+        }
+        let running = names(["running"])
+        if !running.isEmpty { parts.append("\(sentence(list(running))) \(running.count == 1 ? "is" : "are") already running.") }
+        let stopped = names(["stopped"])
+        if !stopped.isEmpty {
+            parts.append("\(sentence(list(stopped))) \(stopped.count == 1 ? "has" : "have") no agent; start leaves \(stopped.count == 1 ? "it" : "them") and the warnings say how to restart.")
+        }
+        let skipped = names(["skip"])
+        if !skipped.isEmpty { parts.append("\(sentence(list(skipped))) \(skipped.count == 1 ? "is" : "are") left alone.") }
+        return parts.joined(separator: " ")
+    }
+
+    /// The button that confirms the plan: "Start 2 Roles", "Recover 1 Role", "Start 2 Roles and the Board",
+    /// "Start 1, Recover 2"; nil when start would act on nothing. Only roles are counted.
+    static func startTitle(_ actions: [CrewReply.Action], roles: [String]) -> String? {
+        if actions.isEmpty { return "Start Crew" }
+        let own = actions.filter { !isBoard($0, roles: roles) }
+        let recovering = own.filter { effect($0.action) == .recover }.count
+        let starting = own.filter { [.start, .other].contains(effect($0.action)) }.count
+        func count(_ n: Int) -> String { n == 1 ? "1 Role" : "\(n) Roles" }
+        let board = actions.first { isBoard($0, roles: roles) && acts($0) }
+        let boardVerb = board.map { effect($0.action) == .recover ? "Recover" : "Start" }
+        let base: String?
+        switch (starting, recovering) {
+        case (0, 0): base = nil
+        case (_, 0): base = "Start \(count(starting))"
+        case (0, _): base = "Recover \(count(recovering))"
+        default: base = "Start \(starting), Recover \(recovering)"
+        }
+        switch (base, boardVerb) {
+        case (nil, nil): return nil
+        case (let base?, nil): return base
+        case (nil, let verb?): return "\(verb) the Board"
+        case (let base?, _?): return base + " and the Board"
+        }
+    }
+
+    /// Why the plan has nothing to start.
+    static func idleNote(_ actions: [CrewReply.Action]) -> String {
+        actions.allSatisfy { isRunning($0.action) } ? "Every role is already running." : "There is nothing for start to do."
+    }
+
+    /// What a finished start did: "Crew started: 2 started, 1 recovered, 1 already running."
+    /// Roles are counted; the board is named after them.
+    static func result(_ actions: [CrewReply.Action], roles: [String]) -> String {
+        let own = actions.filter { !isBoard($0, roles: roles) }
+        func count(_ verbs: Set<String>) -> Int { own.filter { verbs.contains($0.action) }.count }
+        var parts: [String] = []
+        let started = count(["create"]), recovered = count(["resume", "repair"])
+        let running = count(["running"]), stopped = count(["stopped"]), skipped = count(["skip"])
+        if started > 0 { parts.append("\(started) started") }
+        if recovered > 0 { parts.append("\(recovered) recovered") }
+        if running > 0 { parts.append("\(running) already running") }
+        if stopped > 0 { parts.append("\(stopped) without an agent") }
+        if skipped > 0 { parts.append("\(skipped) left alone") }
+        let known: Set<String> = ["create", "resume", "repair", "running", "stopped", "skip"]
+        for verb in Set(own.map(\.action)).subtracting(known).sorted() {
+            parts.append("\(count([verb])) \(verb)")
+        }
+        for board in actions.filter({ isBoard($0, roles: roles) }) {
+            switch board.action {
+            case "create": parts.append("the board started")
+            case "resume", "repair": parts.append("the board recovered")
+            case "running": parts.append("the board already running")
+            case "stopped": parts.append("the board without an agent")
+            case "skip": parts.append("the board left alone")
+            default: parts.append("the board \(board.action)")
+            }
+        }
+        return parts.isEmpty ? "Crew started." : "Crew started: " + parts.joined(separator: ", ") + "."
+    }
+
+    /// A list that starts a sentence: "the board" gets its capital.
+    private static func sentence(_ text: String) -> String {
+        text.hasPrefix("the board") ? "T" + text.dropFirst() : text
+    }
+
+    private static func list(_ names: [String]) -> String {
+        switch names.count {
+        case 0: ""
+        case 1: names[0]
+        default: names.dropLast().joined(separator: ", ") + " and " + names[names.count - 1]
+        }
+    }
+}
+
+/// A crew start that runs outside any sheet: the sheet starts it and closes, and the Crew tab
+/// shows its progress and result. One start at a time per window.
+@MainActor
+final class CrewStartModel: ObservableObject {
+    struct Run: Equatable {
+        let identity: [String]
+        let space: String
+        /// The roles the start will act on.
+        let roles: [String]
+        /// The board's tab label when the start acts on it too.
+        var board: String?
+        /// How many of them have a new live terminal.
+        var started = 0
+        var cancelling = false
+    }
+
+    struct Outcome: Equatable {
+        enum Kind: Equatable { case started, stopped, failed }
+        let identity: [String]
+        let kind: Kind
+        let message: String
+    }
+
+    @Published private(set) var run: Run?
+    @Published private(set) var outcome: Outcome?
+    /// Said to VoiceOver on start and on each result.
+    var announce: @MainActor (String) -> Void = { AccessibilityNotification.Announcement($0).post() }
+    var pollInterval: Duration = .seconds(2)
+
+    private var task: Task<Void, Never>?
+    private var cancellation: ProcessCancellation?
+
+    static let stoppedMessage = "Crew start stopped. Roles already started keep running; Start Crew… again shows what’s left."
+    static let failureAdvice = " Some roles may have started; Start Crew… again shows what’s left."
+
+    /// Starts the crew in the background. `space` is the Space's label. `start` runs the helper,
+    /// which `cancel()` can stop; `live` names the roles that have a live terminal now. False
+    /// while another start runs.
+    @discardableResult
+    func begin(identity: [String], space: String, roles: [String], board: String? = nil,
+               start: @escaping @MainActor (ProcessCancellation) async throws -> CrewReply,
+               live: @escaping @MainActor () async throws -> Set<String>) -> Bool {
+        guard run == nil else { return false }
+        outcome = nil
+        let cancellation = ProcessCancellation()
+        self.cancellation = cancellation
+        run = Run(identity: identity, space: space, roles: roles, board: board)
+        let watched = Set(roles).union(board.map { [$0] } ?? [])
+        announce("Starting the crew in \(space).")
+        task = Task { [weak self] in
+            let baseline = (try? await live()) ?? []
+            let poller = Task { [weak self] in
+                while !Task.isCancelled {
+                    try? await Task.sleep(for: self?.pollInterval ?? .seconds(2))
+                    guard !Task.isCancelled, let now = try? await live() else { continue }
+                    self?.recordStarted(now.subtracting(baseline).intersection(watched).count)
+                }
+            }
+            do {
+                let reply = try await start(cancellation)
+                poller.cancel()
+                self?.finish(identity, .started, CrewPlanWords.result(reply.actions, roles: reply.roles.map(\.name)))
+            } catch {
+                poller.cancel()
+                if cancellation.isCancelled || error is CancellationError {
+                    self?.finish(identity, .stopped, Self.stoppedMessage)
+                } else {
+                    self?.finish(identity, .failed, error.localizedDescription
+                        + Self.failureAdvice)
+                }
+            }
+        }
+        return true
+    }
+
+    /// Stops the helper. Whatever it already started keeps running.
+    func cancel() {
+        guard var current = run, !current.cancelling else { return }
+        current.cancelling = true
+        run = current
+        cancellation?.cancel()
+    }
+
+    func dismissOutcome() { outcome = nil }
+
+    private func recordStarted(_ count: Int) {
+        guard var current = run, current.started != count else { return }
+        current.started = count
+        run = current
+    }
+
+    private func finish(_ identity: [String], _ kind: Outcome.Kind, _ message: String) {
+        run = nil
+        task = nil
+        cancellation = nil
+        outcome = Outcome(identity: identity, kind: kind, message: message)
+        announce(message)
     }
 }

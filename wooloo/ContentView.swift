@@ -70,11 +70,13 @@ private struct DestinationContentView: View {
     @FocusState private var keyboardFocusedAgent: String?
     @AccessibilityFocusState(for: .voiceOver) private var voiceOverFocusedAgent: String?
     @State private var focusAfterFilterReset = false
+    /// The agent row to move to once the Agents tab replaces the Crew tab.
+    @State private var focusAfterShowingAgents: String?
     @State private var showCrew = false
-    @State private var crewDisclosure: [[String]: Bool] = [:]
     @State private var previewCrew = false
     @State private var initialRole: String?
     @StateObject private var crewBoard = CrewBoardModel()
+    @StateObject private var crewStart = CrewStartModel()
     @State private var crewSpace: CrewSpace?
     @State private var hoveredTabID: String?
     @StateObject private var shortcutStore = HerdrShortcutStore()
@@ -340,7 +342,11 @@ private struct DestinationContentView: View {
                                                     draft: draft, revision: revision, preview: preview)
             }, focus: { address in
                 liveCrew(space) != nil && focusPane(address)
-            })
+            }, findOwner: { crew in
+                guard let live = liveCrew(space), let id = try? await live.backend.crewOwner(of: crew) else { return nil }
+                return CrewOwner(id: id, label: herdr.session?.spaces.first { $0.id == id }?.label ?? "another Space")
+            }, goToSpace: { destinations.select(herdr, workspaceID: $0) },
+            startCrew: { startCrew(space, plan: $0) }, startBusy: crewStart.run != nil)
         }
         .sheet(item: $boardSpace) { space in
             if space.identity == selectedCrew?.identity {
@@ -503,10 +509,7 @@ private struct DestinationContentView: View {
                                          openDocument(.change, path: path, at: location, scope: scope)
                                      },
                                      commandTarget: window.explorer,
-                                     spaces: herdr.session?.spaces ?? [],
-                                     crewStatus: crewApplies ? CrewStatusPanel(model: crewBoard, space: selectedCrew,
-                                         unavailable: crewUnavailable, manage: { openCrew(false, nil) },
-                                         board: { boardSpace = selectedCrew }, disclosure: $crewDisclosure) : nil)
+                                     spaces: herdr.session?.spaces ?? [])
                     .frame(width: filesSidebarWidth)
             }
         }
@@ -563,6 +566,11 @@ private struct DestinationContentView: View {
                     ScrollView { sidebarSections(groups) }
                         // A floor for when even the summaries leave little room.
                         .frame(minHeight: min(agentRowsHeight, height / 2))
+                        .onChange(of: showCrew) { _, shows in
+                            guard !shows, let pane = focusAfterShowingAgents else { return }
+                            focusAfterShowingAgents = nil
+                            moveFocusToAgentRow(pane, using: proxy)
+                        }
                         .onChange(of: focusAfterFilterReset) { _, requested in
                             guard requested else { return }
                             focusAfterFilterReset = false
@@ -570,10 +578,17 @@ private struct DestinationContentView: View {
                                 moveFocusToAgentRow(firstVisiblePane, using: proxy)
                             }
                         }
-                    if !showsCrew, firstRequestClipped, let first = groups.needsYou.first {
+                    // The Crew tab hides the list, so there the jump is always on offer.
+                    if showsCrew || firstRequestClipped, let first = groups.needsYou.first {
                         Divider()
                         Button {
-                            moveFocusToAgentRow(first.paneID, using: proxy)
+                            if showsCrew {
+                                // The list is not drawn yet: the switch itself moves the focus.
+                                focusAfterShowingAgents = first.paneID
+                                showCrew = false
+                            } else {
+                                moveFocusToAgentRow(first.paneID, using: proxy)
+                            }
                         } label: {
                             // The rows' own blocked mark, so it reads as the way to them.
                             HStack(spacing: 7) {
@@ -766,7 +781,7 @@ private struct DestinationContentView: View {
                     }
                     // The same switch as Files/Changes and Issues/Pull Requests, where Crew can run.
                     if crewApplies {
-                        PanelTabStrip(tabs: PanelTab.agents, selection: Binding(
+                        PanelTabStrip(tabs: PanelTab.agents(crewDecisions: crewDecisionCount), selection: Binding(
                             get: { showCrew ? "crew" : "agents" },
                             set: { showCrew = $0 == "crew" }
                         ))
@@ -788,7 +803,10 @@ private struct DestinationContentView: View {
                 .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { agentsHeaderHeight = $0 }
                 if showsCrew {
                     CrewRosterPanel(space: selectedCrew, unavailable: crewUnavailable,
-                                    editing: crewSpace != nil, boardModel: crewBoard, manage: openCrew, focus: focusPane)
+                                    editing: crewSpace != nil, boardModel: crewBoard, start: crewStart, manage: openCrew, focus: focusPane,
+                                    board: { boardSpace = selectedCrew },
+                                    agentStates: Dictionary(herdr.session?.agents.map { ($0.paneID, $0.state) } ?? [],
+                                                            uniquingKeysWith: { first, _ in first }))
                         .id(selectedCrew?.identity)
                 } else { agentRows(groups) }
             }
@@ -1990,10 +2008,33 @@ private struct DestinationContentView: View {
     private var crewApplies: Bool { herdr.isConnected && herdr.machine == nil && herdr.backendKind == .core }
     private var showsCrew: Bool { showCrew && crewApplies }
 
+    /// The decisions the selected Space's crew waits on its owner for, once its board is read.
+    private var crewDecisionCount: Int {
+        guard crewApplies, let space = selectedCrew, crewBoard.identity == space.identity else { return 0 }
+        return CrewRoster.decisions(crewBoard.board?.content).count
+    }
+
     private var crewUnavailable: String {
         if !herdr.isConnected { return "Connect to a local Core session to use Crew." }
         if herdr.machine != nil || herdr.backendKind != .core { return "Crew requires a local Core connection." }
         return "Select a Space with a local folder."
+    }
+
+    /// Starts the planned crew in the background: the Crew tab shows it, whatever the sheet does.
+    private func startCrew(_ space: CrewSpace, plan: CrewReply) {
+        guard let token = plan.preview else { return }
+        window.showsSidebar = true
+        showCrew = true
+        crewStart.begin(identity: space.identity, space: space.label, roles: CrewPlanWords.rolesToStart(plan.actions, roles: plan.roles.map(\.name)),
+                        board: CrewPlanWords.boardToStart(plan.actions, roles: plan.roles.map(\.name)),
+                        start: { cancellation in
+            guard let live = liveCrew(space) else { throw WorkspaceFileError.message("Reconnect to this Space to continue.") }
+            let helper = Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/herdr-crew")
+            return try await live.backend.crew(.start, root: live.root, space: live.id, helper: helper,
+                                               revision: plan.revision, preview: token, cancellation: cancellation)
+        }, live: {
+            Set(try await space.liveTerminals(crew: plan.crew).compactMap { $0.labels["crew.tab"] })
+        })
     }
 
     private func openCrew(_ preview: Bool, _ role: String?) {

@@ -554,6 +554,143 @@ final class CoreStructureTests: XCTestCase {
         XCTAssertTrue(core.callsTo("doc.set").isEmpty)
     }
 
+    private func fakeHelper(_ script: String, in folder: URL) throws -> URL {
+        let helper = folder.appendingPathComponent("crew helper")
+        try script.write(to: helper, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: helper.path)
+        return helper
+    }
+
+    func testCancellingACrewStartStopsTheHelperAtOnce() async throws {
+        let core = FakeCore()
+        core.terminals = [terminal("t1"), terminal("t4")]
+        core.documents["wooloo"] = (arranged.encoded(over: nil), 1)
+        let backend = CoreSessionBackend(target: .local(hc: "/selected/hc", session: "second"),
+                                         layoutStore: { .wooloo }, makeTransport: { _ in core.connect() })
+        _ = try backend.connection()
+        defer { backend.disconnect() }
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        // Answers an inspection; a start announces itself and sleeps, as a slow Claude start does.
+        let helper = try fakeHelper("""
+        #!/bin/sh
+        input=$(cat)
+        case "$input" in
+          *'"operation":"start"'*) touch "$0.started"; exec sleep 60 ;;
+        esac
+        echo '{"version":1,"root":"/main","crew":"crew-test","supported":true,"roles":[],"actions":[],"warnings":[],"instances":[]}'
+        """, in: folder)
+        let marker = try CrewRuntime.executable(from: helper, in: folder).path + ".started"
+        let cancellation = ProcessCancellation()
+        Task.detached {
+            for _ in 0..<500 where !FileManager.default.fileExists(atPath: marker) {
+                try? await Task.sleep(for: .milliseconds(10))
+            }
+            cancellation.cancel()
+        }
+        let began = Date()
+        do {
+            _ = try await backend.crew(.start, root: "/main", space: "s1", helper: helper, preview: "reviewed",
+                                       runtimeRoot: folder, cancellation: cancellation)
+            XCTFail("A cancelled start fails")
+        } catch {
+            XCTAssertFalse(error is CancellationError, "It was running: the helper was stopped")
+        }
+        XCTAssertTrue(FileManager.default.fileExists(atPath: marker), "The helper had started")
+        XCTAssertLessThan(Date().timeIntervalSince(began), 20, "It did not wait out the sleep")
+        XCTAssertTrue(cancellation.isCancelled)
+        XCTAssertEqual(CoreStructure.decode(core.documents["wooloo"]?.value)?.crewSpaces["crew-test"], "s1",
+                       "The claim stays, so starting again recovers the roles")
+    }
+
+    func testACrewStartCancelledBeforeItBeginsNeverRunsTheHelper() async throws {
+        let core = FakeCore()
+        core.terminals = [terminal("t1"), terminal("t4")]
+        core.documents["wooloo"] = (arranged.encoded(over: nil), 1)
+        let backend = CoreSessionBackend(target: .local(hc: "/selected/hc", session: "second"),
+                                         layoutStore: { .wooloo }, makeTransport: { _ in core.connect() })
+        _ = try backend.connection()
+        defer { backend.disconnect() }
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let helper = try fakeHelper("""
+        #!/bin/sh
+        input=$(cat)
+        case "$input" in *'"operation":"start"'*) touch "$0.started" ;; esac
+        echo '{"version":1,"root":"/main","crew":"crew-test","supported":true,"roles":[],"actions":[],"warnings":[],"instances":[]}'
+        """, in: folder)
+        let marker = try CrewRuntime.executable(from: helper, in: folder).path + ".started"
+        let cancellation = ProcessCancellation()
+        cancellation.cancel()
+        do {
+            _ = try await backend.crew(.start, root: "/main", space: "s1", helper: helper, preview: "reviewed",
+                                       runtimeRoot: folder, cancellation: cancellation)
+            XCTFail("A cancelled start does not run")
+        } catch {
+            XCTAssertTrue(error is CancellationError)
+        }
+        XCTAssertFalse(FileManager.default.fileExists(atPath: marker))
+        XCTAssertNil(CoreStructure.decode(core.documents["wooloo"]?.value)?.crewSpaces["crew-test"], "No claim was made")
+    }
+
+    func testACrewKnowsItsOwningSpaceAndNamesItInTheRefusal() async throws {
+        let core = FakeCore()
+        core.terminals = ["t1", "t2", "t3", "t4"].map { terminal($0) }
+        var structure = arranged
+        try structure.claimCrew("crew-x", in: "s2", terminals: [])
+        core.documents["wooloo"] = (structure.encoded(over: nil), 1)
+        let backend = CoreSessionBackend(target: .local(hc: "/selected/hc", session: "second"),
+                                         layoutStore: { .wooloo }, makeTransport: { _ in core.connect() })
+        _ = try backend.connection()
+        defer { backend.disconnect() }
+        let owner = try await backend.crewOwner(of: "crew-x")
+        XCTAssertEqual(owner, "s2")
+        let none = try await backend.crewOwner(of: "crew-y")
+        XCTAssertNil(none)
+        do {
+            try structure.claimCrew("crew-x", in: "s1", terminals: [])
+            XCTFail("Another Space cannot claim it")
+        } catch {
+            XCTAssertEqual(error.localizedDescription, "This crew runs in Space “docs”. Start it from there.")
+        }
+        var unnamed = structure
+        unnamed.spaces[1].name = ""
+        unnamed.spaces[1].folder = "/src/handbook"
+        XCTAssertEqual(unnamed.label(ofSpace: "s2"), "handbook", "Its folder names it when it has no name")
+        unnamed.spaces[1].folder = nil
+        XCTAssertEqual(unnamed.label(ofSpace: "s2"), "another Space")
+        XCTAssertEqual(unnamed.label(ofSpace: "gone"), "another Space")
+    }
+
+    func testARoleThatKeepsItsSpaceSaysWhyBeforeADropOnUnfiled() {
+        func role(_ address: String, _ labels: [String: String]) -> CoreTerminal {
+            CoreTerminal(address: address, labels: ["crew.core": "i", HerdrAppStructure.spaceLabel: "sp1"].merging(labels) { $1 })
+        }
+        let codex = role("t1", ["crew.project": "p", "crew.kind": "codex"])
+        let older = role("t2", ["herdr.space": "legacy"])
+        let claude = role("t3", ["crew.project": "p2", "crew.kind": "claude"])
+        let unplaced = role("t4", ["crew.project": "p", "crew.kind": "codex", HerdrAppStructure.spaceLabel: ""])
+        let reasons = CoreSessionBackend.unfileRefusals([codex, older, claude, unplaced])
+        XCTAssertEqual(reasons["t1"], CoreLayoutRefusal.codexRole.errorDescription)
+        XCTAssertEqual(reasons["t2"], CoreLayoutRefusal.olderCrewRole.errorDescription)
+        XCTAssertNil(reasons["t3"], "A Claude role of a current crew can go to Unfiled")
+        XCTAssertNil(reasons["t4"], "With no Space label there is nothing for the app to take back")
+        XCTAssertTrue(reasons["t1"]?.contains("another Space") == true, "It says what to do")
+        let structure = CoreStructure(spaces: [
+            .init(id: "s1", name: "api", folder: nil, tabs: [.init(id: "a", name: nil, root: .terminal("t1")),
+                                                              .init(id: "b", name: nil, root: .terminal("t3"))]),
+        ])
+        let terminals = [codex, claude]
+        let shared = CoreSessionBackend.snapshot(of: structure, terminals: terminals, core: nil, shared: true)
+        XCTAssertEqual(shared.tabs.map(\.unfileRefusal), [CoreLayoutRefusal.codexRole.errorDescription, nil])
+        let own = CoreSessionBackend.snapshot(of: structure, terminals: terminals, core: nil, shared: false)
+        XCTAssertEqual(own.tabs.map(\.unfileRefusal), [nil, nil], "Only the shared layout is taken back by the app")
+        let session = shared.session(backend: BackendID.core(coreID: "c", session: "default"))
+        XCTAssertEqual(session.tabs.map(\.unfileRefusal), [CoreLayoutRefusal.codexRole.errorDescription, nil])
+    }
+
     func testCrewTerminalsAreLabelledOnlyWithSpacesTheAppHas() {
         func backend(_ store: CoreLayoutStore) -> CoreSessionBackend {
             CoreSessionBackend(target: .local(hc: "/unused", session: "isolated"), layoutStore: { store })

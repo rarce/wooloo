@@ -27,7 +27,6 @@ struct WorkspaceBrowserView: View {
     var commandTarget: ExplorerCommandTarget?
     /// Used only to mark worktrees that already have a Space; never determines file location.
     var spaces: [WoolooSpace] = []
-    var crewStatus: CrewStatusPanel?
     @State private var commandToken = UUID()
 
     /// Not private so snapshot tests can open folders and select a row before it appears.
@@ -53,37 +52,24 @@ struct WorkspaceBrowserView: View {
     /// Where the rows start in the tree's content, below the root and its hints.
     @State private var rowsOffset: CGFloat = 0
 
-    private var explorerWithCrew: some View {
-        GeometryReader { geometry in
-            VStack(spacing: 0) {
-                explorer.frame(maxHeight: .infinity)
-                if let crewStatus {
-                    Divider()
-                    crewStatus.environment(\.crewStatusHeight, geometry.size.height - 150)
-                        .simultaneousGesture(TapGesture().onEnded { treeFocused = false })
-                }
-            }
-        }
-    }
-
     var body: some View {
         Group {
             // A collapsed GitHub panel, or one that does not apply to this Space, leaves the
             // available height to Explorer.
             if !githubApplies {
                 VStack(spacing: 0) {
-                    explorerWithCrew.frame(maxHeight: .infinity)
+                    explorer.frame(maxHeight: .infinity)
                     github.frame(height: 0).clipped().hidden().accessibilityHidden(true)
                 }
             } else if githubFolded {
                 VStack(spacing: 0) {
-                    explorerWithCrew.frame(maxHeight: .infinity)
+                    explorer.frame(maxHeight: .infinity)
                     Divider()
                     github
                 }
             } else {
                 VSplitView {
-                    explorerWithCrew
+                    explorer
                         .frame(minHeight: 190)
                     github
                         .frame(minHeight: 160)

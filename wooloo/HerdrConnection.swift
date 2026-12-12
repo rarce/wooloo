@@ -1532,6 +1532,9 @@ final class HerdrStore: ObservableObject {
     func tabSpaceMoveRefusal(_ tabID: String, to workspaceID: String?) -> String? {
         guard isConnected, !spaceMoveInFlight, let session else { return "Wait for the Space connection or move to finish." }
         if let reason = session.tabSpaceMoveRefusal(tabID, to: workspaceID) { return reason }
+        // The write would refuse it after the drop: say so before.
+        if workspaceID == CoreStructure.unfiledID, backendKind == .core,
+           let reason = session.tabs.first(where: { $0.id == tabID })?.unfileRefusal { return reason }
         if let tab = session.tabs.first(where: { $0.id == tabID }), session.tabs(in: tab.spaceID).count == 1,
            WorkspaceSessionRegistry.shared.hasDocuments(in: session.spaceKey(tab.spaceID)) {
             return "Leave another terminal tab in the source Space, or close its document tabs in every window first."

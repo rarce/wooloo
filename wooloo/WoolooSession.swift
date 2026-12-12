@@ -134,6 +134,8 @@ struct WoolooTab: Hashable, Identifiable, Sendable {
     let label: String
     let state: AgentState?
     var automaticName = false
+    /// Why the tab cannot go to Unfiled, when the backend knows: a role in it keeps its Space.
+    var unfileRefusal: String?
 }
 
 struct WoolooPane: Hashable, Identifiable, Sendable {

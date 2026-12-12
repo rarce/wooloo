@@ -306,6 +306,14 @@ struct CoreStructure: Equatable, Sendable {
         return worktrees.filter { ids.contains($0.key) }
     }
 
+    /// What a message calls a Space: its stored name, else its folder's name, else "another Space".
+    func label(ofSpace id: String) -> String {
+        guard let space = spaces.first(where: { $0.id == id }) else { return "another Space" }
+        if !space.name.isEmpty { return space.name }
+        if let folder = space.folder, !folder.isEmpty { return (folder as NSString).lastPathComponent }
+        return "another Space"
+    }
+
     /// Claim once under document CAS. Only untouched, automatically generated tabs, in Unfiled
     /// or in the Space adopted under the crew's own id, are candidates for transfer. Existing splits, renamed tabs and user moves win.
     mutating func claimCrew(_ crew: String, in space: String, terminals: [CoreTerminal]) throws {
@@ -313,7 +321,9 @@ struct CoreStructure: Equatable, Sendable {
             throw WorkspaceFileError.message("The selected Space has closed.")
         }
         if let owner = crewSpaces[crew] {
-            guard owner == space else { throw WorkspaceFileError.message("This crew belongs to Space " + owner + ".") }
+            guard owner == space else {
+                throw WorkspaceFileError.message("This crew runs in Space “\(label(ofSpace: owner))”. Start it from there.")
+            }
             return
         }
         crewSpaces[crew] = space
@@ -541,6 +551,11 @@ struct CoreLayoutRefusal: LocalizedError, Equatable {
         errorDescription: "wooloo can’t make this change without losing part of the Herdr app’s layout.")
     static let crewRole = CoreLayoutRefusal(
         errorDescription: "This Crew role keeps its Space, so it can’t go to Unfiled.")
+    /// The same refusal, said before the drop, with the reason and what to do instead.
+    static let codexRole = CoreLayoutRefusal(
+        errorDescription: "A Codex role keeps its Space, because its hooks depend on it, so it can’t go to Unfiled. Drop it on another Space.")
+    static let olderCrewRole = CoreLayoutRefusal(
+        errorDescription: "This crew started before wooloo labelled its roles by crew, so it can’t go to Unfiled. Drop it on another Space, or close the crew’s terminals and start it again.")
     static let notClosable = CoreLayoutRefusal(
         errorDescription: "The Herdr app marks this pane as one that can’t be closed.")
 }
