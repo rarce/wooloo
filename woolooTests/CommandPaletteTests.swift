@@ -70,8 +70,44 @@ final class CommandPaletteTests: XCTestCase {
         XCTAssertFalse(up.isAvailable(offline))
     }
 
+    func testTheCrewCommandsNeedACrewSpaceAndAddNoShortcut() {
+        let items = ["manage_crew", "crew_board", "bring_crew_up"].compactMap(WoolooCommandItem.named)
+        XCTAssertEqual(items.map(\.title), ["Manage Crew…", "Crew Board…", "Bring Crew Up…"])
+        XCTAssertEqual(Set(items.map(\.category)), ["Crew"])
+        XCTAssertEqual(HerdrCommand(action: "manage_crew"), .crew(.manage))
+        XCTAssertEqual(HerdrCommand(action: "crew_board"), .crew(.board))
+        XCTAssertEqual(HerdrCommand(action: "bring_crew_up"), .crew(.bringUp))
+        for item in items {
+            XCTAssertNil(item.shortcut, "\(item.action) adds no global shortcut")
+            XCTAssertFalse(item.isAvailable(everything), "\(item.action): no crew Space")
+            var crew = everything
+            crew.hasCrew = true
+            XCTAssertTrue(item.isAvailable(crew), item.action)
+            crew.layoutLocked = true
+            // Bring Crew Up opens a tab, which a layout wooloo can't read refuses; the sheets don't.
+            XCTAssertEqual(item.isAvailable(crew), item.action != "bring_crew_up", "\(item.action) on a locked layout")
+            crew.isConnected = false
+            XCTAssertFalse(item.isAvailable(crew), "\(item.action): disconnected")
+        }
+    }
+
+    func testTheCrewCommandsWaitForAnOpenCrewSheet() {
+        func offers(applies: Bool = true, space: Bool = true, crew: Bool = false, board: Bool = false) -> Bool {
+            CrewCommandGate.offers(applies: applies, hasCrewSpace: space, crewSheetOpen: crew, boardSheetOpen: board)
+        }
+        XCTAssertTrue(offers())
+        XCTAssertFalse(offers(applies: false), "Not a local herdr-core connection")
+        XCTAssertFalse(offers(space: false), "No crew Space")
+        XCTAssertFalse(offers(crew: true), "A second sheet would queue behind the crew sheet")
+        XCTAssertFalse(offers(board: true), "A second sheet would queue behind the board")
+        var availability = everything
+        availability.hasCrew = offers(crew: true)
+        XCTAssertFalse(WoolooCommandItem.named("crew_board")!.isAvailable(availability))
+    }
+
     func testALockedLayoutTurnsOffEveryChangeToSpacesAndTabs() {
         var locked = everything
+        locked.hasCrew = true
         locked.canMoveSpaceUp = true
         locked.canMoveSpaceDown = true
         locked.tabCount = 3

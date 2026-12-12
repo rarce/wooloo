@@ -596,9 +596,90 @@ final class ContentPanelsTests: XCTestCase {
     func testCrewRosterActions() {
         XCTAssertEqual(CrewRosterAction.actions(exists: false, supported: true).map(\.title), ["Set Up Crew…"])
         XCTAssertEqual(CrewRosterAction.actions(exists: true, supported: true).map(\.title),
-                       ["Manage Crew…", "Start Crew…", "Open Crew Board…"])
+                       ["Manage Crew…", "Start Crew…", "Crew Board…", "Bring Crew Up…"])
         XCTAssertEqual(CrewRosterAction.actions(exists: nil, supported: false).map(\.title),
-                       ["Manage Crew…", "Open Crew Board…"])
+                       ["Manage Crew…", "Crew Board…", "Bring Crew Up…"])
+    }
+
+    // MARK: Behaviour of the sheet
+
+    private func makeDraft(_ names: [String]) throws -> CrewDraft {
+        let roles = names.map { ["name": $0, "agent": "claude", "prompt": "p"] }
+        let payload: [String: Any] = [
+            "version": 1, "root": "/p", "crew": "p", "supported": true, "exists": true, "revision": "r",
+            "instances": [], "warnings": [], "roles": roles, "actions": [], "writer": names.first ?? ""]
+        return CrewDraft(reply: try JSONDecoder().decode(CrewReply.self, from: JSONSerialization.data(withJSONObject: payload)))
+    }
+
+    func testRoleNamesAreCheckedBeforeSaving() throws {
+        var draft = try makeDraft(["lead", "dev"])
+        XCTAssertNil(draft.saveBlocker)
+        XCTAssertNil(draft.nameProblem(for: draft.roles[0].id))
+        draft.roles[1].name = "  "
+        XCTAssertEqual(draft.nameProblem(for: draft.roles[1].id), "Give this role a name.")
+        XCTAssertNil(draft.nameProblem(for: draft.roles[0].id), "Only the role that has the problem")
+        XCTAssertEqual(draft.saveBlocker, "Name every role to save the crew.")
+        draft.roles[1].name = "Lead "
+        XCTAssertEqual(draft.nameProblem(for: draft.roles[1].id), "Another role is already called “Lead”.",
+                       "Case and spaces don’t make a different role")
+        XCTAssertEqual(draft.nameProblem(for: draft.roles[0].id), "Another role is already called “lead”.")
+        XCTAssertEqual(draft.saveBlocker, "Two roles are called “Lead”: rename one to save the crew.")
+        draft.roles[1].name = "reviewer"
+        XCTAssertNil(draft.saveBlocker)
+        draft.roles = []
+        XCTAssertEqual(draft.saveBlocker, "Add a role to save the crew.")
+    }
+
+    func testRolesReorderByDragLikeTheListHandsThemOver() throws {
+        var draft = try makeDraft(["lead", "dev", "reviewer"])
+        let writer = draft.writer
+        draft.moveRoles(fromOffsets: IndexSet(integer: 2), toOffset: 0)
+        XCTAssertEqual(draft.roles.map(\.name), ["reviewer", "lead", "dev"])
+        draft.moveRoles(fromOffsets: IndexSet(integer: 0), toOffset: 3)
+        XCTAssertEqual(draft.roles.map(\.name), ["lead", "dev", "reviewer"])
+        XCTAssertEqual(draft.writer, writer, "The writer is the same role wherever it sits")
+    }
+
+    private func crew(supported: Bool, agents: [(String, String)], memory: String?) throws -> CrewReply {
+        var payload: [String: Any] = [
+            "version": 1, "root": "/p", "crew": "p", "supported": supported, "exists": true, "revision": "r",
+            "instances": [], "warnings": [], "roles": agents.map { ["name": $0.0, "agent": $0.1] }, "actions": []]
+        payload["memory"] = memory
+        return try JSONDecoder().decode(CrewReply.self, from: JSONSerialization.data(withJSONObject: payload))
+    }
+
+    func testAReadOnlyCrewSaysWhyAndWhatToDo() throws {
+        XCTAssertNil(try crew(supported: true, agents: [("lead", "claude")], memory: "JSON").readOnlyReason)
+        let codex = try XCTUnwrap(crew(supported: false, agents: [("lead", "claude"), ("dev", "codex")], memory: "JSON").readOnlyReason)
+        XCTAssertTrue(codex.contains("Codex roles (dev)"), codex)
+        XCTAssertFalse(codex.contains("Wiki memory"), codex)
+        XCTAssertTrue(codex.contains("Bring Up in Terminal…"), codex)
+        let wiki = try XCTUnwrap(crew(supported: false, agents: [("lead", "claude")], memory: "Wiki").readOnlyReason)
+        XCTAssertTrue(wiki.contains("Wiki memory"), wiki)
+        XCTAssertFalse(wiki.contains("roles ("), wiki)
+        let both = try XCTUnwrap(crew(supported: false, agents: [("dev", "codex")], memory: "Wiki").readOnlyReason)
+        XCTAssertTrue(both.contains("Codex roles (dev) and Wiki memory"), both)
+        let unknown = try XCTUnwrap(crew(supported: false, agents: [("lead", "claude")], memory: nil).readOnlyReason)
+        XCTAssertTrue(unknown.hasPrefix("wooloo can’t edit this crew."), unknown)
+    }
+
+    func testTerminalsAreNamedByRoleNotByAddress() throws {
+        XCTAssertEqual(CrewTerminalNames.openTitles(roles: ["dev"]), ["Open dev Terminal"])
+        XCTAssertEqual(CrewTerminalNames.openTitles(roles: ["dev", "lead", "dev"]),
+                       ["Open dev Terminal 1", "Open lead Terminal", "Open dev Terminal 2"])
+        let rows = CrewRoster.rows(roles: ["dev"], writer: nil,
+                                   terminals: [roleTerminal("t7", role: "dev", state: nil)], board: nil)
+        XCTAssertEqual(rows.first?.openTitles, ["Open dev Terminal"], "One terminal: one plain title, and the row itself opens it")
+        XCTAssertEqual(CrewRoster.address(of: "dev", terminals: [roleTerminal("t7", role: "dev", state: nil)]), "t7")
+        XCTAssertNil(CrewRoster.address(of: "lead", terminals: [roleTerminal("t7", role: "dev", state: nil)]))
+        XCTAssertEqual(CrewBoardWords.terminalLine(tab: "dev", state: "live"), "dev · live")
+        XCTAssertEqual(CrewBoardWords.terminalLine(tab: nil, state: "live"), "Terminal · live")
+    }
+
+    func testAnEmptyPlanSaysSo() throws {
+        XCTAssertNil(CrewPlanWords.summary([], roles: []))
+        XCTAssertEqual(CrewPlanWords.emptyPlan, "The plan lists no role actions.")
+        XCTAssertEqual(CrewPlanWords.idleNote(try plan([("lead", "running"), ("dev", "running")])), "Every role is already running.")
     }
 
     // MARK: The Crew tab's rows

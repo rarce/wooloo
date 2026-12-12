@@ -178,6 +178,8 @@ struct ContentCommandEffects {
     var beep: () -> Void = { NSSound.beep() }
     /// Opens the Spaces of the connection in front, if folded, as choosing a Space there would.
     var expandActiveConnection: @MainActor () -> Void = {}
+    /// Opens the selected Space's crew sheet, board or terminal, which `ContentView` owns.
+    var openCrew: @MainActor (CrewCommand) -> Void = { _ in }
     /// Says something to VoiceOver.
     var announce: @MainActor (String) -> Void = { AccessibilityNotification.Announcement($0).post() }
     /// Takes the keyboard from the window's terminal, returning that terminal. `ContentView`
@@ -204,6 +206,8 @@ struct ContentCommands {
     var effects = ContentCommandEffects()
     /// An action's Herdr key binding in Mac notation, shown in the command palette.
     var bindingLabel: (String) -> String? = { _ in nil }
+    /// The selected Space has a crew the Crew commands work on.
+    var hasCrew = false
 
     private func showTerminal() {
         documents.transition(targetContextID: herdr.contextID, targetSpace: herdr.selectedWorkspaceID,
@@ -233,7 +237,8 @@ struct ContentCommands {
                                          canMoveSpaceUp: herdr.selectedWorkspaceID.map { herdr.canMoveWorkspace($0, by: -1) } ?? false,
                                          canMoveSpaceDown: herdr.selectedWorkspaceID.map { herdr.canMoveWorkspace($0, by: 1) } ?? false,
                                          layoutLocked: herdr.layoutLocked,
-                                         hasFocusedDocument: focusedDocumentID != nil)
+                                         hasFocusedDocument: focusedDocumentID != nil,
+                                         hasCrew: hasCrew)
     }
 
     /// Every agent of this connection, whatever the sidebar's filters show: a request elsewhere
@@ -425,6 +430,12 @@ struct ContentCommands {
             if terminal != nil || !window.showsTerminalFind { window.terminalFindReturnFocus.view = terminal }
             window.showsTerminalFind = true
             if let field = window.terminalFindReturnFocus.field { field.window?.makeFirstResponder(field) }
+        case .crew(let command):
+            guard herdr.isConnected, hasCrew else {
+                effects.beep()
+                return
+            }
+            effects.openCrew(command)
         case .copyPaneDirectory, .revealPaneDirectory:
             guard let cwd = herdr.selectedPanes.first(where: { $0.id == herdr.selectedPaneID })?.cwd else { return }
             if command == .copyPaneDirectory { effects.copy(cwd) } else { effects.reveal(cwd) }

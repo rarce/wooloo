@@ -506,6 +506,24 @@ final class HerdrStoreTests: XCTestCase {
         XCTAssertFalse(commands.availability.canMoveSpaceDown)
     }
 
+    func testTheCrewCommandsOpenWhatContentViewOwnsOnlyForACrewSpace() async {
+        await connect()
+        final class Heard { var opened: [CrewCommand] = []; var beeps = 0 }
+        let heard = Heard()
+        var commands = ContentCommands(window: ContentWindowModel(), herdr: store, documents: WorkspaceDocumentStore(),
+                                       search: WorkspaceSearchModel(), explorerLocation: nil)
+        commands.effects.openCrew = { heard.opened.append($0) }
+        commands.effects.beep = { heard.beeps += 1 }
+        XCTAssertFalse(commands.availability.hasCrew)
+        commands.perform("manage_crew")
+        XCTAssertEqual(heard.opened, [])
+        XCTAssertEqual(heard.beeps, 1, "No crew Space: refused out loud")
+        commands.hasCrew = true
+        XCTAssertTrue(commands.availability.hasCrew)
+        for action in ["manage_crew", "crew_board", "bring_crew_up"] { commands.perform(action) }
+        XCTAssertEqual(heard.opened, [.manage, .board, .bringUp])
+    }
+
     func testSpaceReorderFailureRefreshesAndReportsError() async {
         addDestinationSpace()
         state.update { $0.rejectSpaceMove = true }

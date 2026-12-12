@@ -33,6 +33,8 @@ struct WoolooCommandAvailability: Equatable {
     var layoutLocked = false
     /// A document or Search tab has the main panel, which Close Tab closes rather than a terminal tab.
     var hasFocusedDocument = false
+    /// The selected Space is a local herdr-core Space with a folder, which Crew works on.
+    var hasCrew = false
 }
 
 /// Actions of the open file's editor that the command palette offers. The document view runs
@@ -216,13 +218,17 @@ struct WoolooCommandItem: Identifiable, Equatable {
         case finishedAgent
         /// The selected Space can shift one place up or down.
         case canMoveSpaceUp, canMoveSpaceDown
+        /// The selected Space has a crew to manage, show or bring up.
+        case crew
     }
 
     /// What changes the Space and tab layout, so a locked herdr-core layout turns it off. Closing
     /// a pane and renaming an agent are not here: they keep working.
     static let changesLayout: Set<String> = [
         "new_workspace", "new_tab", "rename_workspace", "close_workspace", "rename_tab", "close_tab",
-        "split_vertical", "split_horizontal", "move_workspace_up", "move_workspace_down"
+        "split_vertical", "split_horizontal", "move_workspace_up", "move_workspace_down",
+        // Bring Crew Up creates a tab; Manage Crew and Crew Board only open sheets.
+        "bring_crew_up"
     ]
 
     let action: String
@@ -266,6 +272,7 @@ struct WoolooCommandItem: Identifiable, Equatable {
         case .finishedAgent: return availability.isConnected && availability.hasFinishedAgent
         case .canMoveSpaceUp: return availability.isConnected && availability.canMoveSpaceUp
         case .canMoveSpaceDown: return availability.isConnected && availability.canMoveSpaceDown
+        case .crew: return availability.isConnected && availability.hasCrew
         }
     }
 
@@ -331,6 +338,10 @@ struct WoolooCommandItem: Identifiable, Equatable {
               requires: .canMoveSpaceUp),
         .init("move_workspace_down", "Space", "Move Space Down",
               KeyboardShortcut(.downArrow, modifiers: [.control, .option, .command]), requires: .canMoveSpaceDown),
+        // No keys: Crew adds no global shortcuts.
+        .init("manage_crew", "Crew", "Manage Crew…", requires: .crew),
+        .init("crew_board", "Crew", "Crew Board…", requires: .crew),
+        .init("bring_crew_up", "Crew", "Bring Crew Up…", requires: .crew),
         .init("previous_tab", "Space", "Previous Tab", KeyboardShortcut("[", modifiers: [.command, .shift]),
               requires: .tabs(2)),
         .init("next_tab", "Space", "Next Tab", KeyboardShortcut("]", modifiers: [.command, .shift]), requires: .tabs(2)),
