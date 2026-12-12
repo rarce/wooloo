@@ -2,6 +2,7 @@ import AppKit
 import CodeEditLanguages
 import CodeEditSourceEditor
 import SwiftUI
+import UniformTypeIdentifiers
 
 struct HerdrSettingsView: View {
     @Environment(\.woolooTypography) private var typography
@@ -119,9 +120,6 @@ struct HerdrSettingsView: View {
             }
             return lastHostPage ?? .terminal
         }
-
-        /// Whether the page edits the Herdr host's file, which has unsaved edits to show.
-        func marksUnsaved(hostHasChanges: Bool) -> Bool { savesExplicitly && hostHasChanges }
 
         /// Whether the page edits a config.toml, which it shows nothing of until it is read.
         var needsFile: Bool { self != .core && self != .remoteAccess }
@@ -528,7 +526,7 @@ struct HerdrSettingsView: View {
             ForEach(items) { item in
                 let isAvailable = item.isAvailable(on: category, hostBusy: hostModel.isBusy,
                                                    authorizing: authorizingMobile)
-                HerdrSettingsSidebarRow(item: item, unsaved: item.marksUnsaved(hostHasChanges: marksUnsaved))
+                HerdrSettingsSidebarRow(item: item)
                     .tag(item)
                     .disabled(!isAvailable)
                     .selectionDisabled(!isAvailable)
@@ -647,7 +645,8 @@ struct HerdrSettingsView: View {
                             confirmsDiscard = true
                         }
                         .disabled(model.isBusy)
-                    } else {
+                    } else if loadFailure == nil {
+                        // A failed read has Retry in the top area, for the same load.
                         Button("Reload File") { model.load() }
                             .disabled(model.isBusy)
                     }
@@ -1568,6 +1567,17 @@ private struct HerdrNumberField: View {
     }
 }
 
+/// A local event monitor that can be removed from the closure it runs, and again later.
+private final class OneShotMonitor: @unchecked Sendable {
+    var token: Any?
+
+    func remove() {
+        guard let token else { return }
+        NSEvent.removeMonitor(token)
+        self.token = nil
+    }
+}
+
 /// Listens for the keys of the one binding being recorded.
 @MainActor
 final class HerdrShortcutRecorder: ObservableObject {
@@ -1580,10 +1590,15 @@ final class HerdrShortcutRecorder: ObservableObject {
     var announce: @MainActor (String) -> Void = { AccessibilityNotification.Announcement($0).post() }
     private var recording: HerdrShortcutRecording?
     private var recorded: ((String) -> Void)?
-    private var monitor: Any?
+    nonisolated(unsafe) private var monitor: Any?
     /// The field a click just ended, until that click is over: the click may be on its own button.
     private var clickStopped: String?
-    private var releaseMonitor: Any?
+    nonisolated(unsafe) private var releaseMonitor: OneShotMonitor?
+
+    deinit {
+        if let monitor { NSEvent.removeMonitor(monitor) }
+        releaseMonitor?.remove()
+    }
 
     func isRecording(_ target: String) -> Bool { self.target == target }
 
@@ -1621,15 +1636,21 @@ final class HerdrShortcutRecorder: ObservableObject {
     func stopForClick() {
         clickStopped = target
         stop()
-        releaseMonitor = NSEvent.addLocalMonitorForEvents(matching: .leftMouseUp) { [weak self] event in
+        releaseMonitor?.remove()
+        // The monitor removes itself at the mouse-up, with no need for `self`: a click that also
+        // closes Settings must not leave it installed.
+        let monitor = OneShotMonitor()
+        monitor.token = NSEvent.addLocalMonitorForEvents(matching: .leftMouseUp) { [weak self, monitor] event in
+            monitor.remove()
             Task { @MainActor in self?.forgetClick() }
             return event
         }
+        releaseMonitor = monitor
     }
 
     func forgetClick() {
         clickStopped = nil
-        if let releaseMonitor { NSEvent.removeMonitor(releaseMonitor) }
+        releaseMonitor?.remove()
         releaseMonitor = nil
     }
 
@@ -1659,8 +1680,6 @@ final class HerdrShortcutRecorder: ObservableObject {
 
 private struct HerdrSettingsSidebarRow: View {
     let item: HerdrSettingsView.Category
-    /// The page has edits not yet saved.
-    var unsaved = false
 
     @Environment(\.woolooTheme) private var theme
     @Environment(\.woolooTypography) private var typography
@@ -1668,14 +1687,7 @@ private struct HerdrSettingsSidebarRow: View {
     @Environment(\.isEnabled) private var isEnabled
 
     var body: some View {
-        HStack(spacing: 6) {
-            Label(item.rawValue, systemImage: item.icon)
-            if unsaved {
-                Spacer(minLength: 0)
-                Circle().fill(theme.warning).frame(width: 5, height: 5)
-                    .accessibilityLabel("Unsaved changes")
-            }
-        }
+        Label(item.rawValue, systemImage: item.icon)
             .font(.system(size: typography.body))
             // White over the selection's fill, as the system draws it; dim text would not read there.
             .foregroundStyle(prominence == .increased ? Color.white : isEnabled ? theme.text : theme.dimText)

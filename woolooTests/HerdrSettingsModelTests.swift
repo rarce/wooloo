@@ -685,19 +685,14 @@ final class HerdrSettingsModelTests: XCTestCase {
         XCTAssertFalse(unreadable.canEditConfig)
     }
 
-    func testOnlyTheHostPagesMarkUnsavedChangesAndOnlyFilePagesNeedTheFile() {
+    func testOnlyFilePagesNeedTheFileAndUnsavedEditsAreFileWide() {
         typealias Category = HerdrSettingsView.Category
-        for category in Category.allCases {
-            XCTAssertEqual(category.marksUnsaved(hostHasChanges: true), category.savesExplicitly, "\(category)")
-            XCTAssertFalse(category.marksUnsaved(hostHasChanges: false), "\(category)")
-        }
         XCTAssertEqual(Set(Category.allCases.filter(\.needsFile)),
                        Set(Category.allCases).subtracting([.core, .remoteAccess]))
-        // The mark follows the host model's edits.
+        // The Herdr group's dot follows the host model's edits, which are the whole file's.
         XCTAssertFalse(model.hasChanges)
         model.setString("/bin/fish", "terminal", "default_shell", default: "")
         XCTAssertTrue(model.hasChanges)
-        XCTAssertTrue(Category.terminal.marksUnsaved(hostHasChanges: model.hasChanges))
     }
 
     func testTheRecordButtonStartsAndStopsRecordingAndAnnouncesIt() {

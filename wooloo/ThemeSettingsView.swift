@@ -9,6 +9,8 @@ struct ThemeSettingsView: View {
     @Binding var autoSwitch: Bool
     @Binding var lightName: String
     @Binding var darkName: String
+    /// The card whose button has the keyboard.
+    @FocusState private var focusedTheme: String?
 
     private let columns = [GridItem(.adaptive(minimum: 230, maximum: 320), spacing: 14)]
 
@@ -92,10 +94,10 @@ struct ThemeSettingsView: View {
             LazyVGrid(columns: columns, alignment: .leading, spacing: 14) {
                 ForEach(themes) { theme in
                     Button { choose(theme) } label: {
-                        ThemeCard(theme: theme, isSelected: isSelected(theme))
+                        ThemeCard(theme: theme, isSelected: isSelected(theme), isFocused: focusedTheme == theme.id)
                     }
                     .buttonStyle(.plain)
-                    .focusable(interactions: .activate)
+                    .focused($focusedTheme, equals: theme.id)
                     // The card draws its own ring, which also shows on the selected card.
                     .focusEffectDisabled()
                     .help("Use \(theme.name) (\(theme.id))")
@@ -122,14 +124,14 @@ struct ThemeSettingsView: View {
 struct ThemeCard: View {
     let theme: WoolooTheme
     let isSelected: Bool
+    /// The card's button has the keyboard: it gets a ring outside the card.
+    var isFocused = false
 
     private func c(_ hex: UInt32, _ opacity: Double = 1) -> Color { WoolooTheme.color(hex, opacity: opacity) }
 
     @Environment(\.woolooTypography) private var typography
     @Environment(\.woolooTheme) private var interfaceTheme
     @State private var isHovered = false
-    /// Set while the card's button has the keyboard.
-    @Environment(\.isFocused) private var isFocused
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
