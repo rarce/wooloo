@@ -1346,6 +1346,53 @@ final class HerdrStoreCoreTests: XCTestCase {
                        "The window's return attaches each visible pane once: \(attaches().dropFirst(before).map(\.params))")
     }
 
+    /// The split's new pane is focused while the tree the presentation shows does not have it yet.
+    /// A compose on that old tree used to fall back to the first pane, and the focus stayed there.
+    /// Here the presentation's tree read is held until the store has selected the new pane, so the
+    /// read comes back after the selection asked for another: it is rejected, and the presentation
+    /// composes the old tree with the new pane focused.
+    func testASplitPanesFocusSurvivesATreeReadThatTheSelectionOvertakes() async throws {
+        await startTerminal()
+        let (presentation, _) = try XCTUnwrap(attachedServer())
+        let writesBefore = core.callsTo("doc.set").count
+        // How many of the presentation's replies were held, counted under the core's lock.
+        final class Held { var presentation = 0 }
+        let held = Held()
+        // From the moment the split is written: the presentation's read of the tree that has the
+        // new pane, and the store's read of the layout that selects it, both wait.
+        core.update { core in
+            core.holdReplyOnIf = { [unowned core] server, call in
+                guard call.method == "terminal.list", core.calls.filter({ $0.method == "doc.set" }).count > writesBefore
+                else { return false }
+                if server === presentation { held.presentation += 1 }
+                return true
+            }
+        }
+        store.splitPane("right")
+        await waitUntil("the presentation's tree read after the split is waiting for its reply") {
+            core.lock.withLock { held.presentation } > 0
+        }
+        // The store reads the layout and selects the new pane, which asks for another tree.
+        core.update { $0.holdReplyOnIf = nil }
+        for server in core.lock.withLock({ core.connections }) where server !== presentation { server.releaseReplies() }
+        await waitUntil("the store selects the split's new pane") { store.selectedPaneID == "t2" }
+        // The stale read returns now, is rejected for the newer selection, and the old tree is composed.
+        func lists() -> Int { core.lock.withLock { presentation.methods.filter { $0 == "terminal.list" }.count } }
+        let listsAtRelease = lists()
+        presentation.releaseReplies()
+        // The rejected read was counted when it was sent. The loop's next iteration reads again, so
+        // that call shows the rejection was handled, and with it the same iteration's drain() on
+        // the old tree. drain() composes only once the compose interval (16 ms) has passed since the
+        // last compose; the loop was blocked in the held read for far longer, so it has.
+        await waitUntil("the presentation read the tree again after the rejected read (terminal.list calls: \(listsAtRelease) at release)") {
+            lists() >= listsAtRelease + 1
+        }
+        await waitUntil("the surface shows both panes") { store.surface?.paneIDs == ["t1", "t2"] }
+        await waitUntil("the surface focuses the new pane (focused: \(String(describing: store.surface?.focusedPaneID)))") {
+            store.surface?.focusedPaneID == "t2"
+        }
+    }
+
     func testAllContinuityBreakEventsDiscardRetainedPaneFIFO() async throws {
         await startTerminal()
         let (server, _) = try XCTUnwrap(attachedServer())

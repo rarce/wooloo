@@ -30,6 +30,8 @@ final class FakeCore: @unchecked Sendable {
     /// Methods whose replies wait for `FakeCoreServer.releaseReplies()`, as from a slow core.
     var heldReplies: Set<String> = []
     var holdReplyIf: ((Call) -> Bool)?
+    /// Like `holdReplyIf`, for a reply on one connection only. Called under the core's lock.
+    var holdReplyOnIf: ((FakeCoreServer, Call) -> Bool)?
     /// Documents by name: the value (nil when deleted or never written) and its version.
     var documents: [String: (value: Any?, version: Int)] = [:]
     private(set) var connections: [FakeCoreServer] = []
@@ -287,7 +289,12 @@ final class FakeCoreServer: CoreTransport, @unchecked Sendable {
                 frame.append(CoreFrame(channel: channel, kind: .data, payload: chunk).encoded())
             }
         }
-        if core.heldReplies.contains(method) || core.holdReplyIf?(FakeCore.Call(method: method, params: params)) == true { withheld.append(frame) } else { enqueue(frame) }
+        let call = FakeCore.Call(method: method, params: params)
+        if core.heldReplies.contains(method) || core.holdReplyIf?(call) == true || core.holdReplyOnIf?(self, call) == true {
+            withheld.append(frame)
+        } else {
+            enqueue(frame)
+        }
     }
 
     private func encoded<Value: Encodable>(_ value: Value) throws -> Any {
