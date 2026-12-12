@@ -122,6 +122,8 @@ final class ViewSnapshotTests: XCTestCase {
         statusAttachment.name = "crew-status.png"
         statusAttachment.lifetime = .keepAlways
         add(statusAttachment)
+        try assertSnapshot(status, named: "crew-roster")
+        try skipIfRecorded()
     }
 
     func testCrewPreviewEntryPlansWithoutStarting() throws {
@@ -359,8 +361,10 @@ final class ViewSnapshotTests: XCTestCase {
         }
         for mode in DiffDisplayMode.allCases {
             UserDefaults.standard.set(mode.rawValue, forKey: DiffDisplayMode.storageKey)
-            try assertSnapshot(render(WorkspaceDiskComparisonView(store: store), size: NSSize(width: 1000, height: 420), settle: 3),
-                               named: "compare-disk-\(mode.rawValue.lowercased())")
+            var syntaxReady = false
+            let view = WorkspaceDiskComparisonView(store: store, onDetectedSyntax: { _ in syntaxReady = true })
+            let bitmap = render(view, size: NSSize(width: 1000, height: 420), settle: 3) { syntaxReady }
+            try assertSnapshot(bitmap, named: "compare-disk-\(mode.rawValue.lowercased())")
         }
         try skipIfRecorded()
     }
@@ -407,6 +411,21 @@ final class ViewSnapshotTests: XCTestCase {
             model.status != nil && model.repository != nil
         }
         try assertSnapshot(bitmap, named: "git-bar")
+        try skipIfRecorded()
+    }
+
+    func testGitBarLoadErrorAtMinimumWidth() throws {
+        let sandbox = try WorkspaceGitSandbox()
+        defer { sandbox.tearDown() }
+        let repo = try sandbox.repository("repo")
+        try sandbox.write([".git/index": "invalid index"], in: "repo")
+        let model = WorkspaceGitBarModel()
+        let bar = WorkspaceGitBar(location: repo, reloadToken: 0, changes: nil, onChange: {},
+                                  onOpenWorktree: nil, onError: { XCTFail($0 + ": " + $1) }, model: model)
+        let bitmap = render(bar, size: NSSize(width: 200, height: 32), settle: 2) {
+            model.loadError != nil
+        }
+        try assertSnapshot(bitmap, named: "git-bar-load-error-narrow")
         try skipIfRecorded()
     }
 
