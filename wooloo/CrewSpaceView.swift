@@ -243,16 +243,6 @@ struct CrewSpaceView: View {
                 Spacer()
                 Button("Done") { discard(.close) }.keyboardShortcut(.cancelAction)
                 if connected && editable {
-                    // ⌘S is taken whenever this sheet can be edited: a missing or disabled shortcut
-                    // lets the key fall through to the menu's Save, which saves the document behind
-                    // the sheet. It saves when there is something to save, else it only beeps.
-                    Button("Save") {
-                        if offersSave, draft?.saveBlocker == nil { perform(.save) } else { NSSound.beep() }
-                    }
-                    .keyboardShortcut("s", modifiers: .command)
-                    .opacity(0)
-                    .frame(width: 0, height: 0)
-                    .accessibilityHidden(true)
                     if offersSave {
                         let blocker = draft?.saveBlocker
                         if let blocker {
@@ -308,6 +298,9 @@ struct CrewSpaceView: View {
         .frame(minWidth: 700, idealWidth: 700, maxWidth: .infinity,
                minHeight: 480, idealHeight: 480, maxHeight: .infinity)
         .disabled(busy)
+        // After `.disabled(busy)`, which would otherwise turn the key off while the sheet reads or
+        // saves, and outside the footer, which exists only when the crew can be edited.
+        .background { saveKey(saves: connected && editable && offersSave && draft?.saveBlocker == nil && !busy) }
         .interactiveDismissDisabled(dirty || busy)
         .task {
             await run(.inspect)
@@ -346,6 +339,8 @@ struct CrewSpaceView: View {
                         }
                     }
                 }.padding().frame(width: 640, height: 420).font(.system(size: typography.body)).disabled(busy)
+                    // A sheet of its own, so it takes ⌘S itself: it has nothing to save.
+                    .background { saveKey(saves: false) }
             }
         }
         .onChange(of: connected) { _, online in
@@ -544,6 +539,17 @@ struct CrewSpaceView: View {
             }
             message = CrewMessage(text: "Crew setup is open in a new terminal in this Space.")
         } catch { message = CrewMessage(text: error.localizedDescription, isError: true) }
+    }
+
+    /// ⌘S belongs to this sheet in every state: a missing or disabled shortcut lets the key fall
+    /// through to the menu's Save, which saves the document behind the sheet. It saves when there
+    /// is something to save, else it only beeps.
+    private func saveKey(saves: Bool) -> some View {
+        Button("Save") { if saves { perform(.save) } else { NSSound.beep() } }
+            .keyboardShortcut("s", modifiers: .command)
+            .opacity(0)
+            .frame(width: 0, height: 0)
+            .accessibilityHidden(true)
     }
 
     private func perform(_ operation: CrewOperation) { Task { await run(operation) } }

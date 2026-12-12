@@ -1316,10 +1316,10 @@ private struct DestinationContentView: View {
 
     private var canCreateTerminalTab: Bool { herdr.isConnected && herdr.selectedWorkspaceID != nil && !herdr.layoutLocked }
 
-    /// Why a tab or pane change is off while wooloo can't read the layout; empty otherwise.
     /// Why Bring Crew Up is off: it opens a terminal tab, which a locked herdr-core layout refuses.
     private var bringUpRefusal: String? { herdr.layoutLocked ? CoreLayoutRefusal.unreadable.errorDescription : nil }
 
+    /// Why a tab or pane change is off while wooloo can't read the layout; empty otherwise.
     private var layoutLockedHelp: String {
         herdr.layoutLocked ? CoreLayoutRefusal.unreadable.errorDescription ?? "" : ""
     }
