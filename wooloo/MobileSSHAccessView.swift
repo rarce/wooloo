@@ -82,7 +82,7 @@ struct MobileSSHAccessView: View {
                         TextField("Hostname reachable from the phone", text: $hostname,
                                   prompt: Text("Hostname reachable from the phone"))
                         TextField("SSH port", text: $port, prompt: Text("SSH port"))
-                            .frame(width: typography.scaled(90))
+                            .frame(width: typography.metric(90))
                     }
                     .labelsHidden()
                     .textFieldStyle(.roundedBorder)

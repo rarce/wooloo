@@ -302,8 +302,9 @@ struct HerdrSettingsView: View {
     /// Where the page's config.toml is: This Mac's for wooloo's pages, else the Herdr host's.
     private var fileSource: String { category.isLocal ? "this Mac" : remoteHost ?? "this Mac" }
 
-    /// Until the file is read, its pages have nothing true to show: not defaults they could not change.
-    private var showsFilePlaceholder: Bool { category.needsFile && model.fileState != .ready }
+    /// Until the Herdr host's file is read, its pages have nothing true to show: not defaults they
+    /// could not change. This Mac's pages also hold settings of the app, so they always show.
+    private var showsFilePlaceholder: Bool { !category.isLocal && category.needsFile && model.fileState != .ready }
 
     private var filePlaceholder: some View {
         VStack(spacing: 10) {
@@ -597,7 +598,7 @@ struct HerdrSettingsView: View {
         .font(.system(size: typography.secondary))
         .foregroundStyle(theme.text)
         .fixedSize(horizontal: false, vertical: true)
-        .frame(width: typography.scaled(300), alignment: .leading)
+        .frame(width: typography.metric(300), alignment: .leading)
         .padding(12)
         .background(theme.contentBackground)
     }
