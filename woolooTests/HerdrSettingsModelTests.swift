@@ -649,6 +649,78 @@ final class HerdrSettingsModelTests: XCTestCase {
         XCTAssertEqual(followed(false, "rose-pine", "catppuccin-latte", "catppuccin"), "catppuccin-latte")
     }
 
+    func testAnAppearanceFollowingMacOSNamesTheThemeItResolvesTo() {
+        func label(_ dark: Bool, _ name: String, _ light: String = "", _ darkName: String = "") -> String {
+            ThemeSettingsView.automaticLabel(dark: dark, name: name, lightName: light, darkName: darkName)
+        }
+        let rosePine = WoolooTheme.named("rose-pine")!.name
+        let dawn = WoolooTheme.named("rose-pine-dawn")!.name
+        XCTAssertEqual(label(true, "rose-pine"), "Automatic (\(rosePine))")
+        XCTAssertEqual(label(false, "rose-pine"), "Automatic (\(dawn))", "its light sibling")
+        XCTAssertEqual(label(false, "rose-pine", "catppuccin-latte"), "Automatic (\(WoolooTheme.named("catppuccin-latte")!.name))")
+    }
+
+    func testAChosenSoundIsWrittenRelativeToConfigTomlWhenInsideItsFolder() {
+        let configPath = "/Users/me/.config/herdr/config.toml"
+        XCTAssertEqual(HerdrChosenPath.sound("/Users/me/.config/herdr/sounds/done.mp3", configPath: configPath),
+                       "sounds/done.mp3")
+        XCTAssertEqual(HerdrChosenPath.sound("/Users/me/.config/herdr/done.mp3", configPath: configPath), "done.mp3")
+        XCTAssertEqual(HerdrChosenPath.sound("/Users/me/Music/done.mp3", configPath: configPath), "/Users/me/Music/done.mp3",
+                       "outside the folder stays absolute")
+        XCTAssertEqual(HerdrChosenPath.sound("/Users/me/.config/herdr-other/a.mp3", configPath: configPath),
+                       "/Users/me/.config/herdr-other/a.mp3", "a sibling folder with the same prefix is outside")
+        XCTAssertEqual(HerdrChosenPath.sound("/a.mp3", configPath: ""), "/a.mp3", "no config path: as chosen")
+    }
+
+    func testTheFileStateSaysReadingReadyOrWhyNot() async throws {
+        XCTAssertEqual(model.fileState, .ready, "setUp loaded the file")
+        // A folder where the file should be cannot be read.
+        let unreadable = HerdrSettingsModel(destination: HerdrSettingsDestination(
+            socketPath: socket, session: "work", localURL: URL(fileURLWithPath: config.directory)))
+        XCTAssertEqual(unreadable.fileState, .reading, "before it is read")
+        unreadable.load()
+        guard case .failed(let reason) = unreadable.fileState else { return XCTFail("\(unreadable.fileState)") }
+        XCTAssertFalse(reason.isEmpty)
+        XCTAssertEqual(unreadable.message, reason)
+        XCTAssertFalse(unreadable.canEditConfig)
+    }
+
+    func testOnlyTheHostPagesMarkUnsavedChangesAndOnlyFilePagesNeedTheFile() {
+        typealias Category = HerdrSettingsView.Category
+        for category in Category.allCases {
+            XCTAssertEqual(category.marksUnsaved(hostHasChanges: true), category.savesExplicitly, "\(category)")
+            XCTAssertFalse(category.marksUnsaved(hostHasChanges: false), "\(category)")
+        }
+        XCTAssertEqual(Set(Category.allCases.filter(\.needsFile)),
+                       Set(Category.allCases).subtracting([.core, .remoteAccess]))
+        // The mark follows the host model's edits.
+        XCTAssertFalse(model.hasChanges)
+        model.setString("/bin/fish", "terminal", "default_shell", default: "")
+        XCTAssertTrue(model.hasChanges)
+        XCTAssertTrue(Category.terminal.marksUnsaved(hostHasChanges: model.hasChanges))
+    }
+
+    func testTheRecordButtonStartsAndStopsRecordingAndAnnouncesIt() {
+        let recorder = HerdrShortcutRecorder()
+        var announced: [String] = []
+        recorder.announce = { announced.append($0) }
+        let recording = HerdrShortcutRecording(action: "new_tab", prefix: "ctrl+a")
+        XCTAssertFalse(recorder.isRecording("keys.new_tab"))
+        recorder.toggle("keys.new_tab", recording: recording, recorded: { _ in })
+        XCTAssertTrue(recorder.isRecording("keys.new_tab"))
+        XCTAssertFalse(recorder.isRecording("keys.close_tab"))
+        XCTAssertEqual(announced, ["Recording. Press the keys. Esc cancels."])
+        // Another field's button moves the recording there.
+        recorder.toggle("keys.close_tab", recording: recording, recorded: { _ in })
+        XCTAssertTrue(recorder.isRecording("keys.close_tab"))
+        XCTAssertFalse(recorder.isRecording("keys.new_tab"))
+        // The same button again stops it.
+        recorder.toggle("keys.close_tab", recording: recording, recorded: { _ in })
+        XCTAssertNil(recorder.target)
+        XCTAssertFalse(recorder.isRecording("keys.close_tab"))
+        recorder.stop()
+    }
+
     // MARK: Concurrent saves and leftovers
 
     /// This Mac and Herdr host pages can write one file at once.

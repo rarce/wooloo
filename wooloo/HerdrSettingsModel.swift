@@ -103,13 +103,6 @@ enum HerdrChosenPath {
         let prefix = folder.hasSuffix("/") ? folder : folder + "/"
         return path.hasPrefix(prefix) ? String(path.dropFirst(prefix.count)) : path
     }
-
-    /// A folder: with "~" for the home folder, as the file's own examples write it.
-    static func folder(_ path: String, home: String = NSHomeDirectory()) -> String {
-        if path == home { return "~" }
-        let prefix = home.hasSuffix("/") ? home : home + "/"
-        return path.hasPrefix(prefix) ? "~/" + String(path.dropFirst(prefix.count)) : path
-    }
 }
 
 /// What the Save footer of a Herdr host page says.
