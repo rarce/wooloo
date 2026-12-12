@@ -319,11 +319,8 @@ struct CrewSpaceView: View {
                     } else {
                         groupHeading(skill.existing == nil ? "New skill" : "Changes to the installed skill")
                         ScrollView([.horizontal, .vertical]) {
-                            VStack(alignment: .leading, spacing: 0) {
-                                ForEach(Array(Self.skillDiffLines(skill).enumerated()), id: \.offset) { _, line in
-                                    Text(line.text).foregroundStyle(diffColor(line.kind))
-                                }
-                            }
+                            // One Text, so the whole diff selects and copies as one.
+                            Text(diffText(Self.skillDiffLines(skill)))
                             .font(.system(size: typography.caption, design: .monospaced))
                             .textSelection(.enabled)
                             .frame(maxWidth: .infinity, alignment: .leading)
@@ -374,12 +371,19 @@ struct CrewSpaceView: View {
         Text(title).font(.system(size: typography.emphasis, weight: .semibold))
     }
 
-    private func diffColor(_ kind: SkillDiffLine.Kind) -> Color {
-        switch kind {
-        case .added: theme.diffAdded
-        case .removed: theme.diffRemoved
-        case .unchanged: Color.primary
+    /// The diff's lines as coloured runs of one string: added, removed, and the rest as the text is.
+    private func diffText(_ lines: [SkillDiffLine]) -> AttributedString {
+        var result = AttributedString()
+        for (index, line) in lines.enumerated() {
+            var piece = AttributedString(line.text + (index < lines.count - 1 ? "\n" : ""))
+            switch line.kind {
+            case .added: piece.foregroundColor = theme.diffAdded
+            case .removed: piece.foregroundColor = theme.diffRemoved
+            case .unchanged: break
+            }
+            result += piece
         }
+        return result
     }
 
     struct SkillDiffLine: Equatable {

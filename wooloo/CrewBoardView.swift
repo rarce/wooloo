@@ -265,7 +265,7 @@ struct CrewBoardView: View {
                                 if owner.urgent.isEmpty && owner.beforeMain.isEmpty && owner.optional.isEmpty {
                                     Text("No pending decisions.").dimForeground()
                                 }
-                                items("Urgent", owner.urgent, color: theme.agentStateColor(.blocked))
+                                items("Urgent", owner.urgent, color: theme.errorText)
                                 if detailed {
                                     items("Before main", owner.beforeMain)
                                     items("Optional", owner.optional)

@@ -174,27 +174,55 @@ enum CrewBoardWords {
         let help: String?
     }
 
+    // The board body asks for a time per role and per entry, so the formatters are made once. Both
+    // classes are thread-safe to use; `cache` is only touched under `lock`.
+    private nonisolated(unsafe) static let plainParser: ISO8601DateFormatter = {
+        let formatter = ISO8601DateFormatter()
+        formatter.formatOptions = [.withInternetDateTime]
+        return formatter
+    }()
+    private nonisolated(unsafe) static let fractionalParser: ISO8601DateFormatter = {
+        let formatter = ISO8601DateFormatter()
+        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        return formatter
+    }()
+
+    private final class Formatters {
+        let relative = RelativeDateTimeFormatter()
+        let absolute = DateFormatter()
+        init(locale: Locale, timeZone: TimeZone) {
+            relative.locale = locale
+            relative.unitsStyle = .full
+            absolute.locale = locale
+            absolute.timeZone = timeZone
+            absolute.dateStyle = .medium
+            absolute.timeStyle = .medium
+        }
+    }
+    private nonisolated(unsafe) static var cache: [String: Formatters] = [:]
+    private static let lock = NSLock()
+
+    private static func formatters(locale: Locale, timeZone: TimeZone) -> Formatters {
+        let key = locale.identifier + "|" + timeZone.identifier
+        lock.lock()
+        defer { lock.unlock() }
+        if let cached = cache[key] { return cached }
+        let made = Formatters(locale: locale, timeZone: timeZone)
+        cache[key] = made
+        return made
+    }
+
     static func parse(_ raw: String) -> Date? {
         let value = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        let plain = ISO8601DateFormatter()
-        plain.formatOptions = [.withInternetDateTime]
-        let fractional = ISO8601DateFormatter()
-        fractional.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        return plain.date(from: value) ?? fractional.date(from: value)
+        return plainParser.date(from: value) ?? fractionalParser.date(from: value)
     }
 
     static func time(_ raw: String, now: Date = Date(), locale: Locale = .current,
                      timeZone: TimeZone = .current) -> Time {
         guard let date = parse(raw) else { return Time(text: raw, help: nil) }
-        let relative = RelativeDateTimeFormatter()
-        relative.locale = locale
-        relative.unitsStyle = .full
-        let absolute = DateFormatter()
-        absolute.locale = locale
-        absolute.timeZone = timeZone
-        absolute.dateStyle = .medium
-        absolute.timeStyle = .medium
-        return Time(text: relative.localizedString(for: date, relativeTo: now), help: absolute.string(from: date))
+        let formatters = formatters(locale: locale, timeZone: timeZone)
+        return Time(text: formatters.relative.localizedString(for: date, relativeTo: now),
+                    help: formatters.absolute.string(from: date))
     }
 
     /// "Updated by lead · 2 hours ago"; without a writer, "Updated · 2 hours ago".
