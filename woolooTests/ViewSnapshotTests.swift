@@ -412,6 +412,21 @@ final class ViewSnapshotTests: XCTestCase {
         try skipIfRecorded()
     }
 
+    func testGitBarLoadErrorAtMinimumWidth() throws {
+        let sandbox = try WorkspaceGitSandbox()
+        defer { sandbox.tearDown() }
+        let repo = try sandbox.repository("repo")
+        try sandbox.write([".git/index": "invalid index"], in: "repo")
+        let model = WorkspaceGitBarModel()
+        let bar = WorkspaceGitBar(location: repo, reloadToken: 0, changes: nil, onChange: {},
+                                  onOpenWorktree: nil, onError: { XCTFail($0 + ": " + $1) }, model: model)
+        let bitmap = render(bar, size: NSSize(width: 200, height: 32), settle: 2) {
+            model.loadError != nil
+        }
+        try assertSnapshot(bitmap, named: "git-bar-load-error-narrow")
+        try skipIfRecorded()
+    }
+
     func testDivergedGitBar() throws {
         let sandbox = try WorkspaceGitSandbox()
         defer { sandbox.tearDown() }

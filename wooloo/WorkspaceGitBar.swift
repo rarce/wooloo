@@ -88,10 +88,13 @@ struct WorkspaceGitBar: View {
             Image(systemName: "exclamationmark.triangle.fill")
                 .foregroundStyle(theme.warning)
                 .accessibilityHidden(true)
-            Text(message)
-                .lineLimit(1)
-                .help(error)
-                .accessibilityHint(error)
+            ViewThatFits(in: .horizontal) {
+                Text(message).fixedSize(horizontal: true, vertical: false)
+                Text("Git error").fixedSize(horizontal: true, vertical: false)
+            }
+            .help(error)
+            .accessibilityLabel(message)
+            .accessibilityHint(error)
             Spacer(minLength: 0)
             Button("Try Again") { model.retryLoad() }
                 .controlSize(.small)
