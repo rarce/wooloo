@@ -122,6 +122,8 @@ final class ViewSnapshotTests: XCTestCase {
         statusAttachment.name = "crew-status.png"
         statusAttachment.lifetime = .keepAlways
         add(statusAttachment)
+        try assertSnapshot(status, named: "crew-roster")
+        try skipIfRecorded()
     }
 
     func testCrewPreviewEntryPlansWithoutStarting() throws {
