@@ -1381,9 +1381,9 @@ final class HerdrStoreCoreTests: XCTestCase {
         let listsAtRelease = lists()
         presentation.releaseReplies()
         // The rejected read was counted when it was sent. The loop's next iteration reads again, so
-        // that call shows the rejection was handled: the same iteration's drain() has run on the old
-        // tree (when 16 ms had passed since the last compose, which the wait for the store's
-        // selection makes certain).
+        // that call shows the rejection was handled, and with it the same iteration's drain() on
+        // the old tree. drain() composes only once the compose interval (16 ms) has passed since the
+        // last compose; the loop was blocked in the held read for far longer, so it has.
         await waitUntil("the presentation read the tree again after the rejected read (terminal.list calls: \(listsAtRelease) at release)") {
             lists() >= listsAtRelease + 1
         }
