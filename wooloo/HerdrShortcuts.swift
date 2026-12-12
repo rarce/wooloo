@@ -75,6 +75,8 @@ enum HerdrCommand: Equatable {
     case nextWaitingAgent
     /// Opens the pane of the next agent that finished and has not been seen, wrapping around.
     case nextFinishedAgent
+    /// Manage the selected Space's crew, show its board, or bring it up in a terminal.
+    case crew(CrewCommand)
 
     /// Whether the command changes the Spaces, tabs or splits a herdr-core layout holds, which
     /// a layout wooloo can't read refuses. Closing a pane and renaming an agent are not here.
@@ -131,6 +133,9 @@ enum HerdrCommand: Equatable {
         case "find_in_terminal": self = .findInTerminal
         case "next_waiting_agent": self = .nextWaitingAgent
         case "next_finished_agent": self = .nextFinishedAgent
+        case "manage_crew": self = .crew(.manage)
+        case "crew_board": self = .crew(.board)
+        case "bring_crew_up": self = .crew(.bringUp)
         default:
             if let command = EditorCommand(rawValue: action) {
                 self = .editor(command)

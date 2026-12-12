@@ -70,6 +70,26 @@ final class CommandPaletteTests: XCTestCase {
         XCTAssertFalse(up.isAvailable(offline))
     }
 
+    func testTheCrewCommandsNeedACrewSpaceAndAddNoShortcut() {
+        let items = ["manage_crew", "crew_board", "bring_crew_up"].compactMap(WoolooCommandItem.named)
+        XCTAssertEqual(items.map(\.title), ["Manage Crew…", "Crew Board…", "Bring Crew Up…"])
+        XCTAssertEqual(Set(items.map(\.category)), ["Crew"])
+        XCTAssertEqual(HerdrCommand(action: "manage_crew"), .crew(.manage))
+        XCTAssertEqual(HerdrCommand(action: "crew_board"), .crew(.board))
+        XCTAssertEqual(HerdrCommand(action: "bring_crew_up"), .crew(.bringUp))
+        for item in items {
+            XCTAssertNil(item.shortcut, "\(item.action) adds no global shortcut")
+            XCTAssertFalse(item.isAvailable(everything), "\(item.action): no crew Space")
+            var crew = everything
+            crew.hasCrew = true
+            XCTAssertTrue(item.isAvailable(crew), item.action)
+            crew.layoutLocked = true
+            XCTAssertTrue(item.isAvailable(crew), "\(item.action): the crew's sheets don't change the layout")
+            crew.isConnected = false
+            XCTAssertFalse(item.isAvailable(crew), "\(item.action): disconnected")
+        }
+    }
+
     func testALockedLayoutTurnsOffEveryChangeToSpacesAndTabs() {
         var locked = everything
         locked.canMoveSpaceUp = true

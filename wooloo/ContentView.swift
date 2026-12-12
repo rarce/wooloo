@@ -74,6 +74,7 @@ private struct DestinationContentView: View {
     @State private var focusAfterShowingAgents: String?
     @State private var showCrew = false
     @State private var previewCrew = false
+    @State private var bringUpCrew = false
     @State private var initialRole: String?
     @StateObject private var crewBoard = CrewBoardModel()
     @StateObject private var crewStart = CrewStartModel()
@@ -335,7 +336,7 @@ private struct DestinationContentView: View {
     private var windowSheets: some View {
         windowBehavior
         .sheet(item: $crewSpace) { space in
-            CrewSpaceView(space: space, connected: liveCrew(space) != nil, previewOnOpen: previewCrew, initialRole: initialRole, request: { operation, draft, revision, preview in
+            CrewSpaceView(space: space, connected: liveCrew(space) != nil, previewOnOpen: previewCrew, bringUpOnOpen: bringUpCrew, initialRole: initialRole, request: { operation, draft, revision, preview in
                 guard let space = liveCrew(space) else { throw WorkspaceFileError.message("Reconnect to this Space to continue.") }
                 let helper = Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/herdr-crew")
                 return try await space.backend.crew(operation, root: space.root, space: space.id, helper: helper,
@@ -346,13 +347,14 @@ private struct DestinationContentView: View {
                 guard let live = liveCrew(space), let id = try? await live.backend.crewOwner(of: crew) else { return nil }
                 return CrewOwner(id: id, label: herdr.session?.spaces.first { $0.id == id }?.label ?? "another Space")
             }, goToSpace: { destinations.select(herdr, workspaceID: $0) },
-            startCrew: { startCrew(space, plan: $0) }, startBusy: crewStart.run != nil)
+            startCrew: { startCrew(space, plan: $0) }, startBusy: crewStart.run != nil,
+            showConnections: { window.showsSessionPicker = true })
         }
         .sheet(item: $boardSpace) { space in
             if space.identity == selectedCrew?.identity {
-                CrewBoardView(space: space, model: crewBoard, shared: true)
+                CrewBoardView(space: space, model: crewBoard, shared: true, focus: focusPane)
             } else {
-                CrewBoardView(space: space)
+                CrewBoardView(space: space, focus: focusPane)
             }
         }
         .onChange(of: selectedCrew?.identity) { _, _ in boardSpace = nil }
@@ -805,6 +807,7 @@ private struct DestinationContentView: View {
                     CrewRosterPanel(space: selectedCrew, unavailable: crewUnavailable,
                                     editing: crewSpace != nil, boardModel: crewBoard, start: crewStart, manage: openCrew, focus: focusPane,
                                     board: { boardSpace = selectedCrew },
+                                    bringUp: { runCrewCommand(.bringUp) },
                                     agentStates: Dictionary(herdr.session?.agents.map { ($0.paneID, $0.state) } ?? [],
                                                             uniquingKeysWith: { first, _ in first }))
                         .id(selectedCrew?.identity)
@@ -1674,10 +1677,12 @@ private struct DestinationContentView: View {
                         isCurrentDestination: { [contextID = herdr.contextID] in
                             destinations.canAccessActiveDestination && destinations.active === herdr && herdr.contextID == contextID
                         }, expandActiveConnection: { destinations.expand(herdr) },
+                        openCrew: { runCrewCommand($0) },
                         releaseTerminalKeyboard: {
                             TerminalFindBar.releaseKeyboard(in: destinations.nativeWindow ?? NSApp.keyWindow)
                         }),
-                        bindingLabel: { [shortcutMap] in shortcutMap.displayLabel(for: $0) })
+                        bindingLabel: { [shortcutMap] in shortcutMap.displayLabel(for: $0) },
+                        hasCrew: crewApplies && selectedCrew != nil)
     }
 
     private func openSearch(replace: Bool) {
@@ -2039,8 +2044,23 @@ private struct DestinationContentView: View {
 
     private func openCrew(_ preview: Bool, _ role: String?) {
         previewCrew = preview
+        bringUpCrew = false
         initialRole = role
         crewSpace = selectedCrew
+    }
+
+    /// The Crew commands of the menu bar and the palette, for the selected Space.
+    private func runCrewCommand(_ command: CrewCommand) {
+        guard let space = selectedCrew else { return }
+        switch command {
+        case .manage: openCrew(false, nil)
+        case .board: boardSpace = space
+        case .bringUp:
+            previewCrew = false
+            bringUpCrew = true
+            initialRole = nil
+            crewSpace = space
+        }
     }
 
     /// The status bar's menu for the selected Space: the same as its sidebar row's.
@@ -2072,6 +2092,7 @@ private struct DestinationContentView: View {
         // The Crew sheet works on the connection in front.
         if store !== herdr { destinations.select(store, workspaceID: space.id) }
         previewCrew = false
+        bringUpCrew = false
         initialRole = nil
         crewSpace = space
     }
@@ -2698,7 +2719,8 @@ struct SidebarNoticeView: View {
     let message: String
     var actionTitle: String? = nil
     var action: () -> Void = {}
-    let dismiss: () -> Void
+    /// Nil for a notice that goes by itself when the problem does, such as the Crew sheet's.
+    var dismiss: (() -> Void)?
     /// The sidebar's own edge to the text; sections already add part of it.
     var inset: CGFloat = 15
     @Environment(\.woolooTheme) private var theme
@@ -2719,16 +2741,18 @@ struct SidebarNoticeView: View {
                 }
             }
             Spacer(minLength: 0)
-            Button(action: dismiss) {
-                Image(systemName: "xmark")
-                    .font(.system(size: typography.caption, weight: .semibold))
-                    .foregroundStyle(.secondary)
-                    .frame(width: 16, height: 16)
-                    .contentShape(Rectangle())
+            if let dismiss {
+                Button(action: dismiss) {
+                    Image(systemName: "xmark")
+                        .font(.system(size: typography.caption, weight: .semibold))
+                        .foregroundStyle(.secondary)
+                        .frame(width: 16, height: 16)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .help("Dismiss")
+                .accessibilityLabel("Dismiss")
             }
-            .buttonStyle(.plain)
-            .help("Dismiss")
-            .accessibilityLabel("Dismiss")
         }
         .font(.system(size: typography.secondary))
         .padding(.horizontal, inset)

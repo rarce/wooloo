@@ -222,12 +222,15 @@ struct CrewBoardView: View {
     let space: CrewSpace
     @StateObject var model = CrewBoardModel()
     var shared = false
+    /// Focuses a terminal by address, as the sidebar does; false when it is gone.
+    var focus: (String) -> Bool = { _ in false }
     @Environment(\.dismiss) private var dismiss
     @Environment(\.woolooTheme) private var theme
     @Environment(\.woolooTypography) private var typography
     @State private var terminals: [CoreTerminal] = []
     @State private var terminalError: String?
     @State private var detailed = true
+    @State private var terminalGone = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -256,6 +259,9 @@ struct CrewBoardView: View {
                                 .font(.system(size: typography.secondary)).dimForeground()
                         }
                     }
+                    if terminalGone {
+                        Text("That terminal is no longer available.").foregroundStyle(.secondary)
+                    }
                     if let board = model.board {
                         switch board.state {
                         case .ready:
@@ -265,10 +271,12 @@ struct CrewBoardView: View {
                                 if owner.urgent.isEmpty && owner.beforeMain.isEmpty && owner.optional.isEmpty {
                                     Text("No pending decisions.").dimForeground()
                                 }
-                                items("Urgent", owner.urgent, color: theme.errorText)
+                                // An answer goes to the board writer, where its terminal is live.
+                                let answer = CrewRoster.writerAddress(writer: board.writer, terminals: terminals)
+                                items("Urgent", owner.urgent, color: theme.errorText, answer: answer, writer: board.writer)
                                 if detailed {
-                                    items("Before main", owner.beforeMain)
-                                    items("Optional", owner.optional)
+                                    items("Before main", owner.beforeMain, answer: answer, writer: board.writer)
+                                    items("Optional", owner.optional, answer: answer, writer: board.writer)
                                 } else if !owner.beforeMain.isEmpty || !owner.optional.isEmpty {
                                     Text("Before main: \(owner.beforeMain.count) · Optional: \(owner.optional.count)")
                                         .font(.system(size: typography.caption))
@@ -276,13 +284,7 @@ struct CrewBoardView: View {
                                 ForEach(content.sessions, id: \.role) { role in
                                     Divider()
                                     HStack {
-                                        // The Agents inbox's mark and casing for the state the board declares.
-                                        let declared = CrewRoster.declaredState(role.state)
-                                        HStack(spacing: 7) {
-                                            AgentStatusDot(state: declared).accessibilityHidden(true)
-                                            Label(role.role, systemImage: CrewRoleSymbol.name(for: role.role))
-                                                .font(.system(size: typography.heading, weight: .semibold))
-                                        }
+                                        roleHeading(role, address: CrewRoster.address(of: role.role, terminals: terminals))
                                         Spacer()
                                         Text(role.state.lowercased()).font(.system(size: typography.secondary))
                                             .accessibilityLabel("Declared state: " + role.state)
@@ -291,20 +293,23 @@ struct CrewBoardView: View {
                                     if detailed {
                                         items("Next", role.next)
                                         if let note = role.note { Text("Note · " + note).italic() }
-                                        if let date = role.updatedAt { timeText(date).font(.system(size: typography.caption)).dimForeground() }
+                                        if let date = role.updatedAt {
+                                            CrewBoardTime(raw: date) { Text($0.text) }
+                                                .font(.system(size: typography.caption)).dimForeground()
+                                        }
                                     }
                                 }
                                 if detailed && !content.recent.isEmpty {
                                     Divider()
                                     heading("Recent activity")
                                     ForEach(Array(content.recent.enumerated()), id: \.offset) { _, entry in
-                                        let time = CrewBoardWords.time(entry.at)
-                                        Text("\(time.text) · \(entry.text)").help(time.help ?? "")
+                                        CrewBoardTime(raw: entry.at) { Text("\($0.text) · \(entry.text)") }
                                     }
                                 }
-                                let updated = CrewBoardWords.time(content.updatedAt)
-                                Text(CrewBoardWords.updatedLine(writer: board.writer, at: updated))
-                                    .font(.system(size: typography.caption)).help(updated.help ?? "")
+                                CrewBoardTime(raw: content.updatedAt) {
+                                    Text(CrewBoardWords.updatedLine(writer: board.writer, at: $0))
+                                }
+                                .font(.system(size: typography.caption))
                                 if detailed, let path = board.path {
                                     Text(path).font(.system(size: typography.caption)).dimForeground()
                                 }
@@ -318,11 +323,11 @@ struct CrewBoardView: View {
                     } else if model.message == nil { ProgressView("Reading board…") }
                     if detailed && model.crew != nil {
                         Divider()
-                        heading("Core terminals")
+                        heading("Live terminals")
                         if let terminalError { Text(terminalError).foregroundStyle(.secondary) }
                         else if terminals.isEmpty { Text("No live crew terminals.").dimForeground() }
                         ForEach(terminals, id: \.address) { terminal in
-                            Text("\(terminal.labels["crew.tab"] ?? terminal.address) · \(terminal.address) · \(terminal.state)")
+                            Text(CrewBoardWords.terminalLine(tab: terminal.labels["crew.tab"], state: terminal.state))
                         }
                     }
                 }.frame(maxWidth: .infinity, alignment: .leading).textSelection(.enabled)
@@ -345,6 +350,7 @@ struct CrewBoardView: View {
                     try Task.checkCancellation()
                     terminals = records
                     terminalError = nil
+                    terminalGone = false
                 } catch {
                     guard !Task.isCancelled else { return }
                     terminals = []
@@ -359,16 +365,61 @@ struct CrewBoardView: View {
         Text(title).font(.system(size: typography.heading, weight: .semibold))
     }
 
-    /// A time the board wrote, relative to now, with the full local time in its tooltip.
-    private func timeText(_ raw: String) -> some View {
-        let time = CrewBoardWords.time(raw)
-        return Text(time.text).help(time.help ?? "")
+    /// A role's mark and name; where it has a live terminal, the heading opens it.
+    @ViewBuilder private func roleHeading(_ role: CrewBoard.Session, address: String?) -> some View {
+        let label = HStack(spacing: 7) {
+            // The Agents inbox's mark and casing for the state the board declares.
+            AgentStatusDot(state: CrewRoster.declaredState(role.state)).accessibilityHidden(true)
+            Label(role.role, systemImage: CrewRoleSymbol.name(for: role.role))
+                .font(.system(size: typography.heading, weight: .semibold))
+        }
+        if let address {
+            Button { open(address) } label: { label.contentShape(Rectangle()) }
+                .buttonStyle(.plain)
+                .help("Open the terminal for \(role.role)")
+                .accessibilityHint("Opens its terminal")
+        } else {
+            label
+        }
     }
 
-    @ViewBuilder private func items(_ title: String, _ values: [String], color: Color? = nil) -> some View {
+    private func open(_ address: String) {
+        if focus(address) { dismiss() } else { terminalGone = true }
+    }
+
+    /// Decisions or tasks under a title. With an `answer` terminal, each decision opens it.
+    @ViewBuilder private func items(_ title: String, _ values: [String], color: Color? = nil,
+                                    answer: String? = nil, writer: String? = nil) -> some View {
         if !values.isEmpty {
             Text(title).font(.system(size: typography.emphasis, weight: .semibold)).foregroundStyle(color ?? Color.primary)
-            ForEach(Array(values.enumerated()), id: \.offset) { _, value in Text("• " + value) }
+            ForEach(Array(values.enumerated()), id: \.offset) { _, value in
+                if let answer {
+                    Button { open(answer) } label: { Text("• " + value).multilineTextAlignment(.leading).contentShape(Rectangle()) }
+                        .buttonStyle(.plain)
+                        .help("Open \(writer ?? "the board writer")’s terminal to answer")
+                } else {
+                    Text("• " + value)
+                }
+            }
+        }
+    }
+}
+
+/// A time the board wrote, as "2 hours ago" with the full local time in its tooltip. It moves on
+/// each minute by itself, and only this label redraws.
+struct CrewBoardTime<Content: View>: View {
+    let raw: String
+    let content: (CrewBoardWords.Time) -> Content
+
+    init(raw: String, @ViewBuilder content: @escaping (CrewBoardWords.Time) -> Content) {
+        self.raw = raw
+        self.content = content
+    }
+
+    var body: some View {
+        TimelineView(.periodic(from: .now, by: 60)) { context in
+            let time = CrewBoardWords.time(raw, now: context.date)
+            content(time).help(time.help ?? "")
         }
     }
 }

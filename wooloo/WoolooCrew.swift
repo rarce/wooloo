@@ -44,6 +44,21 @@ struct CrewReply: Decodable, Sendable {
     let actions: [Action]
     let warnings: [String]
 
+    /// Why wooloo can't edit this crew, from the manifest: Codex roles, or memory that is not JSON.
+    /// Nil for a crew it can edit.
+    var readOnlyReason: String? {
+        guard !supported else { return nil }
+        var reasons: [String] = []
+        let others = roles.filter { $0.agent.lowercased() != "claude" }
+        if !others.isEmpty {
+            let agents = Array(Set(others.map { $0.agent.capitalized })).sorted()
+            reasons.append("\(agents.joined(separator: " and ")) roles (\(others.map(\.name).joined(separator: ", ")))")
+        }
+        if let memory, memory.lowercased() != "json" { reasons.append("\(memory) memory") }
+        let because = reasons.isEmpty ? "" : " because of its " + reasons.joined(separator: " and ")
+        return "wooloo can’t edit this crew" + because + ". It edits crews of Claude roles with JSON memory. Edit it with herdr-crew, or choose Bring Up in Terminal…."
+    }
+
     func workerNames(for prompt: String) -> [String] {
         var names = workers ?? []
         // Older generated tree manifests describe native workers only in the coordinator prompt.
@@ -79,6 +94,35 @@ struct CrewDraft: Equatable, Sendable {
         writer = roles.first(where: { $0.name == reply.writer })?.id ?? roles.first?.id
     }
 
+    private static func key(_ name: String) -> String { name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }
+
+    /// Why this role's name can't be saved, in words for under its field; nil when it can.
+    func nameProblem(for id: UUID) -> String? {
+        guard let role = roles.first(where: { $0.id == id }) else { return nil }
+        let key = Self.key(role.name)
+        if key.isEmpty { return "Give this role a name." }
+        if roles.contains(where: { $0.id != id && Self.key($0.name) == key }) {
+            return "Another role is already called “\(role.name.trimmingCharacters(in: .whitespacesAndNewlines))”."
+        }
+        return nil
+    }
+
+    /// Why Save is off, for next to the button; nil when the definition can be saved.
+    var saveBlocker: String? {
+        if roles.isEmpty { return "Add a role to save the crew." }
+        if roles.contains(where: { Self.key($0.name).isEmpty }) { return "Name every role to save the crew." }
+        var seen = Set<String>()
+        for role in roles where !seen.insert(Self.key(role.name)).inserted {
+            return "Two roles are called “\(role.name.trimmingCharacters(in: .whitespacesAndNewlines))”: rename one to save the crew."
+        }
+        return nil
+    }
+
+    /// Reorders by drag, as the list's `onMove` hands it over.
+    mutating func moveRoles(fromOffsets source: IndexSet, toOffset destination: Int) {
+        roles.move(fromOffsets: source, toOffset: destination)
+    }
+
     var payload: [String: Any] {
         ["writer": roles.first(where: { $0.id == writer })?.name ?? "",
          "roles": roles.map { role -> [String: String] in
@@ -86,6 +130,23 @@ struct CrewDraft: Equatable, Sendable {
             value["original"] = role.original
             return value
          }]
+    }
+}
+
+/// The Crew commands of the menu bar and the command palette, which `ContentView` carries out
+/// where the sheets live.
+enum CrewCommand: Equatable { case manage, board, bringUp }
+
+/// Terminals by the role they run, never by core address: "Open dev Terminal", numbered only
+/// when a role has several.
+enum CrewTerminalNames {
+    static func openTitles(roles: [String]) -> [String] {
+        var seen: [String: Int] = [:]
+        return roles.map { role in
+            let total = roles.filter { $0 == role }.count
+            seen[role, default: 0] += 1
+            return total == 1 ? "Open \(role) Terminal" : "Open \(role) Terminal \(seen[role] ?? 1)"
+        }
     }
 }
 
@@ -106,6 +167,8 @@ struct CrewRosterRow: Equatable, Identifiable {
     let addresses: [String]
 
     var id: String { name }
+    /// "Open dev Terminal" for each of its terminals, in `addresses` order.
+    var openTitles: [String] { CrewTerminalNames.openTitles(roles: addresses.map { _ in name }) }
     /// Only a live terminal can need a person: the board's word is stale once the role stops.
     var needsYou: Bool { live && state?.needsAttention == true }
 
@@ -225,6 +288,11 @@ enum CrewBoardWords {
                     help: formatters.absolute.string(from: date))
     }
 
+    /// A live crew terminal in the board's list: the role it runs and its state.
+    static func terminalLine(tab: String?, state: String) -> String {
+        (tab ?? "Terminal") + " · " + state
+    }
+
     /// "Updated by lead · 2 hours ago"; without a writer, "Updated · 2 hours ago".
     static func updatedLine(writer: String?, at time: Time) -> String {
         let name = writer?.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -293,7 +361,12 @@ enum CrewRoster {
     /// Where an answer goes: the board writer's terminal.
     static func writerAddress(writer: String?, terminals: [CoreTerminal]) -> String? {
         guard let writer else { return nil }
-        return terminals.first { $0.labels["crew.tab"] == writer }?.address
+        return address(of: writer, terminals: terminals)
+    }
+
+    /// The first live terminal that runs `role`.
+    static func address(of role: String, terminals: [CoreTerminal]) -> String? {
+        terminals.first { $0.labels["crew.tab"] == role }?.address
     }
 }
 
@@ -568,6 +641,9 @@ enum CrewPlanWords {
         case (let base?, _?): return base + " and the Board"
         }
     }
+
+    /// What the plan page says when the helper lists no role at all.
+    static let emptyPlan = "The plan lists no role actions."
 
     /// Why the plan has nothing to start.
     static func idleNote(_ actions: [CrewReply.Action]) -> String {
