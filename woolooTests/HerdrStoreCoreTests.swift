@@ -1293,6 +1293,11 @@ final class HerdrStoreCoreTests: XCTestCase {
         store.splitPane("right")
         // The surface lists the panes of the layout, so the new one shows before its attach.
         await waitUntil("split") { store.surface?.paneIDs == ["t1", "t2"] }
+        // The split's new pane has the focus the store gave it. A surface composed from the tree
+        // before the new pane was in it must not have moved the focus back to the first pane.
+        await waitUntil("the surface focuses the pane the store selected (\(String(describing: store.selectedPaneID)))") {
+            store.selectedPaneID == "t2" && store.surface?.focusedPaneID == "t2"
+        }
         func attaches() -> [FakeCore.Call] { core.callsTo("terminal.attach") }
         await waitUntil("the split pane's own attach") { attaches().contains { $0.params["terminal"] as? String == "t2" } }
         let (server, _) = try XCTUnwrap(attachedServer())

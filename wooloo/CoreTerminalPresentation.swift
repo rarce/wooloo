@@ -1279,7 +1279,13 @@ final class CoreTerminalPresentation: TerminalPresentation, @unchecked Sendable 
             let area = HerdrRect(x: 0, y: 0, width: cols, height: rows)
             let visible = CoreLayout.visible(tab.root, zoomed: shownZoom)
             let panes = CoreLayout.panes(visible, in: area)
-            if focusedPane.map({ id in !panes.contains { $0.terminal == id } }) ?? true { focusedPane = panes.first?.terminal }
+            // The focused pane may be one just split off, which the tree shown does not have yet:
+            // `focus` and `reconcileSelection` asked for a new tree, and falling back to the first
+            // pane meanwhile would leave the focus there once the tree arrives.
+            let focusWaitsForTree = needsTree && focusedPane != nil
+            if !focusWaitsForTree, focusedPane.map({ id in !panes.contains { $0.terminal == id } }) ?? true {
+                focusedPane = panes.first?.terminal
+            }
             let composingGeneration = visualRevision
             var surface = Self.compose(panes: panes, all: tab.root.terminals, splits: CoreLayout.splits(visible, in: area),
                                        attachments: attachments, mouseReporting: reporting,
