@@ -1377,7 +1377,16 @@ final class HerdrStoreCoreTests: XCTestCase {
         for server in core.lock.withLock({ core.connections }) where server !== presentation { server.releaseReplies() }
         await waitUntil("the store selects the split's new pane") { store.selectedPaneID == "t2" }
         // The stale read returns now, is rejected for the newer selection, and the old tree is composed.
+        func lists() -> Int { core.lock.withLock { presentation.methods.filter { $0 == "terminal.list" }.count } }
+        let listsAtRelease = lists()
         presentation.releaseReplies()
+        // The rejected read was counted when it was sent. The loop's next iteration reads again, so
+        // that call shows the rejection was handled: the same iteration's drain() has run on the old
+        // tree (when 16 ms had passed since the last compose, which the wait for the store's
+        // selection makes certain).
+        await waitUntil("the presentation read the tree again after the rejected read (terminal.list calls: \(listsAtRelease) at release)") {
+            lists() >= listsAtRelease + 1
+        }
         await waitUntil("the surface shows both panes") { store.surface?.paneIDs == ["t1", "t2"] }
         await waitUntil("the surface focuses the new pane (focused: \(String(describing: store.surface?.focusedPaneID)))") {
             store.surface?.focusedPaneID == "t2"
