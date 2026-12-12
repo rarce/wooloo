@@ -14,7 +14,9 @@ struct MobileSSHAccessView: View {
     @State private var port = "22"
     @State private var publicKey = ""
     @State private var loading = false
+    /// A failed authorization; `loadError` is for reading the account.
     @State private var error: String?
+    @State private var loadError: String?
     @State private var result: String?
     @State private var pending: Authorization?
 
@@ -32,7 +34,37 @@ struct MobileSSHAccessView: View {
 
     private var parsedKey: Result<MobileSSHPublicKey, Error> { Result { try MobileSSHPublicKey(publicKey) } }
 
+    /// Two sections of the Remote Access page: reaching the server from the phone, then letting
+    /// the phone in. The authorization copy is the alert's; it is not said twice.
     var body: some View {
+        Section {
+            connectContent
+                .font(.system(size: typography.body))
+                .fixedSize(horizontal: false, vertical: true)
+                .task { await load() }
+                .alert("Authorize mobile SSH access?", isPresented: Binding(
+                    get: { pending != nil }, set: { if !$0 { pending = nil } }
+                ), presenting: pending) { authorization in
+                    Button("Authorize Key") { Task { await authorize(authorization) } }
+                    Button("Cancel", role: .cancel) { pending = nil }
+                } message: { authorization in
+                    Text(authorization.explanation)
+                }
+        } header: {
+            Text("Connect wooloo mobile").font(.system(size: typography.body, weight: .semibold))
+        }
+        if let connection {
+            Section {
+                authorizeContent(connection)
+                    .font(.system(size: typography.body))
+                    .fixedSize(horizontal: false, vertical: true)
+            } header: {
+                Text("Authorize the phone’s key").font(.system(size: typography.body, weight: .semibold))
+            }
+        }
+    }
+
+    private var connectContent: some View {
         VStack(alignment: .leading, spacing: 14) {
             if loading { ProgressView("Reading the selected SSH account…") }
             if let connection {
@@ -49,7 +81,8 @@ struct MobileSSHAccessView: View {
                     HStack {
                         TextField("Hostname reachable from the phone", text: $hostname,
                                   prompt: Text("Hostname reachable from the phone"))
-                        TextField("SSH port", text: $port, prompt: Text("SSH port")).frame(width: 90)
+                        TextField("SSH port", text: $port, prompt: Text("SSH port"))
+                            .frame(width: typography.metric(90))
                     }
                     .labelsHidden()
                     .textFieldStyle(.roundedBorder)
@@ -71,57 +104,47 @@ struct MobileSSHAccessView: View {
                     Text("The server's public host keys could not be read. Verify the host fingerprint on the phone when connecting.")
                         .foregroundStyle(theme.warning)
                 }
-                Divider()
-                Text("Authorize the phone's public key").fontWeight(.medium)
-                Text("In wooloo mobile, generate or select an SSH key and copy/share its public key. Paste that single public-key line here. The private key stays on the phone.")
-                    .foregroundStyle(theme.subtext)
-                TextField("Phone’s public key", text: $publicKey,
-                          prompt: Text("ssh-ed25519 AAAA… wooloo-mobile"), axis: .vertical)
-                    .labelsHidden()
-                    .lineLimit(2...4)
-                    .font(.system(size: typography.body, design: .monospaced))
-                    .textFieldStyle(.roundedBorder)
-                    .disabled(authorizing)
-                    .onChange(of: publicKey) { _, _ in result = nil; error = nil }
-                if !publicKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                    switch parsedKey {
-                    case .success(let key):
-                        Text(key.fingerprint).font(.system(size: typography.body, design: .monospaced)).textSelection(.enabled)
-                    case .failure(let error):
-                        Label(error.localizedDescription, systemImage: "xmark.octagon.fill").foregroundStyle(theme.error)
-                    }
+            }
+            if let loadError {
+                Label(loadError, systemImage: "xmark.octagon.fill").foregroundStyle(theme.error).textSelection(.enabled)
+            }
+            if connection == nil && !loading {
+                Button("Retry") { Task { await load() } }
+            }
+        }
+    }
+
+    private func authorizeContent(_ connection: MobileSSHConnection) -> some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text("In wooloo mobile, generate or select an SSH key and copy/share its public key. Paste that single public-key line here. The private key stays on the phone.")
+                .foregroundStyle(theme.subtext)
+            TextField("Phone’s public key", text: $publicKey,
+                      prompt: Text("ssh-ed25519 AAAA… wooloo-mobile"), axis: .vertical)
+                .labelsHidden()
+                .lineLimit(2...4)
+                .font(.system(size: typography.body, design: .monospaced))
+                .textFieldStyle(.roundedBorder)
+                .disabled(authorizing)
+                .onChange(of: publicKey) { _, _ in result = nil; error = nil }
+            if !publicKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                switch parsedKey {
+                case .success(let key):
+                    Text(key.fingerprint).font(.system(size: typography.body, design: .monospaced)).textSelection(.enabled)
+                case .failure(let error):
+                    Label(error.localizedDescription, systemImage: "xmark.octagon.fill").foregroundStyle(theme.error)
                 }
-                Text("wooloo will add this public key to \(connection.authorizedKeysPath) on \(connection.account)"
-                     + (connection.machine.map { " through saved host \($0.target)" } ?? " on this Mac")
-                     + ". This authorizes SSH access to the account, across all its sessions. Existing keys and restrictions are kept.")
-                    .foregroundStyle(theme.subtext)
-                    .textSelection(.enabled)
-                HStack {
-                    Button("Review Authorization…") {
-                        if case .success(let key) = parsedKey { pending = Authorization(key: key, connection: connection) }
-                    }
-                    .disabled(authorizing || (try? parsedKey.get()) == nil)
-                    if authorizing { ProgressView().controlSize(.small) }
+            }
+            HStack {
+                Button("Review Authorization…") {
+                    if case .success(let key) = parsedKey { pending = Authorization(key: key, connection: connection) }
                 }
+                .disabled(authorizing || (try? parsedKey.get()) == nil)
+                if authorizing { ProgressView().controlSize(.small) }
             }
             if let error {
                 Label(error, systemImage: "xmark.octagon.fill").foregroundStyle(theme.error).textSelection(.enabled)
             }
             if let result { Text(result).foregroundStyle(theme.success).textSelection(.enabled) }
-            if connection == nil && !loading {
-                Button("Retry") { Task { await load() } }
-            }
-        }
-        .font(.system(size: typography.body))
-        .fixedSize(horizontal: false, vertical: true)
-        .task { await load() }
-        .alert("Authorize mobile SSH access?", isPresented: Binding(
-            get: { pending != nil }, set: { if !$0 { pending = nil } }
-        ), presenting: pending) { authorization in
-            Button("Authorize Key") { Task { await authorize(authorization) } }
-            Button("Cancel", role: .cancel) { pending = nil }
-        } message: { authorization in
-            Text(authorization.explanation)
         }
     }
 
@@ -129,7 +152,7 @@ struct MobileSSHAccessView: View {
     private func load() async {
         guard !loading else { return }
         loading = true
-        error = nil
+        loadError = nil
         defer { loading = false }
         do {
             let prepared = try await WorkspaceFiles.blocking(on: machine) {
@@ -141,7 +164,7 @@ struct MobileSSHAccessView: View {
             port = String(prepared.port)
         } catch {
             guard !Task.isCancelled else { return }
-            self.error = "Could not prepare mobile access: \(error.localizedDescription)"
+            self.loadError = "Could not prepare mobile access: \(error.localizedDescription)"
         }
     }
 

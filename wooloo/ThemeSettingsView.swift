@@ -9,6 +9,8 @@ struct ThemeSettingsView: View {
     @Binding var autoSwitch: Bool
     @Binding var lightName: String
     @Binding var darkName: String
+    /// The card whose button has the keyboard.
+    @FocusState private var focusedTheme: String?
 
     private let columns = [GridItem(.adaptive(minimum: 230, maximum: 320), spacing: 14)]
 
@@ -21,6 +23,13 @@ struct ThemeSettingsView: View {
         let base = WoolooTheme.named(name) ?? WoolooTheme.named(WoolooTheme.fallbackID)!
         if base.isDark != dark, let sibling = base.sibling { return sibling.id }
         return base.id
+    }
+
+    /// What the picker of an appearance says while it follows the other choice: the theme it
+    /// resolves to, such as "Automatic (Catppuccin Latte)".
+    static func automaticLabel(dark: Bool, name: String, lightName: String, darkName: String) -> String {
+        let id = followedID(dark: dark, name: name, lightName: lightName, darkName: darkName)
+        return "Automatic (\(WoolooTheme.named(id)?.name ?? id))"
     }
 
     /// Following macOS, the dark and the light choice are both marked.
@@ -40,8 +49,8 @@ struct ThemeSettingsView: View {
         Section {
             Toggle("Follow macOS light/dark appearance", isOn: $autoSwitch)
             if autoSwitch {
-                picker("Light appearance", selection: $lightName, themes: WoolooTheme.all.filter { !$0.isDark })
-                picker("Dark appearance", selection: $darkName, themes: WoolooTheme.all.filter(\.isDark))
+                picker("Light appearance", selection: $lightName, dark: false)
+                picker("Dark appearance", selection: $darkName, dark: true)
             }
         } header: {
             Text("Color theme").font(.system(size: typography.body, weight: .semibold))
@@ -81,14 +90,16 @@ struct ThemeSettingsView: View {
         VStack(alignment: .leading, spacing: 8) {
             Text(title.uppercased())
                 .font(.system(size: typography.caption, weight: .semibold))
-                .foregroundStyle(.secondary)
-                .tracking(0.6)
+                .foregroundStyle(theme.subtext)
             LazyVGrid(columns: columns, alignment: .leading, spacing: 14) {
                 ForEach(themes) { theme in
                     Button { choose(theme) } label: {
-                        ThemeCard(theme: theme, isSelected: isSelected(theme))
+                        ThemeCard(theme: theme, isSelected: isSelected(theme), isFocused: focusedTheme == theme.id)
                     }
                     .buttonStyle(.plain)
+                    .focused($focusedTheme, equals: theme.id)
+                    // The card draws its own ring, which also shows on the selected card.
+                    .focusEffectDisabled()
                     .help("Use \(theme.name) (\(theme.id))")
                     .accessibilityLabel(theme.name)
                     .accessibilityAddTraits(isSelected(theme) ? [.isSelected] : [])
@@ -97,14 +108,14 @@ struct ThemeSettingsView: View {
         }
     }
 
-    private func picker(_ title: String, selection: Binding<String>, themes: [WoolooTheme]) -> some View {
+    private func picker(_ title: String, selection: Binding<String>, dark: Bool) -> some View {
         Picker(title, selection: Binding(
             get: { selection.wrappedValue.isEmpty ? "" : WoolooTheme.canonicalName(selection.wrappedValue) },
             set: { selection.wrappedValue = $0 }
         )) {
-            Text("Automatic").tag("")
+            Text(Self.automaticLabel(dark: dark, name: name, lightName: lightName, darkName: darkName)).tag("")
             Divider()
-            ForEach(themes) { theme in Text(theme.name).tag(theme.id) }
+            ForEach(WoolooTheme.all.filter { $0.isDark == dark }) { theme in Text(theme.name).tag(theme.id) }
         }
     }
 }
@@ -113,6 +124,8 @@ struct ThemeSettingsView: View {
 struct ThemeCard: View {
     let theme: WoolooTheme
     let isSelected: Bool
+    /// The card's button has the keyboard: it gets a ring outside the card.
+    var isFocused = false
 
     private func c(_ hex: UInt32, _ opacity: Double = 1) -> Color { WoolooTheme.color(hex, opacity: opacity) }
 
@@ -142,6 +155,9 @@ struct ThemeCard: View {
         .overlay(RoundedRectangle(cornerRadius: 8)
             .stroke(isSelected ? interfaceTheme.accent : interfaceTheme.text.opacity(isHovered ? 0.3 : 0.12),
                     lineWidth: isSelected ? 2 : 1))
+        // The keyboard focus is a ring outside the card, so it shows on a selected one too.
+        .overlay(RoundedRectangle(cornerRadius: 11).stroke(interfaceTheme.accent, lineWidth: 2)
+            .padding(-3).opacity(isFocused ? 1 : 0))
         .contentShape(RoundedRectangle(cornerRadius: 8))
         .onHover { isHovered = $0 }
     }

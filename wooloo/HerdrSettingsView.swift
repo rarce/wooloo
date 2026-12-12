@@ -2,6 +2,7 @@ import AppKit
 import CodeEditLanguages
 import CodeEditSourceEditor
 import SwiftUI
+import UniformTypeIdentifiers
 
 struct HerdrSettingsView: View {
     @Environment(\.woolooTypography) private var typography
@@ -120,6 +121,9 @@ struct HerdrSettingsView: View {
             return lastHostPage ?? .terminal
         }
 
+        /// Whether the page edits a config.toml, which it shows nothing of until it is read.
+        var needsFile: Bool { self != .core && self != .remoteAccess }
+
         /// Whether the sidebar can open the page. Loading or writing the Herdr host's file holds
         /// back only the pages that edit it; This Mac pages save in the background and never
         /// lock. While a phone's key is being authorized, its page stays.
@@ -195,7 +199,9 @@ struct HerdrSettingsView: View {
             Divider()
             if category != .remoteAccess { problems }
             Group {
-                if category == .advanced {
+                if showsFilePlaceholder {
+                    filePlaceholder
+                } else if category == .advanced {
                     advancedEditor
                 } else {
                     categoryPage
@@ -285,6 +291,32 @@ struct HerdrSettingsView: View {
         }
     }
 
+    /// Why the page's config.toml could not be read; nil while it is read or fine.
+    private var loadFailure: String? {
+        guard category.needsFile, case .failed(let message) = model.fileState else { return nil }
+        return message
+    }
+
+    /// Where the page's config.toml is: This Mac's for wooloo's pages, else the Herdr host's.
+    private var fileSource: String { category.isLocal ? "this Mac" : remoteHost ?? "this Mac" }
+
+    /// Until the Herdr host's file is read, its pages have nothing true to show: not defaults they
+    /// could not change. This Mac's pages also hold settings of the app, so they always show.
+    private var showsFilePlaceholder: Bool { !category.isLocal && category.needsFile && model.fileState != .ready }
+
+    private var filePlaceholder: some View {
+        VStack(spacing: 10) {
+            if loadFailure != nil {
+                Text("These settings are in config.toml, which couldn’t be read.")
+                    .font(.system(size: typography.body))
+                    .foregroundStyle(theme.subtext)
+            } else {
+                ProgressView("Reading config.toml from \(fileSource)…")
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
     private var categoryPage: some View {
         ScrollViewReader { proxy in
             Form {
@@ -311,7 +343,7 @@ struct HerdrSettingsView: View {
     private var problems: some View {
         let refusals = category.topRefusals(model.rejections)
         let rejections = refusals.notes
-        let unreadable = category.isLocal && category != .core && !model.hasLoaded ? model.message : nil
+        let unreadable = loadFailure
         if model.conflict != nil || !rejections.isEmpty || !refusals.pointers.isEmpty || unreadable != nil {
             VStack(alignment: .leading, spacing: 10) {
                 if model.conflict != nil { conflictNote }
@@ -330,8 +362,13 @@ struct HerdrSettingsView: View {
                     }
                 }
                 if let unreadable {
-                    errorTitle(unreadable)
-                    Button("Reload File") { localModel.load() }
+                    errorTitle("Couldn’t load from \(fileSource)")
+                    Text(unreadable)
+                        .font(.system(size: typography.secondary))
+                        .lineLimit(4)
+                        .textSelection(.enabled)
+                    Button("Retry") { model.load() }
+                        .disabled(model.isBusy)
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -414,7 +451,8 @@ struct HerdrSettingsView: View {
         let selection = Binding<Category?>(get: { category }, set: { if let item = $0 { selectCategory(item) } })
         return List(selection: selection) {
             sidebarGroup("wooloo · This Mac", items: [.appearance, .shortcuts, .notifications])
-            sidebarGroup("Herdr · " + (remoteHost ?? "This Mac"), items: [.terminal, .worktrees, .server, .advanced])
+            sidebarGroup(remoteHost.map { "Herdr · " + $0 } ?? "Herdr session · this Mac",
+                         items: [.terminal, .worktrees, .server, .advanced], marksUnsaved: hostModel.hasChanges)
             sidebarGroup("Connection", items: [.core, .remoteAccess])
         }
         .listStyle(.sidebar)
@@ -483,7 +521,7 @@ struct HerdrSettingsView: View {
         }
     }
 
-    private func sidebarGroup(_ title: String, items: [Category]) -> some View {
+    private func sidebarGroup(_ title: String, items: [Category], marksUnsaved: Bool = false) -> some View {
         Section {
             ForEach(items) { item in
                 let isAvailable = item.isAvailable(on: category, hostBusy: hostModel.isBusy,
@@ -495,9 +533,16 @@ struct HerdrSettingsView: View {
                     .accessibilityIdentifier("preferences-" + item.rawValue)
             }
         } header: {
-            Text(title)
-                .font(.system(size: typography.caption, weight: .semibold))
-                .foregroundStyle(theme.subtext)
+            HStack(spacing: 5) {
+                Text(title)
+                if marksUnsaved {
+                    Circle().fill(theme.warning).frame(width: 5, height: 5)
+                        .help("Unsaved changes")
+                        .accessibilityLabel("Unsaved changes")
+                }
+            }
+            .font(.system(size: typography.caption, weight: .semibold))
+            .foregroundStyle(theme.subtext)
         }
     }
 
@@ -510,7 +555,7 @@ struct HerdrSettingsView: View {
                 HStack(spacing: 6) {
                     Text(category == .core ? "wooloo · This Mac · new connections"
                          : category.isLocal ? "wooloo · This Mac · all windows and connections"
-                         : "Herdr on \(remoteHost ?? "this Mac") · session \(sessionName)")
+                         : "Herdr on \(remoteHost ?? "this Mac") · session \(sessionName) · Save & Reload to apply")
                         .font(.system(size: typography.secondary))
                         .foregroundStyle(theme.subtext)
                         .lineLimit(2)
@@ -551,7 +596,7 @@ struct HerdrSettingsView: View {
         .font(.system(size: typography.secondary))
         .foregroundStyle(theme.text)
         .fixedSize(horizontal: false, vertical: true)
-        .frame(width: 300, alignment: .leading)
+        .frame(width: typography.metric(300), alignment: .leading)
         .padding(12)
         .background(theme.contentBackground)
     }
@@ -570,7 +615,7 @@ struct HerdrSettingsView: View {
         VStack(alignment: .leading, spacing: 8) {
             if category.savesExplicitly {
                 // Refusals and conflicts show at the top or at their field.
-                if let message = model.message, model.rejections.isEmpty, model.conflict == nil {
+                if let message = model.message, model.rejections.isEmpty, model.conflict == nil, loadFailure == nil {
                     status(message, of: model)
                 }
                 if model.outcome == .uncertain && model.hasChanges && !model.isBusy {
@@ -600,7 +645,8 @@ struct HerdrSettingsView: View {
                             confirmsDiscard = true
                         }
                         .disabled(model.isBusy)
-                    } else {
+                    } else if loadFailure == nil {
+                        // A failed read has Retry in the top area, for the same load.
                         Button("Reload File") { model.load() }
                             .disabled(model.isBusy)
                     }
@@ -740,12 +786,34 @@ struct HerdrSettingsView: View {
         panel.canChooseFiles = false
         panel.canCreateDirectories = true
         panel.prompt = "Choose"
-        // A sheet on the settings sheet, whose window has the click.
+        present(panel) { url in
+            typedDirectory = nil
+            value.wrappedValue = (url.path as NSString).abbreviatingWithTildeInPath
+        }
+    }
+
+    /// Picks an audio file for `ui.sound.<key>`, written relative to config.toml's folder when it
+    /// is inside it, where Herdr resolves relative paths.
+    private func chooseSound(_ key: String) {
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = false
+        panel.canChooseFiles = true
+        panel.allowedContentTypes = [.audio]
+        panel.prompt = "Choose"
+        let model = localModel
+        present(panel) { url in
+            guard model.canEditConfig else { return }
+            model.setOptionalString(HerdrChosenPath.sound(url.path, configPath: model.configPath), "ui.sound", key)
+            model.submit("ui.sound.\(key)")
+        }
+    }
+
+    /// A sheet on the settings sheet, whose window has the click.
+    private func present(_ panel: NSOpenPanel, picked: @escaping (URL) -> Void) {
         guard let window = NSApp.keyWindow else { return }
         panel.beginSheetModal(for: window) { response in
             guard response == .OK, let url = panel.url else { return }
-            typedDirectory = nil
-            value.wrappedValue = (url.path as NSString).abbreviatingWithTildeInPath
+            picked(url)
         }
     }
 
@@ -757,17 +825,18 @@ struct HerdrSettingsView: View {
         let groups = HerdrShortcutGroup.allCases.map { group in
             (title: group.rawValue, rows: group.definitions.filter { isListed($0, prefix: prefix) })
         }.filter { !$0.rows.isEmpty }
-        section("Prefix", hint: "Press the prefix, release it, then press the action key. These bindings follow Herdr's [keys] format and apply in the wooloo terminal. wooloo defaults to ⌃⌘B (cmd+ctrl+b) to leave agent Control shortcuts available. Press a non-Command prefix twice to send it to the terminal.") {
+        section("Prefix", hint: "Press the prefix, release it, then the action key; press a non-Command prefix twice to send it to the terminal.") {
             prefixRow(prefix, problem: problems["prefix"])
         }
         .disabled(!model.canEditConfig)
-        section(hint: "Separate alternatives with commas. Recording replaces them with the keys you press.") {
+        section {
             TextField("Search shortcuts", text: $shortcutSearch, prompt: Text("Search shortcuts"))
                 .labelsHidden()
                 .textFieldStyle(.roundedBorder)
         }
         ForEach(groups, id: \.title) { group in
-            section(group.title) {
+            section(group.title, hint: group.title == groups.first?.title
+                    ? "Separate alternatives with commas. Recording replaces them with the keys you press." : nil) {
                 ForEach(group.rows) { shortcutRow($0, prefix: prefix, problem: problems[$0.key]) }
             }
         }
@@ -859,7 +928,7 @@ struct HerdrSettingsView: View {
                 .font(.system(size: typography.secondary))
                 .foregroundStyle(theme.subtext)
                 .lineLimit(1)
-                .frame(width: 90, alignment: .trailing)
+                .frame(width: typography.metric(90), alignment: .trailing)
                 .help(symbols)
             if action == HerdrShortcutDefinition.previousContext.key {
                 textField(title, prompt: fallback, text: text)
@@ -868,18 +937,20 @@ struct HerdrSettingsView: View {
                 textField(title, prompt: fallback, text: text)
                     .savesOnCommit(path, focus: $editedField, model: localModel)
             }
+            let isRecording = recorder.isRecording(path)
             Button {
                 // What is typed is handed over before the keys replace it.
                 endEditing()
                 let recording = HerdrShortcutRecording(action: action, prefix: prefix,
                                                        menu: HerdrMenuShortcuts(menu: NSApp.mainMenu))
-                recorder.start(path, recording: recording, recorded: recorded)
+                recorder.toggle(path, recording: recording, recorded: recorded)
             } label: {
-                Image(systemName: recorder.target == path ? "record.circle.fill" : "record.circle")
+                Image(systemName: isRecording ? "stop.circle.fill" : "record.circle")
             }
             .buttonStyle(.borderless)
-            .help("Record keys")
-            .accessibilityLabel("Record \(title)")
+            .help(isRecording ? "Stop Recording" : "Record keys")
+            .accessibilityLabel(isRecording ? "Stop Recording \(title)" : "Record \(title)")
+            .accessibilityValue(isRecording ? "Recording" : "")
             Button {
                 endEditing()
                 reset()
@@ -912,8 +983,12 @@ struct HerdrSettingsView: View {
     private var worktreeFields: some View {
         section("Git worktrees", hint: "Where Herdr creates Git worktree checkouts from the sidebar: a path such as ~/Projects/herdr-worktrees.") {
             field("Worktree directory", keys: ["worktrees.directory"]) {
-                textField("Worktree directory", prompt: "~/.herdr/worktrees",
-                          text: string("worktrees", "directory", default: "~/.herdr/worktrees"))
+                HStack(spacing: 6) {
+                    let directory = string("worktrees", "directory", default: "~/.herdr/worktrees")
+                    textField("Worktree directory", prompt: "~/.herdr/worktrees", text: directory)
+                    // Only this Mac's folders can be browsed.
+                    if machine == nil { Button("Choose…") { chooseFolder(directory) } }
+                }
             }
         }
     }
@@ -950,19 +1025,19 @@ struct HerdrSettingsView: View {
         }
         section("Per-agent sounds", hint: "Default follows Play sounds; droid is muted by default.") {
             marked(Category.agentSoundKeys) {
-                LazyVGrid(columns: [GridItem(.adaptive(minimum: 170), spacing: 12, alignment: .leading)],
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: typography.metric(170)), spacing: 12, alignment: .leading)],
                           alignment: .leading, spacing: 6) {
                     ForEach(HerdrNotificationSettings.knownAgents, id: \.self) { agent in
                         HStack(spacing: 6) {
                             Text(agent).font(.system(size: typography.body, design: .monospaced))
-                                .frame(width: 70, alignment: .leading)
+                                .frame(width: typography.metric(70), alignment: .leading)
                             Picker(agent, selection: applied(agentSound(agent))) {
                                 Text("Default").tag("default")
                                 Text("On").tag("on")
                                 Text("Off").tag("off")
                             }
                             .labelsHidden()
-                            .frame(width: 90)
+                            .frame(width: typography.metric(90))
                         }
                     }
                 }
@@ -1012,6 +1087,12 @@ struct HerdrSettingsView: View {
 
     @ViewBuilder
     private var appearanceFields: some View {
+        // The color theme comes first: it is what most people open Appearance for.
+        ThemeSettingsView(name: applied(string("theme", "name", default: WoolooTheme.fallbackID)),
+                          autoSwitch: applied(bool("theme", "auto_switch", default: false)),
+                          lightName: applied(optionalString("theme", "light_name")),
+                          darkName: applied(optionalString("theme", "dark_name")))
+            .disabled(!model.canEditConfig)
         section("Window", hint: "This app only. Reduce the brightness of inactive windows when another window or app has focus.") {
             Toggle("Dim inactive windows", isOn: $dimsInactiveWindows)
                 .accessibilityIdentifier("dim-inactive-windows")
@@ -1034,7 +1115,7 @@ struct HerdrSettingsView: View {
                     .font(.system(size: typography.caption))
                     .foregroundStyle(theme.subtext)
                 Text("+  let total = items.count")
-                    .font(.system(size: typography.code, design: .monospaced))
+                    .font(typography.swiftUICodeFont)
                     .foregroundStyle(theme.diffAdded)
             }
             .padding(10)
@@ -1050,14 +1131,9 @@ struct HerdrSettingsView: View {
                 }
                 .pickerStyle(.segmented)
                 .labelsHidden()
-                .frame(width: 200)
+                .frame(width: typography.metric(200))
             }
         }
-        ThemeSettingsView(name: applied(string("theme", "name", default: WoolooTheme.fallbackID)),
-                          autoSwitch: applied(bool("theme", "auto_switch", default: false)),
-                          lightName: applied(optionalString("theme", "light_name")),
-                          darkName: applied(optionalString("theme", "dark_name")))
-            .disabled(!model.canEditConfig)
     }
 
     @ViewBuilder
@@ -1104,11 +1180,9 @@ struct HerdrSettingsView: View {
     @ViewBuilder
     private var remoteAccessFields: some View {
         if machine == nil { localTunnelFields }
-        section("Mobile access") {
-            MobileSSHAccessView(machine: machine, session: sessionName, tunnelHostname: remoteAccess.runningHostname,
-                                authorizing: $authorizingMobile)
-                .id("\(machine?.id ?? "local")|\(sessionName)")
-        }
+        MobileSSHAccessView(machine: machine, session: sessionName, tunnelHostname: remoteAccess.runningHostname,
+                            authorizing: $authorizingMobile)
+            .id("\(machine?.id ?? "local")|\(sessionName)")
         if machine != nil && remoteAccess.isActive {
             Section {
                 HStack {
@@ -1238,7 +1312,7 @@ struct HerdrSettingsView: View {
         VStack(alignment: .leading, spacing: 8) {
             Text("Full Herdr config.toml for this destination. Guided fields preserve other settings and comments.")
                 .font(.system(size: typography.body))
-                .foregroundStyle(.secondary)
+                .foregroundStyle(theme.subtext)
             Text(model.configPath.isEmpty ? "Loading configuration path…" : model.configPath)
                 .font(.system(size: typography.secondary, design: .monospaced))
                 .foregroundStyle(theme.subtext)
@@ -1371,11 +1445,11 @@ struct HerdrSettingsView: View {
                                  default fallback: Double) -> some View {
         HStack(spacing: 10) {
             Slider(value: value, in: range, step: 1)
-                .frame(width: 220, alignment: .leading)
+                .frame(width: typography.metric(220), alignment: .leading)
             Text("\(Int(value.wrappedValue)) pt")
                 .font(.system(size: typography.body, design: .monospaced))
                 .fixedSize()
-                .frame(width: 60, alignment: .leading)
+                .frame(width: typography.metric(60), alignment: .leading)
             Button("Default") { value.wrappedValue = fallback }
                 .disabled(value.wrappedValue == fallback)
         }
@@ -1385,6 +1459,8 @@ struct HerdrSettingsView: View {
         HStack(spacing: 6) {
             textField(title, prompt: placeholder, text: optionalString("ui.sound", key))
                 .savesOnCommit("ui.sound.\(key)", focus: $editedField, model: localModel)
+            // Always this Mac's file: the Notifications page belongs to the app.
+            Button("Choose…") { chooseSound(key) }
             Button {
                 model.playPreview(key: key, kind: kind ?? .done)
             } label: {
@@ -1448,7 +1524,7 @@ private struct HerdrNumberField: View {
                 TextField(title, text: text, prompt: Text(String(setting.fallback)))
                     .labelsHidden()
                     .textFieldStyle(.roundedBorder)
-                    .frame(width: 80)
+                    .frame(width: typography.metric(80))
                     .focused(focus, equals: setting.path)
                     .onSubmit {
                         submit()
@@ -1491,15 +1567,40 @@ private struct HerdrNumberField: View {
     }
 }
 
+/// A local event monitor that can be removed from the closure it runs, and again later.
+private final class OneShotMonitor: @unchecked Sendable {
+    var token: Any?
+
+    func remove() {
+        guard let token else { return }
+        NSEvent.removeMonitor(token)
+        self.token = nil
+    }
+}
+
 /// Listens for the keys of the one binding being recorded.
 @MainActor
-private final class HerdrShortcutRecorder: ObservableObject {
+final class HerdrShortcutRecorder: ObservableObject {
     /// The field being recorded.
     @Published private(set) var target: String?
-    @Published private(set) var hint: String?
+    @Published private(set) var hint: String? {
+        didSet { if let hint, hint != oldValue { announce(hint) } }
+    }
+    /// What VoiceOver is told as recording starts and as its hint changes.
+    var announce: @MainActor (String) -> Void = { AccessibilityNotification.Announcement($0).post() }
     private var recording: HerdrShortcutRecording?
     private var recorded: ((String) -> Void)?
-    private var monitor: Any?
+    nonisolated(unsafe) private var monitor: Any?
+    /// The field a click just ended, until that click is over: the click may be on its own button.
+    private var clickStopped: String?
+    nonisolated(unsafe) private var releaseMonitor: OneShotMonitor?
+
+    deinit {
+        if let monitor { NSEvent.removeMonitor(monitor) }
+        releaseMonitor?.remove()
+    }
+
+    func isRecording(_ target: String) -> Bool { self.target == target }
 
     func start(_ target: String, recording: HerdrShortcutRecording, recorded: @escaping (String) -> Void) {
         stop()
@@ -1509,6 +1610,16 @@ private final class HerdrShortcutRecorder: ObservableObject {
         monitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .leftMouseDown]) { [weak self] event in
             self?.handle(event) == true ? nil : event
         }
+        announce("Recording. Press the keys. Esc cancels.")
+    }
+
+    /// The record button: it starts the recording, and ends the one it is already making.
+    func toggle(_ target: String, recording: HerdrShortcutRecording, recorded: @escaping (String) -> Void) {
+        if self.target == target || clickStopped == target {
+            stop()
+            return
+        }
+        start(target, recording: recording, recorded: recorded)
     }
 
     func stop() {
@@ -1520,11 +1631,34 @@ private final class HerdrShortcutRecorder: ObservableObject {
         if hint != nil { hint = nil }
     }
 
+    /// A click anywhere ends the recording. On its own button the click then also reaches the
+    /// button, which must not start it again: the click is remembered until its mouse-up.
+    func stopForClick() {
+        clickStopped = target
+        stop()
+        releaseMonitor?.remove()
+        // The monitor removes itself at the mouse-up, with no need for `self`: a click that also
+        // closes Settings must not leave it installed.
+        let monitor = OneShotMonitor()
+        monitor.token = NSEvent.addLocalMonitorForEvents(matching: .leftMouseUp) { [weak self, monitor] event in
+            monitor.remove()
+            Task { @MainActor in self?.forgetClick() }
+            return event
+        }
+        releaseMonitor = monitor
+    }
+
+    func forgetClick() {
+        clickStopped = nil
+        releaseMonitor?.remove()
+        releaseMonitor = nil
+    }
+
     /// Whether the event was a key for the binding, which nothing else may act on. A click
     /// elsewhere ends the recording.
     private func handle(_ event: NSEvent) -> Bool {
         guard event.type == .keyDown else {
-            stop()
+            stopForClick()
             return false
         }
         guard var recording else { return false }
@@ -1654,6 +1788,7 @@ private struct HerdrConfigComparisonView: View {
 
     @Environment(\.dismiss) private var dismiss
     @Environment(\.woolooTheme) private var theme
+    @Environment(\.woolooTypography) private var typography
     @AppStorage(DiffDisplayMode.storageKey) private var mode = DiffDisplayMode.unified
     @State private var patch: String?
     @State private var failure: String?
@@ -1669,18 +1804,18 @@ private struct HerdrConfigComparisonView: View {
         VStack(spacing: 0) {
             HStack {
                 VStack(alignment: .leading, spacing: 4) {
-                    Text("Compare config.toml").font(.headline)
+                    Text("Compare config.toml").font(.system(size: typography.heading, weight: .semibold))
                     Text("File now → Your version · Read-only")
-                        .font(.caption).foregroundStyle(.secondary)
+                        .font(.system(size: typography.caption)).foregroundStyle(theme.subtext)
                     if let note = comparison.note {
-                        Text(note).font(.caption).foregroundStyle(theme.warning)
+                        Text(note).font(.system(size: typography.caption)).foregroundStyle(theme.warning)
                             .fixedSize(horizontal: false, vertical: true)
                     }
                 }
                 Spacer()
                 Picker("Display", selection: $mode) {
                     ForEach(DiffDisplayMode.allCases) { Text($0.rawValue).tag($0) }
-                }.frame(width: 170)
+                }.frame(width: typography.metric(170))
                 Button("Copy My Version") {
                     NSPasteboard.general.clearContents()
                     NSPasteboard.general.setString(comparison.mine, forType: .string)
@@ -1692,15 +1827,19 @@ private struct HerdrConfigComparisonView: View {
             if let patch, !patch.isEmpty {
                 WorkspaceDiffView(text: patch, source: source, mode: mode)
             } else if let patch, patch.isEmpty {
-                Text("No differences.").foregroundStyle(.secondary).frame(maxWidth: .infinity, maxHeight: .infinity)
+                Text("No differences.").font(.system(size: typography.body)).foregroundStyle(theme.subtext)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if let failure {
-                Text(failure).foregroundStyle(theme.error).padding()
+                Text(failure).font(.system(size: typography.body)).foregroundStyle(theme.error).padding()
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
-        .frame(width: 820, height: 560)
+        // Opens at 820 × 560 and can be dragged larger; no smaller than its header and diff need.
+        .frame(minWidth: typography.metric(700), idealWidth: typography.metric(820), maxWidth: .infinity,
+               minHeight: typography.metric(420), idealHeight: typography.metric(560), maxHeight: .infinity)
+        .background(ResizableSheet(minimumSize: CGSize(width: typography.metric(700), height: typography.metric(420))))
         .background(theme.contentBackground)
         .task {
             let theirs = comparison.theirs
