@@ -361,8 +361,10 @@ final class ViewSnapshotTests: XCTestCase {
         }
         for mode in DiffDisplayMode.allCases {
             UserDefaults.standard.set(mode.rawValue, forKey: DiffDisplayMode.storageKey)
-            try assertSnapshot(render(WorkspaceDiskComparisonView(store: store), size: NSSize(width: 1000, height: 420), settle: 3),
-                               named: "compare-disk-\(mode.rawValue.lowercased())")
+            var syntaxReady = false
+            let view = WorkspaceDiskComparisonView(store: store, onDetectedSyntax: { _ in syntaxReady = true })
+            let bitmap = render(view, size: NSSize(width: 1000, height: 420), settle: 3) { syntaxReady }
+            try assertSnapshot(bitmap, named: "compare-disk-\(mode.rawValue.lowercased())")
         }
         try skipIfRecorded()
     }

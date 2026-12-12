@@ -39,6 +39,7 @@ struct WorkspaceDiskComparisonPresenter: View {
 
 struct WorkspaceDiskComparisonView: View {
     @ObservedObject var store: WorkspaceDocumentStore
+    var onDetectedSyntax: (EditorSyntax) -> Void = { _ in }
     @AppStorage(DiffDisplayMode.storageKey) private var mode = DiffDisplayMode.unified
     @Environment(\.woolooTheme) private var theme
 
@@ -73,7 +74,7 @@ struct WorkspaceDiskComparisonView: View {
                     .foregroundStyle(.secondary).frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 WorkspaceDiffView(text: comparison.patch, source: comparison.source, mode: mode,
-                                  syntaxOverride: comparison.syntaxOverride)
+                                  syntaxOverride: comparison.syntaxOverride, onDetectedSyntax: onDetectedSyntax)
             }
         }
         .frame(minWidth: 700, idealWidth: 1000, minHeight: 420, idealHeight: 650)
