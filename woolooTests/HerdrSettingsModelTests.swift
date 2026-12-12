@@ -672,6 +672,14 @@ final class HerdrSettingsModelTests: XCTestCase {
         XCTAssertEqual(HerdrChosenPath.sound("/a.mp3", configPath: ""), "/a.mp3", "no config path: as chosen")
     }
 
+    func testAChosenSoundInThePrivateTmpAliasIsStillRelative() throws {
+        let sounds = URL(fileURLWithPath: config.directory).appendingPathComponent("sounds")
+        try FileManager.default.createDirectory(at: sounds, withIntermediateDirectories: true)
+        let sound = sounds.appendingPathComponent("done.mp3")
+        try Data().write(to: sound)
+        XCTAssertEqual(HerdrChosenPath.sound(sound.path, configPath: config.path), "sounds/done.mp3")
+    }
+
     func testTheFileStateSaysReadingReadyOrWhyNot() async throws {
         XCTAssertEqual(model.fileState, .ready, "setUp loaded the file")
         // A folder where the file should be cannot be read.

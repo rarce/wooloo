@@ -100,8 +100,9 @@ enum HerdrChosenPath {
     static func sound(_ path: String, configPath: String) -> String {
         let folder = ((configPath as NSString).deletingLastPathComponent as NSString).standardizingPath
         guard !folder.isEmpty, folder != "/" else { return path }
-        let prefix = folder.hasSuffix("/") ? folder : folder + "/"
-        return path.hasPrefix(prefix) ? String(path.dropFirst(prefix.count)) : path
+        let prefix = folder + "/"
+        let chosen = (path as NSString).standardizingPath
+        return chosen.hasPrefix(prefix) ? String(chosen.dropFirst(prefix.count)) : path
     }
 }
 
