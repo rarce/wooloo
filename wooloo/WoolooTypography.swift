@@ -38,6 +38,12 @@ struct WoolooTypography: Equatable {
 
     var swiftUICodeFont: Font { Font(codeFont) }
 
+    /// A width designed for the default text size, grown in proportion to the base size so that
+    /// the text it holds keeps fitting: a column of key symbols, a name, a slider.
+    func scaled(_ value: CGFloat) -> CGFloat {
+        (value * base / Self.defaultBase).rounded()
+    }
+
     /// A row or bar height designed for 11 pt text, grown with the base size.
     func metric(_ value: CGFloat) -> CGFloat {
         (value + (base - 11) * 2).rounded()

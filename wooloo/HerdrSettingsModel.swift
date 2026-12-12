@@ -86,6 +86,32 @@ struct HerdrSettingsRejection: Equatable {
     }
 }
 
+/// Where reading the config file stands.
+enum HerdrFileState: Equatable {
+    case ready, reading
+    /// The read failed, with the reason.
+    case failed(String)
+}
+
+/// A path chosen in a panel, as config.toml should hold it.
+enum HerdrChosenPath {
+    /// A sound file: relative to config.toml's folder when it is inside, where Herdr resolves
+    /// relative paths, else as it is.
+    static func sound(_ path: String, configPath: String) -> String {
+        let folder = ((configPath as NSString).deletingLastPathComponent as NSString).standardizingPath
+        guard !folder.isEmpty, folder != "/" else { return path }
+        let prefix = folder.hasSuffix("/") ? folder : folder + "/"
+        return path.hasPrefix(prefix) ? String(path.dropFirst(prefix.count)) : path
+    }
+
+    /// A folder: with "~" for the home folder, as the file's own examples write it.
+    static func folder(_ path: String, home: String = NSHomeDirectory()) -> String {
+        if path == home { return "~" }
+        let prefix = home.hasSuffix("/") ? home : home + "/"
+        return path.hasPrefix(prefix) ? "~/" + String(path.dropFirst(prefix.count)) : path
+    }
+}
+
 /// What the Save footer of a Herdr host page says.
 enum HerdrSettingsFooterState: Equatable {
     case loading, unavailable, unsaved, saved
@@ -296,6 +322,11 @@ final class HerdrSettingsModel: ObservableObject {
             && outcome != .uncertain && outcome != .partial && outcome != .reloadFailed
     }
     var messageIsSuccess: Bool { outcome == .saved || outcome == .reloaded }
+    /// Whether the file the pages edit has been read, is being read, or could not be. Until it is
+    /// read, a page shows that rather than defaults it could not change.
+    var fileState: HerdrFileState {
+        hasLoaded ? .ready : isLoading ? .reading : message.map(HerdrFileState.failed) ?? .reading
+    }
     var footerState: HerdrSettingsFooterState {
         isLoading ? .loading : !hasLoaded ? .unavailable : hasChanges ? .unsaved : .saved
     }

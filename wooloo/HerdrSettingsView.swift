@@ -120,6 +120,12 @@ struct HerdrSettingsView: View {
             return lastHostPage ?? .terminal
         }
 
+        /// Whether the page edits the Herdr host's file, which has unsaved edits to show.
+        func marksUnsaved(hostHasChanges: Bool) -> Bool { savesExplicitly && hostHasChanges }
+
+        /// Whether the page edits a config.toml, which it shows nothing of until it is read.
+        var needsFile: Bool { self != .core && self != .remoteAccess }
+
         /// Whether the sidebar can open the page. Loading or writing the Herdr host's file holds
         /// back only the pages that edit it; This Mac pages save in the background and never
         /// lock. While a phone's key is being authorized, its page stays.
@@ -195,7 +201,9 @@ struct HerdrSettingsView: View {
             Divider()
             if category != .remoteAccess { problems }
             Group {
-                if category == .advanced {
+                if showsFilePlaceholder {
+                    filePlaceholder
+                } else if category == .advanced {
                     advancedEditor
                 } else {
                     categoryPage
@@ -285,6 +293,31 @@ struct HerdrSettingsView: View {
         }
     }
 
+    /// Why the page's config.toml could not be read; nil while it is read or fine.
+    private var loadFailure: String? {
+        guard category.needsFile, case .failed(let message) = model.fileState else { return nil }
+        return message
+    }
+
+    /// Where the page's config.toml is: This Mac's for wooloo's pages, else the Herdr host's.
+    private var fileSource: String { category.isLocal ? "this Mac" : remoteHost ?? "this Mac" }
+
+    /// Until the file is read, its pages have nothing true to show: not defaults they could not change.
+    private var showsFilePlaceholder: Bool { category.needsFile && model.fileState != .ready }
+
+    private var filePlaceholder: some View {
+        VStack(spacing: 10) {
+            if loadFailure != nil {
+                Text("These settings are in config.toml, which couldn’t be read.")
+                    .font(.system(size: typography.body))
+                    .foregroundStyle(theme.subtext)
+            } else {
+                ProgressView("Reading config.toml from \(fileSource)…")
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
     private var categoryPage: some View {
         ScrollViewReader { proxy in
             Form {
@@ -311,7 +344,7 @@ struct HerdrSettingsView: View {
     private var problems: some View {
         let refusals = category.topRefusals(model.rejections)
         let rejections = refusals.notes
-        let unreadable = category.isLocal && category != .core && !model.hasLoaded ? model.message : nil
+        let unreadable = loadFailure
         if model.conflict != nil || !rejections.isEmpty || !refusals.pointers.isEmpty || unreadable != nil {
             VStack(alignment: .leading, spacing: 10) {
                 if model.conflict != nil { conflictNote }
@@ -330,8 +363,13 @@ struct HerdrSettingsView: View {
                     }
                 }
                 if let unreadable {
-                    errorTitle(unreadable)
-                    Button("Reload File") { localModel.load() }
+                    errorTitle("Couldn’t load from \(fileSource)")
+                    Text(unreadable)
+                        .font(.system(size: typography.secondary))
+                        .lineLimit(4)
+                        .textSelection(.enabled)
+                    Button("Retry") { model.load() }
+                        .disabled(model.isBusy)
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -414,7 +452,8 @@ struct HerdrSettingsView: View {
         let selection = Binding<Category?>(get: { category }, set: { if let item = $0 { selectCategory(item) } })
         return List(selection: selection) {
             sidebarGroup("wooloo · This Mac", items: [.appearance, .shortcuts, .notifications])
-            sidebarGroup("Herdr · " + (remoteHost ?? "This Mac"), items: [.terminal, .worktrees, .server, .advanced])
+            sidebarGroup(remoteHost.map { "Herdr · " + $0 } ?? "Herdr session · this Mac",
+                         items: [.terminal, .worktrees, .server, .advanced], marksUnsaved: hostModel.hasChanges)
             sidebarGroup("Connection", items: [.core, .remoteAccess])
         }
         .listStyle(.sidebar)
@@ -483,21 +522,28 @@ struct HerdrSettingsView: View {
         }
     }
 
-    private func sidebarGroup(_ title: String, items: [Category]) -> some View {
+    private func sidebarGroup(_ title: String, items: [Category], marksUnsaved: Bool = false) -> some View {
         Section {
             ForEach(items) { item in
                 let isAvailable = item.isAvailable(on: category, hostBusy: hostModel.isBusy,
                                                    authorizing: authorizingMobile)
-                HerdrSettingsSidebarRow(item: item)
+                HerdrSettingsSidebarRow(item: item, unsaved: item.marksUnsaved(hostHasChanges: marksUnsaved))
                     .tag(item)
                     .disabled(!isAvailable)
                     .selectionDisabled(!isAvailable)
                     .accessibilityIdentifier("preferences-" + item.rawValue)
             }
         } header: {
-            Text(title)
-                .font(.system(size: typography.caption, weight: .semibold))
-                .foregroundStyle(theme.subtext)
+            HStack(spacing: 5) {
+                Text(title)
+                if marksUnsaved {
+                    Circle().fill(theme.warning).frame(width: 5, height: 5)
+                        .help("Unsaved changes")
+                        .accessibilityLabel("Unsaved changes")
+                }
+            }
+            .font(.system(size: typography.caption, weight: .semibold))
+            .foregroundStyle(theme.subtext)
         }
     }
 
@@ -510,7 +556,7 @@ struct HerdrSettingsView: View {
                 HStack(spacing: 6) {
                     Text(category == .core ? "wooloo · This Mac · new connections"
                          : category.isLocal ? "wooloo · This Mac · all windows and connections"
-                         : "Herdr on \(remoteHost ?? "this Mac") · session \(sessionName)")
+                         : "Herdr on \(remoteHost ?? "this Mac") · session \(sessionName) · Save & Reload to apply")
                         .font(.system(size: typography.secondary))
                         .foregroundStyle(theme.subtext)
                         .lineLimit(2)
@@ -551,7 +597,7 @@ struct HerdrSettingsView: View {
         .font(.system(size: typography.secondary))
         .foregroundStyle(theme.text)
         .fixedSize(horizontal: false, vertical: true)
-        .frame(width: 300, alignment: .leading)
+        .frame(width: typography.scaled(300), alignment: .leading)
         .padding(12)
         .background(theme.contentBackground)
     }
@@ -570,7 +616,7 @@ struct HerdrSettingsView: View {
         VStack(alignment: .leading, spacing: 8) {
             if category.savesExplicitly {
                 // Refusals and conflicts show at the top or at their field.
-                if let message = model.message, model.rejections.isEmpty, model.conflict == nil {
+                if let message = model.message, model.rejections.isEmpty, model.conflict == nil, loadFailure == nil {
                     status(message, of: model)
                 }
                 if model.outcome == .uncertain && model.hasChanges && !model.isBusy {
@@ -1104,11 +1150,9 @@ struct HerdrSettingsView: View {
     @ViewBuilder
     private var remoteAccessFields: some View {
         if machine == nil { localTunnelFields }
-        section("Mobile access") {
-            MobileSSHAccessView(machine: machine, session: sessionName, tunnelHostname: remoteAccess.runningHostname,
-                                authorizing: $authorizingMobile)
-                .id("\(machine?.id ?? "local")|\(sessionName)")
-        }
+        MobileSSHAccessView(machine: machine, session: sessionName, tunnelHostname: remoteAccess.runningHostname,
+                            authorizing: $authorizingMobile)
+            .id("\(machine?.id ?? "local")|\(sessionName)")
         if machine != nil && remoteAccess.isActive {
             Section {
                 HStack {
@@ -1493,13 +1537,22 @@ private struct HerdrNumberField: View {
 
 /// Listens for the keys of the one binding being recorded.
 @MainActor
-private final class HerdrShortcutRecorder: ObservableObject {
+final class HerdrShortcutRecorder: ObservableObject {
     /// The field being recorded.
     @Published private(set) var target: String?
-    @Published private(set) var hint: String?
+    @Published private(set) var hint: String? {
+        didSet { if let hint, hint != oldValue { announce(hint) } }
+    }
+    /// What VoiceOver is told as recording starts and as its hint changes.
+    var announce: @MainActor (String) -> Void = { AccessibilityNotification.Announcement($0).post() }
     private var recording: HerdrShortcutRecording?
     private var recorded: ((String) -> Void)?
     private var monitor: Any?
+    /// The field a click just ended, until that click is over: the click may be on its own button.
+    private var clickStopped: String?
+    private var releaseMonitor: Any?
+
+    func isRecording(_ target: String) -> Bool { self.target == target }
 
     func start(_ target: String, recording: HerdrShortcutRecording, recorded: @escaping (String) -> Void) {
         stop()
@@ -1509,6 +1562,16 @@ private final class HerdrShortcutRecorder: ObservableObject {
         monitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .leftMouseDown]) { [weak self] event in
             self?.handle(event) == true ? nil : event
         }
+        announce("Recording. Press the keys. Esc cancels.")
+    }
+
+    /// The record button: it starts the recording, and ends the one it is already making.
+    func toggle(_ target: String, recording: HerdrShortcutRecording, recorded: @escaping (String) -> Void) {
+        if self.target == target || clickStopped == target {
+            stop()
+            return
+        }
+        start(target, recording: recording, recorded: recorded)
     }
 
     func stop() {
@@ -1520,11 +1583,28 @@ private final class HerdrShortcutRecorder: ObservableObject {
         if hint != nil { hint = nil }
     }
 
+    /// A click anywhere ends the recording. On its own button the click then also reaches the
+    /// button, which must not start it again: the click is remembered until its mouse-up.
+    func stopForClick() {
+        clickStopped = target
+        stop()
+        releaseMonitor = NSEvent.addLocalMonitorForEvents(matching: .leftMouseUp) { [weak self] event in
+            Task { @MainActor in self?.forgetClick() }
+            return event
+        }
+    }
+
+    func forgetClick() {
+        clickStopped = nil
+        if let releaseMonitor { NSEvent.removeMonitor(releaseMonitor) }
+        releaseMonitor = nil
+    }
+
     /// Whether the event was a key for the binding, which nothing else may act on. A click
     /// elsewhere ends the recording.
     private func handle(_ event: NSEvent) -> Bool {
         guard event.type == .keyDown else {
-            stop()
+            stopForClick()
             return false
         }
         guard var recording else { return false }
@@ -1546,6 +1626,8 @@ private final class HerdrShortcutRecorder: ObservableObject {
 
 private struct HerdrSettingsSidebarRow: View {
     let item: HerdrSettingsView.Category
+    /// The page has edits not yet saved.
+    var unsaved = false
 
     @Environment(\.woolooTheme) private var theme
     @Environment(\.woolooTypography) private var typography
@@ -1553,7 +1635,14 @@ private struct HerdrSettingsSidebarRow: View {
     @Environment(\.isEnabled) private var isEnabled
 
     var body: some View {
-        Label(item.rawValue, systemImage: item.icon)
+        HStack(spacing: 6) {
+            Label(item.rawValue, systemImage: item.icon)
+            if unsaved {
+                Spacer(minLength: 0)
+                Circle().fill(theme.warning).frame(width: 5, height: 5)
+                    .accessibilityLabel("Unsaved changes")
+            }
+        }
             .font(.system(size: typography.body))
             // White over the selection's fill, as the system draws it; dim text would not read there.
             .foregroundStyle(prominence == .increased ? Color.white : isEnabled ? theme.text : theme.dimText)
