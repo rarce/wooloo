@@ -178,6 +178,10 @@ extension WoolooTheme {
     var dimText: Color { Self.dimTextColors[id] ?? Self.color(herdr.subtext) }
     var warning: Color { Self.color(herdr.peach) }
     var error: Color { Self.color(herdr.red) }
+    /// `warning` and `error` as text: the same hues, darkened or lightened until they read at
+    /// 4.5:1 on the panel and the content background. Use `warning` and `error` for marks and fills.
+    var warningText: Color { Self.warningTextColors[id] ?? warning }
+    var errorText: Color { Self.errorTextColors[id] ?? error }
     var success: Color { Self.color(herdr.green) }
     var matchHighlight: Color { Self.color(herdr.yellow, opacity: 0.3) }
     var activeMatchHighlight: Color { Self.color(herdr.peach, opacity: 0.8) }
@@ -268,6 +272,28 @@ extension WoolooTheme {
     private static let dimTextColors = Dictionary(uniqueKeysWithValues: all.map {
         ($0.id, Color(nsColor: $0.makeDimText()))
     })
+
+    private static let warningTextColors = Dictionary(uniqueKeysWithValues: all.map {
+        ($0.id, Color(nsColor: $0.makeReadable(Self.nsColor($0.herdr.peach))))
+    })
+
+    private static let errorTextColors = Dictionary(uniqueKeysWithValues: all.map {
+        ($0.id, Color(nsColor: $0.makeReadable(Self.nsColor($0.herdr.red))))
+    })
+
+    /// `color` moved toward black (light themes) or white (dark ones) only as far as the sidebar
+    /// panel and the content background need for 4.5:1; a color that already reads is unchanged.
+    func makeReadable(_ color: NSColor) -> NSColor {
+        let groundColors = [herdr.panel, background].map { Self.nsColor($0) }
+        let groundColor = isDark
+            ? groundColors.max { EditorContrast.luminance($0) < EditorContrast.luminance($1) }!
+            : groundColors.min { EditorContrast.luminance($0) < EditorContrast.luminance($1) }!
+        guard Self.contrastRatio(color, groundColor) < Self.minimumTextContrast else { return color }
+        let ground = EditorContrast.luminance(groundColor)
+        let target = isDark ? (ground + 0.05) * Self.minimumTextContrast - 0.05
+                            : (ground + 0.05) / Self.minimumTextContrast - 0.05
+        return EditorContrast.adjust(color, toward: Self.nsColor(isDark ? 0xFFFFFF : 0x000000), to: target)
+    }
 
     /// Starts from `overlay1`, which sits between `muted` and `subtext`, and moves it toward
     /// the text color only as far as the sidebar panel and the content background require.

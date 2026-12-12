@@ -165,6 +165,62 @@ struct CrewBoardNotice: Equatable {
     }
 }
 
+/// The words of the Crew Board sheet that depend on what the board says.
+enum CrewBoardWords {
+    /// A time the board wrote, as "2 hours ago" with the full local time for a tooltip. A string
+    /// that isn't ISO 8601 is shown as written, with no tooltip.
+    struct Time: Equatable {
+        let text: String
+        let help: String?
+    }
+
+    static func parse(_ raw: String) -> Date? {
+        let value = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        let plain = ISO8601DateFormatter()
+        plain.formatOptions = [.withInternetDateTime]
+        let fractional = ISO8601DateFormatter()
+        fractional.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        return plain.date(from: value) ?? fractional.date(from: value)
+    }
+
+    static func time(_ raw: String, now: Date = Date(), locale: Locale = .current,
+                     timeZone: TimeZone = .current) -> Time {
+        guard let date = parse(raw) else { return Time(text: raw, help: nil) }
+        let relative = RelativeDateTimeFormatter()
+        relative.locale = locale
+        relative.unitsStyle = .full
+        let absolute = DateFormatter()
+        absolute.locale = locale
+        absolute.timeZone = timeZone
+        absolute.dateStyle = .medium
+        absolute.timeStyle = .medium
+        return Time(text: relative.localizedString(for: date, relativeTo: now), help: absolute.string(from: date))
+    }
+
+    /// "Updated by lead · 2 hours ago"; without a writer, "Updated · 2 hours ago".
+    static func updatedLine(writer: String?, at time: Time) -> String {
+        let name = writer?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let by = name.flatMap { $0.isEmpty ? nil : " by " + $0 } ?? ""
+        return "Updated" + by + " · " + time.text
+    }
+
+    /// What a board that has no content yet says, and what to do about it. Nil when it has content.
+    static func emptyBoard(_ state: CrewBoard.State, writer: String?) -> String? {
+        let name = writer?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let who = name.flatMap { $0.isEmpty ? nil : $0 } ?? "The board writer"
+        switch state {
+        case .missing:
+            return "\(who) creates the board on its first update. Start the crew if it isn’t running."
+        case .wiki:
+            return "Waiting for the crew wiki board. \(who) writes it on its first update. Start the crew if it isn’t running."
+        case .noManifest:
+            return "This Space has no crew manifest. Set up a crew from the Crew tab."
+        case .ready, .invalid:
+            return nil
+        }
+    }
+}
+
 enum CrewRoster {
     /// The board's four declared states as Herdr's marks: "waiting" waits on someone else, so it
     /// rests like idle; a state this build doesn't know has no mark.
@@ -312,7 +368,7 @@ extension CoreSessionBackend {
         try await BlockingWork.run {
             guard self.target.banner == nil, self.target.arguments.count == 3,
                   self.target.arguments.prefix(2) == ["connect", "--session"] else {
-                throw WorkspaceFileError.message("Crew requires a local core connection.")
+                throw WorkspaceFileError.message("Crew requires a local herdr-core connection.")
             }
             let session = self.target.arguments[2]
             let environment = ["CREW_HC_BIN": self.target.executable, "HC_SESSION": session]

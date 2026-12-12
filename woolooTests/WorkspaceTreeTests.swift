@@ -369,6 +369,25 @@ final class WoolooThemeTests: XCTestCase {
         }
     }
 
+    func testWarningAndErrorTextAreReadableOnPanelAndBackgroundInEveryTheme() {
+        for theme in WoolooTheme.all {
+            for (name, color) in [("warning", theme.makeReadable(WoolooTheme.nsColor(theme.herdr.peach))),
+                                  ("error", theme.makeReadable(WoolooTheme.nsColor(theme.herdr.red)))] {
+                for ground in [theme.herdr.panel, theme.background] {
+                    let ratio = WoolooTheme.contrastRatio(color, WoolooTheme.nsColor(ground))
+                    XCTAssertGreaterThanOrEqual(ratio, WoolooTheme.minimumTextContrast - 0.01,
+                                                "\(theme.id) \(name) on \(String(ground, radix: 16))")
+                }
+            }
+        }
+    }
+
+    func testAColorThatAlreadyReadsIsLeftAlone() throws {
+        let theme = try XCTUnwrap(WoolooTheme.named("catppuccin"))
+        let peach = WoolooTheme.nsColor(theme.herdr.peach)
+        XCTAssertEqual(theme.makeReadable(peach), peach, "Peach is 9.9:1 on the dark panel")
+    }
+
     func testDimTextStaysDimmerThanText() {
         for theme in WoolooTheme.all {
             let ground = WoolooTheme.nsColor(theme.herdr.panel)
