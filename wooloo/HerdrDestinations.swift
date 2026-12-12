@@ -1088,8 +1088,14 @@ struct HerdrDestinationSection: View {
                         }
                         .buttonStyle(.plain)
                         .accessibilityValue(spaceAccessibilityValue(space, state: states[space.id], blocked: blocked))
-                        .accessibilityAction(named: "Move Up") { moveSpace(space, by: -1) }
-                        .accessibilityAction(named: "Move Down") { moveSpace(space, by: 1) }
+                        .accessibilityActions {
+                            if store.canMoveWorkspace(space.id, by: -1) {
+                                Button("Move Up") { moveSpace(space, by: -1) }
+                            }
+                            if store.canMoveWorkspace(space.id, by: 1) {
+                                Button("Move Down") { moveSpace(space, by: 1) }
+                            }
+                        }
                         .onDrag { spaceDrag.begin(space.id, store: store) }
                         .help(spaceHelp(space))
                         .focused($focusedSpace, equals: space.id)
