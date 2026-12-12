@@ -97,6 +97,9 @@ final class HerdrDestinations: ObservableObject {
     var isActiveDestinationOpen: Bool { stores.contains { $0 === active } }
     var canAccessActiveDestination: Bool { isActiveDestinationOpen && active.destinationEnabled }
     var openedContextIDs: Set<String> { Set(stores.filter(\.destinationEnabled).map(\.contextID)) }
+    func canAccessFiles(at location: WorkspaceFileLocation) -> Bool {
+        openedContextIDs.contains(location.connectionContextID)
+    }
     var recoverySpaces: [String] { Array(Set(retired.flatMap(\.spaces))).sorted() }
     private var retiredStores: [String: HerdrStore] = [:]
     private var knownSpaces: [String: Set<String>] = [:]

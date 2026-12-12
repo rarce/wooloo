@@ -79,7 +79,16 @@ struct WorkspaceDocumentSnapshot: Codable {
         guard !hasBackup || (text != nil && savedText != nil) else {
             throw WorkspaceFileError.message("The backup for \(path.isEmpty ? "a draft" : path) could not be read")
         }
-        var result = WorkspaceDocument(space: space, location: location, path: path, kind: kind)
+        var restoredLocation = location
+        if location.backend == nil {
+            // Earlier Core documents recorded the backend in the Space key only.
+            var coreLocation = location
+            coreLocation.backend = .core
+            if space == "\(coreLocation.connectionContextID)|\(coreLocation.workspaceID)" {
+                restoredLocation = coreLocation
+            }
+        }
+        var result = WorkspaceDocument(space: space, location: restoredLocation, path: path, kind: kind)
         result.backupID = backupID
         result.commit = commit
         result.originalPath = originalPath

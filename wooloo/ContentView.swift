@@ -260,8 +260,7 @@ private struct DestinationContentView: View {
         followingPanels(windowContent)
         .onAppear { [destinations, documentStore, window] in
             documentStore.permitsBackgroundAccess = { [weak destinations] location in
-                let context = location.machine?.contextID(session: location.session) ?? location.session
-                return destinations?.openedContextIDs.contains(context) == true
+                destinations?.canAccessFiles(at: location) == true
             }
             let configureNavigation = { [weak destinations, weak documentStore, weak window] in
                 guard let destinations, let documentStore, let window else { return }
@@ -349,13 +348,19 @@ private struct DestinationContentView: View {
             }, goToSpace: { destinations.select(herdr, workspaceID: $0) },
             startCrew: { startCrew(space, plan: $0) }, startBusy: crewStart.run != nil,
             showConnections: { window.showsSessionPicker = true })
+            .environment(\.woolooTheme, theme)
+            .environment(\.woolooTypography, textScale)
         }
         .sheet(item: $boardSpace) { space in
-            if space.identity == selectedCrew?.identity {
-                CrewBoardView(space: space, model: crewBoard, shared: true, focus: focusPane)
-            } else {
-                CrewBoardView(space: space, focus: focusPane)
+            Group {
+                if space.identity == selectedCrew?.identity {
+                    CrewBoardView(space: space, model: crewBoard, shared: true, focus: focusPane)
+                } else {
+                    CrewBoardView(space: space, focus: focusPane)
+                }
             }
+            .environment(\.woolooTheme, theme)
+            .environment(\.woolooTypography, textScale)
         }
         .onChange(of: selectedCrew?.identity) { _, _ in boardSpace = nil }
         .task(id: selectedCrew?.identity) {
