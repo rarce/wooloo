@@ -213,6 +213,22 @@ final class CoreTerminalPresentation: TerminalPresentation, @unchecked Sendable 
              onReady: () -> Void, onSurface: (HerdrSurface) -> Void,
              onAgents: ((HerdrAgentProjection) -> Void)?,
              onClipboard: ((String) -> Void)?) throws {
+        do {
+            try runConnected(cols: cols, rows: rows, cellWidth: cellWidth, cellHeight: cellHeight,
+                             onReady: onReady, onSurface: onSurface, onAgents: onAgents, onClipboard: onClipboard)
+        } catch {
+            // `cancel()` closes the connection, so a request in flight, or the closed check right
+            // after the wait, ends with "connection ended" when it races the cancellation. That is
+            // the caller's own stop, not a failure to report.
+            if lock.withLock({ cancelled }) { return }
+            throw error
+        }
+    }
+
+    private func runConnected(cols: Int, rows: Int, cellWidth: Int, cellHeight: Int,
+                              onReady: () -> Void, onSurface: (HerdrSurface) -> Void,
+                              onAgents: ((HerdrAgentProjection) -> Void)?,
+                              onClipboard: ((String) -> Void)?) throws {
         let connection = try backend.connect()
         let proceed = lock.withLock { () -> Bool in
             self.connection = connection

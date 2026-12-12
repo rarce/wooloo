@@ -752,6 +752,35 @@ extension CoreTerminalInputTests {
 }
 
 extension CoreTerminalInputTests {
+    /// `cancel()` closes the connection under a request the stream loop is waiting on: that is
+    /// the caller's stop, so `run` returns instead of throwing "connection ended".
+    @MainActor
+    func testCancelDuringARequestEndsRunWithoutAnError() async throws {
+        let core = FakeCore()
+        core.terminals = [CoreTerminal(address: "t1", cols: 80, rows: 24)]
+        let backend = CoreSessionBackend(target: .local(hc: "/fake/hc", session: "wooloo-unit"), makeTransport: { _ in core.connect() })
+        let presentation = CoreTerminalPresentation(backend: backend)
+        presentation.updateHost(theme: WoolooTheme.named(WoolooTheme.fallbackID)!, focused: false)
+        presentation.focus(tabID: "tab-t1")
+        let worker = Task.detached {
+            try presentation.run(cols: 80, rows: 24, cellWidth: 8, cellHeight: 16,
+                                 onReady: {}, onSurface: { _ in }, onAgents: nil, onClipboard: nil)
+        }
+        defer { presentation.cancel() }
+        for _ in 0..<500 where !presentation.isReady { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertTrue(presentation.isReady)
+        let server = try XCTUnwrap(core.lock.withLock { core.connections.first })
+        let before = core.callsTo("doc.get").count
+        core.update { $0.heldReplies.insert("doc.get") }
+        server.emit(type: "doc")
+        for _ in 0..<500 where core.callsTo("doc.get").count == before { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertGreaterThan(core.callsTo("doc.get").count, before, "The loop never asked for the tree")
+        presentation.cancel()
+        do { try await worker.value } catch {
+            XCTFail("A cancelled run must end quietly, not with: \(error.localizedDescription)")
+        }
+    }
+
     @MainActor
     func testRemoteCloseRetainsInboxThroughTreeRemovalWithoutFurtherCredit() async throws {
         let core = FakeCore()
