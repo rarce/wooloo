@@ -725,13 +725,17 @@ struct CrewRosterPanel: View {
         let title = run.cancelling ? "Stopping…" : "Starting \(run.roles.isEmpty && run.board == nil ? "the crew" : (run.roles + (run.board == nil ? [] : ["the board"])).joined(separator: ", "))…"
         let count = run.started > 0 && !run.cancelling ? "\(run.started) started" : nil
         return HStack(alignment: .firstTextBaseline, spacing: 6) {
-            ProgressView().controlSize(.small)
-            VStack(alignment: .leading, spacing: 1) {
-                Text(title).lineLimit(2)
-                if let count { Text(count).font(.system(size: typography.caption)).dimForeground() }
+            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                ProgressView().controlSize(.small)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(title).lineLimit(2)
+                    if let count { Text(count).font(.system(size: typography.caption)).dimForeground() }
+                }
+                .font(.system(size: typography.secondary))
+                .fixedSize(horizontal: false, vertical: true)
             }
-            .font(.system(size: typography.secondary))
-            .fixedSize(horizontal: false, vertical: true)
+            .accessibilityElement(children: .combine)
+            .accessibilityLabel([title, count].compactMap { $0 }.joined(separator: ", "))
             Spacer(minLength: 0)
             Button("Cancel") { start.cancel() }
                 .buttonStyle(.link)
@@ -739,8 +743,6 @@ struct CrewRosterPanel: View {
                 .disabled(run.cancelling)
         }
         .padding(.horizontal, 8)
-        .accessibilityElement(children: .combine)
-        .accessibilityLabel([title, count].compactMap { $0 }.joined(separator: ", "))
     }
 
     /// What the last start came to: plain for a success or a stop, in the error colour for a failure.
