@@ -34,6 +34,61 @@ final class DocumentFindTests: XCTestCase {
         XCTAssertEqual(find.current, 2)
     }
 
+    /// ⌘G steps from the editor's selection, so a match ⌘U returned to, or a click elsewhere,
+    /// is where the next step starts rather than the match the find bar stepped to last.
+    func testStepsFromTheEditorSelection() {
+        let find = model("foo")
+        let text = "foo bar foo baz foo qux foo" // matches at 0, 8, 16, 24
+        find.update(text: text, target: .source, anchor: nil)
+        var selection = NSRange(location: 16, length: 3)
+        find.selection = { selection }
+        find.move(1)
+        XCTAssertEqual(find.current, 3, "After the selected third match")
+        selection = NSRange(location: 8, length: 3)
+        find.move(1)
+        XCTAssertEqual(find.current, 2, "⌘U went back to the second match; the next is the third, none skipped")
+        find.move(-1)
+        XCTAssertEqual(find.current, 0)
+        selection = NSRange(location: 10, length: 0)
+        find.move(1)
+        XCTAssertEqual(find.current, 2, "From a cursor inside the second match, the next starts after it")
+        find.move(-1)
+        XCTAssertEqual(find.current, 0, "and the previous ends before it")
+        selection = NSRange(location: 27, length: 0)
+        find.move(1)
+        XCTAssertEqual(find.current, 0, "Past the last match, wraps to the first")
+        selection = NSRange(location: 0, length: 0)
+        find.move(-1)
+        XCTAssertEqual(find.current, 3, "Before the first match, wraps to the last")
+        selection = NSRange(location: 24, length: 3)
+        find.move(1)
+        XCTAssertEqual(find.current, 0)
+    }
+
+    func testStepWithoutASelectionKeepsTheFindBarIndex() {
+        let find = model("foo")
+        find.update(text: "foo foo foo", target: .source, anchor: nil)
+        find.selection = { nil }
+        find.move(1); find.move(1)
+        XCTAssertEqual(find.current, 2)
+        XCTAssertNil(DocumentFindModel.step(1, from: NSRange(location: 0, length: 0), in: []))
+    }
+
+    /// The count shows the match ⌘U or ⇧⌘U selected; a selection that is no match keeps it.
+    func testCountFollowsASelectedMatch() {
+        let find = model("foo")
+        find.update(text: "foo bar foo baz foo", target: .source, anchor: nil)
+        find.move(1); find.move(1)
+        XCTAssertEqual(find.current, 2)
+        find.follow(selection: NSRange(location: 8, length: 3))
+        XCTAssertEqual(find.current, 1)
+        find.follow(selection: NSRange(location: 9, length: 1))
+        XCTAssertEqual(find.current, 1)
+        find.close()
+        find.follow(selection: NSRange(location: 0, length: 3))
+        XCTAssertNil(find.current, "A closed find bar follows nothing")
+    }
+
     func testAnchorSelectsTheNextMatchAfterTheCursor() {
         let find = model("foo")
         find.update(text: "foo bar foo baz foo", target: .source, anchor: 5)

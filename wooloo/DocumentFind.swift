@@ -138,10 +138,41 @@ final class DocumentFindModel: ObservableObject {
         }
     }
 
+    /// The editor's selection, which ⌘G and ⇧⌘G step from in the source; set by the document view.
+    var selection: (() -> NSRange?)?
+
     func move(_ delta: Int) {
         guard count > 0 else { return }
-        current = ((current ?? (delta > 0 ? -1 : 0)) + delta + count) % count
+        if target == .source, let selection = selection?(),
+           let index = Self.step(delta, from: selection, in: sourceMatches.map(\.range)) {
+            current = index
+        } else {
+            current = ((current ?? (delta > 0 ? -1 : 0)) + delta + count) % count
+        }
         revealRequest += 1
+    }
+
+    /// The match one step forward or back from `selection`, as an editor's Find Next does: the one
+    /// after or before a selected match, otherwise the first that starts at or after the selection's
+    /// end, or the last that ends at or before its start, wrapping around the document.
+    nonisolated static func step(_ delta: Int, from selection: NSRange, in matches: [NSRange]) -> Int? {
+        guard !matches.isEmpty, delta != 0, selection.location != NSNotFound else { return nil }
+        let count = matches.count
+        if let selected = matches.firstIndex(of: selection) {
+            return ((selected + delta) % count + count) % count
+        }
+        if delta > 0 {
+            return matches.firstIndex { $0.location >= NSMaxRange(selection) } ?? 0
+        }
+        return matches.lastIndex { NSMaxRange($0) <= selection.location } ?? count - 1
+    }
+
+    /// Makes the match the editor selected the current one, so the count follows the selection
+    /// when ⌘U or ⇧⌘U returns to a match ⌘G stepped to; a selection that is no match keeps it.
+    func follow(selection: NSRange) {
+        guard target == .source, isVisible,
+              let index = sourceMatches.firstIndex(where: { $0.range == selection }), index != current else { return }
+        current = index
     }
 
     func reveal() { revealRequest += 1 }

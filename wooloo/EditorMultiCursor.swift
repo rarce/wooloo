@@ -449,6 +449,13 @@ final class EditorMultiCursorCoordinator: TextViewCoordinator {
         apply(selection)
     }
 
+    /// The newest selection, which the find bar steps from; nil without an editor.
+    var newestSelection: NSRange? {
+        guard controller?.textView != nil else { return nil }
+        syncSelection()
+        return newest ?? ranges.last
+    }
+
     /// Records a selection the editor took without reporting it, which it does while it does not
     /// have the keyboard: a reveal, or a selection set from outside the editor. Called before
     /// anything that reads or changes the selections, and by the document view after a reveal.
