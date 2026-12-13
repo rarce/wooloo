@@ -375,6 +375,13 @@ struct WorkspaceDocumentView: View {
             }
         }
         .onChange(of: find.current) { _, _ in syncEditorMatches() }
+        .onChange(of: cursorPositions.first?.range) { _, range in
+            if let range { find.follow(selection: range) }
+        }
+        .onAppear {
+            let coordinator = multiCursorCoordinator
+            find.selection = { coordinator.newestSelection }
+        }
         .onChange(of: find.revealRequest) { _, _ in revealFindMatch() }
         .onAppear { if isFocused { registerTargets() } }
         .onDisappear { unregisterTargets() }
@@ -439,6 +446,14 @@ struct WorkspaceDocumentView: View {
                 .keyboardShortcut("g", modifiers: .command)
             Button("Find Previous") { run(.findPrevious) }
                 .keyboardShortcut("g", modifiers: [.command, .shift])
+            // The editor takes ⌘U and ⇧⌘U itself while it has the keyboard; these reach it from
+            // the find field, after ⌘G stepped through matches there.
+            if find.isVisible && findTarget == .source {
+                Button("Undo Selection") { stepSelectionHistory(.undoSelection) }
+                    .keyboardShortcut("u", modifiers: .command)
+                Button("Redo Selection") { stepSelectionHistory(.redoSelection) }
+                    .keyboardShortcut("u", modifiers: [.command, .shift])
+            }
         }
         .opacity(0)
         .allowsHitTesting(false)
@@ -1328,6 +1343,13 @@ struct WorkspaceDocumentView: View {
         revealCoordinator.setFindMatches(ranges, current: find.current,
                                          color: NSColor(theme.matchHighlight),
                                          currentColor: NSColor(theme.activeMatchHighlight))
+    }
+
+    /// ⌘U or ⇧⌘U from the find field: the selection steps through its history, and the count
+    /// follows it onto the match it returns to.
+    private func stepSelectionHistory(_ command: EditorCommand) {
+        guard multiCursorCoordinator.perform(command), let selection = multiCursorCoordinator.newestSelection else { return }
+        find.follow(selection: selection)
     }
 
     /// Selects the current match in the editor, or scrolls the preview to its block.
