@@ -80,6 +80,8 @@ struct CrewSpaceView: View {
     /// Whether the footer offers Save: changes to keep, or a crew still to create.
     private var offersSave: Bool { dirty || (manifest?.exists == false && manualSetup) }
     private var editable: Bool { manifest?.supported == true }
+    /// Whether ⌘S saves now: the same conditions as the footer's Save.
+    private var canSave: Bool { connected && editable && offersSave && draft?.saveBlocker == nil && !busy }
     /// The crew runs in another Space: starting it from here would be refused.
     private var ownedElsewhere: CrewOwner? { owner.flatMap { $0.id == space.id ? nil : $0 } }
     private var roleIndex: Int? { draft?.roles.firstIndex(where: { $0.id == selected }) }
@@ -307,7 +309,7 @@ struct CrewSpaceView: View {
         .disabled(busy)
         // After `.disabled(busy)`, which would otherwise turn the key off while the sheet reads or
         // saves, and outside the footer, which exists only when the crew can be edited.
-        .background { saveKey(saves: connected && editable && offersSave && draft?.saveBlocker == nil && !busy) }
+        .background { saveKey(saves: { canSave }) }
         .interactiveDismissDisabled(dirty || busy)
         .task {
             await run(.inspect)
@@ -347,7 +349,7 @@ struct CrewSpaceView: View {
                     }
                 }.padding().frame(width: 640, height: 420).font(.system(size: typography.body)).disabled(busy)
                     // A sheet of its own, so it takes ⌘S itself: it has nothing to save.
-                    .background { saveKey(saves: false) }
+                    .background { saveKey(saves: { false }) }
             }
         }
         .onChange(of: connected) { _, online in
@@ -550,9 +552,10 @@ struct CrewSpaceView: View {
 
     /// ⌘S belongs to this sheet in every state: a missing or disabled shortcut lets the key fall
     /// through to the menu's Save, which saves the document behind the sheet. It saves when there
-    /// is something to save, else it only beeps.
-    private func saveKey(saves: Bool) -> some View {
-        Button("Save") { if saves { perform(.save) } else { NSSound.beep() } }
+    /// is something to save, else it only beeps. `saves` is asked at the key press: a value taken
+    /// when the view was built can be stale, since the hidden button keeps its first action.
+    private func saveKey(saves: @escaping () -> Bool) -> some View {
+        Button("Save") { if saves() { perform(.save) } else { NSSound.beep() } }
             .keyboardShortcut("s", modifiers: .command)
             .opacity(0)
             .frame(width: 0, height: 0)
