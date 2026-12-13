@@ -2656,6 +2656,55 @@ final class EditorMultiCursorTests: XCTestCase {
     /// Scrolling up more than the layout rect's padding at a time lays out several wrapped lines
     /// above the view whose heights were only estimated; the text that was on screen stays where
     /// the scroll put it.
+    /// An unwrapped row tens of thousands of points wide is drawn through a window around the visible part:
+    /// one view as wide as the row came out blank, so a minified line of a few thousand characters showed nothing.
+    func testAnUnwrappedRowWiderThanAViewCanDrawShowsItsTextWhereverItIsScrolled() throws {
+        let text = "START-" + String(repeating: "{\"k\":1},", count: 6_000) + "-END\n"
+        let (_, view) = try makeEditor(text: text)
+        let scroll = try XCTUnwrap(view.enclosingScrollView)
+        try settle()
+
+        func fragmentViews() -> [NSView] {
+            view.subviews.filter { String(describing: type(of: $0)).contains("LineFragmentView") }
+        }
+        func inkedPixels() throws -> Int {
+            let rect = scroll.documentVisibleRect.intersection(
+                NSRect(x: 0, y: 0, width: view.bounds.width, height: 30))
+            let bitmap = try XCTUnwrap(view.bitmapImageRepForCachingDisplay(in: rect))
+            view.cacheDisplay(in: rect, to: bitmap)
+            let background = bitmap.colorAt(x: bitmap.pixelsWide - 1, y: bitmap.pixelsHigh - 1)
+            var inked = 0
+            for x in stride(from: 0, to: bitmap.pixelsWide, by: 2) {
+                for y in stride(from: 0, to: bitmap.pixelsHigh, by: 2) where bitmap.colorAt(x: x, y: y) != background {
+                    inked += 1
+                }
+            }
+            return inked
+        }
+        func verifyShown(line: UInt = #line) throws {
+            let visible = scroll.documentVisibleRect
+            let rows = fragmentViews().filter { $0.frame.minY < 20 }
+            XCTAssertEqual(rows.count, 1, line: line)
+            let row = try XCTUnwrap(rows.first, line: line)
+            XCTAssertLessThanOrEqual(row.frame.width, visible.width * 3 + 1, line: line)
+            XCTAssertLessThanOrEqual(row.frame.minX, max(visible.minX, view.layoutManager.edgeInsets.left), line: line)
+            // To the visible part's end, or the row's, before the view's right inset.
+            let rowEnd = try XCTUnwrap(view.layoutManager.rectForOffset(text.utf16.count - 2), line: line).maxX
+            XCTAssertGreaterThanOrEqual(row.frame.maxX, min(visible.maxX, rowEnd) - 1, line: line)
+            XCTAssertGreaterThan(try inkedPixels(), 50, "The row's text is drawn", line: line)
+        }
+
+        XCTAssertGreaterThan(view.frame.width, 100_000)
+        try verifyShown()
+        for fraction in [0.5, 0.501, 0.25, 1.0] {
+            let x = (view.frame.width - scroll.documentVisibleRect.width) * fraction
+            scroll.contentView.scroll(to: NSPoint(x: x, y: scroll.contentView.bounds.minY))
+            scroll.reflectScrolledClipView(scroll.contentView)
+            try settle()
+            try verifyShown()
+        }
+    }
+
     func testScrollingUpSeveralRowsAtATimeThroughWrappedLinesNotLaidOutKeepsTheTextInPlace() throws {
         let (_, textView) = try makeEditor(text: wrappedDocument, wrapLines: true)
         let clip = try XCTUnwrap(textView.enclosingScrollView?.contentView)

@@ -24,6 +24,12 @@ units from its glyph run and glyph by binary search (`caretOffset(in:at:)`) inst
 `CTLineGetOffsetForStringIndex`, which walked every cluster of an unwrapped minified line on each caret
 update; right-to-left and non-monotonic runs, and shorter rows, keep Core Text's answer.
 
+A row wider than 8,192 points is shown by a `LineFragmentView` that covers only a window of three visible
+widths around the visible part, drawing only the glyphs in it run by run (`drawGlyphs(of:from:to:in:)`); each
+layout pass, which every scroll runs, moves the window once the visible part leaves it. A view as wide as the
+row (hundreds of thousands of points for an unwrapped minified line) came out blank. Right-to-left and
+reordered runs are drawn whole.
+
 For editor performance, CodeEditTextView's vertical scroll anchors use row-tree geometry instead of
 Core Text caret offsets, which can scan every cluster of a multi-megabyte unwrapped row during
 initial wrapping. Cursor/reveal layout requests reuse current fragments and the tree's aggregate
