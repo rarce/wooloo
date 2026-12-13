@@ -83,3 +83,10 @@ The Crew management sheet SHALL offer a visible drag control that resizes the sh
 - **THEN** the sheet and Instructions editor grow together
 - **AND** an inward drag is clamped to the minimum sheet dimensions
 - **AND** the draft instructions stay in the editor
+
+### Requirement: Accessible Crew startup cancellation
+While Crew is starting, wooloo SHALL expose the progress status and an independent Cancel button to accessibility clients.
+
+#### Scenario: Cancel while the helper is running
+- **WHEN** the user activates Cancel during a Crew start
+- **THEN** wooloo cancels the running start and reports its stopped state in the Crew sidebar.
