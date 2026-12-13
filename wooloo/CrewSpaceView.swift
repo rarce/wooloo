@@ -309,7 +309,9 @@ struct CrewSpaceView: View {
         .disabled(busy)
         // After `.disabled(busy)`, which would otherwise turn the key off while the sheet reads or
         // saves, and outside the footer, which exists only when the crew can be edited.
-        .background { saveKey(saves: { canSave }) }
+        // `connected` is a plain property, not state: the key's closure reads the copy of the
+        // view it was made with, so it is made again when the connection changes.
+        .background { saveKey(saves: { canSave }).id(connected) }
         .interactiveDismissDisabled(dirty || busy)
         .task {
             await run(.inspect)
