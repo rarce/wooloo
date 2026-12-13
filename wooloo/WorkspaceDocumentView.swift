@@ -19,6 +19,33 @@ enum WorkspaceDocumentKind: String, Codable {
     }
 }
 
+/// Syntax highlighting stops for a document with a line longer than `maximumLineLength`, as other
+/// editors skip tokenizing long lines (VS Code at 20,000 characters): the editor lays out a line
+/// whole, so each batch of highlights re-typeset all of a minified file's one line, and a 1 MB
+/// line kept the app busy for a minute after opening it.
+enum EditorSyntaxLimit {
+    static let maximumLineLength = 20_000
+
+    /// Whether some line of `text` has more than `limit` UTF-8 bytes, which bounds its characters:
+    /// a scan for newlines, cheap enough to run whenever the editor is drawn.
+    static func hasLongLine(_ text: String, limit: Int = maximumLineLength) -> Bool {
+        var text = text
+        return text.withUTF8 { bytes in
+            guard bytes.count > limit, let base = bytes.baseAddress else { return false }
+            var start = 0
+            while start < bytes.count {
+                guard let newline = memchr(base + start, 0x0A, bytes.count - start) else {
+                    return bytes.count - start > limit
+                }
+                let end = UnsafeRawPointer(base).distance(to: UnsafeRawPointer(newline))
+                if end - start > limit { return true }
+                start = end + 1
+            }
+            return false
+        }
+    }
+}
+
 /// Whether document editors wrap lines to their width (View > Wrap Lines), for the whole app. The
 /// app's defaults are the only place it is kept: views read it with `@AppStorage`, which redraws
 /// them when it changes, so open editors rewrap at once.
@@ -1040,7 +1067,8 @@ struct WorkspaceDocumentView: View {
     }
 
     private var sourceEditor: some View {
-        CodeEditSourceEditor(
+        let plainText = EditorSyntaxLimit.hasLongLine(document.text)
+        return CodeEditSourceEditor(
             $document.text,
             language: syntax.language,
             theme: editorTheme,
@@ -1050,8 +1078,8 @@ struct WorkspaceDocumentView: View {
             lineHeight: 1.15,
             wrapLines: wrapsLines,
             cursorPositions: $document.cursorPositions,
-            highlightProviders: syntax.isConfiguration ? [ConfigurationHighlightProvider()] : [TreeSitterClient()],
-            highlightingID: syntax.isConfiguration ? "configuration" : nil,
+            highlightProviders: plainText ? [] : syntax.isConfiguration ? [ConfigurationHighlightProvider()] : [TreeSitterClient()],
+            highlightingID: plainText ? "plain" : syntax.isConfiguration ? "configuration" : nil,
             coordinators: [revealCoordinator, lineChangeCoordinator, blameCoordinator, multiCursorCoordinator,
                            sessionCoordinator, structure]
         )

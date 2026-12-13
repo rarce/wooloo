@@ -19,6 +19,17 @@ Their source files are unchanged except for these changes in CodeEditSourceEdito
 - Theme changes update the selection, current-line highlight, gutter, typing attributes and background in place. Source themes can supply a dedicated inactive selection color.
 - `StyledRangeStore.coalesceRunAfter` checks that a following run exists before reading it, preventing a crash when deleting the final character of highlighted text without a trailing newline.
 
+For the same reason, `TextLayoutManager.rectForOffset` places a caret on a row longer than 4,096 UTF-16
+units from its glyph run and glyph by binary search (`caretOffset(in:at:)`) instead of
+`CTLineGetOffsetForStringIndex`, which walked every cluster of an unwrapped minified line on each caret
+update; right-to-left and non-monotonic runs, and shorter rows, keep Core Text's answer.
+
+A row wider than 8,192 points is shown by a `LineFragmentView` that covers only a window of three visible
+widths around the visible part, drawing only the glyphs in it run by run (`drawGlyphs(of:from:to:in:)`); each
+layout pass, which every scroll runs, moves the window once the visible part leaves it. A view as wide as the
+row (hundreds of thousands of points for an unwrapped minified line) came out blank. Right-to-left and
+reordered runs are drawn whole.
+
 For editor performance, CodeEditTextView's vertical scroll anchors use row-tree geometry instead of
 Core Text caret offsets, which can scan every cluster of a multi-megabyte unwrapped row during
 initial wrapping. Cursor/reveal layout requests reuse current fragments and the tree's aggregate

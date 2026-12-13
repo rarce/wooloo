@@ -360,6 +360,8 @@ public class TextLayoutManager: NSObject {
 
         // Enqueue any lines not used in this layout pass.
         viewReuseQueue.enqueueViews(notInSet: usedFragmentIDs)
+        // wooloo patch: a horizontal scroll lays out no row again; move the windows of wide rows to it.
+        updateWideFragmentWindows(visibleRect)
 
         // Update the visible lines with the new set.
         visibleLineIds = newVisibleLines
@@ -538,8 +540,19 @@ public class TextLayoutManager: NSObject {
         let view = viewReuseQueue.getOrCreateView(forKey: lineFragment.data.id)
         view.setLineFragment(lineFragment.data)
         view.frame.origin = CGPoint(x: edgeInsets.left, y: yPos)
+        if let visibleRect = delegate?.visibleRect {
+            view.showWindow(around: visibleRect, leftInset: edgeInsets.left)
+        }
         layoutView?.addSubview(view)
         view.needsDisplay = true
+    }
+
+    /// wooloo patch: keeps each row wider than `LineFragmentView.maximumDirectWidth` drawing the part of it
+    /// around `visibleRect`.
+    private func updateWideFragmentWindows(_ visibleRect: NSRect) {
+        for view in viewReuseQueue.usedViews.values where view.isWindowed {
+            view.showWindow(around: visibleRect, leftInset: edgeInsets.left)
+        }
     }
 
     deinit {

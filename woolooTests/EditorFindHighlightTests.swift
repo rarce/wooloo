@@ -408,6 +408,45 @@ private extension NSString {
 /// Opt-in Release measurements of the native source editor and its search/indexing paths.
 /// No syntax provider is installed: these timings isolate text layout, editing and Find.
 extension EditorFindHighlightTests {
+    /// A long row places carets from glyph positions instead of Core Text's cluster walk, which
+    /// took seconds per caret on a minified line; they must land where Core Text puts them.
+    func testLongRowCaretOffsetsMatchCoreText() throws {
+        let font = NSFont.monospacedSystemFont(ofSize: 13, weight: .regular)
+        let text = NSMutableAttributedString(string: String(repeating: "{\"id\":1,\"v\":\"café\"},", count: 400),
+                                             attributes: [.font: font])
+        for start in stride(from: 0, to: text.length - 7, by: 97) {
+            // Highlighted tokens split the row into many runs.
+            text.addAttribute(.font, value: NSFont.monospacedSystemFont(ofSize: 13, weight: .bold),
+                              range: NSRange(location: start, length: 7))
+        }
+        let line = CTLineCreateWithAttributedString(text)
+        XCTAssertGreaterThan(text.length, TextLayoutManager.fastCaretOffsetLength)
+        XCTAssertGreaterThan(CFArrayGetCount(CTLineGetGlyphRuns(line)), 50)
+        for index in [0, 1, 5, 96, 97, 103, 104, 2_000, text.length - 1, text.length] {
+            let fast = try XCTUnwrap(TextLayoutManager.glyphOffset(in: line, at: index), "index \(index)")
+            XCTAssertEqual(fast, CTLineGetOffsetForStringIndex(line, index, nil), accuracy: 0.01, "index \(index)")
+            XCTAssertEqual(TextLayoutManager.caretOffset(in: line, at: index), fast)
+        }
+        // Right-to-left runs keep Core Text's answer.
+        let mixed = CTLineCreateWithAttributedString(NSAttributedString(string: String(repeating: "abc שלום ", count: 600),
+                                                                        attributes: [.font: font]))
+        XCTAssertNil(TextLayoutManager.glyphOffset(in: mixed, at: 5))
+        XCTAssertEqual(TextLayoutManager.caretOffset(in: mixed, at: 5), CTLineGetOffsetForStringIndex(mixed, 5, nil))
+        // A short row is left to Core Text.
+        let short = CTLineCreateWithAttributedString(NSAttributedString(string: "let value = 1", attributes: [.font: font]))
+        XCTAssertEqual(TextLayoutManager.caretOffset(in: short, at: 4), CTLineGetOffsetForStringIndex(short, 4, nil))
+    }
+
+    func testSyntaxHighlightingStopsForALineLongerThanTheLimit() {
+        XCTAssertFalse(EditorSyntaxLimit.hasLongLine("short\nlines\n", limit: 5))
+        XCTAssertTrue(EditorSyntaxLimit.hasLongLine("short\nlonger line\nok", limit: 5))
+        XCTAssertTrue(EditorSyntaxLimit.hasLongLine("ok\nlast line, no newline", limit: 5))
+        XCTAssertFalse(EditorSyntaxLimit.hasLongLine("xxxxx", limit: 5))
+        XCTAssertFalse(EditorSyntaxLimit.hasLongLine("", limit: 0))
+        XCTAssertTrue(EditorSyntaxLimit.hasLongLine("var data=" + String(repeating: "{\"id\":1},", count: 3_000)))
+        XCTAssertFalse(EditorSyntaxLimit.hasLongLine(String(repeating: "let value = 1\n", count: 20_000)))
+    }
+
     @MainActor
     func testEditorPerformance() throws {
         let environment = ProcessInfo.processInfo.environment

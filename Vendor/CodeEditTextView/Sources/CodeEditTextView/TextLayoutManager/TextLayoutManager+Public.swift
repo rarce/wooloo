@@ -134,15 +134,13 @@ extension TextLayoutManager {
         : textStorage?.mutableString.rangeOfComposedCharacterSequence(at: offset)
         ?? NSRange(location: offset, length: 0)
 
-        let minXPos = CTLineGetOffsetForStringIndex(
-            fragmentPosition.data.ctLine,
-            realRange.location - linePosition.range.location, // CTLines have the same relative range as the line
-            nil
+        let minXPos = Self.caretOffset(
+            in: fragmentPosition.data.ctLine,
+            at: realRange.location - linePosition.range.location // CTLines have the same relative range as the line
         )
-        let maxXPos = CTLineGetOffsetForStringIndex(
-            fragmentPosition.data.ctLine,
-            realRange.max - linePosition.range.location,
-            nil
+        let maxXPos = Self.caretOffset(
+            in: fragmentPosition.data.ctLine,
+            at: realRange.max - linePosition.range.location
         )
 
         return CGRect(
@@ -151,6 +149,63 @@ extension TextLayoutManager {
             width: maxXPos - minXPos,
             height: fragmentPosition.data.scaledHeight
         )
+    }
+
+    /// wooloo patch: rows longer than this many UTF-16 units take a caret's offset from glyph
+    /// positions; see `caretOffset(in:at:)`.
+    public static let fastCaretOffsetLength = 4_096
+
+    /// wooloo patch: `CTLineGetOffsetForStringIndex` walks every caret cluster of the row, so on an
+    /// unwrapped minified line each caret update after an edit or a highlight took seconds. A long
+    /// row instead finds the run holding `index` and the glyph for it by binary search. Shorter rows,
+    /// and runs that are right-to-left or out of string order, keep Core Text's answer.
+    public static func caretOffset(in line: CTLine, at index: Int) -> CGFloat {
+        if CTLineGetStringRange(line).length > fastCaretOffsetLength, let offset = glyphOffset(in: line, at: index) {
+            return offset
+        }
+        return CTLineGetOffsetForStringIndex(line, index, nil)
+    }
+
+    /// The leading edge of the glyph for `index`, or the trailing edge of the run when `index` is past
+    /// its end; inside a cluster such as a ligature, the cluster's leading edge.
+    public static func glyphOffset(in line: CTLine, at index: Int) -> CGFloat? {
+        guard let runs = CTLineGetGlyphRuns(line) as? [CTRun], !runs.isEmpty else { return nil }
+        var low = 0, high = runs.count - 1
+        while low < high {
+            let middle = (low + high + 1) / 2
+            if CTRunGetStringRange(runs[middle]).location <= index { low = middle } else { high = middle - 1 }
+        }
+        let run = runs[low]
+        let status = CTRunGetStatus(run)
+        let count = CTRunGetGlyphCount(run)
+        let range = CTRunGetStringRange(run)
+        guard count > 0, index >= range.location, !status.contains(.rightToLeft), !status.contains(.nonMonotonic)
+        else { return nil }
+        func stringIndex(_ glyph: Int) -> Int {
+            var value: CFIndex = 0
+            CTRunGetStringIndices(run, CFRange(location: glyph, length: 1), &value)
+            return value
+        }
+        func position(_ glyph: Int) -> CGFloat {
+            var point = CGPoint.zero
+            CTRunGetPositions(run, CFRange(location: glyph, length: 1), &point)
+            return point.x
+        }
+        func trailingEdge() -> CGFloat {
+            var advance = CGSize.zero
+            CTRunGetAdvances(run, CFRange(location: count - 1, length: 1), &advance)
+            return position(count - 1) + advance.width
+        }
+        guard index < range.location + range.length else { return trailingEdge() }
+        // The first glyph at or after `index`; string indices only grow in a left-to-right run.
+        var first = 0, last = count
+        while first < last {
+            let middle = (first + last) / 2
+            if stringIndex(middle) < index { first = middle + 1 } else { last = middle }
+        }
+        if first == count { return trailingEdge() }
+        if stringIndex(first) == index || first == 0 { return position(first) }
+        return position(first - 1)
     }
 
     /// wooloo patch: vertical anchors need only the row tree, not Core Text's caret
