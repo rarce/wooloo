@@ -455,8 +455,10 @@ struct WorkspaceDocumentView: View {
         case .goToLine:
             if showsSource { openGoToLine() }
         case .selectNextOccurrence, .selectPreviousOccurrence, .selectAllOccurrences, .addCursorAbove,
-             .addCursorBelow, .undoSelection, .redoSelection:
+             .addCursorBelow:
             multiCursorCoordinator.perform(command)
+        case .undoSelection, .redoSelection:
+            stepSelectionHistory(command)
         }
     }
 
@@ -473,17 +475,11 @@ struct WorkspaceDocumentView: View {
                 .keyboardShortcut("g", modifiers: .command)
             Button("Find Previous") { run(.findPrevious) }
                 .keyboardShortcut("g", modifiers: [.command, .shift])
-            // The editor takes ⌘U and ⇧⌘U itself while it has the keyboard; these reach it from
-            // the find field, after ⌘G stepped through matches there.
-            if find.isVisible && findTarget == .source {
-                Button("Undo Selection") { stepSelectionHistory(.undoSelection) }
-                    .keyboardShortcut("u", modifiers: .command)
-                Button("Redo Selection") { stepSelectionHistory(.redoSelection) }
-                    .keyboardShortcut("u", modifiers: [.command, .shift])
-            }
         }
         .opacity(0)
         .allowsHitTesting(false)
+        // Keys only: the menu bar's Find items are what VoiceOver should find.
+        .accessibilityHidden(true)
     }
 
     private func updateStructure() {
@@ -1015,7 +1011,7 @@ struct WorkspaceDocumentView: View {
     }
 
     private var syntaxPicker: some View {
-        EditorSyntaxPicker(detected: detectedSyntax, path: document.path,
+        EditorSyntaxPicker(detected: detectedSyntax, path: document.path, highlights: highlightsSyntax,
                            selection: Binding(get: { document.syntaxOverride }, set: {
                                document.syntaxOverride = $0
                                document.isPreview = false
@@ -1066,8 +1062,11 @@ struct WorkspaceDocumentView: View {
         }
     }
 
+    /// Highlighting is off while a line is longer than `EditorSyntaxLimit.maximumLineLength`.
+    private var highlightsSyntax: Bool { !EditorSyntaxLimit.hasLongLine(document.text) }
+
     private var sourceEditor: some View {
-        let plainText = EditorSyntaxLimit.hasLongLine(document.text)
+        let plainText = !highlightsSyntax
         return CodeEditSourceEditor(
             $document.text,
             language: syntax.language,
@@ -1373,8 +1372,8 @@ struct WorkspaceDocumentView: View {
                                          currentColor: NSColor(theme.activeMatchHighlight))
     }
 
-    /// ⌘U or ⇧⌘U from the find field: the selection steps through its history, and the count
-    /// follows it onto the match it returns to.
+    /// ⌘U or ⇧⌘U, from the editor or the find field: the selection steps through its history, and
+    /// the find bar's count follows it onto the match it returns to.
     private func stepSelectionHistory(_ command: EditorCommand) {
         guard multiCursorCoordinator.perform(command), let selection = multiCursorCoordinator.newestSelection else { return }
         find.follow(selection: selection)

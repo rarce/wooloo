@@ -38,8 +38,8 @@ struct WoolooCommandAvailability: Equatable {
 }
 
 /// Actions of the open file's editor that the command palette offers. The document view runs
-/// them; all but Go to Line stay out of the menu bar, whose shortcuts they share (⌘D also splits
-/// a pane).
+/// them; Find, Go to Line and Undo/Redo Selection are also in the menu bar, the rest stay out of
+/// it, whose shortcuts they share (⌘D also splits a pane).
 enum EditorCommand: String, CaseIterable {
     case save = "editor_save"
     case find = "editor_find"

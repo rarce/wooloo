@@ -1289,10 +1289,10 @@ struct HerdrSettingsView: View {
     }
 
     private var tunnelTokenHint: String {
-        let source = remoteAccess.hasToken
+        // What an update means for the Keychain is said once, under the start-at-launch switch.
+        remoteAccess.hasToken
             ? "Saved in this Mac's Keychain. Paste a new one to replace it."
             : "From Cloudflare Zero Trust → Networks → Tunnels: the token in the tunnel's install command. Saved in this Mac's Keychain."
-        return source + " After updating from 0.3.23 or earlier, macOS asks once more to let wooloo read the token, then remembers the answer."
     }
 
     private var atLaunchHint: String {
