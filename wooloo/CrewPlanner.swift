@@ -36,6 +36,7 @@ enum CrewPlanner {
         let session: String
     }
 
+    static let unsupported = "Wooloo start requires Claude roles and JSON memory"
     static let schemaFile = ".herdr/status.schema.json"
     static let promptsDirectory = ".herdr/prompts"
 
@@ -132,7 +133,7 @@ enum CrewPlanner {
 
     /// The plan of `manifest` for `state`: `plan_layout` with the host owning the Space.
     static func plan(_ manifest: CrewManifest, state: CrewPlanState, environment e: Environment) throws -> CrewPlan {
-        guard manifest.isEditable else { throw Failure("Wooloo start requires Claude roles and JSON memory") }
+        guard manifest.isEditable else { throw Failure(unsupported) }
         let same = CrewBoardText.same
         var plan = CrewPlan()
         let workspace = state.workspace
@@ -341,9 +342,15 @@ enum CrewPlanner {
 
     /// The `-n`/`--name` a terminal's Claude was started with.
     static func claudeName(of terminal: CrewPlanTerminal) -> String? {
-        guard let argv = terminal.foreground?.argv, let program = argv.first,
-              (program as NSString).lastPathComponent == "claude" else { return nil }
+        guard let argv = terminal.foreground?.argv, let program = argv.first else { return nil }
+        // An npm install of Claude Code runs as `node …/bin/claude`.
         var index = 1
+        if (program as NSString).lastPathComponent == "node" {
+            guard argv.count > 1, (argv[1] as NSString).lastPathComponent == "claude" else { return nil }
+            index = 2
+        } else if (program as NSString).lastPathComponent != "claude" {
+            return nil
+        }
         while index < argv.count {
             let argument = argv[index]
             if argument == "-n" || argument == "--name" { return index + 1 < argv.count ? argv[index + 1] : nil }
@@ -384,12 +391,20 @@ enum CrewPlanner {
     /// holds.
     static func preview(_ manifest: CrewManifest, manifestText: String?, terminals: [CrewPlanTerminal],
                         appSpace: String?, environment: Environment) throws -> Preview {
+        try preview(manifest, manifestText: manifestText, terminals: terminals, appSpace: appSpace) { environment }
+    }
+
+    /// The same, reading the environment (the worktrees on disk) only after the manifest is known
+    /// to be supported and the terminals are valid, in the order the helper refuses things.
+    static func preview(_ manifest: CrewManifest, manifestText: String?, terminals: [CrewPlanTerminal],
+                        appSpace: String?, environment makeEnvironment: () throws -> Environment) throws -> Preview {
+        guard manifest.isEditable else { throw Failure(unsupported) }
         let crew = crewID(root: manifest.root)
         let own = crewTerminals(terminals, crew: crew)
         let space = placement(own, wanted: appSpace, project: crew)
         let state = Self.state(space: space, terminals: own)
         try validateInstances(state)
-        var environment = environment
+        var environment = try makeEnvironment()
         environment.place = state.workspace?.id ?? placement([], wanted: appSpace, project: crew)
         let plan = try Self.plan(manifest, state: state, environment: environment)
         let warnings = plan.warnings + sessionNameWarnings(plan, manifest: manifest, terminals: terminals)

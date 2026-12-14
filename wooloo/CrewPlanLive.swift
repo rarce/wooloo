@@ -1,7 +1,9 @@
 import Foundation
 
 extension CrewPlanTerminal {
-    /// The terminals `connection`'s core lists now, all sessions' crews included.
+    /// The terminals `connection`'s core lists now, all sessions' crews included. Blocks on the
+    /// connection: call it inside `WorkspaceFiles.blocking`.
+    @available(*, noasync, message: "Blocks its thread: call it inside WorkspaceFiles.blocking")
     static func list(on connection: CoreConnection) throws -> [CrewPlanTerminal] {
         try connection.call("terminal.list", [:], as: CrewPlanTerminal.List.self).terminals
     }
@@ -42,7 +44,8 @@ extension CrewPlanner {
                 throw Failure(problem.message)
             }
         }
-        let environment = try CrewPlanInputs.environment(for: manifest, host: host, fresh: fresh)
-        return try preview(manifest, manifestText: text, terminals: terminals, appSpace: appSpace, environment: environment)
+        return try preview(manifest, manifestText: text, terminals: terminals, appSpace: appSpace) {
+            try CrewPlanInputs.environment(for: manifest, host: host, fresh: fresh)
+        }
     }
 }

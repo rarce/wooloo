@@ -118,9 +118,7 @@ final class CrewPlannerTests: XCTestCase {
             if case .number(.unsigned(0))? = item["exit"] {
                 guard let reply = item["reply"] else { XCTFail("\(name): no reply"); continue }
                 let result = try preview(manifest, text: text, live, environment: environment)
-                var want = expected(reply)
-                want.steps = want.steps.map { $0.replacingOccurrences(of: "{ROOT}", with: "{ROOT}") }
-                XCTAssertEqual(words(result, root: directory), want, name)
+                XCTAssertEqual(words(result, root: directory), expected(reply), name)
                 XCTAssertEqual(result.token.count, 16, name)
                 planned += 1
             } else {
@@ -294,6 +292,15 @@ final class CrewPlannerTests: XCTestCase {
         XCTAssertTrue(CrewPlanner.sessionNameWarnings(result.plan, manifest: manifest, terminals: []).isEmpty)
     }
 
+    func testAnNpmInstalledClaudeSessionAlsoHoldsTheName() throws {
+        let (_, crew, text, manifest) = try base()
+        var npm = terminal("t7", tab: nil, kind: nil, crew: "", front: true)
+        npm.foreground = .init(pid: 9, name: "node", argv: ["node", "/usr/lib/node_modules/@anthropic-ai/claude-code/bin/claude", "-n", "fx-dev"])
+        let result = try preview(manifest, text: text, [npm, terminal("t1", tab: "fx-lead", crew: crew, front: true, name: "fx-lead")])
+        XCTAssertEqual(result.warnings.count, 1)
+        XCTAssertTrue(try XCTUnwrap(result.warnings.first).contains("terminal t7 is already named \"fx-dev\""))
+    }
+
     func testTheNameOfAClaudeSessionComesFromItsOwnArguments() {
         func name(_ argv: [String]?) -> String? {
             CrewPlanner.claudeName(of: CrewPlanTerminal(address: "t", state: "live", labels: [:], pid: nil, createdMs: nil, cwd: nil,
@@ -302,6 +309,12 @@ final class CrewPlannerTests: XCTestCase {
         XCTAssertEqual(name(["claude", "-n", "a"]), "a")
         XCTAssertEqual(name(["/usr/local/bin/claude", "--name", "b"]), "b")
         XCTAssertEqual(name(["claude", "--name=c"]), "c")
+        XCTAssertEqual(name(["node", "/usr/lib/node_modules/@anthropic-ai/claude-code/bin/claude", "-n", "d"]), "d",
+                       "An npm install runs under node")
+        XCTAssertEqual(name(["/usr/bin/env", "node", "/x/bin/claude", "--name=e"]), nil, "Only node itself is looked through")
+        XCTAssertEqual(name(["node", "/x/bin/claude.js", "-n", "f"]), nil)
+        XCTAssertNil(name(["node", "/x/server.js", "-n", "g"]))
+        XCTAssertNil(name(["node"]))
         XCTAssertNil(name(["claude", "-n"]))
         XCTAssertNil(name(["claude"]))
         XCTAssertNil(name(["zsh", "-n", "a"]))

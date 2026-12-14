@@ -147,8 +147,8 @@ final class CrewPlanInputsTests: XCTestCase {
         return try XCTUnwrap(realpath(root, nil).map { String(cString: $0) })
     }
 
-    private func manifest(root: String) throws -> CrewManifest {
-        let text = """
+    private func manifestText() -> String {
+        """
         version = 1
 
         [workspace]
@@ -171,6 +171,10 @@ final class CrewPlanInputsTests: XCTestCase {
         prompt = "Dev {{NAME}} in its worktree."
         worktree = true
         """
+    }
+
+    private func manifest(root: String) throws -> CrewManifest {
+        let text = manifestText()
         switch CrewManifest.parse(text: text, root: root) {
         case .success(let manifest): return manifest
         case .failure(let errors): throw CrewJSONError(message: "the manifest of this test is refused: \(errors)")
@@ -254,5 +258,22 @@ final class CrewPlanInputsTests: XCTestCase {
         try FileManager.default.createDirectory(atPath: root + "/.worktrees", withIntermediateDirectories: true)
         try Self.git(other, ["worktree", "add", "-q", "--detach", root + "/.worktrees/wt-dev", "HEAD"])
         XCTAssertThrowsError(try CrewPlanInputs.existingWorktrees(manifest, host: host()))
+    }
+
+    func testAnUnsupportedManifestIsRefusedBeforeItsWorktreesAreLookedAt() throws {
+        let root = try repository()
+        try FileManager.default.createDirectory(atPath: root + "/.herdr", withIntermediateDirectories: true)
+        // A directory of a role that is not a worktree: the plan of a supported manifest refuses it.
+        try FileManager.default.createDirectory(atPath: root + "/.worktrees/wt-dev", withIntermediateDirectories: true)
+        let supported = manifestText()
+        try supported.write(toFile: root + "/.herdr/crew.toml", atomically: true, encoding: .utf8)
+        XCTAssertThrowsError(try CrewPlanner.previewBlocking(root: root, terminals: [], appSpace: "space-1", fresh: false, host: host())) { error in
+            XCTAssertTrue("\(error)".contains("is not a registered worktree"), "\(error)")
+        }
+        let unsupported = supported.replacingOccurrences(of: "worktree = true", with: "worktree = true\nkind = \"codex\"")
+        try unsupported.write(toFile: root + "/.herdr/crew.toml", atomically: true, encoding: .utf8)
+        XCTAssertThrowsError(try CrewPlanner.previewBlocking(root: root, terminals: [], appSpace: "space-1", fresh: false, host: host())) { error in
+            XCTAssertEqual((error as? CrewPlanner.Failure)?.description, CrewPlanner.unsupported)
+        }
     }
 }
