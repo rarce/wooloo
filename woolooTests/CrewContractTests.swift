@@ -45,7 +45,7 @@ final class CrewContractTests: XCTestCase {
     func testEveryProtocolReplyDecodes() throws {
         let scenarios = try FileManager.default.contentsOfDirectory(atPath: Self.fixtures.path)
             .filter { !$0.hasSuffix(".md") }.sorted()
-        XCTAssertEqual(scenarios, ["board", "edit", "edit-live", "inspect", "manifests", "new", "rejected", "save", "save-new",
+        XCTAssertEqual(scenarios, ["board", "edit", "edit-live", "inspect", "manifests", "new", "plan", "rejected", "save", "save-new",
                                    "skill", "start", "start-inline", "worktree"])
         var decoded = 0
         for scenario in scenarios {

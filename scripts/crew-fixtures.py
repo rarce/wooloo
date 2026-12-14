@@ -1061,12 +1061,172 @@ def scenario_edit_live(helper, out):
     s.close()
 
 
+def plan_terminal(address, tab, *, role=None, kind="claude", session=None, app="claude-code", agent=True, crew="{CREW}",
+                  space="sp-1", created=None, project=True, pane_tab=None, state="live", front=True):
+    """A terminal as the core lists it, for a plan: `tab` is its `crew.tab`, `role` its `crew.agent`.
+
+    `agent` puts something other than the shell in front; `app` is the status it reports."""
+    labels = {"herdr.space": space, "herdr.tab": pane_tab or f"{space}-{address}", "wooloo.space": "space-1"}
+    if project:
+        labels["crew.project"] = crew
+    if tab is not None:
+        labels["crew.tab"] = tab
+    if role is not None:
+        labels["crew.agent"] = role
+    if kind is not None and role is not None:
+        labels["crew.kind"] = kind
+    if session is not None:
+        labels["crew.session"] = session
+    record = {"address": address, "state": state, "labels": labels, "pid": 2000, "cwd": "{ROOT}",
+              "created_ms": created if created is not None else int(address.rsplit("t", 1)[-1] or 0) + 1,
+              "status": {"app": app, "state": "idle"} if app else None}
+    if front:
+        record["foreground"] = {"pid": 2001 if agent else 2000, "argv": ["claude"] if agent else ["zsh"],
+                                "name": "claude" if agent else "zsh"}
+    return record
+
+
+def plan_cases():
+    """(name, manifest, terminals, worktrees): crews in the states a plan tells apart."""
+    L, D = "fx-lead", "fx-dev"
+    u1, u2 = "11111111-1111-4111-8111-111111111111", "22222222-2222-4222-8222-222222222222"
+    run = lambda addr, role, **kw: plan_terminal(addr, role, role=role, session=kw.pop("session", u1), **kw)
+    stop = lambda addr, role, **kw: plan_terminal(addr, role, role=role, agent=False, app=None, **kw)
+    cases = [
+        ("empty", "base", [], []),
+        ("running-both", "base", [run("t1", L), run("t2", D, session=u2)], []),
+        ("running-one", "base", [run("t1", L)], []),
+        ("running-dev-only", "base", [run("t2", D, session=u2)], []),
+        ("stopped-resume", "base", [run("t1", L), stop("t2", D, session=u2)], []),
+        ("stopped-resume-both", "base", [stop("t1", L, session=u1), stop("t2", D, session=u2)], []),
+        ("stopped-no-session", "base", [run("t1", L), stop("t2", D, session=None)], []),
+        ("stopped-empty-session", "base", [run("t1", L), stop("t2", D, session="")], []),
+        ("stopped-codex-session", "base", [run("t1", L), stop("t2", D, session=u2, kind="codex")], []),
+        ("stopped-pi-session", "base", [run("t1", L), stop("t2", D, session=u2, kind="pi")], []),
+        ("stopped-agy-session", "base", [run("t1", L), stop("t2", D, session=u2, kind="agy")], []),
+        ("stopped-unknown-agent", "base", [run("t1", L), stop("t2", D, session=u2, kind="gemini")], []),
+        ("stopped-quoted-session", "base", [run("t1", L), stop("t2", D, session="it's a session")], []),
+        ("stopped-pi-no-session", "base", [run("t1", L), stop("t2", D, session=None, kind="pi")], []),
+        ("stopped-session-without-kind", "base", [run("t1", L), plan_terminal("t2", D, role=None, agent=False, app=None,
+                                                                              session=u2)], []),
+        ("shell-without-labels", "base", [run("t1", L), plan_terminal("t2", D, agent=False, app=None)], []),
+        ("agent-other-app", "base", [run("t1", L, app="codex"), run("t2", D, app="antigravity", session=u2)], []),
+        ("agent-unknown-app", "base", [run("t1", L, app="gemini"), run("t2", D, session=u2)], []),
+        ("agent-status-without-label", "base", [plan_terminal("t1", L, role=None, app="claude-code", session=u1)], []),
+        ("agent-label-without-status", "base", [plan_terminal("t1", L, role=L, app=None, session=u1)], []),
+        ("agent-name-in-another-tab", "base", [plan_terminal("t1", "scratch", role=D, session=u2), run("t2", L)], []),
+        ("agent-name-in-another-tab-only", "base", [plan_terminal("t1", "scratch", role=D, session=u2)], []),
+        ("foreign-agent-tab", "base", [run("t1", "stray")], []),
+        ("foreign-agent-and-lead", "base", [run("t1", "stray"), run("t2", L)], []),
+        ("foreign-shell-tab", "base", [stop("t1", "stray")], []),
+        ("extra-instance-running", "base", [run("t1", L), run("t2", "fx-dev-2", session=u2)], []),
+        ("extra-instances-only", "base", [run("t1", "fx-dev-2"), run("t2", "fx-dev-3", session=u2)], []),
+        ("extra-of-plain-role", "base", [run("t1", "fx-lead-2")], []),
+        ("extra-leading-zero", "base", [run("t1", "fx-dev-02")], []),
+        ("board-tab-terminal", "base", [run("t1", "fx-status")], []),
+        ("board-tab-shell", "base", [stop("t1", "fx-status", session=None)], []),
+        ("other-crew-terminals", "base", [run("t1", L, crew="crew-0000000000000000", space="sp-2"),
+                                          run("t2", D, crew="crew-0000000000000000", space="sp-2")], []),
+        ("legacy-space-label", "base", [dict(run("t1", L, project=False, space="{CREW}"))], []),
+        ("empty-project-label", "base", [dict(run("t1", L, crew="", space="{CREW}"))], []),
+        ("exited-terminal", "base", [run("t1", L, state="exited"), run("t2", D, session=u2)], []),
+        ("remote-address", "base", [run("host/t1", L), run("t2", D, session=u2)], []),
+        ("no-herdr-tab", "base", [{k: v for k, v in run("t1", L).items() if k != "labels"} | {"labels": {
+            "crew.project": "{CREW}", "crew.tab": L, "crew.agent": L}}], []),
+        ("no-foreground-pid", "base", [dict(run("t1", L), foreground={"argv": ["zsh"]}), run("t2", D, session=u2)], []),
+        ("foreground-is-shell", "base", [dict(run("t1", L), foreground={"pid": 2000, "argv": ["zsh"]})], []),
+        ("no-foreground", "base", [{k: v for k, v in run("t1", L).items() if k != "foreground"}], []),
+        ("duplicate-tab", "base", [run("t1", L, pane_tab="sp-1-a", space="sp-1"), run("t2", L, pane_tab="sp-1-b")], None),
+        ("two-panes-in-a-tab", "base", [run("t1", L, pane_tab="sp-1-a"), run("t2", D, pane_tab="sp-1-a")], None),
+        ("two-panes-no-label", "base", [run("t1", L, pane_tab="sp-1-a"), plan_terminal("t2", None, pane_tab="sp-1-a")], None),
+        ("duplicate-foreign-tab", "base", [run("t1", "stray", pane_tab="sp-1-a"), run("t2", "stray", pane_tab="sp-1-b")], None),
+        ("oldest-space", "base", [run("t1", L, space="sp-9", created=50), run("t2", D, space="sp-8", created=10, session=u2)], []),
+        ("agent-mismatch-pi", "base", [run("t1", L, app="pi")], []),
+        ("lead-resume-dev-create", "base", [stop("t1", L, session=u1)], []),
+        ("lead-stopped-dev-running", "base", [stop("t1", L, session=None), run("t2", D, session=u2)], []),
+        ("only-shell-lead-and-foreign", "base", [stop("t1", "stray"), stop("t2", L, session=u1)], []),
+        ("agent-name-and-foreign", "base", [plan_terminal("t1", "stray", role=L, session=u1), run("t2", "stray2")], []),
+        ("inline-empty", "inline", [], []),
+        ("inline-running", "inline", [run("t1", "inl-a"), run("t2", "inl-b", session=u2)], []),
+        ("worktrees-empty", "worktrees", [], []),
+        ("worktrees-dev-exists", "worktrees", [], ["wt-dev"]),
+        ("worktrees-running", "worktrees", [run("t1", "wt-lead"), run("t2", "wt-dev", session=u2)], ["wt-dev"]),
+        ("worktrees-dev-stopped", "worktrees", [run("t1", "wt-lead"), stop("t2", "wt-dev", session=u2)], ["wt-dev"]),
+        ("unsupported-codex", "codex", [], []),
+        ("unsupported-wiki", "wiki", [], []),
+        ("unsupported-tree", "tree", [], []),
+    ]
+    return cases
+
+
+def scenario_plan(helper, out):
+    """The plan of a crew for crafted terminals, one reply per case in a single corpus file.
+
+    The plan is a function of the manifest and the terminals the app passes, so no core is needed.
+    The preview token is left out: it hashes paths of the checkout that recorded it."""
+    manifests = {"base": BASE_MANIFEST, "inline": INLINE_ROLES_MANIFEST, "worktrees": WORKTREE_MANIFEST,
+                 "codex": REJECTED["read-only-codex-role"], "wiki": ACCEPTED["wiki-memory"], "tree": ACCEPTED["agy-tree"]}
+    s = Scenario(helper, "plan", out)
+    s.init_repo(None, remote=True)
+    (s.repo / ".herdr").mkdir()
+    root = str(s.repo.resolve())
+    crew = None
+    cases = []
+
+    def use(key):
+        (s.repo / ".herdr" / "crew.toml").write_text(manifests[key])
+
+    def fill(value, mapping):
+        if isinstance(value, str):
+            for old, new in mapping.items():
+                value = value.replace(old, new)
+            return value
+        if isinstance(value, dict):
+            return {k: fill(v, mapping) for k, v in value.items()}
+        if isinstance(value, list):
+            return [fill(v, mapping) for v in value]
+        return value
+
+    use("base")
+    first = subprocess.run([str(helper), "wooloo-v1"], input=json.dumps(s.request("plan")), text=True,
+                           capture_output=True, cwd=s.repo, env=s.env(), timeout=120)
+    crew = json.loads(first.stdout)["crew"]
+    real = {"{CREW}": crew, "{ROOT}": root}
+    shown = {crew: "{CREW}", root: "{ROOT}", str(s.repo): "{ROOT}", str(s.work.resolve()): "{WORK}", str(s.work): "{WORK}"}
+    worktree = s.repo / ".worktrees" / "wt-dev"
+    for name, manifest, terminals, worktrees in plan_cases():
+        if worktrees and manifest == "worktrees" and not worktree.exists():
+            s.git("worktree", "add", "--detach", str(worktree), "origin/main")
+        if not worktrees and manifest == "worktrees" and worktree.exists():
+            s.git("worktree", "remove", "--force", str(worktree))
+        use(manifest)
+        if worktrees is None:
+            worktrees = []
+        request = s.request("plan", terminals=fill(terminals, real))
+        proc = subprocess.run([str(helper), "wooloo-v1"], input=json.dumps(request), text=True, capture_output=True,
+                              cwd=s.repo, env=s.env(), timeout=120)
+        record = {"manifest": manifest, "name": name, "terminals": terminals, "worktrees": worktrees,
+                  "exit": proc.returncode}
+        if proc.returncode == 0:
+            reply = json.loads(proc.stdout)
+            record["reply"] = {key: reply[key] for key in ("actions", "steps", "warnings", "instances")}
+            record["hasPreview"] = isinstance(reply.get("preview"), str) and len(reply["preview"]) == 16
+        else:
+            record["error"] = proc.stderr
+        cases.append(fill(record, shown))
+    s.close()
+    dump = lambda value: json.dumps(value, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
+    text = '{"cases":[\n' + ",\n".join(dump(case) for case in cases) + '\n],"manifests":' + dump(manifests) + "}\n"
+    (out / "plan" / "cases.json").write_text(text)
+
+
 SCENARIOS = [scenario_inspect, scenario_new, scenario_rejected, scenario_manifests, scenario_start, scenario_worktree,
              scenario_save, scenario_skill]
 SCENARIOS += [scenario_edit]
 SCENARIOS += [scenario_edit_live]
 SCENARIOS += [scenario_board]
 SCENARIOS += [scenario_start_inline]
+SCENARIOS += [scenario_plan]
 
 
 def build_helper() -> Path:
