@@ -217,6 +217,23 @@
 		D91000000000000000000002 /* ConfigurationHighlighter.swift in Sources */ = {isa = PBXBuildFile; fileRef = D91000000000000000000003 /* ConfigurationHighlighter.swift */; };
 		D91000000000000000000004 /* EditorSyntaxPicker.swift in Sources */ = {isa = PBXBuildFile; fileRef = D91000000000000000000005 /* EditorSyntaxPicker.swift */; };
 		D91000000000000000000006 /* EditorSyntaxTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = D91000000000000000000007 /* EditorSyntaxTests.swift */; };
+		C3000000000000000000CA19 /* CrewRoot.swift in Sources */ = {isa = PBXBuildFile; fileRef = C3000000000000000000CA11 /* CrewRoot.swift */; };
+		C3000000000000000000CA1A /* CrewProjectLock.swift in Sources */ = {isa = PBXBuildFile; fileRef = C3000000000000000000CA12 /* CrewProjectLock.swift */; };
+		C3000000000000000000CA1B /* CrewManifest+Workspace.swift in Sources */ = {isa = PBXBuildFile; fileRef = C3000000000000000000CA13 /* CrewManifest+Workspace.swift */; };
+		C3000000000000000000CA1C /* CrewSendRecord.swift in Sources */ = {isa = PBXBuildFile; fileRef = C3000000000000000000CA14 /* CrewSendRecord.swift */; };
+		C3000000000000000000CA1D /* CrewMessaging.swift in Sources */ = {isa = PBXBuildFile; fileRef = C3000000000000000000CA15 /* CrewMessaging.swift */; };
+		C3000000000000000000CA1E /* CrewMessagingTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C3000000000000000000CA16 /* CrewMessagingTests.swift */; };
+		C3000000000000000000CA1F /* main.swift in Sources */ = {isa = PBXBuildFile; fileRef = C3000000000000000000CA17 /* main.swift */; };
+		C3000000000000000000CA20 /* TerminalPipelineMetrics.swift in Sources */ = {isa = PBXBuildFile; fileRef = C3000000000000000000CA18 /* TerminalPipelineMetrics.swift */; };
+		C3000000000000000000CA21 /* CrewTOML.swift in Sources */ = {isa = PBXBuildFile; fileRef = C3000000000000000000C802 /* CrewTOML.swift */; };
+		C3000000000000000000CA22 /* CrewManifest.swift in Sources */ = {isa = PBXBuildFile; fileRef = C3000000000000000000C804 /* CrewManifest.swift */; };
+		C3000000000000000000CA23 /* CrewRoot.swift in Sources */ = {isa = PBXBuildFile; fileRef = C3000000000000000000CA11 /* CrewRoot.swift */; };
+		C3000000000000000000CA24 /* CrewProjectLock.swift in Sources */ = {isa = PBXBuildFile; fileRef = C3000000000000000000CA12 /* CrewProjectLock.swift */; };
+		C3000000000000000000CA25 /* CrewSendRecord.swift in Sources */ = {isa = PBXBuildFile; fileRef = C3000000000000000000CA14 /* CrewSendRecord.swift */; };
+		C3000000000000000000CA26 /* CrewMessaging.swift in Sources */ = {isa = PBXBuildFile; fileRef = C3000000000000000000CA15 /* CrewMessaging.swift */; };
+		C3000000000000000000CA27 /* CoreProtocol.swift in Sources */ = {isa = PBXBuildFile; fileRef = C3000000000000000000E302 /* CoreProtocol.swift */; };
+		C3000000000000000000CA28 /* CoreConnection.swift in Sources */ = {isa = PBXBuildFile; fileRef = C3000000000000000000E304 /* CoreConnection.swift */; };
+		C3000000000000000000CA07 /* wooloo-crew in Embed Tools */ = {isa = PBXBuildFile; fileRef = C3000000000000000000CA01 /* wooloo-crew */; settings = {ATTRIBUTES = (CodeSignOnCopy, ); }; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -227,7 +244,28 @@
 			remoteGlobalIDString = A10000000000000000000009;
 			remoteInfo = wooloo;
 		};
+		C3000000000000000000CA08 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = A1000000000000000000000E /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = C3000000000000000000CA03;
+			remoteInfo = "wooloo-crew";
+		};
 /* End PBXContainerItemProxy section */
+
+/* Begin PBXCopyFilesBuildPhase section */
+		C3000000000000000000CA06 /* Embed Tools */ = {
+			isa = PBXCopyFilesBuildPhase;
+			buildActionMask = 2147483647;
+			dstPath = Contents/Helpers;
+			dstSubfolderSpec = 1;
+			files = (
+				C3000000000000000000CA07 /* wooloo-crew in Embed Tools */,
+			);
+			name = "Embed Tools";
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXCopyFilesBuildPhase section */
 
 /* Begin PBXFileReference section */
 		D02300000000000000000002 /* HerdrConnectionsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HerdrConnectionsView.swift; sourceTree = "<group>"; };
@@ -437,6 +475,15 @@
 		D91000000000000000000003 /* ConfigurationHighlighter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ConfigurationHighlighter.swift; sourceTree = "<group>"; };
 		D91000000000000000000005 /* EditorSyntaxPicker.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EditorSyntaxPicker.swift; sourceTree = "<group>"; };
 		D91000000000000000000007 /* EditorSyntaxTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EditorSyntaxTests.swift; sourceTree = "<group>"; };
+		C3000000000000000000CA11 /* CrewRoot.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CrewRoot.swift; sourceTree = "<group>"; };
+		C3000000000000000000CA12 /* CrewProjectLock.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CrewProjectLock.swift; sourceTree = "<group>"; };
+		C3000000000000000000CA13 /* CrewManifest+Workspace.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "CrewManifest+Workspace.swift"; sourceTree = "<group>"; };
+		C3000000000000000000CA14 /* CrewSendRecord.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CrewSendRecord.swift; sourceTree = "<group>"; };
+		C3000000000000000000CA15 /* CrewMessaging.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CrewMessaging.swift; sourceTree = "<group>"; };
+		C3000000000000000000CA16 /* CrewMessagingTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CrewMessagingTests.swift; sourceTree = "<group>"; };
+		C3000000000000000000CA17 /* main.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = main.swift; sourceTree = "<group>"; };
+		C3000000000000000000CA18 /* TerminalPipelineMetrics.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TerminalPipelineMetrics.swift; sourceTree = "<group>"; };
+		C3000000000000000000CA01 /* wooloo-crew */ = {isa = PBXFileReference; explicitFileType = "compiled.mach-o.executable"; includeInIndex = 0; path = "wooloo-crew"; sourceTree = BUILT_PRODUCTS_DIR; };
 /* End PBXFileReference section */
 
 /* Begin PBXGroup section */
@@ -446,6 +493,7 @@
 				A10000000000000000000007 /* wooloo */,
 				A1000000000000000000AD08 /* NotebookPreview */,
 				B20000000000000000000031 /* woolooTests */,
+				C3000000000000000000CA02 /* wooloo-crew */,
 				C30000000000000000000002 /* THIRD_PARTY_NOTICES.txt */,
 				A10000000000000000000008 /* Products */,
 			);
@@ -477,6 +525,11 @@
 				C3000000000000000000C812 /* CrewManifestEditor.swift */,
 				C3000000000000000000C814 /* CrewManifestTransition.swift */,
 				C3000000000000000000C816 /* CrewManifestStore.swift */,
+				C3000000000000000000CA11 /* CrewRoot.swift */,
+				C3000000000000000000CA12 /* CrewProjectLock.swift */,
+				C3000000000000000000CA13 /* CrewManifest+Workspace.swift */,
+				C3000000000000000000CA14 /* CrewSendRecord.swift */,
+				C3000000000000000000CA15 /* CrewMessaging.swift */,
 				A12000000000000000000213 /* CrewSpaceView.swift */,
 				A13200000000000000000213 /* CrewBoardView.swift */,
 				C3000000000000000000E304 /* CoreConnection.swift */,
@@ -580,6 +633,7 @@
 			children = (
 				A10000000000000000000005 /* wooloo.app */,
 				B20000000000000000000030 /* woolooTests.xctest */,
+				C3000000000000000000CA01 /* wooloo-crew */,
 			);
 			name = Products;
 			sourceTree = "<group>";
@@ -663,6 +717,7 @@
 				C3000000000000000000E710 /* CoreTerminalInputTests.swift */,
 				C3000000000000000000E708 /* HerdrCoreInstallTests.swift */,
 				C3000000000000000000E402 /* FakeCoreServer.swift */,
+				C3000000000000000000CA16 /* CrewMessagingTests.swift */,
 				C3000000000000000000AD02 /* NotebookTests.swift */,
 				F7E100000000000000000008 /* NotebookEditingTests.swift */,
 				C3000000000000000000AE02 /* PDFPreviewTests.swift */,
@@ -677,6 +732,15 @@
 			path = woolooTests;
 			sourceTree = "<group>";
 		};
+		C3000000000000000000CA02 /* wooloo-crew */ = {
+			isa = PBXGroup;
+			children = (
+				C3000000000000000000CA17 /* main.swift */,
+				C3000000000000000000CA18 /* TerminalPipelineMetrics.swift */,
+			);
+			path = "wooloo-crew";
+			sourceTree = "<group>";
+		};
 /* End PBXGroup section */
 
 /* Begin PBXNativeTarget section */
@@ -689,10 +753,12 @@
 				A1000000000000000000000C /* Resources */,
 				A1000000000000000000B105 /* Bundle Herdr */,
 				A1000000000000000000B211 /* Build Crew */,
+				C3000000000000000000CA06 /* Embed Tools */,
 			);
 			buildRules = (
 			);
 			dependencies = (
+				C3000000000000000000CA09 /* PBXTargetDependency */,
 			);
 			name = wooloo;
 			packageProductDependencies = (
@@ -724,6 +790,22 @@
 			productReference = B20000000000000000000030 /* woolooTests.xctest */;
 			productType = "com.apple.product-type.bundle.unit-test";
 		};
+		C3000000000000000000CA03 /* wooloo-crew */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = C3000000000000000000CA0A /* Build configuration list for PBXNativeTarget "wooloo-crew" */;
+			buildPhases = (
+				C3000000000000000000CA04 /* Sources */,
+				C3000000000000000000CA05 /* Frameworks */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = "wooloo-crew";
+			productName = "wooloo-crew";
+			productReference = C3000000000000000000CA01 /* wooloo-crew */;
+			productType = "com.apple.product-type.tool";
+		};
 /* End PBXNativeTarget section */
 
 /* Begin PBXProject section */
@@ -735,6 +817,9 @@
 				LastUpgradeCheck = 2660;
 				TargetAttributes = {
 					A10000000000000000000009 = {
+						CreatedOnToolsVersion = 26.6;
+					};
+					C3000000000000000000CA03 = {
 						CreatedOnToolsVersion = 26.6;
 					};
 					B20000000000000000000032 = {
@@ -766,6 +851,7 @@
 			targets = (
 				A10000000000000000000009 /* wooloo */,
 				B20000000000000000000032 /* woolooTests */,
+				C3000000000000000000CA03 /* wooloo-crew */,
 			);
 		};
 /* End PBXProject section */
@@ -818,10 +904,32 @@
 /* End PBXShellScriptBuildPhase section */
 
 /* Begin PBXSourcesBuildPhase section */
+		C3000000000000000000CA04 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				C3000000000000000000CA1F /* main.swift in Sources */,
+				C3000000000000000000CA20 /* TerminalPipelineMetrics.swift in Sources */,
+				C3000000000000000000CA21 /* CrewTOML.swift in Sources */,
+				C3000000000000000000CA22 /* CrewManifest.swift in Sources */,
+				C3000000000000000000CA23 /* CrewRoot.swift in Sources */,
+				C3000000000000000000CA24 /* CrewProjectLock.swift in Sources */,
+				C3000000000000000000CA25 /* CrewSendRecord.swift in Sources */,
+				C3000000000000000000CA26 /* CrewMessaging.swift in Sources */,
+				C3000000000000000000CA27 /* CoreProtocol.swift in Sources */,
+				C3000000000000000000CA28 /* CoreConnection.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 		A1000000000000000000000A /* Sources */ = {
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				C3000000000000000000CA19 /* CrewRoot.swift in Sources */,
+				C3000000000000000000CA1A /* CrewProjectLock.swift in Sources */,
+				C3000000000000000000CA1B /* CrewManifest+Workspace.swift in Sources */,
+				C3000000000000000000CA1C /* CrewSendRecord.swift in Sources */,
+				C3000000000000000000CA1D /* CrewMessaging.swift in Sources */,
 				A10000000000000000000001 /* WoolooApp.swift in Sources */,
 				A1000000000000000000B103 /* HerdrSetupView.swift in Sources */,
 				A1000000000000000000B101 /* HerdrRuntime.swift in Sources */,
@@ -943,6 +1051,7 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				C3000000000000000000CA1E /* CrewMessagingTests.swift in Sources */,
 				B20000000000000000000020 /* SurfaceFixtures.swift in Sources */,
 				B20000000000000000000021 /* ReferenceSurfaceDecoder.swift in Sources */,
 				B20000000000000000000022 /* SurfaceDecodingTests.swift in Sources */,
@@ -1035,6 +1144,13 @@
 /* End PBXSourcesBuildPhase section */
 
 /* Begin PBXFrameworksBuildPhase section */
+		C3000000000000000000CA05 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 		A1000000000000000000000B /* Frameworks */ = {
 			isa = PBXFrameworksBuildPhase;
 			buildActionMask = 2147483647;
@@ -1062,6 +1178,11 @@
 			isa = PBXTargetDependency;
 			target = A10000000000000000000009 /* wooloo */;
 			targetProxy = B20000000000000000000036 /* PBXContainerItemProxy */;
+		};
+		C3000000000000000000CA09 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = C3000000000000000000CA03 /* wooloo-crew */;
+			targetProxy = C3000000000000000000CA08 /* PBXContainerItemProxy */;
 		};
 /* End PBXTargetDependency section */
 
@@ -1166,6 +1287,26 @@
 			};
 			name = Release;
 		};
+		C3000000000000000000CA0B /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				LD_RUNPATH_SEARCH_PATHS = "";
+				PRODUCT_BUNDLE_IDENTIFIER = dev.wooloo.crew;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SKIP_INSTALL = YES;
+			};
+			name = Debug;
+		};
+		C3000000000000000000CA0C /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				LD_RUNPATH_SEARCH_PATHS = "";
+				PRODUCT_BUNDLE_IDENTIFIER = dev.wooloo.crew;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SKIP_INSTALL = YES;
+			};
+			name = Release;
+		};
 /* End XCBuildConfiguration section */
 
 /* Begin XCConfigurationList section */
@@ -1192,6 +1333,15 @@
 			buildConfigurations = (
 				B20000000000000000000039 /* Debug */,
 				B2000000000000000000003A /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+		C3000000000000000000CA0A /* Build configuration list for PBXNativeTarget "wooloo-crew" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				C3000000000000000000CA0B /* Debug */,
+				C3000000000000000000CA0C /* Release */,
 			);
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Debug;

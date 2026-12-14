@@ -161,7 +161,7 @@ final class CrewContractTests: XCTestCase {
         XCTAssertEqual((terminal["foreground"] as? [String: Any])?["pid"] as? Int, terminal["pid"] as? Int, "Shell in front")
         XCTAssertNil(terminal["status_ms"])
 
-        XCTAssertThrowsError(try call("terminal.send", ["terminal": address, "text": "x", "if": "idle"])) { XCTAssertEqual($0 as? CoreProtocolError, .remote(kind: "state", message: "refused terminal.send")) }
+        XCTAssertThrowsError(try call("terminal.send", ["terminal": address, "text": "x", "if": "idle"])) { XCTAssertEqual($0 as? CoreProtocolError, .remote(kind: "status_mismatch", message: "refused terminal.send")) }
         try call("terminal.send", ["terminal": address, "text": "claude --resume gone"])
         XCTAssertNil(try facts()["status"] as? [String: Any], "A lost conversation leaves the shell in front")
 

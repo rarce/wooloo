@@ -529,11 +529,6 @@ extension CrewManifest {
             document: document))
     }
 
-    /// Reads and validates `<root>/.herdr/crew.toml` off the main thread; nil when there is none.
-    static func read(root: String) async throws -> Result<CrewManifest, CrewManifestErrors>? {
-        try await WorkspaceFiles.blocking(on: nil) { try readBlocking(root: root) }
-    }
-
     @available(*, noasync, message: "Blocks its thread: call it inside WorkspaceFiles.blocking")
     static func readBlocking(root: String) throws -> Result<CrewManifest, CrewManifestErrors>? {
         let path = (root as NSString).appendingPathComponent(file)
@@ -557,6 +552,21 @@ extension CrewManifest {
     enum PathKind: Sendable { case file, directory }
 
     struct PathProblem: Error, Equatable, Sendable { let message: String }
+
+    /// Why a file a start would generate from this manifest is not safely inside the checkout, with
+    /// no symlink on the way (herdr-crew's `files::validate_config`); nil when all of them are.
+    @available(*, noasync, message: "Blocks its thread: call it inside WorkspaceFiles.blocking")
+    func generatedPathProblem() -> PathProblem? {
+        var paths: [(String, PathKind)] = [
+            (board.file, .file), (".herdr/status.schema.json", .file), (".herdr/prompts", .directory),
+        ]
+        paths += roles.map { (".herdr/prompts/\($0.name).txt", .file) }
+        if let worktrees { paths.append((worktrees.dir, .directory)) }
+        for (relative, kind) in paths {
+            if case .failure(let problem) = Self.validatePath(root: root, relative: relative, kind: kind) { return problem }
+        }
+        return nil
+    }
 
     /// A port of herdr-crew's `files::validate`: every existing component of `relative` below
     /// the canonical root must be a real directory, and the last one a regular file (or
@@ -758,50 +768,6 @@ extension CrewManifest {
             }
         }
         return out + "\""
-    }
-}
-
-// MARK: - Root resolution
-
-extension CrewManifest {
-    /// The main checkout of the repository holding `directory`, where `.herdr/crew.toml` lives,
-    /// resolved as herdr-crew does (`git::main_root`): a linked worktree maps to its main checkout,
-    /// a main checkout or a submodule to its own top level. Local directories only.
-    static func mainRoot(of directory: String) async throws -> String {
-        try await WorkspaceFiles.blocking(on: nil) { try mainRootBlocking(of: directory) }
-    }
-
-    @available(*, noasync, message: "Blocks its thread: call it inside WorkspaceFiles.blocking")
-    static func mainRootBlocking(of directory: String) throws -> String {
-        func git(_ path: String, _ args: [String]) throws -> String {
-            let location = WorkspaceFileLocation(machine: nil, session: "", workspaceID: "", workspaceLabel: "", root: path)
-            let data = try WorkspaceFiles.git(location, args, limit: 64_000)
-            return String(decoding: data, as: UTF8.self).trimmingCharacters(in: .newlines)
-        }
-        func canonical(_ path: String) -> String? {
-            guard let pointer = Darwin.realpath(path, nil) else { return nil }
-            defer { free(pointer) }
-            return String(cString: pointer)
-        }
-        if (try? git(directory, ["rev-parse", "--is-bare-repository"])) == "true" {
-            throw WorkspaceFileError.message("\(directory) is a bare repository; crew needs a working checkout")
-        }
-        guard let commonDir = try? git(directory, ["rev-parse", "--path-format=absolute", "--git-common-dir"]) else {
-            throw WorkspaceFileError.message("\(directory) is not inside a git repository")
-        }
-        let unresolved = WorkspaceFileError.message("cannot locate the main checkout for \(directory); run crew from the main checkout")
-        guard let common = canonical(commonDir) else { throw unresolved }
-        let gitDirPath = try git(directory, ["rev-parse", "--path-format=absolute", "--git-dir"])
-        guard let gitDir = canonical(gitDirPath) else { throw unresolved }
-        // Main checkouts and submodules can keep their metadata somewhere else entirely.
-        if gitDir == common { return try git(directory, ["rev-parse", "--show-toplevel"]) }
-        // A linked worktree normally has its main checkout beside the shared .git directory;
-        // verify it so relocated metadata cannot select an unrelated repository.
-        let candidate = (common as NSString).deletingLastPathComponent
-        guard let root = try? git(candidate, ["rev-parse", "--show-toplevel"]),
-              let rootGitDir = try? git(root, ["rev-parse", "--path-format=absolute", "--git-dir"]),
-              canonical(rootGitDir) == common else { throw unresolved }
-        return root
     }
 }
 
