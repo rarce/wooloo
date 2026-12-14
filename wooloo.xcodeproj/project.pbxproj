@@ -1290,6 +1290,7 @@
 		C3000000000000000000CA0B /* Debug */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
+				ENABLE_DEBUG_DYLIB = NO;
 				LD_RUNPATH_SEARCH_PATHS = "";
 				PRODUCT_BUNDLE_IDENTIFIER = dev.wooloo.crew;
 				PRODUCT_NAME = "$(TARGET_NAME)";

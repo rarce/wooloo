@@ -13,6 +13,8 @@ final class CrewMessagingTests: XCTestCase {
     /// Runs just before the message is typed, as the nonce is drawn.
     private var beforeTyping: () -> Void = {}
     private var clock: UInt64 = 1_800_000_000
+    /// Makes writing a request that names this method fail, as a pipe to a dead `hc` does.
+    private var unwritable: String?
 
     private static let fixtures = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
         .appendingPathComponent("Fixtures/Crew")
@@ -83,11 +85,7 @@ final class CrewMessagingTests: XCTestCase {
             environment: environment,
             readInput: { [stdin] limit in Data(stdin.prefix(limit)) },
             git: CrewRoot.processGit,
-            connect: { [core] _, _ in
-                let connection = CoreConnection(transport: core!.connect())
-                try connection.open()
-                return connection
-            })
+            connect: { [core, unwritable] _, _ in FailingTransport(core!.connect(), method: unwritable) })
         messaging.now = { [clock] in clock }
         messaging.nonce = { [beforeTyping] in
             beforeTyping()
@@ -314,6 +312,24 @@ final class CrewMessagingTests: XCTestCase {
         assertRefused(send("hello"), "rateLimited", "don't repeat it")
     }
 
+    func testAMessageThatNeverLeftIsRejectedAndReleased() throws {
+        unwritable = "terminal.send"
+        assertRefused(send(), "rejected", "nothing was sent")
+        XCTAssertTrue(typed.isEmpty)
+        XCTAssertEqual(try record(), [])
+        unwritable = nil
+        XCTAssertEqual(send().status, 0, "The same message may go at once")
+    }
+
+    /// The names of herdr-crew's `host_variables_stay_out_of_the_core`, and `HC_SOCKET`.
+    func testTheSessionsVariablesStayOutOfTheCore() {
+        let out = ["HERDR_PANE_ID", "HERDR_ENV", "CLAUDECODE", "CLAUDE_CODE_CHILD_SESSION", "CLAUDE_CODE_SESSION_ID",
+                   "CODEX_THREAD_ID", "CREW_CODEX_BINDING", "HC_TERMINAL_ID", "HC_SCOPE", "HC_SOCKET"]
+        let kept = ["HC_SESSION", "HERDR_APP_HOME", "HOME", "PATH", "CODEX_HOME", "XDG_STATE_HOME", "CLAUDE_CONFIG_DIR"]
+        let environment = Dictionary(uniqueKeysWithValues: (out + kept).map { ($0, "value") })
+        XCTAssertEqual(CrewMessaging.coreEnvironment(environment).keys.sorted(), kept.sorted())
+    }
+
     func testTheBodyIsCheckedAsTheHelperChecksIt() {
         assertRefused(send(" \n\n"), "rejected", "the message on stdin is empty")
         assertRefused(send("bell\u{7}"), "rejected", "control or invisible character (U+0007)")
@@ -372,6 +388,22 @@ final class CrewMessagingTests: XCTestCase {
         XCTAssertEqual(try String(contentsOf: tool, encoding: .utf8), "new", "Prompts still name the earlier copy")
         XCTAssertEqual(try String(contentsOf: helper, encoding: .utf8), "old")
     }
+}
+
+private final class FailingTransport: CoreTransport, @unchecked Sendable {
+    private let server: FakeCoreServer
+    private let method: Data?
+
+    init(_ server: FakeCoreServer, method: String?) {
+        self.server = server
+        self.method = method.map { Data($0.utf8) }
+    }
+    func read() throws -> Data { try server.read() }
+    func write(_ data: Data) throws {
+        if let method, data.range(of: method) != nil { throw CoreProtocolError.closed }
+        try server.write(data)
+    }
+    func close() { server.close() }
 }
 
 private extension CrewMessaging.Output {

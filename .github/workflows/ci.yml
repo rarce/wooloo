@@ -93,6 +93,16 @@ jobs:
         if: always() && !cancelled()
         run: python3 scripts/concurrency_audit.py build/concurrency.log
 
+      # The tool is copied out of the bundle to run, so nothing it loads may be found relative to
+      # where it sits, such as a back-deployed Swift runtime library.
+      - name: Check what wooloo-crew links
+        run: |
+          libraries=$(otool -L build/DerivedData/Build/Products/Debug/wooloo.app/Contents/Helpers/wooloo-crew)
+          if grep -E '@(rpath|executable_path|loader_path)' <<<"$libraries"; then
+            echo "::error::wooloo-crew depends on libraries it cannot find once copied"
+            exit 1
+          fi
+
       - name: Compact Swift package cache
         id: compact-swift-packages
         if: steps.swift-packages.outputs.cache-hit != 'true'

@@ -11,8 +11,8 @@ struct CrewMessaging {
     /// Standard input, read only to send, and no further than `limit` bytes.
     var readInput: (_ limit: Int) throws -> Data
     var git: CrewRoot.Git
-    /// An open connection to `session` of the core whose executable is `hc`.
-    var connect: (_ hc: String, _ session: String) throws -> CoreConnection
+    /// The bytes to and from `session` of the core whose executable is `hc`.
+    var connect: (_ hc: String, _ session: String) throws -> CoreTransport
     var now: () -> UInt64 = { UInt64(max(0, Date().timeIntervalSince1970)) }
     /// What the recipient sees around the message, so that its body cannot close the frame.
     var nonce: () -> String = { String(format: "%08x", UInt32.random(in: .min ... .max)) }
@@ -101,8 +101,13 @@ struct CrewMessaging {
 
         let manifest = try load(root: root)
         let project = CrewRoot.crewID(root: root)
+        let link: Link
         let connection: CoreConnection
-        do { connection = try connect(hc, session) } catch {
+        do {
+            link = Link(try connect(hc, session))
+            connection = CoreConnection(transport: link)
+            try connection.open()
+        } catch {
             throw Refusal.unreachable("could not reach herdr-core: \(Self.describe(error))")
         }
         defer { connection.close() }
@@ -138,7 +143,7 @@ struct CrewMessaging {
         ]
         if let body {
             let id = try submit(body, from: sender, to: peer, ifState: state, root: root, manifest: manifest,
-                                project: project, on: connection)
+                                project: project, on: connection, over: link)
             reply["status"] = .string("submitted")
             reply["messageId"] = .string(id)
         }
@@ -148,7 +153,8 @@ struct CrewMessaging {
     /// Types the framed message into the recipient and returns its id.
     @available(*, noasync)
     private func submit(_ body: String, from sender: Peer, to peer: Peer, ifState state: String, root: String,
-                        manifest: CrewManifest, project: String, on connection: CoreConnection) throws -> String {
+                        manifest: CrewManifest, project: String, on connection: CoreConnection,
+                        over link: Link) throws -> String {
         let at = now()
         guard let common = try? CrewRoot.commonDirectory(of: root, git: git),
               let record = CrewSendRecord(commonDirectory: common) else {
@@ -172,6 +178,7 @@ struct CrewMessaging {
         // immediate duplicate through. Only a definite refusal releases it.
         recent.append(.init(from: sender.token, to: peer.token, body: digest, at: at))
         do { try record.save(recent) } catch { throw Refusal.unreachable(Self.describe(error)) }
+        let written = link.written
         do {
             // No `caller`: core would wrap the frame in a sender tag of its own.
             let answer = try connection.callRaw("terminal.send", ["terminal": peer.address, "text": message, "if": state],
@@ -188,8 +195,12 @@ struct CrewMessaging {
             default:
                 var why = Self.describe(error)
                 if why.hasSuffix(".") { why.removeLast() }
-                throw Refusal("uncertain", "Cannot confirm \(id) to \(peer.role): \(why). "
-                    + "Verify receipt before retrying through any channel.")
+                guard link.written == written else {
+                    throw Refusal("uncertain", "Cannot confirm \(id) to \(peer.role): \(why). "
+                        + "Verify receipt before retrying through any channel.")
+                }
+                // The request never left: core cannot act on a frame it did not get whole.
+                refusal = .rejected("\(why); nothing was sent")
             }
             recent.removeLast()
             do { try record.save(recent) } catch { throw Refusal.unreachable(Self.describe(error)) }
@@ -211,6 +222,37 @@ struct CrewMessaging {
         case .success(let manifest):
             if let problem = manifest.generatedPathProblem() { throw Refusal.rejected(problem.message) }
             return manifest
+        }
+    }
+
+    // MARK: Core
+
+    /// Counts the writes that went through, to tell a message that never left from one that may
+    /// have arrived.
+    private final class Link: CoreTransport, @unchecked Sendable {
+        private let transport: CoreTransport
+        private let lock = NSLock()
+        private var count = 0
+        var written: Int { lock.withLock { count } }
+
+        init(_ transport: CoreTransport) { self.transport = transport }
+        func read() throws -> Data { try transport.read() }
+        func write(_ data: Data) throws {
+            try transport.write(data)
+            lock.withLock { count += 1 }
+        }
+        func close() { transport.close() }
+    }
+
+    /// What `hc connect` inherits. A core it starts hands its environment to every terminal it
+    /// makes later, so the variables of this session stay out, as herdr-crew keeps them out
+    /// (`hc.rs`, `host_variable`, and `HC_SOCKET`, which would choose another core).
+    static func coreEnvironment(_ environment: [String: String]) -> [String: String] {
+        environment.filter { name, _ in
+            !(name.hasPrefix("HERDR_") && !name.hasPrefix("HERDR_APP_")
+              || name.hasPrefix("CLAUDE_CODE_")
+              || ["CLAUDECODE", "CODEX_THREAD_ID", "CREW_CODEX_BINDING"].contains(name)
+              || name.hasPrefix("HC_") && name != "HC_SESSION")
         }
     }
 

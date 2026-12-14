@@ -19,16 +19,8 @@ func run() -> Int32 {
         },
         git: CrewRoot.processGit,
         connect: { hc, session in
-            // Only the session chooses the core: not an inherited socket, terminal or setting.
-            let inherited = environment.filter { !$0.key.hasPrefix("HC_") || $0.key == "HC_SESSION" }
-            let transport = try ProcessCoreTransport(executable: hc, arguments: ["connect", "--session", session],
-                                                     environment: inherited)
-            let connection = CoreConnection(transport: transport)
-            do { try connection.open() } catch {
-                connection.close()
-                throw error
-            }
-            return connection
+            try ProcessCoreTransport(executable: hc, arguments: ["connect", "--session", session],
+                                     environment: CrewMessaging.coreEnvironment(environment))
         })
     let output = messaging.run(Array(CommandLine.arguments.dropFirst()))
     if let text = output.standardOutput { print(text) }
