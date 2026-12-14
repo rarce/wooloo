@@ -4,6 +4,8 @@ struct EditorSyntaxPicker: View {
     @Environment(\.woolooTypography) private var typography
     let detected: EditorSyntax
     let path: String
+    /// False while the document has a line too long to highlight; the syntax still applies to the outline.
+    var highlights = true
     @Binding var selection: String?
     @Binding var associationsJSON: String
     @State private var isPresented = false
@@ -11,6 +13,8 @@ struct EditorSyntaxPicker: View {
     @State private var editsAssociations = false
     @State private var pattern = ""
     @State private var associationSyntax = "properties"
+
+    static let longLineNote = "Syntax highlighting is off: a line is longer than \(EditorSyntaxLimit.maximumLineLength.formatted()) characters."
 
     private var selected: EditorSyntax? { EditorSyntax.named(selection) }
     private var associations: [SyntaxAssociation] { SyntaxAssociation.decode(associationsJSON) }
@@ -25,15 +29,22 @@ struct EditorSyntaxPicker: View {
         } label: {
             HStack(spacing: 4) {
                 Text(selected?.name ?? "Auto: \(detected.name)")
+                if !highlights { Text("· No Highlighting") }
                 Image(systemName: "chevron.down").font(.system(size: typography.tiny, weight: .semibold))
             }
         }
         .buttonStyle(.plain)
-        .help("Select the file's syntax or configure file associations")
+        .help(highlights ? "Select the file's syntax or configure file associations" : Self.longLineNote)
         .accessibilityIdentifier("editor-syntax-picker")
         .popover(isPresented: $isPresented) {
             VStack(alignment: .leading, spacing: 10) {
                 Text("Syntax").font(.headline)
+                if !highlights {
+                    Text(Self.longLineNote)
+                        .font(.system(size: typography.caption))
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
                 TextField("Search languages", text: $query)
                     .textFieldStyle(.roundedBorder)
                 Button {

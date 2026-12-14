@@ -97,8 +97,18 @@ private struct WoolooCommands: Commands {
 
         CommandGroup(after: .textEditing) {
             Divider()
+            // The open file's Find, as in other Mac editors; the terminal's is in the Pane menu.
+            Menu("Find") {
+                item(EditorCommand.find.rawValue)
+                item(EditorCommand.findAndReplace.rawValue)
+                item(EditorCommand.findNext.rawValue)
+                item(EditorCommand.findPrevious.rawValue)
+            }
             item("project_search")
             item("project_replace")
+            Divider()
+            item(EditorCommand.undoSelection.rawValue)
+            item(EditorCommand.redoSelection.rawValue)
         }
 
         CommandGroup(after: .sidebar) {
