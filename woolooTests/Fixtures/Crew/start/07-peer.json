@@ -1,0 +1,32 @@
+{
+ "args": [
+  "--root",
+  "{ROOT}",
+  "wooloo-peer",
+  "fx-dev"
+ ],
+ "exit": 0,
+ "stderr": "",
+ "stdout": {
+  "core": "crew-fixtures",
+  "recipient": {
+   "address": "t2",
+   "checkout": "{ROOT}",
+   "conversation": "{UUID2}",
+   "nativeName": "fx-dev-{UUID2}",
+   "role": "fx-dev",
+   "token": "{HEX4}:{UUID2}"
+  },
+  "root": "{ROOT}",
+  "sender": {
+   "address": "t1",
+   "checkout": "{ROOT}",
+   "conversation": "{UUID1}",
+   "nativeName": "fx-lead-{UUID1}",
+   "role": "fx-lead",
+   "token": "{HEX3}:{UUID1}"
+  },
+  "status": "ready",
+  "version": 1
+ }
+}

@@ -1,0 +1,16 @@
+{
+ "args": [
+  "--root",
+  "{ROOT}",
+  "wooloo-peer",
+  "fx-dev"
+ ],
+ "exit": 1,
+ "stderr": "herdr-crew: Unbound sender; start a role with this version of Wooloo\n",
+ "stdout": {
+  "detail": "Unbound sender; start a role with this version of Wooloo",
+  "status": "rejected",
+  "target": "fx-dev",
+  "version": 1
+ }
+}

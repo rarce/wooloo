@@ -1,0 +1,69 @@
+{
+ "args": [
+  "wooloo-v1"
+ ],
+ "exit": 0,
+ "stderr": "",
+ "stdin": {
+  "operation": "start",
+  "preview": "{HEX5}",
+  "root": "{ROOT}",
+  "space": "space-1",
+  "terminals": [],
+  "version": 1
+ },
+ "stdout": {
+  "actions": [
+   {
+    "action": "running",
+    "role": "fx-lead"
+   },
+   {
+    "action": "running",
+    "role": "fx-dev"
+   }
+  ],
+  "crew": "{CREW1}",
+  "exists": true,
+  "instances": [
+   {
+    "address": "t1",
+    "role": "fx-lead",
+    "session": "{UUID1}"
+   },
+   {
+    "address": "t2",
+    "role": "fx-dev",
+    "session": "{UUID2}"
+   }
+  ],
+  "memory": "JSON",
+  "revision": "{HEX2}",
+  "roles": [
+   {
+    "agent": "claude",
+    "checkout": "{ROOT}",
+    "effort": "high",
+    "model": null,
+    "name": "fx-lead",
+    "prompt": "You are {{NAME}}, the lead, in {{REPO}}."
+   },
+   {
+    "agent": "claude",
+    "checkout": "{ROOT}",
+    "effort": "high",
+    "model": "sonnet",
+    "name": "fx-dev",
+    "prompt": "You are {{NAME}}, a developer."
+   }
+  ],
+  "root": "{ROOT}",
+  "steps": [],
+  "supported": true,
+  "topology": "Tabs",
+  "version": 1,
+  "warnings": [],
+  "workers": [],
+  "writer": "fx-lead"
+ }
+}

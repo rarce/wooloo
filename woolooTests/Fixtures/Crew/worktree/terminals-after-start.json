@@ -1,0 +1,122 @@
+[
+ {
+  "address": "t1",
+  "argv": [
+   "env",
+   "-u",
+   "HC_SOCKET",
+   "CREW_HC_BIN={HC}",
+   "HC_SESSION=crew-fixtures",
+   "WOOLOO_CREW_INSTANCE={HEX3}",
+   "CREW_HOST=herdr-core",
+   "/bin/zsh",
+   "-l"
+  ],
+  "created_ms": 2,
+  "cwd": "{ROOT}",
+  "env": [
+   "CREW_HC_BIN={HC}",
+   "HC_SESSION=crew-fixtures",
+   "WOOLOO_CREW_INSTANCE={HEX3}",
+   "CREW_HOST=herdr-core"
+  ],
+  "foreground": {
+   "argv": [
+    "claude",
+    "--session-id",
+    "{UUID1}",
+    "-n",
+    "wt-lead-{UUID1}",
+    "--append-system-prompt-file",
+    "{ROOT}/.herdr/prompts/wt-lead.txt"
+   ],
+   "name": "claude",
+   "pid": 2001
+  },
+  "keep": true,
+  "labels": {
+   "crew.agent": "wt-lead",
+   "crew.core": "{HEX3}",
+   "crew.kind": "claude",
+   "crew.project": "{CREW1}",
+   "crew.session": "{UUID1}",
+   "crew.tab": "wt-lead",
+   "herdr.space": "{CREW1}",
+   "herdr.tab": "{CREW1}-{TAB1}",
+   "wooloo.space": "space-1"
+  },
+  "name": null,
+  "parent": null,
+  "pid": 2000,
+  "stale_shell_reads": 0,
+  "state": "live",
+  "status": {
+   "app": "claude-code",
+   "state": "idle"
+  },
+  "status_ms": 1,
+  "typed": [
+   "claude --session-id {UUID1} -n wt-lead-{UUID1} --append-system-prompt-file {ROOT}/.herdr/prompts/wt-lead.txt"
+  ]
+ },
+ {
+  "address": "t2",
+  "argv": [
+   "env",
+   "-u",
+   "HC_SOCKET",
+   "CREW_HC_BIN={HC}",
+   "HC_SESSION=crew-fixtures",
+   "WOOLOO_CREW_INSTANCE={HEX4}",
+   "CREW_HOST=herdr-core",
+   "/bin/zsh",
+   "-l"
+  ],
+  "created_ms": 3,
+  "cwd": "{ROOT}/.worktrees/wt-dev",
+  "env": [
+   "CREW_HC_BIN={HC}",
+   "HC_SESSION=crew-fixtures",
+   "WOOLOO_CREW_INSTANCE={HEX4}",
+   "CREW_HOST=herdr-core"
+  ],
+  "foreground": {
+   "argv": [
+    "claude",
+    "--session-id",
+    "{UUID2}",
+    "-n",
+    "wt-dev-{UUID2}",
+    "--append-system-prompt-file",
+    "{ROOT}/.herdr/prompts/wt-dev.txt"
+   ],
+   "name": "claude",
+   "pid": 3001
+  },
+  "keep": true,
+  "labels": {
+   "crew.agent": "wt-dev",
+   "crew.core": "{HEX4}",
+   "crew.kind": "claude",
+   "crew.project": "{CREW1}",
+   "crew.session": "{UUID2}",
+   "crew.tab": "wt-dev",
+   "herdr.space": "{CREW1}",
+   "herdr.tab": "{CREW1}-{TAB2}",
+   "wooloo.space": "space-1"
+  },
+  "name": null,
+  "parent": null,
+  "pid": 3000,
+  "stale_shell_reads": 0,
+  "state": "live",
+  "status": {
+   "app": "claude-code",
+   "state": "idle"
+  },
+  "status_ms": 2,
+  "typed": [
+   "claude --session-id {UUID2} -n wt-dev-{UUID2} --append-system-prompt-file {ROOT}/.herdr/prompts/wt-dev.txt"
+  ]
+ }
+]

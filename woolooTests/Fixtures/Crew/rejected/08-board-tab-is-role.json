@@ -1,0 +1,15 @@
+{
+ "args": [
+  "wooloo-v1"
+ ],
+ "exit": 1,
+ "stderr": "herdr-crew: herdr-crew: {ROOT}/.herdr/crew.toml: board.tab \"fx-dev\" is the same as the name of roles[1]\n",
+ "stdin": {
+  "operation": "inspect",
+  "root": "{ROOT}",
+  "space": "space-1",
+  "terminals": [],
+  "version": 1
+ },
+ "stdout": ""
+}

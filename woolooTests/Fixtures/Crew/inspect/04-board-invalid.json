@@ -1,0 +1,30 @@
+{
+ "args": [
+  "wooloo-v1"
+ ],
+ "exit": 0,
+ "stderr": "",
+ "stdin": {
+  "operation": "board",
+  "root": "{ROOT}",
+  "space": "space-1",
+  "terminals": [],
+  "version": 1
+ },
+ "stdout": {
+  "actions": [],
+  "board": {
+   "error": "sessions[0]: unknown variant `lost`, expected one of `working`, `waiting`, `idle`, `blocked`",
+   "path": "{ROOT}/.herdr/status.json",
+   "state": "invalid",
+   "writer": "fx-lead"
+  },
+  "crew": "{CREW1}",
+  "instances": [],
+  "roles": [],
+  "root": "{ROOT}",
+  "supported": true,
+  "version": 1,
+  "warnings": []
+ }
+}

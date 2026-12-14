@@ -1,0 +1,18 @@
+{
+ "args": [
+  "--root",
+  "{ROOT}",
+  "wooloo-send",
+  "fx-dev",
+  "{HEX4}:{UUID2}"
+ ],
+ "exit": 1,
+ "stderr": "herdr-crew: the same message was already submitted to {HEX4}:{UUID2} less than 60 s ago; don't repeat it\n",
+ "stdin": "Please review the parser in src/parser.swift.\n",
+ "stdout": {
+  "detail": "the same message was already submitted to {HEX4}:{UUID2} less than 60 s ago; don't repeat it",
+  "status": "rateLimited",
+  "target": "fx-dev",
+  "version": 1
+ }
+}

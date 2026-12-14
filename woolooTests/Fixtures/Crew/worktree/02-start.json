@@ -1,0 +1,71 @@
+{
+ "args": [
+  "wooloo-v1"
+ ],
+ "exit": 0,
+ "stderr": "herdr-crew: worktree of wt-dev in {ROOT}/.worktrees/wt-dev\nherdr-crew: wt-lead in t1\nherdr-crew: wt-dev in t2\nherdr-crew: board seeded in {ROOT}/.herdr/status.json\n",
+ "stdin": {
+  "operation": "start",
+  "preview": "{HEX1}",
+  "root": "{ROOT}",
+  "space": "space-1",
+  "terminals": [],
+  "version": 1
+ },
+ "stdout": {
+  "actions": [
+   {
+    "action": "create",
+    "role": "wt-lead"
+   },
+   {
+    "action": "create",
+    "role": "wt-dev"
+   }
+  ],
+  "crew": "{CREW1}",
+  "exists": true,
+  "instances": [
+   {
+    "address": "t1",
+    "role": "wt-lead",
+    "session": "{UUID1}"
+   },
+   {
+    "address": "t2",
+    "role": "wt-dev",
+    "session": "{UUID2}"
+   }
+  ],
+  "memory": "JSON",
+  "revision": "{HEX2}",
+  "roles": [
+   {
+    "agent": "claude",
+    "checkout": "{ROOT}",
+    "effort": null,
+    "model": null,
+    "name": "wt-lead",
+    "prompt": "Lead {{NAME}}."
+   },
+   {
+    "agent": "claude",
+    "checkout": "{ROOT}/.worktrees/wt-dev",
+    "effort": null,
+    "model": null,
+    "name": "wt-dev",
+    "prompt": "Dev {{NAME}} in its worktree."
+   }
+  ],
+  "root": "{ROOT}",
+  "steps": [
+   "create the worktree of wt-dev in {ROOT}/.worktrees/wt-dev from origin/main"
+  ],
+  "supported": true,
+  "topology": "Tabs",
+  "version": 1,
+  "warnings": [],
+  "workers": [],
+  "writer": "wt-lead"
+ }
+}

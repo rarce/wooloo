@@ -1,0 +1,16 @@
+{
+ "args": [
+  "--root",
+  "{ROOT}",
+  "wooloo-peer",
+  "fx-nobody"
+ ],
+ "exit": 1,
+ "stderr": "herdr-crew: No local instance of fx-nobody in this crew\n",
+ "stdout": {
+  "detail": "No local instance of fx-nobody in this crew",
+  "status": "unreachable",
+  "target": "fx-nobody",
+  "version": 1
+ }
+}

@@ -1,0 +1,57 @@
+{
+ "args": [
+  "wooloo-v1"
+ ],
+ "exit": 0,
+ "stderr": "",
+ "stdin": {
+  "operation": "board",
+  "root": "{ROOT}",
+  "space": "space-1",
+  "terminals": [],
+  "version": 1
+ },
+ "stdout": {
+  "actions": [],
+  "board": {
+   "content": {
+    "owner": {
+     "beforeMain": [],
+     "optional": [],
+     "urgent": [
+      "Choose the base branch"
+     ]
+    },
+    "recent": [
+     {
+      "at": "{TIME}",
+      "text": "fx-dev started"
+     }
+    ],
+    "sessions": [
+     {
+      "next": [
+       "Tests"
+      ],
+      "note": null,
+      "now": "Implement the parser",
+      "role": "fx-dev",
+      "state": "working",
+      "updatedAt": "{TIME}"
+     }
+    ],
+    "updatedAt": "{TIME}"
+   },
+   "path": "{ROOT}/.herdr/status.json",
+   "state": "ready",
+   "writer": "fx-lead"
+  },
+  "crew": "{CREW1}",
+  "instances": [],
+  "roles": [],
+  "root": "{ROOT}",
+  "supported": true,
+  "version": 1,
+  "warnings": []
+ }
+}

@@ -5,7 +5,8 @@
 
 `checkouts` is the SwiftPM checkout directory of a resolved build, by default
 build/DerivedData/SourcePackages/checkouts. Run it after changing a dependency, and
-after scripts/herdr-notices.py when Herdr is updated.
+after scripts/herdr-notices.py when Herdr is updated (scripts/crew-notices.py when the
+pinned Crew helper is).
 The grammars built into CodeEditLanguages' binary framework have no checkout, so
 their licenses are fetched from GitHub; set GITHUB_TOKEN to raise the rate limit.
 """
@@ -33,6 +34,8 @@ VENDORED = [
     ("BeautifulMermaid", "https://github.com/lukilabs/beautiful-mermaid-swift", "Vendor/BeautifulMermaid/LICENSE"),
     ("libghostty-vt 1.0.1 and its linked libraries", "https://github.com/ghostty-org/ghostty/tree/vt-1.0.1",
      "Vendor/GhosttyVt/LICENSES.txt"),
+    ("herdr-crew (the Crew helper)", "https://github.com/rarce/herdr-crew/tree/ea241982b9bc5c5d28b1a5c37f908d543208bfd0",
+     "Vendor/herdr-crew/LICENSE"),
     ("Popup title layout (unicode-width, unicode-segmentation, ratatui)",
      "https://github.com/unicode-rs/unicode-width, https://github.com/unicode-rs/unicode-segmentation,\n"
      "https://github.com/ratatui/ratatui", "Vendor/HerdrTitle/LICENSES.txt"),
@@ -57,8 +60,9 @@ RESOLVED = [
     ("Sparkle", "https://github.com/sparkle-project/Sparkle", ["Sparkle/LICENSE"]),
 ]
 
-# Written by scripts/herdr-notices.py: what the Herdr helper is built from.
+# Written by scripts/herdr-notices.py and scripts/crew-notices.py: what the helpers are built from.
 HERDR_NOTICES = "Vendor/Herdr/NOTICES.txt"
+CREW_NOTICES = "Vendor/herdr-crew/NOTICES.txt"
 
 EPL_SOURCE = (
     "elk-swift is distributed under the Eclipse Public License 2.0. wooloo uses it\n"
@@ -111,6 +115,8 @@ def main():
         out += [rule(f"{name}\n{url}"), (ROOT / path).read_text().strip() + "\n"]
         if path.startswith("Vendor/Herdr/"):
             out.append("\n" + (ROOT / HERDR_NOTICES).read_text())
+        if path.startswith("Vendor/herdr-crew/"):
+            out.append("\n" + (ROOT / CREW_NOTICES).read_text())
     for name, url, paths in RESOLVED:
         out.append(rule(f"{name}\n{url}"))
         if name == "elk-swift":

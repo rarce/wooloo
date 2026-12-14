@@ -1,0 +1,35 @@
+{
+ "args": [
+  "--root",
+  "{ROOT}",
+  "wooloo-send",
+  "fx-dev",
+  "{HEX4}:{UUID2}"
+ ],
+ "exit": 0,
+ "stderr": "",
+ "stdin": "Please review the parser in src/parser.swift.\n",
+ "stdout": {
+  "core": "crew-fixtures",
+  "messageId": "{MESSAGE1}",
+  "recipient": {
+   "address": "t2",
+   "checkout": "{ROOT}",
+   "conversation": "{UUID2}",
+   "nativeName": "fx-dev-{UUID2}",
+   "role": "fx-dev",
+   "token": "{HEX4}:{UUID2}"
+  },
+  "root": "{ROOT}",
+  "sender": {
+   "address": "t1",
+   "checkout": "{ROOT}",
+   "conversation": "{UUID1}",
+   "nativeName": "fx-lead-{UUID1}",
+   "role": "fx-lead",
+   "token": "{HEX3}:{UUID1}"
+  },
+  "status": "submitted",
+  "version": 1
+ }
+}

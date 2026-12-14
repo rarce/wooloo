@@ -1,0 +1,461 @@
+#!/usr/bin/env python3
+"""Records what the pinned Crew helper does, as golden fixtures for the native Crew port.
+
+    scripts/crew-fixtures.py [--helper PATH] [--check]
+
+Builds the helper with scripts/build-crew.sh unless --helper names one, then runs each
+scenario offline: a disposable Git repository under /private/tmp/wooloo-tests and
+scripts/crew-contract/fake_hc.py in place of herdr-core, so no agent starts. Replies, the
+`hc` calls, the files written and the helper's diagnostics land in
+woolooTests/Fixtures/Crew/<scenario>/, with paths, random ids and times replaced by
+placeholders. --check compares a fresh run with the saved fixtures and fails on any
+difference: the contract tests against the current helper.
+"""
+
+import argparse
+import difflib
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+FIXTURES = ROOT / "woolooTests" / "Fixtures" / "Crew"
+FAKE_HC = ROOT / "scripts" / "crew-contract" / "fake_hc.py"
+SANDBOX = Path("/private/tmp/wooloo-tests")
+
+BASE_MANIFEST = """\
+version = 1
+# Kept by every edit.
+common_prompt = '''
+The status board is {{STATUS}} (format in {{SCHEMA}}); only fx-lead writes it.
+'''
+start_message = "Confirm your role in one line and wait for instructions from fx-lead."
+
+[workspace]
+label = "fx"
+
+[board]
+tab = "fx-status"
+writer = "fx-lead"
+
+[claude]
+effort = "high"
+
+[[roles]]
+name = "fx-lead"
+prompt = '''You are {{NAME}}, the lead, in {{REPO}}.'''
+
+[[roles]]
+name = "fx-dev"
+prompt = '''You are {{NAME}}, a developer.'''
+extra = true
+
+[roles.claude]
+model = "sonnet"
+fallback_model = "haiku"
+
+[roles.codex]
+model = "kept-for-later"
+"""
+
+WORKTREE_MANIFEST = """\
+version = 1
+
+[workspace]
+label = "wt"
+
+[board]
+tab = "wt-status"
+writer = "wt-lead"
+
+[worktrees]
+dir = ".worktrees"
+base = "origin/main"
+
+[[roles]]
+name = "wt-lead"
+prompt = "Lead {{NAME}}."
+
+[[roles]]
+name = "wt-dev"
+prompt = "Dev {{NAME}} in its worktree."
+worktree = true
+"""
+
+# (name, manifest) pairs the helper rejects, or opens read only; the diagnostics are the fixture.
+REJECTED = {
+    "unknown-key": BASE_MANIFEST.replace("[claude]\n", "[claude]\ncolour = \"blue\"\n"),
+    "missing-writer": BASE_MANIFEST.replace('writer = "fx-lead"', 'writer = "fx-nobody"'),
+    "bad-name": BASE_MANIFEST.replace('name = "fx-dev"', 'name = "FX Dev"'),
+    "duplicate-role": BASE_MANIFEST.replace('name = "fx-dev"', 'name = "fx-lead"'),
+    "bad-effort": BASE_MANIFEST.replace('effort = "high"', 'effort = "extreme"'),
+    "unknown-placeholder": BASE_MANIFEST.replace("{{REPO}}", "{{REPOSITORY}}"),
+    "long-start-message": BASE_MANIFEST.replace("Confirm your role", "x" * 210),
+    "board-tab-is-role": BASE_MANIFEST.replace('tab = "fx-status"', 'tab = "fx-dev"'),
+    "worktrees-without-base": WORKTREE_MANIFEST.replace('base = "origin/main"\n', ""),
+    "not-toml": "version = 1\n[[roles]\nname = \"x\"\n",
+    "read-only-codex-role": BASE_MANIFEST.replace("extra = true\n", "extra = true\nkind = \"codex\"\n"),
+}
+
+VALID_BOARD = {
+    "$schema": "status.schema.json",
+    "version": 1,
+    "updatedAt": "2026-12-14T10:00:00Z",
+    "updatedBy": "fx-lead",
+    "sessions": [
+        {"role": "fx-dev", "state": "working", "now": "Implement the parser", "next": ["Tests"],
+         "updatedAt": "2026-12-14T10:00:00Z"},
+    ],
+    "owner": {"urgent": ["Choose the base branch"], "beforeMain": [], "optional": []},
+    "recent": [{"at": "2026-12-14T09:00:00Z", "text": "fx-dev started"}],
+}
+
+
+class Scenario:
+    """One disposable repository, fake core state and helper invocation log."""
+
+    def __init__(self, helper: Path, name: str, out: Path):
+        self.helper, self.name, self.out = helper, name, out / name
+        self.work = Path(tempfile.mkdtemp(prefix=f"crew-{name}-", dir=SANDBOX))
+        self.repo = self.work / "repo"
+        self.state = self.work / "core"
+        self.state.mkdir()
+        (self.state / "hc-online").touch()
+        self.home = self.work / "home"
+        (self.home / "state" / "herdr-core").mkdir(parents=True)
+        self.counter = 0
+        self.out.mkdir(parents=True)
+
+    def git(self, *args, cwd=None):
+        subprocess.run(["git", *args], cwd=cwd or self.repo, check=True, capture_output=True,
+                       env=self.env(git=True))
+
+    def env(self, git=False, **extra):
+        env = {
+            "HOME": str(self.home),
+            "PATH": "/usr/bin:/bin:/usr/sbin:/sbin",
+            "SHELL": "/bin/zsh",
+            "LANG": "C",
+            "TZ": "UTC",
+            "GIT_CONFIG_GLOBAL": "/dev/null",
+            "GIT_CONFIG_NOSYSTEM": "1",
+            "GIT_TERMINAL_PROMPT": "0",
+            "GIT_AUTHOR_NAME": "Crew Fixture",
+            "GIT_AUTHOR_EMAIL": "crew@example.invalid",
+            "GIT_COMMITTER_NAME": "Crew Fixture",
+            "GIT_COMMITTER_EMAIL": "crew@example.invalid",
+        }
+        if not git:
+            env.update({
+                "CREW_TEST_STATE": str(self.state),
+                "CREW_HC_BIN": str(FAKE_HC),
+                "HC_SESSION": "crew-fixtures",
+                "CREW_HERDR_APP_BIN": "/usr/bin/false",
+                "XDG_STATE_HOME": str(self.home / "state"),
+            })
+        env.update({k: v for k, v in extra.items() if v is not None})
+        return env
+
+    def init_repo(self, manifest: str, remote=False):
+        self.repo.mkdir()
+        self.git("init", "-q", "-b", "main")
+        (self.repo / "README.md").write_text("fixture\n")
+        self.git("add", "README.md")
+        self.git("commit", "-q", "-m", "init")
+        if remote:
+            bare = self.work / "origin.git"
+            subprocess.run(["git", "init", "-q", "--bare", str(bare)], check=True, env=self.env(git=True))
+            self.git("remote", "add", "origin", str(bare))
+            self.git("push", "-q", "origin", "main")
+            self.git("fetch", "-q", "origin")
+        if manifest is not None:
+            (self.repo / ".herdr").mkdir()
+            (self.repo / ".herdr" / "crew.toml").write_text(manifest)
+
+    def request(self, operation, **fields):
+        body = {"version": 1, "operation": operation, "root": str(self.repo), "space": "space-1",
+                "terminals": []}
+        body.update(fields)
+        return body
+
+    def terminals(self):
+        """The live terminals as the app passes them to a preview: the fake core's records."""
+        try:
+            state = json.loads((self.state / "hc.json").read_text())
+        except FileNotFoundError:
+            return []
+        return [t for t in state["terminals"] if t["state"] == "live"]
+
+    def call(self, label, args, stdin="", env=None, cwd=None):
+        self.counter += 1
+        proc = subprocess.run([str(self.helper), *args], input=stdin, text=True, capture_output=True,
+                              cwd=cwd or self.repo, env=env or self.env(), timeout=120)
+        record = {"args": args, "exit": proc.returncode, "stderr": proc.stderr}
+        try:
+            record["stdout"] = json.loads(proc.stdout)
+        except json.JSONDecodeError:
+            record["stdout"] = proc.stdout
+        if stdin:
+            try:
+                record["stdin"] = json.loads(stdin)
+            except json.JSONDecodeError:
+                record["stdin"] = stdin
+        self.write(f"{self.counter:02d}-{label}.json", record)
+        return record
+
+    def v1(self, label, operation, env=None, **fields):
+        request = self.request(operation, **fields)
+        return self.call(label, ["wooloo-v1"], json.dumps(request), env=env)
+
+    def write(self, name, value):
+        path = self.out / name
+        if isinstance(value, (dict, list)):
+            path.write_text(json.dumps(value, indent=1, sort_keys=True, ensure_ascii=False) + "\n")
+        else:
+            path.write_text(value)
+
+    def snapshot_files(self, label):
+        """The files the helper wrote, under files-<label>/, relative to the repository."""
+        target = self.out / f"files-{label}"
+        for path in sorted(self.repo.rglob("*")):
+            rel = path.relative_to(self.repo)
+            if not path.is_file() or rel.parts[0] == ".git" and rel.name not in (
+                    "herdr-crew-sessions.json", "herdr-crew-send.json"):
+                continue
+            if rel.parts[0] == ".git" and rel.parts[1:2] == ("worktrees",):
+                continue
+            dest = target / rel
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            dest.write_bytes(path.read_bytes())
+
+    def calls(self, label):
+        log = self.state / "hc-calls.jsonl"
+        if log.exists():
+            self.write(f"hc-calls-{label}.jsonl", log.read_text())
+            log.unlink()
+
+    def close(self):
+        normalize(self.out, {str(self.repo.resolve()): "{ROOT}", str(self.repo): "{ROOT}",
+                             str(self.work.resolve()): "{WORK}", str(self.work): "{WORK}",
+                             str(self.helper): "{HELPER}", str(FAKE_HC): "{HC}"})
+        shutil.rmtree(self.work, ignore_errors=True)
+
+
+def normalize(directory: Path, paths: dict):
+    """Replaces machine paths, random ids and times so that runs compare equal."""
+    files = sorted(p for p in directory.rglob("*") if p.is_file())
+    texts = {p: p.read_text() for p in files}
+    ids = {}
+
+    def stable(kind):
+        def sub(match):
+            value = match.group(0)
+            if value not in ids:
+                ids[value] = f"{{{kind}{sum(1 for k in ids.values() if k.startswith('{' + kind)) + 1}}}"
+            return ids[value]
+        return sub
+
+    patterns = [
+        ("UUID", re.compile(r"\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b")),
+        ("CREW", re.compile(r"\bcrew-[0-9a-f]{16}\b")),
+        ("HEX", re.compile(r"\b[0-9a-f]{16}\b")),
+        ("TAB", re.compile(r"(?<=-)[0-9a-f]{8}\b")),
+        ("MESSAGE", re.compile(r'(?:(?<="messageId": ")|(?<=crew message )|(?<=\[end ))[0-9a-f]{8}\b')),
+    ]
+    time = re.compile(r"\b20\d\d-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?(?:Z|[+-]\d\d:\d\d)")
+    epoch = re.compile(r'("(?:at|sent|time|ms|until)"\s*:\s*)1\d{9,12}\b')
+    for path in files:
+        text = texts[path]
+        for old in sorted(paths, key=len, reverse=True):
+            text = text.replace(old, paths[old])
+        for kind, pattern in patterns:
+            text = pattern.sub(stable(kind), text)
+        text = time.sub("{TIME}", text)
+        text = epoch.sub(r"\1{EPOCH}", text)
+        path.write_text(text)
+
+
+def scenario_inspect(helper, out):
+    s = Scenario(helper, "inspect", out)
+    s.init_repo(BASE_MANIFEST)
+    s.v1("inspect", "inspect")
+    s.v1("board-missing", "board")
+    (s.repo / ".herdr" / "status.json").write_text(json.dumps(VALID_BOARD, indent=2))
+    s.v1("board-valid", "board")
+    invalid = dict(VALID_BOARD, sessions=[{"role": "fx-nobody", "state": "lost"}])
+    (s.repo / ".herdr" / "status.json").write_text(json.dumps(invalid))
+    s.v1("board-invalid", "board")
+    (s.repo / ".herdr" / "status.json").write_text("{not json")
+    s.v1("board-unparsable", "board")
+    s.close()
+
+
+def scenario_new(helper, out):
+    s = Scenario(helper, "new", out)
+    s.init_repo(None)
+    s.v1("inspect", "inspect")
+    s.close()
+
+
+def scenario_rejected(helper, out):
+    s = Scenario(helper, "rejected", out)
+    s.init_repo(None)
+    (s.repo / ".herdr").mkdir()
+    for name, manifest in REJECTED.items():
+        (s.repo / ".herdr" / "crew.toml").write_text(manifest)
+        s.write(f"{name}.toml", manifest)
+        s.v1(name, "inspect")
+    s.close()
+
+
+def scenario_start(helper, out):
+    """Plan, start, repeat, lose one agent and recover it, then message between roles."""
+    s = Scenario(helper, "start", out)
+    s.init_repo(BASE_MANIFEST)
+    env = s.env()
+    plan = s.v1("plan", "plan")
+    s.v1("start", "start", env=env, preview=plan["stdout"].get("preview"))
+    s.calls("start")
+    s.snapshot_files("start")
+    live = s.terminals()
+    s.write("terminals-after-start.json", live)
+    again = s.v1("plan-again", "plan", terminals=live)
+    s.v1("start-again", "start", env=env, preview=again["stdout"].get("preview"))
+    s.calls("start-again")
+    # The developer's Claude exits: its shell comes back to the front.
+    state = json.loads((s.state / "hc.json").read_text())
+    dev = next(t for t in state["terminals"] if t["labels"].get("crew.tab") == "fx-dev")
+    dev["foreground"] = {"pid": dev["pid"], "argv": dev["argv"], "name": "zsh"}
+    dev["status"] = None
+    (s.state / "hc.json").write_text(json.dumps(state, indent=1))
+    lost = s.v1("plan-lost", "plan", terminals=s.terminals())
+    s.v1("start-recover", "start", env=env, preview=lost["stdout"].get("preview"))
+    s.calls("start-recover")
+    s.write("terminals-after-recover.json", s.terminals())
+    # Messaging, from the lead's terminal.
+    state = json.loads((s.state / "hc.json").read_text())
+    lead = next(t for t in state["terminals"] if t["labels"].get("crew.tab") == "fx-lead")
+    sender = s.env(HC_TERMINAL_ID=lead["address"], WOOLOO_CREW_INSTANCE=lead["labels"]["crew.core"])
+    peer = s.call("peer", ["--root", str(s.repo), "wooloo-peer", "fx-dev"], env=sender)
+    token = peer["stdout"].get("recipient", {}).get("token", "") if isinstance(peer["stdout"], dict) else ""
+    s.call("send", ["--root", str(s.repo), "wooloo-send", "fx-dev", token],
+           stdin="Please review the parser in src/parser.swift.\n", env=sender)
+    s.call("send-repeat", ["--root", str(s.repo), "wooloo-send", "fx-dev", token],
+           stdin="Please review the parser in src/parser.swift.\n", env=sender)
+    s.call("peer-unknown", ["--root", str(s.repo), "wooloo-peer", "fx-nobody"], env=sender)
+    s.call("peer-unbound", ["--root", str(s.repo), "wooloo-peer", "fx-dev"],
+           env=s.env(HC_TERMINAL_ID=lead["address"]))
+    s.calls("messaging")
+    s.snapshot_files("end")
+    s.close()
+
+
+def scenario_worktree(helper, out):
+    s = Scenario(helper, "worktree", out)
+    s.init_repo(WORKTREE_MANIFEST, remote=True)
+    plan = s.v1("plan", "plan")
+    s.v1("start", "start", preview=plan["stdout"].get("preview"))
+    s.calls("start")
+    s.write("terminals-after-start.json", s.terminals())
+    worktree = s.repo / ".worktrees" / "wt-dev"
+    s.write("worktree.txt", "exists\n" if (worktree / "README.md").exists() else "missing\n")
+    s.v1("inspect-from-worktree", "inspect", root=str(worktree))
+    s.close()
+
+
+def scenario_save(helper, out):
+    s = Scenario(helper, "save", out)
+    s.init_repo(BASE_MANIFEST)
+    inspect = s.v1("inspect", "inspect")
+    revision = inspect["stdout"]["revision"]
+    draft = {"writer": "fx-lead", "roles": [
+        {"original": "fx-dev", "name": "fx-builder", "prompt": "You build {{NAME}}."},
+        {"original": "fx-lead", "name": "fx-lead", "prompt": "You are {{NAME}}, the lead."},
+        {"name": "fx-reviewer", "prompt": "Review what fx-builder delivers."},
+    ]}
+    s.v1("save", "save", revision=revision, draft=draft)
+    s.write("crew-after-save.toml", (s.repo / ".herdr" / "crew.toml").read_text())
+    s.v1("save-stale", "save", revision=revision, draft=draft)
+    fresh = Scenario(helper, "save-new", out)
+    fresh.init_repo(None)
+    fresh.v1("save", "save", revision=None, draft={"writer": "lead", "roles": [
+        {"name": "lead", "prompt": "Coordinate the crew."}]})
+    fresh.write("crew-after-save.toml", (fresh.repo / ".herdr" / "crew.toml").read_text())
+    fresh.close()
+    s.close()
+
+
+def scenario_skill(helper, out):
+    s = Scenario(helper, "skill", out)
+    s.init_repo(BASE_MANIFEST)
+    skill = s.v1("skill", "skill")
+    s.v1("install", "installskill", revision=skill["stdout"].get("skill", {}).get("revision"))
+    s.snapshot_files("installed")
+    s.close()
+
+
+SCENARIOS = [scenario_inspect, scenario_new, scenario_rejected, scenario_start, scenario_worktree,
+             scenario_save, scenario_skill]
+
+
+def build_helper() -> Path:
+    out = Path(tempfile.mkdtemp(prefix="crew-helper-"))
+    subprocess.run([str(ROOT / "scripts" / "build-crew.sh"), str(out)], check=True,
+                   env=dict(os.environ, ARCHS=""))
+    return out / "herdr-crew"
+
+
+def generate(helper: Path, out: Path):
+    if out.exists():
+        shutil.rmtree(out)
+    out.mkdir(parents=True)
+    SANDBOX.mkdir(parents=True, exist_ok=True)
+    for scenario in SCENARIOS:
+        scenario(helper, out)
+    (out / "README.md").write_text(
+        "Golden fixtures of the pinned Crew helper, written by scripts/crew-fixtures.py.\n"
+        "Do not edit by hand: run the script again. Placeholders: {ROOT} repository, {WORK}\n"
+        "scenario directory, {HELPER} helper, {HC} fake hc, {UUIDn}/{CREWn}/{HEXn}/{TABn} random\n"
+        "ids in order of appearance, {TIME} and {EPOCH} times.\n")
+
+
+def compare(expected: Path, actual: Path) -> int:
+    differences = 0
+    names = sorted({p.relative_to(expected) for p in expected.rglob("*") if p.is_file()}
+                   | {p.relative_to(actual) for p in actual.rglob("*") if p.is_file()})
+    for name in names:
+        a, b = expected / name, actual / name
+        if not a.exists() or not b.exists():
+            print(f"{name}: only in {'fresh run' if b.exists() else 'saved fixtures'}")
+            differences += 1
+        elif a.read_bytes() != b.read_bytes():
+            differences += 1
+            sys.stdout.writelines(difflib.unified_diff(
+                a.read_text().splitlines(True), b.read_text().splitlines(True), str(a), str(b)))
+    return differences
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--helper", type=Path, help="a built herdr-crew helper (default: build one)")
+    parser.add_argument("--check", action="store_true", help="compare with the saved fixtures")
+    args = parser.parse_args()
+    helper = (args.helper or build_helper()).resolve()
+    if args.check:
+        fresh = Path(tempfile.mkdtemp(prefix="crew-fixtures-")) / "Crew"
+        generate(helper, fresh)
+        differences = compare(FIXTURES, fresh)
+        shutil.rmtree(fresh.parent)
+        print("Crew fixtures match the helper." if not differences else f"{differences} file(s) differ.")
+        sys.exit(1 if differences else 0)
+    generate(helper, FIXTURES)
+    print(f"Wrote {FIXTURES.relative_to(ROOT)}")
+
+
+if __name__ == "__main__":
+    main()

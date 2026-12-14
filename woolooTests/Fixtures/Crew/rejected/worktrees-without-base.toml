@@ -1,0 +1,20 @@
+version = 1
+
+[workspace]
+label = "wt"
+
+[board]
+tab = "wt-status"
+writer = "wt-lead"
+
+[worktrees]
+dir = ".worktrees"
+
+[[roles]]
+name = "wt-lead"
+prompt = "Lead {{NAME}}."
+
+[[roles]]
+name = "wt-dev"
+prompt = "Dev {{NAME}} in its worktree."
+worktree = true

@@ -1,0 +1,75 @@
+{
+ "args": [
+  "wooloo-v1"
+ ],
+ "exit": 0,
+ "stderr": "",
+ "stdin": {
+  "draft": {
+   "roles": [
+    {
+     "name": "fx-builder",
+     "original": "fx-dev",
+     "prompt": "You build {{NAME}}."
+    },
+    {
+     "name": "fx-lead",
+     "original": "fx-lead",
+     "prompt": "You are {{NAME}}, the lead."
+    },
+    {
+     "name": "fx-reviewer",
+     "prompt": "Review what fx-builder delivers."
+    }
+   ],
+   "writer": "fx-lead"
+  },
+  "operation": "save",
+  "revision": "{HEX1}",
+  "root": "{ROOT}",
+  "space": "space-1",
+  "terminals": [],
+  "version": 1
+ },
+ "stdout": {
+  "actions": [],
+  "crew": "{CREW1}",
+  "exists": true,
+  "instances": [],
+  "memory": "JSON",
+  "revision": "{HEX2}",
+  "roles": [
+   {
+    "agent": "claude",
+    "checkout": "{ROOT}",
+    "effort": "high",
+    "model": "sonnet",
+    "name": "fx-builder",
+    "prompt": "You build {{NAME}}."
+   },
+   {
+    "agent": "claude",
+    "checkout": "{ROOT}",
+    "effort": "high",
+    "model": null,
+    "name": "fx-lead",
+    "prompt": "You are {{NAME}}, the lead."
+   },
+   {
+    "agent": "claude",
+    "checkout": "{ROOT}",
+    "effort": "high",
+    "model": null,
+    "name": "fx-reviewer",
+    "prompt": "Review what fx-builder delivers."
+   }
+  ],
+  "root": "{ROOT}",
+  "supported": true,
+  "topology": "Tabs",
+  "version": 1,
+  "warnings": [],
+  "workers": [],
+  "writer": "fx-lead"
+ }
+}
