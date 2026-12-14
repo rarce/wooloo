@@ -1,0 +1,15 @@
+{
+ "args": [
+  "wooloo-v1"
+ ],
+ "exit": 1,
+ "stderr": "herdr-crew: herdr-crew: {ROOT}/.herdr/crew.toml: version 2 is not supported by herdr-crew 0.16.1 (supports 1)\n",
+ "stdin": {
+  "operation": "inspect",
+  "root": "{ROOT}",
+  "space": "space-1",
+  "terminals": [],
+  "version": 1
+ },
+ "stdout": ""
+}

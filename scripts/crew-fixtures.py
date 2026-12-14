@@ -100,6 +100,110 @@ REJECTED = {
     "worktrees-without-base": WORKTREE_MANIFEST.replace('base = "origin/main"\n', ""),
     "not-toml": "version = 1\n[[roles]\nname = \"x\"\n",
     "read-only-codex-role": BASE_MANIFEST.replace("extra = true\n", "extra = true\nkind = \"codex\"\n"),
+    # TOML errors, with the reader's message and position.
+    "duplicate-key": BASE_MANIFEST.replace('label = "fx"\n', 'label = "fx"\nlabel = "fy"\n'),
+    "duplicate-table": BASE_MANIFEST + "\n[workspace]\nlabel = \"again\"\n",
+    "unclosed-string": BASE_MANIFEST.replace('label = "fx"', 'label = "fx'),
+    "bad-escape": BASE_MANIFEST.replace("Confirm your role", "Confirm\\q your role"),
+    "bare-value": BASE_MANIFEST.replace('label = "fx"', "label = fx"),
+    "missing-value": BASE_MANIFEST.replace('label = "fx"', "label ="),
+    "unclosed-inline-table": BASE_MANIFEST.replace('[claude]\neffort = "high"', 'claude = { effort = "high"'),
+    "table-redefines-dotted": BASE_MANIFEST.replace("[claude]\n", "claude.model = \"opus\"\n[claude]\n"),
+    "array-of-tables-conflict": "roles = []\n" + BASE_MANIFEST,
+    # Values of the wrong type or shape.
+    "version-string": BASE_MANIFEST.replace("version = 1", 'version = "1"'),
+    "unsupported-version": BASE_MANIFEST.replace("version = 1", "version = 2"),
+    "unknown-kind": BASE_MANIFEST.replace("extra = true\n", "extra = true\nkind = \"gemini\"\n"),
+    "extra-not-boolean": BASE_MANIFEST.replace("extra = true", 'extra = "yes"'),
+    "role-without-prompt": BASE_MANIFEST.replace("prompt = '''You are {{NAME}}, a developer.'''\n", ""),
+    "roles-as-table": BASE_MANIFEST.split("[[roles]]")[0] + "[roles]\nname = \"fx-lead\"\n",
+    # Validation.
+    "unknown-keys-everywhere": BASE_MANIFEST.replace("version = 1", "version = 1\ntheme = \"dark\"")
+    .replace("[roles.claude]\n", "[roles.claude]\ntemperature = 1\n") + "\n[memory]\nbackend = \"sqlite\"\n",
+    "start-message-newline": BASE_MANIFEST.replace("Confirm your role in one line", "Confirm\\nyour role"),
+    "start-message-dash": BASE_MANIFEST.replace("Confirm your role", "--confirm your role"),
+    "wiki-placeholder-in-json": BASE_MANIFEST.replace("{{REPO}}", "{{MEMORY}}"),
+    "extra-name-too-long": BASE_MANIFEST.replace("fx-dev", "fx-" + "d" * 27),
+    "extra-instance-clash": BASE_MANIFEST + "\n[[roles]]\nname = \"fx-dev-2\"\nprompt = \"Second.\"\n",
+    "worktree-without-table": BASE_MANIFEST.replace("extra = true\n", "extra = true\nworktree = true\n"),
+    "board-file-outside": BASE_MANIFEST.replace('writer = "fx-lead"', 'writer = "fx-lead"\nfile = "../status.json"'),
+    "bad-fallback-model": BASE_MANIFEST.replace('fallback_model = "haiku"', 'fallback_model = "haiku,"'),
+    "codex-workers-without-tree": BASE_MANIFEST + "\n[[codex_workers]]\nname = \"dev\"\n",
+    "several-problems": BASE_MANIFEST.replace("version = 1", "version = 3")
+    .replace('writer = "fx-lead"', 'writer = "fx-boss"'),
+    "read-only-wiki-memory": BASE_MANIFEST.replace("[workspace]", "[memory]\nmode = \"wiki\"\n\n[workspace]"),
+    "read-only-codex-tree": "codex_tree = true\nkind = \"codex\"\n" + BASE_MANIFEST.split("[[roles]]")[0]
+    + "[[roles]]\nname = \"fx-lead\"\nprompt = \"Coordinate.\"\n\n[[codex_workers]]\nname = \"dev\"\nmodel = \"gpt-5\"\n",
+}
+
+TOML_FORMS_MANIFEST = """\
+﻿# Every TOML form a crew.toml can use, as herdr-crew reads it.
+"version" = 0x1
+kind = 'claude' # the project's default agent
+common_prompt = \"\"\"
+Line one \\
+    continues. Tab:\\t, quote:\\", unicode: \\u00e9 \\U0001F600, escape: \\e, hex: \\x41.
+Board in {{STATUS}}.\"\"\"
+start_message = 'Confirm «your» role, then wait.'
+workspace = { label = "forms" }
+board.tab = "forms-status"
+board.writer = "forms-lead"
+board.file = "./.herdr/board.json"
+claude = {
+  model = "opus",   # TOML 1.1: newlines and a trailing comma
+  effort = "max",
+}
+
+[codex]
+additional_dirs = [
+  "/tmp/shared", # comment
+  'relative/dir',
+]
+search = "cached"
+
+[agy]
+sandbox = false
+
+[[roles]]
+name = 'forms-lead'
+prompt = '''
+You are {{NAME}} in {{REPO}}; peers: {{PEERS}}; run {{LAUNCHER}}.'''
+start_message = ""
+
+[[roles]]
+"name" = "forms-dev"
+prompt = "Dev {{NAME}}."
+extra = true
+claude.effort = "low"
+"""
+
+INLINE_ROLES_MANIFEST = """\
+version = 1
+workspace = { label = "inl" }
+board = { tab = "inl-status", writer = "inl-a" }
+roles = [
+  { name = "inl-a", prompt = "A {{NAME}}." },
+  { name = "inl-b", prompt = "B {{NAME}}.", claude = { model = "haiku" } },
+]
+"""
+
+# (name, manifest) pairs the helper accepts: every TOML form a crew.toml can use, and every option.
+ACCEPTED = {
+    "base": BASE_MANIFEST,
+    "worktrees": WORKTREE_MANIFEST,
+    "toml-forms": TOML_FORMS_MANIFEST,
+    "inline-roles": INLINE_ROLES_MANIFEST,
+    "claude-options": BASE_MANIFEST.replace(
+        '[claude]\neffort = "high"', '[claude]\nmodel = "opus"\neffort = "xhigh"\nfallback_model = "sonnet, haiku"')
+    + '\n[[roles]]\nname = "fx-reviewer"\nprompt = "Review."\nstart_message = "Hola, ¿listo?"\n\n'
+    + '[roles.claude]\neffort = "max"\n',
+    "pi-and-agy-roles": BASE_MANIFEST.replace("extra = true\n", "extra = true\nkind = \"pi\"\n")
+    .replace("[roles.codex]", "[roles.pi]\nprovider = \"anthropic\"\nmodel = \"sonnet\"\nthinking = \"high\"\n\n[roles.codex]")
+    + '\n[[roles]]\nname = "fx-agy"\nprompt = "Agy."\nkind = "agy"\n\n[roles.agy]\nmodel = "gemini-3"\neffort = "low"\nmode = "auto"\n',
+    "agy-tree": "experimental_agy_tree = true\nkind = \"agy\"\n" + BASE_MANIFEST.split("[[roles]]")[0]
+    + "[[roles]]\nname = \"fx-lead\"\nprompt = \"Coordinate.\"\n",
+    "wiki-memory": BASE_MANIFEST.replace("[workspace]", "[memory]\nmode = \"wiki\"\n\n[workspace]")
+    .replace("{{REPO}}", "{{REPO}}, memory {{MEMORY}} ({{MEMORY_SCHEMA}})"),
 }
 
 VALID_BOARD = {
@@ -313,6 +417,18 @@ def scenario_rejected(helper, out):
     s.close()
 
 
+def scenario_manifests(helper, out):
+    s = Scenario(helper, "manifests", out)
+    s.init_repo(None)
+    (s.repo / ".herdr").mkdir()
+    for name, manifest in ACCEPTED.items():
+        (s.repo / ".herdr" / "crew.toml").write_text(manifest)
+        s.write(f"{name}.toml", manifest)
+        if s.v1(name, "inspect")["exit"] != 0:
+            raise SystemExit(f"the helper rejects the accepted manifest {name}")
+    s.close()
+
+
 def scenario_start(helper, out):
     """Plan, start, repeat, lose one agent and recover it, then message between roles."""
     s = Scenario(helper, "start", out)
@@ -399,7 +515,7 @@ def scenario_skill(helper, out):
     s.close()
 
 
-SCENARIOS = [scenario_inspect, scenario_new, scenario_rejected, scenario_start, scenario_worktree,
+SCENARIOS = [scenario_inspect, scenario_new, scenario_rejected, scenario_manifests, scenario_start, scenario_worktree,
              scenario_save, scenario_skill]
 
 

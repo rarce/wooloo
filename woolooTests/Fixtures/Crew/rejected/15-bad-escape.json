@@ -1,0 +1,15 @@
+{
+ "args": [
+  "wooloo-v1"
+ ],
+ "exit": 1,
+ "stderr": "herdr-crew: herdr-crew: {ROOT}/.herdr/crew.toml:6:26: missing escaped value, expected `b`, `e`, `f`, `n`, `r`, `\\`, `\"`, `x`, `u`, `U`\n",
+ "stdin": {
+  "operation": "inspect",
+  "root": "{ROOT}",
+  "space": "space-1",
+  "terminals": [],
+  "version": 1
+ },
+ "stdout": ""
+}

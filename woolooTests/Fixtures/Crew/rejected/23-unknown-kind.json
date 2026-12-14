@@ -1,0 +1,15 @@
+{
+ "args": [
+  "wooloo-v1"
+ ],
+ "exit": 1,
+ "stderr": "herdr-crew: herdr-crew: {ROOT}/.herdr/crew.toml:26:8: unknown variant `gemini`, expected one of `claude`, `codex`, `pi`, `agy`\n",
+ "stdin": {
+  "operation": "inspect",
+  "root": "{ROOT}",
+  "space": "space-1",
+  "terminals": [],
+  "version": 1
+ },
+ "stdout": ""
+}

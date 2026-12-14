@@ -1,0 +1,38 @@
+﻿# Every TOML form a crew.toml can use, as herdr-crew reads it.
+"version" = 0x1
+kind = 'claude' # the project's default agent
+common_prompt = """
+Line one \
+    continues. Tab:\t, quote:\", unicode: \u00e9 \U0001F600, escape: \e, hex: \x41.
+Board in {{STATUS}}."""
+start_message = 'Confirm «your» role, then wait.'
+workspace = { label = "forms" }
+board.tab = "forms-status"
+board.writer = "forms-lead"
+board.file = "./.herdr/board.json"
+claude = {
+  model = "opus",   # TOML 1.1: newlines and a trailing comma
+  effort = "max",
+}
+
+[codex]
+additional_dirs = [
+  "/tmp/shared", # comment
+  'relative/dir',
+]
+search = "cached"
+
+[agy]
+sandbox = false
+
+[[roles]]
+name = 'forms-lead'
+prompt = '''
+You are {{NAME}} in {{REPO}}; peers: {{PEERS}}; run {{LAUNCHER}}.'''
+start_message = ""
+
+[[roles]]
+"name" = "forms-dev"
+prompt = "Dev {{NAME}}."
+extra = true
+claude.effort = "low"

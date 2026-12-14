@@ -1,0 +1,7 @@
+version = 1
+workspace = { label = "inl" }
+board = { tab = "inl-status", writer = "inl-a" }
+roles = [
+  { name = "inl-a", prompt = "A {{NAME}}." },
+  { name = "inl-b", prompt = "B {{NAME}}.", claude = { model = "haiku" } },
+]

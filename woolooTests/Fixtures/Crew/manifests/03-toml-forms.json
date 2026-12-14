@@ -1,0 +1,47 @@
+{
+ "args": [
+  "wooloo-v1"
+ ],
+ "exit": 0,
+ "stderr": "",
+ "stdin": {
+  "operation": "inspect",
+  "root": "{ROOT}",
+  "space": "space-1",
+  "terminals": [],
+  "version": 1
+ },
+ "stdout": {
+  "actions": [],
+  "crew": "{CREW1}",
+  "exists": true,
+  "instances": [],
+  "memory": "JSON",
+  "revision": "{HEX3}",
+  "roles": [
+   {
+    "agent": "claude",
+    "checkout": "{ROOT}",
+    "effort": "max",
+    "model": "opus",
+    "name": "forms-lead",
+    "prompt": "You are {{NAME}} in {{REPO}}; peers: {{PEERS}}; run {{LAUNCHER}}."
+   },
+   {
+    "agent": "claude",
+    "checkout": "{ROOT}",
+    "effort": "low",
+    "model": "opus",
+    "name": "forms-dev",
+    "prompt": "Dev {{NAME}}."
+   }
+  ],
+  "root": "{ROOT}",
+  "supported": true,
+  "topology": "Tabs",
+  "version": 1,
+  "warnings": [],
+  "workers": [],
+  "writer": "forms-lead"
+ }
+}
