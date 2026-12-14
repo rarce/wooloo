@@ -1,0 +1,69 @@
+{
+ "args": [
+  "wooloo-v1"
+ ],
+ "exit": 0,
+ "stderr": "herdr-crew: fx-lead in t1\nherdr-crew: fx-dev in t2\nherdr-crew: board seeded in {ROOT}/.herdr/status.json\n",
+ "stdin": {
+  "operation": "start",
+  "preview": "{HEX1}",
+  "root": "{ROOT}",
+  "space": "space-1",
+  "terminals": [],
+  "version": 1
+ },
+ "stdout": {
+  "actions": [
+   {
+    "action": "create",
+    "role": "fx-lead"
+   },
+   {
+    "action": "create",
+    "role": "fx-dev"
+   }
+  ],
+  "crew": "{CREW1}",
+  "exists": true,
+  "instances": [
+   {
+    "address": "t1",
+    "role": "fx-lead",
+    "session": "{UUID1}"
+   },
+   {
+    "address": "t2",
+    "role": "fx-dev",
+    "session": "{UUID2}"
+   }
+  ],
+  "memory": "JSON",
+  "revision": "{HEX2}",
+  "roles": [
+   {
+    "agent": "claude",
+    "checkout": "{ROOT}",
+    "effort": "high",
+    "model": null,
+    "name": "fx-lead",
+    "prompt": "You are {{NAME}}, the lead, in {{REPO}}."
+   },
+   {
+    "agent": "claude",
+    "checkout": "{ROOT}",
+    "effort": "high",
+    "model": "sonnet",
+    "name": "fx-dev",
+    "prompt": "You are {{NAME}}, a developer."
+   }
+  ],
+  "root": "{ROOT}",
+  "steps": [],
+  "supported": true,
+  "topology": "Tabs",
+  "version": 1,
+  "warnings": [],
+  "workers": [],
+  "writer": "fx-lead"
+ }
+}

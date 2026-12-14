@@ -1,0 +1,31 @@
+{
+ "args": [
+  "wooloo-v1"
+ ],
+ "exit": 1,
+ "stderr": "herdr-crew: Close the terminal for fx-lead in session crew-fixtures before changing its instructions, peers or board writer.\n",
+ "stdin": {
+  "draft": {
+   "roles": [
+    {
+     "name": "fx-lead",
+     "original": "fx-lead",
+     "prompt": "You are {{NAME}}, the lead, in {{REPO}}."
+    },
+    {
+     "name": "fx-dev",
+     "original": "fx-dev",
+     "prompt": "You are {{NAME}}, a developer."
+    }
+   ],
+   "writer": "fx-dev"
+  },
+  "operation": "save",
+  "revision": "{HEX2}",
+  "root": "{ROOT}",
+  "space": "space-1",
+  "terminals": [],
+  "version": 1
+ },
+ "stdout": ""
+}

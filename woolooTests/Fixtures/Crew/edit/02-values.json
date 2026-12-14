@@ -1,0 +1,76 @@
+{
+ "args": [
+  "wooloo-v1"
+ ],
+ "exit": 0,
+ "stderr": "",
+ "stdin": {
+  "draft": {
+   "roles": [
+    {
+     "name": "ed-lead",
+     "original": "ed-lead",
+     "prompt": "Lead {{NAME}}.\n"
+    },
+    {
+     "name": "ed-build",
+     "original": "ed-dev",
+     "prompt": "Build {{NAME}}."
+    },
+    {
+     "name": "ed-review",
+     "original": "ed-review",
+     "prompt": "Review."
+    }
+   ],
+   "writer": "ed-build"
+  },
+  "operation": "save",
+  "revision": "{HEX1}",
+  "root": "{ROOT}",
+  "space": "space-1",
+  "terminals": [],
+  "version": 1
+ },
+ "stdout": {
+  "actions": [],
+  "crew": "{CREW1}",
+  "exists": true,
+  "instances": [],
+  "memory": "JSON",
+  "revision": "{HEX2}",
+  "roles": [
+   {
+    "agent": "claude",
+    "checkout": "{ROOT}",
+    "effort": null,
+    "model": null,
+    "name": "ed-lead",
+    "prompt": "Lead {{NAME}}.\n"
+   },
+   {
+    "agent": "claude",
+    "checkout": "{ROOT}",
+    "effort": null,
+    "model": "sonnet",
+    "name": "ed-build",
+    "prompt": "Build {{NAME}}."
+   },
+   {
+    "agent": "claude",
+    "checkout": "{ROOT}",
+    "effort": null,
+    "model": null,
+    "name": "ed-review",
+    "prompt": "Review."
+   }
+  ],
+  "root": "{ROOT}",
+  "supported": true,
+  "topology": "Tabs",
+  "version": 1,
+  "warnings": [],
+  "workers": [],
+  "writer": "ed-build"
+ }
+}

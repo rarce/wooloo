@@ -47,7 +47,13 @@ Propuesta:
 | Mensajería y skill | `wooloo-peer`, `wooloo-send`, instalación revisada de la skill | `wooloo_messaging.rs`, `wooloo_skill.rs` |
 | Asistente | `herdr-crew-up` en una terminal; escribe `.gitignore` | `init.rs` 2484 |
 
-El editor puede apoyarse en tree-sitter-toml, que ya viene con las dependencias del editor y da rangos de bytes; la validación es propia y se prueba con los mismos casos que `config.rs`.
+El editor (`wooloo/CrewManifest*.swift`) no usa tree-sitter: sustituye en el texto original los rangos de bytes que `CrewTOML` conserva de claves, valores y tablas. En cada guardado vuelve a parsear el resultado y comprueba que se lee como el borrador y que lo demás no cambió. La validación es propia y se prueba con los mismos casos que `config.rs`. Difiere del auxiliar a propósito en cinco cosas:
+
+- Conserva el comentario que está sobre una clave reescrita (`toml_edit` lo borra).
+- Al mover o quitar roles, las líneas en blanco y los comentarios separados por ellas se quedan donde están (el auxiliar los mueve con la tabla).
+- Los roles escritos como `roles = [...]` siguen en línea (el auxiliar los convierte en `[[roles]]`).
+- El archivo guardado conserva sus permisos. El de bloqueo se abre con `O_NOFOLLOW` y tiene que ser un archivo regular.
+- En la sesión desde la que se edita cuenta toda terminal viva del crew con `crew.tab`, tenga o no `herdr.tab`.
 
 **Decisión abierta:** los crews con memoria wiki. Hoy wooloo lee su tablero; si no se porta `frontmatter.rs`, pasan a no mostrar tablero. Propuesta: mantener la lectura (fase 3) y no ofrecer crear crews wiki.
 
