@@ -100,6 +100,15 @@ final class CrewManifestEditorSaveTests: XCTestCase {
         XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: repo + "/.herdr"), ["crew.toml"])
     }
 
+    func testAManifestThatDoesNotParseIsRefusedWithItsErrors() throws {
+        try "version = [\n".write(toFile: manifestPath, atomically: true, encoding: .utf8)
+        XCTAssertThrowsError(try save([lead])) { error in
+            guard case .refused(let errors) = error as? CrewSaveError else { return XCTFail("\(error)") }
+            XCTAssertTrue(errors.hasPrefix(".herdr/crew.toml:"), errors)
+        }
+        XCTAssertEqual(content, "version = [\n")
+    }
+
     func testANewManifestIsCreated() throws {
         try FileManager.default.removeItem(atPath: repo + "/.herdr")
         let role = CrewDraft.Role(original: nil, name: "lead", prompt: "Coordinate the crew.")
@@ -171,6 +180,20 @@ final class CrewManifestEditorSaveTests: XCTestCase {
         }
     }
 
+    /// Opening a FIFO for writing waits for a reader unless asked not to.
+    func testALockThatIsNotARegularFileIsRefusedAtOnce() throws {
+        let lock = repo + "/.git/herdr-crew.lock"
+        XCTAssertEqual(mkfifo(lock, 0o644), 0)
+        let start = ProcessInfo.processInfo.systemUptime
+        assertFails("is not a regular file") { try save([dev, lead]) }
+        // With a reader the open succeeds, and the file's type refuses it.
+        let reader = open(lock, O_RDONLY | O_NONBLOCK)
+        XCTAssertGreaterThanOrEqual(reader, 0)
+        defer { close(reader) }
+        assertFails("is not a regular file") { try save([dev, lead]) }
+        XCTAssertLessThan(ProcessInfo.processInfo.systemUptime - start, 5)
+    }
+
     // MARK: Files
 
     func testASymlinkedManifestIsNotFollowed() throws {
@@ -215,6 +238,10 @@ final class CrewManifestEditorSaveTests: XCTestCase {
         let after = try attributes()
         XCTAssertNotEqual(after.inode, before.inode)
         XCTAssertEqual(after.permissions, 0o600)
+        // More than the umask leaves a new file, so it is not merely how the file was created.
+        try FileManager.default.setAttributes([.posixPermissions: 0o666], ofItemAtPath: manifestPath)
+        try save([lead, dev])
+        XCTAssertEqual(try attributes().permissions, 0o666)
         XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: repo + "/.herdr"), ["crew.toml"])
     }
 

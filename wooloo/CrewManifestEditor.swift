@@ -24,6 +24,8 @@ enum CrewManifestEditor {
     struct Rendering: Equatable, Sendable {
         let text: String
         let manifest: CrewManifest
+        /// The manifest the draft was rendered over; nil for a new one.
+        let previous: CrewManifest?
     }
 
     /// The first message of a new crew, and the tab of its board.
@@ -46,7 +48,7 @@ enum CrewManifestEditor {
         }
         let new = try manifest(updated, root: root)
         try verify(new, from: old, draft.roles, originals, writer: writer)
-        return Rendering(text: updated, manifest: new)
+        return Rendering(text: updated, manifest: new, previous: old)
     }
 
     /// A string value as `toml_writer` writes it by default. With `singleLine`, as inside an

@@ -62,8 +62,7 @@ enum CrewManifestStore {
         guard current.revision == revision else { throw CrewSaveError.changed }
         let rendering = try CrewManifestEditor.render(draft, over: current.text, root: root)
         try validatePaths(of: rendering.manifest)
-        if let text = current.text {
-            guard case .success(let old) = CrewManifest.parse(text: text, root: root) else { throw CrewSaveError.changed }
+        if let old = rendering.previous {
             try CrewManifestTransition.check(from: old, to: rendering.manifest, terminals: try terminals(),
                                              session: session, stateDirectory: stateDirectory, board: board)
         }
@@ -225,19 +224,22 @@ enum CrewManifestStore {
                     offset += count
                 }
             }
-            guard fsync(file) == 0 else { throw Self.problem("write", path) }
-            // Compared last, to leave another writer as little room as possible.
-            guard try read(limit: max(expected?.count ?? 0, maxManifestBytes)) == expected else { throw CrewSaveError.changed }
             var status = stat()
             if fstatat(descriptor, name, &status, AT_SYMLINK_NOFOLLOW) == 0 {
                 guard status.st_mode & S_IFMT == S_IFREG else {
                     throw CrewSaveError.refused("\(path) must be a regular file, without symlinks")
                 }
                 // The replacement keeps the file's permissions.
-                _ = fchmod(file, status.st_mode & 0o777)
+                guard fchmod(file, status.st_mode & 0o777) == 0 else {
+                    throw Self.problem("keep the permissions of", path)
+                }
             } else if errno != ENOENT {
                 throw Self.problem("inspect", path)
             }
+            // After `fchmod`, so that the permissions reach the disk with the content.
+            guard fsync(file) == 0 else { throw Self.problem("write", path) }
+            // Compared last, to leave another writer as little room as possible.
+            guard try read(limit: max(expected?.count ?? 0, maxManifestBytes)) == expected else { throw CrewSaveError.changed }
             guard renameat(descriptor, temporary, descriptor, name) == 0 else { throw Self.problem("replace", path) }
         }
     }
@@ -261,9 +263,20 @@ final class CrewProjectLock {
                                             limit: 64_000)
         let path = (String(decoding: output, as: UTF8.self).trimmingCharacters(in: .newlines) as NSString)
             .appendingPathComponent(Self.fileName)
-        let file = open(path, O_WRONLY | O_CREAT | O_CLOEXEC | O_NOFOLLOW, 0o666)
+        // Non-blocking, so that a FIFO in the file's place cannot hang the open; `flock` ignores it.
+        let file = open(path, O_WRONLY | O_CREAT | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK, 0o666)
+        let notRegular = CrewSaveError.refused("\(path) is not a regular file, so the crew’s lock cannot be taken. "
+            + "Remove it and save again.")
+        var status = stat()
         guard file >= 0 else {
-            throw CrewSaveError.refused("cannot open \(path): \(String(cString: strerror(errno)))")
+            let code = errno
+            // A symlink, a directory or a FIFO nobody reads cannot even be opened.
+            if lstat(path, &status) == 0 && status.st_mode & S_IFMT != S_IFREG { throw notRegular }
+            throw CrewSaveError.refused("cannot open \(path): \(String(cString: strerror(code)))")
+        }
+        guard fstat(file, &status) == 0, status.st_mode & S_IFMT == S_IFREG else {
+            _ = close(file)
+            throw notRegular
         }
         let deadline = ProcessInfo.processInfo.systemUptime + wait
         while flock(file, LOCK_EX | LOCK_NB) != 0 {
