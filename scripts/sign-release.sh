@@ -128,6 +128,8 @@ while IFS= read -r task_item; do
         task_sign --identifier dev.wooloo.herdr-crew-up --preserve-metadata=entitlements,flags,runtime "$task_item"
     elif [ "$task_item" = "$task_app/Contents/Helpers/herdr-crew" ]; then
         task_sign --identifier dev.wooloo.herdr-crew --preserve-metadata=entitlements,flags,runtime "$task_item"
+    elif [ "$task_item" = "$task_app/Contents/Helpers/wooloo-crew" ]; then
+        task_sign --identifier dev.wooloo.crew --preserve-metadata=entitlements,flags,runtime "$task_item"
     else
         task_sign --preserve-metadata=identifier,entitlements,flags,runtime "$task_item"
     fi

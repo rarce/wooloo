@@ -10,15 +10,8 @@ enum CrewManifestTransition {
     /// Largest board file that is read, as herdr-crew's readers limit it.
     static let maxBoardBytes = 4 << 20
 
-    /// The project's crew id, stable for its main checkout: herdr-crew's `space_id`.
-    static func crewID(root: String) -> String {
-        var path = root
-        if let pointer = realpath(root, nil) {
-            path = String(cString: pointer)
-            free(pointer)
-        }
-        return "crew-" + CrewManifestStore.revision(of: path)
-    }
+    /// The project's crew id.
+    static func crewID(root: String) -> String { CrewRoot.crewID(root: root) }
 
     /// Where herdr-core keeps its sessions' terminal records.
     static func stateDirectory(environment: [String: String] = ProcessInfo.processInfo.environment) -> URL {

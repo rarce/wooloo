@@ -394,14 +394,15 @@ enum CrewRoleSymbol {
 }
 
 enum CrewRuntime {
-    /// Prompts retain the exact executable they were generated with across app moves and updates.
-    static func executable(from bundleHelper: URL, in support: URL) throws -> URL {
+    /// Prompts retain the exact executable they were generated with across app moves and updates, so
+    /// copies are kept by digest and never deleted. `wooloo-crew` installs beside the helper's.
+    static func executable(from bundleHelper: URL, in support: URL, name: String = "herdr-crew") throws -> URL {
         let manager = FileManager.default
         let bytes = try Data(contentsOf: bundleHelper, options: .mappedIfSafe)
         let digest = SHA256.hash(data: bytes).map { String(format: "%02x", $0) }.joined()
         let directory = support.appendingPathComponent("runtime/crew").appendingPathComponent(digest)
         try manager.createDirectory(at: directory, withIntermediateDirectories: true)
-        let destination = directory.appendingPathComponent("herdr-crew")
+        let destination = directory.appendingPathComponent(name)
         if manager.isExecutableFile(atPath: destination.path) { return destination }
         let staging = directory.appendingPathComponent(UUID().uuidString)
         defer { try? manager.removeItem(at: staging) }
