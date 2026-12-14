@@ -65,6 +65,11 @@ enum CrewBoardFrontmatter {
         return (value, bodyText)
     }
 
+    /// How many block levels and flow brackets may be open at once. herdr-crew's parser has no limit
+    /// and recurses until its stack ends; here a `now.md` that deep is refused, as `CrewJSON.parse`
+    /// refuses 128 levels, so a board read on a small stack cannot crash the app.
+    static let nestingLimit = 128
+
     struct Failure: Error, Equatable, Sendable, CustomStringConvertible {
         let description: String
         init(_ description: String) { self.description = description }
@@ -169,20 +174,46 @@ enum CrewBoardFrontmatter {
         text.elementsEqual("-".utf8) || text.starts(with: "- ".utf8)
     }
 
+    /// The entries of one mapping, in order: repeated keys are refused (compared as bytes), and the
+    /// object is built with one sort at the end instead of one insertion per key.
+    private struct Entries {
+        private var pairs: [(key: String, value: CrewJSON)] = []
+        private var seen: Set<[UInt8]> = []
+
+        mutating func add(_ key: String, _ value: CrewJSON, line: Int) throws {
+            if !seen.insert(Array(key.utf8)).inserted { throw Failure("line \(line): duplicate key \"\(key)\"") }
+            pairs.append((key, value))
+        }
+
+        var object: CrewJSON.Object { CrewJSON.Object(pairs: pairs) }
+    }
+
     // MARK: Parser
 
     private struct Parser {
         let lines: [Line]
         var index = 0
+        /// Block mappings and sequences being read.
+        var depth = 0
 
         init(lines: [Line]) { self.lines = lines }
+
+        /// Counts one more open level, or fails at `line`.
+        mutating func enter(_ line: Int) throws {
+            if depth >= CrewBoardFrontmatter.nestingLimit {
+                throw Failure("line \(line): nesting is deeper than \(CrewBoardFrontmatter.nestingLimit) levels")
+            }
+            depth += 1
+        }
 
         mutating func node(indent: Int) throws -> CrewJSON {
             isSequenceItem(lines[index].text) ? try sequence(indent: indent) : try mapping(indent: indent)
         }
 
         mutating func mapping(indent base: Int) throws -> CrewJSON {
-            var map = CrewJSON.Object()
+            try enter(lines[index].number)
+            defer { depth -= 1 }
+            var map = Entries()
             while index < lines.count {
                 let line = lines[index]
                 if line.indent < base { break }
@@ -193,15 +224,14 @@ enum CrewBoardFrontmatter {
                 }
                 index += 1
                 let value = try mappingValue(line: line.number, parentIndent: base, rest: rest)
-                if map[key] != nil { throw Failure("line \(line.number): duplicate key \"\(key)\"") }
-                map.insert(key, value)
+                try map.add(key, value, line: line.number)
             }
-            return .object(map)
+            return .object(map.object)
         }
 
         mutating func mappingValue(line: Int, parentIndent: Int, rest: Bytes) throws -> CrewJSON {
             let rest = trim(rest)
-            if !rest.isEmpty { return try inlineValue(line: line, text: rest) }
+            if !rest.isEmpty { return try inlineValue(line: line, text: rest, open: depth) }
             if index < lines.count {
                 let next = lines[index]
                 if next.indent > parentIndent { return try node(indent: next.indent) }
@@ -211,6 +241,8 @@ enum CrewBoardFrontmatter {
         }
 
         mutating func sequence(indent base: Int) throws -> CrewJSON {
+            try enter(lines[index].number)
+            defer { depth -= 1 }
             var items: [CrewJSON] = []
             while index < lines.count {
                 let line = lines[index]
@@ -231,8 +263,9 @@ enum CrewBoardFrontmatter {
                     continue
                 }
                 if let (firstKey, firstRest) = try splitKeyValue(line.number, trimmedAfter) {
-                    var map = CrewJSON.Object()
-                    map.insert(firstKey, try mappingValue(line: line.number, parentIndent: entryIndent, rest: firstRest))
+                    var map = Entries()
+                    try map.add(firstKey, try mappingValue(line: line.number, parentIndent: entryIndent, rest: firstRest),
+                                line: line.number)
                     while index < lines.count {
                         let next = lines[index]
                         if next.indent < entryIndent { break }
@@ -245,12 +278,11 @@ enum CrewBoardFrontmatter {
                         }
                         index += 1
                         let value = try mappingValue(line: next.number, parentIndent: entryIndent, rest: rest)
-                        if map[key] != nil { throw Failure("line \(next.number): duplicate key \"\(key)\"") }
-                        map.insert(key, value)
+                        try map.add(key, value, line: next.number)
                     }
-                    items.append(.object(map))
+                    items.append(.object(map.object))
                 } else {
-                    items.append(try inlineValue(line: line.number, text: trimmedAfter))
+                    items.append(try inlineValue(line: line.number, text: trimmedAfter, open: depth))
                 }
             }
             return .array(items)
@@ -287,11 +319,15 @@ enum CrewBoardFrontmatter {
             return nil
         }
 
-        func inlineValue(line: Int, text raw: Bytes) throws -> CrewJSON {
+        func inlineValue(line: Int, text raw: Bytes, open: Int) throws -> CrewJSON {
             let text = trim(raw)
             switch text.first {
-            case UInt8(ascii: "["): return try flowSequence(line, text)
-            case UInt8(ascii: "{"): return try flowMapping(line, text)
+            case UInt8(ascii: "["), UInt8(ascii: "{"):
+                if open >= CrewBoardFrontmatter.nestingLimit {
+                    throw Failure("line \(line): nesting is deeper than \(CrewBoardFrontmatter.nestingLimit) levels")
+                }
+                return text.first == UInt8(ascii: "[")
+                    ? try flowSequence(line, text, open: open + 1) : try flowMapping(line, text, open: open + 1)
             case UInt8(ascii: "\""):
                 let (value, rest) = try doubleQuotedPrefix(line, text)
                 if !trim(rest).isEmpty { throw Failure("line \(line): unexpected characters after closing quote") }
@@ -304,32 +340,31 @@ enum CrewBoardFrontmatter {
             }
         }
 
-        func flowSequence(_ line: Int, _ text: Bytes) throws -> CrewJSON {
+        func flowSequence(_ line: Int, _ text: Bytes, open: Int) throws -> CrewJSON {
             guard text.last == UInt8(ascii: "]"), text.count >= 2 else {
                 throw Failure("line \(line): unclosed '[' in flow sequence")
             }
             let inner = trim(text.dropFirst().dropLast())
             if inner.isEmpty { return .array([]) }
-            return .array(try splitFlowItems(line, inner).map { try inlineValue(line: line, text: $0) })
+            return .array(try splitFlowItems(line, inner).map { try inlineValue(line: line, text: $0, open: open) })
         }
 
-        func flowMapping(_ line: Int, _ text: Bytes) throws -> CrewJSON {
+        func flowMapping(_ line: Int, _ text: Bytes, open: Int) throws -> CrewJSON {
             guard text.last == UInt8(ascii: "}"), text.count >= 2 else {
                 throw Failure("line \(line): unclosed '{' in flow mapping")
             }
             let inner = trim(text.dropFirst().dropLast())
             if inner.isEmpty { return .object(CrewJSON.Object()) }
-            var map = CrewJSON.Object()
+            var map = Entries()
             for part in try splitFlowItems(line, inner) {
                 guard let (key, rest) = try splitKeyValue(line, trim(part)) else {
                     throw Failure("line \(line): expected 'key: value' inside flow mapping")
                 }
                 let value = trim(rest)
-                let parsed: CrewJSON = value.isEmpty ? .null : try inlineValue(line: line, text: value)
-                if map[key] != nil { throw Failure("line \(line): duplicate key \"\(key)\"") }
-                map.insert(key, parsed)
+                let parsed: CrewJSON = value.isEmpty ? .null : try inlineValue(line: line, text: value, open: open)
+                try map.add(key, parsed, line: line)
             }
-            return .object(map)
+            return .object(map.object)
         }
 
         func splitFlowItems(_ line: Int, _ text: Bytes) throws -> [Bytes] {

@@ -160,6 +160,89 @@ final class CrewBoardTests: XCTestCase {
         XCTAssertEqual(object["\u{e9}"], .number(.unsigned(1)))
     }
 
+    func testObjectsBuiltFromPairsKeepTheLastDuplicateInByteOrder() {
+        let object = CrewJSON.Object(pairs: [
+            ("b", .number(.unsigned(1))), ("a", .number(.unsigned(2))), ("b", .number(.unsigned(3))),
+            ("\u{e9}", .null), ("e\u{301}", .bool(true)), ("a", .number(.unsigned(4))),
+        ])
+        XCTAssertEqual(object.entries.map(\.key), ["a", "b", "e\u{301}", "\u{e9}"])
+        XCTAssertEqual(object["a"], .number(.unsigned(4)))
+        XCTAssertEqual(object["b"], .number(.unsigned(3)))
+        XCTAssertEqual(object["e\u{301}"], .bool(true))
+        XCTAssertEqual(object["\u{e9}"], .null)
+        XCTAssertEqual(CrewJSON.Object(pairs: []).count, 0)
+    }
+
+    func testAnObjectWithManyKeysInRandomOrderIsBuiltQuickly() throws {
+        var generator = SystemRandomNumberGenerator()
+        var keys = (0..<150_000).map { "k\($0)" }
+        keys.shuffle(using: &generator)
+        let text = "{" + keys.map { "\"\($0)\":1" }.joined(separator: ",") + "}"
+        let start = Date()
+        guard case .object(let object) = try CrewJSON.parse(Array(text.utf8)) else { return XCTFail("object") }
+        XCTAssertEqual(object.count, 150_000)
+        XCTAssertLessThan(Date().timeIntervalSince(start), 10, "Building the object must not be quadratic")
+    }
+
+    // MARK: Frontmatter depth
+
+    /// Runs `work` on a thread with the 512 KiB stack `BlockingWork` gives its workers.
+    private func onSmallStack<Value: Sendable>(_ work: @escaping @Sendable () -> Value) -> Value {
+        final class Box: @unchecked Sendable { var value: Value? }
+        let box = Box()
+        let done = DispatchSemaphore(value: 0)
+        let thread = Thread {
+            box.value = work()
+            done.signal()
+        }
+        thread.stackSize = 512 * 1024
+        thread.start()
+        done.wait()
+        return box.value!
+    }
+
+    private func frontmatterFailure(_ document: String) -> String {
+        onSmallStack {
+            do {
+                _ = try CrewBoardFrontmatter.parse(document)
+                return "parsed"
+            } catch { return "\(error)" }
+        }
+    }
+
+    func testDeepFrontmatterIsRefusedInsteadOfOverflowingTheStack() {
+        let limit = CrewBoardFrontmatter.nestingLimit
+        let tooDeep = "line 2: nesting is deeper than \(limit) levels"
+        // 2,000 `[` on one line, as in a 4 KB now.md.
+        XCTAssertEqual(
+            frontmatterFailure("---\na: " + String(repeating: "[", count: 2000) + String(repeating: "]", count: 2000) + "\n---\n"),
+            tooDeep)
+        // `{a: {a: …`
+        XCTAssertEqual(
+            frontmatterFailure("---\na: " + String(repeating: "{a: ", count: 2000) + String(repeating: "}", count: 2000) + "\n---\n"),
+            tooDeep)
+        // A flow sequence in a list item.
+        XCTAssertEqual(
+            frontmatterFailure("---\n- " + String(repeating: "[", count: 2000) + String(repeating: "]", count: 2000) + "\n---\n"),
+            tooDeep)
+        // 2,500 block levels, each indented one more space.
+        let blocks = (0..<2500).map { String(repeating: " ", count: $0) + "a:" }.joined(separator: "\n")
+        XCTAssertEqual(frontmatterFailure("---\n" + blocks + "\n---\n"), "line \(limit + 2): nesting is deeper than \(limit) levels")
+        let items = (0..<2500).map { String(repeating: " ", count: $0) + "-" }.joined(separator: "\n")
+        XCTAssertEqual(frontmatterFailure("---\n" + items + "\n---\n"), "line \(limit + 2): nesting is deeper than \(limit) levels")
+    }
+
+    func testFrontmatterJustWithinTheLimitStillParses() throws {
+        let limit = CrewBoardFrontmatter.nestingLimit
+        // The mapping is one level, so `limit - 1` brackets fit and one more does not.
+        let fits = String(repeating: "[", count: limit - 1) + String(repeating: "]", count: limit - 1)
+        XCTAssertEqual(frontmatterFailure("---\na: \(fits)\n---\n"), "parsed")
+        let over = String(repeating: "[", count: limit) + String(repeating: "]", count: limit)
+        XCTAssertEqual(frontmatterFailure("---\na: \(over)\n---\n"), "line 2: nesting is deeper than \(limit) levels")
+        let value = try CrewBoardFrontmatter.parse("---\nkey: [1, [2]]\nother:\n  - x: y\n---\nBody").value
+        XCTAssertEqual(value.compact, #"{"key":[1,[2]],"other":[{"x":"y"}]}"#)
+    }
+
     // MARK: Memory
 
     func testMemoryDirectoriesAreNamedAsHerdrCrewNamesThem() throws {

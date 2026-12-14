@@ -30,6 +30,24 @@ enum CrewJSON: Equatable, Sendable {
         private(set) var keys: [String] = []
         private(set) var values: [CrewJSON] = []
 
+        init() {}
+
+        /// The object `pairs` make when inserted in order, built with one sort: byte order, and the
+        /// last value of a repeated key wins, as in a `BTreeMap`. Inserting one by one is quadratic.
+        init(pairs: [(key: String, value: CrewJSON)]) {
+            let bytes = pairs.map { Array($0.key.utf8) }
+            let order = pairs.indices.sorted {
+                bytes[$0].lexicographicallyPrecedes(bytes[$1]) || (bytes[$0] == bytes[$1] && $0 < $1)
+            }
+            keys.reserveCapacity(order.count)
+            values.reserveCapacity(order.count)
+            for (position, index) in order.enumerated() {
+                if position + 1 < order.count, bytes[order[position + 1]] == bytes[index] { continue }
+                keys.append(pairs[index].key)
+                values.append(pairs[index].value)
+            }
+        }
+
         var count: Int { keys.count }
         var entries: [(key: String, value: CrewJSON)] { zip(keys, values).map { (key: $0, value: $1) } }
 
@@ -411,7 +429,7 @@ extension CrewJSON {
         }
 
         private mutating func parseObject() throws -> CrewJSON {
-            var object = Object()
+            var pairs: [(key: String, value: CrewJSON)] = []
             var first = true
             while true {
                 guard let peek = skipWhitespace() else { throw peekError(.eofObject) }
@@ -437,9 +455,9 @@ extension CrewJSON {
                 case .some: throw peekError(.expectedColon)
                 case .none: throw peekError(.eofObject)
                 }
-                object.insert(key, try parseValue())
+                pairs.append((key, try parseValue()))
             }
-            return .object(object)
+            return .object(Object(pairs: pairs))
         }
 
         /// After an array or object whose entries were read: the closing bracket.
