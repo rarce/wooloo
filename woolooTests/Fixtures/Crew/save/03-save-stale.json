@@ -1,0 +1,35 @@
+{
+ "args": [
+  "wooloo-v1"
+ ],
+ "exit": 1,
+ "stderr": "herdr-crew: The manifest changed. Reload before saving.\n",
+ "stdin": {
+  "draft": {
+   "roles": [
+    {
+     "name": "fx-builder",
+     "original": "fx-dev",
+     "prompt": "You build {{NAME}}."
+    },
+    {
+     "name": "fx-lead",
+     "original": "fx-lead",
+     "prompt": "You are {{NAME}}, the lead."
+    },
+    {
+     "name": "fx-reviewer",
+     "prompt": "Review what fx-builder delivers."
+    }
+   ],
+   "writer": "fx-lead"
+  },
+  "operation": "save",
+  "revision": "{HEX1}",
+  "root": "{ROOT}",
+  "space": "space-1",
+  "terminals": [],
+  "version": 1
+ },
+ "stdout": ""
+}

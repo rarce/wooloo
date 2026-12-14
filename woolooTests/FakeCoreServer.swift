@@ -32,6 +32,23 @@ final class FakeCore: @unchecked Sendable {
     var holdReplyIf: ((Call) -> Bool)?
     /// Like `holdReplyIf`, for a reply on one connection only. Called under the core's lock.
     var holdReplyOnIf: ((FakeCoreServer, Call) -> Bool)?
+    /// Facts `CoreTerminal` does not model, by address, merged into `terminal.get` and
+    /// `terminal.list` answers: `pid`, `foreground` (`pid`, `argv`, `cwd`), `status`, `status_ms`.
+    var facts: [String: [String: Any]] = [:]
+    /// With `tracksShells`, `terminal.run` gives each new terminal a shell in front (its
+    /// foreground pid equals its pid), as agents' launchers expect. Off, `terminal.run` answers as
+    /// it always has.
+    var tracksShells = false
+    /// What `terminal.send` typed, by address, in order.
+    var sent: [String: [String]] = [:]
+    /// Typing a line whose program is in this set at a shell in front simulates that agent: it
+    /// comes to the foreground and reports `agentReadyState` with the app it reports, and
+    /// `status_ms` advances. Programs map to their OSC 7501 app.
+    var agentApps = ["claude": "claude-code"]
+    var agentReadyState = "idle"
+    /// `claude --resume <id>` of these ids exits at once: its shell stays in front.
+    var lostConversations: Set<String> = []
+    private var statusClock: UInt64 = 0
     /// Documents by name: the value (nil when deleted or never written) and its version.
     var documents: [String: (value: Any?, version: Int)] = [:]
     private(set) var connections: [FakeCoreServer] = []
@@ -43,6 +60,52 @@ final class FakeCore: @unchecked Sendable {
     }
 
     func callsTo(_ method: String) -> [Call] { lock.withLock { calls.filter { $0.method == method } } }
+
+    /// The terminal as the core answers `terminal.get`: its encoded record with `facts` merged.
+    /// Called under the lock.
+    fileprivate func raw(_ terminal: CoreTerminal) throws -> [String: Any] {
+        var value = try JSONSerialization.jsonObject(with: JSONEncoder().encode(terminal)) as? [String: Any] ?? [:]
+        for (key, fact) in facts[terminal.address] ?? [:] { value[key] = fact }
+        return value
+    }
+
+    /// Records `text` typed into `address` and, at a shell in front, simulates an agent the
+    /// line starts. Called under the lock.
+    fileprivate func type(_ text: String, into address: String) {
+        sent[address, default: []].append(text)
+        var fact = facts[address] ?? [:]
+        let pid = fact["pid"] as? Int
+        let foreground = fact["foreground"] as? [String: Any]
+        guard let pid, foreground?["pid"] as? Int == pid else { return }
+        let words = Self.shellWords(text)
+        guard let program = words.first.map({ ($0 as NSString).lastPathComponent }), let app = agentApps[program] else { return }
+        if let index = words.firstIndex(of: "--resume"), index + 1 < words.count,
+           lostConversations.contains(words[index + 1]) { return }
+        statusClock += 1
+        fact["foreground"] = ["pid": pid + 1, "argv": words, "cwd": foreground?["cwd"] ?? NSNull()]
+        fact["status"] = ["app": app, "state": agentReadyState]
+        fact["status_ms"] = statusClock
+        facts[address] = fact
+    }
+
+    /// Splits a line as a POSIX shell splits words: single and double quotes and backslashes.
+    static func shellWords(_ line: String) -> [String] {
+        var words: [String] = [], word = "", inWord = false
+        var quote: Character?, escaped = false
+        for character in line {
+            if escaped { word.append(character); escaped = false; inWord = true; continue }
+            switch (quote, character) {
+            case (nil, "\\"), ("\"", "\\"): escaped = true
+            case (nil, "'"), (nil, "\""): quote = character; inWord = true
+            case ("'", "'"), ("\"", "\""): quote = nil
+            case (nil, " "), (nil, "\t"), (nil, "\n"):
+                if inWord { words.append(word); word = ""; inWord = false }
+            default: word.append(character); inWord = true
+            }
+        }
+        if inWord { words.append(word) }
+        return words
+    }
     func update(_ change: (FakeCore) -> Void) { lock.withLock { change(self) } }
 }
 
@@ -209,7 +272,32 @@ final class FakeCoreServer: CoreTransport, @unchecked Sendable {
             result = override(params)
         } else {
             switch method {
-            case "terminal.list": result = ["terminals": try encoded(core.terminals), "hidden_finished": 0, "machines": []]
+            case "terminal.list":
+                result = ["terminals": core.facts.isEmpty ? try encoded(core.terminals) : try core.terminals.map(core.raw),
+                          "hidden_finished": 0, "machines": []]
+            case "terminal.get":
+                if let terminal = core.terminals.first(where: { $0.address == params["terminal"] as? String }) {
+                    result = try core.raw(terminal)
+                } else {
+                    errorKind = "not_found"
+                    result = nil
+                }
+            case "terminal.send":
+                let address = params["terminal"] as? String ?? ""
+                let state = (core.facts[address]?["status"] as? [String: Any])?["state"] as? String
+                if !core.terminals.contains(where: { $0.address == address && $0.state == "live" }) {
+                    errorKind = "not_found"
+                    result = nil
+                } else if let wanted = params["if"] as? String, wanted != state {
+                    errorKind = "state"
+                    result = nil
+                } else if state == "blocked", params["force"] as? Bool != true {
+                    errorKind = "blocked"
+                    result = nil
+                } else {
+                    core.type(params["text"] as? String ?? "", into: address)
+                    result = ["terminal": address, "turn": 0]
+                }
             case "events.subscribe":
                 let channel = nextChannel
                 if eventsChannel == nil { eventsChannel = channel }
@@ -223,6 +311,8 @@ final class FakeCoreServer: CoreTransport, @unchecked Sendable {
                                             cwd: params["cwd"] as? String ?? "/",
                                             labels: params["labels"] as? [String: String] ?? [:])
                 core.terminals.append(terminal)
+                let pid = 1000 * core.terminals.count
+                if core.tracksShells { core.facts[terminal.address] = ["pid": pid, "foreground": ["pid": pid, "argv": ["/bin/zsh", "-l"], "cwd": terminal.cwd]] }
                 result = try encoded(terminal)
             case "terminal.kill":
                 if let index = core.terminals.firstIndex(where: { $0.address == params["terminal"] as? String }) {

@@ -1,0 +1,19 @@
+#!/bin/sh
+# A stand-in for Claude Code in a real herdr-core terminal, for Crew launch checks that must not
+# start an agent. Appends its working directory, arguments and Crew variables to
+# $FAKE_CLAUDE_LOG (default /private/tmp/wooloo-tests/fake-claude.log), reports `idle` over
+# OSC 7501 as Claude Code does, then logs each line typed into it until end of input.
+log="${FAKE_CLAUDE_LOG:-/private/tmp/wooloo-tests/fake-claude.log}"
+mkdir -p "$(dirname "$log")"
+{
+    printf 'start pid=%s cwd=%s\n' "$$" "$PWD"
+    for arg in "$@"; do printf 'arg %s\n' "$arg"; done
+    printf 'env WOOLOO_CREW_INSTANCE=%s HC_SESSION=%s\n' "${WOOLOO_CREW_INSTANCE-}" "${HC_SESSION-}"
+} >> "$log"
+printf '\033]7501;state=idle:app=claude-code\033\\'
+while IFS= read -r line; do
+    printf 'typed %s\n' "$line" >> "$log"
+    printf '\033]7501;state=working:app=claude-code\033\\'
+    printf '\033]7501;state=idle:app=claude-code\033\\'
+done
+printf 'exit\n' >> "$log"

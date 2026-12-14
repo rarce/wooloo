@@ -1,0 +1,119 @@
+# Crew nativo para Claude Code
+
+**Estado:** épica #326 (2026-12-14), revisada tras una revisión adversarial. Sustituye el motor herdr-crew empaquetado por una implementación en Swift, solo para Claude Code, sobre herdr-core local.
+
+## Decisiones
+
+- **Solo Claude Code.** Codex, pi y agy quedan fuera. Las opciones de Claude pasan a ser de primera clase.
+- **Sin herdr-crew.** Al final de la épica wooloo deja de compilar y empaquetar `herdr-crew` y `herdr-crew-up` (`scripts/build-crew.sh`, `Vendor/herdr-crew`, la fase de Cargo de Xcode, `Contents/Helpers`). Todo lo que hacía el auxiliar se implementa en wooloo. Hasta alcanzar paridad, el auxiliar sigue disponible detrás de un ajuste.
+- **`.herdr/crew.toml` compatible.** wooloo lee y escribe la parte Claude del formato de herdr-crew y conserva comentarios, claves y tablas que no entiende. Un crew con roles que no son Claude se muestra en modo lectura con el motivo.
+- **Adopción de crews existentes.** wooloo reconoce las terminales y sesiones que arrancó el auxiliar y las reanuda con su propio arranque.
+- **Mensajería nativa más CLI de wooloo.** Primero `ListAgents`/`SendMessage` de Claude; como respaldo, un ejecutable Swift de wooloo que entrega por herdr-core.
+- **Fuera de alcance:** hosts SSH y el servidor Herdr TUI. Crew sigue exigiendo herdr-core local, como hoy (`WoolooCrew.swift`).
+
+## Contrato v1 con lo que ya está corriendo
+
+Las sesiones que arrancó el auxiliar dependen de detalles que la implementación nativa debe mantener al adoptarlas, para que el `wooloo-peer` antiguo, citado en sus prompts grabados, siga funcionando:
+
+- **Etiquetas de terminal:** `crew.core`, `crew.project`, `crew.tab`, `crew.agent=<rol>`, `crew.kind=claude`, `crew.session=<uuid>`, `herdr.space`, `herdr.tab`, `wooloo.space`.
+- **Línea de arranque:** `claude --session-id <uuid>` o `--resume <uuid>`, `-n <nombre>` (ver "Nombres de sesión"), `--append-system-prompt-file .herdr/prompts/<rol>.txt`, opciones del rol, y `start_message` como argumento posicional, no escrito después (así el diálogo de confianza no lo pierde).
+- **Variables:** `CREW_HC_BIN`, `HC_SESSION`, `WOOLOO_CREW_INSTANCE` (igual a `crew.core`) y `CREW_HOST=herdr-core`, puestas con `env -u HC_SOCKET … $SHELL -l` como programa de la terminal.
+- **Orden del arranque:** `hc run` crea la terminal con un `crew.session` provisional; justo antes de escribir la línea de `claude`, el auxiliar etiqueta `crew.agent`, `crew.kind` y el `crew.session` definitivo, que es el `--session-id` de la conversación.
+- **Archivos y bloqueos:** `.git/herdr-crew-sessions.json` con su `herdr-crew-sessions.lock`, `<git-common-dir>/herdr-crew.lock` (`flock`, compartido con la CLI de herdr-crew), registro anti-bucle `herdr-crew-send.json`, `.herdr/status.schema.json` idéntico byte a byte al que genera herdr-crew.
+- **CLI antigua:** `--root R wooloo-peer ROL` y `--root R wooloo-send ROL TOKEN` con sus respuestas JSON (`ready`, `submitted`, `uncertain`).
+
+Claude graba el prompt de sistema de cada conversación (`--system-prompt-snapshot`, activo por defecto) y lo reutiliza al reanudar hasta que la conversación se compacta. La ruta del auxiliar en `Application Support/wooloo/runtime/crew/<digest>` puede seguir citada aunque su terminal ya no exista: **esas copias no se borran** (4–9 MB cada una). La CLI nueva se instala igual, por digest, y acepta la sintaxis antigua.
+
+## Nombres de sesión
+
+Hoy un crew arrancado desde wooloo deja sesiones con nombres como `fss-documents-lead-44ae890e-e981-4e00-88b9-6cd67acff230`. No es así en herdr-crew, que pasa `-n <rol>` (`herdr-crew/src/herdr.rs:999`): lo añade el parche de wooloo (`wooloo-v1.patch`, `launch_line`), para que `wooloo-peer` distinga en `ListAgents` dos roles con el mismo nombre en cores o proyectos distintos (`wooloo_messaging.rs:106`). Ese nombre aparece en la caja del prompt, en el selector de `/resume`, en el título de la terminal y en `ListAgents`.
+
+Propuesta:
+
+- **Nombre legible:** `-n <rol>` (o `<rol>-N` para instancias extra), como herdr-crew. Los nombres de rol ya llevan el prefijo del proyecto.
+- **Identidad aparte del nombre:** `ListAgents` (comprobado el 2026-12-14 con Claude Code 2.1.346) muestra de cada sesión solo su nombre, una referencia corta (`[4fb0ae]`), el tipo (`interactive`, `bg`), el estado y la antigüedad; no muestra directorio ni id de conversación, y dos sesiones pueden llamarse igual (había dos `globex-dev` vivas). Por eso `SendMessage` solo sirve cuando el nombre del par aparece **una sola vez** en `ListAgents`. Si aparece más de una vez, o ninguna, la entrega va por la CLI de wooloo, que dirige el mensaje a la terminal exacta por su dirección en core. La CLI `wooloo-crew peer` devuelve rol, conversación, checkout y terminal para dejar constancia de a quién se escribió.
+- **Antes de arrancar**, el plan avisa si otra terminal viva del mismo core ya lleva ese nombre de sesión.
+- **Compatibilidad:** las conversaciones adoptadas conservan su nombre `<rol>-<uuid>` al reanudarse, porque su prompt grabado cita el `wooloo-peer` antiguo, que busca ese formato. Las conversaciones nuevas usan el nombre legible y la CLI nueva.
+
+## Qué hace hoy el auxiliar y hay que portar
+
+| Pieza | Hoy | Tamaño en herdr-crew |
+|---|---|---|
+| Manifiesto | parseo, validación con línea y columna, raíz desde worktrees, manifiesto nuevo por defecto | `config.rs` 1759 |
+| Edición | `toml_edit` de ida y vuelta, revisión esperada, escritura atómica sin seguir symlinks (`openat` + `NOFOLLOW`), `validate_transition` contra terminales vivas, incluidas las de `~/.local/state/herdr-core/*/terminals.json` | `wooloo_edit.rs`, `files.rs` |
+| Tablero | generar esquema, sembrar `status.json`, validar con límite de 4 MiB; tablero wiki con frontmatter | `board/*` 1044 + `frontmatter.rs` 722 |
+| Plan | crear, reanudar, reparar, en marcha, detenido, omitir; token de vista previa; `validate_instances` | `plan.rs` 2258 |
+| Arranque | `git fetch` + `worktree add --detach`, prompts, terminales con etiquetas, espera del primer plano y del estado OSC, registro de sesiones | `hc.rs` 1169, `herdr.rs` 1058, `git.rs` 708 |
+| Mensajería y skill | `wooloo-peer`, `wooloo-send`, instalación revisada de la skill | `wooloo_messaging.rs`, `wooloo_skill.rs` |
+| Asistente | `herdr-crew-up` en una terminal; escribe `.gitignore` | `init.rs` 2484 |
+
+El editor puede apoyarse en tree-sitter-toml, que ya viene con las dependencias del editor y da rangos de bytes; la validación es propia y se prueba con los mismos casos que `config.rs`.
+
+**Decisión abierta:** los crews con memoria wiki. Hoy wooloo lee su tablero; si no se porta `frontmatter.rs`, pasan a no mostrar tablero. Propuesta: mantener la lectura (fase 3) y no ofrecer crear crews wiki.
+
+## Opciones de Claude Code por rol
+
+El formato ya admite `model`, `effort` y `fallback_model` en `[claude]` y `[roles.claude]`. Claude Code 2.1.346 ofrece además:
+
+| Opción | Flag | En la v1 |
+|---|---|---|
+| modo de permisos | `--permission-mode` (`manual`, `acceptEdits`, `auto`, `plan`, `dontAsk`) | sí; `bypassPermissions` excluido |
+| herramientas | `--allowed-tools`, `--disallowed-tools`, `--tools` | sí; `--allowed-tools` cuenta como opción sensible |
+| directorios | `--add-dir` | sí, sensible fuera del repositorio |
+| agente | `--agent` (de `.claude/agents`) | sí |
+| ajustes, MCP, agentes en línea, plugins | `--settings`, `--mcp-config`, `--agents`, `--plugin-dir` | **no**: pueden ejecutar código (hooks, servidores stdio) y probablemente se saltan la confianza de carpeta de Claude |
+
+**Dónde se guardan.** herdr-crew rechaza claves desconocidas (`config.rs`), así que las nuevas van en un archivo hermano versionado, `.herdr/wooloo-crew.toml`, indexado por nombre de rol (`[roles.<nombre>]`, porque `crew.toml` usa `[[roles]]`). Renombrar un rol desde wooloo renombra su entrada. La revisión del manifiesto cubre los dos archivos. `herdr-crew up` ignora este archivo: el editor avisa de que, arrancado desde la CLI, un rol no tendrá esas restricciones.
+
+**Reanudación.** En herdr-core el auxiliar ya reanuda con las opciones del rol (`claude --resume <id> -n … --append-system-prompt-file … --model …`); el problema de "reanudar sin flags" es del servidor TUI. Lo que falta comprobar en vivo es qué se aplica al reanudar con el prompt grabado: `--model`, `--effort` y `--permission-mode` deberían aplicarse; un prompt cambiado no, y la vista previa debe decir que hace falta una conversación nueva.
+
+## Ideas de otras apps que aplican
+
+De Orca, Vibe Kanban, Conductor y Emdash:
+
+- **Pedido frente a efectivo:** la vista previa muestra cada opción con su origen y la línea de arranque resultante.
+- **Disponibilidad:** `claude` no encontrado, versión, sesión iniciada, y prueba de los flags que usa el arranque (`--append-system-prompt-file` no aparece en `claude --help`).
+- **Catálogo de modelos** con alias y nombre libre; perfiles `economy`, `balanced`, `quality` por función del rol.
+- **Misma tarea, varias instancias:** `extra = true` con worktrees para comparar `dev-2` y `dev-3`.
+- **No copiar** el interruptor Manual/Auto/Yolo de Orca, que equivale a `--dangerously-skip-permissions`.
+
+## Seguridad
+
+Un manifiesto de un repositorio ajeno decide prompts, permisos, herramientas y directorios. wooloo:
+
+- Pide confirmar las opciones sensibles (`acceptEdits`, `auto`, `--allowed-tools`, `--add-dir` fuera del repositorio) antes del primer arranque y cada vez que cambian; la aceptación se ata al token de vista previa. Esto llega antes o junto con la primera fase que pase esas opciones.
+- No ofrece `bypassPermissions`, `--dangerously-skip-permissions`, `--settings`, `--mcp-config`, `--agents` ni `--plugin-dir` desde el repositorio.
+- Escribe sin seguir symlinks, pasa argumentos como arreglo y cita con `WorkspaceFiles.quote` lo que va a una terminal.
+- Ejecuta `git fetch` con `GIT_TERMINAL_PROMPT=0` y tiempo límite; sin red usa la referencia local conocida.
+
+## Pruebas y distribución
+
+Herramientas de la fase 0 (#327):
+
+- `scripts/crew-fixtures.py` ejecuta el auxiliar fijado sin agentes, contra `scripts/crew-contract/fake_hc.py` (el `hc` simulado de las pruebas de herdr-crew), y guarda en `woolooTests/Fixtures/Crew/` respuestas, llamadas a `hc`, archivos escritos y diagnósticos. `--check` compara una ejecución nueva con los fixtures: es la prueba de contrato contra el auxiliar actual. `CrewContractTests` sujeta el lado Swift a esos fixtures.
+- `FakeCore` simula `terminal.get` (con `pid`, `foreground`, `status`, `status_ms`), `terminal.send` (con `if`) y un agente que arranca al escribir su línea en una shell (`tracksShells`, `agentApps`, `lostConversations`).
+- `scripts/crew-contract/fake-claude` reemplaza a Claude en una terminal real de herdr-core: registra argumentos y líneas recibidas y reporta su estado por OSC 7501.
+
+
+- Fixtures dorados (planes, prompts, esquema, aceptados y rechazados del manifiesto) generados con el auxiliar actual, para comparar.
+- `FakeCoreServer` ampliado con `foreground`, `status_ms` y `send --if`, y un `claude` falso que emite estado OSC. Lo que depende de agentes reales va en una lista de comprobación manual (`needs-mac`).
+- La CLI se compila universal y autocontenida (sin frameworks por `@rpath`) porque se copia a Application Support. `sign-release.sh`, `release.yml` y `check-crew-package.sh` tienen hoy los nombres del auxiliar escritos.
+- `THIRD_PARTY_NOTICES.txt` no incluye hoy herdr-crew ni sus crates, aunque se empaquetan: corregirlo ya, y al terminar dejar una entrada "portado a Swift" (MIT), como la de herdr-app.
+
+## Propuesta de épica
+
+Cada fase es una PR. Entre paréntesis, de qué depende.
+
+0. **Contrato v1 y dobles de prueba.** Fixtures dorados, `claude` falso, `FakeCoreServer` ampliado, y avisos de terceros corregidos. *Aceptación:* las pruebas de contrato pasan contra el auxiliar actual.
+1. **Parser y validación del manifiesto** (0). *Aceptación:* los mismos manifiestos se aceptan y rechazan, con la misma línea y columna.
+2. **Editor de ida y vuelta, bloqueo compartido y escritura segura** (1). *Aceptación:* el diff solo toca lo editado; con el bloqueo de herdr-crew tomado, guardar espera y luego falla.
+3. **Tablero: esquema, siembra y validación, JSON y wiki** (1). *Aceptación:* esquema idéntico byte a byte y los mismos errores.
+4. **Planificador, token de vista previa y transición** (1, 3). *Aceptación:* los planes coinciden con los fixtures.
+5. **CLI `wooloo-crew`** (0, 1). *Aceptación:* la sintaxis antigua y la nueva resuelven el mismo destinatario y comparten el registro anti-bucle.
+6. **Arranque nativo detrás de un ajuste** (2, 4, 5). *Aceptación:* con core y `claude` falsos, arrancar, repetir sin duplicar y reanudar; las sesiones nuevas se llaman `<rol>` y las adoptadas conservan su nombre.
+7. **Validación en vivo** (6). *Aceptación:* lista comprobada en un Mac: reanudar con `--model` y `--permission-mode`, prompt grabado, diálogo de confianza en un worktree nuevo, mensaje entre dos roles.
+8. **Adopción** (6). *Aceptación:* un crew arrancado por la versión anterior se reanuda y su prompt antiguo sigue enviando mensajes.
+9. **Opciones sensibles y confirmación** (4). *Aceptación:* cambiar `permission_mode` o `allowed_tools` obliga a confirmar antes del siguiente arranque.
+10. **Editor de opciones de Claude y archivo hermano** (2, 9). *Aceptación:* `crew.toml` solo contiene claves que herdr-crew admite y la vista previa muestra la línea efectiva de cada rol.
+11. **Asistente nativo y disponibilidad de Claude** (10). *Aceptación:* crear un crew `review` sin terminal y ver los avisos de `claude` ausente o antiguo.
+12. **Retirada del auxiliar** (7, 8, 11 y una release con el motor nativo por defecto). *Aceptación:* el bundle no contiene `Helpers/herdr-crew*`, firma y release actualizadas, avisos regenerados.

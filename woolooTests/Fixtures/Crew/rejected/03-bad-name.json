@@ -1,0 +1,15 @@
+{
+ "args": [
+  "wooloo-v1"
+ ],
+ "exit": 1,
+ "stderr": "herdr-crew: herdr-crew: {ROOT}/.herdr/crew.toml: roles[1].name \"FX Dev\": must match [a-z][a-z0-9_-]{0,31}\n",
+ "stdin": {
+  "operation": "inspect",
+  "root": "{ROOT}",
+  "space": "space-1",
+  "terminals": [],
+  "version": 1
+ },
+ "stdout": ""
+}

@@ -1,0 +1,13 @@
+version = 1
+start_message = "Confirm your role in one line and wait for an explicit task before changing files."
+
+[workspace]
+label = "repo"
+
+[board]
+tab = "crew-status"
+writer = "lead"
+
+[[roles]]
+name = "lead"
+prompt = "Coordinate the crew."

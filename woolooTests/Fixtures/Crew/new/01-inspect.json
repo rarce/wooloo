@@ -1,0 +1,25 @@
+{
+ "args": [
+  "wooloo-v1"
+ ],
+ "exit": 0,
+ "stderr": "",
+ "stdin": {
+  "operation": "inspect",
+  "root": "{ROOT}",
+  "space": "space-1",
+  "terminals": [],
+  "version": 1
+ },
+ "stdout": {
+  "actions": [],
+  "crew": "{CREW1}",
+  "exists": false,
+  "instances": [],
+  "roles": [],
+  "root": "{ROOT}",
+  "supported": true,
+  "version": 1,
+  "warnings": []
+ }
+}

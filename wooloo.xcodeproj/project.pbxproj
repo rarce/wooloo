@@ -31,6 +31,7 @@
 		C3000000000000000000E207 /* TUISessionBackendTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C3000000000000000000E208 /* TUISessionBackendTests.swift */; };
 		C3000000000000000000E503 /* WoolooHostProfilesTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C3000000000000000000E504 /* WoolooHostProfilesTests.swift */; };
 		C3000000000000000000E405 /* HerdrStoreCoreTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C3000000000000000000E406 /* HerdrStoreCoreTests.swift */; };
+		C3000000000000000000C701 /* CrewContractTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C3000000000000000000C702 /* CrewContractTests.swift */; };
 		C3000000000000000000E403 /* CoreConnectionTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C3000000000000000000E404 /* CoreConnectionTests.swift */; };
 		C3000000000000000000E703 /* CoreStructureTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C3000000000000000000E704 /* CoreStructureTests.swift */; };
 		C3000000000000000000E709 /* CoreTerminalInputTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C3000000000000000000E710 /* CoreTerminalInputTests.swift */; };
@@ -245,6 +246,7 @@
 		C3000000000000000000E208 /* TUISessionBackendTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TUISessionBackendTests.swift; sourceTree = "<group>"; };
 		C3000000000000000000E504 /* WoolooHostProfilesTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WoolooHostProfilesTests.swift; sourceTree = "<group>"; };
 		C3000000000000000000E406 /* HerdrStoreCoreTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HerdrStoreCoreTests.swift; sourceTree = "<group>"; };
+		C3000000000000000000C702 /* CrewContractTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CrewContractTests.swift; sourceTree = "<group>"; };
 		C3000000000000000000E404 /* CoreConnectionTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CoreConnectionTests.swift; sourceTree = "<group>"; };
 		C3000000000000000000E704 /* CoreStructureTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CoreStructureTests.swift; sourceTree = "<group>"; };
 		C3000000000000000000E710 /* CoreTerminalInputTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CoreTerminalInputTests.swift; sourceTree = "<group>"; };
@@ -632,6 +634,7 @@
 				C3000000000000000000E504 /* WoolooHostProfilesTests.swift */,
 				C3000000000000000000E406 /* HerdrStoreCoreTests.swift */,
 				C3000000000000000000E404 /* CoreConnectionTests.swift */,
+				C3000000000000000000C702 /* CrewContractTests.swift */,
 				C3000000000000000000E704 /* CoreStructureTests.swift */,
 				C3000000000000000000E710 /* CoreTerminalInputTests.swift */,
 				C3000000000000000000E708 /* HerdrCoreInstallTests.swift */,
@@ -979,6 +982,7 @@
 				C3000000000000000000E503 /* WoolooHostProfilesTests.swift in Sources */,
 				C3000000000000000000E405 /* HerdrStoreCoreTests.swift in Sources */,
 				C3000000000000000000E403 /* CoreConnectionTests.swift in Sources */,
+				C3000000000000000000C701 /* CrewContractTests.swift in Sources */,
 				C3000000000000000000E703 /* CoreStructureTests.swift in Sources */,
 				C3000000000000000000E709 /* CoreTerminalInputTests.swift in Sources */,
 				C3000000000000000000E707 /* HerdrCoreInstallTests.swift in Sources */,

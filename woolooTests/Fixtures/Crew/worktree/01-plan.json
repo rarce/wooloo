@@ -1,0 +1,60 @@
+{
+ "args": [
+  "wooloo-v1"
+ ],
+ "exit": 0,
+ "stderr": "",
+ "stdin": {
+  "operation": "plan",
+  "root": "{ROOT}",
+  "space": "space-1",
+  "terminals": [],
+  "version": 1
+ },
+ "stdout": {
+  "actions": [
+   {
+    "action": "create",
+    "role": "wt-lead"
+   },
+   {
+    "action": "create",
+    "role": "wt-dev"
+   }
+  ],
+  "crew": "{CREW1}",
+  "exists": true,
+  "instances": [],
+  "memory": "JSON",
+  "preview": "{HEX1}",
+  "revision": "{HEX2}",
+  "roles": [
+   {
+    "agent": "claude",
+    "checkout": "{ROOT}",
+    "effort": null,
+    "model": null,
+    "name": "wt-lead",
+    "prompt": "Lead {{NAME}}."
+   },
+   {
+    "agent": "claude",
+    "checkout": "{ROOT}/.worktrees/wt-dev",
+    "effort": null,
+    "model": null,
+    "name": "wt-dev",
+    "prompt": "Dev {{NAME}} in its worktree."
+   }
+  ],
+  "root": "{ROOT}",
+  "steps": [
+   "create the worktree of wt-dev in {ROOT}/.worktrees/wt-dev from origin/main"
+  ],
+  "supported": true,
+  "topology": "Tabs",
+  "version": 1,
+  "warnings": [],
+  "workers": [],
+  "writer": "wt-lead"
+ }
+}
