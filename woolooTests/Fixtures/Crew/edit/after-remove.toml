@@ -1,0 +1,28 @@
+# Crew of the edit scenarios.
+version = 1 # the only supported one
+
+[workspace]
+label = "edit" # shown in the app
+
+# The board and who writes it.
+[board]
+tab = "edit-status"
+writer = "ed-lead" # one writer
+
+# Leads.
+[[roles]]
+name = "ed-lead" # trailing
+# Between a name and its prompt.
+prompt = '''
+Lead {{NAME}}.
+'''
+
+# Reviews.
+[[roles]]
+name = "ed-review"
+prompt = "Review."
+worktree = false
+
+[[roles]]
+name = "ed-qa"
+prompt = "Test."

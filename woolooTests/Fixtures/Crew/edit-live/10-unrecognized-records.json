@@ -1,0 +1,26 @@
+{
+ "args": [
+  "wooloo-v1"
+ ],
+ "exit": 1,
+ "stderr": "herdr-crew: Unrecognized terminal records at {WORK}/home/state/herdr-core/other/terminals.json\n",
+ "stdin": {
+  "draft": {
+   "roles": [
+    {
+     "name": "fx-lead",
+     "original": "fx-lead",
+     "prompt": "You are {{NAME}}, the lead, in {{REPO}}."
+    }
+   ],
+   "writer": "fx-lead"
+  },
+  "operation": "save",
+  "revision": "{HEX3}",
+  "root": "{ROOT}",
+  "space": "space-1",
+  "terminals": [],
+  "version": 1
+ },
+ "stdout": ""
+}

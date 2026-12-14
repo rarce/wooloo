@@ -1,0 +1,26 @@
+{
+ "args": [
+  "wooloo-v1"
+ ],
+ "exit": 1,
+ "stderr": "herdr-crew: The current board would be invalid: Schema([\"sessions[0].role: \\\"fx-dev\\\" is not a role or an extra instance of roles[]\"]). Update the board before changing these roles.\n",
+ "stdin": {
+  "draft": {
+   "roles": [
+    {
+     "name": "fx-lead",
+     "original": "fx-lead",
+     "prompt": "You are {{NAME}}, the lead, in {{REPO}}."
+    }
+   ],
+   "writer": "fx-lead"
+  },
+  "operation": "save",
+  "revision": "{HEX3}",
+  "root": "{ROOT}",
+  "space": "space-1",
+  "terminals": [],
+  "version": 1
+ },
+ "stdout": ""
+}

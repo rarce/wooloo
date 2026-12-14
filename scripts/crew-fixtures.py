@@ -530,8 +530,122 @@ def scenario_skill(helper, out):
     s.close()
 
 
+EDIT_MANIFEST = """\
+# Crew of the edit scenarios.
+version = 1 # the only supported one
+
+[workspace]
+label = "edit" # shown in the app
+
+# The board and who writes it.
+[board]
+tab = "edit-status"
+writer = "ed-lead" # one writer
+
+# Leads.
+[[roles]]
+name = "ed-lead" # trailing
+# Between a name and its prompt.
+prompt = '''
+Lead {{NAME}}.
+'''
+
+# Developers.
+[[roles]]
+name = "ed-dev"
+prompt = "Dev {{NAME}}."
+extra = true
+# Its own model.
+
+[roles.claude]
+model = "sonnet" # cheap
+
+# Reviews.
+[[roles]]
+name = "ed-review"
+prompt = "Review."
+worktree = false
+"""
+
+# Prompts whose best TOML form differs: quotes, backslashes, newlines and control characters.
+EDIT_PROMPTS = [
+    'say "hi"', "it's", "both \"a\" and 'b'", "back\\slash", "two\nlines", "quotes \"\"\" and\nlines",
+    "single ''' and\nlines \\", "tab\there", "bell\x07 and delete\x7f", "carriage\r\nreturn",
+    "ends with quote\"", "ends with quotes\"\"\nx\"\"", "  ¿Listo? 🚀  ", "both \"\"\" and '''", "",
+]
+
+
+def scenario_edit(helper, out):
+    """Saves over manifests with comments, which the native editor must write byte for byte."""
+    s = Scenario(helper, "edit", out)
+    s.init_repo(EDIT_MANIFEST)
+    manifest = s.repo / ".herdr" / "crew.toml"
+    lead = {"original": "ed-lead", "name": "ed-lead", "prompt": "Lead {{NAME}}.\n"}
+    dev = {"original": "ed-dev", "name": "ed-dev", "prompt": "Dev {{NAME}}."}
+    review = {"original": "ed-review", "name": "ed-review", "prompt": "Review."}
+    strings = {"writer": "r0", "roles": [{"name": f"r{i}", "prompt": text} for i, text in enumerate(EDIT_PROMPTS)]}
+    cases = {
+        "values": {"writer": "ed-build", "roles": [lead, dict(dev, name="ed-build", prompt="Build {{NAME}}."), review]},
+        "reorder": {"writer": "ed-lead", "roles": [review, lead, dev]},
+        "remove": {"writer": "ed-lead", "roles": [lead, review, {"name": "ed-qa", "prompt": "Test."}]},
+        "strings": strings,
+    }
+    s.write("before.toml", EDIT_MANIFEST)
+    for name, draft in cases.items():
+        manifest.write_text(EDIT_MANIFEST)
+        revision = s.v1(f"inspect-{name}", "inspect")["stdout"]["revision"]
+        if s.v1(name, "save", revision=revision, draft=draft)["exit"] != 0:
+            raise SystemExit(f"the helper refuses the edit {name}")
+        s.write(f"after-{name}.toml", manifest.read_bytes().decode())
+    s.close()
+
+
+def scenario_edit_live(helper, out):
+    """Saves refused, or allowed, while roles have live terminals here or in another session."""
+    s = Scenario(helper, "edit-live", out)
+    s.init_repo(BASE_MANIFEST)
+    env = s.env()
+    plan = s.v1("plan", "plan")
+    s.v1("start", "start", env=env, preview=plan["stdout"].get("preview"))
+    revision = s.v1("inspect", "inspect")["stdout"]["revision"]
+    lead = {"original": "fx-lead", "name": "fx-lead", "prompt": "You are {{NAME}}, the lead, in {{REPO}}."}
+    dev = {"original": "fx-dev", "name": "fx-dev", "prompt": "You are {{NAME}}, a developer."}
+
+    def save(label, *roles, writer="fx-lead"):
+        return s.v1(label, "save", revision=revision, draft={"writer": writer, "roles": list(roles)})
+
+    save("remove-live", lead)
+    save("prompt-live", lead, dict(dev, prompt="Changed."))
+    save("writer-live", lead, dev, writer="fx-dev")
+    save("add-live", lead, dev, {"name": "fx-qa", "prompt": "Test."})
+    # Only the order changes, which no running role was told about.
+    revision = save("reorder-live", dev, lead)["stdout"]["revision"]
+    # The terminals move to another session, kept by its stopped core.
+    state = json.loads((s.state / "hc.json").read_text())
+    kept = {t["address"]: t for t in state["terminals"] if t["labels"].get("crew.tab") == "fx-dev"}
+    kept = {key: dict(t, labels=dict(t["labels"], **{"crew.tab": "fx-dev-2"})) for key, t in kept.items()}
+    for t in state["terminals"]:
+        t["state"] = "exited"
+    (s.state / "hc.json").write_text(json.dumps(state, indent=1))
+    other = s.home / "state" / "herdr-core" / "other"
+    other.mkdir()
+    (other / "terminals.json").write_text(json.dumps({"terminals": kept}))
+    save("remove-elsewhere", lead)
+    (other / "terminals.json").write_text("{}")
+    save("unrecognized-records", lead)
+    (other / "terminals.json").unlink()
+    board = s.repo / ".herdr" / "status.json"
+    board.write_text(json.dumps(VALID_BOARD, indent=2))
+    save("remove-on-board", lead)
+    board.unlink()
+    save("remove-stopped", lead)
+    s.close()
+
+
 SCENARIOS = [scenario_inspect, scenario_new, scenario_rejected, scenario_manifests, scenario_start, scenario_worktree,
              scenario_save, scenario_skill]
+SCENARIOS += [scenario_edit]
+SCENARIOS += [scenario_edit_live]
 
 
 def build_helper() -> Path:
