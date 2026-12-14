@@ -187,8 +187,9 @@ jobs:
             printf '\n## After updating\n\n'
             printf 'Releases up to 0.3.23 were signed ad hoc, so macOS forgot the access granted to wooloo with every update. '
             printf 'wooloo is now signed with its own certificate: when updating from one of those releases, macOS asks once more '
-            printf 'for folder access, to let wooloo read its Keychain items (the Remote Access tunnel token, and Claude Code'"'"'s '
-            printf 'sign-in when QUOTAS is on) and for notifications, and then remembers the answers across updates. '
+            printf 'for folder access and for notifications, and then remembers the answers across updates. '
+            printf 'After an update, macOS may still ask again to let wooloo read its Keychain items (the Remote Access tunnel '
+            printf 'token, and Claude Code'"'"'s sign-in when QUOTAS is on): updating 0.3.34 to 0.3.35 asked for the tunnel token. '
             printf 'A tunnel set to start when wooloo opens stays down on an unattended Mac until someone answers.\n'
           } >> build/release/notes.md
 

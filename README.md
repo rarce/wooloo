@@ -81,7 +81,7 @@ The QUOTAS section stays off until you choose **Turn On** in the consent dialog.
 
 For an SSH machine, wooloo reads Claude Code and Codex sign-ins from the remote account and sends their usage requests from this Mac. wooloo keeps those tokens in memory only and never refreshes, writes or logs them. Antigravity makes its own request from the machine running `agy`. **Turn Off Quotas** in the section's context menu turns it off on every machine.
 
-Releases up to 0.3.23 were signed ad hoc, and macOS tied an "Always Allow" on Claude Code's Keychain item to one build. Later releases are signed with wooloo's own certificate, so macOS asks once more after updating from one of those, and then remembers the answer across updates.
+After an update, macOS may ask again to let wooloo read Claude Code's Keychain item; answer "Always Allow" to keep QUOTAS reading it.
 
 ## Remote access
 
@@ -113,7 +113,7 @@ What wooloo checks before starting the tunnel, and what it does not:
 - Other computers connect with `cloudflared` installed: `ssh -o ProxyCommand="cloudflared access ssh --hostname %h" user@host`.
 - While the tunnel runs, wooloo also shows a QR code for a companion Android app that is not published yet.
 - The tunnel is wooloo's own `cloudflared` process: it stops when wooloo quits, and can start when wooloo opens.
-- **Updates and the Keychain.** Releases up to 0.3.23 were signed ad hoc, and macOS trusted their access to a Keychain item for that exact build only. Later releases are signed with wooloo's own certificate: after updating from one of those, macOS asks once more to let wooloo read the named tunnel's token, then remembers the answer across updates. A tunnel set to start when wooloo opens on an unattended Mac stays down until someone answers that prompt.
+- **Updates and the Keychain.** After an update, macOS may ask again to let wooloo read the named tunnel's token: updating 0.3.34 to 0.3.35 asked, although both releases are signed with wooloo's own certificate. A tunnel set to start when wooloo opens on an unattended Mac stays down until someone answers that prompt.
 
 ## Privacy
 
