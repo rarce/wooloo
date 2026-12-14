@@ -1,0 +1,55 @@
+{
+ "args": [
+  "wooloo-v1"
+ ],
+ "exit": 0,
+ "stderr": "",
+ "stdin": {
+  "operation": "inspect",
+  "root": "{ROOT}",
+  "space": "space-1",
+  "terminals": [],
+  "version": 1
+ },
+ "stdout": {
+  "actions": [],
+  "crew": "{CREW1}",
+  "exists": true,
+  "instances": [],
+  "memory": "JSON",
+  "revision": "{HEX6}",
+  "roles": [
+   {
+    "agent": "claude",
+    "checkout": "{ROOT}",
+    "effort": "high",
+    "model": null,
+    "name": "fx-lead",
+    "prompt": "You are {{NAME}}, the lead, in {{REPO}}."
+   },
+   {
+    "agent": "pi",
+    "checkout": "{ROOT}",
+    "effort": "high",
+    "model": "sonnet",
+    "name": "fx-dev",
+    "prompt": "You are {{NAME}}, a developer."
+   },
+   {
+    "agent": "agy",
+    "checkout": "{ROOT}",
+    "effort": "low",
+    "model": "gemini-3",
+    "name": "fx-agy",
+    "prompt": "Agy."
+   }
+  ],
+  "root": "{ROOT}",
+  "supported": false,
+  "topology": "Tabs",
+  "version": 1,
+  "warnings": [],
+  "workers": [],
+  "writer": "fx-lead"
+ }
+}

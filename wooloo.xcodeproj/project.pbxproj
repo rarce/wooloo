@@ -56,6 +56,9 @@
 		C3000000000000000000E307 /* HerdrCoreSupport.swift in Sources */ = {isa = PBXBuildFile; fileRef = C3000000000000000000E308 /* HerdrCoreSupport.swift */; };
 		C3000000000000000000E305 /* CoreSessionBackend.swift in Sources */ = {isa = PBXBuildFile; fileRef = C3000000000000000000E306 /* CoreSessionBackend.swift */; };
 		A12000000000000000000210 /* WoolooCrew.swift in Sources */ = {isa = PBXBuildFile; fileRef = A12000000000000000000211 /* WoolooCrew.swift */; };
+		C3000000000000000000C801 /* CrewTOML.swift in Sources */ = {isa = PBXBuildFile; fileRef = C3000000000000000000C802 /* CrewTOML.swift */; };
+		C3000000000000000000C803 /* CrewManifest.swift in Sources */ = {isa = PBXBuildFile; fileRef = C3000000000000000000C804 /* CrewManifest.swift */; };
+		C3000000000000000000C805 /* CrewManifestTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C3000000000000000000C806 /* CrewManifestTests.swift */; };
 		A12000000000000000000212 /* CrewSpaceView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A12000000000000000000213 /* CrewSpaceView.swift */; };
 		A13200000000000000000212 /* CrewBoardView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A13200000000000000000213 /* CrewBoardView.swift */; };
 		C3000000000000000000E303 /* CoreConnection.swift in Sources */ = {isa = PBXBuildFile; fileRef = C3000000000000000000E304 /* CoreConnection.swift */; };
@@ -271,6 +274,9 @@
 		C3000000000000000000E308 /* HerdrCoreSupport.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HerdrCoreSupport.swift; sourceTree = "<group>"; };
 		C3000000000000000000E306 /* CoreSessionBackend.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CoreSessionBackend.swift; sourceTree = "<group>"; };
 		A12000000000000000000211 /* WoolooCrew.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WoolooCrew.swift; sourceTree = "<group>"; };
+		C3000000000000000000C802 /* CrewTOML.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CrewTOML.swift; sourceTree = "<group>"; };
+		C3000000000000000000C804 /* CrewManifest.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CrewManifest.swift; sourceTree = "<group>"; };
+		C3000000000000000000C806 /* CrewManifestTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CrewManifestTests.swift; sourceTree = "<group>"; };
 		A12000000000000000000213 /* CrewSpaceView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CrewSpaceView.swift; sourceTree = "<group>"; };
 		A13200000000000000000213 /* CrewBoardView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CrewBoardView.swift; sourceTree = "<group>"; };
 		C3000000000000000000E304 /* CoreConnection.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CoreConnection.swift; sourceTree = "<group>"; };
@@ -456,6 +462,8 @@
 				C3000000000000000000E308 /* HerdrCoreSupport.swift */,
 				C3000000000000000000E306 /* CoreSessionBackend.swift */,
 				A12000000000000000000211 /* WoolooCrew.swift */,
+				C3000000000000000000C802 /* CrewTOML.swift */,
+				C3000000000000000000C804 /* CrewManifest.swift */,
 				A12000000000000000000213 /* CrewSpaceView.swift */,
 				A13200000000000000000213 /* CrewBoardView.swift */,
 				C3000000000000000000E304 /* CoreConnection.swift */,
@@ -635,6 +643,7 @@
 				C3000000000000000000E406 /* HerdrStoreCoreTests.swift */,
 				C3000000000000000000E404 /* CoreConnectionTests.swift */,
 				C3000000000000000000C702 /* CrewContractTests.swift */,
+				C3000000000000000000C806 /* CrewManifestTests.swift */,
 				C3000000000000000000E704 /* CoreStructureTests.swift */,
 				C3000000000000000000E710 /* CoreTerminalInputTests.swift */,
 				C3000000000000000000E708 /* HerdrCoreInstallTests.swift */,
@@ -816,6 +825,8 @@
 				C3000000000000000000E307 /* HerdrCoreSupport.swift in Sources */,
 				C3000000000000000000E305 /* CoreSessionBackend.swift in Sources */,
 				A12000000000000000000210 /* WoolooCrew.swift in Sources */,
+				C3000000000000000000C801 /* CrewTOML.swift in Sources */,
+				C3000000000000000000C803 /* CrewManifest.swift in Sources */,
 				A12000000000000000000212 /* CrewSpaceView.swift in Sources */,
 				A13200000000000000000212 /* CrewBoardView.swift in Sources */,
 				C3000000000000000000E303 /* CoreConnection.swift in Sources */,
@@ -983,6 +994,7 @@
 				C3000000000000000000E405 /* HerdrStoreCoreTests.swift in Sources */,
 				C3000000000000000000E403 /* CoreConnectionTests.swift in Sources */,
 				C3000000000000000000C701 /* CrewContractTests.swift in Sources */,
+				C3000000000000000000C805 /* CrewManifestTests.swift in Sources */,
 				C3000000000000000000E703 /* CoreStructureTests.swift in Sources */,
 				C3000000000000000000E709 /* CoreTerminalInputTests.swift in Sources */,
 				C3000000000000000000E707 /* HerdrCoreInstallTests.swift in Sources */,

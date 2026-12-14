@@ -1,0 +1,39 @@
+{
+ "args": [
+  "wooloo-v1"
+ ],
+ "exit": 0,
+ "stderr": "",
+ "stdin": {
+  "operation": "inspect",
+  "root": "{ROOT}",
+  "space": "space-1",
+  "terminals": [],
+  "version": 1
+ },
+ "stdout": {
+  "actions": [],
+  "crew": "{CREW1}",
+  "exists": true,
+  "instances": [],
+  "memory": "JSON",
+  "revision": "{HEX7}",
+  "roles": [
+   {
+    "agent": "agy",
+    "checkout": "{ROOT}",
+    "effort": null,
+    "model": null,
+    "name": "fx-lead",
+    "prompt": "Coordinate."
+   }
+  ],
+  "root": "{ROOT}",
+  "supported": false,
+  "topology": "Tree",
+  "version": 1,
+  "warnings": [],
+  "workers": [],
+  "writer": "fx-lead"
+ }
+}

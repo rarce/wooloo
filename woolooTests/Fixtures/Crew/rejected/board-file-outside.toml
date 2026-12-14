@@ -1,0 +1,33 @@
+version = 1
+# Kept by every edit.
+common_prompt = '''
+The status board is {{STATUS}} (format in {{SCHEMA}}); only fx-lead writes it.
+'''
+start_message = "Confirm your role in one line and wait for instructions from fx-lead."
+
+[workspace]
+label = "fx"
+
+[board]
+tab = "fx-status"
+writer = "fx-lead"
+file = "../status.json"
+
+[claude]
+effort = "high"
+
+[[roles]]
+name = "fx-lead"
+prompt = '''You are {{NAME}}, the lead, in {{REPO}}.'''
+
+[[roles]]
+name = "fx-dev"
+prompt = '''You are {{NAME}}, a developer.'''
+extra = true
+
+[roles.claude]
+model = "sonnet"
+fallback_model = "haiku"
+
+[roles.codex]
+model = "kept-for-later"

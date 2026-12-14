@@ -1141,7 +1141,7 @@ extension WorkspaceFiles {
         return name.unicodeScalars.allSatisfy { !forbidden.contains($0) }
     }
 
-    private static func git(_ location: WorkspaceFileLocation, _ args: [String], input: Data? = nil,
+    static func git(_ location: WorkspaceFileLocation, _ args: [String], input: Data? = nil,
                             limit: Int, timeout: TimeInterval = 15, optionalLocks: Bool = true) throws -> Data {
         // No terminal is attached, so credential prompts must fail instead of hanging.
         let label = "git " + (args.first ?? "")
