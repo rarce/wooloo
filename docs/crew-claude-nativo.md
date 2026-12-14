@@ -106,6 +106,21 @@ Herramientas de la fase 0 (#327):
 - La CLI se compila universal y autocontenida (sin frameworks por `@rpath`) porque se copia a Application Support. `sign-release.sh`, `release.yml` y `check-crew-package.sh` tienen hoy los nombres del auxiliar escritos.
 - `THIRD_PARTY_NOTICES.txt` no incluye hoy herdr-crew ni sus crates, aunque se empaquetan: corregirlo ya, y al terminar dejar una entrada "portado a Swift" (MIT), como la de herdr-app.
 
+## La CLI `wooloo-crew`
+
+Target propio (`wooloo-crew/`) que comparte con la app la lectura del manifiesto, el cliente de core y la mensajería (`wooloo/CrewMessaging.swift`, `CrewSendRecord.swift`, `CrewProjectLock.swift`, `CrewRoot.swift`). Va en `Contents/Helpers` y se instala por digest con `CrewRuntime.executable(…, name: "wooloo-crew")`; nadie la instala hasta el arranque nativo (fase 6).
+
+    wooloo-crew --root PROYECTO peer ROL
+    wooloo-crew --root PROYECTO send ROL TOKEN   # mensaje por stdin
+
+`wooloo-peer` y `wooloo-send` son alias. Responde el mismo JSON que el auxiliar y comparte con él `herdr-crew.lock` y `herdr-crew-send.json`. Habla con core por `hc connect --session $HC_SESSION`, sin usar `hc ls/get/send`.
+
+Comportamiento de `terminal.send` en el código de herdr-core 0.1.21, 0.1.22 y 0.1.23 (leído, no medido contra un agente real):
+
+- `if` solo admite `idle` o `working`; si el estado es otro responde `status_mismatch`, y `blocked` si el programa espera una decisión. En ambos casos no escribe nada.
+- Pega el texto y pulsa Enter después de que la persona deje de teclear (~3 s; hasta 60 s con un borrador sin enviar).
+- Con `caller` de una terminal, core envuelve el texto en `<hc from="…">`. La CLI no lo pasa, para que el marco llegue como lo escribe el auxiliar.
+
 ## Propuesta de épica
 
 Cada fase es una PR. Entre paréntesis, de qué depende.

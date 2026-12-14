@@ -288,11 +288,12 @@ final class FakeCoreServer: CoreTransport, @unchecked Sendable {
                 if !core.terminals.contains(where: { $0.address == address && $0.state == "live" }) {
                     errorKind = "not_found"
                     result = nil
-                } else if let wanted = params["if"] as? String, wanted != state {
-                    errorKind = "state"
-                    result = nil
+                // herdr-core's order and kinds (`input.rs`): a blocked program first, then `if`.
                 } else if state == "blocked", params["force"] as? Bool != true {
                     errorKind = "blocked"
+                    result = nil
+                } else if let wanted = params["if"] as? String, wanted != state {
+                    errorKind = "status_mismatch"
                     result = nil
                 } else {
                     core.type(params["text"] as? String ?? "", into: address)

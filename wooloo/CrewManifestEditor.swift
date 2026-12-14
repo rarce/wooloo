@@ -1,22 +1,5 @@
 import Foundation
 
-/// Why a crew definition was not saved.
-enum CrewSaveError: LocalizedError, Equatable, Sendable {
-    /// The manifest is not the one the draft was made from.
-    case changed
-    /// herdr-crew or another save holds the project's lock.
-    case busy
-    case refused(String)
-
-    var errorDescription: String? {
-        switch self {
-        case .changed: "The manifest changed. Reload before saving."
-        case .busy: "Another Crew command is still editing this project."
-        case .refused(let message): message
-        }
-    }
-}
-
 /// Writes the role editor's draft into `.herdr/crew.toml` as herdr-crew's `wooloo_edit.rs` does,
 /// but by replacing the byte ranges `CrewTOML` kept: comments, layout and everything the draft
 /// does not edit stay byte for byte. Changed strings are written as `toml_edit` writes them.
