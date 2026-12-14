@@ -183,6 +183,9 @@ struct CrewBoardCorpus {
         func text(_ value: String) -> String {
             var value = value
             for (old, new) in replacements { value = value.replacingOccurrences(of: old, with: new) }
+            // The app's own manifest parser words an unsupported version without naming the helper
+            // that recorded the corpus (CrewManifestTests pins that wording).
+            value = value.replacingOccurrences(of: " is not supported by herdr-crew 0.16.1 (", with: " is not supported (")
             // An unpinned wiki directory is named after a hash of the checkout's path.
             return value.replacingOccurrences(of: "/repo-[0-9a-f]{8}\\b", with: "/repo-{HASH}", options: .regularExpression)
         }
@@ -210,8 +213,9 @@ struct CrewBoardCorpus {
             host.environment = environment(item, in: checkout)
             host.timeZone = TimeZone(identifier: "UTC")!
             let actual = normalized(CrewBoardReader.read(root: checkout.repo.path, host: host), in: checkout)
-            if actual != item.expected {
-                problems.append("\(item.manifest)/\(item.name)\n  expected \(item.expected.compact.prefix(600))\n  actual   \(actual.compact.prefix(600))")
+            let expected = normalized(item.expected, in: checkout)
+            if actual != expected {
+                problems.append("\(item.manifest)/\(item.name)\n  expected \(expected.compact.prefix(600))\n  actual   \(actual.compact.prefix(600))")
             }
         }
         return problems
