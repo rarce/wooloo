@@ -1,0 +1,58 @@
+{
+ "args": [
+  "wooloo-v1"
+ ],
+ "exit": 0,
+ "stderr": "",
+ "stdin": {
+  "operation": "plan",
+  "root": "{ROOT}",
+  "space": "space-1",
+  "terminals": [],
+  "version": 1
+ },
+ "stdout": {
+  "actions": [
+   {
+    "action": "create",
+    "role": "inl-a"
+   },
+   {
+    "action": "create",
+    "role": "inl-b"
+   }
+  ],
+  "crew": "{CREW1}",
+  "exists": true,
+  "instances": [],
+  "memory": "JSON",
+  "preview": "{HEX1}",
+  "revision": "{HEX2}",
+  "roles": [
+   {
+    "agent": "claude",
+    "checkout": "{ROOT}",
+    "effort": null,
+    "model": null,
+    "name": "inl-a",
+    "prompt": "A {{NAME}}."
+   },
+   {
+    "agent": "claude",
+    "checkout": "{ROOT}",
+    "effort": null,
+    "model": "haiku",
+    "name": "inl-b",
+    "prompt": "B {{NAME}}."
+   }
+  ],
+  "root": "{ROOT}",
+  "steps": [],
+  "supported": true,
+  "topology": "Tabs",
+  "version": 1,
+  "warnings": [],
+  "workers": [],
+  "writer": "inl-a"
+ }
+}

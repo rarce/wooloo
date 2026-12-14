@@ -59,6 +59,16 @@
 		C3000000000000000000C801 /* CrewTOML.swift in Sources */ = {isa = PBXBuildFile; fileRef = C3000000000000000000C802 /* CrewTOML.swift */; };
 		C3000000000000000000C803 /* CrewManifest.swift in Sources */ = {isa = PBXBuildFile; fileRef = C3000000000000000000C804 /* CrewManifest.swift */; };
 		C3000000000000000000C805 /* CrewManifestTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C3000000000000000000C806 /* CrewManifestTests.swift */; };
+		C3000000000000000000CB11 /* CrewBoardJSON.swift in Sources */ = {isa = PBXBuildFile; fileRef = C3000000000000000000CB01 /* CrewBoardJSON.swift */; };
+		C3000000000000000000CB12 /* CrewBoardTimestamp.swift in Sources */ = {isa = PBXBuildFile; fileRef = C3000000000000000000CB02 /* CrewBoardTimestamp.swift */; };
+		C3000000000000000000CB13 /* CrewBoardFrontmatter.swift in Sources */ = {isa = PBXBuildFile; fileRef = C3000000000000000000CB03 /* CrewBoardFrontmatter.swift */; };
+		C3000000000000000000CB14 /* CrewBoardStatus.swift in Sources */ = {isa = PBXBuildFile; fileRef = C3000000000000000000CB04 /* CrewBoardStatus.swift */; };
+		C3000000000000000000CB15 /* CrewBoardSchema.swift in Sources */ = {isa = PBXBuildFile; fileRef = C3000000000000000000CB05 /* CrewBoardSchema.swift */; };
+		C3000000000000000000CB16 /* CrewBoardMemory.swift in Sources */ = {isa = PBXBuildFile; fileRef = C3000000000000000000CB06 /* CrewBoardMemory.swift */; };
+		C3000000000000000000CB17 /* CrewBoardReader.swift in Sources */ = {isa = PBXBuildFile; fileRef = C3000000000000000000CB07 /* CrewBoardReader.swift */; };
+		C3000000000000000000CB18 /* CrewBoardLive.swift in Sources */ = {isa = PBXBuildFile; fileRef = C3000000000000000000CB08 /* CrewBoardLive.swift */; };
+		C3000000000000000000CB19 /* CrewBoardCorpus.swift in Sources */ = {isa = PBXBuildFile; fileRef = C3000000000000000000CB09 /* CrewBoardCorpus.swift */; };
+		C3000000000000000000CB1A /* CrewBoardTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C3000000000000000000CB0A /* CrewBoardTests.swift */; };
 		A12000000000000000000212 /* CrewSpaceView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A12000000000000000000213 /* CrewSpaceView.swift */; };
 		A13200000000000000000212 /* CrewBoardView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A13200000000000000000213 /* CrewBoardView.swift */; };
 		C3000000000000000000E303 /* CoreConnection.swift in Sources */ = {isa = PBXBuildFile; fileRef = C3000000000000000000E304 /* CoreConnection.swift */; };
@@ -277,6 +287,16 @@
 		C3000000000000000000C802 /* CrewTOML.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CrewTOML.swift; sourceTree = "<group>"; };
 		C3000000000000000000C804 /* CrewManifest.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CrewManifest.swift; sourceTree = "<group>"; };
 		C3000000000000000000C806 /* CrewManifestTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CrewManifestTests.swift; sourceTree = "<group>"; };
+		C3000000000000000000CB01 /* CrewBoardJSON.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CrewBoardJSON.swift; sourceTree = "<group>"; };
+		C3000000000000000000CB02 /* CrewBoardTimestamp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CrewBoardTimestamp.swift; sourceTree = "<group>"; };
+		C3000000000000000000CB03 /* CrewBoardFrontmatter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CrewBoardFrontmatter.swift; sourceTree = "<group>"; };
+		C3000000000000000000CB04 /* CrewBoardStatus.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CrewBoardStatus.swift; sourceTree = "<group>"; };
+		C3000000000000000000CB05 /* CrewBoardSchema.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CrewBoardSchema.swift; sourceTree = "<group>"; };
+		C3000000000000000000CB06 /* CrewBoardMemory.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CrewBoardMemory.swift; sourceTree = "<group>"; };
+		C3000000000000000000CB07 /* CrewBoardReader.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CrewBoardReader.swift; sourceTree = "<group>"; };
+		C3000000000000000000CB08 /* CrewBoardLive.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CrewBoardLive.swift; sourceTree = "<group>"; };
+		C3000000000000000000CB09 /* CrewBoardCorpus.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CrewBoardCorpus.swift; sourceTree = "<group>"; };
+		C3000000000000000000CB0A /* CrewBoardTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CrewBoardTests.swift; sourceTree = "<group>"; };
 		A12000000000000000000213 /* CrewSpaceView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CrewSpaceView.swift; sourceTree = "<group>"; };
 		A13200000000000000000213 /* CrewBoardView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CrewBoardView.swift; sourceTree = "<group>"; };
 		C3000000000000000000E304 /* CoreConnection.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CoreConnection.swift; sourceTree = "<group>"; };
@@ -464,6 +484,14 @@
 				A12000000000000000000211 /* WoolooCrew.swift */,
 				C3000000000000000000C802 /* CrewTOML.swift */,
 				C3000000000000000000C804 /* CrewManifest.swift */,
+				C3000000000000000000CB01 /* CrewBoardJSON.swift */,
+				C3000000000000000000CB02 /* CrewBoardTimestamp.swift */,
+				C3000000000000000000CB03 /* CrewBoardFrontmatter.swift */,
+				C3000000000000000000CB04 /* CrewBoardStatus.swift */,
+				C3000000000000000000CB05 /* CrewBoardSchema.swift */,
+				C3000000000000000000CB06 /* CrewBoardMemory.swift */,
+				C3000000000000000000CB07 /* CrewBoardReader.swift */,
+				C3000000000000000000CB08 /* CrewBoardLive.swift */,
 				A12000000000000000000213 /* CrewSpaceView.swift */,
 				A13200000000000000000213 /* CrewBoardView.swift */,
 				C3000000000000000000E304 /* CoreConnection.swift */,
@@ -644,6 +672,8 @@
 				C3000000000000000000E404 /* CoreConnectionTests.swift */,
 				C3000000000000000000C702 /* CrewContractTests.swift */,
 				C3000000000000000000C806 /* CrewManifestTests.swift */,
+				C3000000000000000000CB09 /* CrewBoardCorpus.swift */,
+				C3000000000000000000CB0A /* CrewBoardTests.swift */,
 				C3000000000000000000E704 /* CoreStructureTests.swift */,
 				C3000000000000000000E710 /* CoreTerminalInputTests.swift */,
 				C3000000000000000000E708 /* HerdrCoreInstallTests.swift */,
@@ -827,6 +857,14 @@
 				A12000000000000000000210 /* WoolooCrew.swift in Sources */,
 				C3000000000000000000C801 /* CrewTOML.swift in Sources */,
 				C3000000000000000000C803 /* CrewManifest.swift in Sources */,
+				C3000000000000000000CB11 /* CrewBoardJSON.swift in Sources */,
+				C3000000000000000000CB12 /* CrewBoardTimestamp.swift in Sources */,
+				C3000000000000000000CB13 /* CrewBoardFrontmatter.swift in Sources */,
+				C3000000000000000000CB14 /* CrewBoardStatus.swift in Sources */,
+				C3000000000000000000CB15 /* CrewBoardSchema.swift in Sources */,
+				C3000000000000000000CB16 /* CrewBoardMemory.swift in Sources */,
+				C3000000000000000000CB17 /* CrewBoardReader.swift in Sources */,
+				C3000000000000000000CB18 /* CrewBoardLive.swift in Sources */,
 				A12000000000000000000212 /* CrewSpaceView.swift in Sources */,
 				A13200000000000000000212 /* CrewBoardView.swift in Sources */,
 				C3000000000000000000E303 /* CoreConnection.swift in Sources */,
@@ -995,6 +1033,8 @@
 				C3000000000000000000E403 /* CoreConnectionTests.swift in Sources */,
 				C3000000000000000000C701 /* CrewContractTests.swift in Sources */,
 				C3000000000000000000C805 /* CrewManifestTests.swift in Sources */,
+				C3000000000000000000CB19 /* CrewBoardCorpus.swift in Sources */,
+				C3000000000000000000CB1A /* CrewBoardTests.swift in Sources */,
 				C3000000000000000000E703 /* CoreStructureTests.swift in Sources */,
 				C3000000000000000000E709 /* CoreTerminalInputTests.swift in Sources */,
 				C3000000000000000000E707 /* HerdrCoreInstallTests.swift in Sources */,

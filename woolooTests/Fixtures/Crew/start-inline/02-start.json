@@ -1,0 +1,69 @@
+{
+ "args": [
+  "wooloo-v1"
+ ],
+ "exit": 0,
+ "stderr": "herdr-crew: inl-a in t1\nherdr-crew: inl-b in t2\nherdr-crew: board seeded in {ROOT}/.herdr/status.json\n",
+ "stdin": {
+  "operation": "start",
+  "preview": "{HEX1}",
+  "root": "{ROOT}",
+  "space": "space-1",
+  "terminals": [],
+  "version": 1
+ },
+ "stdout": {
+  "actions": [
+   {
+    "action": "create",
+    "role": "inl-a"
+   },
+   {
+    "action": "create",
+    "role": "inl-b"
+   }
+  ],
+  "crew": "{CREW1}",
+  "exists": true,
+  "instances": [
+   {
+    "address": "t1",
+    "role": "inl-a",
+    "session": "{UUID1}"
+   },
+   {
+    "address": "t2",
+    "role": "inl-b",
+    "session": "{UUID2}"
+   }
+  ],
+  "memory": "JSON",
+  "revision": "{HEX2}",
+  "roles": [
+   {
+    "agent": "claude",
+    "checkout": "{ROOT}",
+    "effort": null,
+    "model": null,
+    "name": "inl-a",
+    "prompt": "A {{NAME}}."
+   },
+   {
+    "agent": "claude",
+    "checkout": "{ROOT}",
+    "effort": null,
+    "model": "haiku",
+    "name": "inl-b",
+    "prompt": "B {{NAME}}."
+   }
+  ],
+  "root": "{ROOT}",
+  "steps": [],
+  "supported": true,
+  "topology": "Tabs",
+  "version": 1,
+  "warnings": [],
+  "workers": [],
+  "writer": "inl-a"
+ }
+}
