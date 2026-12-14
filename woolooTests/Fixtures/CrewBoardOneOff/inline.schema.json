@@ -1,0 +1,151 @@
+{
+  "$defs": {
+    "session": {
+      "additionalProperties": false,
+      "properties": {
+        "next": {
+          "description": "Its queue in order; an empty list when there is none.",
+          "items": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "note": {
+          "description": "Optional: a short extra fact (a blocker, a quota, who it waits for).",
+          "type": "string"
+        },
+        "now": {
+          "description": "What it is doing now, in one line (with the name of the change or task, if any). \"idle\" when idle.",
+          "minLength": 1,
+          "type": "string"
+        },
+        "role": {
+          "description": "The session's role.",
+          "enum": [
+            "inl-a",
+            "inl-b"
+          ]
+        },
+        "state": {
+          "description": "working: working on \"now\". waiting: waits for another session or for the user (say which in \"now\" or \"note\"). idle: free, nothing assigned. blocked: cannot go on (say why in \"note\").",
+          "enum": [
+            "working",
+            "waiting",
+            "idle",
+            "blocked"
+          ]
+        },
+        "updatedAt": {
+          "description": "Optional: when this session's entry last changed (ISO 8601 with an offset); the board shows its age.",
+          "format": "date-time",
+          "type": "string"
+        }
+      },
+      "required": [
+        "role",
+        "state",
+        "now",
+        "next"
+      ],
+      "type": "object"
+    }
+  },
+  "$id": "status.schema.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Status board of the crew sessions, one per role (inl-a, inl-b). It lives in .herdr/status.json (not versioned) and `herdr-crew board` draws it. ONLY inl-a writes it, on every state change of any session; the others report to inl-a and never edit this file. Atomic writes: write the whole JSON to .herdr/status.json.tmp and rename it to .herdr/status.json (mv), never edit in place. Short texts, one line each.",
+  "properties": {
+    "$schema": {
+      "description": "Relative path to this schema so that editors validate the file; from .herdr/status.json it is \"status.schema.json\".",
+      "type": "string"
+    },
+    "owner": {
+      "additionalProperties": false,
+      "description": "What the sessions are waiting for from the user (the \"Waiting on you\" section). Empty lists when there is nothing.",
+      "properties": {
+        "beforeMain": {
+          "description": "What the user must do before the next merge into main.",
+          "items": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "optional": {
+          "description": "What the user can do whenever; it blocks nothing.",
+          "items": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "urgent": {
+          "description": "What blocks work right now and needs the user.",
+          "items": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "urgent",
+        "beforeMain",
+        "optional"
+      ],
+      "type": "object"
+    },
+    "recent": {
+      "description": "Optional: latest relevant events, newest first; keep about 5 at most.",
+      "items": {
+        "additionalProperties": false,
+        "properties": {
+          "at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "text": {
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "at",
+          "text"
+        ],
+        "type": "object"
+      },
+      "type": "array"
+    },
+    "sessions": {
+      "description": "One entry per session, each name at most once. The board orders them as roles[] in .herdr/crew.toml, each extra instance after its role by number.",
+      "items": {
+        "$ref": "#/$defs/session"
+      },
+      "type": "array"
+    },
+    "updatedAt": {
+      "description": "Time of the last write, ISO 8601 with an offset (e.g. 2026-09-25T09:10:00-03:00). Updated on every write.",
+      "format": "date-time",
+      "type": "string"
+    },
+    "updatedBy": {
+      "const": "inl-a",
+      "description": "Who wrote the file. Only inl-a."
+    },
+    "version": {
+      "const": 1,
+      "description": "Format version. Always 1 today."
+    }
+  },
+  "required": [
+    "version",
+    "updatedAt",
+    "updatedBy",
+    "sessions",
+    "owner"
+  ],
+  "title": "Status of the herdr sessions",
+  "type": "object"
+}

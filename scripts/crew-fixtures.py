@@ -13,6 +13,7 @@ difference: the contract tests against the current helper.
 """
 
 import argparse
+import base64
 import difflib
 import json
 import os
@@ -26,7 +27,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 FIXTURES = ROOT / "woolooTests" / "Fixtures" / "Crew"
 FAKE_HC = ROOT / "scripts" / "crew-contract" / "fake_hc.py"
-SANDBOX = Path("/private/tmp/wooloo-tests")
+SANDBOX = Path(os.environ.get("WOOLOO_FIXTURES_SANDBOX", "/private/tmp/wooloo-tests"))
 
 BASE_MANIFEST = """\
 version = 1
@@ -530,6 +531,424 @@ def scenario_skill(helper, out):
     s.close()
 
 
+
+def board_cases():
+    """(name, text) pairs for status.json: syntax errors, wrong types and values, dates."""
+    base = json.loads(json.dumps(VALID_BOARD))
+    base["sessions"].append({"role": "fx-lead", "state": "idle", "now": "idle", "next": [], "note": "ready"})
+    base["sessions"].append({"role": "fx-dev-2", "state": "blocked", "now": "Waits", "next": ["a", "b"]})
+    base["owner"]["beforeMain"] = ["Review", "Merge"]
+    base["recent"].append({"at": "2026-12-14T08:00:00+02:00", "text": "older"})
+    cases = [("valid", json.dumps(base, indent=2)), ("valid-compact", json.dumps(base, separators=(",", ":")))]
+    seed = {"$schema": "status.schema.json", "version": 1, "updatedAt": "2026-12-14T10:00:00Z",
+            "updatedBy": "fx-lead", "sessions": [], "owner": {"urgent": [], "beforeMain": [], "optional": []}}
+    cases.append(("seed", json.dumps(seed)))
+    text = json.dumps(base, indent=1)
+    # Truncated at several places: the EOF errors and their positions.
+    for cut in range(1, len(text), max(1, len(text) // 45)):
+        cases.append((f"truncated-{cut}", text[:cut]))
+    syntax = [
+        "", " ", "\n\n", "{", "}", "[", "]", "[1,]", "[,1]", "{,}", "{\"a\":1,}", "{\"a\" 1}", "{\"a\":}", "{a:1}",
+        "{1:2}", "{\"a\":1 \"b\":2}", "[1 2]", "{} {}", "{}x", "{} \n\t\r ", "tru", "nul", "fals", "nulL", "truee",
+        "-", "-a", "01", "-01", "1.", "1.e1", ".5", "1e", "1e+", "1e-", "1E5", "1.5e3", "+1", "0x10",
+        "123456789012345678901234567890", "1e400", "-1e400", "1e-400", "18446744073709551615", "18446744073709551616",
+        "-9223372036854775808", "-9223372036854775809", "0.1", "1.0", "1e0", "100000000000000000000.5",
+        "\"a", "\"\\x\"", "\"\\u12\"", "\"\\uZZZZ\"", "\"\\ud800\"", "\"\\udc00\"", "\"\\ud800\\u0041\"",
+        "\"\\ud83d\\ude00\"", "\"a\tb\"", "\"a\nb\"", "\"\u0001\"", "\"\\", "\"\\u", "\"\\ud800\\",
+        "{\"version\":1,\"version\":2}", "{\"$schema\":\"x\",\"$schema\":\"y\"}",
+        "[" * 128 + "]" * 128, "[" * 129 + "]" * 129, "[" * 200, "{\"a\":" * 129 + "1" + "}" * 129,
+        "\ufeff{}", "{\"a\":\"é\"}", "null", "true", "1", "\"x\"", "[]", "[{}]", "{}",
+        "{\"version\": 1, \"updatedAt\": \"2026-12-14T10:00:00Z\", \"updatedBy\": \"fx-lead\", \"sessions\": [], \"owner\": {}}",
+        "{\"version\": 1}", "{\"extra\": 1}", "{\"sessions\": 1, \"owner\": 1, \"updatedAt\": 1, \"updatedBy\": 1, \"version\": 1}",
+    ]
+    for index, item in enumerate(syntax):
+        cases.append((f"syntax-{index:03d}", item))
+    # Every field of every object gets each wrong value, and is removed in turn.
+    wrong = [None, True, 0, -1, 1.5, 1e30, "", "x", [], [1], ["a"], [""], {}, {"a": 1}]
+    paths = [("version",), ("updatedAt",), ("updatedBy",), ("sessions",), ("owner",), ("recent",), ("$schema",),
+             ("sessions", 0), ("sessions", 0, "role"), ("sessions", 0, "state"), ("sessions", 0, "now"),
+             ("sessions", 0, "next"), ("sessions", 0, "next", 0), ("sessions", 0, "note"),
+             ("sessions", 0, "updatedAt"), ("sessions", 1, "note"), ("owner", "urgent"), ("owner", "urgent", 0),
+             ("owner", "beforeMain"), ("owner", "optional"), ("recent", 0), ("recent", 0, "at"),
+             ("recent", 0, "text")]
+    def at(doc, path):
+        for key in path[:-1]:
+            doc = doc[key]
+        return doc
+    for path in paths:
+        label = ".".join(str(p) for p in path)
+        for index, value in enumerate(wrong):
+            doc = json.loads(json.dumps(base))
+            at(doc, path)[path[-1]] = value
+            cases.append((f"set-{label}-{index}", json.dumps(doc)))
+        doc = json.loads(json.dumps(base))
+        container = at(doc, path)
+        if isinstance(container, dict) and path[-1] in container:
+            del container[path[-1]]
+            cases.append((f"drop-{label}", json.dumps(doc)))
+    for where in ((), ("sessions", 0), ("owner",), ("recent", 0)):
+        doc = json.loads(json.dumps(base))
+        node = doc
+        for key in where:
+            node = node[key]
+        node["unknown"] = 1
+        cases.append((f"unknown-{'.'.join(map(str, where)) or 'root'}", json.dumps(doc)))
+    # Roles and states.
+    for index, role in enumerate(["fx-nobody", "fx-lead", "fx-dev-1", "fx-dev-2", "fx-dev-02", "fx-dev-10",
+                                  "fx-lead-2", "", "FX-DEV", "fx-dev-4294967296", "fx-dev-99999999999"]):
+        doc = json.loads(json.dumps(base))
+        doc["sessions"][0]["role"] = role
+        cases.append((f"role-{index}", json.dumps(doc)))
+    doc = json.loads(json.dumps(base))
+    doc["sessions"].append(dict(doc["sessions"][0]))
+    cases.append(("role-repeated", json.dumps(doc)))
+    doc = json.loads(json.dumps(base))
+    doc["sessions"][0]["now"] = ""
+    doc["sessions"][0]["next"] = ["", "x", ""]
+    doc["owner"]["urgent"] = ["", "x"]
+    doc["recent"][0]["text"] = ""
+    cases.append(("empties", json.dumps(doc)))
+    for index, state in enumerate(["working", "waiting", "idle", "blocked", "lost", "Working", "", 1, None, ["idle"], {"idle": 1}, {"idle": None, "x": 1}]):
+        doc = json.loads(json.dumps(base))
+        doc["sessions"][0]["state"] = state
+        cases.append((f"state-{index}", json.dumps(doc)))
+    # Versions.
+    for index, version in enumerate(["1", "1.0", "1e0", "10e-1", "2", "0", "-1", "1.5", "1e30", "1e-7", "123456789012345678901234567890",
+                                     "\"1\"", "[1]", "{\"a\":[1,{\"b\":null}]}", "true", "null", "0.30000000000000004", "1e22", "1e21", "1.7976931348623157e308",
+                                     "5e-324", "123456789.123456789", "-0", "-0.0", "100", "1e7", "12345678901234567890", "1e16", "1e15", "123456789012345680000"]):
+        cases.append((f"version-{index:02d}", json.dumps(base).replace("\"version\": 1", f"\"version\": {version}", 1)))
+    # Strings in messages: escapes and non-ASCII.
+    for index, role in enumerate(["é", "\u2028", "a\"b", "a\\b", "a\u0007b", "a\u007fb", "\U0001F600", "a\nb", "tab\there"]):
+        doc = json.loads(json.dumps(base))
+        doc["sessions"][0]["role"] = role
+        doc["version"] = role
+        cases.append((f"text-{index}", json.dumps(doc, ensure_ascii=bool(index % 2))))
+    # Dates.
+    times = [
+        "2026-12-14T10:00:00Z", "2026-12-14t10:00:00z", "2026-12-14 10:00:00Z", "2026-12-14T10:00:00-03:00",
+        "2026-12-14T10:00:00+05:30", "2026-12-14T10:00:00+0530", "2026-12-14T10:00:00+05", "2026-12-14T10:00:00-00:00",
+        "2026-12-14T10:00:00+25:59", "2026-12-14T10:00:00+26:00", "2026-12-14T10:00:00+05:30:15",
+        "2026-12-14T10:00:00+05:30:15.5", "2026-12-14T10:00:00+05:30:15,5", "2026-12-14T10:00:00.1Z",
+        "2026-12-14T10:00:00.123456789Z", "2026-12-14T10:00:00.1234567891Z", "2026-12-14T10:00:00,5Z",
+        "2026-12-14T10:00:00.Z", "2026-12-14T10:00:00.000Z", "2026-12-14T10:00Z", "2026-12-14T10Z",
+        "2026-12-14T10:00:60Z", "2026-12-14T10:00:61Z", "2026-12-14T24:00:00Z", "2026-12-14T23:59:59Z",
+        "2026-12-14T10:60:00Z", "2026-12-14", "2026-12-14T10:00:00", "2026-12-14T", "20261214T100000Z",
+        "20261214T1000Z", "20261214T10Z", "20261214T100000.5Z", "2026-1214T100000Z", "20261214T10:00:00Z",
+        "2026-12-14T100000Z", "2026-12-14T10:0000Z", "2026-02-29T10:00:00Z", "2024-02-29T10:00:00Z",
+        "2026-13-01T10:00:00Z", "2026-00-01T10:00:00Z", "2026-12-32T10:00:00Z", "2026-12-00T10:00:00Z",
+        "2026-04-31T10:00:00Z", "0000-01-01T00:00:00Z", "0001-01-01T00:00:00Z", "9999-12-31T23:59:59Z",
+        "9999-12-30T22:00:00Z", "9999-12-31T00:00:00Z", "9999-12-31T00:00:00-23:00", "9999-12-31T23:59:59-25:59",
+        "-009999-01-01T00:00:00Z", "-009999-01-01T00:00:00+01:00", "+002026-12-14T10:00:00Z", "-000000-01-01T00:00:00Z",
+        "+010000-01-01T00:00:00Z", "-010000-01-01T00:00:00Z", "+0020261214T10:00:00Z", "12026-12-14T10:00:00Z",
+        "202-12-14T10:00:00Z", "2026-12-14T10:00:00Z[UTC]", "2026-12-14T10:00:00Z[America/New_York]",
+        "2026-12-14T10:00:00+01:00[Europe/Paris]", "2026-12-14T10:00:00Z[!UTC]", "2026-12-14T10:00:00Z[+01:00]",
+        "2026-12-14T10:00:00Z[+01:00:30]", "2026-12-14T10:00:00Z[u-ca=gregory]", "2026-12-14T10:00:00Z[!u-ca=gregory]",
+        "2026-12-14T10:00:00Z[UTC][u-ca=gregory]", "2026-12-14T10:00:00Z[u-ca=gregory][UTC]", "2026-12-14T10:00:00Z[]",
+        "2026-12-14T10:00:00Z[UTC", "2026-12-14T10:00:00Z[/]", "2026-12-14T10:00:00Z[a/b/c]", "2026-12-14T10:00:00Z[a//b]",
+        "2026-12-14T10:00:00Z[Etc/GMT+5]", "2026-12-14T10:00:00Z[1x]", "2026-12-14T10:00:00Z[_x.y-z]",
+        "2026-12-14T10:00:00Z[a=b-c-d]", "2026-12-14T10:00:00Z[a=]", "2026-12-14T10:00:00Z extra", "2026-12-14T10:00:00Z ",
+        " 2026-12-14T10:00:00Z", "2026-12-14T10:00:00ZZ", "2026-12-14T10:00:00+", "2026-12-14T10:00:00+1", "2026-12-14T10:00:00+1:00",
+        "2026-12-14T10:00:00 +01:00", "2026-12-14  10:00:00Z", "2026-12-14T+01:00", "2026-12-14T1000Z", "2026-12-14T10:00:5Z",
+        "2026-12-14T١٠:00:00Z", "２０２６-12-14T10:00:00Z", "2026-12-14T10:00:00+０１:00", "2026-12-14T10:00:00+01:00:60",
+        "2026-12-14T10:00:00+01:60", "2026-12-14T10:00:00+01:00:59.999999999", "2026-12-14T10:00:00-01:00:59.999999999",
+        "2026-12-14T10:00:00+01:00:59.9999999999", "2026-12-14T10:00:00+01:0000", "2026-12-14T10:00:00+0100:00",
+        "2026-12-14T10:00:00+010000", "2026-12-14T10:00:00+01000", "1970-01-01T00:00:00Z", "1969-12-31T23:59:59.5Z",
+        "1969-12-31T23:59:59.000000001Z", "1900-01-01T00:00:00.100Z", "2026-12-14T10:00:00.120Z", "2026-12-14T10:00:00.100000Z",
+        "2026-12-14T10:00:00Z\u0000", "2026-12-14T10:00:00\u00e9Z",
+    ]
+    for index, value in enumerate(times):
+        doc = json.loads(json.dumps(base))
+        doc["updatedAt"] = value
+        doc["sessions"][0]["updatedAt"] = value
+        doc["recent"][0]["at"] = value
+        cases.append((f"time-{index:03d}", json.dumps(doc)))
+    return cases
+
+
+
+WIKI_NOW = """\
+---
+# Operational status frontmatter
+version: 1
+updatedAt: 2026-11-26T02:24:54-03:00
+updatedBy: fx-lead
+sessions:
+  - role: fx-lead
+    state: working
+    now: "Coordinating: \\"POC\\"\\tphase"
+    next:
+      - 'Review ''dev'' delivery'
+      - Merge branch
+    updatedAt: 2026-11-26T02:20:00-03:00
+  - role: fx-dev
+    state: idle
+    now: idle
+    next: []
+owner:
+  urgent: []
+  beforeMain: ["Approve PR #35", Run smoke test]
+  optional: []
+recent: []
+---
+# Current Focus
+
+Body content here.
+"""
+
+WIKI_LOG = """\
+# Log
+
+## [2026-11-26 01:00] init | Seeded operational memory
+Details.
+
+## [2026-11-26 01:30] task | Started frontmatter parser
+
+## [2026-11-26 02:00] review | Reviewed schema
+
+## [2026-11-26 02:10] fix | Fixed parser edge case
+
+## [2026-11-26 02:15] test | Ran unit tests
+
+## [2026-11-26T02:20:00-03:00] merge | Merged PR #35
+
+## [2026-11-26T02:20:00-03:00] task | Same second, below
+
+## [2026-11-26 02:30:15] odd | Seconds are not part of the header
+
+## [2026-11-26] day | Date only
+
+## [2026-02-30 01:00] bad | Not a day
+
+## [2026-11-26 25:00] bad | Not an hour
+"""
+
+
+def wiki_cases():
+    """(name, now.md, log.md) for a crew with wiki memory; None leaves the file out."""
+    yaml_errors = [
+        "# No frontmatter\n", "", "---", "---\n", "---\nversion: 1\n", "---\nversion: 1\n\tbad: true\n---\n",
+        "---\nversion: \"unclosed\n---\n", "---\nversion: 1\nversion: 2\n---\n", "---\nnot a mapping\n---\n",
+        "---\n  indented: 1\n---\n", "---\nversion: 1\n  nested: 2\n---\n", "---\n- a\n- b\n---\n",
+        "---\nsessions:\n  - role: x\n    state\n---\n", "---\n: 1\n---\n", "---\n\"a\": 1\n'b': 2\n---\n",
+        "---\na: [1, 2\n---\n", "---\na: {x: 1\n---\n", "---\na: [1,, 2]\n---\n", "---\na: [1, 2,]\n---\n",
+        "---\na: \"x\" y\n---\n", "---\na: 'x' y\n---\n", "---\na: \"\\q\"\n---\n", "---\na: \"\\\n---\n",
+        "---\na: ]\n---\n", "---\na: [}]\n---\n", "---\na: [[1]\n---\n", "---\n---\n", "---\n...\n", "---   \nversion: 1\n---  \n",
+        "\ufeff---\nversion: 1\n---\n", "---\r\nversion: 1\r\n---\r\n", "--- \nversion: 1\n--- \n",
+        "---\na: 1 # c\nb: \"x # y\" # z\nc: 'it''s'\nd: Don't\n---\n", "---\na: ~\nb: null\nc: true\nd: false\ne: 01\nf: -0\ng: 1.5\nh: 1e3\n---\n",
+        "---\n\"a:b\": 1\n---\n", "---\na:b: 1\n---\n", "---\na:\n---\n", "---\na:\n  b:\n---\n",
+        "---\na:\n- 1\n- 2\nb: 3\n---\n", "---\n-\n  a: 1\n---\n", "---\n- a: 1\n  b: 2\n---\n", "---\n- a: 1\n   b: 2\n---\n",
+        "---\n- - 1\n---\n", "---\n-    a: 1\n     b: 2\n---\n", "---\na: {b: [1, {c: 2}], d: 'x'}\n---\n",
+        "---\na: {b}\n---\n", "---\na: {\"b\": 1, \"b\": 2}\n---\n", "---\na: [\"x, y\", 'z, w']\n---\n",
+    ]
+    cases = [("valid", WIKI_NOW, WIKI_LOG), ("valid-without-log", WIKI_NOW, None)]
+    no_recent = WIKI_NOW.replace("recent: []\n", "")
+    cases += [("no-recent-with-log", no_recent, WIKI_LOG), ("no-recent-without-log", no_recent, None),
+              ("empty-log", no_recent, ""), ("log-without-headers", no_recent, "# Log\n\nnothing\n"),
+              ("recent-given", WIKI_NOW.replace("recent: []", "recent:\n  - at: 2026-11-26T05:00:00Z\n    text: Given"), WIKI_LOG)]
+    cases += [("no-board", None, WIKI_LOG)]
+    for index, item in enumerate(yaml_errors):
+        cases.append((f"yaml-{index:03d}", item, None))
+    # YAML decoded, then validated as a board.
+    for index, (old, new) in enumerate([("version: 1", "version: 2"), ("version: 1", "version: \"1\""), ("updatedBy: fx-lead", "updatedBy: fx-dev"),
+                                         ("state: working", "state: lost"), ("role: fx-dev", "role: nobody"),
+                                         ("updatedAt: 2026-11-26T02:24:54-03:00", "updatedAt: yesterday"),
+                                         ("version: 1", "version: 1\nextra: x"), ("owner:", "owner: nope\nignored:"),
+                                         ("state: idle", "state: idle\n    note: 5"), ("next: []", "next: [\"\"]"),
+                                         ("now: idle", "now:"), ("now: idle", "now: ''")]):
+        cases.append((f"value-{index:02d}", WIKI_NOW.replace(old, new, 1), None))
+    return cases
+
+
+def scenario_start_inline(helper, out):
+    """A crew without extra instances starts: its schema names the roles only."""
+    s = Scenario(helper, "start-inline", out)
+    s.init_repo(INLINE_ROLES_MANIFEST)
+    plan = s.v1("plan", "plan")
+    s.v1("start", "start", env=s.env(), preview=plan["stdout"].get("preview"))
+    s.snapshot_files("end")
+    s.close()
+
+
+def board_reply(scenario, env=None):
+    request = scenario.request("board")
+    proc = subprocess.run([str(scenario.helper), "wooloo-v1"], input=json.dumps(request), text=True,
+                          capture_output=True, cwd=scenario.repo, env=env or scenario.env(), timeout=120)
+    if proc.returncode != 0:
+        raise SystemExit(f"board: the helper failed: {proc.stderr}")
+    return json.loads(proc.stdout)["board"]
+
+
+def scenario_board(helper, out):
+    """status.json and now.md as the helper reads them: one reply per case, a single corpus file.
+
+    The corpus is written after the scenario directory is normalized, so dates and messages
+    stay exactly as the helper printed them."""
+    manifests = {"base": BASE_MANIFEST, "worktrees": WORKTREE_MANIFEST, "tree": ACCEPTED["agy-tree"],
+                 "wiki": ACCEPTED["wiki-memory"], "inline": INLINE_ROLES_MANIFEST}
+    cases = []
+    s = Scenario(helper, "board", out)
+    s.init_repo(None)
+    (s.repo / ".herdr").mkdir()
+    board = s.repo / ".herdr" / "status.json"
+    paths = {str(s.repo.resolve()): "{ROOT}", str(s.repo): "{ROOT}", str(s.work.resolve()): "{WORK}", str(s.work): "{WORK}"}
+
+    def unroot(value):
+        if isinstance(value, str):
+            for old in sorted(paths, key=len, reverse=True):
+                value = value.replace(old, paths[old])
+            # An unpinned wiki directory is named after a hash of the checkout's path.
+            return re.sub(r"/repo-[0-9a-f]{8}\b", "/repo-{HASH}", value)
+        if isinstance(value, dict):
+            return {k: unroot(v) for k, v in value.items()}
+        if isinstance(value, list):
+            return [unroot(v) for v in value]
+        return value
+
+    def record(manifest, name, setup, reply):
+        cases.append({"manifest": manifest, "name": name, "setup": unroot(setup), "board": unroot(reply)})
+
+    def use(manifest):
+        (s.repo / ".herdr" / "crew.toml").write_text(manifests[manifest])
+
+    git_dir = s.repo / ".git"
+    for manifest in ("base", "worktrees", "tree", "inline"):
+        use(manifest)
+        names = board_cases() if manifest == "base" else board_cases()[:3] + board_cases()[-20:]
+        for name, text in names:
+            if manifest != "base" and name.startswith("time-"):
+                continue
+            if manifest == "tree":
+                text = text.replace("fx-lead", "agy-lead") if name.startswith("valid") else text
+            board.write_text(text)
+            record(manifest, name, {"json": text}, board_reply(s))
+    # The rest of the tree and worktree boards, with their own roles.
+    use("tree")
+    for index, roles in enumerate([["agy-lead"], ["agy-lead", "dev", "reviewer"], ["dev", "dev"], ["agy-lead", "agy-lead"],
+                                   ["Dev"], [""], ["a" * 32], ["a" * 33], ["1dev"], ["-dev"], ["dev 1"], ["herdr-crew-dev", "dev-2"]]):
+        doc = {"version": 1, "updatedAt": "2026-12-14T10:00:00Z", "updatedBy": "agy-lead",
+               "sessions": [{"role": r, "state": "idle", "now": "idle", "next": []} for r in roles],
+               "owner": {"urgent": [], "beforeMain": [], "optional": []}}
+        text = json.dumps(doc)
+        board.write_text(text)
+        record("tree", f"tree-roles-{index}", {"json": text}, board_reply(s))
+    use("worktrees")
+    for index, roles in enumerate([["wt-lead", "wt-dev"], ["wt-dev-3", "wt-dev", "wt-lead", "wt-dev-2"], ["wt-lead-2"], ["wt-dev-2", "wt-dev-2"]]):
+        doc = {"version": 1, "updatedAt": "2026-12-14T10:00:00Z", "updatedBy": "wt-lead",
+               "sessions": [{"role": r, "state": "working", "now": r, "next": []} for r in roles],
+               "owner": {"urgent": [], "beforeMain": [], "optional": []}}
+        text = json.dumps(doc)
+        board.write_text(text)
+        record("worktrees", f"worktree-roles-{index}", {"json": text}, board_reply(s))
+    # Bytes that are not UTF-8, and the 4 MiB limit.
+    use("base")
+    base_text = board_cases()[0][1]
+    for name, raw in (("invalid-utf8", b'{"version": 1, "updatedAt": "\xff"}'), ("invalid-utf8-in-string", b'{"version": "\xe9"}'),
+                      ("invalid-utf8-outside-string", b'\xff'), ("utf8-overlong", b'{"version": "\xc0\xaf"}'),
+                      ("utf8-surrogate", b'{"version": "\xed\xa0\x80"}'), ("utf8-truncated", b'{"version": "\xe2\x82"}'),
+                      ("nul-byte", b'{"version": 1}\x00')):
+        board.write_bytes(raw)
+        record("base", name, {"base64": base64.b64encode(raw).decode()}, board_reply(s))
+    for name, size in (("pad-4mib", 4 * 1024 * 1024), ("pad-over-4mib", 4 * 1024 * 1024 + 1)):
+        text = base_text + " " * (size - len(base_text.encode()))
+        board.write_text(text)
+        record("base", name, {"json": base_text, "padTo": size}, board_reply(s))
+    board.write_text(base_text)
+    # Files that are not what they should be.
+    board.unlink()
+    record("base", "missing", {}, board_reply(s))
+    board.mkdir()
+    record("base", "board-directory", {"directory": True}, board_reply(s))
+    board.rmdir()
+    target = s.work / "elsewhere.json"
+    target.write_text(base_text)
+    board.symlink_to(target)
+    record("base", "board-symlink", {"symlinkTo": "{WORK}/elsewhere.json"}, board_reply(s))
+    board.unlink()
+    shutil.move(str(s.repo / ".herdr"), str(s.work / "herdr-real"))
+    (s.repo / ".herdr").symlink_to(s.work / "herdr-real")
+    record("base", "herdr-symlink", {"herdrSymlinkTo": "{WORK}/herdr-real"}, board_reply(s))
+    (s.repo / ".herdr").unlink()
+    shutil.move(str(s.work / "herdr-real"), str(s.repo / ".herdr"))
+    use("base")
+    shutil.rmtree(s.repo / ".herdr")
+    record("base", "no-manifest", {"noHerdr": True}, board_reply(s))
+    (s.repo / ".herdr").mkdir()
+    use("base")
+    (s.repo / ".herdr" / "crew.toml").write_text(BASE_MANIFEST.replace("version = 1", "version = 3"))
+    record("base", "bad-manifest", {"manifestText": BASE_MANIFEST.replace("version = 1", "version = 3")}, board_reply(s))
+    for name, file in (("board-file-nested", "state/board.json"), ("board-file-outside", "../status.json"),
+                       ("board-file-dot", "./.herdr/other.json"), ("board-file-absolute", "/etc/passwd")):
+        text = BASE_MANIFEST.replace('writer = "fx-lead"', f'writer = "fx-lead"\nfile = "{file}"')
+        (s.repo / ".herdr" / "crew.toml").write_text(text)
+        if name == "board-file-nested":
+            (s.repo / "state").mkdir(exist_ok=True)
+            (s.repo / "state" / "board.json").write_text(base_text)
+        record("base", name, {"manifestText": text, "files": {"state/board.json": base_text} if name == "board-file-nested" else {}}, board_reply(s))
+    use("base")
+    # Wiki memory: the pin names the directory.
+    use("wiki")
+    wiki = s.work / "wiki"
+    pin = git_dir / "herdr-crew-memory-dir"
+    wiki_env = s.env(CREW_MEMORY_DIR=str(s.work / "memory-base"))
+    record("wiki", "no-directory-no-pin", {}, board_reply(s, wiki_env))
+    pin.write_text(f"{wiki}\n")
+    record("wiki", "pinned-directory-missing", {"pin": "{WORK}/wiki"}, board_reply(s, wiki_env))
+    wiki.mkdir()
+    for name, now, log in wiki_cases():
+        for old in wiki.iterdir():
+            old.unlink()
+        if now is not None:
+            (wiki / "now.md").write_text(now)
+        if log is not None:
+            (wiki / "log.md").write_text(log)
+        record("wiki", name, {"pin": "{WORK}/wiki", "now": now, "log": log}, board_reply(s, wiki_env))
+    for name in ("now.md", "log.md"):
+        for old in wiki.iterdir():
+            old.unlink()
+        (wiki / "now.md").write_text(WIKI_NOW)
+        (wiki / "log.md").write_text(WIKI_LOG)
+        (wiki / name).unlink()
+        (wiki / name).symlink_to(target)
+        record("wiki", f"{name}-symlink", {"pin": "{WORK}/wiki", "symlink": name, "now": WIKI_NOW, "log": WIKI_LOG}, board_reply(s, wiki_env))
+        (wiki / name).unlink()
+        (wiki / name).mkdir()
+        record("wiki", f"{name}-directory", {"pin": "{WORK}/wiki", "directory": name, "now": WIKI_NOW, "log": WIKI_LOG}, board_reply(s, wiki_env))
+        (wiki / name).rmdir()
+    for old in wiki.iterdir():
+        old.unlink()
+    (wiki / "now.md").write_text(WIKI_NOW)
+    for name, content in (("relative", "wiki\n"), ("multiline", "a\nb\n"), ("empty", ""), ("dotdot", f"{wiki}/../wiki\n"),
+                          ("nul", "a\0b\n"), ("no-newline", str(wiki))):
+        pin.write_text(content)
+        record("wiki", f"pin-{name}", {"pinText": content.replace(str(wiki), "{WORK}/wiki"), "now": WIKI_NOW}, board_reply(s, wiki_env))
+    pin.unlink()
+    pin.symlink_to(target)
+    record("wiki", "pin-symlink", {"pinSymlinkTo": "{WORK}/elsewhere.json"}, board_reply(s, wiki_env))
+    pin.unlink()
+    # No pin: CREW_MEMORY_DIR, XDG_DATA_HOME and HOME choose a base, and the directory name hashes the root.
+    base_dir = s.work / "memory-base"
+    for name, env in (("env-relative", s.env(CREW_MEMORY_DIR="relative")), ("env-absolute", wiki_env),
+                      ("xdg", s.env(XDG_DATA_HOME=str(s.work / "xdg"))), ("xdg-relative", s.env(XDG_DATA_HOME="xdg")),
+                      ("home-only", s.env()), ("nothing", dict(s.env(), HOME=""))):
+        record("wiki", f"unpinned-{name}", {"env": name}, board_reply(s, env))
+    # project.json: the pinned directory names its root.
+    pin.write_text(f"{wiki}\n")
+    for name, project in (("same-root", {"root": str(s.repo)}), ("other-existing-root", {"root": str(s.work)}),
+                          ("gone-root", {"root": str(s.work / "gone")}), ("invalid-json", None), ("no-root", {})):
+        if project is None:
+            (wiki / "project.json").write_text("{nope")
+        else:
+            (wiki / "project.json").write_text(json.dumps(project))
+        record("wiki", f"project-{name}", {"pin": "{WORK}/wiki", "project": project, "now": WIKI_NOW}, board_reply(s, wiki_env))
+    (wiki / "project.json").unlink()
+    s.close()
+    manifests_used = {key: manifests[key] for key in manifests}
+    # One case per line, so that a change to the helper shows as the few cases it affects.
+    dump = lambda value: json.dumps(value, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
+    text = '{"cases":[\n' + ",\n".join(dump(case) for case in cases) + '\n],"manifests":' + dump(manifests_used) + "}\n"
+    (out / "board" / "cases.json").write_text(text)
+
+
 EDIT_MANIFEST = """\
 # Crew of the edit scenarios.
 version = 1 # the only supported one
@@ -646,6 +1065,8 @@ SCENARIOS = [scenario_inspect, scenario_new, scenario_rejected, scenario_manifes
              scenario_save, scenario_skill]
 SCENARIOS += [scenario_edit]
 SCENARIOS += [scenario_edit_live]
+SCENARIOS += [scenario_board]
+SCENARIOS += [scenario_start_inline]
 
 
 def build_helper() -> Path:

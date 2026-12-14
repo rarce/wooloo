@@ -1,0 +1,8 @@
+{
+  "$schema": "status.schema.json",
+  "version": 1,
+  "updatedAt": "{TIME}",
+  "updatedBy": "fx-lead",
+  "sessions": [],
+  "owner": { "urgent": [], "beforeMain": [], "optional": [] }
+}

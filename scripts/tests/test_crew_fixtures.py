@@ -1,4 +1,5 @@
 import importlib.util
+import re
 import tempfile
 import unittest
 from pathlib import Path
@@ -33,6 +34,18 @@ class NormalizeTests(unittest.TestCase):
                               {"/private/tmp/x/repo": "{ROOT}"})
         self.assertEqual(out["r.json"], '{"root": "{ROOT}/.herdr", "at": "{TIME}", "messageId": "{MESSAGE1}",'
                                         ' "text": "crew message {MESSAGE1} [end {MESSAGE1}]"}')
+
+
+class OneOffGoldenTests(unittest.TestCase):
+    def test_one_off_goldens_name_the_pinned_helper_revision(self):
+        """`--check` cannot regenerate Fixtures/CrewBoardOneOff; a helper bump must fail until they are."""
+        script = (ROOT / "scripts/build-crew.sh").read_text()
+        match = re.search(r"^revision=([0-9a-f]{40})$", script, re.MULTILINE)
+        self.assertIsNotNone(match, "scripts/build-crew.sh no longer names the helper revision as revision=<sha>")
+        readme = (ROOT / "woolooTests/Fixtures/CrewBoardOneOff/README.md").read_text()
+        self.assertIn(match.group(1), readme,
+                      "Regenerate woolooTests/Fixtures/CrewBoardOneOff for the new herdr-crew revision, "
+                      "then update its README")
 
 
 if __name__ == "__main__":
