@@ -1,0 +1,217 @@
+{
+ "args": [
+  "wooloo-v1"
+ ],
+ "exit": 0,
+ "stderr": "",
+ "stdin": {
+  "draft": {
+   "roles": [
+    {
+     "name": "r0",
+     "prompt": "say \"hi\""
+    },
+    {
+     "name": "r1",
+     "prompt": "it's"
+    },
+    {
+     "name": "r2",
+     "prompt": "both \"a\" and 'b'"
+    },
+    {
+     "name": "r3",
+     "prompt": "back\\slash"
+    },
+    {
+     "name": "r4",
+     "prompt": "two\nlines"
+    },
+    {
+     "name": "r5",
+     "prompt": "quotes \"\"\" and\nlines"
+    },
+    {
+     "name": "r6",
+     "prompt": "single ''' and\nlines \\"
+    },
+    {
+     "name": "r7",
+     "prompt": "tab\there"
+    },
+    {
+     "name": "r8",
+     "prompt": "bell\u0007 and delete"
+    },
+    {
+     "name": "r9",
+     "prompt": "carriage\r\nreturn"
+    },
+    {
+     "name": "r10",
+     "prompt": "ends with quote\""
+    },
+    {
+     "name": "r11",
+     "prompt": "ends with quotes\"\"\nx\"\""
+    },
+    {
+     "name": "r12",
+     "prompt": "  ¿Listo? 🚀  "
+    },
+    {
+     "name": "r13",
+     "prompt": "both \"\"\" and '''"
+    },
+    {
+     "name": "r14",
+     "prompt": ""
+    }
+   ],
+   "writer": "r0"
+  },
+  "operation": "save",
+  "revision": "{HEX1}",
+  "root": "{ROOT}",
+  "space": "space-1",
+  "terminals": [],
+  "version": 1
+ },
+ "stdout": {
+  "actions": [],
+  "crew": "{CREW1}",
+  "exists": true,
+  "instances": [],
+  "memory": "JSON",
+  "revision": "{HEX5}",
+  "roles": [
+   {
+    "agent": "claude",
+    "checkout": "{ROOT}",
+    "effort": null,
+    "model": null,
+    "name": "r0",
+    "prompt": "say \"hi\""
+   },
+   {
+    "agent": "claude",
+    "checkout": "{ROOT}",
+    "effort": null,
+    "model": null,
+    "name": "r1",
+    "prompt": "it's"
+   },
+   {
+    "agent": "claude",
+    "checkout": "{ROOT}",
+    "effort": null,
+    "model": null,
+    "name": "r2",
+    "prompt": "both \"a\" and 'b'"
+   },
+   {
+    "agent": "claude",
+    "checkout": "{ROOT}",
+    "effort": null,
+    "model": null,
+    "name": "r3",
+    "prompt": "back\\slash"
+   },
+   {
+    "agent": "claude",
+    "checkout": "{ROOT}",
+    "effort": null,
+    "model": null,
+    "name": "r4",
+    "prompt": "two\nlines"
+   },
+   {
+    "agent": "claude",
+    "checkout": "{ROOT}",
+    "effort": null,
+    "model": null,
+    "name": "r5",
+    "prompt": "quotes \"\"\" and\nlines"
+   },
+   {
+    "agent": "claude",
+    "checkout": "{ROOT}",
+    "effort": null,
+    "model": null,
+    "name": "r6",
+    "prompt": "single ''' and\nlines \\"
+   },
+   {
+    "agent": "claude",
+    "checkout": "{ROOT}",
+    "effort": null,
+    "model": null,
+    "name": "r7",
+    "prompt": "tab\there"
+   },
+   {
+    "agent": "claude",
+    "checkout": "{ROOT}",
+    "effort": null,
+    "model": null,
+    "name": "r8",
+    "prompt": "bell\u0007 and delete"
+   },
+   {
+    "agent": "claude",
+    "checkout": "{ROOT}",
+    "effort": null,
+    "model": null,
+    "name": "r9",
+    "prompt": "carriage\r\nreturn"
+   },
+   {
+    "agent": "claude",
+    "checkout": "{ROOT}",
+    "effort": null,
+    "model": null,
+    "name": "r10",
+    "prompt": "ends with quote\""
+   },
+   {
+    "agent": "claude",
+    "checkout": "{ROOT}",
+    "effort": null,
+    "model": null,
+    "name": "r11",
+    "prompt": "ends with quotes\"\"\nx\"\""
+   },
+   {
+    "agent": "claude",
+    "checkout": "{ROOT}",
+    "effort": null,
+    "model": null,
+    "name": "r12",
+    "prompt": "  ¿Listo? 🚀  "
+   },
+   {
+    "agent": "claude",
+    "checkout": "{ROOT}",
+    "effort": null,
+    "model": null,
+    "name": "r13",
+    "prompt": "both \"\"\" and '''"
+   },
+   {
+    "agent": "claude",
+    "checkout": "{ROOT}",
+    "effort": null,
+    "model": null,
+    "name": "r14",
+    "prompt": ""
+   }
+  ],
+  "root": "{ROOT}",
+  "supported": true,
+  "topology": "Tabs",
+  "version": 1,
+  "warnings": [],
+  "workers": [],
+  "writer": "r0"
+ }
+}

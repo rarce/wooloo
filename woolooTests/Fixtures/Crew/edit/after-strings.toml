@@ -1,0 +1,80 @@
+# Crew of the edit scenarios.
+version = 1 # the only supported one
+
+[workspace]
+label = "edit" # shown in the app
+
+# The board and who writes it.
+[board]
+tab = "edit-status"
+writer = "r0" # one writer
+
+[[roles]]
+name = "r0"
+prompt = 'say "hi"'
+
+[[roles]]
+name = "r1"
+prompt = "it's"
+
+[[roles]]
+name = "r2"
+prompt = """both "a" and 'b'"""
+
+[[roles]]
+name = "r3"
+prompt = 'back\slash'
+
+[[roles]]
+name = "r4"
+prompt = """
+two
+lines"""
+
+[[roles]]
+name = "r5"
+prompt = '''
+quotes """ and
+lines'''
+
+[[roles]]
+name = "r6"
+prompt = """
+single ''' and
+lines \\"""
+
+[[roles]]
+name = "r7"
+prompt = "tab\there"
+
+[[roles]]
+name = "r8"
+prompt = "bell\u0007 and delete\u007F"
+
+[[roles]]
+name = "r9"
+prompt = """
+carriage\r
+return"""
+
+[[roles]]
+name = "r10"
+prompt = 'ends with quote"'
+
+[[roles]]
+name = "r11"
+prompt = """
+ends with quotes""
+x"""""
+
+[[roles]]
+name = "r12"
+prompt = "  ¿Listo? 🚀  "
+
+[[roles]]
+name = "r13"
+prompt = "both \"\"\" and '''"
+
+[[roles]]
+name = "r14"
+prompt = ""
