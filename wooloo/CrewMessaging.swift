@@ -57,14 +57,14 @@ struct CrewMessaging {
         let command = arguments[2].hasSuffix("send") ? "send" : "peer"
         let rest = Array(arguments.dropFirst(3))
         do {
-            return Output(standardOutput: try execute(root: arguments[1], command: command, rest).text, status: 0)
+            return Output(standardOutput: try execute(root: arguments[1], command: command, rest).compact, status: 0)
         } catch {
             let refusal = error as? Refusal ?? .unreachable(Self.describe(error))
-            let reply = CrewJSON.object([
-                "version": .number(1), "status": .string(refusal.status), "detail": .string(refusal.detail),
+            let reply = CrewJSON.fields([
+                "version": .number(.unsigned(1)), "status": .string(refusal.status), "detail": .string(refusal.detail),
                 "target": rest.first.map(CrewJSON.string) ?? .null,
             ])
-            return Output(standardOutput: reply.text, standardError: "wooloo-crew: \(refusal.detail)", status: 1)
+            return Output(standardOutput: reply.compact, standardError: "wooloo-crew: \(refusal.detail)", status: 1)
         }
     }
 
@@ -138,7 +138,7 @@ struct CrewMessaging {
         default: throw Refusal.unreachable("Unknown recipient state; nothing was sent")
         }
         var reply: [String: CrewJSON] = [
-            "version": .number(1), "status": .string("ready"), "core": .string(session), "root": .string(root),
+            "version": .number(.unsigned(1)), "status": .string("ready"), "core": .string(session), "root": .string(root),
             "sender": sender.json, "recipient": peer.json,
         ]
         if let body {
@@ -147,7 +147,7 @@ struct CrewMessaging {
             reply["status"] = .string("submitted")
             reply["messageId"] = .string(id)
         }
-        return .object(reply)
+        return .fields(reply)
     }
 
     /// Types the framed message into the recipient and returns its id.
@@ -286,7 +286,7 @@ struct CrewMessaging {
         let token: String
 
         var json: CrewJSON {
-            .object(["role": .string(role), "address": .string(address), "checkout": .string(checkout),
+            .fields(["role": .string(role), "address": .string(address), "checkout": .string(checkout),
                      "conversation": .string(conversation), "nativeName": .string(nativeName), "token": .string(token)])
         }
     }
@@ -441,42 +441,9 @@ struct CrewTerminal: Decodable, Equatable {
     var crew: String? { labels["crew.project"].flatMap { $0.isEmpty ? nil : $0 } ?? labels["herdr.space"] }
 }
 
-/// A reply written as herdr-crew's `serde_json` writes it: compact, with keys in order.
-enum CrewJSON: Equatable {
-    case string(String)
-    case number(Int)
-    case object([String: CrewJSON])
-    case null
-
-    var text: String {
-        switch self {
-        case .string(let value): return Self.quoted(value)
-        case .number(let value): return String(value)
-        case .null: return "null"
-        case .object(let fields):
-            let members = fields.sorted { $0.key.utf8.lexicographicallyPrecedes($1.key.utf8) }
-                .map { Self.quoted($0.key) + ":" + $0.value.text }
-            return "{" + members.joined(separator: ",") + "}"
-        }
-    }
-
-    private static func quoted(_ value: String) -> String {
-        var out = "\""
-        for scalar in value.unicodeScalars {
-            switch scalar {
-            case "\"": out += "\\\""
-            case "\\": out += "\\\\"
-            case "\u{8}": out += "\\b"
-            case "\t": out += "\\t"
-            case "\n": out += "\\n"
-            case "\u{c}": out += "\\f"
-            case "\r": out += "\\r"
-            case "\u{0}"..<"\u{20}":
-                let hex = String(scalar.value, radix: 16)
-                out += "\\u" + String(repeating: "0", count: 4 - hex.count) + hex
-            default: out.unicodeScalars.append(scalar)
-            }
-        }
-        return out + "\""
+private extension CrewJSON {
+    /// An object of a reply; `compact` writes its keys in byte order, as the helper's replies have them.
+    static func fields(_ fields: [String: CrewJSON]) -> CrewJSON {
+        .object(Object(pairs: fields.map { (key: $0.key, value: $0.value) }))
     }
 }

@@ -68,16 +68,17 @@ final class CrewMessagingTests: XCTestCase {
     private func json(_ value: Any) throws -> CrewJSON {
         switch value {
         case let text as String: return .string(text)
-        case let object as [String: Any]: return .object(try object.mapValues(json))
+        case let object as [String: Any]:
+            return .object(.init(pairs: try object.map { (key: $0.key, value: try json($0.value)) }))
         case is NSNull: return .null
-        default: return .number(try XCTUnwrap(value as? Int))
+        default: return .number(.unsigned(try XCTUnwrap(value as? UInt64)))
         }
     }
 
     /// The line the helper printed for a recorded call.
     private func printed(_ record: String) throws -> String {
         let value = try XCTUnwrap(fixture(record) as? [String: Any])
-        return try json(XCTUnwrap(value["stdout"])).text
+        return try json(XCTUnwrap(value["stdout"])).compact
     }
 
     private var messaging: CrewMessaging {
