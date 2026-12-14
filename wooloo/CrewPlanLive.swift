@@ -34,16 +34,7 @@ extension CrewPlanner {
             }.joined(separator: "\n"))
         }
         // `files::validate_config`: every file a start writes must be inside the checkout.
-        var paths: [(String, CrewManifest.PathKind)] = [
-            (manifest.board.file, .file), (CrewPlanner.schemaFile, .file), (CrewPlanner.promptsDirectory, .directory),
-        ]
-        paths += manifest.roles.map { ("\(CrewPlanner.promptsDirectory)/\($0.name).txt", .file) }
-        if let worktrees = manifest.worktrees { paths.append((worktrees.dir, .directory)) }
-        for (relative, kind) in paths {
-            if case .failure(let problem) = CrewManifest.validatePath(root: root, relative: relative, kind: kind) {
-                throw Failure(problem.message)
-            }
-        }
+        if let problem = manifest.generatedPathProblem() { throw Failure(problem.message) }
         return try preview(manifest, manifestText: text, terminals: terminals, appSpace: appSpace) {
             try CrewPlanInputs.environment(for: manifest, host: host, fresh: fresh)
         }
