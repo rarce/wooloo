@@ -479,7 +479,8 @@ final class CrewManifestTests: XCTestCase {
 
     private func tomlError(_ text: String) -> String {
         guard case .failure(let error) = CrewTOML.parse(text) else { return "accepted" }
-        let (line, column) = CrewTOML.lineColumn(in: text, offset: error.offset)
+        guard let offset = error.offset else { return "- \(error.message)" }
+        let (line, column) = CrewTOML.lineColumn(in: text, offset: offset)
         return "\(line):\(column) \(error.message)"
     }
 
@@ -647,6 +648,75 @@ final class CrewManifestTests: XCTestCase {
         } catch {
             XCTAssertTrue("\(error)".contains("not inside a git repository"), "\(error)")
         }
+    }
+
+    /// toml's limits, recorded from herdr-crew: arrays and inline tables nest at most 80 deep,
+    /// and a key has at most 80 parts. Far deeper input is an error, not a stack overflow.
+    func testNestingAndKeyLengthStopAtTomlsRecursionLimit() {
+        func array(_ depth: Int) -> String { "x = " + String(repeating: "[", count: depth) + String(repeating: "]", count: depth) + "\n" }
+        func inline(_ depth: Int) -> String {
+            "x = " + String(repeating: "{ a = ", count: depth) + "1" + String(repeating: " }", count: depth) + "\n"
+        }
+        func key(_ parts: Int) -> String { String(repeating: "a.", count: parts - 1) + "b = 1\n" }
+        let limit = "cannot recurse further; max recursion depth met"
+        XCTAssertEqual(tomlError(array(80)), "accepted")
+        XCTAssertEqual(tomlError(array(81)), "1:85 \(limit)")
+        XCTAssertEqual(tomlError(inline(80)), "accepted")
+        XCTAssertEqual(tomlError(inline(81)), "1:\(5 + 80 * 6) \(limit)")
+        XCTAssertEqual(tomlError("x = " + String(repeating: "[", count: 100_000)), "1:85 \(limit)")
+        XCTAssertEqual(tomlError("x = " + String(repeating: "{ a = ", count: 100_000)), "1:\(5 + 80 * 6) \(limit)")
+        XCTAssertEqual(tomlError(key(80)), "accepted")
+        XCTAssertEqual(tomlError(key(81)), "- recursion limit")
+        XCTAssertEqual(tomlError(key(10_000)), "- recursion limit")
+        XCTAssertEqual(tomlError("[" + String(repeating: "a.", count: 80) + "b]\n"), "- recursion limit")
+        XCTAssertEqual(tomlError("x = { " + String(repeating: "a.", count: 80) + "b = 1 }\n"), "- recursion limit")
+    }
+
+    /// Rust compares these by bytes; a combining mark after `/` or `-` must not hide it.
+    func testPathsAndLeadingCharactersAreCheckedByBytes() {
+        XCTAssertEqual(CrewManifest.relativePathProblem("../\u{301}x"), "must be relative to the project, without ..")
+        XCTAssertEqual(CrewManifest.relativePathProblem("/\u{301}x"), "must be relative to the project, without ..")
+        XCTAssertEqual(CrewManifest.relativePathProblem("a/\u{301}/../b"), "must be relative to the project, without ..")
+        XCTAssertEqual(CrewManifest.relativePathProblem("a/.GIT/b"), "must not point inside Git metadata (.git)")
+        XCTAssertNil(CrewManifest.relativePathProblem("a/.g\u{130}t"), "Only ASCII case is folded, as eq_ignore_ascii_case")
+        XCTAssertEqual(CrewManifest.relativePathProblem("./."), "must name a path inside the project")
+        XCTAssertNotNil(CrewManifest.startMessageProblem("-\u{301}x"))
+        XCTAssertFalse(CrewManifest.ClaudeOptions(model: "-\u{301}-dangerously-skip-permissions").problems.isEmpty)
+        XCTAssertNil(CrewManifest.extraNumber("dev-\u{301}2", base: "dev"))
+        XCTAssertNil(CrewManifest.extraNumber("dev\u{301}-2", base: "dev"))
+        XCTAssertEqual(CrewManifest.extraNumber("dev-12", base: "dev"), 12)
+        // As Rust's `{:?}` prints them (checked with rustc 1.100).
+        XCTAssertEqual(CrewManifest.debugQuoted("a\u{301}b \u{a0}\u{3000}\u{200d}\u{feff}\u{ad}é😀\t\""),
+                       "\"a\\u{301}b \\u{a0}\\u{3000}\\u{200d}\\u{feff}\\u{ad}é😀\\t\\\"\"")
+    }
+
+    /// herdr-crew's `load_config` refuses a symlinked `.herdr` or `crew.toml`, and anything but
+    /// a regular file, before reading it.
+    func testReadRefusesSymlinksAndNonRegularFiles() async throws {
+        let sandbox = try WorkspaceGitSandbox()
+        defer { sandbox.tearDown() }
+        let fileManager = FileManager.default
+        try sandbox.write([".herdr/crew.toml": Self.min], in: "elsewhere")
+        try sandbox.write(["README.md": "x\n"], in: "linked-dir")
+        try fileManager.createSymbolicLink(atPath: sandbox.path("linked-dir") + "/.herdr", withDestinationPath: sandbox.path("elsewhere") + "/.herdr")
+        try sandbox.write(["README.md": "x\n"], in: "linked-file")
+        try fileManager.createDirectory(atPath: sandbox.path("linked-file") + "/.herdr", withIntermediateDirectories: true)
+        try fileManager.createSymbolicLink(atPath: sandbox.path("linked-file") + "/.herdr/crew.toml", withDestinationPath: sandbox.path("elsewhere") + "/.herdr/crew.toml")
+        try sandbox.write(["README.md": "x\n"], in: "directory")
+        try fileManager.createDirectory(atPath: sandbox.path("directory") + "/.herdr/crew.toml", withIntermediateDirectories: true)
+        func message(_ root: String) async throws -> String? {
+            guard case .failure(let errors)? = try await CrewManifest.read(root: sandbox.path(root)) else { return nil }
+            XCTAssertNil(errors.errors.first?.line)
+            return errors.errors.first?.message
+        }
+        let directory = try await message("linked-dir")
+        XCTAssertTrue(directory?.hasSuffix("/linked-dir/.herdr must not be a symlink") == true, directory ?? "accepted")
+        let file = try await message("linked-file")
+        XCTAssertTrue(file?.hasSuffix("/linked-file/.herdr/crew.toml must not be a symlink") == true, file ?? "accepted")
+        let notFile = try await message("directory")
+        XCTAssertTrue(notFile?.hasSuffix("/directory/.herdr/crew.toml must be a regular file") == true, notFile ?? "accepted")
+        let fine = try await CrewManifest.read(root: sandbox.path("elsewhere"))
+        XCTAssertEqual(try fine?.get().roles.map(\.name), ["p-lead"])
     }
 
     func testReadReturnsNilWithoutAManifest() async throws {

@@ -191,10 +191,10 @@ struct CrewManifest: Equatable, Sendable {
 
         var launchProblem: String? {
             guard let model, effort != nil else { return nil }
-            if model.hasPrefix("gemini-pro-orchestrator-") {
+            if model.utf8.starts(with: "gemini-pro-orchestrator-".utf8) {
                 return "effort: orchestrator models manage reasoning automatically; omit effort"
             }
-            if Self.efforts.contains(where: { model.hasSuffix("-\($0)") }) {
+            if Self.efforts.contains(where: { model.utf8.reversed().starts(with: "-\($0)".utf8.reversed()) }) {
                 return "effort: conflicts with a model slug that already ends in an effort level; use the base model name or omit effort"
             }
             return nil
@@ -344,10 +344,15 @@ struct CrewManifest: Equatable, Sendable {
 
     /// The number N if `name` is `<base>-N` with N ≥ 2 written without leading zeros.
     static func extraNumber(_ name: String, base: String) -> Int? {
-        guard name.hasPrefix(base + "-") else { return nil }
-        let digits = name.dropFirst(base.count + 1)
-        guard !digits.isEmpty, digits.first != "0", digits.allSatisfy({ $0.isASCII && $0.isNumber }),
-              let number = UInt32(digits), number >= 2 else { return nil }
+        // Bytes, as Rust's `strip_prefix` compares them: a combining mark after the `-` must not
+        // merge with it into one Character.
+        let prefix = Array(base.utf8) + [UInt8(ascii: "-")]
+        let bytes = Array(name.utf8)
+        guard bytes.starts(with: prefix) else { return nil }
+        let digits = bytes[prefix.count...]
+        guard let first = digits.first, first != UInt8(ascii: "0"),
+              digits.allSatisfy({ (UInt8(ascii: "0")...UInt8(ascii: "9")).contains($0) }),
+              let number = UInt32(String(decoding: digits, as: UTF8.self)), number >= 2 else { return nil }
         return Int(number)
     }
 }
@@ -444,7 +449,7 @@ extension CrewManifest {
                 err("roles[\(i)].agy.\(problem)")
             }
             // pi reads a positional argument that starts with "@" as a file to attach.
-            if roleKind == .pi, (role.startMessage ?? raw.startMessage)?.hasPrefix("@") == true {
+            if roleKind == .pi, (role.startMessage ?? raw.startMessage)?.utf8.first == UInt8(ascii: "@") {
                 err("roles[\(i)]: the start_message of a pi role must not start with \"@\", which pi would read as a file to attach")
             }
             if !isAgentName(role.name) {
@@ -532,19 +537,65 @@ extension CrewManifest {
     @available(*, noasync, message: "Blocks its thread: call it inside WorkspaceFiles.blocking")
     static func readBlocking(root: String) throws -> Result<CrewManifest, CrewManifestErrors>? {
         let path = (root as NSString).appendingPathComponent(file)
-        guard FileManager.default.fileExists(atPath: path) else { return nil }
-        let data = try Data(contentsOf: URL(fileURLWithPath: path))
+        // herdr-crew's `load_config` runs `files::validate` first: a symlinked `.herdr` or
+        // `crew.toml`, or anything but a regular file, is refused rather than followed.
+        let resolved: String
+        switch validatePath(root: root, relative: file, kind: .file) {
+        case .success(let path): resolved = path
+        case .failure(let problem):
+            return .failure(CrewManifestErrors(errors: [CrewManifestError(line: nil, column: nil, message: problem.message)]))
+        }
+        var status = stat()
+        guard lstat(resolved, &status) == 0 else { return nil }
+        let data = try Data(contentsOf: URL(fileURLWithPath: resolved))
         guard let text = String(data: data, encoding: .utf8) else {
             return .failure(CrewManifestErrors(errors: [CrewManifestError(line: nil, column: nil, message: "stream did not contain valid UTF-8")]))
         }
         return parse(text: text, root: root)
     }
 
+    enum PathKind: Sendable { case file, directory }
+
+    struct PathProblem: Error, Equatable, Sendable { let message: String }
+
+    /// A port of herdr-crew's `files::validate`: every existing component of `relative` below
+    /// the canonical root must be a real directory, and the last one a regular file (or
+    /// directory), never a symlink. Missing components are allowed. Returns the path under the
+    /// canonical root, so `/tmp` aliases on macOS still work.
+    @available(*, noasync, message: "Blocks its thread: call it inside WorkspaceFiles.blocking")
+    static func validatePath(root: String, relative: String, kind: PathKind) -> Result<String, PathProblem> {
+        let shown = (root as NSString).appendingPathComponent(relative)
+        if let why = relativePathProblem(relative) { return .failure(PathProblem(message: "\(shown): \(why)")) }
+        guard let canonical = realpath(root, nil) else {
+            return .failure(PathProblem(message: String(cString: strerror(errno))))
+        }
+        var current = String(cString: canonical)
+        free(canonical)
+        let slash = UInt8(ascii: "/"), dot = UInt8(ascii: ".")
+        let components = Array(relative.utf8).split(separator: slash, omittingEmptySubsequences: true)
+            .filter { !$0.elementsEqual([dot]) }
+        for (index, component) in components.enumerated() {
+            current += "/" + String(decoding: component, as: UTF8.self)
+            let directory = index + 1 < components.count || kind == .directory
+            var status = stat()
+            if lstat(current, &status) != 0 {
+                if errno == ENOENT { continue }
+                return .failure(PathProblem(message: "could not inspect \(current): \(String(cString: strerror(errno)))"))
+            }
+            let type = status.st_mode & S_IFMT
+            if type == S_IFLNK { return .failure(PathProblem(message: "\(current) must not be a symlink")) }
+            if directory ? type != S_IFDIR : type != S_IFREG {
+                return .failure(PathProblem(message: "\(current) must be a regular \(directory ? "directory" : "file")"))
+            }
+        }
+        return .success(current)
+    }
+
     // MARK: Checks
 
     /// A value passed as its own argument: nonempty, one line, and not readable as an option.
     fileprivate static func plainValueProblem(_ key: String, _ value: String) -> String? {
-        value.isEmpty || value.hasPrefix("-") || value.unicodeScalars.contains(where: isControl)
+        value.isEmpty || value.utf8.first == UInt8(ascii: "-") || value.unicodeScalars.contains(where: isControl)
             ? "\(key): must be a nonempty value without control characters or a leading '-'" : nil
     }
 
@@ -553,7 +604,7 @@ extension CrewManifest {
             if directory.isEmpty || directory.unicodeScalars.contains(where: isControl) {
                 return "additional_dirs: paths must be nonempty UTF-8 without control characters"
             }
-            if !directory.hasPrefix("/"), let problem = relativePathProblem(directory) {
+            if directory.utf8.first != UInt8(ascii: "/"), let problem = relativePathProblem(directory) {
                 return "additional_dirs: \(problem)"
             }
             return nil
@@ -567,10 +618,22 @@ extension CrewManifest {
 
     /// Why a path from the manifest does not name something strictly inside the checkout.
     static func relativePathProblem(_ path: String) -> String? {
-        let components = path.split(separator: "/", omittingEmptySubsequences: true).filter { $0 != "." }
-        if path.hasPrefix("/") || components.contains("..") { return "must be relative to the project, without .." }
+        // Rust's `Path::components` splits bytes on `/`; Swift's `split` and `hasPrefix` compare
+        // Characters, so `/` followed by a combining mark would not count as a separator.
+        let slash = UInt8(ascii: "/"), dot = UInt8(ascii: ".")
+        let bytes = Array(path.utf8)
+        let components = bytes.split(separator: slash, omittingEmptySubsequences: true).filter { $0.elementsEqual([dot]) == false }
+        if bytes.first == slash || components.contains(where: { $0.elementsEqual([dot, dot]) }) {
+            return "must be relative to the project, without .."
+        }
         if components.isEmpty { return "must name a path inside the project" }
-        if components.contains(where: { $0.lowercased() == ".git" }) { return "must not point inside Git metadata (.git)" }
+        let git = Array(".git".utf8)
+        let isGit: (ArraySlice<UInt8>) -> Bool = { component in
+            component.count == git.count && zip(component, git).allSatisfy { a, b in
+                (UInt8(ascii: "A")...UInt8(ascii: "Z")).contains(a) ? a + 32 == b : a == b
+            }
+        }
+        if components.contains(where: isGit) { return "must not point inside Git metadata (.git)" }
         return nil
     }
 
@@ -579,7 +642,7 @@ extension CrewManifest {
     static func startMessageProblem(_ message: String) -> String? {
         if message.unicodeScalars.contains(where: isControl) { return "must be one line, without control characters" }
         if message.utf8.count > maxStartMessage { return "\(message.utf8.count) bytes, at most \(maxStartMessage)" }
-        if message.hasPrefix("-") { return "must not start with \"-\", which the agent would read as an option" }
+        if message.utf8.first == UInt8(ascii: "-") { return "must not start with \"-\", which the agent would read as an option" }
         return nil
     }
 
@@ -681,8 +744,13 @@ extension CrewManifest {
             case "\"": out += "\\\""
             case "\0": out += "\\0"
             default:
+                // Rust's `escape_debug`: anything not printable (controls, format, private use,
+                // unassigned, separators other than the ASCII space) and every grapheme-extending
+                // mark, such as a combining accent, anywhere in the string.
                 let category = scalar.properties.generalCategory
-                if isControl(scalar) || [.format, .lineSeparator, .paragraphSeparator, .privateUse, .unassigned, .surrogate].contains(category) {
+                if isControl(scalar) || scalar.properties.isGraphemeExtend
+                    || (scalar != " " && category == .spaceSeparator)
+                    || [.format, .lineSeparator, .paragraphSeparator, .privateUse, .unassigned, .surrogate].contains(category) {
                     out += "\\u{\(String(scalar.value, radix: 16))}"
                 } else {
                     out.unicodeScalars.append(scalar)
@@ -884,10 +952,16 @@ private func agentKind(_ item: CrewTOML.Item) throws -> CrewManifest.Kind {
         guard let kind = CrewManifest.Kind(rawValue: entry.key.name) else {
             throw Mismatch(message: "unknown variant `\(entry.key.name)`, \(variants)", offset: entry.key.span.lowerBound)
         }
-        guard entry.item.table != nil else {
+        // toml's `TableEnumDeserializer::unit_variant`: the value must be an empty table or an
+        // empty array.
+        switch entry.item.value {
+        case .table(let value) where value.entries.isEmpty: return kind
+        case .array(let values) where values.items.isEmpty: return kind
+        case .table: throw Mismatch(message: "expected empty table", offset: entry.item.span.lowerBound)
+        case .array: throw Mismatch(message: "expected empty array", offset: entry.item.span.lowerBound)
+        default:
             throw Mismatch(message: "expected table, found \(entry.item.value.typeName)", offset: entry.item.span.lowerBound)
         }
-        return kind
     default:
         throw Mismatch(message: "wanted string or table", offset: item.span.lowerBound)
     }

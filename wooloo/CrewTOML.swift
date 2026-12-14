@@ -12,7 +12,8 @@ enum CrewTOML {
     /// The first problem in a document: herdr-crew's message and the byte offset it points at.
     struct ParseError: Error, Equatable, Sendable, CustomStringConvertible {
         let message: String
-        let offset: Int
+        /// Byte offset of the problem; nil where toml reports none, as for a key too long.
+        let offset: Int?
 
         var description: String { message }
     }
@@ -336,6 +337,11 @@ private struct SyntaxParser {
     let tokens: [Token]
     var index = 0
     var events: [Event] = []
+    /// `toml_parser` 1.1.5's `RecursionGuard` with toml's limit: arrays and inline tables nest
+    /// at most 80 deep. Deeper input is refused before it can recurse, so a few kilobytes of
+    /// brackets cannot exhaust a thread's stack.
+    static let recursionLimit = 80
+    private var depth = 0
 
     init(bytes: [UInt8], tokens: [Token]) {
         self.bytes = bytes
@@ -360,6 +366,16 @@ private struct SyntaxParser {
 
     private mutating func emit(_ kind: EventKind, _ start: Int, _ end: Int, _ encoding: Encoding? = nil) {
         events.append(Event(kind: kind, start: start, end: end, encoding: encoding))
+    }
+
+    /// Enters an array or inline table opened at `open`, refusing one nested too deep.
+    private mutating func enterNested(_ open: Token) throws {
+        depth += 1
+        if depth > Self.recursionLimit { throw recursionFailure(at: open.start) }
+    }
+
+    private func recursionFailure(at offset: Int) -> CrewTOML.ParseError {
+        failure("cannot recurse further; max recursion depth met", nil, at: offset)
     }
 
     /// The last token before the current one that is not blank, a comment, a newline or the end.
@@ -597,6 +613,8 @@ private struct SyntaxParser {
     }
 
     private mutating func array(open: Token) throws {
+        try enterNested(open)
+        defer { depth -= 1 }
         emit(.arrayOpen, open.start, open.end)
         var needsComma = false
         while let token = next() {
@@ -649,6 +667,8 @@ private struct SyntaxParser {
     }
 
     private mutating func inlineTable(open: Token) throws {
+        try enterNested(open)
+        defer { depth -= 1 }
         emit(.inlineTableOpen, open.start, open.end)
         var state = InlineState.needsKey
         while let token = next() {
@@ -963,6 +983,11 @@ private struct Builder {
             }
         }
         try close(self)
+        // toml's `key::on_key`: a key whose leading parts reach the recursion limit is refused,
+        // with no position. Only the parts before the last one count.
+        if path.count >= SyntaxParser.recursionLimit {
+            throw CrewTOML.ParseError(message: "recursion limit", offset: nil)
+        }
         return (path, last)
     }
 

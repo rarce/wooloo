@@ -134,6 +134,19 @@ REJECTED = {
     "read-only-wiki-memory": BASE_MANIFEST.replace("[workspace]", "[memory]\nmode = \"wiki\"\n\n[workspace]"),
     "read-only-codex-tree": "codex_tree = true\nkind = \"codex\"\n" + BASE_MANIFEST.split("[[roles]]")[0]
     + "[[roles]]\nname = \"fx-lead\"\nprompt = \"Coordinate.\"\n\n[[codex_workers]]\nname = \"dev\"\nmodel = \"gpt-5\"\n",
+    # Nesting past toml's recursion limit is an error, not a stack overflow.
+    "deep-array": BASE_MANIFEST.replace("version = 1\n", "version = 1\njunk = " + "[" * 5000 + "\n"),
+    "deep-inline-table": BASE_MANIFEST.replace("version = 1\n", "version = 1\njunk = " + "{ a = " * 100 + "1" + " }" * 100 + "\n"),
+    "deep-dotted-key": BASE_MANIFEST.replace("version = 1\n", "version = 1\n" + "a." * 100 + "b = 1\n"),
+    # Bytes, not characters: a combining mark after "/" or "-" hides neither.
+    "board-file-combining-parent": BASE_MANIFEST.replace('writer = "fx-lead"', 'writer = "fx-lead"\nfile = "../\\u0301x"'),
+    "board-file-combining-root": BASE_MANIFEST.replace('writer = "fx-lead"', 'writer = "fx-lead"\nfile = "/\\u0301x"'),
+    "model-combining-dash": BASE_MANIFEST.replace('model = "sonnet"', 'model = "-\\u0301-dangerously-skip-permissions"'),
+    "start-message-combining-dash": BASE_MANIFEST.replace("Confirm your role", "-\\u0301Confirm your role"),
+    # A kind written as a table names its variant with an empty table or array, nothing else.
+    "kind-nonempty-table": BASE_MANIFEST.replace("version = 1\n", 'version = 1\nkind = { claude = { model = "x" } }\n'),
+    "kind-nonempty-array": BASE_MANIFEST.replace("version = 1\n", "version = 1\nkind = { claude = [1] }\n"),
+    "kind-scalar-variant": BASE_MANIFEST.replace("version = 1\n", "version = 1\nkind = { claude = 1 }\n"),
 }
 
 TOML_FORMS_MANIFEST = """\
@@ -204,6 +217,8 @@ ACCEPTED = {
     + "[[roles]]\nname = \"fx-lead\"\nprompt = \"Coordinate.\"\n",
     "wiki-memory": BASE_MANIFEST.replace("[workspace]", "[memory]\nmode = \"wiki\"\n\n[workspace]")
     .replace("{{REPO}}", "{{REPO}}, memory {{MEMORY}} ({{MEMORY_SCHEMA}})"),
+    "kind-empty-table": BASE_MANIFEST.replace("version = 1\n", "version = 1\nkind = { claude = {} }\n"),
+    "kind-empty-array": BASE_MANIFEST.replace("version = 1\n", "version = 1\nkind = { claude = [] }\n"),
 }
 
 VALID_BOARD = {
