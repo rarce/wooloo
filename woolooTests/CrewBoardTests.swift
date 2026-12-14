@@ -144,7 +144,7 @@ final class CrewBoardTests: XCTestCase {
         let expected: [(Double, String)] = [
             (0.1, "0.1"), (1, "1.0"), (100000, "100000.0"), (1e15, "1000000000000000.0"), (1e16, "1e+16"), (1e21, "1e+21"),
             (0.00001, "0.00001"), (0.000001, "1e-6"), (1.5e-7, "1.5e-7"), (-0.0, "-0.0"), (123456789.125, "123456789.125"),
-            (5e-324, "5e-324"), (1.7976931348623157e308, "1.7976931348623157e+308"),
+            (Double.leastNonzeroMagnitude, "5e-324"), (1.7976931348623157e308, "1.7976931348623157e+308"),
         ]
         for (value, text) in expected { XCTAssertEqual(CrewJSON.format(value), text, "\(value)") }
     }
@@ -187,8 +187,8 @@ final class CrewBoardTests: XCTestCase {
     // MARK: Frontmatter depth
 
     /// Runs `work` on a thread with the 512 KiB stack `BlockingWork` gives its workers.
-    private func onSmallStack<Value: Sendable>(_ work: @escaping @Sendable () -> Value) -> Value {
-        final class Box: @unchecked Sendable { var value: Value? }
+    private func onSmallStack(_ work: @escaping @Sendable () -> String) -> String {
+        final class Box: @unchecked Sendable { var value = "" }
         let box = Box()
         let done = DispatchSemaphore(value: 0)
         let thread = Thread {
@@ -198,7 +198,7 @@ final class CrewBoardTests: XCTestCase {
         thread.stackSize = 512 * 1024
         thread.start()
         done.wait()
-        return box.value!
+        return box.value
     }
 
     private func frontmatterFailure(_ document: String) -> String {
