@@ -293,18 +293,48 @@ enum CrewClaudeAvailability {
         return path.hasPrefix("/") && stat(path, &status) == 0 && status.st_mode & S_IFMT == S_IFREG && access(path, X_OK) == 0
     }
 
-    /// Role terminals run the user's login shell, so a `claude` that only a profile puts on the PATH is
-    /// reachable there. Asked once, only when the search came up empty; what it prints must be an
-    /// absolute path to an executable file (a profile can print anything, and an alias is no path).
+    /// Role terminals run the user's shell as an interactive login shell, so a `claude` that only a profile
+    /// or `.zshrc` puts on the PATH (nvm, npm setups) is reachable there. Asked once, only when the search
+    /// came up empty, with a timeout (an interactive shell ignores SIGTERM, so one that hangs is stopped by
+    /// the SIGKILL 2 s later).
+    ///
+    /// The shell's own output is thrown away and its answer goes to a file: a profile that leaves a
+    /// background process holding the shell's output would otherwise keep a reader waiting long after the
+    /// shell was stopped, and whatever a profile or a logout script prints could be taken for the answer.
+    /// The file is in a private folder made for the occasion, and its path reaches the shell as
+    /// `$WOOLOO_CLAUDE_ANSWER`, which sh, bash, zsh and fish all expand (fish has no `$1`); the shell makes
+    /// the file itself, so a `noclobber` from its rc file does not apply. It is read after the shell exited
+    /// or was stopped, and what it holds must be an absolute path to an executable file named `claude` (an
+    /// alias is no path). The folder and the file are removed. The shell is not given a process group of its
+    /// own, since that would change the runner every caller shares; a background process a profile starts
+    /// is left running, as it is in a role's terminal.
     @available(*, noasync, message: "Blocks its thread: call it inside BlockingWork")
     static func findThroughShell(environment: [String: String], limits: Limits) -> String? {
-        guard let shell = environment["SHELL"], isExecutableFile(shell),
-              case .output(let text) = run(shell, ["-l", "-c", "command -v claude"], environment: [:],
-                                           timeout: limits.shell, limit: limits.output) else { return nil }
-        // Profiles may print before the command does: its answer is the last line.
-        guard let last = text.split(whereSeparator: \.isNewline).map({ $0.trimmingCharacters(in: .whitespaces) })
-            .last(where: { !$0.isEmpty }), isExecutableFile(last) else { return nil }
-        return last
+        guard let shell = environment["SHELL"], isExecutableFile(shell) else { return nil }
+        var template = Array(((NSTemporaryDirectory() as NSString).appendingPathComponent("wooloo-claude-XXXXXX")).utf8CString)
+        guard mkdtemp(&template) != nil else { return nil }
+        let directory = String(cString: template)
+        let answer = directory + "/answer"
+        defer {
+            unlink(answer)
+            rmdir(directory)
+        }
+        _ = try? WorkspaceFiles.run(
+            "/bin/sh", ["-c", #"cd / || exit 1; exec "$0" "$@" >/dev/null 2>&1"#, shell, "-i", "-l", "-c",
+                        #"command -v claude > "$WOOLOO_CLAUDE_ANSWER""#],
+            environment: ["WOOLOO_CLAUDE_ANSWER": answer],
+            limit: limits.output, timeout: limits.shell, label: "claude-check")
+        // Never through a link, and never more than a path.
+        let descriptor = open(answer, O_RDONLY | O_NOFOLLOW | O_CLOEXEC)
+        guard descriptor >= 0 else { return nil }
+        defer { close(descriptor) }
+        var buffer = [UInt8](repeating: 0, count: 4_096)
+        let count = read(descriptor, &buffer, buffer.count)
+        guard count > 0 else { return nil }
+        let text = String(decoding: buffer[0..<count], as: UTF8.self)
+        guard let line = text.split(whereSeparator: \.isNewline).map({ $0.trimmingCharacters(in: .whitespaces) })
+            .first(where: { !$0.isEmpty }), isExecutableFile(line), (line as NSString).lastPathComponent == "claude" else { return nil }
+        return line
     }
 
     /// The option names a help text lists: `--name`, `-n`, `--effort`, but not `--effort-level` for `--effort`.
@@ -416,8 +446,18 @@ enum CrewClaudeAvailability {
                     self.lock.withLock {
                         // A check requested again since this one began has already replaced it.
                         guard self.generation == generation else { return }
-                        if let result { self.report = result }
                         self.running = nil
+                        guard let result else { return }
+                        // What was known when this probe began may be older than what is known now (a preview
+                        // that looked again). A probe that began with nothing known is taken whole if there is
+                        // still nothing; otherwise only its login counts, and only for the same `claude`.
+                        if var current = self.report {
+                            guard current.path == result.path, result.login != .notChecked else { return }
+                            current.login = result.login
+                            self.report = current
+                        } else {
+                            self.report = result
+                        }
                     }
                 }
                 running = task
@@ -481,7 +521,14 @@ enum CrewClaudeAvailability {
                     warming = true
                     return true
                 }
-                if start { Task { _ = await self.current(login: true, required: required) } }
+                if start {
+                    Task {
+                        _ = await self.current(login: true, required: required)
+                        // Whether or not it brought a login (it may have been dropped, or `claude` may have
+                        // changed meanwhile), the next preview warms again if there is still none.
+                        self.lock.withLock { self.warming = false }
+                    }
+                }
             }
             return result.requiring(required)
         }

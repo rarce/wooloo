@@ -143,37 +143,114 @@ final class CrewClaudeAvailabilityTests: XCTestCase {
 
     // MARK: The login shell
 
-    private func shellPrinting(_ output: String) throws -> String {
+    /// A shell script that is run as `shell -i -l -c <script>`, with the path of the answer file in
+    /// `$WOOLOO_CLAUDE_ANSWER`.
+    private func makeShell(_ body: String) throws -> String {
         let path = sandbox.path("shell-\(UUID().uuidString.prefix(6))")
-        try "#!/bin/sh\n\(output)\n".write(toFile: path, atomically: true, encoding: .utf8)
+        try "#!/bin/sh\n\(body)\n".write(toFile: path, atomically: true, encoding: .utf8)
         try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: path)
         return path
     }
 
+    /// A shell whose profile prints noise on both outputs and whose answer to `command -v claude` is `answer`.
+    private func shellAnswering(_ answer: String) throws -> String {
+        try makeShell("echo 'Welcome back'; echo 'a warning' >&2\nprintf '%s\\n' '\(answer)' > \"$WOOLOO_CLAUDE_ANSWER\"\necho 'Saving history...'")
+    }
+
     func testAClaudeOnlyALoginShellKnowsIsFoundThroughIt() throws {
         let elsewhere = try fake(in: sandbox.path("profile-bin"))
-        // A profile that prints before the command does, and ignores what it is asked.
-        let shell = try shellPrinting("echo 'Welcome back'\necho \"$@\" > '\(sandbox.path("shell-args"))'\necho '\(elsewhere)'")
+        // Noise on both outputs before and after the answer, which goes to the file named in the environment.
+        let shell = try makeShell("echo 'Welcome back'; echo \"$@\" > '\(sandbox.path("shell-args"))'\n"
+                              + "echo \"$WOOLOO_CLAUDE_ANSWER\" > '\(sandbox.path("shell-answer"))'\n"
+                              + "/bin/ls -ld \"$(/usr/bin/dirname \"$WOOLOO_CLAUDE_ANSWER\")\" > '\(sandbox.path("shell-folder"))'\n"
+                              + "printf '%s\\n' '\(elsewhere)' > \"$WOOLOO_CLAUDE_ANSWER\"\necho '/bin/sh'; echo 'logout noise' >&2")
         let report = probe(shell: shell)
         XCTAssertEqual(report.path, elsewhere)
         XCTAssertEqual(report.version, .init(2, 1, 69))
-        XCTAssertEqual(try String(contentsOfFile: sandbox.path("shell-args"), encoding: .utf8), "-l -c command -v claude\n")
+        // An interactive login shell, given the command and nothing else: the answer's place is in the environment.
+        XCTAssertEqual(try String(contentsOfFile: sandbox.path("shell-args"), encoding: .utf8),
+                       "-i -l -c command -v claude > \"$WOOLOO_CLAUDE_ANSWER\"\n")
+        // In a private folder of its own, which is gone with the answer.
+        let answer = try String(contentsOfFile: sandbox.path("shell-answer"), encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines)
+        XCTAssertTrue(answer.hasSuffix("/answer"), answer)
+        let folder = (answer as NSString).deletingLastPathComponent
+        XCTAssertTrue((folder as NSString).lastPathComponent.hasPrefix("wooloo-claude-"), folder)
+        XCTAssertTrue(try String(contentsOfFile: sandbox.path("shell-folder"), encoding: .utf8).hasPrefix("drwx------"))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: answer))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: folder))
+    }
+
+    func testAShellWithNoclobberStillAnswers() throws {
+        let elsewhere = try fake(in: sandbox.path("profile-bin"))
+        // `setopt noclobber` in .zshrc: redirecting onto a file that exists is refused.
+        let shell = try makeShell("set -C\nprintf '%s\\n' '\(elsewhere)' > \"$WOOLOO_CLAUDE_ANSWER\"")
+        XCTAssertEqual(probe(shell: shell).path, elsewhere)
+        // The same shell, run on a file that was made for it, shows what that did.
+        let existing = sandbox.path("existing")
+        FileManager.default.createFile(atPath: existing, contents: Data())
+        let refused = try makeShell("set -C\nprintf 'x\\n' > '\(existing)' 2>/dev/null; echo $? > '\(sandbox.path("noclobber-status"))'")
+        _ = probe(shell: refused)
+        XCTAssertNotEqual(try String(contentsOfFile: sandbox.path("noclobber-status"), encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines), "0",
+                          "Noclobber does refuse an existing file, so the file must not be there before the shell runs")
+    }
+
+    func testTheAnswerIsNotTakenFromALink() throws {
+        let elsewhere = try fake(in: sandbox.path("profile-bin"))
+        let target = sandbox.path("target")
+        try "\(elsewhere)\n".write(toFile: target, atomically: true, encoding: .utf8)
+        // A shell that makes the answer a link to a file that holds a good path.
+        let shell = try makeShell("ln -s '\(target)' \"$WOOLOO_CLAUDE_ANSWER\"")
+        XCTAssertNil(probe(shell: shell).path)
     }
 
     func testTheLoginShellIsOnlyAskedWhenTheSearchCameUpEmptyAndItsAnswerIsChecked() throws {
         let found = try fake()
-        let shell = try shellPrinting("echo called >> '\(sandbox.path("shell-calls"))'\necho /bin/sh")
-        XCTAssertEqual(probe(shell: shell).path, found)
+        let asked = try makeShell("echo called >> '\(sandbox.path("shell-calls"))'\nprintf '/bin/sh\\n' > \"$WOOLOO_CLAUDE_ANSWER\"")
+        XCTAssertEqual(probe(shell: asked).path, found)
         XCTAssertFalse(FileManager.default.fileExists(atPath: sandbox.path("shell-calls")), "Found without it")
         try FileManager.default.removeItem(atPath: found)
+        let other = try fake(in: sandbox.path("elsewhere")).replacingOccurrences(of: "/claude", with: "/other")
+        try FileManager.default.moveItem(atPath: sandbox.path("elsewhere/claude"), toPath: other)
         for (answer, why) in [("claude", "a relative path"), ("alias claude='/x/claude'", "an alias"),
                               ("/does/not/exist/claude", "a missing file"), ("", "nothing"),
-                              ("/private/tmp", "a folder")] {
-            let shell = try shellPrinting("echo '\(answer)'")
-            XCTAssertNil(probe(shell: shell).path, why)
+                              ("/private/tmp", "a folder"), ("/bin/sh", "an executable that is not claude"),
+                              (other, "an executable of another name")] {
+            XCTAssertNil(probe(shell: try shellAnswering(answer)).path, why)
         }
+        // What the shell prints is not its answer.
+        XCTAssertNil(probe(shell: try makeShell("echo '/bin/claude'; echo '/usr/bin/claude' >&2")).path)
         XCTAssertNil(probe(shell: sandbox.path("no-such-shell")).path, "A shell that is not there")
-        XCTAssertNil(probe(shell: try shellPrinting("exec sleep 30")).path, "A shell that hangs ends with its timeout")
+    }
+
+    func testAShellThatHangsEndsWithItsTimeout() throws {
+        let started = Date()
+        XCTAssertNil(probe(shell: try makeShell("exec sleep 30")).path)
+        XCTAssertLessThan(Date().timeIntervalSince(started), 10)
+    }
+
+    func testAProfileThatLeavesABackgroundProcessDoesNotHoldTheCheck() throws {
+        let elsewhere = try fake(in: sandbox.path("profile-bin"))
+        // `(sleep 600) &` in a profile: the sleeper holds on to what the shell was given long after the shell is
+        // gone. The check reads a file instead of waiting for the shell's output to end. On Linux, Foundation's
+        // `Process` itself reports a child's exit only when the sleeper is gone, so there the sleeper is short and
+        // only the answer is checked; the time is checked where the app runs.
+        #if canImport(Darwin)
+        let sleeper = 20
+        #else
+        let sleeper = 2
+        #endif
+        let held = try makeShell("(sleep \(sleeper) &)\nprintf '%s\\n' '\(elsewhere)' > \"$WOOLOO_CLAUDE_ANSWER\"")
+        let started = Date()
+        let report = probe(shell: held)
+        XCTAssertEqual(report.path, elsewhere)
+        #if canImport(Darwin)
+        XCTAssertLessThan(Date().timeIntervalSince(started), 8, "Not held for the sleeper's twenty seconds")
+        #endif
+        // Also when the shell itself does not return in time: what it wrote is still read.
+        let slow = try makeShell("(sleep \(sleeper) &)\nprintf '%s\\n' '\(elsewhere)' > \"$WOOLOO_CLAUDE_ANSWER\"\nexec sleep 30")
+        let begun = Date()
+        XCTAssertEqual(probe(shell: slow).path, elsewhere)
+        XCTAssertLessThan(Date().timeIntervalSince(begun), 10)
     }
 
     // MARK: Versions and flags
@@ -456,5 +533,52 @@ final class CrewClaudeAvailabilityTests: XCTestCase {
         XCTAssertEqual(counter.calls.filter { !$0.login }.count, 2)
         _ = store.forPreview(required: [])
         XCTAssertEqual(counter.calls.filter { !$0.login }.count, 2, "A fresh result is believed")
+    }
+
+    func testALoginFromAnOlderProbeNeverOverwritesFresherFacts() {
+        let counter = Counter()
+        let held = DispatchSemaphore(value: 0)
+        let store = CrewClaudeAvailability.Store(probe: { known, login in
+            counter.note(known != nil, login)
+            if login {
+                // The first login check is of the `claude` at /b, and is slow.
+                if known?.path == "/b" { held.wait(); return self.report(login: .signedIn, path: "/b", version: .init(2, 0, 0)) }
+                return self.report(login: .signedOut, path: known?.path)
+            }
+            switch counter.calls.filter({ !$0.login }).count {
+            case 1: return self.report(path: "/a", version: .init(2, 0, 0), age: 120)
+            case 2: return self.report(path: "/b", version: .init(2, 0, 0), age: 120)
+            default: return self.report(path: "/c", version: .init(2, 1, 80))
+            }
+        })
+        // Looked at again at once, as the first result is old and has a problem: it is /b that is warmed.
+        XCTAssertEqual(store.forPreview(required: []).path, "/b")
+        for _ in 0..<100 where counter.calls.filter(\.login).isEmpty { Thread.sleep(forTimeInterval: 0.02) }
+        // While that check is held, a preview finds /b's problem old and looks again: it is /c now.
+        XCTAssertEqual(store.forPreview(required: []).path, "/c")
+        held.signal()
+        for _ in 0..<150 where store.known?.login == .notChecked { Thread.sleep(forTimeInterval: 0.02) }
+        let known = store.known
+        XCTAssertEqual(known?.path, "/c", "The late result of /b did not replace what was found since")
+        XCTAssertEqual(known?.login, .signedOut, "Its own login was asked for, not /b's")
+        XCTAssertEqual(known?.version, .init(2, 1, 80))
+    }
+
+    func testAWarmUpThatBroughtNoLoginIsTriedAgainByTheNextPreview() {
+        let counter = Counter()
+        let store = CrewClaudeAvailability.Store(probe: { known, login in
+            counter.note(known != nil, login)
+            return self.report(login: .notChecked)
+        })
+        _ = store.forPreview(required: [])
+        for _ in 0..<150 where counter.calls.filter(\.login).count < 3 { Thread.sleep(forTimeInterval: 0.02) }
+        let first = counter.calls.filter(\.login).count
+        XCTAssertGreaterThanOrEqual(first, 3, "The warm-up tried and learned nothing")
+        // The next previews warm it again, once the first warm-up ended.
+        for _ in 0..<150 where counter.calls.filter(\.login).count == first {
+            _ = store.forPreview(required: [])
+            Thread.sleep(forTimeInterval: 0.02)
+        }
+        XCTAssertGreaterThan(counter.calls.filter(\.login).count, first)
     }
 }
