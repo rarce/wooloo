@@ -202,6 +202,12 @@ struct CrewDefaultsPage: View {
                 .font(.system(size: typography.secondary)).foregroundStyle(.secondary)
             profiles
             CrewClaudeSettingsEditor(settings: $draft.defaults, inherited: nil, siblingEditable: siblingEditable)
+            let conflicts = [("Crew defaults", draft.modelConflict(for: nil))]
+                + draft.roles.map { ($0.name, draft.modelConflict(for: $0)) }
+            ForEach(conflicts.compactMap { place, why in why.map { "\(place): \($0)" } }, id: \.self) { text in
+                Label(text, systemImage: "exclamationmark.triangle")
+                    .font(.system(size: typography.secondary)).foregroundStyle(theme.errorText)
+            }
             notices
             Text("Start message").font(.system(size: typography.heading, weight: .semibold))
             Toggle("Send a first message to every role", isOn: Binding(get: { draft.startMessage != nil }, set: {
@@ -266,6 +272,8 @@ struct CrewRoleOptionsPage: View {
     @Binding var role: CrewDraft.Role
     let defaults: CrewClaudeSettings
     let crewStartMessage: String?
+    /// Why the model and fallback model this role gets cannot start; nil when they can.
+    var modelConflict: String?
     let siblingEditable: Bool
     let preview: CrewOptionsPreview?
     let previewProblem: String?
@@ -273,12 +281,11 @@ struct CrewRoleOptionsPage: View {
     @Environment(\.woolooTheme) private var theme
     @Environment(\.woolooTypography) private var typography
 
-    private enum StartMessage: Hashable { case inherit, noMessage, custom }
+    /// Whether Custom is the choice for this role, kept apart from the text so that an emptied message
+    /// stays a message being typed.
+    @State private var custom = false
 
-    private var startMode: StartMessage {
-        guard let message = role.startMessage else { return .inherit }
-        return message.isEmpty ? .noMessage : .custom
-    }
+    private var startMode: CrewOptionsText.StartMode { CrewOptionsText.startMode(role.startMessage, custom: custom) }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
@@ -291,14 +298,14 @@ struct CrewRoleOptionsPage: View {
             Text("Start message").font(.system(size: typography.heading, weight: .semibold))
             Picker("First message", selection: Binding(get: { startMode }, set: { mode in
                 switch mode {
-                case .inherit: role.startMessage = nil
-                case .noMessage: role.startMessage = ""
-                case .custom: role.startMessage = crewStartMessage ?? CrewManifestEditor.defaultStartMessage
+                case .inherit: custom = false; role.startMessage = nil
+                case .noMessage: custom = false; role.startMessage = ""
+                case .custom: custom = true; role.startMessage = crewStartMessage ?? CrewManifestEditor.defaultStartMessage
                 }
             })) {
-                Text(crewStartMessage.map { "Crew’s: \($0)" } ?? "Crew’s (none)").tag(StartMessage.inherit)
-                Text("None").tag(StartMessage.noMessage)
-                Text("Custom").tag(StartMessage.custom)
+                Text(crewStartMessage.map { "Crew’s: \($0)" } ?? "Crew’s (none)").tag(CrewOptionsText.StartMode.inherit)
+                Text("None").tag(CrewOptionsText.StartMode.noMessage)
+                Text("Custom").tag(CrewOptionsText.StartMode.custom)
             }
             .pickerStyle(.menu).frame(maxWidth: 420)
             if startMode == .custom {
@@ -307,6 +314,10 @@ struct CrewRoleOptionsPage: View {
             }
 
             CrewClaudeSettingsEditor(settings: $role.claude, inherited: defaults, siblingEditable: siblingEditable)
+            if let modelConflict {
+                Label(modelConflict, systemImage: "exclamationmark.triangle")
+                    .font(.system(size: typography.secondary)).foregroundStyle(theme.errorText)
+            }
             VStack(alignment: .leading, spacing: 4) {
                 if !role.claude.siblingValues.isEmpty || !defaults.siblingValues.isEmpty {
                     Label(CrewOptionsText.ignoredByHelper, systemImage: "info.circle")
@@ -316,6 +327,7 @@ struct CrewRoleOptionsPage: View {
             .font(.system(size: typography.caption)).foregroundStyle(.secondary)
             CrewOptionsPreviewView(preview: preview, problem: previewProblem, role: role.name)
         }
+        .onAppear { custom = CrewOptionsText.startsCustom(role.startMessage) }
     }
 }
 
@@ -367,7 +379,7 @@ struct CrewOptionsPreviewView: View {
                             .background(theme.fieldBackground, in: RoundedRectangle(cornerRadius: 5))
                     }
                 }
-                Text("The conversation id is chosen at the start; a role in a worktree also gets the project’s checkout once the skill is installed.")
+                Text(CrewOptionsText.previewCaption)
                     .font(.system(size: typography.caption)).foregroundStyle(.secondary)
             } else {
                 Text("Preview unavailable.").foregroundStyle(.secondary)

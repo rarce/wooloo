@@ -21,9 +21,10 @@ struct CrewOptionsPreview: Equatable, Sendable {
     static let sessionPlaceholder = "<conversation-id>"
 
     /// The preview of `draft` over the project's files as they are now.
-    /// `canonical` resolves the `add_dir` entries; tests replace it.
+    /// `canonical` resolves the `add_dir` entries; tests replace it. `skillInstalled` is whether the
+    /// project holds wooloo's skill, which a role in a worktree is given the checkout for.
     static func make(_ draft: CrewDraft, manifest text: String?, sibling: CrewManifestStore.Sibling, root: String,
-                     canonical: (String) -> CrewClaudeOptions.Resolved? = CrewClaudeOptions.canonicalPath) throws -> CrewOptionsPreview {
+                     skillInstalled: Bool = false, canonical: (String) -> CrewClaudeOptions.Resolved? = CrewClaudeOptions.canonicalPath) throws -> CrewOptionsPreview {
         let rendering = try CrewManifestEditor.render(draft, over: text, root: root)
         let manifest = rendering.manifest
         let siblingText = try CrewClaudeOptionsEditor.render(draft, over: sibling, old: rendering.previous, new: manifest)
@@ -43,6 +44,7 @@ struct CrewOptionsPreview: Equatable, Sendable {
         let options = CrewClaudeOptions.make(source, manifest: manifest, canonical: canonical)
         var environment = CrewPlanner.Environment()
         environment.claude = options
+        environment.skillInstalled = skillInstalled
         let roles = manifest.roles.filter { $0.kind == .claude }.map { role -> Role in
             var shown = modelOptions(of: role, in: manifest)
             // A file that sets nothing makes no entry for the role, and the mode is then Claude's own.

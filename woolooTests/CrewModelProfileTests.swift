@@ -100,4 +100,61 @@ final class CrewModelProfileTests: XCTestCase {
         XCTAssertNil(CrewModelCatalog.note(for: "something-else"))
         XCTAssertEqual(CrewModelCatalog.efforts, ["low", "medium", "high", "xhigh", "max"])
     }
+
+    // MARK: A fallback that is the model
+
+    func testAFallbackThatIsTheModelBlocksTheSave() throws {
+        var draft = try draft()
+        XCTAssertNil(draft.saveBlocker)
+        // By hand: the role's own model against the crew's fallback.
+        draft.defaults.fallbackModel = "haiku"
+        draft.roles[1].claude.model = "haiku"
+        XCTAssertNil(draft.modelConflict(for: draft.roles[0]))
+        XCTAssertTrue(draft.modelConflict(for: draft.roles[1])?.contains("the same as the model (haiku)") == true)
+        XCTAssertTrue(draft.saveBlocker?.hasPrefix("dev: the fallback model is the same") == true, draft.saveBlocker ?? "nil")
+        draft.roles[1].claude.model = "sonnet"
+        XCTAssertNil(draft.saveBlocker)
+        // The crew's own pair, and a list of fallbacks.
+        draft.defaults.model = "haiku"
+        XCTAssertTrue(draft.saveBlocker?.hasPrefix("Crew defaults: the fallback model") == true, draft.saveBlocker ?? "nil")
+        draft.defaults.model = "opus"
+        draft.roles[2].claude.fallbackModel = "sonnet, opus"
+        XCTAssertTrue(draft.saveBlocker?.hasPrefix("reviewer: the fallback model") == true, draft.saveBlocker ?? "nil")
+        draft.roles[2].claude.fallbackModel = "sonnet"
+        XCTAssertNil(draft.saveBlocker)
+    }
+
+    func testApplyingAProfileOverARoleThatKeepsItsModelCanLeaveTheConflictAndSaysSo() throws {
+        var draft = try draft()
+        draft.roles[1].claude.model = "haiku"
+        // Balanced makes haiku the crew's fallback; dev keeps its own model.
+        try XCTUnwrap(CrewModelProfile.all.first { $0.id == "balanced" }).apply(to: &draft)
+        XCTAssertEqual(draft.defaults.fallbackModel, "haiku")
+        XCTAssertEqual(draft.roles[1].claude.model, "haiku")
+        XCTAssertNotNil(draft.modelConflict(for: draft.roles[1]))
+        XCTAssertNotNil(draft.saveBlocker, "It is not saved by accident")
+        // Replacing the role's options is the way out, and the profile is then Balanced.
+        try XCTUnwrap(CrewModelProfile.all.first { $0.id == "balanced" }).apply(to: &draft, overwritingRoles: true)
+        XCTAssertNil(draft.saveBlocker)
+        XCTAssertEqual(CrewModelProfile.matching(draft)?.id, "balanced")
+    }
+
+    func testEveryProfileIsFreeOfTheConflictItself() throws {
+        for profile in CrewModelProfile.all {
+            var draft = try draft()
+            profile.apply(to: &draft)
+            XCTAssertNil(draft.saveBlocker, profile.id)
+        }
+    }
+
+    func testClearingACustomStartMessageKeepsItCustom() {
+        typealias Text = CrewOptionsText
+        XCTAssertEqual(Text.startMode(nil, custom: false), .inherit)
+        XCTAssertEqual(Text.startMode("", custom: false), .noMessage, "An explicit None")
+        XCTAssertEqual(Text.startMode("Hi", custom: true), .custom)
+        XCTAssertEqual(Text.startMode("", custom: true), .custom, "Emptied while typing: the field stays")
+        XCTAssertTrue(Text.startsCustom("Hi"))
+        XCTAssertFalse(Text.startsCustom(""))
+        XCTAssertFalse(Text.startsCustom(nil))
+    }
 }

@@ -478,7 +478,9 @@ struct CrewSpaceView: View {
                 if editable && draft.editsFields && rolePage == .options {
                     siblingNotice
                     CrewRoleOptionsPage(role: roleBinding(role), defaults: draft.defaults, crewStartMessage: draft.startMessage,
+                                        modelConflict: draft.modelConflict(for: role),
                                         siblingEditable: siblingEditable, preview: draftPreview, previewProblem: draftPreviewProblem)
+                        .id(role.id)
                 } else {
                     fieldTitle("Instructions")
                     if editable {
