@@ -609,6 +609,17 @@ final class ContentPanelsTests: XCTestCase {
                        ["Manage Crew…", "Crew Board…", "Bring Crew Up…"])
     }
 
+    func testBringCrewUpIsStartCrewUnderTheNativeEngine() {
+        XCTAssertEqual(CrewRosterAction.actions(exists: true, supported: true, engine: .native).map(\.title),
+                       ["Manage Crew…", "Start Crew…", "Crew Board…"])
+        XCTAssertEqual(CrewRosterAction.actions(exists: true, supported: true, engine: .helper).map(\.title),
+                       ["Manage Crew…", "Start Crew…", "Crew Board…", "Bring Crew Up…"])
+        // A crew the built-in engine cannot edit has no Start Crew…, so it keeps the terminal.
+        XCTAssertEqual(CrewRosterAction.actions(exists: true, supported: false, engine: .native).map(\.title),
+                       ["Manage Crew…", "Crew Board…", "Bring Crew Up…"])
+        XCTAssertEqual(CrewRosterAction.actions(exists: false, supported: true, engine: .native).map(\.title), ["Set Up Crew…"])
+    }
+
     // MARK: Behaviour of the sheet
 
     private func makeDraft(_ names: [String]) throws -> CrewDraft {
