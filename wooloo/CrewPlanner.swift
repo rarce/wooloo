@@ -246,6 +246,8 @@ enum CrewPlanner {
         var helperCrew = false
         if let workspace = state.workspace {
             for pane in workspace.panes where pane.helperNamed || pane.agentSession.map(helperStarted) == true {
+                // The id an unlaunched tab was made with names no conversation.
+                if isUnlaunched(pane) { continue }
                 // A recorded agent that is not Claude holds no conversation that gets a name.
                 if let agent = pane.sessionAgent, agent != CrewManifest.Kind.claude.rawValue { continue }
                 if let tab = workspace.tabs.first(where: { same($0.id, pane.tabID) }), isReplaced(tab.label) { continue }
@@ -309,12 +311,23 @@ enum CrewPlanner {
         }
     }
 
+    /// wooloo's own tab of a role that no agent was launched in: `crew.core`, `crew.kind` and the id it was made
+    /// with, and no `crew.agent`. The helper's tab before its launch has neither of the first two labels.
+    static func isUnlaunched(_ pane: CrewPlanState.Pane) -> Bool {
+        pane.hasCore && pane.launchedAgent == nil && pane.agentSession != nil
+            && pane.sessionAgent == CrewManifest.Kind.claude.rawValue
+    }
+
     /// A role's tab that exists with no agent in it.
     private static func stoppedTab(_ manifest: CrewManifest, _ role: CrewManifest.Role, tabs: [CrewPlanState.Tab],
                                    workspace: CrewPlanState.Workspace?, environment e: Environment,
                                    into plan: inout CrewPlan) {
         let tabPanes = (workspace?.panes ?? []).filter { pane in tabs.contains { CrewBoardText.same($0.id, pane.tabID) } }
-        let sessionPane = tabPanes.first { $0.agentSession != nil }
+        // wooloo's own tab that no agent was launched in yet holds the id it was made with, which no
+        // conversation has: a start that stopped after making the tab leaves it so, and that id must not
+        // shadow what was recorded for the role. Any other session label is offered as it always was.
+        let sessionPane = tabPanes.first { $0.agentSession != nil && !isUnlaunched($0) }
+        let unlaunched = sessionPane == nil && role.kind == .claude ? tabPanes.first(where: isUnlaunched) : nil
         // The terminal's record, else the one kept beyond it.
         var recorded: (pane: CrewPlanState.Pane, kind: CrewManifest.Kind, session: String)?
         if let pane = sessionPane {
@@ -336,6 +349,14 @@ enum CrewPlanner {
             warnPromptChanged(manifest, role, session: session, resuming: true, environment: e, into: &plan)
             warnUnbound(role, pane: pane, into: &plan)
             resumeSteps(manifest, e, &plan.steps, role.name, pane: .existing(pane.id), session: session)
+            return
+        }
+        // Nothing was ever started in it, and nothing was recorded: a new conversation in the same tab. What
+        // is recorded for the role, if anything, is resumed above and never replaced.
+        if e.resume, recorded == nil, let pane = unlaunched {
+            plan.verdicts.append((role.name, .new))
+            warnUnbound(role, pane: pane, into: &plan)
+            agentSteps(manifest, e, &plan.steps, role.name, pane: .existing(pane.id))
             return
         }
         plan.verdicts.append((role.name, .noAgent))
