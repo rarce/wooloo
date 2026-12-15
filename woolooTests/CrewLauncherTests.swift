@@ -482,6 +482,31 @@ final class CrewLauncherTests: XCTestCase {
         }
     }
 
+    func testAStartThatStopsOnTheWayInAMixedCrewLeavesTheNewTabHelperNamed() throws {
+        let h = try harness()
+        try adopt(h, roles: ["fx-lead"])
+        let cancellation = ProcessCancellation()
+        h.cancellation = cancellation
+        let lead = try XCTUnwrap(h.address("fx-lead"))
+        // Cancelled when the new dev is labelled for its agent, without the label applied.
+        h.core.update {
+            $0.overrides["terminal.label"] = { params in
+                if params["terminal"] as? String != lead { cancellation.cancel() }
+                return [:]
+            }
+        }
+        XCTAssertThrowsError(try h.start()) { XCTAssertTrue($0 is CancellationError) }
+        h.cancellation = nil
+        h.core.update { $0.overrides["terminal.label"] = nil }
+        let provisional = try XCTUnwrap(h.labels("fx-dev")?["crew.session"])
+        XCTAssertFalse(CrewConversationNames.read(path: h.common + "/" + CrewConversationNames.file).contains(provisional),
+                       "The old prompts must find what this tab becomes")
+        _ = try h.previewAndStart()
+        XCTAssertTrue(h.sent("fx-dev").last?.hasPrefix("claude --resume \(provisional) -n fx-dev-\(provisional) --") == true,
+                      "\(h.sent("fx-dev"))")
+        XCTAssertTrue(try helperTrusts(h, "fx-dev"))
+    }
+
     func testACancellationWhileANameIsBeingNotedEndsTheStart() throws {
         let h = try harness()
         let cancellation = ProcessCancellation()
@@ -968,9 +993,13 @@ final class CrewLauncherTests: XCTestCase {
         let reply = try h.previewAndStart()
         let lead = try XCTUnwrap(h.labels("fx-lead")?["crew.session"])
         XCTAssertTrue(h.sent("fx-lead")[0].hasPrefix("claude --session-id \(lead) -n fx-lead-\(lead) --"), h.sent("fx-lead")[0])
-        XCTAssertEqual(reply.warnings.count, 2)
-        XCTAssertTrue(reply.warnings[0].hasPrefix("could not note the name of fx-lead's conversation ("), reply.warnings[0])
-        XCTAssertTrue(reply.warnings[0].hasSuffix("it is named fx-lead-\(lead)"), reply.warnings[0])
+        // Each role says so twice: for the id its tab starts with, and for its conversation.
+        XCTAssertEqual(reply.warnings.count, 4)
+        XCTAssertTrue(reply.warnings[0].hasPrefix("could not note the name of fx-lead's new tab ("), reply.warnings[0])
+        XCTAssertTrue(reply.warnings[0].hasSuffix("the crew keeps names of that form until all roles are started fresh"), reply.warnings[0])
+        XCTAssertTrue(reply.warnings[2].hasPrefix("could not note the name of fx-lead's conversation ("), reply.warnings[2])
+        XCTAssertTrue(reply.warnings[2].contains("it is named fx-lead-\(lead), and the crew keeps names of that form until all roles are started fresh"),
+                      reply.warnings[2])
         XCTAssertTrue(try helperTrusts(h, "fx-lead"))
     }
 

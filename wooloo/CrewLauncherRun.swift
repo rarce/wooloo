@@ -162,11 +162,16 @@ extension CrewLauncher {
         /// Space, started through `env` so that the role's `wooloo-crew` finds this core.
         private func createTerminal(in workspace: String, label: String, cwd: String) throws -> String {
             let instance = tools.hex(8)
-            // The id the tab holds until its agent starts is wooloo's own: noted before the tab has it, so
-            // that a start that stops here leaves a tab the next one resumes under the role's name. A
-            // failure to note it only means the helper's name, which the agent's own start warns of.
+            // The id the tab holds until its agent starts is wooloo's own when the role's conversation will
+            // be: noted before the tab has it, so that a start that stops here leaves a tab the next one
+            // resumes under the role's name. In a crew with helper-named conversations it is left alone, and
+            // the next start resumes it under the helper's name, which the old prompts find.
             let provisional = tools.uuid()
-            _ = try note(provisional)
+            if readable.contains(label), let error = try note(provisional) {
+                warnings.append("could not note the name of \(label)'s new tab (\(Self.describe(error))); if this start stops "
+                    + "before \(label) is up, its conversation is named \(label)-<uuid>, and the crew keeps names of that form "
+                    + "until all roles are started fresh")
+            }
             let labels = [
                 "herdr.space": workspace, "herdr.tab": "\(workspace)-\(tools.hex(4))", "crew.core": instance,
                 "crew.project": crew, CoreStructure.spaceLabel: space,
@@ -273,7 +278,7 @@ extension CrewLauncher {
             guard readable.contains(name) else { return CrewConversationNames.name(role: name, conversation: conversation, readable: false) }
             if let error = try note(conversation) {
                 warnings.append("could not note the name of \(name)'s conversation (\(Self.describe(error))); "
-                    + "it is named \(name)-\(conversation)")
+                    + "it is named \(name)-\(conversation), and the crew keeps names of that form until all roles are started fresh")
                 return CrewConversationNames.name(role: name, conversation: conversation, readable: false)
             }
             return CrewConversationNames.name(role: name, conversation: conversation, readable: true)
