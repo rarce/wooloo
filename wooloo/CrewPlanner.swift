@@ -26,6 +26,10 @@ enum CrewPlanner {
         var promptDigests: [String: String] = [:]
         /// The user chose a new conversation for every role over resuming the recorded ones.
         var fresh = false
+        /// The roles whose recorded conversation the user chose not to resume, one by one.
+        var freshRoles: Set<String> = []
+        /// Whether `role` starts a new conversation over the recorded one.
+        func startsFresh(_ role: String) -> Bool { fresh || freshRoles.contains { CrewBoardText.same($0, role) } }
         var statusExists = false
         /// The current content of `.herdr/status.schema.json`, when there is one.
         var currentSchema: String?
@@ -195,7 +199,7 @@ enum CrewPlanner {
                 continue
             }
             // A crew whose tabs are gone resumes each role's recorded conversation in a new tab.
-            if let recorded = e.recorded[role.name], e.resume, !e.fresh, recorded.kind == role.kind {
+            if let recorded = e.recorded[role.name], e.resume, !e.startsFresh(role.name), recorded.kind == role.kind {
                 plan.verdicts.append((role.name, .resume(recorded.session)))
                 warnPromptChanged(manifest, role, session: recorded.session, resuming: true, environment: e, into: &plan)
                 resumed[role.name] = recorded.session
@@ -338,7 +342,7 @@ enum CrewPlanner {
         } else if let pane = tabPanes.first, let record = e.recorded[role.name] {
             recorded = (pane, record.kind, record.session)
         }
-        if e.resume, e.fresh, let (pane, _, _) = recorded {
+        if e.resume, e.startsFresh(role.name), let (pane, _, _) = recorded {
             plan.verdicts.append((role.name, .new))
             warnUnbound(role, pane: pane, into: &plan)
             agentSteps(manifest, e, &plan.steps, role.name, pane: .existing(pane.id))

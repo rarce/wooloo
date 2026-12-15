@@ -54,13 +54,15 @@ final class CrewLauncherTests: XCTestCase {
         }
         func runs() -> [FakeCore.Call] { core.callsTo("terminal.run") }
 
-        func plan(fresh: Bool = false, appSpace: String? = nil) throws -> CrewReply {
-            try CrewPlanner.planReply(root: root, appSpace: appSpace, fresh: fresh, on: connection, host: tools.host)
+        func plan(fresh: Bool = false, freshRoles: Set<String> = [], appSpace: String? = nil) throws -> CrewReply {
+            try CrewPlanner.planReply(root: root, appSpace: appSpace, fresh: fresh, freshRoles: freshRoles,
+                                      on: connection, host: tools.host)
         }
 
-        func start(preview: String? = nil, acceptedOptions: String? = nil, appSpace: String? = nil) throws -> CrewReply {
+        func start(preview: String? = nil, acceptedOptions: String? = nil, freshRoles: Set<String> = [],
+                   appSpace: String? = nil) throws -> CrewReply {
             try CrewLauncher.start(root: root, space: "space-1", appSpace: appSpace, preview: preview, revision: nil,
-                                   acceptedOptions: acceptedOptions, on: connection,
+                                   acceptedOptions: acceptedOptions, freshRoles: freshRoles, on: connection,
                                    hc: "/usr/local/bin/hc", session: "crew-test", crewCLI: cli, runtimeRoot: runtime,
                                    cancellation: cancellation, tools: tools)
         }
@@ -1137,6 +1139,73 @@ final class CrewLauncherTests: XCTestCase {
         XCTAssertThrowsError(try h.start(preview: before.preview), "A start confirmed from the old plan is refused")
     }
 
+    // MARK: A new conversation for one role
+
+    func testANewConversationForOneRoleLeavesTheOthersResuming() throws {
+        let h = try harness()
+        _ = try h.previewAndStart()
+        let dev = try XCTUnwrap(h.labels("fx-dev")?["crew.session"])
+        gone(h)
+        try editLeadPrompt(h, to: "You are {{NAME}}, the lead, now in charge of {{REPO}}.")
+        let plan = try h.plan(freshRoles: ["fx-lead"])
+        XCTAssertEqual(plan.actions.map(\.action), ["create", "resume"])
+        XCTAssertEqual(promptWarnings(plan), [], "A new conversation takes the prompt of now")
+        // The plan the sheet confirmed is a different one from the plain plan: its token says so.
+        XCTAssertNotEqual(plan.preview, try h.plan().preview)
+        XCTAssertThrowsError(try h.start(preview: plan.preview), "Started without the choice that made the plan")
+        XCTAssertThrowsError(try h.start(preview: plan.preview, freshRoles: ["fx-dev"]), "Started with another choice")
+        _ = try h.start(preview: plan.preview, freshRoles: ["fx-lead"])
+        let lead = try XCTUnwrap(h.labels("fx-lead")?["crew.session"])
+        XCTAssertTrue(h.sent("fx-lead")[0].hasPrefix("claude --session-id \(lead) -n fx-lead "), h.sent("fx-lead")[0])
+        XCTAssertTrue(h.sent("fx-dev")[0].hasPrefix("claude --resume \(dev) "), h.sent("fx-dev")[0])
+        // The new conversation is the one recorded: closing the tab resumes it.
+        XCTAssertEqual(CrewPlanSessions.read(path: h.common + "/" + CrewPlanSessions.file)["fx-lead"]?.session, lead)
+        gone(h)
+        XCTAssertEqual(try h.plan().actions.map(\.action), ["resume", "resume"])
+        XCTAssertEqual(promptWarnings(try h.plan()), [], "It was started with the prompt of now")
+    }
+
+    func testARunningRoleHasNoNewConversationToChoose() throws {
+        let h = try harness()
+        _ = try h.previewAndStart()
+        let plan = try h.plan(freshRoles: ["fx-lead"])
+        XCTAssertEqual(plan.actions.map(\.action), ["running", "running"])
+        XCTAssertEqual(plan.preview, try h.plan().preview, "Nothing to change, nothing in the token")
+    }
+
+    func testANewConversationForARoleInAnIdleTabStartsInThatTabNamedAsTheHelpersAre() throws {
+        let h = try harness()
+        try adopt(h, stopped: ["fx-lead", "fx-dev"])
+        let plan = try h.plan(freshRoles: ["fx-lead"])
+        XCTAssertEqual(plan.actions.map(\.action), ["new", "resume"])
+        let reply = try h.start(preview: plan.preview, freshRoles: ["fx-lead"])
+        XCTAssertEqual(reply.warnings, [])
+        let lead = try XCTUnwrap(h.labels("fx-lead")?["crew.session"])
+        XCTAssertNotEqual(lead, leadSession)
+        // In a crew the helper started, a new conversation is named as the helper names it, so that the other
+        // roles' old prompts, which cite that name, still reach it; and it is not noted as wooloo's.
+        XCTAssertTrue(h.sent("fx-lead")[0].hasPrefix("claude --session-id \(lead) -n fx-lead-\(lead) --append-system-prompt-file "),
+                      h.sent("fx-lead")[0])
+        XCTAssertTrue(h.sent("fx-dev")[0].hasPrefix("claude --resume \(devSession) -n fx-dev-\(devSession) --"), h.sent("fx-dev")[0])
+        XCTAssertTrue(try helperTrusts(h, "fx-lead"))
+        XCTAssertFalse(CrewConversationNames.read(path: h.common + "/" + CrewConversationNames.file).contains(lead))
+        XCTAssertEqual(h.terminals().count, 2, "In the terminal it had")
+    }
+
+    func testANewConversationInANativeCrewIsNotedAndNamedLikeAnyNewOne() throws {
+        let h = try harness()
+        _ = try h.previewAndStart()
+        let before = try XCTUnwrap(h.labels("fx-lead")?["crew.session"])
+        gone(h)
+        let plan = try h.plan(freshRoles: ["fx-lead"])
+        _ = try h.start(preview: plan.preview, freshRoles: ["fx-lead"])
+        let lead = try XCTUnwrap(h.labels("fx-lead")?["crew.session"])
+        XCTAssertNotEqual(lead, before)
+        XCTAssertTrue(h.sent("fx-lead")[0].hasPrefix("claude --session-id \(lead) -n fx-lead "), h.sent("fx-lead")[0])
+        let noted = CrewConversationNames.read(path: h.common + "/" + CrewConversationNames.file)
+        XCTAssertTrue(noted.contains(lead), "wooloo started it, so its name is readable")
+    }
+
     func testANewConversationHasTheNewPromptAndStopsTheWarning() throws {
         let h = try harness()
         _ = try h.previewAndStart()
@@ -1145,7 +1214,7 @@ final class CrewLauncherTests: XCTestCase {
         let fresh = try h.plan(fresh: true)
         XCTAssertEqual(fresh.actions.map(\.action), ["create", "create"])
         XCTAssertEqual(promptWarnings(fresh), [], "A new conversation takes the prompt of now")
-        // The launcher does not take a fresh start yet: forgetting the recorded conversations gives the same one.
+        // Forgetting the recorded conversations gives the same plan as asking for a new one.
         for role in ["fx-lead", "fx-dev"] { try CrewPlanSessions.forget(commonDirectory: h.common, name: role) }
         let anew = try h.plan()
         XCTAssertEqual(anew.actions.map(\.action), ["create", "create"])
