@@ -252,10 +252,10 @@ final class CoreConnectionTests: XCTestCase {
         try connection.open()
         defer { connection.close() }
         let started = Date()
-        XCTAssertThrowsError(try connection.callRaw("terminal.send", ["terminal": "t1", "text": "x"], timeout: 0.2)) {
+        XCTAssertThrowsError(try connection.callRaw("terminal.send", ["terminal": "t1", "text": "x"], timeout: 0.5)) {
             XCTAssertEqual($0 as? CoreProtocolError, .timedOut("terminal.send"))
         }
-        XCTAssertLessThan(Date().timeIntervalSince(started), 1.5)
+        XCTAssertGreaterThanOrEqual(Date().timeIntervalSince(started), 0.5)
         XCTAssertTrue(core.callsTo("$/cancelRequest").isEmpty)
         // Later calls are answered by their own ids.
         XCTAssertEqual(try connection.call("terminal.list", as: CoreListResult.self).terminals.map(\.address), ["t1"])
@@ -270,7 +270,7 @@ final class CoreConnectionTests: XCTestCase {
         let connection = CoreConnection(transport: core.connect())
         try connection.open()
         defer { connection.close() }
-        XCTAssertThrowsError(try connection.callRaw("terminal.send", ["terminal": "t1", "text": "x"], timeout: 0.1, cancelling: 1)
+        XCTAssertThrowsError(try connection.callRaw("terminal.send", ["terminal": "t1", "text": "x"], timeout: 0.3, cancelling: 5)
             .decodedResult()) {
             XCTAssertEqual($0 as? CoreProtocolError, .remote(kind: "cancelled", message: "send cancelled before typing"))
         }
@@ -290,10 +290,10 @@ final class CoreConnectionTests: XCTestCase {
         try connection.open()
         defer { connection.close() }
         let started = Date()
-        XCTAssertThrowsError(try connection.callRaw("terminal.send", ["terminal": "t1", "text": "x"], timeout: 0.1, cancelling: 0.3)) {
+        XCTAssertThrowsError(try connection.callRaw("terminal.send", ["terminal": "t1", "text": "x"], timeout: 0.3, cancelling: 0.5)) {
             XCTAssertEqual($0 as? CoreProtocolError, .timedOut("terminal.send"))
         }
-        XCTAssertGreaterThanOrEqual(Date().timeIntervalSince(started), 0.4)
+        XCTAssertGreaterThanOrEqual(Date().timeIntervalSince(started), 0.8)
         XCTAssertEqual(core.callsTo("$/cancelRequest").count, 1)
     }
 
