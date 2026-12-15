@@ -63,6 +63,8 @@ struct CrewSpaceView: View {
     var startBusy = false
     /// Shows the window's Connections, for a Space that is not connected.
     var showConnections: () -> Void = {}
+    /// What the built-in engine's setup assistant reads and writes; tests replace it.
+    var setupServices: CrewSetupServices = .live
 
     @Environment(\.dismiss) private var dismiss
     @State private var manifest: CrewReply?
@@ -146,6 +148,10 @@ struct CrewSpaceView: View {
                             }
                             if preview.steps?.isEmpty == false { groupHeading("Checkout steps") }
                             ForEach(preview.steps ?? [], id: \.self) { Text($0).font(.system(size: typography.caption)).textSelection(.enabled) }
+                            if preview.steps?.isEmpty == false {
+                                Label(CrewSetupWords.trustNote, systemImage: "lock.shield")
+                                    .font(.system(size: typography.secondary)).foregroundStyle(.secondary)
+                            }
                             if !preview.warnings.isEmpty { groupHeading("Warnings") }
                             ForEach(preview.warnings, id: \.self) { Text($0).foregroundStyle(theme.warningText) }
                             if let claude = preview.claude { claudeOptions(claude) }
@@ -158,11 +164,20 @@ struct CrewSpaceView: View {
                             }
                         }.padding().frame(maxWidth: .infinity, alignment: .leading)
                     }
+                } else if manifest.exists == false && !manualSetup && bringUpRoute == .nativeAssistant && connected {
+                    CrewSetupAssistantView(root: manifest.root, services: setupServices,
+                                           created: { created($0, preview: $1) },
+                                           appeared: { Task { @MainActor in await run(.inspect) } }, defineManually: { manualSetup = true })
                 } else if manifest.exists == false && !manualSetup {
                     VStack(alignment: .leading, spacing: 12) {
                         Label("Configure and start a crew", systemImage: "person.3")
                             .font(.system(size: typography.heading, weight: .semibold))
-                        Text("Choose a workflow in the Herdr Crew setup assistant. Review the roles, agent and checkout settings before saving and starting sessions.")
+                        if bringUpRoute == .nativeAssistant {
+                            // The native assistant is on this page when the Space is connected.
+                            Text("Reconnect to this Space to set up a crew here: choose a workflow, review the roles and checkout settings, then create it. Or define the roles by hand.")
+                        } else {
+                            Text("Choose a workflow in the Herdr Crew setup assistant. Review the roles, agent and checkout settings before saving and starting sessions.")
+                        }
                         // Information, not a choice: the assistant itself asks which one.
                         Text("The assistant offers:").foregroundStyle(.secondary)
                         VStack(alignment: .leading, spacing: 3) {
@@ -328,7 +343,8 @@ struct CrewSpaceView: View {
                     }
                 }
                 // With the built-in engine Start Crew… is the way up, with its plan and confirmations.
-                if connected, let manifest, !dirty, preview == nil, manifest.exists == true || !manualSetup, bringUpRoute != .nativePlan {
+                if connected, let manifest, !dirty, preview == nil, manifest.exists == true || !manualSetup,
+                   bringUpRoute == .helperTerminal || bringUpRoute == .setupAssistant {
                     let nativeStart = editable && manifest.exists == true
                     Button(manifest.exists == true ? "Bring Up in Terminal…" : "Open Setup Assistant…") {
                         Task { await openUp() }
@@ -363,6 +379,8 @@ struct CrewSpaceView: View {
                 switch bringUpRoute {
                 case .nativePlan: await run(.plan)
                 case .helperTerminal, .setupAssistant: if bringUpRefusal == nil { await openUp() }
+                // The assistant is the sheet's own page: it is already there.
+                case .nativeAssistant: break
                 }
             }
         }
@@ -676,6 +694,17 @@ struct CrewSpaceView: View {
     private func move(_ delta: Int) {
         guard let i = roleIndex, draft?.roles.indices.contains(i + delta) == true else { return }
         draft?.roles.swapAt(i, i + delta)
+    }
+
+    /// The crew exists: read it again, and go on to its plan when asked. What the assistant could not do
+    /// beside creating it (the `.gitignore`) is said after, since reading clears the message.
+    private func created(_ result: CrewSetupWriter.Created, preview wantsPlan: Bool) {
+        Task { @MainActor in
+            await run(.inspect)
+            if wantsPlan, manifest?.exists == true, manifest?.supported == true { await run(.plan) }
+            let note = CrewSetupWords.outcome(of: result, after: message.map { ($0.text, $0.isError) })
+            message = CrewMessage(text: note.text, isError: note.isError)
+        }
     }
 
     @MainActor private func openUp() async {
