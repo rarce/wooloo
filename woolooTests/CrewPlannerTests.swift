@@ -249,6 +249,26 @@ final class CrewPlannerTests: XCTestCase {
         XCTAssertTrue(result.warnings.contains { $0.contains("its recorded gemini session") })
     }
 
+    func testATabNoAgentWasLaunchedInHoldsNoConversation() throws {
+        let (_, crew, text, manifest) = try base()
+        // wooloo's own tab, made by a start that stopped: its core, its kind and the id it was made with.
+        var bare = terminal("t1", tab: "fx-dev", kind: "claude", session: "made-with", crew: crew)
+        bare.labels["crew.core"] = "abcd1234abcd1234"
+        var environment = CrewPlanner.Environment()
+        environment.recorded = ["fx-dev": .init(kind: .claude, session: dev)]
+        // What is recorded for the role is resumed, in that tab, and the id the tab was made with is not.
+        let resumed = try preview(manifest, text: text, [bare], environment: environment)
+        XCTAssertEqual(resumed.plan.verdicts.last?.verdict.text, "resume (session \(dev))")
+        XCTAssertFalse(resumed.plan.steps.contains { "\($0)".contains("made-with") })
+        // With nothing recorded, a new conversation starts in the tab.
+        let fresh = try preview(manifest, text: text, [bare])
+        XCTAssertEqual(fresh.actions.last?.action, "new")
+        // Without `crew.core` the label is the helper's or older, and its session is offered as before.
+        var older = bare
+        older.labels["crew.core"] = nil
+        XCTAssertEqual(try preview(manifest, text: text, [older]).plan.verdicts.last?.verdict.text, "resume (session made-with)")
+    }
+
     func testWarningsAndStepsOfWorktreesSchemaAndBoard() throws {
         let root = try makeRoot()
         let text = try XCTUnwrap(manifests()["worktrees"])

@@ -459,7 +459,7 @@ final class CrewLauncherTests: XCTestCase {
 
     func testAStartThatStopsOnTheWayLeavesNothingThatLooksLikeTheHelpers() throws {
         // Cancelled when the second terminal is labelled for its agent (a), and when the first is, with both
-        // tabs made and holding the id the tab starts with (b): the next start resumes under the role's name.
+        // tabs made and holding the id the tab starts with (b): the next start names its conversation after the role.
         for (label, address) in [("the second agent", "t2"), ("the first agent", "t1")] {
             let h = try harness()
             let cancellation = ProcessCancellation()
@@ -473,8 +473,9 @@ final class CrewLauncherTests: XCTestCase {
             XCTAssertThrowsError(try h.start(), label) { XCTAssertTrue($0 is CancellationError) }
             h.cancellation = nil
             h.core.update { $0.overrides["terminal.label"] = nil }
+            // The id a tab is made with names no conversation, so it is not noted as one wooloo names.
             let names = CrewConversationNames.read(path: h.common + "/" + CrewConversationNames.file)
-            for tab in h.terminals() { XCTAssertTrue(names.contains(try XCTUnwrap(tab.labels["crew.session"])), "\(label): \(tab.labels)") }
+            for tab in h.terminals() { XCTAssertFalse(names.contains(try XCTUnwrap(tab.labels["crew.session"])), "\(label): \(tab.labels)") }
             _ = try h.previewAndStart()
             for role in ["fx-lead", "fx-dev"] {
                 let lines = h.sent(role).filter { $0.hasPrefix("claude ") }
@@ -1061,10 +1062,9 @@ final class CrewLauncherTests: XCTestCase {
         let lead = try XCTUnwrap(h.labels("fx-lead")?["crew.session"])
         let dev = try XCTUnwrap(h.labels("fx-dev")?["crew.session"])
         XCTAssertTrue(h.sent("fx-lead")[0].hasPrefix("claude --session-id \(lead) -n fx-lead --"), h.sent("fx-lead")[0])
-        // The ids the tabs held before their agents are noted too (they are no conversation of the helper's).
+        // Only the conversations are noted: the ids the tabs held before their agents are no conversation.
         let noted = CrewConversationNames.read(path: h.common + "/" + CrewConversationNames.file)
-        XCTAssertEqual(noted.count, 4)
-        XCTAssertEqual(Array(noted.suffix(2)), [lead, dev])
+        XCTAssertEqual(noted, [lead, dev])
 
         gone(h)
         _ = try h.previewAndStart()
@@ -1254,14 +1254,11 @@ final class CrewLauncherTests: XCTestCase {
         let reply = try h.previewAndStart()
         let lead = try XCTUnwrap(h.labels("fx-lead")?["crew.session"])
         XCTAssertTrue(h.sent("fx-lead")[0].hasPrefix("claude --session-id \(lead) -n fx-lead-\(lead) --"), h.sent("fx-lead")[0])
-        // Each role says so twice: for the id its tab starts with, and for its conversation; then that the prompt
-        // of its conversation was not noted either.
-        XCTAssertEqual(reply.warnings.count, 6)
-        XCTAssertTrue(reply.warnings[0].hasPrefix("could not note the name of fx-lead's new tab ("), reply.warnings[0])
-        XCTAssertTrue(reply.warnings[0].hasSuffix("the crew keeps names of that form until all roles are started fresh"), reply.warnings[0])
-        XCTAssertTrue(reply.warnings[2].hasPrefix("could not note the name of fx-lead's conversation ("), reply.warnings[2])
-        XCTAssertTrue(reply.warnings[2].contains("it is named fx-lead-\(lead), and the crew keeps names of that form until all roles are started fresh"),
-                      reply.warnings[2])
+        // Each role says so for its conversation, then that the prompt of its conversation was not noted either.
+        XCTAssertEqual(reply.warnings.count, 4)
+        XCTAssertTrue(reply.warnings[0].hasPrefix("could not note the name of fx-lead's conversation ("), reply.warnings[0])
+        XCTAssertTrue(reply.warnings[0].contains("it is named fx-lead-\(lead), and the crew keeps names of that form until all roles are started fresh"),
+                      reply.warnings[0])
         XCTAssertTrue(try helperTrusts(h, "fx-lead"))
     }
 

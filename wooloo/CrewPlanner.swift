@@ -246,6 +246,8 @@ enum CrewPlanner {
         var helperCrew = false
         if let workspace = state.workspace {
             for pane in workspace.panes where pane.helperNamed || pane.agentSession.map(helperStarted) == true {
+                // The id an unlaunched tab was made with names no conversation.
+                if isUnlaunched(pane) { continue }
                 // A recorded agent that is not Claude holds no conversation that gets a name.
                 if let agent = pane.sessionAgent, agent != CrewManifest.Kind.claude.rawValue { continue }
                 if let tab = workspace.tabs.first(where: { same($0.id, pane.tabID) }), isReplaced(tab.label) { continue }
@@ -309,19 +311,23 @@ enum CrewPlanner {
         }
     }
 
+    /// wooloo's own tab of a role that no agent was launched in: `crew.core`, `crew.kind` and the id it was made
+    /// with, and no `crew.agent`. The helper's tab before its launch has neither of the first two labels.
+    static func isUnlaunched(_ pane: CrewPlanState.Pane) -> Bool {
+        pane.hasCore && pane.launchedAgent == nil && pane.agentSession != nil
+            && pane.sessionAgent == CrewManifest.Kind.claude.rawValue
+    }
+
     /// A role's tab that exists with no agent in it.
     private static func stoppedTab(_ manifest: CrewManifest, _ role: CrewManifest.Role, tabs: [CrewPlanState.Tab],
                                    workspace: CrewPlanState.Workspace?, environment e: Environment,
                                    into plan: inout CrewPlan) {
         let tabPanes = (workspace?.panes ?? []).filter { pane in tabs.contains { CrewBoardText.same($0.id, pane.tabID) } }
-        // Only a tab an agent was launched in (`crew.agent`) holds a conversation. One that is not launched
-        // yet holds the id it was made with, which no conversation has: a start that stopped after making
-        // the tab leaves it so, and that id must not shadow what was recorded for the role.
-        let sessionPane = tabPanes.first { $0.launchedAgent != nil && $0.agentSession != nil }
-        // wooloo's own tab says `crew.kind` from the start; the helper's, before its agent, has neither label.
-        let unlaunched = sessionPane == nil ? tabPanes.first {
-            $0.launchedAgent == nil && $0.agentSession != nil && $0.sessionAgent == CrewManifest.Kind.claude.rawValue
-        } : nil
+        // wooloo's own tab that no agent was launched in yet holds the id it was made with, which no
+        // conversation has: a start that stopped after making the tab leaves it so, and that id must not
+        // shadow what was recorded for the role. Any other session label is offered as it always was.
+        let sessionPane = tabPanes.first { $0.agentSession != nil && !isUnlaunched($0) }
+        let unlaunched = sessionPane == nil && role.kind == .claude ? tabPanes.first(where: isUnlaunched) : nil
         // The terminal's record, else the one kept beyond it.
         var recorded: (pane: CrewPlanState.Pane, kind: CrewManifest.Kind, session: String)?
         if let pane = sessionPane {
