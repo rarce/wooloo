@@ -33,7 +33,7 @@ final class CrewClaudeAcceptanceTests: XCTestCase {
         guard case .success(let manifest) = CrewManifest.parse(text: manifestText, root: "/repo") else { throw XCTSkip("manifest") }
         let parsed = CrewClaudeOptions.parse(text, roleNames: ["fx-lead"])
         XCTAssertEqual(parsed.problems, [])
-        return CrewClaudeOptions.make(parsed.source, manifest: manifest, canonical: { CrewClaudeOptions.lexicalPath($0) })
+        return CrewClaudeOptions.make(parsed.source, manifest: manifest, canonical: { .init(path: CrewClaudeOptions.lexicalPath($0), complete: true) })
     }
 
     private let sensitive = "[claude]\npermission_mode = \"acceptEdits\""

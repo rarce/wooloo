@@ -45,7 +45,8 @@ final class CrewClaudeOptionsTests: XCTestCase {
         }
     }
 
-    private let same: (String) -> String? = { CrewClaudeOptions.lexicalPath($0) }
+    /// Paths taken as written, all of them there.
+    private let same: (String) -> CrewClaudeOptions.Resolved? = { .init(path: CrewClaudeOptions.lexicalPath($0), complete: true) }
 
     /// The options `text` gives the roles of the test manifest, paths taken as written.
     private func options(_ text: String, root: String = "/repo") throws -> CrewClaudeOptions {
@@ -102,7 +103,7 @@ final class CrewClaudeOptionsTests: XCTestCase {
         // Without a mode anywhere, the default is shown but not passed.
         let mode = try option(made, "fx-dev", .permissionMode)
         XCTAssertEqual(mode.origin, .claudeDefault)
-        XCTAssertEqual(mode.values, ["manual"])
+        XCTAssertEqual(mode.values, ["default (no flag)"])
         XCTAssertFalse(made.arguments(role: "fx-dev").contains("--permission-mode"))
     }
 
@@ -131,13 +132,33 @@ final class CrewClaudeOptionsTests: XCTestCase {
     // MARK: Classification
 
     func testOnlyAcceptEditsAndAutoRelaxTheModeAndEachSaysWhy() throws {
-        for (mode, sensitive) in [("manual", false), ("acceptEdits", true), ("auto", true), ("plan", false), ("dontAsk", false)] {
+        for (mode, sensitive) in [("default", false), ("manual", false), ("acceptEdits", true), ("auto", true), ("plan", false), ("dontAsk", false)] {
             let made = try options("[claude]\npermission_mode = \"\(mode)\"")
             let found = try option(made, "fx-lead", .permissionMode)
             XCTAssertEqual(found.sensitive != nil, sensitive, mode)
             XCTAssertEqual(made.hasSensitive, sensitive, mode)
             if sensitive { XCTAssertFalse(found.sensitive?.isEmpty ?? true) }
         }
+    }
+
+    func testDefaultAndManualAreClaudesDefaultModeAndPassNoFlag() throws {
+        for spelling in ["default", "manual"] {
+            let made = try options("[claude]\npermission_mode = \"\(spelling)\"")
+            let mode = try option(made, "fx-lead", .permissionMode)
+            XCTAssertEqual(mode.values, ["default (no flag)"], spelling)
+            XCTAssertEqual(mode.origin, .project)
+            XCTAssertNil(mode.sensitive)
+            XCTAssertEqual(made.arguments(role: "fx-lead"), [], spelling)
+            XCTAssertNotNil(made.fingerprint, "It is still something the file sets")
+        }
+        XCTAssertEqual(try options("[claude]\npermission_mode = \"default\"").fingerprint,
+                       try options("[claude]\npermission_mode = \"manual\"").fingerprint, "The same start")
+        // A role that goes back to the default over a project that relaxes it is not relaxed.
+        let made = try options("[claude]\npermission_mode = \"acceptEdits\"\n[roles.fx-dev]\npermission_mode = \"manual\"")
+        XCTAssertNotNil(try option(made, "fx-lead", .permissionMode).sensitive)
+        XCTAssertNil(try option(made, "fx-dev", .permissionMode).sensitive)
+        XCTAssertEqual(made.arguments(role: "fx-dev"), [])
+        XCTAssertEqual(made.arguments(role: "fx-lead"), ["--permission-mode", "acceptEdits"])
     }
 
     func testAllowedToolsAreSensitiveAndTheRestrictingOptionsAreNot() throws {
@@ -182,6 +203,41 @@ final class CrewClaudeOptionsTests: XCTestCase {
         XCTAssertNotNil(try option(made, "fx-lead", .addDir).sensitive)
     }
 
+    func testADirectoryWithAPartThatIsNotThereYetIsSensitiveWhereverItPoints() throws {
+        // The worktree of a role is made by the start, so its add_dir cannot be looked at yet.
+        let missing = CrewClaudeOptions.Resolved(path: "/repo/.worktrees/fx-dev/escape", complete: false)
+        let parsed = CrewClaudeOptions.parse("[roles.fx-dev]\nadd_dir = [\"escape\", \"/repo/docs\"]", roleNames: ["fx-dev"])
+        let made = CrewClaudeOptions.make(parsed.source, manifest: try crew(), canonical: { path in
+            path.hasSuffix("escape") ? missing : .init(path: path, complete: true)
+        })
+        let found = try option(made, "fx-dev", .addDir)
+        XCTAssertEqual(found.sensitive, "/repo/.worktrees/fx-dev/escape does not exist yet; where it points is checked at start")
+        XCTAssertEqual(found.values, ["/repo/.worktrees/fx-dev/escape", "/repo/docs"])
+        XCTAssertTrue(try XCTUnwrap(made.summary).needsConfirmation)
+        // Outside and missing say both.
+        let both = CrewClaudeOptions.make(parsed.source, manifest: try crew(), canonical: { path in
+            path.hasSuffix("escape") ? .init(path: "/elsewhere/escape", complete: false) : .init(path: path, complete: true)
+        })
+        XCTAssertTrue(try XCTUnwrap(try option(both, "fx-dev", .addDir).sensitive).contains("outside the repository"))
+    }
+
+    func testARelativeDirectoryOfARoleWhoseWorktreeDoesNotExistYetNeedsConfirmationWithRealPaths() throws {
+        // `escape` may be a link committed on the base branch, which the start checks out.
+        let base = try temporary()
+        try FileManager.default.createDirectory(atPath: base + "/repo/.worktrees", withIntermediateDirectories: true)
+        let parsed = CrewClaudeOptions.parse("[roles.fx-dev]\nadd_dir = [\"escape\"]", roleNames: ["fx-dev"])
+        let made = CrewClaudeOptions.make(parsed.source, manifest: try crew(root: base + "/repo"))
+        XCTAssertTrue(try XCTUnwrap(made.summary).needsConfirmation)
+        let found = try option(made, "fx-dev", .addDir)
+        XCTAssertEqual(found.values, [base + "/repo/.worktrees/fx-dev/escape"])
+        XCTAssertTrue(found.sensitive?.contains("does not exist yet") ?? false, "\(String(describing: found.sensitive))")
+        // The same entry of the lead, who works in the repository itself, is not sensitive once it exists.
+        try FileManager.default.createDirectory(atPath: base + "/repo/docs", withIntermediateDirectories: true)
+        let lead = CrewClaudeOptions.make(CrewClaudeOptions.parse("[roles.fx-lead]\nadd_dir = [\"docs\"]", roleNames: ["fx-lead"]).source,
+                                          manifest: try crew(root: base + "/repo"))
+        XCTAssertNil(try option(lead, "fx-lead", .addDir).sensitive)
+    }
+
     func testRealPathsAreResolvedThroughLinksAndDotDot() throws {
         let base = try temporary()
         let fm = FileManager.default
@@ -190,15 +246,19 @@ final class CrewClaudeOptionsTests: XCTestCase {
         try fm.createSymbolicLink(atPath: base + "/repo/out", withDestinationPath: base + "/elsewhere/deep")
         try fm.createSymbolicLink(atPath: base + "/repo/in", withDestinationPath: base + "/repo/docs")
         try fm.createSymbolicLink(atPath: base + "/repo/dangling", withDestinationPath: base + "/missing")
-        XCTAssertEqual(CrewClaudeOptions.canonicalPath(base + "/repo/docs/../docs"), base + "/repo/docs")
-        XCTAssertEqual(CrewClaudeOptions.canonicalPath(base + "/repo/in"), base + "/repo/docs")
-        XCTAssertEqual(CrewClaudeOptions.canonicalPath(base + "/repo/out"), base + "/elsewhere/deep")
+        func resolved(_ path: String) -> [String]? {
+            CrewClaudeOptions.canonicalPath(path).map { [$0.path, "\($0.complete)"] }
+        }
+        XCTAssertEqual(resolved(base + "/repo/docs/../docs"), [base + "/repo/docs", "true"])
+        XCTAssertEqual(resolved(base + "/repo/in"), [base + "/repo/docs", "true"])
+        XCTAssertEqual(resolved(base + "/repo/out"), [base + "/elsewhere/deep", "true"])
         // `..` after a link goes to the link's target, not to the repository.
-        XCTAssertEqual(CrewClaudeOptions.canonicalPath(base + "/repo/out/.."), base + "/elsewhere")
-        XCTAssertEqual(CrewClaudeOptions.canonicalPath(base + "/repo/new/place"), base + "/repo/new/place")
-        XCTAssertNil(CrewClaudeOptions.canonicalPath(base + "/repo/dangling/x"))
-        XCTAssertNil(CrewClaudeOptions.canonicalPath("relative"))
-        XCTAssertEqual(CrewClaudeOptions.canonicalPath("/"), "/")
+        XCTAssertEqual(resolved(base + "/repo/out/.."), [base + "/elsewhere", "true"])
+        // A part that is not there is kept as written, and said to be missing.
+        XCTAssertEqual(resolved(base + "/repo/new/place"), [base + "/repo/new/place", "false"])
+        XCTAssertNil(resolved(base + "/repo/dangling/x"))
+        XCTAssertNil(resolved("relative"))
+        XCTAssertEqual(resolved("/"), ["/", "true"])
 
         // A directory of the repository that is a link out of it is outside.
         let root = base + "/repo"
@@ -227,7 +287,7 @@ final class CrewClaudeOptionsTests: XCTestCase {
 
     func testBadValuesAndKeysSayWhichAndWhere() {
         XCTAssertEqual(problems("[claude]\npermission_mode = \"yolo\"")[0],
-                       "claude.permission_mode: expected one of manual, acceptEdits, auto, plan, dontAsk")
+                       "claude.permission_mode: expected one of default, manual, acceptEdits, auto, plan, dontAsk")
         XCTAssertEqual(problems("[claude]\npermission_mode = 3")[0], "claude.permission_mode: expected a string")
         XCTAssertEqual(problems("[claude]\nallowed-tools = []")[0], "claude.allowed-tools: unknown key; write allowed_tools")
         XCTAssertEqual(problems("[claude]\npermission-mode = \"plan\"")[0], "claude.permission-mode: unknown key; write permission_mode")

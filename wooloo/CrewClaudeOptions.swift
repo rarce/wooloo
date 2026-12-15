@@ -28,8 +28,18 @@ struct CrewClaudeOptions: Equatable, Sendable {
         case agent
     }
 
+    /// `default` and `manual` are Claude's own default mode: no flag is passed for either.
     enum PermissionMode: String, CaseIterable, Equatable, Sendable {
-        case manual, acceptEdits, auto, plan, dontAsk
+        case `default`, manual, acceptEdits, auto, plan, dontAsk
+    }
+
+    /// How the default mode is shown, whether it is set or not.
+    static let defaultModeText = "default (no flag)"
+
+    /// Where a path points: its real path, and whether every part of it exists.
+    struct Resolved: Equatable, Sendable {
+        let path: String
+        let complete: Bool
     }
 
     enum Origin: String, Codable, Equatable, Sendable {
@@ -259,15 +269,15 @@ struct CrewClaudeOptions: Equatable, Sendable {
     // MARK: Applying it to a manifest
 
     /// The options of every Claude role of `manifest` under `source`: each role's own keys over the
-    /// project's, `add_dir` resolved against the role's checkout with `canonical` (the real path, nil
-    /// when it cannot be known), the sensitive ones marked, and the digest of what is set.
+    /// project's, `add_dir` resolved against the role's checkout with `canonical` (nil when it cannot
+    /// be known), the sensitive ones marked, and the digest of what is set.
     static func make(_ source: Source, manifest: CrewManifest,
-                     canonical: (String) -> String? = CrewClaudeOptions.canonicalPath) -> CrewClaudeOptions {
-        let root = canonical(manifest.root) ?? manifest.root
+                     canonical: (String) -> Resolved? = CrewClaudeOptions.canonicalPath) -> CrewClaudeOptions {
+        let root = canonical(manifest.root)?.path ?? manifest.root
         var inside = [root]
         if let worktrees = manifest.worktrees {
             let directory = (manifest.root as NSString).appendingPathComponent(worktrees.dir)
-            inside.append(canonical(directory) ?? directory)
+            inside.append(canonical(directory)?.path ?? directory)
         }
         func isInside(_ path: String) -> Bool { inside.contains { path == $0 || path.hasPrefix($0 + "/") } }
 
@@ -290,11 +300,13 @@ struct CrewClaudeOptions: Equatable, Sendable {
                 case .auto: "lets Claude decide which actions need approval"
                 default: nil
                 }
-                options.append(Option(key: .permissionMode, values: [mode.rawValue], origin: origin, sensitive: reason))
-                set.append((Key.permissionMode.rawValue, .string(mode.rawValue)))
+                let relaxed = mode == .default || mode == .manual
+                options.append(Option(key: .permissionMode, values: [relaxed ? defaultModeText : mode.rawValue],
+                                      origin: origin, sensitive: reason))
+                // Both spellings of the default are the same start.
+                set.append((Key.permissionMode.rawValue, .string(relaxed ? PermissionMode.default.rawValue : mode.rawValue)))
             } else {
-                options.append(Option(key: .permissionMode, values: [PermissionMode.manual.rawValue],
-                                      origin: .claudeDefault, sensitive: nil))
+                options.append(Option(key: .permissionMode, values: [defaultModeText], origin: .claudeDefault, sensitive: nil))
             }
             if let (tools, origin) = pick(\.allowedTools) {
                 options.append(Option(key: .allowedTools, values: tools, origin: origin,
@@ -310,15 +322,25 @@ struct CrewClaudeOptions: Equatable, Sendable {
             var directories: [String] = []
             if let (entries, origin) = pick(\.addDir) {
                 var outside: [String] = []
+                var missing: [String] = []
                 for entry in entries {
                     let absolute = entry.hasPrefix("/") ? entry : (checkout as NSString).appendingPathComponent(entry)
-                    let resolved = canonical(absolute) ?? lexicalPath(absolute)
+                    let known = canonical(absolute)
+                    let resolved = known?.path ?? lexicalPath(absolute)
                     directories.append(resolved)
-                    if canonical(absolute) == nil || !isInside(resolved) { outside.append(resolved) }
+                    if known == nil || !isInside(resolved) {
+                        outside.append(resolved)
+                    } else if known?.complete == false {
+                        // Part of it is not there yet (a role's worktree is made by the start): a link
+                        // committed there could point anywhere, so where it goes is checked at start.
+                        missing.append(resolved)
+                    }
                 }
-                options.append(Option(
-                    key: .addDir, values: directories, origin: origin,
-                    sensitive: outside.isEmpty ? nil : "gives access to \(outside.joined(separator: ", ")), outside the repository"))
+                var reasons: [String] = []
+                if !outside.isEmpty { reasons.append("gives access to \(outside.joined(separator: ", ")), outside the repository") }
+                if !missing.isEmpty { reasons.append("\(missing.joined(separator: ", ")) does not exist yet; where it points is checked at start") }
+                options.append(Option(key: .addDir, values: directories, origin: origin,
+                                      sensitive: reasons.isEmpty ? nil : reasons.joined(separator: "; ")))
                 set.append((Key.addDir.rawValue, .array(directories.map(CrewJSON.string))))
             }
             if let (agent, origin) = pick(\.agent) {
@@ -339,7 +361,7 @@ struct CrewClaudeOptions: Equatable, Sendable {
         var arguments: [String] = []
         for option in options where option.origin != .claudeDefault {
             switch option.key {
-            case .permissionMode: arguments += ["--permission-mode"] + option.values
+            case .permissionMode: if option.values != [defaultModeText] { arguments += ["--permission-mode"] + option.values }
             case .allowedTools: if !option.values.isEmpty { arguments += ["--allowed-tools"] + option.values }
             case .disallowedTools: if !option.values.isEmpty { arguments += ["--disallowed-tools"] + option.values }
             // `--tools ""` is none of the built-in tools.
@@ -368,10 +390,11 @@ struct CrewClaudeOptions: Equatable, Sendable {
     }
 
     /// The real path of `path`, walking it one component at a time so that a `..` after a symlink
-    /// goes to the link's target's parent, and a part that does not exist yet is kept as written. Nil
-    /// when a link on the way cannot be resolved.
-    static func canonicalPath(_ path: String) -> String? {
+    /// goes to the link's target's parent, and a part that does not exist yet is kept as written
+    /// (`complete` is then false). Nil when a link on the way cannot be resolved.
+    static func canonicalPath(_ path: String) -> Resolved? {
         guard path.hasPrefix("/") else { return nil }
+        var complete = true
         var current = "/"
         for part in path.split(separator: "/", omittingEmptySubsequences: true) {
             if part == "." { continue }
@@ -384,6 +407,7 @@ struct CrewClaudeOptions: Equatable, Sendable {
             var status = stat()
             if lstat(next, &status) != 0 {
                 // Nothing there yet, so nothing below it is a link either.
+                complete = false
                 current = next
                 continue
             }
@@ -391,7 +415,7 @@ struct CrewClaudeOptions: Equatable, Sendable {
             current = String(cString: pointer)
             free(pointer)
         }
-        return current
+        return Resolved(path: current, complete: complete)
     }
 
     // MARK: Loading
@@ -401,7 +425,7 @@ struct CrewClaudeOptions: Equatable, Sendable {
     /// option wooloo refuses, is an error with its line and column.
     @available(*, noasync, message: "Blocks its thread: call it inside BlockingWork")
     static func load(root: String, manifest: CrewManifest,
-                     canonical: (String) -> String? = CrewClaudeOptions.canonicalPath) throws -> CrewClaudeOptions {
+                     canonical: (String) -> Resolved? = CrewClaudeOptions.canonicalPath) throws -> CrewClaudeOptions {
         let data: Data?
         do {
             data = try CrewManifestStore.readFile(file, root: root, limit: maxBytes)
