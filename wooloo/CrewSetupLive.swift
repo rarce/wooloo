@@ -29,3 +29,39 @@ extension CrewSetupGit {
         CrewSetupGit(ignore: .live(root: root), run: { try CrewBoardHost.live.git(root, $0) })
     }
 }
+
+extension CrewSetupServices {
+    /// This Mac's Git and files, and the `claude` found on it.
+    static let live = CrewSetupServices(
+        context: { root in
+            try await BlockingWork.run {
+                let main = try CrewManifest.mainRootBlocking(of: root)
+                let git = CrewSetupGit.live(root: main).run
+                let hasRemote = (try? CrewWorktreeBase.hasRemote(git)) ?? false
+                return CrewSetupContext(folder: (main as NSString).lastPathComponent, hasRemote: hasRemote,
+                                        defaultBase: hasRemote ? CrewWorktreeBase.defaultBase(git) : nil)
+            }
+        },
+        checkBase: { root, base in
+            let result = try? await BlockingWork.run {
+                let git = CrewSetupGit.live(root: try CrewManifest.mainRootBlocking(of: root)).run
+                if let problem = CrewWorktreeBase.problem(with: base, git) {
+                    return CrewSetupBaseStatus(base: base, problem: problem, known: false)
+                }
+                return CrewSetupBaseStatus(base: base, problem: nil, known: CrewWorktreeBase.isKnown(base, git))
+            }
+            return result ?? CrewSetupBaseStatus(base: base, problem: "Could not ask Git about \(base)", known: false)
+        },
+        preview: { setup, root in
+            try await BlockingWork.run {
+                try CrewSetupWriter.preview(setup, in: root, git: { CrewSetupGit.live(root: $0) })
+            }
+        },
+        create: { setup, root in
+            try await CrewSetupWriter.create(setup, in: root, git: { CrewSetupGit.live(root: $0) })
+        },
+        claude: { required, refresh in
+            refresh ? await CrewClaudeAvailability.checkAgain(required: required)
+                : await CrewClaudeAvailability.current(required: required)
+        })
+}

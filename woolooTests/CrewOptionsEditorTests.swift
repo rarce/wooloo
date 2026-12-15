@@ -92,10 +92,10 @@ final class CrewOptionsEditorTests: XCTestCase {
         XCTAssertEqual(CrewEngine.native.bringUpRoute(crewExists: true, supported: false), .helperTerminal)
     }
 
-    func testTheSetupAssistantIsUnchangedForACrewWithoutAManifest() {
-        for engine in CrewEngine.allCases {
-            XCTAssertEqual(engine.bringUpRoute(crewExists: false, supported: true), .setupAssistant, "\(engine)")
-            XCTAssertEqual(engine.bringUpRoute(crewExists: nil, supported: false), .setupAssistant, "\(engine)")
+    func testACrewWithoutAManifestIsSetUpByTheEnginesOwnAssistant() {
+        for (crewExists, supported) in [(false, true), (nil, false), (false, false)] {
+            XCTAssertEqual(CrewEngine.helper.bringUpRoute(crewExists: crewExists, supported: supported), .setupAssistant)
+            XCTAssertEqual(CrewEngine.native.bringUpRoute(crewExists: crewExists, supported: supported), .nativeAssistant)
         }
     }
 }

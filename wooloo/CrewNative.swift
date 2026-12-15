@@ -16,17 +16,20 @@ enum CrewEngine: String, CaseIterable, Identifiable, Sendable {
 
     /// What Bring Crew Up does. With the built-in engine and a crew.toml it opens the plan and its
     /// confirmations, as Start Crew… does, so that the Claude options in `wooloo-crew.toml` and the
-    /// roles' names are those of every other start. `herdr-crew up` in a terminal remains for the helper
-    /// engine, for a crew the built-in engine cannot edit, and for creating a crew that has no
-    /// crew.toml (the setup assistant).
+    /// roles' names are those of every other start. With no crew.toml it opens wooloo's own setup
+    /// assistant. `herdr-crew up` in a terminal remains for the helper engine (also for creating a crew,
+    /// its setup assistant) and for a crew the built-in engine cannot edit.
     enum BringUpRoute: Equatable, Sendable {
         case nativePlan
         case helperTerminal
+        /// The helper's setup assistant, in a terminal.
         case setupAssistant
+        /// wooloo's own, in the Crew sheet.
+        case nativeAssistant
     }
 
     func bringUpRoute(crewExists: Bool?, supported: Bool) -> BringUpRoute {
-        guard crewExists == true else { return .setupAssistant }
+        guard crewExists == true else { return self == .native ? .nativeAssistant : .setupAssistant }
         return self == .native && supported ? .nativePlan : .helperTerminal
     }
 }
