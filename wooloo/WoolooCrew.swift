@@ -42,7 +42,8 @@ struct CrewReply: Decodable, Sendable {
     let roles: [Role]
     let steps: [String]?
     let actions: [Action]
-    let warnings: [String]
+    /// What the plan warns of; a native plan also gets what is wrong with `claude` (`CrewClaudeAvailability`).
+    var warnings: [String]
     /// The Claude options the roles start with, when the crew sets any (native plans only).
     var claude: CrewClaudeSummary?
     /// What the editor can change beyond names and prompts (native inspections and saves only).
