@@ -1420,8 +1420,6 @@
 		C3000000000000000000CA0B /* Debug */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
-				CLANG_COVERAGE_MAPPING = NO;
-				CLANG_ENABLE_CODE_COVERAGE = NO;
 				ENABLE_CODE_COVERAGE = NO;
 				ENABLE_DEBUG_DYLIB = NO;
 				LD_RUNPATH_SEARCH_PATHS = "";
@@ -1434,8 +1432,6 @@
 		C3000000000000000000CA0C /* Release */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
-				CLANG_COVERAGE_MAPPING = NO;
-				CLANG_ENABLE_CODE_COVERAGE = NO;
 				ENABLE_CODE_COVERAGE = NO;
 				LD_RUNPATH_SEARCH_PATHS = "";
 				PRODUCT_BUNDLE_IDENTIFIER = dev.wooloo.crew;
