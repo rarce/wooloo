@@ -1234,6 +1234,9 @@ def init_case(helper, out, name, args, *, remote=True, gitignore=None, setup=Non
     s.snapshot_files("before")
     s.call("init", INIT_ARGS + args)
     s.snapshot_files("after")
+    # A `.gitignore` among the fixtures would hide the files beside it from Git: stored as gitignore.txt.
+    for kept in s.out.glob("files-*/.gitignore"):
+        kept.rename(kept.with_name("gitignore.txt"))
     s.close()
 
 

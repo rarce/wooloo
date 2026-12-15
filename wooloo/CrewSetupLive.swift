@@ -22,3 +22,10 @@ extension CrewIgnoreGit {
             })
     }
 }
+
+extension CrewSetupGit {
+    /// Git for the project at `root`, on this Mac. Call it inside `BlockingWork`.
+    static func live(root: String) -> CrewSetupGit {
+        CrewSetupGit(ignore: .live(root: root), run: { try CrewBoardHost.live.git(root, $0) })
+    }
+}

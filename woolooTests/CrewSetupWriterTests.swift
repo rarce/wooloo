@@ -27,7 +27,9 @@ final class CrewSetupWriterTests: XCTestCase {
 
     private func text(_ path: String) -> String? { try? String(contentsOfFile: path, encoding: .utf8) }
     private func exists(_ relative: String) -> Bool { FileManager.default.fileExists(atPath: repo + "/" + relative) }
-    private func git(_ root: String) -> CrewIgnoreGit { CrewIgnoreRulesTests.git(at: root) }
+    private func git(_ root: String) -> CrewSetupGit {
+        CrewSetupGit(ignore: CrewIgnoreRulesTests.git(at: root), run: CrewIgnoreRulesTests.plainGit(at: root))
+    }
 
     private func create(_ setup: CrewSetup, in directory: String? = nil, lockWait: TimeInterval = 10) throws -> CrewSetupWriter.Created {
         try CrewSetupWriter.createBlocking(setup, in: directory ?? repo, git: git, lockWait: lockWait)
@@ -62,12 +64,14 @@ final class CrewSetupWriterTests: XCTestCase {
     }
 
     func testAnExistingGitignoreKeepsItsMode() throws {
-        try "node_modules/\n".write(toFile: gitignorePath, atomically: true, encoding: .utf8)
-        try FileManager.default.setAttributes([.posixPermissions: 0o664], ofItemAtPath: gitignorePath)
-        _ = try create(review)
-        let mode = try FileManager.default.attributesOfItem(atPath: gitignorePath)[.posixPermissions] as? Int
-        XCTAssertEqual(mode, 0o664)
-        XCTAssertTrue(try XCTUnwrap(text(gitignorePath)).hasPrefix("node_modules/\n\n# Generated crew files\n"))
+        for mode in [0o600, 0o664, 0o640] {
+            try? FileManager.default.removeItem(atPath: repo + "/.herdr")
+            try "node_modules/\n".write(toFile: gitignorePath, atomically: true, encoding: .utf8)
+            try FileManager.default.setAttributes([.posixPermissions: mode], ofItemAtPath: gitignorePath)
+            _ = try create(review)
+            XCTAssertEqual(try FileManager.default.attributesOfItem(atPath: gitignorePath)[.posixPermissions] as? Int, mode)
+            XCTAssertTrue(try XCTUnwrap(text(gitignorePath)).hasPrefix("node_modules/\n\n# Generated crew files\n"))
+        }
     }
 
     func testRulesThatAreThereAreNotAddedAgain() throws {
@@ -153,6 +157,25 @@ final class CrewSetupWriterTests: XCTestCase {
         defer { lock.release() }
         XCTAssertThrowsError(try create(review, lockWait: 0.2)) { XCTAssertEqual($0 as? CrewSaveError, .busy) }
         XCTAssertFalse(exists(".herdr/crew.toml"))
+    }
+
+    func testABaseGitDoesNotAcceptIsRefusedByTheWriterItself() throws {
+        for base in ["origin/a b", "origin/a\nb", "nowhere/main", "origin/a..b"] {
+            XCTAssertThrowsError(try create(CrewSetup(preset: .review, name: "fx", base: base)), base)
+            XCTAssertFalse(exists(".herdr"), base)
+            XCTAssertThrowsError(try CrewSetupWriter.preview(CrewSetup(preset: .review, name: "fx", base: base), in: repo, git: git), base)
+        }
+    }
+
+    func testWorktreesNeedARemote() throws {
+        try sandbox.sh("cd repo\ngit remote remove origin")
+        XCTAssertThrowsError(try create(review)) { error in
+            XCTAssertEqual(error.localizedDescription, CrewWorktreeBase.noRemote)
+        }
+        XCTAssertFalse(exists(".herdr"))
+        // A crew that shares the checkout needs none.
+        _ = try create(CrewSetup(preset: .review, name: "fx", base: nil))
+        XCTAssertTrue(exists(".herdr/crew.toml"))
     }
 
     func testASetupTheAssistantShouldNotHaveSentIsRefusedBeforeWriting() {

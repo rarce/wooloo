@@ -27,15 +27,23 @@ final class CrewInitManifestTests: XCTestCase {
     static func recorded() throws -> [Recorded] {
         let names = try FileManager.default.contentsOfDirectory(atPath: fixtures.path).filter { $0.hasPrefix("init-") }.sorted()
         return try names.map { name in
+            // A fixture missing from a checkout (Git ignores what a `.gitignore` among them hides) must say which.
+            if !FileManager.default.fileExists(atPath: fixtures.appendingPathComponent(name + "/files-after").path) {
+                throw NSError(domain: "CrewInitFixtures", code: 1, userInfo: [NSLocalizedDescriptionKey: "\(name) has no files-after"])
+            }
             let directory = fixtures.appendingPathComponent(name)
             let record = try XCTUnwrap(JSONSerialization.jsonObject(
                 with: Data(contentsOf: directory.appendingPathComponent("01-init.json"))) as? [String: Any])
             func file(_ path: String) -> String? {
                 try? String(contentsOf: directory.appendingPathComponent(path), encoding: .utf8)
             }
-            return Recorded(name: name, args: try XCTUnwrap(record["args"] as? [String]), exit: try XCTUnwrap(record["exit"] as? Int),
-                            stdout: (record["stdout"] as? String) ?? "", before: file("files-before/.gitignore"),
-                            after: file("files-after/.gitignore"), manifest: file("files-after/.herdr/crew.toml"))
+            let recorded = Recorded(name: name, args: try XCTUnwrap(record["args"] as? [String]), exit: try XCTUnwrap(record["exit"] as? Int),
+                            stdout: (record["stdout"] as? String) ?? "", before: file("files-before/gitignore.txt"),
+                            after: file("files-after/gitignore.txt"), manifest: file("files-after/.herdr/crew.toml"))
+            if recorded.exit == 0, recorded.manifest == nil {
+                throw NSError(domain: "CrewInitFixtures", code: 2, userInfo: [NSLocalizedDescriptionKey: "\(name) has no crew.toml"])
+            }
+            return recorded
         }
     }
 

@@ -43,6 +43,24 @@ final class CrewIgnoreRulesTests: XCTestCase {
             listFiles: { try run(["ls-files", "-z", "--"] + $0, input: nil, accepting: [0]) })
     }
 
+    /// Plain Git commands in `repo`, for the base: their output without the final newline.
+    static func plainGit(at repo: String) -> CrewWorktreeBase.Git {
+        { arguments in
+            let process = Process()
+            process.executableURL = URL(fileURLWithPath: "/usr/bin/env")
+            process.arguments = ["git", "-C", repo] + arguments
+            let output = Pipe()
+            process.standardOutput = output
+            process.standardError = Pipe()
+            try process.run()
+            let data = output.fileHandleForReading.readDataToEndOfFile()
+            process.waitUntilExit()
+            guard process.terminationStatus == 0 else { throw WorkspaceFileError.message("git \(arguments) failed") }
+            let text = String(decoding: data, as: UTF8.self)
+            return text.hasSuffix("\n") ? String(text.dropLast()) : text
+        }
+    }
+
     private func write(_ text: String, to path: String) throws {
         try FileManager.default.createDirectory(atPath: (path as NSString).deletingLastPathComponent, withIntermediateDirectories: true)
         try text.write(toFile: path, atomically: true, encoding: .utf8)
