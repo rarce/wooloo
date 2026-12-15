@@ -32,18 +32,18 @@ extension CrewPlanner {
     /// is written. `space` is the wooloo Space the crew is claimed for; a plan does not read it.
     @available(*, noasync, message: "Blocks its thread: call it inside BlockingWork")
     static func planReply(root: String, space: String, appSpace: String?, fresh: Bool = false,
-                          on connection: CoreConnection) throws -> CrewReply {
-        try planReply(root: root, appSpace: appSpace, fresh: fresh, on: connection, host: .live)
+                          freshRoles: Set<String> = [], on connection: CoreConnection) throws -> CrewReply {
+        try planReply(root: root, appSpace: appSpace, fresh: fresh, freshRoles: freshRoles, on: connection, host: .live)
     }
 
     @available(*, noasync, message: "Blocks its thread: call it inside BlockingWork")
-    static func planReply(root: String, appSpace: String?, fresh: Bool, on connection: CoreConnection,
-                          host: CrewBoardHost) throws -> CrewReply {
+    static func planReply(root: String, appSpace: String?, fresh: Bool, freshRoles: Set<String> = [],
+                          on connection: CoreConnection, host: CrewBoardHost) throws -> CrewReply {
         let (manifest, text) = try load(root: root)
         guard manifest.isEditable else { throw Failure(unsupported) }
         let terminals = try CrewPlanTerminal.read(on: connection, crew: crewID(root: root))
         let plan = try CrewPlanner.preview(manifest, manifestText: text, terminals: terminals, appSpace: appSpace) {
-            try CrewPlanInputs.environment(for: manifest, host: host, fresh: fresh)
+            try CrewPlanInputs.environment(for: manifest, host: host, fresh: fresh, freshRoles: freshRoles)
         }
         return try reply(manifest, revision: CrewManifestStore.revision(of: text, root: root), actions: plan.actions, steps: plan.steps,
                          warnings: plan.warnings, instances: plan.instances, preview: plan.token, claude: plan.claude)

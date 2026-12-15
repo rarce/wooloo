@@ -394,6 +394,23 @@ final class ContentPanelsTests: XCTestCase {
         return try JSONDecoder().decode(CrewReply.self, from: JSONSerialization.data(withJSONObject: payload))
     }
 
+    func testOnlyARoleThatWouldResumeOffersANewConversation() throws {
+        let roles = ["lead", "dev", "reviewer", "qa"]
+        let actions = try plan([("lead", "resume"), ("dev", "running"), ("reviewer", "stopped"), ("qa", "create"),
+                                ("lead-board", "create")])
+        func offers(_ role: String, chosen: Set<String> = []) -> Bool {
+            CrewPlanWords.canStartFresh(actions.first { $0.role == role }!, roles: roles, chosen: chosen)
+        }
+        XCTAssertTrue(offers("lead"))
+        XCTAssertFalse(offers("dev"), "A running role closes its tab first")
+        XCTAssertFalse(offers("reviewer"))
+        XCTAssertFalse(offers("qa"), "A role with no conversation to resume has no choice")
+        XCTAssertFalse(offers("lead-board"), "The board is no role")
+        // Once chosen, the plan reads `create` or `new`, and the choice stays offered so as to be taken back.
+        XCTAssertTrue(offers("qa", chosen: ["qa"]))
+        XCTAssertFalse(offers("dev", chosen: ["dev"]), "A role that came to run since has none")
+    }
+
     func testThePlanSaysWhatStartWillDoInItsOwnVerbs() throws {
         XCTAssertEqual(CrewPlanWords.verb("create"), "Starts in a new terminal")
         XCTAssertEqual(CrewPlanWords.verb("running"), "Already running")

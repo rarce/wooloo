@@ -58,7 +58,11 @@ struct CrewSpaceView: View {
     var goToSpace: (String) -> Void = { _ in }
     /// Starts the planned crew outside the sheet, which then closes.
     /// The second value is the fingerprint of the Claude options the person confirmed, if any.
-    var startCrew: (CrewReply, String?) -> Void = { _, _ in }
+    /// The third value is the roles the person chose to start a new conversation for.
+    var startCrew: (CrewReply, String?, Set<String>) -> Void = { _, _, _ in }
+    /// The plan with some roles started on a new conversation, over their recorded one: the manifest's
+    /// revision and those roles. Nil when the engine cannot (the helper's), and then the plan offers no choice.
+    var requestFresh: ((String?, Set<String>) async throws -> CrewReply)?
     /// Another start in this window is still running.
     var startBusy = false
     /// Shows the window's Connections, for a Space that is not connected.
@@ -78,6 +82,8 @@ struct CrewSpaceView: View {
     @State private var preview: CrewReply?
     /// The person ticked the confirmation of this plan's Claude options.
     @State private var confirmedOptions = false
+    /// The roles the person chose to start a new conversation for: this plan's, never kept.
+    @State private var freshRoles: Set<String> = []
     @State private var manualSetup = false
     @State private var skill: CrewReply.Skill?
     @State private var busy = false
@@ -139,12 +145,25 @@ struct CrewSpaceView: View {
                             else if preview.actions.isEmpty { Text(CrewPlanWords.emptyPlan).foregroundStyle(.secondary) }
                             if !preview.actions.isEmpty { groupHeading("Role actions") }
                             ForEach(preview.actions, id: \.role) { action in
-                                HStack {
-                                    Text(CrewPlanWords.isBoard(action, roles: preview.roles.map(\.name)) ? "Board" : action.role)
-                                    Spacer()
-                                    Text(CrewPlanWords.verb(action.action)).foregroundStyle(.secondary)
+                                VStack(alignment: .leading, spacing: 4) {
+                                    HStack {
+                                        Text(CrewPlanWords.isBoard(action, roles: preview.roles.map(\.name)) ? "Board" : action.role)
+                                        Spacer()
+                                        Text(CrewPlanWords.verb(action.action)).foregroundStyle(.secondary)
+                                    }
+                                    .accessibilityElement(children: .combine)
+                                    if requestFresh != nil,
+                                       CrewPlanWords.canStartFresh(action, roles: preview.roles.map(\.name), chosen: freshRoles) {
+                                        Toggle("Start a new conversation", isOn: freshBinding(action.role))
+                                            .toggleStyle(.checkbox)
+                                            .font(.system(size: typography.secondary))
+                                            .disabled(busy)
+                                        if freshRoles.contains(action.role) {
+                                            Text(CrewPlanWords.freshNote)
+                                                .font(.system(size: typography.caption)).foregroundStyle(.secondary)
+                                        }
+                                    }
                                 }
-                                .accessibilityElement(children: .combine)
                             }
                             if preview.steps?.isEmpty == false { groupHeading("Checkout steps") }
                             ForEach(preview.steps ?? [], id: \.self) { Text($0).font(.system(size: typography.caption)).textSelection(.enabled) }
@@ -321,7 +340,7 @@ struct CrewSpaceView: View {
                         if plan.preview != nil {
                             if let title = CrewPlanWords.startTitle(plan.actions, roles: plan.roles.map(\.name)) {
                                 Button(title) {
-                                    startCrew(plan, confirmedOptions ? plan.claude?.fingerprint : nil)
+                                    startCrew(plan, confirmedOptions ? plan.claude?.fingerprint : nil, freshRoles)
                                     dismiss()
                                 }
                                 .buttonStyle(.borderedProminent)
@@ -421,6 +440,7 @@ struct CrewSpaceView: View {
         }
         .task(id: previewKey) { await refreshPreview() }
         .onChange(of: preview?.preview) { confirmedOptions = false }
+        .onChange(of: preview == nil) { _, none in if none { freshRoles = [] } }
         .onChange(of: connected) { _, online in
             connectionGeneration += 1
             preview = nil
@@ -738,6 +758,14 @@ struct CrewSpaceView: View {
 
     private func perform(_ operation: CrewOperation) { Task { await run(operation) } }
 
+    /// Ticking a role's choice asks for the plan again with it: nothing changes until Start.
+    private func freshBinding(_ role: String) -> Binding<Bool> {
+        Binding(get: { freshRoles.contains(role) }, set: { on in
+            if on { freshRoles.insert(role) } else { freshRoles.remove(role) }
+            perform(.plan)
+        })
+    }
+
     @MainActor private func run(_ operation: CrewOperation) async {
         guard connected, !busy else { return }
         let generation = connectionGeneration
@@ -745,7 +773,12 @@ struct CrewSpaceView: View {
         message = nil
         defer { busy = false }
         do {
-            let result = try await request(operation, operation == .save ? draft : nil, operation == .installSkill ? skill?.revision : manifest?.revision, preview?.preview)
+            let result: CrewReply
+            if operation == .plan, !freshRoles.isEmpty, let requestFresh {
+                result = try await requestFresh(manifest?.revision, freshRoles)
+            } else {
+                result = try await request(operation, operation == .save ? draft : nil, operation == .installSkill ? skill?.revision : manifest?.revision, preview?.preview)
+            }
             try Task.checkCancellation()
             guard generation == connectionGeneration else { return }
             if operation == .skill || operation == .installSkill {
@@ -768,6 +801,11 @@ struct CrewSpaceView: View {
                 message = CrewMessage(text: "The manifest changed. Reload to see the current roles.")
             } else {
                 preview = result
+                // Only a role that still resumes, or is started fresh, keeps its choice.
+                let names = result.roles.map(\.name)
+                freshRoles = freshRoles.filter { role in
+                    result.actions.contains { $0.role == role && CrewPlanWords.canStartFresh($0, roles: names, chosen: freshRoles) }
+                }
             }
         } catch {
             skill = nil

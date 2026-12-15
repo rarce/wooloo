@@ -349,7 +349,8 @@ private struct DestinationContentView: View {
                 guard let live = liveCrew(space), let id = try? await live.backend.crewOwner(of: crew) else { return nil }
                 return CrewOwner(id: id, label: herdr.session?.spaces.first { $0.id == id }?.label ?? "another Space")
             }, goToSpace: { destinations.select(herdr, workspaceID: $0) },
-            startCrew: { startCrew(space, plan: $0, acceptedOptions: $1) }, startBusy: crewStart.run != nil,
+            startCrew: { startCrew(space, plan: $0, acceptedOptions: $1, freshRoles: $2) },
+            requestFresh: crewFreshPlan(for: space), startBusy: crewStart.run != nil,
             showConnections: { window.showsSessionPicker = true })
             .environment(\.woolooTheme, theme)
             .environment(\.woolooTypography, textScale)
@@ -2038,8 +2039,19 @@ private struct DestinationContentView: View {
         return "Select a Space with a local folder."
     }
 
+    /// The plan with a new conversation for some roles, which only the built-in engine can make.
+    private func crewFreshPlan(for space: CrewSpace) -> ((String?, Set<String>) async throws -> CrewReply)? {
+        guard CrewEngine.current == .native else { return nil }
+        return { revision, fresh in
+            guard let live = liveCrew(space) else { throw WorkspaceFileError.message("Reconnect to this Space to continue.") }
+            let helper = Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/herdr-crew")
+            return try await live.backend.crew(.plan, root: live.root, space: live.id, helper: helper,
+                                               revision: revision, freshRoles: fresh)
+        }
+    }
+
     /// Starts the planned crew in the background: the Crew tab shows it, whatever the sheet does.
-    private func startCrew(_ space: CrewSpace, plan: CrewReply, acceptedOptions: String?) {
+    private func startCrew(_ space: CrewSpace, plan: CrewReply, acceptedOptions: String?, freshRoles: Set<String> = []) {
         guard let token = plan.preview else { return }
         window.showsSidebar = true
         showCrew = true
@@ -2050,7 +2062,7 @@ private struct DestinationContentView: View {
             let helper = Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/herdr-crew")
             return try await live.backend.crew(.start, root: live.root, space: live.id, helper: helper,
                                                revision: plan.revision, preview: token, acceptedOptions: acceptedOptions,
-                                               cancellation: cancellation)
+                                               freshRoles: freshRoles, cancellation: cancellation)
         }, live: {
             Set(try await space.liveTerminals(crew: plan.crew).compactMap { $0.labels["crew.tab"] })
         })

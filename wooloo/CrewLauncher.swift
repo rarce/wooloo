@@ -64,6 +64,9 @@ enum CrewLauncher {
     /// has changed since is refused. `revision` is the manifest revision the caller read, kept for the
     /// shape of the call.
     ///
+    /// `freshRoles` are the roles the person chose to start a new conversation for, over resuming the recorded
+    /// one: the plan is made with them, so `preview` must be the token of a plan made with the same roles.
+    ///
     /// The Claude options of `.herdr/wooloo-crew.toml` start only as the person confirmed them:
     /// `acceptedOptions` is the fingerprint they confirmed, and a start with options needs `preview`.
     /// The check is made here, under the project's lock, against the options the plan was made from,
@@ -74,17 +77,19 @@ enum CrewLauncher {
     /// starting again does the rest.
     @available(*, noasync, message: "Blocks its thread: call it inside BlockingWork")
     static func start(root: String, space: String, appSpace: String?, preview: String?, revision: String?,
-                      acceptedOptions: String? = nil, on connection: CoreConnection, hc: String, session: String,
+                      acceptedOptions: String? = nil, freshRoles: Set<String> = [], on connection: CoreConnection,
+                      hc: String, session: String,
                       crewCLI: URL, runtimeRoot: URL = HerdrRuntimePaths.supportRoot,
                       cancellation: ProcessCancellation?) throws -> CrewReply {
         try start(root: root, space: space, appSpace: appSpace, preview: preview, revision: revision,
-                  acceptedOptions: acceptedOptions, on: connection, hc: hc, session: session, crewCLI: crewCLI,
+                  acceptedOptions: acceptedOptions, freshRoles: freshRoles, on: connection, hc: hc, session: session, crewCLI: crewCLI,
                   runtimeRoot: runtimeRoot, cancellation: cancellation, tools: .live)
     }
 
     @available(*, noasync, message: "Blocks its thread: call it inside BlockingWork")
     static func start(root: String, space: String, appSpace: String?, preview token: String?, revision: String?,
-                      acceptedOptions: String? = nil, on connection: CoreConnection, hc: String, session: String,
+                      acceptedOptions: String? = nil, freshRoles: Set<String> = [], on connection: CoreConnection,
+                      hc: String, session: String,
                       crewCLI: URL, runtimeRoot: URL, cancellation: ProcessCancellation?, tools: Tools,
                       acceptance: CrewClaudeAcceptance? = nil) throws -> CrewReply {
         func checkCancelled() throws { if cancellation?.isCancelled == true { throw CancellationError() } }
@@ -103,7 +108,7 @@ enum CrewLauncher {
         var claude = CrewClaudeOptions.none
         let preview = try words {
             try CrewPlanner.preview(manifest, manifestText: text, terminals: terminals, appSpace: appSpace) {
-                let environment = try CrewPlanInputs.environment(for: manifest, host: tools.host)
+                let environment = try CrewPlanInputs.environment(for: manifest, host: tools.host, freshRoles: freshRoles)
                 claude = environment.claude
                 return environment
             }
