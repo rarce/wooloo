@@ -582,7 +582,9 @@ final class HerdrConfigFileTests: XCTestCase {
         let restore = try useFakeHerdr()
         defer { restore() }
         let url = HerdrConfigFile.url
-        let socket = "/private/tmp/wooloo-tests/\(UUID().uuidString.prefix(8)).sock"
+        let directory = "/private/tmp/wooloo-tests/\(UUID().uuidString)"
+        defer { try? FileManager.default.removeItem(atPath: directory) }
+        let socket = directory + "/herdr.sock"
         var original = try HerdrConfigFile.read(at: url)
         func save(_ text: String) throws -> String {
             defer { original = text }
