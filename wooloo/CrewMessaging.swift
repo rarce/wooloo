@@ -27,11 +27,17 @@ struct CrewMessaging {
     static let coreStartedWait: TimeInterval = 5
     /// How long a send waits for core's answer: the waits above (13.2 s, all at once) and a margin. Core also
     /// holds a send while a person has an unsent draft in the recipient (up to 60 s since their last key) and
-    /// then types after the draft, which submits it with the message; the budget is far below that hold. When
-    /// it runs out the command ends, which closes the connection, and core cancels a send that is still held
-    /// before it types anything.
+    /// then types after the draft, which submits it with the message; the budget is far below that hold. These
+    /// are core's defaults (`HC_QUIET_MS`, `HC_SETTLE_MS`, `HC_STARTED_MS`); a `[delivery] draft_wait` under
+    /// about 15 s lets core type before the budget runs out. When it runs out the send is cancelled
+    /// (`$/cancelRequest`), see `cancelGrace`.
     static let draftBudget: TimeInterval = coreQuietPause + coreSettleWait + coreTypingTime + coreStartedWait + 1.8
+    /// How long a cancelled send is given to answer. Core replies at once with the error `cancelled` to a send
+    /// still held (nothing was typed); one already being typed finishes first: the paste, its gap (0.2 s) and
+    /// the wait for the agent to go `working` (up to 5 s), then answers as usual. 6 s is those 5.2 s and a margin.
+    static let cancelGrace: TimeInterval = coreTypingTime + coreStartedWait + 0.8
     var sendTimeout: TimeInterval = draftBudget
+    var sendGrace: TimeInterval = cancelGrace
 
     struct Output: Equatable, Sendable {
         var standardOutput: String?
@@ -199,13 +205,17 @@ struct CrewMessaging {
             // program whatever `if` says, which is the guard against typing into a dialog.
             var parameters: [String: Any] = ["terminal": peer.address, "text": message]
             if state != "done" { parameters["if"] = state }
-            let answer = try connection.callRaw("terminal.send", parameters, timeout: sendTimeout)
+            let answer = try connection.callRaw("terminal.send", parameters, timeout: sendTimeout, cancelling: sendGrace)
             _ = try CoreConnection.result(Accepted.self, from: answer)
         } catch {
             let refusal: Refusal
             switch (error as? CoreProtocolError).flatMap(Self.kind) {
             case "blocked", "status_mismatch":
                 refusal = Refusal("blocked", "Recipient blocked; nothing sent")
+            // Core cancelled the send, which we asked it to when it was held past the budget: nothing was typed.
+            case "cancelled":
+                refusal = .unreachable("A person's unsent draft in \(peer.role), or another send to it still in progress, "
+                    + "held the message; nothing was sent. Send again after they send or clear it.")
             // Refused before anything was typed.
             case "not_found", "finished", "permission_denied", "forbidden", "denied", "invalid_params":
                 refusal = .rejected(Self.describe(error))
@@ -217,8 +227,8 @@ struct CrewMessaging {
                     if case .timedOut? = error as? CoreProtocolError {
                         // Core gives no sign of whether the message was held or already typed.
                         detail += "A person's unsent draft in \(peer.role), or another send to it still in progress, "
-                            + "may have held it; core then cancels the send when this command ends, before typing "
-                            + "anything, unless it was already being typed. "
+                            + "may have held it. It was cancelled, and core did not answer in \(String(format: "%g", sendGrace)) s more, "
+                            + "so it cannot say whether the message was typed. "
                     }
                     throw Refusal("uncertain", detail + "Verify receipt before retrying through any channel.")
                 }

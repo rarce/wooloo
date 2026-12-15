@@ -241,6 +241,62 @@ final class CoreConnectionTests: XCTestCase {
         XCTAssertTrue(received.isEmpty, "A closed stream's bytes are not kept for a route")
     }
 
+    /// A call that is not to be cancelled times out as it always did: nothing else is sent, and the
+    /// answer that comes late is dropped, not taken for a later call's.
+    func testACallWithoutCancellingTimesOutAsBefore() throws {
+        let core = FakeCore()
+        core.terminals = [CoreTerminal(address: "t1")]
+        core.holdsSends = true
+        let server = core.connect()
+        let connection = CoreConnection(transport: server)
+        try connection.open()
+        defer { connection.close() }
+        let started = Date()
+        XCTAssertThrowsError(try connection.callRaw("terminal.send", ["terminal": "t1", "text": "x"], timeout: 0.2)) {
+            XCTAssertEqual($0 as? CoreProtocolError, .timedOut("terminal.send"))
+        }
+        XCTAssertLessThan(Date().timeIntervalSince(started), 1.5)
+        XCTAssertTrue(core.callsTo("$/cancelRequest").isEmpty)
+        // Later calls are answered by their own ids.
+        XCTAssertEqual(try connection.call("terminal.list", as: CoreListResult.self).terminals.map(\.address), ["t1"])
+    }
+
+    /// With `cancelling`, a call that outlasts its timeout is cancelled by its id and its answer awaited.
+    func testACancelledCallIsAnsweredOnTheSameConnection() throws {
+        let core = FakeCore()
+        core.terminals = [CoreTerminal(address: "t1")]
+        core.holdsSends = true
+        core.cancellation = .cancelsTheSend
+        let connection = CoreConnection(transport: core.connect())
+        try connection.open()
+        defer { connection.close() }
+        XCTAssertThrowsError(try connection.callRaw("terminal.send", ["terminal": "t1", "text": "x"], timeout: 0.1, cancelling: 1)
+            .decodedResult()) {
+            XCTAssertEqual($0 as? CoreProtocolError, .remote(kind: "cancelled", message: "send cancelled before typing"))
+        }
+        XCTAssertEqual(core.callsTo("$/cancelRequest").count, 1)
+        XCTAssertNotNil(core.callsTo("$/cancelRequest").first?.params["id"] as? Int)
+        // The id is spent: the next call, on the same connection, gets its own answer.
+        XCTAssertEqual(try connection.call("terminal.list", as: CoreListResult.self).terminals.map(\.address), ["t1"])
+    }
+
+    /// A call the cancel does not move times out after the grace, and its late answer is dropped.
+    func testACancelThatIsNotAnsweredTimesOutAfterTheGrace() throws {
+        let core = FakeCore()
+        core.terminals = [CoreTerminal(address: "t1")]
+        core.holdsSends = true
+        core.cancellation = .ignored
+        let connection = CoreConnection(transport: core.connect())
+        try connection.open()
+        defer { connection.close() }
+        let started = Date()
+        XCTAssertThrowsError(try connection.callRaw("terminal.send", ["terminal": "t1", "text": "x"], timeout: 0.1, cancelling: 0.3)) {
+            XCTAssertEqual($0 as? CoreProtocolError, .timedOut("terminal.send"))
+        }
+        XCTAssertGreaterThanOrEqual(Date().timeIntervalSince(started), 0.4)
+        XCTAssertEqual(core.callsTo("$/cancelRequest").count, 1)
+    }
+
     /// A reply that opens a stream but does not decode (here, a subscription without its seq
     /// and terminals) closes that stream: nothing would ever read it.
     func testAStreamFromAReplyThatDoesNotDecodeIsClosed() throws {

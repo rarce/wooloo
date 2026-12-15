@@ -334,6 +334,7 @@ final class CrewMessagingTests: XCTestCase {
         stdin = Data("hello".utf8)
         var messaging = messaging
         messaging.sendTimeout = 0.2
+        messaging.sendGrace = 0.1
         assertRefused(messaging.run(["--root", repo, "send", "fx-dev", devToken]), "uncertain",
                       "Cannot confirm 0badf00d to fx-dev")
         XCTAssertEqual(try record().count, 1)
@@ -341,14 +342,12 @@ final class CrewMessagingTests: XCTestCase {
         assertRefused(send("hello"), "rateLimited", "don't repeat it")
     }
 
-    func testASendHeldByAPersonsDraftIsCutOffAtTheBudgetAndCoreIsLeftToCancelIt() throws {
-        // Core holds a send while a person has an unsent draft (up to 60 s), then types after the draft.
-        XCTAssertEqual(CrewMessaging.draftBudget, 15, accuracy: 0.001)
-        XCTAssertEqual(messaging.sendTimeout, CrewMessaging.draftBudget, "Not the 90 s that outlasts core's hold")
-        core.heldReplies = ["terminal.send"]
+    /// Runs a send with the budget and the grace shrunk to a tenth of a second or so, noting each connection.
+    private func sendWithBudget(_ budget: TimeInterval = 0.2, grace: TimeInterval = 0.2) -> (CrewMessaging.Output, [CoreTransport]) {
         stdin = Data("hello".utf8)
         var held = messaging
-        held.sendTimeout = 0.2
+        held.sendTimeout = budget
+        held.sendGrace = grace
         let connect = held.connect
         let transports = OpenedTransports()
         held.connect = { hc, session in
@@ -356,20 +355,73 @@ final class CrewMessagingTests: XCTestCase {
             transports.add(transport)
             return transport
         }
-        let output = held.run(["--root", repo, "send", "fx-dev", devToken])
-        // Not a definite refusal: core says nothing of whether the text was held or already typed.
+        return (held.run(["--root", repo, "send", "fx-dev", devToken]), transports.all)
+    }
+
+    private var cancels: [FakeCore.Call] { core.callsTo("$/cancelRequest") }
+
+    func testTheBudgetAndTheGraceAreCoresWaitsAndTheirMargins() {
+        XCTAssertEqual(CrewMessaging.draftBudget, 15, accuracy: 0.001)
+        XCTAssertEqual(messaging.sendTimeout, CrewMessaging.draftBudget, "Not the 90 s that outlasts core's hold")
+        // A send being typed when the cancel arrives finishes: the paste and its gap, and the wait for `working`.
+        XCTAssertEqual(CrewMessaging.cancelGrace, 6, accuracy: 0.001)
+        XCTAssertGreaterThan(CrewMessaging.cancelGrace, CrewMessaging.coreTypingTime + CrewMessaging.coreStartedWait)
+        XCTAssertEqual(messaging.sendGrace, CrewMessaging.cancelGrace)
+    }
+
+    func testASendHeldByAPersonsDraftIsCancelledAndNothingIsSent() throws {
+        core.holdsSends = true
+        core.cancellation = .cancelsTheSend
+        let (output, transports) = sendWithBudget()
+        // A definite refusal: core says it cancelled the send before typing anything.
+        assertRefused(output, "unreachable", "unsent draft in fx-dev")
+        XCTAssertTrue(output.standardError?.contains("nothing was sent. Send again after they send or clear it.") == true,
+                      output.standardError ?? "")
+        XCTAssertTrue(typed.isEmpty)
+        // The cancel names the send's own request id, and the command closes its connection afterwards.
+        let sends = core.callsTo("terminal.send")
+        XCTAssertEqual(sends.count, 1)
+        XCTAssertEqual(cancels.count, 1)
+        XCTAssertNotNil(cancels.first?.params["id"] as? Int)
+        for transport in transports { XCTAssertThrowsError(try transport.write(Data("x".utf8))) }
+        // The reservation is released: the same message goes once the draft is gone.
+        XCTAssertEqual(try record(), [])
+        core.holdsSends = false
+        XCTAssertEqual(send("hello").status, 0)
+        XCTAssertEqual(typed.count, 1)
+        XCTAssertEqual(try record().count, 1)
+    }
+
+    func testASendThatFinishesAfterTheCancelIsSubmitted() throws {
+        core.holdsSends = true
+        core.cancellation = .letsTheSendFinish
+        let (output, _) = sendWithBudget()
+        XCTAssertEqual(output.status, 0, output.standardError ?? "")
+        XCTAssertTrue(output.standardOutput?.contains(#""status":"submitted""#) == true, output.standardOutput ?? "")
+        XCTAssertEqual(typed.count, 1)
+        XCTAssertEqual(cancels.count, 1)
+        XCTAssertEqual(try record().count, 1)
+        // It was sent: a repeat is refused as one.
+        core.holdsSends = false
+        assertRefused(send("hello"), "rateLimited", "don't repeat it")
+    }
+
+    func testASendCoreNeverAnswersIsUncertainAndItsConnectionClosed() throws {
+        core.holdsSends = true
+        core.cancellation = .ignored
+        let (output, transports) = sendWithBudget()
         assertRefused(output, "uncertain", "Cannot confirm 0badf00d to fx-dev")
         XCTAssertTrue(output.standardError?.contains("unsent draft in fx-dev") == true, output.standardError ?? "")
-        XCTAssertTrue(output.standardError?.contains("cancels the send when this command ends, before typing anything") == true,
+        XCTAssertTrue(output.standardError?.contains("It was cancelled, and core did not answer in 0.2 s more") == true,
                       output.standardError ?? "")
         XCTAssertTrue(output.standardError?.contains("Verify receipt before retrying") == true, output.standardError ?? "")
-        // The connection the send is held on is closed, which is what makes core cancel the hold.
-        let opened = transports.all
-        XCTAssertFalse(opened.isEmpty)
-        for transport in opened { XCTAssertThrowsError(try transport.write(Data("x".utf8))) }
+        XCTAssertEqual(cancels.count, 1, "It asked once")
+        XCTAssertFalse(transports.isEmpty)
+        for transport in transports { XCTAssertThrowsError(try transport.write(Data("x".utf8))) }
+        XCTAssertTrue(typed.isEmpty)
         // The reservation stays: a second try of the same text is refused as a repeat.
         XCTAssertEqual(try record().count, 1)
-        core.heldReplies = []
+        core.holdsSends = false
         assertRefused(send("hello"), "rateLimited", "don't repeat it")
     }
 
