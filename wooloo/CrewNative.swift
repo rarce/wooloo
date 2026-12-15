@@ -1,0 +1,163 @@
+import Foundation
+
+/// What answers Crew: the bundled herdr-crew helper, or wooloo's own code.
+enum CrewEngine: String, CaseIterable, Identifiable, Sendable {
+    case helper, native
+
+    static let settingKey = "WoolooCrewEngine"
+    /// The engine chosen in Settings: the helper unless it says otherwise.
+    static var current: CrewEngine { current(in: .standard) }
+    static func current(in defaults: UserDefaults) -> CrewEngine {
+        defaults.string(forKey: settingKey).flatMap(CrewEngine.init) ?? .helper
+    }
+
+    var id: Self { self }
+    var title: String { self == .helper ? "herdr-crew helper" : "Built into wooloo (preview)" }
+}
+
+/// The native plan and start. Both need a core with agents, so tests replace them.
+struct CrewNativeRuns: Sendable {
+    struct Start: Sendable {
+        let root, space: String
+        let appSpace, preview, revision: String?
+        /// The `hc` executable and its session, which each role's terminal is given.
+        let hc, session: String
+        /// The bundled `wooloo-crew`, installed by digest under `runtimeRoot` for the roles to run.
+        let crewCLI, runtimeRoot: URL
+    }
+
+    var plan: @Sendable (_ root: String, _ space: String, _ appSpace: String?, _ connection: CoreConnection) throws -> CrewReply
+    var start: @Sendable (Start, _ connection: CoreConnection, _ cancellation: ProcessCancellation?) throws -> CrewReply
+
+    static let live = CrewNativeRuns(
+        plan: { root, space, appSpace, connection in
+            try CrewPlanner.planReply(root: root, space: space, appSpace: appSpace, on: connection)
+        },
+        start: { run, connection, cancellation in
+            try CrewLauncher.start(root: run.root, space: run.space, appSpace: run.appSpace, preview: run.preview,
+                                   revision: run.revision, on: connection, hc: run.hc, session: run.session,
+                                   crewCLI: run.crewCLI, runtimeRoot: run.runtimeRoot, cancellation: cancellation)
+        })
+}
+
+extension CrewReply {
+    /// A reply about the checkout `root`, shaped as the helper shapes it: what an operation does
+    /// not say is left out.
+    static func native(root: String, manifest: CrewManifest? = nil, exists: Bool? = nil, revision: String? = nil,
+                       board: CrewBoard? = nil, skill: Skill? = nil) -> CrewReply {
+        let roles = manifest.map { manifest in
+            manifest.roles.map { role in
+                let options = role.modelAndEffort
+                return Role(name: role.name, agent: role.kind.rawValue, prompt: role.prompt,
+                            checkout: role.worktree ? manifest.worktreePath(role.name) : manifest.root,
+                            model: options.model, effort: options.effort)
+            }
+        }
+        return CrewReply(skill: skill, board: board,
+                         topology: manifest.map { $0.isTree ? "Tree" : "Tabs" },
+                         memory: manifest.map { $0.usesWikiMemory ? "Wiki" : "JSON" },
+                         workers: manifest.map { $0.codexWorkers.map(\.name) },
+                         instances: [], exists: exists, revision: revision, preview: nil,
+                         writer: manifest?.board.writer, version: 1, root: root,
+                         crew: CrewRoot.crewID(root: root), supported: manifest?.isEditable ?? true,
+                         roles: roles ?? [], steps: nil, actions: [], warnings: [])
+    }
+}
+
+/// The operations on a project's files, which need no core.
+enum CrewNative {
+    /// The crew of the project holding `directory`: `exists` is false when it has no manifest.
+    @available(*, noasync, message: "Blocks its thread: call it inside BlockingWork")
+    static func inspect(_ directory: String) throws -> CrewReply {
+        let root = try CrewManifest.mainRootBlocking(of: directory)
+        guard let text = try CrewManifestStore.read(root: root).text else {
+            return .native(root: root, exists: false)
+        }
+        let manifest: CrewManifest
+        switch CrewManifest.parse(text: text, root: root) {
+        case .success(let parsed): manifest = parsed
+        case .failure(let errors):
+            let file = (root as NSString).appendingPathComponent(CrewManifest.file)
+            throw WorkspaceFileError.message(errors.errors.map { error in
+                let place = error.line.flatMap { line in error.column.map { ":\(line):\($0)" } } ?? ""
+                // As the helper and the native plan word it.
+                return "herdr-crew: \(file)\(place): \(error.message)"
+            }.joined(separator: "\n"))
+        }
+        if let problem = manifest.generatedPathProblem() { throw WorkspaceFileError.message(problem.message) }
+        return .native(root: root, manifest: manifest, exists: true,
+                       revision: CrewManifestStore.revision(of: text))
+    }
+
+    @available(*, noasync, message: "Blocks its thread: call it inside BlockingWork")
+    static func board(_ directory: String) throws -> CrewReply {
+        let root = try CrewManifest.mainRootBlocking(of: directory)
+        let json = CrewBoardReader.read(root: root, host: .live)
+        return .native(root: root, board: try JSONDecoder().decode(CrewBoard.self, from: Data(json.compact.utf8)))
+    }
+
+    /// Why the current board would not be valid under a manifest about to be saved.
+    static let boardCheck: CrewManifestTransition.BoardCheck = { data, manifest in
+        do {
+            _ = try CrewBoardStatus.load(Array(data), policy: manifest)
+            return nil
+        } catch let reason as CrewBoardStatus.Unavailable {
+            return reason.message
+        } catch {
+            return "\(error)"
+        }
+    }
+}
+
+extension CoreSessionBackend {
+    /// `crew` without the helper, once the connection is known to be local.
+    func nativeCrew(_ operation: CrewOperation, root directory: String, space: String, draft: CrewDraft?,
+                    revision: String?, preview: String?, crewCLI: URL, runtimeRoot: URL,
+                    cancellation: ProcessCancellation?, runs: CrewNativeRuns) async throws -> CrewReply {
+        let session = target.arguments[2]
+        switch operation {
+        case .inspect:
+            return try await BlockingWork.run { try CrewNative.inspect(directory) }
+        case .board:
+            return try await BlockingWork.run { try CrewNative.board(directory) }
+        case .skill, .installSkill:
+            // Unlimited: installing waits for the project's lock.
+            return try await BlockingWork.run(limited: false) {
+                let root = try CrewManifest.mainRootBlocking(of: directory)
+                let skill = try CrewNativeSkill.manage(root: root, install: operation == .installSkill,
+                                                       expected: revision, cancellation: cancellation)
+                return .native(root: root, skill: skill)
+            }
+        case .save:
+            let connection = try connectedCrewSession()
+            guard let draft else { throw WorkspaceFileError.message("Missing role definitions") }
+            let saved = try await CrewManifestStore.save(
+                draft, in: directory, revision: revision, session: session,
+                terminals: { try connection.call("terminal.list", [:], as: CoreListResult.self).terminals },
+                board: CrewNative.boardCheck)
+            return .native(root: saved.root, manifest: saved.manifest, exists: true, revision: saved.revision)
+        case .plan:
+            let connection = try connectedCrewSession()
+            let appSpace = appSpaceID(of: space)
+            return try await BlockingWork.run {
+                try runs.plan(try CrewManifest.mainRootBlocking(of: directory), space, appSpace, connection)
+            }
+        case .start:
+            // Unlimited: starting can wait long for the project's lock.
+            return try await BlockingWork.run(limited: false) {
+                let connection = try self.connectedCrewSession()
+                let manifest = try CrewNative.inspect(directory)
+                guard manifest.supported else {
+                    throw WorkspaceFileError.message("Crew requires Claude roles and JSON memory.")
+                }
+                let run = CrewNativeRuns.Start(
+                    root: manifest.root, space: space, appSpace: self.appSpaceID(of: space), preview: preview,
+                    revision: revision, hc: self.target.executable, session: session, crewCLI: crewCLI,
+                    runtimeRoot: runtimeRoot)
+                return try self.startClaimedCrew(manifest.crew, in: space, cancellation: cancellation) {
+                    try runs.start(run, connection, cancellation)
+                }
+            }
+        }
+    }
+}
