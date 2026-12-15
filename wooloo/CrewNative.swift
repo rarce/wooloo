@@ -13,6 +13,22 @@ enum CrewEngine: String, CaseIterable, Identifiable, Sendable {
 
     var id: Self { self }
     var title: String { self == .helper ? "herdr-crew helper" : "Built into wooloo (preview)" }
+
+    /// What Bring Crew Up does. With the built-in engine and a crew.toml it opens the plan and its
+    /// confirmations, as Start Crew… does, so that the Claude options in `wooloo-crew.toml` and the
+    /// roles' names are those of every other start. `herdr-crew up` in a terminal remains for the helper
+    /// engine, for a crew the built-in engine cannot edit, and for creating a crew that has no
+    /// crew.toml (the setup assistant).
+    enum BringUpRoute: Equatable, Sendable {
+        case nativePlan
+        case helperTerminal
+        case setupAssistant
+    }
+
+    func bringUpRoute(crewExists: Bool?, supported: Bool) -> BringUpRoute {
+        guard crewExists == true else { return .setupAssistant }
+        return self == .native && supported ? .nativePlan : .helperTerminal
+    }
 }
 
 /// The native plan and start. Both need a core with agents, so tests replace them.

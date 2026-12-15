@@ -44,6 +44,8 @@ struct CrewSpaceView: View {
     var previewOnOpen = false
     /// Brings the crew up in a terminal once the sheet has read it, as the Bring Crew Up command does.
     var bringUpOnOpen = false
+    /// The engine that answers Crew; Bring Up follows it.
+    var engine: CrewEngine = .current
     /// Why a terminal tab can't be opened now (a herdr-core layout wooloo can't read); nil when it can.
     var bringUpRefusal: String?
     var initialRole: String?
@@ -103,6 +105,9 @@ struct CrewSpaceView: View {
     /// Whether the footer offers Save: changes to keep, or a crew still to create.
     private var offersSave: Bool { dirty || (manifest?.exists == false && manualSetup) || manifest?.editable?.unfinished == true }
     private var editable: Bool { manifest?.supported == true }
+    private var bringUpRoute: CrewEngine.BringUpRoute {
+        engine.bringUpRoute(crewExists: manifest?.exists, supported: manifest?.supported == true)
+    }
     /// Whether ⌘S saves now: the same conditions as the footer's Save.
     private var canSave: Bool { connected && editable && offersSave && draft?.saveBlocker == nil && !busy }
     /// The crew runs in another Space: starting it from here would be refused.
@@ -253,7 +258,7 @@ struct CrewSpaceView: View {
                     .foregroundStyle(message.isError ? theme.errorText : Color.secondary)
                     .textSelection(.enabled).padding(.horizontal)
             }
-            if preview == nil, editable, manifest?.exists == true {
+            if preview == nil, editable, manifest?.exists == true, bringUpRoute != .nativePlan {
                 Text(Self.bringUpHelp).font(.system(size: typography.caption)).foregroundStyle(.secondary).padding(.horizontal)
             }
             Divider()
@@ -322,7 +327,8 @@ struct CrewSpaceView: View {
                             .help(startHelp)
                     }
                 }
-                if connected, let manifest, !dirty, preview == nil, manifest.exists == true || !manualSetup {
+                // With the built-in engine Start Crew… is the way up, with its plan and confirmations.
+                if connected, let manifest, !dirty, preview == nil, manifest.exists == true || !manualSetup, bringUpRoute != .nativePlan {
                     let nativeStart = editable && manifest.exists == true
                     Button(manifest.exists == true ? "Bring Up in Terminal…" : "Open Setup Assistant…") {
                         Task { await openUp() }
@@ -353,7 +359,12 @@ struct CrewSpaceView: View {
             await run(.inspect)
             if let initialRole { selected = draft?.roles.first { $0.name == initialRole }?.id ?? selected }
             if previewOnOpen && editable && manifest?.exists == true && ownedElsewhere == nil { await run(.plan) }
-            else if bringUpOnOpen && ownedElsewhere == nil && bringUpRefusal == nil { await openUp() }
+            else if bringUpOnOpen && ownedElsewhere == nil {
+                switch bringUpRoute {
+                case .nativePlan: await run(.plan)
+                case .helperTerminal, .setupAssistant: if bringUpRefusal == nil { await openUp() }
+                }
+            }
         }
         .sheet(isPresented: Binding(get: { skill != nil }, set: { if !$0 { skill = nil } })) {
             if let skill {
@@ -751,6 +762,8 @@ struct CrewRosterPanel: View {
     var bringUp: () -> Void = {}
     /// Why Bring Crew Up is off (it opens a tab, which a layout wooloo can't read refuses); nil when it works.
     var bringUpRefusal: String?
+    /// The engine that answers Crew; it decides whether Bring Crew Up is listed beside Start Crew….
+    var engine: CrewEngine = .current
     /// Agent states by terminal address, which follow Herdr's events; a pane id is the address on Core.
     var agentStates: [String: AgentState] = [:]
     @State private var missingTerminal: String?
@@ -916,7 +929,7 @@ struct CrewRosterPanel: View {
 
     private func actionsMenu(_ manifest: CrewReply) -> some View {
         Menu {
-            ForEach(CrewRosterAction.actions(exists: manifest.exists, supported: manifest.supported), id: \.self) { action in
+            ForEach(CrewRosterAction.actions(exists: manifest.exists, supported: manifest.supported, engine: engine), id: \.self) { action in
                 Button(action.title) {
                     switch action {
                     case .board: board()
@@ -1086,8 +1099,11 @@ enum CrewRosterAction: Hashable {
         }
     }
 
-    static func actions(exists: Bool?, supported: Bool) -> [CrewRosterAction] {
-        exists == false ? [.setUp] : supported ? [.manage, .preview, .board, .bringUp] : [.manage, .board, .bringUp]
+    /// With the built-in engine Bring Crew Up is Start Crew…, so only one of them is listed.
+    static func actions(exists: Bool?, supported: Bool, engine: CrewEngine = .helper) -> [CrewRosterAction] {
+        if exists == false { return [.setUp] }
+        guard supported else { return [.manage, .board, .bringUp] }
+        return engine == .native ? [.manage, .preview, .board] : [.manage, .preview, .board, .bringUp]
     }
 }
 
