@@ -108,11 +108,21 @@ final class ResizableSheetView: NSView {
     private var personResized = false
     private var observers: [NSObjectProtocol] = []
 
+    /// Another window, or none, takes the observers of this one off before it can hear of the next.
+    override func viewWillMove(toWindow newWindow: NSWindow?) {
+        stopObserving()
+        super.viewWillMove(toWindow: newWindow)
+    }
+
+    private func stopObserving() {
+        observers.forEach { NotificationCenter.default.removeObserver($0) }
+        observers = []
+    }
+
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
+        stopObserving()
         let center = NotificationCenter.default
-        observers.forEach { center.removeObserver($0) }
-        observers = []
         guard let window else { return }
         window.styleMask.insert(.resizable)
         tries = 0
@@ -139,29 +149,25 @@ final class ResizableSheetView: NSView {
     }
 
     private func enforce() {
-        guard let window, !personResized else { return }
+        guard let window else { return }
+        // The minimum holds whatever the person did to the size: it grows with the text size.
         window.contentMinSize = minimumSize
-        // A new minimum does not grow a window that is already smaller.
         let size = window.contentRect(forFrameRect: window.frame).size
-        let least = CGSize(width: max(size.width, minimumSize.width), height: max(size.height, minimumSize.height))
-        guard let wanted = initialSize, !opened else {
-            if least != size { window.setContentSize(least) }
-            return
+        let plan = SheetSizing.plan(
+            current: size, minimum: minimumSize, wanted: initialSize, opened: opened, personResized: personResized,
+            // Attached to its parent, shown and placed on a screen: SwiftUI has finished with it.
+            ready: window.sheetParent != nil && window.isVisible && window.screen != nil,
+            available: { Self.room(of: window) })
+        if plan.opens {
+            opened = true
+            target = plan.size
+            settleUntil = Date().addingTimeInterval(Self.settleTime)
         }
-        // Not yet attached to its parent, shown and placed on a screen: SwiftUI has not finished with it.
-        guard window.sheetParent != nil, window.isVisible, window.screen != nil else {
-            if least != size { window.setContentSize(least) }
-            if tries < Self.attempts {
-                tries += 1
-                DispatchQueue.main.asyncAfter(deadline: .now() + Self.retryDelay) { [weak self] in self?.enforce() }
-            }
-            return
+        if plan.size != size { window.setContentSize(plan.size) }
+        if plan.retry, tries < Self.attempts {
+            tries += 1
+            DispatchQueue.main.asyncAfter(deadline: .now() + Self.retryDelay) { [weak self] in self?.enforce() }
         }
-        opened = true
-        let grown = SheetSizing.openingSize(current: least, wanted: wanted, available: Self.room(of: window))
-        target = grown
-        settleUntil = Date().addingTimeInterval(Self.settleTime)
-        if grown != size { window.setContentSize(grown) }
     }
 
     /// SwiftUI sized the window again soon after it was grown, to less: grown back.
