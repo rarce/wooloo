@@ -333,7 +333,7 @@ final class CrewMessagingTests: XCTestCase {
         core.heldReplies = ["terminal.send"]
         stdin = Data("hello".utf8)
         var messaging = messaging
-        messaging.sendTimeout = 0.2
+        messaging.sendTimeout = 0.5
         assertRefused(messaging.run(["--root", repo, "send", "fx-dev", devToken]), "uncertain",
                       "Cannot confirm 0badf00d to fx-dev")
         XCTAssertEqual(try record().count, 1)
@@ -348,7 +348,7 @@ final class CrewMessagingTests: XCTestCase {
         core.heldReplies = ["terminal.send"]
         stdin = Data("hello".utf8)
         var held = messaging
-        held.sendTimeout = 0.2
+        held.sendTimeout = 0.5
         let connect = held.connect
         let transports = OpenedTransports()
         held.connect = { hc, session in
@@ -380,15 +380,24 @@ final class CrewMessagingTests: XCTestCase {
             + CrewMessaging.coreStartedWait
         XCTAssertGreaterThan(CrewMessaging.draftBudget, slowest)
         XCTAssertGreaterThan(CrewMessaging.draftBudget, 10.5)
-        // The same thing at a tenth of the scale: the reply comes after 0.5 s, within a 1 s budget.
+        // The same thing in miniature: the reply comes late but well inside the timeout. The release is repeated
+        // until the command is over, because a reply is held only once its request has arrived, which under load
+        // can be after a single release (and a reply released early would not be late at all: the first release
+        // is not before 0.3 s).
         core.heldReplies = ["terminal.send"]
         stdin = Data("hello".utf8)
         var messaging = messaging
-        messaging.sendTimeout = 1
-        DispatchQueue.global().asyncAfter(deadline: .now() + 0.5) { [core] in
-            let servers = core!.lock.withLock { core!.connections }
-            servers.forEach { $0.releaseReplies() }
+        messaging.sendTimeout = 5
+        let over = Flag()
+        DispatchQueue.global().async { [core] in
+            Thread.sleep(forTimeInterval: 0.3)
+            while !over.isSet {
+                let servers = core!.lock.withLock { core!.connections }
+                servers.forEach { $0.releaseReplies() }
+                Thread.sleep(forTimeInterval: 0.05)
+            }
         }
+        defer { over.set() }
         let output = messaging.run(["--root", repo, "send", "fx-dev", devToken])
         XCTAssertEqual(output.status, 0, output.standardError ?? "")
         XCTAssertTrue(output.standardOutput?.contains(#""status":"submitted""#) == true, output.standardOutput ?? "")
@@ -470,6 +479,14 @@ final class CrewMessagingTests: XCTestCase {
         XCTAssertEqual(try String(contentsOf: tool, encoding: .utf8), "new", "Prompts still name the earlier copy")
         XCTAssertEqual(try String(contentsOf: helper, encoding: .utf8), "old")
     }
+}
+
+/// A flag one thread sets and another reads.
+private final class Flag: @unchecked Sendable {
+    private let lock = NSLock()
+    private var value = false
+    var isSet: Bool { lock.withLock { value } }
+    func set() { lock.withLock { value = true } }
 }
 
 private final class OpenedTransports: @unchecked Sendable {
