@@ -22,6 +22,8 @@ enum CrewPlanner {
         /// The conversations wooloo started itself, named after their role; any other one was started
         /// by the helper (`CrewConversationNames`).
         var nativeConversations: Set<String> = []
+        /// The digest of the prompt each conversation wooloo started was started with.
+        var promptDigests: [String: String] = [:]
         /// The user chose a new conversation for every role over resuming the recorded ones.
         var fresh = false
         var statusExists = false
@@ -174,6 +176,7 @@ enum CrewPlanner {
             if let agent = state.agents.first(where: { $0.name.map { same($0, role.name) } ?? false }) {
                 plan.verdicts.append((role.name, .occupied(describe(agent))))
                 warnAgentMismatch(&plan.steps, role: role, agent: agent)
+                warnPromptChanged(manifest, role, running: agent, state: state, environment: e, into: &plan)
                 continue
             }
             let sameTabs = tabs.filter { same($0.label, role.name) }
@@ -181,6 +184,7 @@ enum CrewPlanner {
                 if let agent = sameTabs.lazy.compactMap({ state.agent(inTab: $0.id) }).first {
                     plan.verdicts.append((role.name, .occupied(describe(agent))))
                     warnAgentMismatch(&plan.steps, role: role, agent: agent)
+                    warnPromptChanged(manifest, role, running: agent, state: state, environment: e, into: &plan)
                 } else {
                     stoppedTab(manifest, role, tabs: sameTabs, workspace: workspace, environment: e, into: &plan)
                 }
@@ -193,6 +197,7 @@ enum CrewPlanner {
             // A crew whose tabs are gone resumes each role's recorded conversation in a new tab.
             if let recorded = e.recorded[role.name], e.resume, !e.fresh, recorded.kind == role.kind {
                 plan.verdicts.append((role.name, .resume(recorded.session)))
+                warnPromptChanged(manifest, role, session: recorded.session, resuming: true, environment: e, into: &plan)
                 resumed[role.name] = recorded.session
             } else {
                 plan.verdicts.append((role.name, .create))
@@ -269,6 +274,31 @@ enum CrewPlanner {
         agent.name.map { "agent \"\($0)\" in \(agent.paneID)" } ?? "unnamed agent in \(agent.paneID)"
     }
 
+    /// A conversation keeps the prompt it was started with, which Claude recorded and uses again on a resume,
+    /// whatever the manifest says now. When the digest kept for the conversation is not the role's prompt
+    /// of today, the plan says so and suggests a new conversation. A conversation with no digest (the
+    /// helper's, or one from before it was kept) is never compared: nothing says what it was started with.
+    private static func warnPromptChanged(_ manifest: CrewManifest, _ role: CrewManifest.Role, session: String,
+                                          resuming: Bool, environment e: Environment, into plan: inout CrewPlan) {
+        guard role.kind == .claude, let started = e.promptDigests[session],
+              started != CrewConversationNames.promptDigest(manifest, role: role) else { return }
+        plan.steps.append(.warn(resuming
+            ? "\(role.name) resumes a conversation that was started with an earlier prompt, and a resumed "
+                + "conversation keeps it; the prompt in the manifest has changed since. Start a new conversation "
+                + "for \(role.name) to use the new prompt"
+            : "\(role.name) is running a conversation that was started with an earlier prompt; the prompt in the "
+                + "manifest has changed since. Save its work and start a new conversation for \(role.name) to use "
+                + "the new prompt"))
+    }
+
+    private static func warnPromptChanged(_ manifest: CrewManifest, _ role: CrewManifest.Role,
+                                          running agent: CrewPlanState.Agent, state: CrewPlanState,
+                                          environment e: Environment, into plan: inout CrewPlan) {
+        guard agent.kind == CrewManifest.Kind.claude.rawValue,
+              let session = state.workspace?.panes.first(where: { $0.id == agent.paneID })?.agentSession else { return }
+        warnPromptChanged(manifest, role, session: session, resuming: false, environment: e, into: &plan)
+    }
+
     private static func warnAgentMismatch(_ steps: inout [CrewPlanStep], role: CrewManifest.Role, agent: CrewPlanState.Agent) {
         if let running = agent.kind, !CrewBoardText.same(running, role.kind.rawValue) {
             steps.append(.warn(
@@ -303,6 +333,7 @@ enum CrewPlanner {
         }
         if e.resume, let (pane, kind, session) = recorded, kind == role.kind {
             plan.verdicts.append((role.name, .resume(session)))
+            warnPromptChanged(manifest, role, session: session, resuming: true, environment: e, into: &plan)
             warnUnbound(role, pane: pane, into: &plan)
             resumeSteps(manifest, e, &plan.steps, role.name, pane: .existing(pane.id), session: session)
             return

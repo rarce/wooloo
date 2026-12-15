@@ -987,6 +987,170 @@ final class CrewLauncherTests: XCTestCase {
         }
     }
 
+    // MARK: A prompt that changed since its conversation started
+
+    private func editLeadPrompt(_ h: Harness, to text: String) throws {
+        let path = h.root + "/.herdr/crew.toml"
+        let old = try String(contentsOfFile: path, encoding: .utf8)
+        XCTAssertTrue(old.contains("You are {{NAME}}, the lead, in {{REPO}}."))
+        try old.replacingOccurrences(of: "You are {{NAME}}, the lead, in {{REPO}}.", with: text)
+            .write(toFile: path, atomically: true, encoding: .utf8)
+    }
+
+    private func promptWarnings(_ plan: CrewReply) -> [String] { plan.warnings.filter { $0.contains("earlier prompt") } }
+
+    func testAStartRecordsThePromptItsConversationsStartWith() throws {
+        let h = try harness()
+        _ = try h.previewAndStart()
+        let lead = try XCTUnwrap(h.labels("fx-lead")?["crew.session"])
+        let dev = try XCTUnwrap(h.labels("fx-dev")?["crew.session"])
+        let held = CrewConversationNames.contents(path: h.common + "/" + CrewConversationNames.file)
+        XCTAssertEqual(Set(held.prompts.map(\.conversation)), [lead, dev])
+        XCTAssertEqual(held.prompts.first { $0.conversation == lead }?.digest.count, 16)
+        XCTAssertNotEqual(held.prompts.first { $0.conversation == lead }?.digest,
+                          held.prompts.first { $0.conversation == dev }?.digest, "Each role's own prompt")
+    }
+
+    func testAResumeOfAConversationWhosePromptChangedWarnsAndSuggestsANewOne() throws {
+        let h = try harness()
+        _ = try h.previewAndStart()
+        gone(h)
+        XCTAssertEqual(promptWarnings(try h.plan()), [], "Nothing changed")
+        try editLeadPrompt(h, to: "You are {{NAME}}, the lead, now in charge of {{REPO}}.")
+        let plan = try h.plan()
+        XCTAssertEqual(plan.actions.map(\.action), ["resume", "resume"])
+        let warnings = promptWarnings(plan)
+        XCTAssertEqual(warnings.count, 1, "\(plan.warnings)")
+        XCTAssertTrue(warnings[0].hasPrefix("fx-lead resumes a conversation that was started with an earlier prompt"), warnings[0])
+        XCTAssertTrue(warnings[0].contains("Start a new conversation"), warnings[0])
+        // The start recomputes the same plan, so the token the sheet showed is still good, and it says so too.
+        let reply = try h.start(preview: plan.preview)
+        XCTAssertEqual(promptWarnings(reply), warnings)
+        // The conversation still resumes: the person decides to start a new one.
+        XCTAssertTrue(h.sent("fx-lead")[0].hasPrefix("claude --resume "), h.sent("fx-lead")[0])
+    }
+
+    func testTheWarningIsPartOfThePlanTheTokenStandsFor() throws {
+        let h = try harness()
+        _ = try h.previewAndStart()
+        gone(h)
+        let before = try h.plan()
+        try editLeadPrompt(h, to: "You are {{NAME}}, the lead, now in charge of {{REPO}}.")
+        let after = try h.plan()
+        XCTAssertNotEqual(before.preview, after.preview)
+        XCTAssertThrowsError(try h.start(preview: before.preview), "A start confirmed from the old plan is refused")
+    }
+
+    func testANewConversationHasTheNewPromptAndStopsTheWarning() throws {
+        let h = try harness()
+        _ = try h.previewAndStart()
+        gone(h)
+        try editLeadPrompt(h, to: "You are {{NAME}}, the lead, now in charge of {{REPO}}.")
+        let fresh = try h.plan(fresh: true)
+        XCTAssertEqual(fresh.actions.map(\.action), ["create", "create"])
+        XCTAssertEqual(promptWarnings(fresh), [], "A new conversation takes the prompt of now")
+        // The launcher does not take a fresh start yet: forgetting the recorded conversations gives the same one.
+        for role in ["fx-lead", "fx-dev"] { try CrewPlanSessions.forget(commonDirectory: h.common, name: role) }
+        let anew = try h.plan()
+        XCTAssertEqual(anew.actions.map(\.action), ["create", "create"])
+        _ = try h.start(preview: anew.preview)
+        gone(h)
+        let again = try h.plan()
+        XCTAssertEqual(again.actions.map(\.action), ["resume", "resume"])
+        XCTAssertEqual(promptWarnings(again), [], "The new conversation was started with the prompt of now")
+    }
+
+    func testARoleThatIsRunningWithAnOlderPromptIsWarnedAboutToo() throws {
+        let h = try harness()
+        _ = try h.previewAndStart()
+        try editLeadPrompt(h, to: "You are {{NAME}}, the lead, now in charge of {{REPO}}.")
+        let warnings = promptWarnings(try h.plan())
+        XCTAssertEqual(warnings.count, 1, "\(warnings)")
+        XCTAssertTrue(warnings[0].hasPrefix("fx-lead is running a conversation that was started with an earlier prompt"), warnings[0])
+    }
+
+    func testAConversationWithoutARecordedPromptIsNeverWarnedAbout() throws {
+        let h = try harness()
+        _ = try h.previewAndStart()
+        // The names file as it was before the prompts were kept, and the roles' prompts changed since.
+        let path = h.common + "/" + CrewConversationNames.file
+        let held = CrewConversationNames.contents(path: path)
+        try CrewConversationNames.encode(held.native).write(toFile: path, atomically: true, encoding: .utf8)
+        try editLeadPrompt(h, to: "You are {{NAME}}, the lead, now in charge of {{REPO}}.")
+        XCTAssertEqual(promptWarnings(try h.plan()), [])
+        gone(h)
+        XCTAssertEqual(promptWarnings(try h.plan()), [], "Nothing says what the conversation was started with")
+    }
+
+    func testAnAdoptedConversationIsNeverWarnedAbout() throws {
+        let h = try harness()
+        try adopt(h, roles: ["fx-lead"])
+        try editLeadPrompt(h, to: "You are {{NAME}}, the lead, now in charge of {{REPO}}.")
+        XCTAssertEqual(promptWarnings(try h.plan()), [], "The helper started it: its prompt is unknown")
+        gone(h)
+        XCTAssertEqual(promptWarnings(try h.plan()), [])
+    }
+
+    func testTheCommonPromptCountsAsPartOfARolesPrompt() throws {
+        let h = try harness()
+        _ = try h.previewAndStart()
+        gone(h)
+        let path = h.root + "/.herdr/crew.toml"
+        let old = try String(contentsOfFile: path, encoding: .utf8)
+        try old.replacingOccurrences(of: "common_prompt = \'\'\'", with: "common_prompt = \'\'\'\nNew rule for everyone.\n")
+            .write(toFile: path, atomically: true, encoding: .utf8)
+        XCTAssertEqual(promptWarnings(try h.plan()).count, 2, "Both roles' prompts changed")
+    }
+
+    func testThePromptsAreKeptBesideTheNamesAndAnOldFileStillReads() throws {
+        let one = "11111111-1111-4111-8111-111111111111", two = "22222222-2222-4222-8222-222222222222"
+        let contents = CrewConversationNames.Contents(
+            native: [one],
+            prompts: [.init(conversation: one, digest: "0123456789abcdef"), .init(conversation: two, digest: "fedcba9876543210")])
+        XCTAssertEqual(CrewConversationNames.decodeContents(Array(CrewConversationNames.encode(contents).utf8)), contents)
+        XCTAssertEqual(CrewConversationNames.decode(Array(CrewConversationNames.encode(contents).utf8)), [one])
+        let old = #"{"version": 1, "native": ["\#(one)"]}"#
+        XCTAssertEqual(CrewConversationNames.decodeContents(Array(old.utf8)),
+                       CrewConversationNames.Contents(native: [one], prompts: []))
+        // A prompt that is not what is written is dropped, the conversations kept.
+        for bad in [#"[{"conversation": "\#(one)", "digest": "short"}]"#, #"[{"conversation": "x y", "digest": "0123456789abcdef"}]"#,
+                    #"[5]"#, #"{}"#] {
+            let text = #"{"version": 1, "native": ["\#(one)"], "prompts": \#(bad)}"#
+            XCTAssertEqual(CrewConversationNames.decodeContents(Array(text.utf8)),
+                           CrewConversationNames.Contents(native: [one], prompts: []), bad)
+        }
+    }
+
+    func testRecordingAPromptReplacesOneAndKeepsTheNewest() throws {
+        let h = try harness()
+        let id = "11111111-1111-4111-8111-111111111111"
+        let path = h.common + "/" + CrewConversationNames.file
+        try CrewConversationNames.recordPrompt(commonDirectory: h.common, conversation: id, digest: "0123456789abcdef")
+        try CrewConversationNames.recordPrompt(commonDirectory: h.common, conversation: id, digest: "fedcba9876543210")
+        XCTAssertEqual(CrewConversationNames.contents(path: path).prompts, [.init(conversation: id, digest: "fedcba9876543210")])
+        XCTAssertThrowsError(try CrewConversationNames.recordPrompt(commonDirectory: h.common, conversation: id, digest: "nope"))
+        XCTAssertThrowsError(try CrewConversationNames.recordPrompt(commonDirectory: h.common, conversation: "x; rm", digest: "0123456789abcdef"))
+        for index in 0..<(CrewConversationNames.keep + 3) {
+            try CrewConversationNames.recordPrompt(commonDirectory: h.common, conversation: String(format: "c%04d", index),
+                                                   digest: "0123456789abcdef")
+        }
+        let kept = CrewConversationNames.contents(path: path).prompts
+        XCTAssertEqual(kept.count, CrewConversationNames.keep)
+        XCTAssertEqual(kept.last?.conversation, String(format: "c%04d", CrewConversationNames.keep + 2))
+        // Noting a conversation's name leaves the prompts alone.
+        try CrewConversationNames.mark(commonDirectory: h.common, conversation: "named")
+        XCTAssertEqual(CrewConversationNames.contents(path: path).prompts, kept)
+    }
+
+    func testAPromptThatCannotBeNotedIsAWarningNotAFailure() throws {
+        let h = try harness()
+        // Where the names go there is something that is not a file: nothing about names or prompts can be kept.
+        try FileManager.default.createDirectory(atPath: h.common + "/" + CrewConversationNames.file, withIntermediateDirectories: false)
+        let reply = try h.previewAndStart()
+        XCTAssertEqual(reply.warnings.filter { $0.contains("could not note the prompt of") }.count, 2, "\(reply.warnings)")
+        XCTAssertEqual(h.terminals().count, 2)
+    }
+
     func testAConversationWhoseNameCannotBeNotedIsNamedLikeTheHelpersAndSaysSo() throws {
         let h = try harness()
         // Where the names go there is something that is not a file.
@@ -994,8 +1158,9 @@ final class CrewLauncherTests: XCTestCase {
         let reply = try h.previewAndStart()
         let lead = try XCTUnwrap(h.labels("fx-lead")?["crew.session"])
         XCTAssertTrue(h.sent("fx-lead")[0].hasPrefix("claude --session-id \(lead) -n fx-lead-\(lead) --"), h.sent("fx-lead")[0])
-        // Each role says so twice: for the id its tab starts with, and for its conversation.
-        XCTAssertEqual(reply.warnings.count, 4)
+        // Each role says so twice: for the id its tab starts with, and for its conversation; then that the prompt
+        // of its conversation was not noted either.
+        XCTAssertEqual(reply.warnings.count, 6)
         XCTAssertTrue(reply.warnings[0].hasPrefix("could not note the name of fx-lead's new tab ("), reply.warnings[0])
         XCTAssertTrue(reply.warnings[0].hasSuffix("the crew keeps names of that form until all roles are started fresh"), reply.warnings[0])
         XCTAssertTrue(reply.warnings[2].hasPrefix("could not note the name of fx-lead's conversation ("), reply.warnings[2])
