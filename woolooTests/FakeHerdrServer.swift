@@ -16,6 +16,9 @@ final class FakeHerdrServer {
 
     let directory: String
     let path: String
+    /// Whether `directory` was named by this server. A caller's may be shared, such as the root of
+    /// every test's sandbox, so `stop` then removes only the socket.
+    private let ownsDirectory: Bool
     private let listener: Int32
     private let lock = NSLock()
     private var responder: Responder
@@ -30,6 +33,7 @@ final class FakeHerdrServer {
         self.acceptsSubscriptions = acceptsSubscriptions
         self.path = path ?? "/private/tmp/wooloo-tests/\(UUID().uuidString)/herdr.sock"
         directory = (self.path as NSString).deletingLastPathComponent
+        ownsDirectory = path == nil
         responder = respond
         listener = try listenUnixSocket(at: self.path)
         Thread.detachNewThread { [self] in acceptLoop() }
@@ -81,7 +85,7 @@ final class FakeHerdrServer {
         lock.unlock()
         for fd in open { shutdown(fd, SHUT_RDWR) }
         close(listener)
-        try? FileManager.default.removeItem(atPath: directory)
+        try? FileManager.default.removeItem(atPath: ownsDirectory ? directory : path)
     }
 
     private var isStopped: Bool {
