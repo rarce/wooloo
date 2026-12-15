@@ -450,6 +450,61 @@ final class CrewNativeTests: XCTestCase {
         XCTAssertNil(reply.claude, "Inspecting reads the manifest only")
     }
 
+    // MARK: Claude availability in the plan
+
+    func testThePlanWarnsOfAClaudeThatIsNotReadyWithoutChangingItsToken() async throws {
+        try prepareLive()
+        let asked = Asked()
+        let state = CrewClaudeAvailabilityState()
+        var runs = CrewNativeRuns.live
+        runs.availability = { required in
+            asked.note(required.sorted())
+            return state.report.requiring(required)
+        }
+        let ready = try await native(.plan, runs: runs)
+        XCTAssertEqual(asked.values, [["--effort", "--fallback-model", "--model", "--name", "--resume", "--session-id"]],
+                       "The flags this crew's lines use")
+
+        state.report = .init(path: nil, version: nil, login: .notChecked, helpFlags: nil, checkedAt: Date())
+        let missing = try await native(.plan, runs: runs)
+        XCTAssertEqual(missing.warnings, ready.warnings + [CrewClaudeAvailability.Problem.missing.message])
+
+        state.report = .init(path: "/x/claude", version: .init(2, 1, 60), login: .signedOut,
+                             helpFlags: ["--name", "--resume"], checkedAt: Date())
+        let several = try await native(.plan, runs: runs)
+        XCTAssertEqual(several.warnings.count, ready.warnings.count + 3, "\(several.warnings)")
+        XCTAssertTrue(several.warnings.contains(CrewClaudeAvailability.Problem.signedOut.message))
+
+        // An unknown is not a warning.
+        state.report = .init(path: "/x/claude", version: nil, login: .unknown, helpFlags: nil, checkedAt: Date())
+        let unknown = try await native(.plan, runs: runs)
+        XCTAssertEqual(unknown.warnings, ready.warnings)
+
+        // Not part of the token: the same plan has the same one whatever `claude` is.
+        XCTAssertEqual(missing.preview, ready.preview)
+        XCTAssertEqual(several.preview, ready.preview)
+        // And Start is not held back by them: it neither reads nor checks the result.
+        let started = try await native(.start, revision: several.revision, preview: try XCTUnwrap(several.preview), runs: runs)
+        XCTAssertEqual(started.actions.map(\.action), ["create", "create"])
+        XCTAssertEqual(core.callsTo("terminal.run").count, 2)
+        XCTAssertEqual(asked.values.count, 4, "Start did not ask")
+    }
+
+    func testAPlanOfAnotherCrewHasItsOwnFlags() async throws {
+        try prepareLive()
+        try write("[roles.fx-lead]\npermission_mode = \"plan\"\nadd_dir = [\"\(repo)/docs\"]\n", to: optionsPath)
+        try FileManager.default.createDirectory(atPath: repo + "/docs", withIntermediateDirectories: true)
+        let asked = Asked()
+        var runs = CrewNativeRuns.live
+        runs.availability = { required in
+            asked.note(required.sorted())
+            return CrewClaudeAvailabilityState().report.requiring(required)
+        }
+        _ = try await native(.plan, runs: runs)
+        XCTAssertEqual(asked.values.first?.contains("--permission-mode"), true, "\(asked.values)")
+        XCTAssertEqual(asked.values.first?.contains("--add-dir"), true)
+    }
+
     // MARK: Words
 
     func testAPlanThatStartsANewConversationSaysSo() {
@@ -462,6 +517,18 @@ final class CrewNativeTests: XCTestCase {
     }
 
     // MARK: Support
+
+    /// What the plan's availability closure answers; tests change it between plans.
+    private final class CrewClaudeAvailabilityState: @unchecked Sendable {
+        private let lock = NSLock()
+        private var value = CrewClaudeAvailability.Report(
+            path: "/x/claude", version: .init(2, 1, 80), login: .signedIn,
+            helpFlags: CrewClaudeAvailability.knownFlags.union(["-n"]), checkedAt: Date())
+        var report: CrewClaudeAvailability.Report {
+            get { lock.withLock { value } }
+            set { lock.withLock { value = newValue } }
+        }
+    }
 
     private final class Asked: @unchecked Sendable {
         private let lock = NSLock()
