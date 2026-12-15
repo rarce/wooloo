@@ -194,6 +194,19 @@ final class CrewClaudeAvailabilityTests: XCTestCase {
                           "Noclobber does refuse an existing file, so the file must not be there before the shell runs")
     }
 
+    func testAFifoInThePlaceOfTheAnswerDoesNotHoldTheCheck() throws {
+        // The shell leaves a FIFO and returns: opening or reading it would wait for a writer that never comes.
+        let shell = try makeShell("mkfifo \"$WOOLOO_CLAUDE_ANSWER\"")
+        let started = Date()
+        XCTAssertNil(probe(shell: shell).path)
+        XCTAssertLessThan(Date().timeIntervalSince(started), 10)
+        // And one the shell leaves while it writes nothing and hangs: the timeout ends it, the FIFO is rejected.
+        let hanging = try makeShell("mkfifo \"$WOOLOO_CLAUDE_ANSWER\"\nexec sleep 30")
+        let begun = Date()
+        XCTAssertNil(probe(shell: hanging).path)
+        XCTAssertLessThan(Date().timeIntervalSince(begun), 10)
+    }
+
     func testTheAnswerIsNotTakenFromALink() throws {
         let elsewhere = try fake(in: sandbox.path("profile-bin"))
         let target = sandbox.path("target")

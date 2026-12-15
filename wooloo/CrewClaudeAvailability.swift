@@ -317,6 +317,8 @@ enum CrewClaudeAvailability {
         let answer = directory + "/answer"
         defer {
             unlink(answer)
+            // Fails if a profile left something else in the folder: an empty-looking folder of ours stays
+            // in the temporary directory, which the system clears. Never removed recursively.
             rmdir(directory)
         }
         _ = try? WorkspaceFiles.run(
@@ -324,10 +326,13 @@ enum CrewClaudeAvailability {
                         #"command -v claude > "$WOOLOO_CLAUDE_ANSWER""#],
             environment: ["WOOLOO_CLAUDE_ANSWER": answer],
             limit: limits.output, timeout: limits.shell, label: "claude-check")
-        // Never through a link, and never more than a path.
-        let descriptor = open(answer, O_RDONLY | O_NOFOLLOW | O_CLOEXEC)
+        // Never through a link, never more than a path, and only a regular file: non-blocking, so that a
+        // FIFO a profile made in its place (`mkfifo`) cannot hang the open or the read.
+        let descriptor = open(answer, O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK)
         guard descriptor >= 0 else { return nil }
         defer { close(descriptor) }
+        var status = stat()
+        guard fstat(descriptor, &status) == 0, status.st_mode & S_IFMT == S_IFREG else { return nil }
         var buffer = [UInt8](repeating: 0, count: 4_096)
         let count = read(descriptor, &buffer, buffer.count)
         guard count > 0 else { return nil }
