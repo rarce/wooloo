@@ -103,8 +103,8 @@ final class CrewClaudeOptionsTests: XCTestCase {
         // Without a mode anywhere, the default is shown but not passed.
         let mode = try option(made, "fx-dev", .permissionMode)
         XCTAssertEqual(mode.origin, .claudeDefault)
-        XCTAssertEqual(mode.values, ["default (no flag)"])
-        XCTAssertFalse(made.arguments(role: "fx-dev").contains("--permission-mode"))
+        XCTAssertEqual(mode.values, ["Claude's configured default"])
+        XCTAssertFalse(made.arguments(role: "fx-dev").contains("--permission-mode"), "Unset passes no flag")
     }
 
     func testTheFlagsComeInAFixedOrder() throws {
@@ -141,14 +141,15 @@ final class CrewClaudeOptionsTests: XCTestCase {
         }
     }
 
-    func testDefaultAndManualAreClaudesDefaultModeAndPassNoFlag() throws {
+    func testDefaultAndManualAreClaudesDefaultModeAndAreAskedForByName() throws {
         for spelling in ["default", "manual"] {
             let made = try options("[claude]\npermission_mode = \"\(spelling)\"")
             let mode = try option(made, "fx-lead", .permissionMode)
-            XCTAssertEqual(mode.values, ["default (no flag)"], spelling)
+            XCTAssertEqual(mode.values, ["default"], spelling)
             XCTAssertEqual(mode.origin, .project)
             XCTAssertNil(mode.sensitive)
-            XCTAssertEqual(made.arguments(role: "fx-lead"), [], spelling)
+            // Without the flag Claude takes the mode of the repository's own settings, which can be acceptEdits.
+            XCTAssertEqual(made.arguments(role: "fx-lead"), ["--permission-mode", "default"], spelling)
             XCTAssertNotNil(made.fingerprint, "It is still something the file sets")
         }
         XCTAssertEqual(try options("[claude]\npermission_mode = \"default\"").fingerprint,
@@ -157,7 +158,7 @@ final class CrewClaudeOptionsTests: XCTestCase {
         let made = try options("[claude]\npermission_mode = \"acceptEdits\"\n[roles.fx-dev]\npermission_mode = \"manual\"")
         XCTAssertNotNil(try option(made, "fx-lead", .permissionMode).sensitive)
         XCTAssertNil(try option(made, "fx-dev", .permissionMode).sensitive)
-        XCTAssertEqual(made.arguments(role: "fx-dev"), [])
+        XCTAssertEqual(made.arguments(role: "fx-dev"), ["--permission-mode", "default"])
         XCTAssertEqual(made.arguments(role: "fx-lead"), ["--permission-mode", "acceptEdits"])
     }
 

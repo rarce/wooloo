@@ -28,13 +28,15 @@ struct CrewClaudeOptions: Equatable, Sendable {
         case agent
     }
 
-    /// `default` and `manual` are Claude's own default mode: no flag is passed for either.
+    /// `default` and `manual` both name Claude's default mode, and both are passed as
+    /// `--permission-mode default`: without the flag Claude takes the mode the repository's own
+    /// `.claude/settings.json` configures, which can be `acceptEdits`.
     enum PermissionMode: String, CaseIterable, Equatable, Sendable {
         case `default`, manual, acceptEdits, auto, plan, dontAsk
     }
 
-    /// How the default mode is shown, whether it is set or not.
-    static let defaultModeText = "default (no flag)"
+    /// How a mode that is not set is shown: no flag is passed, so Claude's own settings decide.
+    static let defaultModeText = "Claude's configured default"
 
     /// Where a path points: its real path, and whether every part of it exists.
     struct Resolved: Equatable, Sendable {
@@ -300,11 +302,11 @@ struct CrewClaudeOptions: Equatable, Sendable {
                 case .auto: "lets Claude decide which actions need approval"
                 default: nil
                 }
-                let relaxed = mode == .default || mode == .manual
-                options.append(Option(key: .permissionMode, values: [relaxed ? defaultModeText : mode.rawValue],
-                                      origin: origin, sensitive: reason))
                 // Both spellings of the default are the same start.
-                set.append((Key.permissionMode.rawValue, .string(relaxed ? PermissionMode.default.rawValue : mode.rawValue)))
+                let isDefault = mode == .default || mode == .manual
+                let value = isDefault ? PermissionMode.default.rawValue : mode.rawValue
+                options.append(Option(key: .permissionMode, values: [value], origin: origin, sensitive: reason))
+                set.append((Key.permissionMode.rawValue, .string(value)))
             } else {
                 options.append(Option(key: .permissionMode, values: [defaultModeText], origin: .claudeDefault, sensitive: nil))
             }
@@ -361,7 +363,7 @@ struct CrewClaudeOptions: Equatable, Sendable {
         var arguments: [String] = []
         for option in options where option.origin != .claudeDefault {
             switch option.key {
-            case .permissionMode: if option.values != [defaultModeText] { arguments += ["--permission-mode"] + option.values }
+            case .permissionMode: arguments += ["--permission-mode"] + option.values
             case .allowedTools: if !option.values.isEmpty { arguments += ["--allowed-tools"] + option.values }
             case .disallowedTools: if !option.values.isEmpty { arguments += ["--disallowed-tools"] + option.values }
             // `--tools ""` is none of the built-in tools.

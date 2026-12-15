@@ -19,6 +19,8 @@ extension CrewLauncher {
         /// The installed `wooloo-crew`, set before the steps run.
         var launcher = ""
         var skillInstalled = false
+        /// The Claude options the plan was made from, which each role's line must still match.
+        var claude = CrewClaudeOptions.none
         /// What the start said, in the order it said it: the plan's warnings and the ones met on the way.
         private(set) var warnings: [String] = []
         /// The terminal of each tab the plan has created.
@@ -284,7 +286,25 @@ extension CrewLauncher {
             return CrewConversationNames.name(role: name, conversation: conversation, readable: true)
         }
 
+        /// The extra directories a role's line names, looked at again now that its worktree exists: a link
+        /// committed on the base branch can have turned one into somewhere else since the plan was made.
+        /// A directory is what was fingerprinted, which the person saw and confirmed, or the role is not
+        /// started.
+        private func checkDirectories(of name: String) throws {
+            guard let role = manifest.sessionRole(name),
+                  let option = claude.roles.first(where: { $0.name == role.name })?.options.first(where: { $0.key == .addDir })
+            else { return }
+            for planned in option.values {
+                let now = CrewClaudeOptions.canonicalPath(planned)
+                guard now?.path == planned else {
+                    throw Failure("\(name) was not started: its add_dir \(planned) now points to "
+                        + "\(now?.path ?? "a place that cannot be resolved"), not where the plan said. Preview the crew again")
+                }
+            }
+        }
+
         private func startAgent(name: String, pane: String, prompt: String, args: [String], message: String?) throws {
+            try checkDirectories(of: name)
             let conversation = tools.uuid()
             // Named, and noted, before the label that holds it.
             let conversationName = try newConversationName(name, conversation: conversation)
@@ -301,6 +321,7 @@ extension CrewLauncher {
         }
 
         private func resumeAgent(name: String, pane: String, prompt: String, args: [String], session conversation: String) throws {
+            try checkDirectories(of: name)
             // The id is typed into a shell line: one that is not safe is no conversation to resume.
             guard CrewPlanSessions.validSession(conversation) else {
                 warnings.append("\(name): the saved conversation id is not usable; started a new conversation in \(pane)")
@@ -321,6 +342,7 @@ extension CrewLauncher {
             case .exited:
                 // `claude --resume` exits when it has no such conversation: the agent died before its
                 // first message was saved. Start that conversation instead.
+                try checkDirectories(of: name)
                 let anew = Self.launchLine(conversationName: conversationName, prompt: prompt, args: args,
                                            session: conversation, resume: false, message: nil)
                 var waiting = false

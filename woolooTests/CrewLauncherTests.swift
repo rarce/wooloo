@@ -58,8 +58,9 @@ final class CrewLauncherTests: XCTestCase {
             try CrewPlanner.planReply(root: root, appSpace: appSpace, fresh: fresh, on: connection, host: tools.host)
         }
 
-        func start(preview: String? = nil, appSpace: String? = nil) throws -> CrewReply {
-            try CrewLauncher.start(root: root, space: "space-1", appSpace: appSpace, preview: preview, revision: nil, on: connection,
+        func start(preview: String? = nil, acceptedOptions: String? = nil, appSpace: String? = nil) throws -> CrewReply {
+            try CrewLauncher.start(root: root, space: "space-1", appSpace: appSpace, preview: preview, revision: nil,
+                                   acceptedOptions: acceptedOptions, on: connection,
                                    hc: "/usr/local/bin/hc", session: "crew-test", crewCLI: cli, runtimeRoot: runtime,
                                    cancellation: cancellation, tools: tools)
         }
@@ -1064,5 +1065,137 @@ final class CrewLauncherTests: XCTestCase {
         let lead = try XCTUnwrap(h.labels("wt-lead")?["crew.session"])
         XCTAssertEqual(h.sent("wt-lead"), ["claude --session-id \(lead) -n wt-lead --append-system-prompt-file "
             + "\(h.root)/.herdr/prompts/wt-lead.txt Hello."])
+    }
+    // MARK: Claude options of `.herdr/wooloo-crew.toml`
+
+    private func writeOptions(_ text: String, _ h: Harness) throws {
+        try text.write(toFile: h.root + "/" + CrewClaudeOptions.file, atomically: true, encoding: .utf8)
+    }
+
+    private func acceptancePath(_ h: Harness) -> String {
+        CrewClaudeAcceptance.directory(in: h.runtime).appendingPathComponent(CrewRoot.crewID(root: h.root) + ".json").path
+    }
+
+    /// The base branch gains `path`, a link to `target` or, without a target, a directory.
+    private func commitToTheBase(_ h: Harness, _ path: String, linkTo target: String? = nil) throws {
+        if let target {
+            try FileManager.default.createSymbolicLink(atPath: h.root + "/" + path, withDestinationPath: target)
+        } else {
+            try FileManager.default.createDirectory(atPath: h.root + "/" + path, withIntermediateDirectories: true)
+            try "x".write(toFile: h.root + "/" + path + "/keep", atomically: true, encoding: .utf8)
+        }
+        try Self.git(h.root, ["add", path])
+        try Self.git(h.root, ["commit", "-q", "-m", "add \(path)"])
+        try Self.git(h.root, ["push", "-q", "origin", "main"])
+        try Self.git(h.root, ["fetch", "-q", "origin"])
+    }
+
+    func testTheFirstMessageFollowsADoubleDashAfterTheAllowedToolsAndTheAddDirOfTheOptionsFile() throws {
+        let h = try harness(manifest: worktreeManifest(), remote: true)
+        let shared = (h.root as NSString).deletingLastPathComponent + "/shared"
+        try FileManager.default.createDirectory(atPath: shared, withIntermediateDirectories: true)
+        try writeOptions("[roles.wt-lead]\nallowed_tools = [\"Read\"]\n[roles.wt-dev]\nadd_dir = [\"\(shared)\"]\n", h)
+        let plan = try h.plan()
+        let claude = try XCTUnwrap(plan.claude)
+        XCTAssertTrue(claude.needsConfirmation)
+        _ = try h.start(preview: plan.preview, acceptedOptions: claude.fingerprint)
+        let lead = try XCTUnwrap(h.labels("wt-lead")?["crew.session"])
+        let dev = try XCTUnwrap(h.labels("wt-dev")?["crew.session"])
+        XCTAssertEqual(h.sent("wt-lead"), ["claude --session-id \(lead) -n wt-lead --append-system-prompt-file "
+            + "\(h.root)/.herdr/prompts/wt-lead.txt --allowed-tools Read -- Hello."])
+        XCTAssertEqual(h.sent("wt-dev"), ["claude --session-id \(dev) -n wt-dev --append-system-prompt-file "
+            + "\(h.root)/.herdr/prompts/wt-dev.txt --add-dir \(shared) -- Hello."])
+    }
+
+    func testTheLauncherRefusesOptionsThatWereNotConfirmedWhoeverCallsIt() throws {
+        let h = try harness()
+        try writeOptions("[claude]\npermission_mode = \"acceptEdits\"\n", h)
+        let plan = try h.plan()
+        let token = try XCTUnwrap(plan.preview)
+        let fingerprint = try XCTUnwrap(plan.claude?.fingerprint)
+        XCTAssertThrowsError(try h.start(preview: token)) {
+            XCTAssertTrue($0.localizedDescription.contains("need your confirmation"), $0.localizedDescription)
+        }
+        XCTAssertThrowsError(try h.start(preview: token, acceptedOptions: "not it"))
+        XCTAssertThrowsError(try h.start(preview: nil, acceptedOptions: fingerprint)) {
+            XCTAssertTrue($0.localizedDescription.contains("Preview the crew before starting it"), $0.localizedDescription)
+        }
+        XCTAssertThrowsError(try h.start(preview: nil), "Not even options that relax nothing start without a plan")
+        XCTAssertEqual(h.terminals().count, 0)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: acceptancePath(h)))
+        // A stale plan is refused before anything is recorded.
+        XCTAssertThrowsError(try h.start(preview: "stale", acceptedOptions: fingerprint))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: acceptancePath(h)))
+
+        _ = try h.start(preview: token, acceptedOptions: fingerprint)
+        XCTAssertEqual(h.terminals().count, 2)
+        let record = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: URL(fileURLWithPath: acceptancePath(h)))) as? [String: Any])
+        XCTAssertEqual(record["fingerprint"] as? String, fingerprint)
+        XCTAssertTrue(try XCTUnwrap(h.sent("fx-lead").first).contains(" --permission-mode acceptEdits"))
+    }
+
+    func testACrewWithoutOptionsStartsWithoutAPlanAsItAlwaysDid() throws {
+        let h = try harness()
+        _ = try h.start()
+        XCTAssertEqual(h.terminals().count, 2)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: acceptancePath(h)))
+    }
+
+    func testALinkCommittedOnTheBaseBranchCannotRedirectARolesAddDir() throws {
+        let h = try harness(manifest: worktreeManifest(), remote: true)
+        try commitToTheBase(h, "escape", linkTo: "/")
+        try writeOptions("[roles.wt-dev]\nadd_dir = [\"escape\"]\n", h)
+        let plan = try h.plan()
+        let claude = try XCTUnwrap(plan.claude)
+        XCTAssertTrue(claude.needsConfirmation, "Its worktree is not there to look at yet")
+        let sensitive = try XCTUnwrap(claude.roles.first { $0.name == "wt-dev" }?.options.first { $0.key == "add_dir" }?.sensitive)
+        XCTAssertTrue(sensitive.contains("does not exist yet; where it points is checked at start"), sensitive)
+        XCTAssertThrowsError(try h.start(preview: plan.preview, acceptedOptions: claude.fingerprint)) {
+            let message = $0.localizedDescription
+            XCTAssertTrue(message.contains("wt-dev was not started: its add_dir \(h.root)/.worktrees/wt-dev/escape now points to /,"), message)
+            XCTAssertTrue(message.contains("Up now:"), message)
+        }
+        XCTAssertEqual(h.sent("wt-dev"), [], "Nothing was typed in its terminal")
+        XCTAssertFalse(h.sent("wt-lead").contains { $0.contains("wt-dev") })
+    }
+
+    func testAnAddDirThatTurnsOutAsPlannedStartsTheRole() throws {
+        let h = try harness(manifest: worktreeManifest(), remote: true)
+        try commitToTheBase(h, "docs")
+        try writeOptions("[roles.wt-dev]\nadd_dir = [\"docs\"]\n", h)
+        let plan = try h.plan()
+        let claude = try XCTUnwrap(plan.claude)
+        XCTAssertTrue(claude.needsConfirmation, "It does not exist yet, whatever it will be")
+        _ = try h.start(preview: plan.preview, acceptedOptions: claude.fingerprint)
+        XCTAssertTrue(try XCTUnwrap(h.sent("wt-dev").first).contains(" --add-dir \(h.root)/.worktrees/wt-dev/docs -- Hello."))
+        // Once the worktree is there it is the real path that is looked at, and the plan has nothing to confirm.
+        gone(h)
+        let again = try h.plan()
+        XCTAssertFalse(try XCTUnwrap(again.claude).needsConfirmation, "The directory exists now, inside the repository")
+    }
+
+    func testAResumedRolesAddDirIsLookedAtAgainJustBeforeItsLine() throws {
+        let h = try harness(manifest: worktreeManifest(), remote: true)
+        try commitToTheBase(h, "docs")
+        try writeOptions("[roles.wt-dev]\nadd_dir = [\"docs\"]\n", h)
+        let first = try h.plan()
+        _ = try h.start(preview: first.preview, acceptedOptions: first.claude?.fingerprint)
+        gone(h)
+        let plan = try h.plan()
+        XCTAssertEqual(plan.actions.map(\.action), ["resume", "resume"])
+        XCTAssertFalse(try XCTUnwrap(plan.claude).needsConfirmation)
+        // Between the plan and the line, the directory becomes a link out of the repository.
+        let docs = h.root + "/.worktrees/wt-dev/docs"
+        h.tools.shell = {
+            if (try? FileManager.default.destinationOfSymbolicLink(atPath: docs)) == nil {
+                try? FileManager.default.removeItem(atPath: docs)
+                try? FileManager.default.createSymbolicLink(atPath: docs, withDestinationPath: "/")
+            }
+            return "/bin/zsh"
+        }
+        XCTAssertThrowsError(try h.start(preview: plan.preview)) {
+            XCTAssertTrue($0.localizedDescription.contains("wt-dev was not started: its add_dir \(docs) now points to /,"), $0.localizedDescription)
+        }
+        XCTAssertEqual(h.sent("wt-dev"), [])
     }
 }

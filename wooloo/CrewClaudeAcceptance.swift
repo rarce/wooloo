@@ -22,14 +22,21 @@ struct CrewClaudeAcceptance: Sendable {
     /// and the options must be the accepted ones, or `confirmed` must be their fingerprint.
     func authorize(_ options: CrewClaudeOptions, crew: String, root: String, confirmed: String?,
                    preview: String?) throws {
-        guard let fingerprint = options.fingerprint else {
+        try authorize(fingerprint: options.fingerprint, sensitive: options.hasSensitive, crew: crew, root: root,
+                      confirmed: confirmed, preview: preview)
+    }
+
+    /// The same for the fingerprint of options a plan was made from, and whether any is sensitive.
+    func authorize(fingerprint: String?, sensitive: Bool, crew: String, root: String, confirmed: String?,
+                   preview: String?) throws {
+        guard let fingerprint else {
             try clear(crew)
             return
         }
         guard preview != nil else {
             throw CrewPlanner.Failure("Preview the crew before starting it: its Claude options are part of the plan.")
         }
-        guard options.hasSensitive else {
+        guard sensitive else {
             try clear(crew)
             return
         }
@@ -49,6 +56,11 @@ struct CrewClaudeAcceptance: Sendable {
             accepted: { crew in Self.read(crew, in: directory) },
             record: { crew, root, fingerprint in try Self.write(crew, root: root, fingerprint: fingerprint, in: directory, now: now()) },
             clear: { crew in try Self.remove(crew, in: directory) })
+    }
+
+    /// The same registry, read and never written: for a check that must leave the records to the start.
+    var readOnly: CrewClaudeAcceptance {
+        CrewClaudeAcceptance(accepted: accepted, record: { _, _, _ in }, clear: { _ in })
     }
 
     /// A registry that remembers nothing and records nothing.
