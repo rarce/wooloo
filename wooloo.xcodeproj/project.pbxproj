@@ -7,6 +7,12 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		C4000000000000000000AA26 /* CrewLauncherSessionsTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C4000000000000000000AA06 /* CrewLauncherSessionsTests.swift */; };
+		C4000000000000000000AA25 /* CrewLauncherTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C4000000000000000000AA05 /* CrewLauncherTests.swift */; };
+		C4000000000000000000AA24 /* CrewLauncherReply.swift in Sources */ = {isa = PBXBuildFile; fileRef = C4000000000000000000AA04 /* CrewLauncherReply.swift */; };
+		C4000000000000000000AA23 /* CrewLauncherRun.swift in Sources */ = {isa = PBXBuildFile; fileRef = C4000000000000000000AA03 /* CrewLauncherRun.swift */; };
+		C4000000000000000000AA22 /* CrewLauncherPrompt.swift in Sources */ = {isa = PBXBuildFile; fileRef = C4000000000000000000AA02 /* CrewLauncherPrompt.swift */; };
+		C4000000000000000000AA21 /* CrewLauncher.swift in Sources */ = {isa = PBXBuildFile; fileRef = C4000000000000000000AA01 /* CrewLauncher.swift */; };
 		D02300000000000000000001 /* HerdrConnectionsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = D02300000000000000000002 /* HerdrConnectionsView.swift */; };
 		D02200000000000000000001 /* HerdrConnections.swift in Sources */ = {isa = PBXBuildFile; fileRef = D02200000000000000000002 /* HerdrConnections.swift */; };
 		DA6400000000000000000001 /* SpaceDrag.swift in Sources */ = {isa = PBXBuildFile; fileRef = DA6400000000000000000002 /* SpaceDrag.swift */; };
@@ -286,6 +292,12 @@
 /* End PBXCopyFilesBuildPhase section */
 
 /* Begin PBXFileReference section */
+		C4000000000000000000AA06 /* CrewLauncherSessionsTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CrewLauncherSessionsTests.swift; sourceTree = "<group>"; };
+		C4000000000000000000AA05 /* CrewLauncherTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CrewLauncherTests.swift; sourceTree = "<group>"; };
+		C4000000000000000000AA04 /* CrewLauncherReply.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CrewLauncherReply.swift; sourceTree = "<group>"; };
+		C4000000000000000000AA03 /* CrewLauncherRun.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CrewLauncherRun.swift; sourceTree = "<group>"; };
+		C4000000000000000000AA02 /* CrewLauncherPrompt.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CrewLauncherPrompt.swift; sourceTree = "<group>"; };
+		C4000000000000000000AA01 /* CrewLauncher.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CrewLauncher.swift; sourceTree = "<group>"; };
 		D02300000000000000000002 /* HerdrConnectionsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HerdrConnectionsView.swift; sourceTree = "<group>"; };
 		D02200000000000000000002 /* HerdrConnections.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HerdrConnections.swift; sourceTree = "<group>"; };
 		DA6400000000000000000002 /* SpaceDrag.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SpaceDrag.swift; sourceTree = "<group>"; };
@@ -565,6 +577,10 @@
 				C3000000000000000000CB06 /* CrewBoardMemory.swift */,
 				C3000000000000000000CC01 /* CrewPlanModel.swift */,
 				C3000000000000000000CC02 /* CrewPlanner.swift */,
+				C4000000000000000000AA01 /* CrewLauncher.swift */,
+				C4000000000000000000AA02 /* CrewLauncherPrompt.swift */,
+				C4000000000000000000AA03 /* CrewLauncherRun.swift */,
+				C4000000000000000000AA04 /* CrewLauncherReply.swift */,
 				C3000000000000000000CC03 /* CrewPlanSessions.swift */,
 				C3000000000000000000CC04 /* CrewPlanInputs.swift */,
 				C3000000000000000000CC05 /* CrewPlanLive.swift */,
@@ -760,6 +776,8 @@
 				C3000000000000000000C702 /* CrewContractTests.swift */,
 				C3000000000000000000C806 /* CrewManifestTests.swift */,
 				C3000000000000000000CB09 /* CrewBoardCorpus.swift */,
+				C4000000000000000000AA05 /* CrewLauncherTests.swift */,
+				C4000000000000000000AA06 /* CrewLauncherSessionsTests.swift */,
 				C3000000000000000000CC06 /* CrewPlannerTests.swift */,
 				C3000000000000000000CC07 /* CrewPlanInputsTests.swift */,
 				C3000000000000000000CB0A /* CrewBoardTests.swift */,
@@ -1011,6 +1029,10 @@
 				C3000000000000000000CB16 /* CrewBoardMemory.swift in Sources */,
 				C3000000000000000000CC11 /* CrewPlanModel.swift in Sources */,
 				C3000000000000000000CC12 /* CrewPlanner.swift in Sources */,
+				C4000000000000000000AA21 /* CrewLauncher.swift in Sources */,
+				C4000000000000000000AA22 /* CrewLauncherPrompt.swift in Sources */,
+				C4000000000000000000AA23 /* CrewLauncherRun.swift in Sources */,
+				C4000000000000000000AA24 /* CrewLauncherReply.swift in Sources */,
 				C3000000000000000000CC13 /* CrewPlanSessions.swift in Sources */,
 				C3000000000000000000CC14 /* CrewPlanInputs.swift in Sources */,
 				C3000000000000000000CC15 /* CrewPlanLive.swift in Sources */,
@@ -1189,6 +1211,8 @@
 				C3000000000000000000C701 /* CrewContractTests.swift in Sources */,
 				C3000000000000000000C805 /* CrewManifestTests.swift in Sources */,
 				C3000000000000000000CB19 /* CrewBoardCorpus.swift in Sources */,
+				C4000000000000000000AA25 /* CrewLauncherTests.swift in Sources */,
+				C4000000000000000000AA26 /* CrewLauncherSessionsTests.swift in Sources */,
 				C3000000000000000000CC16 /* CrewPlannerTests.swift in Sources */,
 				C3000000000000000000CC17 /* CrewPlanInputsTests.swift in Sources */,
 				C3000000000000000000CB1A /* CrewBoardTests.swift in Sources */,

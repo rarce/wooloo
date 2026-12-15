@@ -1142,7 +1142,8 @@ extension WorkspaceFiles {
     }
 
     static func git(_ location: WorkspaceFileLocation, _ args: [String], input: Data? = nil,
-                            limit: Int, timeout: TimeInterval = 15, optionalLocks: Bool = true) throws -> Data {
+                            limit: Int, timeout: TimeInterval = 15, optionalLocks: Bool = true,
+                            cancellation: ProcessCancellation? = nil) throws -> Data {
         // No terminal is attached, so credential prompts must fail instead of hanging.
         let label = "git " + (args.first ?? "")
         if let machine = location.machine {
@@ -1155,7 +1156,7 @@ extension WorkspaceFiles {
         var environment = ["GIT_TERMINAL_PROMPT": "0"]
         if !optionalLocks { environment["GIT_OPTIONAL_LOCKS"] = "0" }
         return try run(localGit, ["-C", location.root] + args, environment: environment,
-                       input: input, limit: limit, timeout: timeout, label: label)
+                       input: input, limit: limit, timeout: timeout, label: label, cancellation: cancellation)
     }
 
     /// One Git command or listing script of a batch. A failed `gate` stops the batch: the commands after it need

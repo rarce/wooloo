@@ -7,6 +7,33 @@ extension CrewPlanTerminal {
     static func list(on connection: CoreConnection) throws -> [CrewPlanTerminal] {
         try connection.call("terminal.list", [:], as: CrewPlanTerminal.List.self).terminals
     }
+
+    /// The terminals `connection`'s core lists now, those of the crew `crew` read in full
+    /// (`terminal.get`: the foreground and its pid, which the list may leave out), and so is a live
+    /// one of another crew or of none whose program the list leaves out, for the names in use. One
+    /// that ended since the list is left out. Blocks on the connection.
+    @available(*, noasync, message: "Blocks its thread: call it inside WorkspaceFiles.blocking")
+    static func read(on connection: CoreConnection, crew: String) throws -> [CrewPlanTerminal] {
+        var terminals: [CrewPlanTerminal] = []
+        for listed in try list(on: connection) {
+            if CrewPlanner.crewTerminals([listed], crew: crew).isEmpty {
+                // The names in use come from the program in front of each live terminal here: a list
+                // that leaves it out is completed with the terminal's own record.
+                guard listed.state == "live", !listed.address.contains("/"), listed.foreground?.argv == nil else {
+                    terminals.append(listed)
+                    continue
+                }
+                do {
+                    terminals.append(try connection.call("terminal.get", ["terminal": listed.address], as: CrewPlanTerminal.self))
+                } catch CoreProtocolError.remote(kind: "not_found", _) {}
+                continue
+            }
+            do {
+                terminals.append(try connection.call("terminal.get", ["terminal": listed.address], as: CrewPlanTerminal.self))
+            } catch CoreProtocolError.remote(kind: "not_found", _) {}
+        }
+        return terminals
+    }
 }
 
 extension CrewPlanner {
@@ -23,6 +50,16 @@ extension CrewPlanner {
     @available(*, noasync, message: "Blocks its thread: call it inside WorkspaceFiles.blocking")
     static func previewBlocking(root: String, terminals: [CrewPlanTerminal], appSpace: String?, fresh: Bool,
                                 host: CrewBoardHost) throws -> Preview {
+        let (manifest, text) = try load(root: root)
+        return try preview(manifest, manifestText: text, terminals: terminals, appSpace: appSpace) {
+            try CrewPlanInputs.environment(for: manifest, host: host, fresh: fresh)
+        }
+    }
+
+    /// The manifest of the crew at `root`, with its text: refused as the helper refuses a missing
+    /// or invalid one, or one that would write outside the checkout.
+    @available(*, noasync, message: "Blocks its thread: call it inside WorkspaceFiles.blocking")
+    static func load(root: String) throws -> (manifest: CrewManifest, text: String) {
         guard let text = try CrewManifestStore.read(root: root).text else { throw Failure("No crew manifest") }
         let manifest: CrewManifest
         switch CrewManifest.parse(text: text, root: root) {
@@ -35,8 +72,6 @@ extension CrewPlanner {
         }
         // `files::validate_config`: every file a start writes must be inside the checkout.
         if let problem = manifest.generatedPathProblem() { throw Failure(problem.message) }
-        return try preview(manifest, manifestText: text, terminals: terminals, appSpace: appSpace) {
-            try CrewPlanInputs.environment(for: manifest, host: host, fresh: fresh)
-        }
+        return (manifest, text)
     }
 }

@@ -5,9 +5,10 @@ import Foundation
 /// recorded conversations of 0.17.0's `up`), `validate_instances` and the preview token of
 /// `wooloo-v1`. Everything it needs comes in as values; `CrewPlanInputs` reads them.
 enum CrewPlanner {
-    struct Failure: Error, Equatable, Sendable, CustomStringConvertible {
+    struct Failure: LocalizedError, Equatable, Sendable, CustomStringConvertible {
         let description: String
         init(_ description: String) { self.description = description }
+        var errorDescription: String? { description }
     }
 
     /// What the plan needs to know outside the terminals.

@@ -48,6 +48,10 @@ final class FakeCore: @unchecked Sendable {
     var agentReadyState = "idle"
     /// `claude --resume <id>` of these ids exits at once: its shell stays in front.
     var lostConversations: Set<String> = []
+    /// `terminal.list` leaves out what `terminal.get` adds (the foreground and its argv).
+    var listOmitsFacts = false
+    /// `terminal.send` to these addresses is refused with the error kind named: nothing is typed.
+    var refusedSends: [String: String] = [:]
     private var statusClock: UInt64 = 0
     /// Documents by name: the value (nil when deleted or never written) and its version.
     var documents: [String: (value: Any?, version: Int)] = [:]
@@ -273,7 +277,7 @@ final class FakeCoreServer: CoreTransport, @unchecked Sendable {
         } else {
             switch method {
             case "terminal.list":
-                result = ["terminals": core.facts.isEmpty ? try encoded(core.terminals) : try core.terminals.map(core.raw),
+                result = ["terminals": core.facts.isEmpty || core.listOmitsFacts ? try encoded(core.terminals) : try core.terminals.map(core.raw),
                           "hidden_finished": 0, "machines": []]
             case "terminal.get":
                 if let terminal = core.terminals.first(where: { $0.address == params["terminal"] as? String }) {
@@ -287,6 +291,9 @@ final class FakeCoreServer: CoreTransport, @unchecked Sendable {
                 let state = (core.facts[address]?["status"] as? [String: Any])?["state"] as? String
                 if !core.terminals.contains(where: { $0.address == address && $0.state == "live" }) {
                     errorKind = "not_found"
+                    result = nil
+                } else if let kind = core.refusedSends[address] {
+                    errorKind = kind
                     result = nil
                 // herdr-core's order and kinds (`input.rs`): a blocked program first, then `if`.
                 } else if state == "blocked", params["force"] as? Bool != true {
