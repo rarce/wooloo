@@ -23,6 +23,8 @@ extension CrewLauncher {
         private(set) var warnings: [String] = []
         /// The terminal of each tab the plan has created.
         private var panes: [String: String] = [:]
+        /// The roles whose conversation is named after the role alone, as the plan decided.
+        private var readable: Set<String> = []
 
         init(manifest: CrewManifest, root: String, crew: String, place: String, space: String, connection: CoreConnection,
              hc: String, session: String, tools: Tools, commonDirectory: String, cancellation: ProcessCancellation?) {
@@ -97,6 +99,7 @@ extension CrewLauncher {
         // MARK: Steps
 
         func execute(_ plan: CrewPlan) throws {
+            readable = plan.readableNames
             for step in plan.steps {
                 try checkCancelled()
                 switch step {
@@ -159,11 +162,21 @@ extension CrewLauncher {
         /// Space, started through `env` so that the role's `wooloo-crew` finds this core.
         private func createTerminal(in workspace: String, label: String, cwd: String) throws -> String {
             let instance = tools.hex(8)
+            // The id the tab holds until its agent starts is wooloo's own when the role's conversation will
+            // be: noted before the tab has it, so that a start that stops here leaves a tab the next one
+            // resumes under the role's name. In a crew with helper-named conversations it is left alone, and
+            // the next start resumes it under the helper's name, which the old prompts find.
+            let provisional = tools.uuid()
+            if readable.contains(label), let error = try note(provisional) {
+                warnings.append("could not note the name of \(label)'s new tab (\(Self.describe(error))); if this start stops "
+                    + "before \(label) is up, its conversation is named \(label)-<uuid>, and the crew keeps names of that form "
+                    + "until all roles are started fresh")
+            }
             let labels = [
                 "herdr.space": workspace, "herdr.tab": "\(workspace)-\(tools.hex(4))", "crew.core": instance,
                 "crew.project": crew, CoreStructure.spaceLabel: space,
                 // A crash after the run leaves enough identity for the planner to recover this role.
-                "crew.kind": "claude", "crew.session": tools.uuid(), "crew.tab": label,
+                "crew.kind": "claude", "crew.session": provisional, "crew.tab": label,
             ]
             let argv = ["/usr/bin/env", "-u", "HC_SOCKET", "CREW_HC_BIN=\(hc)", "HC_SESSION=\(session)",
                         "WOOLOO_CREW_INSTANCE=\(instance)", "CREW_HOST=herdr-core", tools.shell(), "-l"]
@@ -218,23 +231,66 @@ extension CrewLauncher {
             case exited
         }
 
-        /// `launch_line`: `claude`, the conversation, the role's arguments and the first message. A
-        /// resumed conversation keeps the name it has: an adopted one is called `<role>-<uuid>`, which
-        /// the prompts it recorded cite, so `-n` is left to a new conversation.
-        static func launchLine(name: String, prompt: String, args: [String], session: String, resume: Bool,
+        /// Claude's options that take every word up to the next flag: a message after one of them would be
+        /// read as one more of its values.
+        static let variadicFlags: Set<String> = ["--add-dir", "--allowed-tools", "--allowedTools", "--disallowed-tools",
+                                                 "--disallowedTools", "--tools"]
+
+        /// `launch_line`: `claude`, the conversation and its name, the role's arguments and the first
+        /// message. `conversationName` is what `-n` gets (`CrewConversationNames`): a resumed
+        /// conversation is given the name it was started with, so that the prompt it recorded, which
+        /// cites the helper's `wooloo-peer`, still finds it.
+        ///
+        /// **Unlike the helper**, the message follows a `--` when a variadic option (`--add-dir` of a
+        /// role in a worktree, `--allowed-tools`) comes before it: the helper types it right after, where
+        /// Claude takes it for one of that option's values.
+        static func launchLine(conversationName: String, prompt: String, args: [String], session: String, resume: Bool,
                                message: String?) -> String {
-            var words = ["claude", resume ? "--resume" : "--session-id", session]
-            if !resume { words += ["-n", name] }
+            var words = ["claude", resume ? "--resume" : "--session-id", session, "-n", conversationName]
             words += ["--append-system-prompt-file", prompt] + args
-            if let message, !resume { words.append(message) }
+            if let message, !resume {
+                if args.contains(where: variadicFlags.contains) { words.append("--") }
+                words.append(message)
+            }
             return words.map(CrewPlanner.shellWord).joined(separator: " ")
+        }
+
+        /// Notes that wooloo names `conversation` after its role (`CrewConversationNames`): the error that
+        /// kept it from being noted, or nil. A cancellation is not such an error: it ends the start.
+        private func note(_ conversation: String) throws -> Error? {
+            try checkCancelled()
+            do {
+                try CrewConversationNames.mark(commonDirectory: commonDirectory, conversation: conversation,
+                                               isCancelled: { cancellation?.isCancelled == true })
+                return nil
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch {
+                return error
+            }
+        }
+
+        /// The name `claude` is given for a conversation `name` is about to start. One that wooloo names
+        /// after the role is noted first, and before any label holds it, so that a start that stops on the
+        /// way never leaves a conversation of wooloo's that looks like the helper's; when it cannot be
+        /// noted, it is named in the helper's way, which is never wrong.
+        private func newConversationName(_ name: String, conversation: String) throws -> String {
+            guard readable.contains(name) else { return CrewConversationNames.name(role: name, conversation: conversation, readable: false) }
+            if let error = try note(conversation) {
+                warnings.append("could not note the name of \(name)'s conversation (\(Self.describe(error))); "
+                    + "it is named \(name)-\(conversation), and the crew keeps names of that form until all roles are started fresh")
+                return CrewConversationNames.name(role: name, conversation: conversation, readable: false)
+            }
+            return CrewConversationNames.name(role: name, conversation: conversation, readable: true)
         }
 
         private func startAgent(name: String, pane: String, prompt: String, args: [String], message: String?) throws {
             let conversation = tools.uuid()
+            // Named, and noted, before the label that holds it.
+            let conversationName = try newConversationName(name, conversation: conversation)
             try label(pane, ["crew.agent": name, "crew.kind": "claude", "crew.session": conversation], for: name)
-            let line = Self.launchLine(name: name, prompt: prompt, args: args, session: conversation, resume: false,
-                                       message: message)
+            let line = Self.launchLine(conversationName: conversationName, prompt: prompt, args: args,
+                                       session: conversation, resume: false, message: message)
             switch try launch(name: name, pane: pane, line: line) {
             case .reported(false): break
             case .reported(true), .silent:
@@ -253,7 +309,11 @@ extension CrewLauncher {
                 return
             }
             try label(pane, ["crew.agent": name, "crew.kind": "claude", "crew.session": conversation], for: name)
-            let line = Self.launchLine(name: name, prompt: prompt, args: args, session: conversation, resume: true, message: nil)
+            // Named as it was started: after the role alone only if wooloo started it so.
+            let conversationName = CrewConversationNames.name(role: name, conversation: conversation,
+                                                              readable: readable.contains(name))
+            let line = Self.launchLine(conversationName: conversationName, prompt: prompt, args: args, session: conversation,
+                                       resume: true, message: nil)
             switch try launch(name: name, pane: pane, line: line) {
             case .reported(false): break
             case .reported(true), .silent:
@@ -261,8 +321,8 @@ extension CrewLauncher {
             case .exited:
                 // `claude --resume` exits when it has no such conversation: the agent died before its
                 // first message was saved. Start that conversation instead.
-                let anew = Self.launchLine(name: name, prompt: prompt, args: args, session: conversation, resume: false,
-                                           message: nil)
+                let anew = Self.launchLine(conversationName: conversationName, prompt: prompt, args: args,
+                                           session: conversation, resume: false, message: nil)
                 var waiting = false
                 switch try launch(name: name, pane: pane, line: anew) {
                 case .reported(let blocked): waiting = blocked
@@ -277,6 +337,18 @@ extension CrewLauncher {
 
         private static func exited(_ name: String, _ pane: String) -> String {
             "claude exited as soon as it started in \(pane); see that tab"
+        }
+
+        /// Keeps the conversation of every Claude role that is running, whoever started it: the helper
+        /// 0.16.1 recorded nothing, so a conversation it started could not be resumed once its tab was
+        /// closed. The terminal's `crew.session` must be the conversation its Claude runs.
+        func rememberRunning(_ terminals: [CrewPlanTerminal]) {
+            for terminal in terminals where !terminal.shellInFront && terminal.foreground?.pid != nil {
+                guard let name = terminal.label("crew.tab"), manifest.sessionRole(name)?.kind == .claude,
+                      let session = terminal.label("crew.session"), CrewPlanSessions.validSession(session),
+                      CrewPlanner.claudeConversation(of: terminal) == session else { continue }
+                remember(name: name, session: session)
+            }
         }
 
         /// Keeps the conversation beyond its terminal, so that a later start resumes it even when the

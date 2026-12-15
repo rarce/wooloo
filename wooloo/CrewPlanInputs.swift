@@ -18,6 +18,7 @@ enum CrewPlanInputs {
         environment.currentSchema = readText(CrewBoardPath.join(manifest.root, CrewPlanner.schemaFile))
         environment.skillInstalled = skillInstalled(root: manifest.root, host: host)
         environment.recorded = CrewPlanSessions.recorded(CrewPlanSessions.read(root: manifest.root, host: host))
+        environment.nativeConversations = CrewConversationNames.read(root: manifest.root, host: host)
         return environment
     }
 

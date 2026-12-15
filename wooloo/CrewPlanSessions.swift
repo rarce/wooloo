@@ -146,6 +146,18 @@ extension CrewPlanSessions {
     private static func update(commonDirectory: String, isCancelled: () -> Bool,
                                _ change: (inout [String: Record]) -> Bool) throws {
         let file = CrewBoardPath.join(commonDirectory, Self.file)
+        try locked(commonDirectory: commonDirectory, isCancelled: isCancelled) {
+            // A record that cannot be read is replaced, as `sessions.rs` does.
+            var sessions = read(path: file)
+            guard change(&sessions) else { return }
+            try replace(file, with: encode(sessions))
+        }
+    }
+
+    /// Runs `body` holding `herdr-crew-sessions.lock`, waiting two seconds for it. Whatever else is
+    /// kept beside the sessions (`CrewConversationNames`) is written under the same lock.
+    @available(*, noasync, message: "Blocks its thread: call it inside BlockingWork")
+    static func locked<Result>(commonDirectory: String, isCancelled: () -> Bool, _ body: () throws -> Result) throws -> Result {
         let lock: CrewProjectLock
         do {
             lock = try CrewProjectLock(commonDirectory: commonDirectory, fileName: lockFile,
@@ -154,14 +166,16 @@ extension CrewPlanSessions {
             throw WriteFailure(message: "the session record is busy")
         }
         defer { lock.release() }
+        return try body()
+    }
+
+    /// Writes `text` to a fresh exclusive temporary that replaces `file` by rename: readers never
+    /// see half a file. Not over something that is not a regular file.
+    static func replace(_ file: String, with text: String) throws {
         var status = stat()
         if lstat(file, &status) == 0, status.st_mode & S_IFMT != S_IFREG {
             throw WriteFailure(message: "\(file) is not a regular file")
         }
-        // A record that cannot be read is replaced, as `sessions.rs` does.
-        var sessions = read(path: file)
-        guard change(&sessions) else { return }
-        // A fresh exclusive temporary, renamed over the record: readers never see half a file.
         let temporary = "\(file).\(getpid()).tmp"
         unlink(temporary)
         let descriptor = open(temporary, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0o666)
@@ -170,7 +184,7 @@ extension CrewPlanSessions {
         }
         guard descriptor >= 0 else { throw failure(errno) }
         var code: Int32 = 0
-        let bytes = Array(encode(sessions).utf8)
+        let bytes = Array(text.utf8)
         var offset = 0
         while offset < bytes.count {
             let count = bytes[offset...].withUnsafeBytes { write(descriptor, $0.baseAddress, $0.count) }

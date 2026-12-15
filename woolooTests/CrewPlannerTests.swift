@@ -118,7 +118,11 @@ final class CrewPlannerTests: XCTestCase {
             if case .number(.unsigned(0))? = item["exit"] {
                 guard let reply = item["reply"] else { XCTFail("\(name): no reply"); continue }
                 let result = try preview(manifest, text: text, live, environment: environment)
-                XCTAssertEqual(words(result, root: directory), expected(reply), name)
+                // The corpus' terminals carry no `crew.core`: the one warning that wooloo adds for a tab
+                // resumed without it (CrewAdoptionTests) is not the helper's.
+                var got = words(result, root: directory)
+                got.warnings.removeAll { $0.contains("is not bound to this core") }
+                XCTAssertEqual(got, expected(reply), name)
                 XCTAssertEqual(result.token.count, 16, name)
                 planned += 1
             } else {
@@ -352,9 +356,15 @@ final class CrewPlannerTests: XCTestCase {
         let (_, crew, text, manifest) = try base()
         let mine = [terminal("t1", tab: "fx-lead", role: "fx-lead", session: lead, crew: crew, front: true, name: "fx-lead")]
         let other = terminal("t2", tab: "fx-dev", role: "fx-dev", session: dev, crew: "crew-0000000000000000", front: true, name: "elsewhere")
-        XCTAssertEqual(try preview(manifest, text: text, mine + [other]).token, try preview(manifest, text: text, mine).token)
+        // The lead's conversation is wooloo's own: a crew of the helper's would name fx-dev's `fx-dev-<uuid>`, which
+        // no other session can share, and warn of nothing.
+        var environment = CrewPlanner.Environment()
+        environment.nativeConversations = [lead]
+        XCTAssertEqual(try preview(manifest, text: text, mine + [other], environment: environment).token,
+                       try preview(manifest, text: text, mine, environment: environment).token)
         let taking = terminal("t2", tab: "fx-dev", role: "fx-dev", session: dev, crew: "crew-0000000000000000", front: true, name: "fx-dev")
-        XCTAssertNotEqual(try preview(manifest, text: text, mine + [taking]).token, try preview(manifest, text: text, mine).token,
+        XCTAssertNotEqual(try preview(manifest, text: text, mine + [taking], environment: environment).token,
+                          try preview(manifest, text: text, mine, environment: environment).token,
                           "The warning that another session has the name is part of the plan")
     }
 

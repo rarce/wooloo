@@ -336,8 +336,8 @@ final class CrewLauncherTests: XCTestCase {
         XCTAssertEqual(plan.actions.map(\.action), ["resume", "resume"])
         let reply = try h.start(preview: plan.preview)
         XCTAssertEqual(reply.actions.map(\.action), ["resume", "resume"])
-        // The conversation resumes under the name it has: no `-n`, and no first message.
-        XCTAssertEqual(h.sent("fx-lead"), ["claude --resume \(session) --append-system-prompt-file \(h.root)/.herdr/prompts/fx-lead.txt --effort high"])
+        // The conversation resumes under the name wooloo gave it, with no first message.
+        XCTAssertEqual(h.sent("fx-lead"), ["claude --resume \(session) -n fx-lead --append-system-prompt-file \(h.root)/.herdr/prompts/fx-lead.txt --effort high"])
         XCTAssertEqual(h.labels("fx-lead")?["crew.session"], session)
         XCTAssertEqual(h.terminals().count, 2)
         XCTAssertEqual(reply.warnings, [])
@@ -352,7 +352,7 @@ final class CrewLauncherTests: XCTestCase {
         h.core.update { $0.lostConversations = [session] }
         let reply = try h.previewAndStart()
         XCTAssertEqual(h.sent("fx-lead"), [
-            "claude --resume \(session) --append-system-prompt-file \(h.root)/.herdr/prompts/fx-lead.txt --effort high",
+            "claude --resume \(session) -n fx-lead --append-system-prompt-file \(h.root)/.herdr/prompts/fx-lead.txt --effort high",
             "claude --session-id \(session) -n fx-lead --append-system-prompt-file \(h.root)/.herdr/prompts/fx-lead.txt --effort high"])
         XCTAssertEqual(reply.warnings.count, 1)
         XCTAssertTrue(reply.warnings[0].hasPrefix("fx-lead: session \(session) held no conversation to resume"), reply.warnings[0])
@@ -454,6 +454,69 @@ final class CrewLauncherTests: XCTestCase {
         XCTAssertThrowsError(try h.start()) { XCTAssertTrue($0 is CancellationError) }
         XCTAssertEqual(h.sent("fx-lead").count, 1)
         XCTAssertEqual(h.sent("fx-dev").count, 0)
+    }
+
+    func testAStartThatStopsOnTheWayLeavesNothingThatLooksLikeTheHelpers() throws {
+        // Cancelled when the second terminal is labelled for its agent (a), and when the first is, with both
+        // tabs made and holding the id the tab starts with (b): the next start resumes under the role's name.
+        for (label, address) in [("the second agent", "t2"), ("the first agent", "t1")] {
+            let h = try harness()
+            let cancellation = ProcessCancellation()
+            h.cancellation = cancellation
+            h.core.update {
+                $0.overrides["terminal.label"] = { params in
+                    if params["terminal"] as? String == address { cancellation.cancel() }
+                    return [:]
+                }
+            }
+            XCTAssertThrowsError(try h.start(), label) { XCTAssertTrue($0 is CancellationError) }
+            h.cancellation = nil
+            h.core.update { $0.overrides["terminal.label"] = nil }
+            let names = CrewConversationNames.read(path: h.common + "/" + CrewConversationNames.file)
+            for tab in h.terminals() { XCTAssertTrue(names.contains(try XCTUnwrap(tab.labels["crew.session"])), "\(label): \(tab.labels)") }
+            _ = try h.previewAndStart()
+            for role in ["fx-lead", "fx-dev"] {
+                let lines = h.sent(role).filter { $0.hasPrefix("claude ") }
+                XCTAssertTrue(lines.last?.contains(" -n \(role) ") == true, "\(label) \(role): \(lines)")
+            }
+        }
+    }
+
+    func testAStartThatStopsOnTheWayInAMixedCrewLeavesTheNewTabHelperNamed() throws {
+        let h = try harness()
+        try adopt(h, roles: ["fx-lead"])
+        let cancellation = ProcessCancellation()
+        h.cancellation = cancellation
+        let lead = try XCTUnwrap(h.address("fx-lead"))
+        // Cancelled when the new dev is labelled for its agent, without the label applied.
+        h.core.update {
+            $0.overrides["terminal.label"] = { params in
+                if params["terminal"] as? String != lead { cancellation.cancel() }
+                return [:]
+            }
+        }
+        XCTAssertThrowsError(try h.start()) { XCTAssertTrue($0 is CancellationError) }
+        h.cancellation = nil
+        h.core.update { $0.overrides["terminal.label"] = nil }
+        let provisional = try XCTUnwrap(h.labels("fx-dev")?["crew.session"])
+        XCTAssertFalse(CrewConversationNames.read(path: h.common + "/" + CrewConversationNames.file).contains(provisional),
+                       "The old prompts must find what this tab becomes")
+        _ = try h.previewAndStart()
+        XCTAssertTrue(h.sent("fx-dev").last?.hasPrefix("claude --resume \(provisional) -n fx-dev-\(provisional) --") == true,
+                      "\(h.sent("fx-dev"))")
+        XCTAssertTrue(try helperTrusts(h, "fx-dev"))
+    }
+
+    func testACancellationWhileANameIsBeingNotedEndsTheStart() throws {
+        let h = try harness()
+        let cancellation = ProcessCancellation()
+        h.cancellation = cancellation
+        // Another writer holds the sessions lock: noting a name waits for it, and a cancel ends the wait.
+        let held = try CrewProjectLock(commonDirectory: h.common, fileName: CrewPlanSessions.lockFile, wait: 1)
+        defer { held.release() }
+        DispatchQueue.global().asyncAfter(deadline: .now() + 0.3) { cancellation.cancel() }
+        XCTAssertThrowsError(try h.start()) { XCTAssertTrue($0 is CancellationError, "\($0)") }
+        XCTAssertEqual(h.core.callsTo("terminal.send").count, 0)
     }
 
     func testAnUnsupportedCrewIsRefused() throws {
@@ -710,27 +773,296 @@ final class CrewLauncherTests: XCTestCase {
 
     // MARK: Launch lines
 
-    func testALaunchLineIsTheHelpersWithTheNameInPlaceOfTheNameAndItsId() throws {
+    func testALaunchLineIsTheHelpersWhenTheConversationIsNamedAsTheHelperNamesIt() throws {
         let calls = try String(contentsOf: Self.fixtures.appendingPathComponent("start/hc-calls-start.jsonl"), encoding: .utf8)
         let sends = try calls.split(separator: "\n").compactMap { try JSONSerialization.jsonObject(with: Data($0.utf8)) as? [String] }
             .filter { $0.first == "send" }.map { $0[2] }
         XCTAssertEqual(sends.count, 2)
         let one = "11111111-1111-4111-8111-111111111111", two = "22222222-2222-4222-8222-222222222222"
         let message = "Confirm your role in one line and wait for instructions from fx-lead."
-        let lines = [
-            CrewLauncher.Run.launchLine(name: "fx-lead", prompt: "/r/.herdr/prompts/fx-lead.txt", args: ["--effort", "high"],
-                                        session: one, resume: false, message: message),
-            CrewLauncher.Run.launchLine(name: "fx-dev", prompt: "/r/.herdr/prompts/fx-dev.txt",
-                                        args: ["--model", "sonnet", "--effort", "high", "--fallback-model", "haiku"],
-                                        session: two, resume: false, message: message),
-        ]
-        XCTAssertEqual(lines, sends.map {
-            $0.replacingOccurrences(of: "-n fx-lead-{UUID1}", with: "-n fx-lead").replacingOccurrences(of: "-n fx-dev-{UUID2}", with: "-n fx-dev")
-                .replacingOccurrences(of: "{UUID1}", with: one).replacingOccurrences(of: "{UUID2}", with: two)
+        func line(_ role: String, _ session: String, _ args: [String], readable: Bool) -> String {
+            CrewLauncher.Run.launchLine(
+                conversationName: CrewConversationNames.name(role: role, conversation: session, readable: readable),
+                prompt: "/r/.herdr/prompts/\(role).txt", args: args, session: session, resume: false, message: message)
+        }
+        let dev = ["--model", "sonnet", "--effort", "high", "--fallback-model", "haiku"]
+        func golden(_ text: String) -> String {
+            text.replacingOccurrences(of: "{UUID1}", with: one).replacingOccurrences(of: "{UUID2}", with: two)
                 .replacingOccurrences(of: "{ROOT}", with: "/r")
-        })
+        }
+        // Byte for byte what the helper typed, when the conversation is named as the helper names it
+        // (and no option is variadic, which is where the `--` that the helper lacks comes in).
+        XCTAssertEqual([line("fx-lead", one, ["--effort", "high"], readable: false), line("fx-dev", two, dev, readable: false)],
+                       sends.map(golden))
+        // A conversation of wooloo's own is named after its role alone.
+        XCTAssertEqual([line("fx-lead", one, ["--effort", "high"], readable: true), line("fx-dev", two, dev, readable: true)],
+                       sends.map(golden).map {
+                           $0.replacingOccurrences(of: "-n fx-lead-\(one)", with: "-n fx-lead")
+                               .replacingOccurrences(of: "-n fx-dev-\(two)", with: "-n fx-dev")
+                       })
         // A message that is not one word, or that looks like an option, stays one argument.
-        XCTAssertEqual(CrewLauncher.Run.launchLine(name: "a", prompt: "/p", args: [], session: "s", resume: false, message: "--x 'y'"),
+        XCTAssertEqual(CrewLauncher.Run.launchLine(conversationName: "a", prompt: "/p", args: [], session: "s", resume: false, message: "--x 'y'"),
                        "claude --session-id s -n a --append-system-prompt-file /p '--x '\\''y'\\'''")
+    }
+
+    // MARK: Crews the helper started
+
+    private let leadSession = "11111111-1111-4111-8111-111111111111"
+    private let devSession = "22222222-2222-4222-8222-222222222222"
+
+    /// The helper's own terminals (`start/terminals-after-start.json`, the crew it left after `up`) in `h`'s
+    /// core: `stopped` roles have their shell back in front, as after their agent exits. `edit` changes a
+    /// role's labels, to make a crew of an older version.
+    private func adopt(_ h: Harness, roles: [String] = ["fx-lead", "fx-dev"], stopped: [String] = [],
+                       edit: (String, inout [String: String]) -> Void = { _, _ in }) throws {
+        let values = ["{ROOT}": h.root, "{CREW1}": CrewRoot.crewID(root: h.root), "{UUID1}": leadSession, "{UUID2}": devSession,
+                      "{HEX3}": "aaaaaaaaaaaaaaaa", "{HEX4}": "bbbbbbbbbbbbbbbb", "{TAB1}": "tab1", "{TAB2}": "tab2",
+                      "{HC}": "/usr/local/bin/hc"]
+        let text = try String(contentsOf: Self.fixtures.appendingPathComponent("start/terminals-after-start.json"), encoding: .utf8)
+        let filled = values.reduce(text) { $0.replacingOccurrences(of: $1.key, with: $1.value) }
+        let records = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(filled.utf8)) as? [[String: Any]])
+        for record in records {
+            var labels = try XCTUnwrap(record["labels"] as? [String: String])
+            let tab = try XCTUnwrap(labels["crew.tab"])
+            guard roles.contains(tab) else { continue }
+            edit(tab, &labels)
+            let address = try XCTUnwrap(record["address"] as? String)
+            var facts = record.filter { ["pid", "foreground", "status", "status_ms", "created_ms"].contains($0.key) }
+            if stopped.contains(tab) {
+                facts["foreground"] = ["pid": record["pid"] ?? 0, "argv": ["/bin/zsh", "-l"], "cwd": h.root] as [String: Any]
+                facts["status"] = nil
+                facts["status_ms"] = nil
+            }
+            h.core.update {
+                $0.terminals.append(CoreTerminal(address: address, cwd: h.root, labels: labels))
+                $0.facts[address] = facts
+            }
+        }
+    }
+
+    /// Whether the helper's own `wooloo-peer`, which the prompts of its crews cite, trusts the terminal of
+    /// `role` now. This is `identify` of `wooloo_messaging.rs` (Vendor/herdr-crew, helper 0.16.1 with
+    /// `wooloo-v1.patch`) without its checkout comparison: it needs the crew's terminal to be live Claude
+    /// with the labels of `crew.core`, `crew.agent`, `crew.kind` and `crew.session`, and its argv to hold
+    /// both `-n <role>-<conversation>` and `--resume|--session-id <conversation>`.
+    private func helperTrusts(_ h: Harness, _ role: String) throws -> Bool {
+        let crew = CrewRoot.crewID(root: h.root)
+        guard let t = try CrewPlanTerminal.read(on: h.connection, crew: crew).first(where: { $0.labels["crew.tab"] == role }),
+              let conversation = t.labels["crew.session"], !conversation.isEmpty,
+              !(t.labels["crew.core"] ?? "").isEmpty, let foreground = t.foreground, let pid = foreground.pid else { return false }
+        let argv = foreground.argv ?? []
+        let pairs = Array(zip(argv, argv.dropFirst()))
+        let named = pairs.contains { ["-n", "--name"].contains($0.0) && $0.1 == "\(role)-\(conversation)" }
+        let resumed = pairs.contains { ["--resume", "--session-id"].contains($0.0) && $0.1 == conversation }
+        return t.state == "live" && CrewPlanner.crew(of: t) == crew && t.labels["crew.kind"] == "claude"
+            && t.labels["crew.agent"] == role && t.statusApp == "claude-code" && pid != t.pid && named && resumed
+    }
+
+    func testTheHelpersOwnCrewIsRunningAndItsOwnPromptTrustsIt() throws {
+        let h = try harness()
+        try adopt(h)
+        // The oracle accepts what the helper itself left, so it is the helper's check that is applied below.
+        XCTAssertTrue(try helperTrusts(h, "fx-lead"))
+        XCTAssertTrue(try helperTrusts(h, "fx-dev"))
+        let plan = try h.plan()
+        XCTAssertEqual(plan.actions.map(\.action), ["running", "running"])
+        XCTAssertEqual(plan.instances.map(\.session), [leadSession, devSession])
+        let reply = try h.start(preview: plan.preview)
+        XCTAssertEqual(reply.warnings, [])
+        XCTAssertEqual(h.core.callsTo("terminal.send").count, 0, "Nothing running is started again")
+        XCTAssertEqual(h.terminals().count, 2)
+        // What runs is kept for a later resume, though the helper of this version recorded nothing.
+        let sessions = CrewPlanSessions.read(path: h.common + "/" + CrewPlanSessions.file)
+        XCTAssertEqual(sessions["fx-lead"]?.session, leadSession)
+        XCTAssertEqual(sessions["fx-dev"]?.session, devSession)
+    }
+
+    func testARunningConversationIsKeptOnlyWhenItsLabelIsTheOneItsClaudeRuns() throws {
+        let h = try harness()
+        // The dev's label holds another conversation than the one its Claude runs.
+        try adopt(h) { tab, labels in if tab == "fx-dev" { labels["crew.session"] = "33333333-3333-4333-8333-333333333333" } }
+        XCTAssertEqual(try h.plan().actions.map(\.action), ["running", "running"])
+        _ = try h.start()
+        let sessions = CrewPlanSessions.read(path: h.common + "/" + CrewPlanSessions.file)
+        XCTAssertEqual(sessions["fx-lead"]?.session, leadSession)
+        XCTAssertNil(sessions["fx-dev"], "What the label says is not what runs")
+        // Starting again writes nothing more.
+        let before = try Data(contentsOf: URL(fileURLWithPath: h.common + "/" + CrewPlanSessions.file))
+        _ = try h.start()
+        XCTAssertEqual(try Data(contentsOf: URL(fileURLWithPath: h.common + "/" + CrewPlanSessions.file)), before)
+    }
+
+    func testARunningConversationThatCannotBeKeptIsAWarningNotAFailure() throws {
+        let h = try harness()
+        try adopt(h)
+        try FileManager.default.createDirectory(atPath: h.common + "/" + CrewPlanSessions.file, withIntermediateDirectories: false)
+        let reply = try h.start()
+        XCTAssertEqual(reply.warnings.count, 2)
+        XCTAssertTrue(reply.warnings[0].hasPrefix("could not keep the session of fx-lead for a later resume"), reply.warnings[0])
+    }
+
+    func testAnAdoptedConversationResumesUnderTheNameItHasSoItsOldPromptStillFindsIt() throws {
+        let h = try harness()
+        try adopt(h, stopped: ["fx-lead", "fx-dev"])
+        XCTAssertFalse(try helperTrusts(h, "fx-lead"), "A shell is nothing to trust")
+        let plan = try h.plan()
+        XCTAssertEqual(plan.actions.map(\.action), ["resume", "resume"])
+        let reply = try h.start(preview: plan.preview)
+        XCTAssertEqual(reply.warnings, [])
+        let prompts = h.root + "/.herdr/prompts"
+        // Under the name the helper gave it, which it keeps because the prompt it recorded cites the helper.
+        XCTAssertEqual(h.sent("fx-lead"), [
+            "claude --resume \(leadSession) -n fx-lead-\(leadSession) --append-system-prompt-file \(prompts)/fx-lead.txt --effort high"])
+        XCTAssertEqual(h.sent("fx-dev"), [
+            "claude --resume \(devSession) -n fx-dev-\(devSession) --append-system-prompt-file \(prompts)/fx-dev.txt "
+                + "--model sonnet --effort high --fallback-model haiku"])
+        // Each is the terminal it was, with its conversation, and the helper's own CLI trusts both.
+        XCTAssertEqual(h.terminals().count, 2)
+        XCTAssertEqual(h.labels("fx-lead")?["crew.session"], leadSession)
+        XCTAssertEqual(h.labels("fx-dev")?["crew.session"], devSession)
+        XCTAssertTrue(try helperTrusts(h, "fx-lead"))
+        XCTAssertTrue(try helperTrusts(h, "fx-dev"))
+        // wooloo did not start them, so neither is noted as its own; the sessions are recorded as 0.17.0 does.
+        XCTAssertEqual(CrewConversationNames.read(path: h.common + "/" + CrewConversationNames.file), [])
+        XCTAssertEqual(CrewPlanSessions.read(path: h.common + "/" + CrewPlanSessions.file)["fx-dev"]?.session, devSession)
+        // Starting again changes nothing, and the next resume keeps the name.
+        XCTAssertEqual(try h.plan().actions.map(\.action), ["running", "running"])
+    }
+
+    func testAMixedCrewNamesTheNewConversationLikeTheAdoptedOnesSoTheOldPromptReachesIt() throws {
+        let h = try harness()
+        // The lead is the helper's and runs; the dev's tab is gone.
+        try adopt(h, roles: ["fx-lead"])
+        let plan = try h.plan()
+        XCTAssertEqual(plan.actions.map(\.action), ["running", "create"])
+        XCTAssertEqual(plan.warnings, [])
+        let reply = try h.start(preview: plan.preview)
+        XCTAssertEqual(reply.warnings, [])
+        let dev = try XCTUnwrap(h.labels("fx-dev")?["crew.session"])
+        XCTAssertEqual(h.sent("fx-dev").count, 1)
+        XCTAssertTrue(h.sent("fx-dev")[0].hasPrefix("claude --session-id \(dev) -n fx-dev-\(dev) --append-system-prompt-file "),
+                      h.sent("fx-dev")[0])
+        // The lead's old prompt asks the helper's `wooloo-peer` for fx-dev, which trusts it and so finds it.
+        XCTAssertTrue(try helperTrusts(h, "fx-dev"))
+        XCTAssertTrue(try helperTrusts(h, "fx-lead"))
+        XCTAssertFalse(CrewConversationNames.read(path: h.common + "/" + CrewConversationNames.file).contains(dev),
+                       "The dev's conversation is named as the helper names it, not noted as wooloo's")
+        // Both conversations are kept beyond their terminals, the adopted one too: closing its tab resumes it.
+        let sessions = CrewPlanSessions.read(path: h.common + "/" + CrewPlanSessions.file)
+        XCTAssertEqual(sessions["fx-lead"]?.session, leadSession)
+        XCTAssertEqual(sessions["fx-dev"]?.session, dev)
+        gone(h)
+        XCTAssertEqual(try h.plan().actions.map(\.action), ["resume", "resume"])
+        _ = try h.previewAndStart()
+        XCTAssertTrue(h.sent("fx-lead")[0].hasPrefix("claude --resume \(leadSession) -n fx-lead-\(leadSession) --"), h.sent("fx-lead")[0])
+        XCTAssertTrue(h.sent("fx-dev")[0].hasPrefix("claude --resume \(dev) -n fx-dev-\(dev) --"), h.sent("fx-dev")[0])
+    }
+
+    func testANativeCrewKeepsReadableNamesAcrossResumesAndAnUnreadableNamesFileFallsBackToTheHelpersName() throws {
+        let h = try harness()
+        _ = try h.previewAndStart()
+        let lead = try XCTUnwrap(h.labels("fx-lead")?["crew.session"])
+        let dev = try XCTUnwrap(h.labels("fx-dev")?["crew.session"])
+        XCTAssertTrue(h.sent("fx-lead")[0].hasPrefix("claude --session-id \(lead) -n fx-lead --"), h.sent("fx-lead")[0])
+        // The ids the tabs held before their agents are noted too (they are no conversation of the helper's).
+        let noted = CrewConversationNames.read(path: h.common + "/" + CrewConversationNames.file)
+        XCTAssertEqual(noted.count, 4)
+        XCTAssertEqual(Array(noted.suffix(2)), [lead, dev])
+
+        gone(h)
+        _ = try h.previewAndStart()
+        XCTAssertTrue(h.sent("fx-lead")[0].hasPrefix("claude --resume \(lead) -n fx-lead --"), h.sent("fx-lead")[0])
+        XCTAssertTrue(h.sent("fx-dev")[0].hasPrefix("claude --resume \(dev) -n fx-dev --"), h.sent("fx-dev")[0])
+
+        // The same crew with a names file that cannot be read: the helper's name, which never breaks a prompt.
+        for broken in ["{", ""] {
+            try broken.write(toFile: h.common + "/" + CrewConversationNames.file, atomically: true, encoding: .utf8)
+            gone(h)
+            let plan = try h.plan()
+            XCTAssertEqual(plan.actions.map(\.action), ["resume", "resume"])
+            _ = try h.start(preview: plan.preview)
+            XCTAssertTrue(h.sent("fx-lead")[0].hasPrefix("claude --resume \(lead) -n fx-lead-\(lead) --"), h.sent("fx-lead")[0])
+            XCTAssertTrue(try helperTrusts(h, "fx-lead"))
+        }
+    }
+
+    func testAConversationWhoseNameCannotBeNotedIsNamedLikeTheHelpersAndSaysSo() throws {
+        let h = try harness()
+        // Where the names go there is something that is not a file.
+        try FileManager.default.createDirectory(atPath: h.common + "/" + CrewConversationNames.file, withIntermediateDirectories: false)
+        let reply = try h.previewAndStart()
+        let lead = try XCTUnwrap(h.labels("fx-lead")?["crew.session"])
+        XCTAssertTrue(h.sent("fx-lead")[0].hasPrefix("claude --session-id \(lead) -n fx-lead-\(lead) --"), h.sent("fx-lead")[0])
+        // Each role says so twice: for the id its tab starts with, and for its conversation.
+        XCTAssertEqual(reply.warnings.count, 4)
+        XCTAssertTrue(reply.warnings[0].hasPrefix("could not note the name of fx-lead's new tab ("), reply.warnings[0])
+        XCTAssertTrue(reply.warnings[0].hasSuffix("the crew keeps names of that form until all roles are started fresh"), reply.warnings[0])
+        XCTAssertTrue(reply.warnings[2].hasPrefix("could not note the name of fx-lead's conversation ("), reply.warnings[2])
+        XCTAssertTrue(reply.warnings[2].contains("it is named fx-lead-\(lead), and the crew keeps names of that form until all roles are started fresh"),
+                      reply.warnings[2])
+        XCTAssertTrue(try helperTrusts(h, "fx-lead"))
+    }
+
+    func testACrewWithoutItsProjectLabelIsFoundByItsSpaceAndResumes() throws {
+        let h = try harness()
+        try adopt(h, stopped: ["fx-lead", "fx-dev"]) { _, labels in labels["crew.project"] = nil }
+        let plan = try h.plan()
+        XCTAssertEqual(plan.actions.map(\.action), ["resume", "resume"])
+        XCTAssertEqual(plan.instances.map(\.session), [leadSession, devSession])
+        let reply = try h.start(preview: plan.preview)
+        XCTAssertEqual(reply.actions.map(\.action), ["resume", "resume"])
+        XCTAssertEqual(h.terminals().count, 2, "No role gets a second tab")
+        XCTAssertEqual(h.sent("fx-dev").count, 1)
+        XCTAssertEqual(try h.plan().actions.map(\.action), ["running", "running"])
+    }
+
+    func testATabThatHasNoKindResumesItsConversationAndOneThatHasNoCoreIsLeftAsItIsWithAWarning() throws {
+        let h = try harness()
+        try adopt(h, stopped: ["fx-lead", "fx-dev"]) { tab, labels in
+            labels["crew.kind"] = nil
+            if tab == "fx-dev" { labels["crew.core"] = nil }
+        }
+        let plan = try h.plan()
+        XCTAssertEqual(plan.actions.map(\.action), ["resume", "resume"])
+        let warning = "tab fx-dev is not bound to this core (it has no crew.core label), so fx-dev cannot message its peers; "
+            + "close the tab and start again to give fx-dev a new one"
+        XCTAssertEqual(plan.warnings, [warning])
+        let addresses = h.terminals().map(\.address)
+        let reply = try h.start(preview: plan.preview)
+        XCTAssertEqual(reply.warnings, [warning])
+        XCTAssertEqual(h.terminals().map(\.address), addresses, "No tab is closed or replaced")
+        XCTAssertEqual(h.core.callsTo("terminal.kill").count, 0)
+        XCTAssertEqual(h.sent("fx-dev"), [
+            "claude --resume \(devSession) -n fx-dev-\(devSession) --append-system-prompt-file \(h.root)/.herdr/prompts/fx-dev.txt "
+                + "--model sonnet --effort high --fallback-model haiku"])
+        // The kind is labelled again by the start; a tab without `crew.agent` has nothing to resume.
+        XCTAssertEqual(h.labels("fx-lead")?["crew.kind"], "claude")
+    }
+
+    func testANewTabJoinsTheWoolooSpaceOfTheCrewsOldestTerminal() throws {
+        let h = try harness()
+        try adopt(h, roles: ["fx-lead"]) { _, labels in labels["wooloo.space"] = "space-old" }
+        _ = try h.start()
+        XCTAssertEqual(h.labels("fx-dev")?["wooloo.space"], "space-old", "The start asked for space-1")
+        XCTAssertEqual(h.labels("fx-lead")?["wooloo.space"], "space-old")
+        // Without an older terminal it goes where it is asked.
+        let fresh = try harness()
+        _ = try fresh.start()
+        XCTAssertEqual(fresh.labels("fx-dev")?["wooloo.space"], "space-1")
+    }
+
+    func testTheFirstMessageOfARoleInAWorktreeFollowsADoubleDashAfterItsAddDir() throws {
+        let h = try harness(manifest: worktreeManifest(), remote: true)
+        try FileManager.default.createDirectory(atPath: h.root + "/.claude/skills/wooloo-crew", withIntermediateDirectories: true)
+        try "skill".write(toFile: h.root + "/" + CrewPlanInputs.skillPath, atomically: true, encoding: .utf8)
+        _ = try h.previewAndStart()
+        let dev = try XCTUnwrap(h.labels("wt-dev")?["crew.session"])
+        XCTAssertEqual(h.sent("wt-dev"), [
+            "claude --session-id \(dev) -n wt-dev --append-system-prompt-file \(h.root)/.herdr/prompts/wt-dev.txt "
+                + "--add-dir \(h.root) -- Hello."], "A start's first message is not a value of --add-dir")
+        // The role outside a worktree has no variadic option: its line is the helper's.
+        let lead = try XCTUnwrap(h.labels("wt-lead")?["crew.session"])
+        XCTAssertEqual(h.sent("wt-lead"), ["claude --session-id \(lead) -n wt-lead --append-system-prompt-file "
+            + "\(h.root)/.herdr/prompts/wt-lead.txt Hello."])
     }
 }

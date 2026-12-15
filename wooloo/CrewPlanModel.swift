@@ -134,6 +134,15 @@ struct CrewPlanState: Equatable, Sendable {
         let agentSession: String?
         /// `crew.kind`.
         let sessionAgent: String?
+        /// `crew.agent`: the role whose agent the terminal was launched for. A terminal that never had
+        /// an agent launched has none.
+        var launchedAgent: String?
+        /// The terminal is bound to the core that made it (`crew.core`): without that, no role
+        /// started in it can message a peer.
+        var hasCore = true
+        /// A live Claude whose name is `<role>-<conversation>`, as the helper named it: the prompt
+        /// it recorded cites the helper's own `wooloo-peer`.
+        var helperNamed = false
     }
 
     struct Agent: Equatable, Sendable {
@@ -255,6 +264,10 @@ enum CrewPlanStep: Equatable, Sendable {
 struct CrewPlan: Equatable, Sendable {
     var verdicts: [(role: String, verdict: CrewPlanVerdict)] = []
     var steps: [CrewPlanStep] = []
+    /// The roles whose conversation `claude` names after the role alone (`CrewConversationNames`); a
+    /// start names every other one `<role>-<conversation>`. Not part of what a plan says, only of how
+    /// its steps are carried out.
+    var readableNames: Set<String> = []
 
     static func == (lhs: CrewPlan, rhs: CrewPlan) -> Bool {
         lhs.steps == rhs.steps && lhs.verdicts.count == rhs.verdicts.count
