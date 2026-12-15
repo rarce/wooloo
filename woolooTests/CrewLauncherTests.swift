@@ -262,7 +262,31 @@ final class CrewLauncherTests: XCTestCase {
             let golden = try String(contentsOf: Self.fixtures.appendingPathComponent("start/files-end/.herdr/prompts/\(role).txt"),
                                     encoding: .utf8)
                 .replacingOccurrences(of: "{HELPER}", with: installed.path).replacingOccurrences(of: "{ROOT}", with: h.root)
-            XCTAssertEqual(read(h.root + "/.herdr/prompts/\(role).txt"), golden, role)
+            // The messaging block is wooloo's: its native skill looks for "Crew command:" and sends a
+            // message natively only when the recipient's `nativeName` is unique. Everything else is
+            // the helper's, byte for byte.
+            let written = try XCTUnwrap(read(h.root + "/.herdr/prompts/\(role).txt"))
+            let cli = installed.path + " --root " + h.root
+            let have = written.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
+            let want = golden.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
+            XCTAssertEqual(have.count, want.count, role)
+            for (line, expected) in zip(have, want) {
+                if expected.hasPrefix("Crew role: ") {
+                    XCTAssertEqual(line, expected.replacingOccurrences(of: "Helper command:", with: "Crew command:"), role)
+                } else if expected.hasPrefix("You are \(role). Before messaging a peer") {
+                    XCTAssertEqual(line, "You are \(role). Before messaging a peer, run \(cli) wooloo-peer ROLE from this role terminal. "
+                        + "Use SendMessage only when the recipient's nativeName appears exactly once in ListAgents; "
+                        + "otherwise use \(cli) wooloo-send ROLE TOKEN with the body on stdin and the token from discovery. "
+                        + "Ask the peer to acknowledge the assignment. A role name or directory alone cannot distinguish two cores.", role)
+                } else if expected.hasPrefix("Missing tools alone") {
+                    XCTAssertTrue(line.hasPrefix("Missing tools alone may indicate a permission denial. Use the actual instance name"), line)
+                    XCTAssertFalse(line.contains("wooloo-send"), line)
+                } else {
+                    XCTAssertEqual(line, expected, role)
+                }
+            }
+            XCTAssertFalse(written.contains("Helper command"), role)
+            XCTAssertFalse(written.contains("Match recipient.nativeName"), role)
         }
     }
 
