@@ -143,7 +143,8 @@ extension CoreSessionBackend {
                 try runs.plan(try CrewManifest.mainRootBlocking(of: directory), space, appSpace, connection)
             }
         case .start:
-            return try await BlockingWork.run {
+            // Unlimited: starting can wait long for the project's lock.
+            return try await BlockingWork.run(limited: false) {
                 let connection = try self.connectedCrewSession()
                 let manifest = try CrewNative.inspect(directory)
                 guard manifest.supported else {

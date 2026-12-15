@@ -1158,7 +1158,7 @@ struct HerdrSettingsView: View {
                 }
             }
         }
-        section("Crew", hint: "wooloo only · applies to the next Crew action. The engine reads, edits, plans and starts crews. The built-in one is still being validated; Bring Up in Terminal and the setup assistant always use the helper.") {
+        section("Crew", hint: "wooloo only · applies to the next Crew action. The engine reads, edits, plans and starts crews. The built-in one is still being validated; Bring Up in Terminal and the setup assistant always use the helper. Each engine has its own /wooloo-crew skill, so after switching, Crew Skill shows the installed one as different.") {
             field("Crew engine") {
                 Picker("Crew engine", selection: $crewEngine) {
                     ForEach(CrewEngine.allCases) { engine in Text(engine.title).tag(engine.rawValue) }

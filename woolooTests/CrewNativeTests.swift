@@ -194,6 +194,24 @@ final class CrewNativeTests: XCTestCase {
                        ["the project's own"])
     }
 
+    func testASkillOver64KiBIsLeftForManualReview() async throws {
+        let directory = repo + "/.claude/skills/wooloo-crew"
+        try FileManager.default.createDirectory(atPath: directory, withIntermediateDirectories: true)
+        try write(String(repeating: "a", count: CrewNativeSkill.maxBytes), to: directory + "/SKILL.md")
+        let largest = try await native(.skill).skill
+        XCTAssertEqual(largest?.existing?.utf8.count, CrewNativeSkill.maxBytes)
+        for size in [CrewNativeSkill.maxBytes + 1, (1 << 20) + 1] {
+            let text = String(repeating: "a", count: size)
+            try write(text, to: directory + "/SKILL.md")
+            for operation in [CrewOperation.skill, .installSkill] {
+                await assertRefused("Existing skill exceeds 64 KiB; review it manually.") {
+                    try await self.native(operation, revision: "missing")
+                }
+            }
+            XCTAssertEqual(try String(contentsOfFile: directory + "/SKILL.md", encoding: .utf8), text)
+        }
+    }
+
     func testASymlinkedSkillIsNeitherReadNorReplaced() async throws {
         let elsewhere = sandbox.path("elsewhere")
         try FileManager.default.createDirectory(atPath: elsewhere, withIntermediateDirectories: true)

@@ -50,10 +50,14 @@ enum CrewNativeSkill {
         if case .failure(let problem) = CrewManifest.validatePath(root: root, relative: path, kind: .file) {
             throw WorkspaceFileError.message(problem.message)
         }
-        guard let data = try CrewManifestStore.readFile(path, root: root, limit: 1 << 20) else { return nil }
-        guard data.count <= maxBytes else {
+        let data: Data?
+        do {
+            data = try CrewManifestStore.readFile(path, root: root, limit: maxBytes)
+        } catch CrewSaveError.refused(let reason) where reason.hasSuffix(" is larger than \(maxBytes) bytes") {
+            // The helper's words, not the reader's.
             throw WorkspaceFileError.message("Existing skill exceeds 64 KiB; review it manually.")
         }
+        guard let data else { return nil }
         guard CrewJSON.isValidUTF8(Array(data)) else {
             throw WorkspaceFileError.message("Existing skill is not UTF-8 text; review it manually.")
         }
