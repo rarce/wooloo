@@ -143,8 +143,8 @@ final class CrewClaudeAvailabilityTests: XCTestCase {
 
     // MARK: The login shell
 
-    /// A shell script that is run as `shell -i -l -c <script> sh <answer file>`: `body` runs with the answer
-    /// file as `$6`.
+    /// A shell script that is run as `shell -i -l -c <script>`, with the path of the answer file in
+    /// `$WOOLOO_CLAUDE_ANSWER`.
     private func makeShell(_ body: String) throws -> String {
         let path = sandbox.path("shell-\(UUID().uuidString.prefix(6))")
         try "#!/bin/sh\n\(body)\n".write(toFile: path, atomically: true, encoding: .utf8)
@@ -154,26 +154,58 @@ final class CrewClaudeAvailabilityTests: XCTestCase {
 
     /// A shell whose profile prints noise on both outputs and whose answer to `command -v claude` is `answer`.
     private func shellAnswering(_ answer: String) throws -> String {
-        try makeShell("echo 'Welcome back'; echo 'a warning' >&2\nprintf '%s\\n' '\(answer)' > \"$6\"\necho 'Saving history...'")
+        try makeShell("echo 'Welcome back'; echo 'a warning' >&2\nprintf '%s\\n' '\(answer)' > \"$WOOLOO_CLAUDE_ANSWER\"\necho 'Saving history...'")
     }
 
     func testAClaudeOnlyALoginShellKnowsIsFoundThroughIt() throws {
         let elsewhere = try fake(in: sandbox.path("profile-bin"))
-        // Noise on both outputs before and after the answer, which goes to a file the shell is given.
+        // Noise on both outputs before and after the answer, which goes to the file named in the environment.
         let shell = try makeShell("echo 'Welcome back'; echo \"$@\" > '\(sandbox.path("shell-args"))'\n"
-                              + "printf '%s\\n' '\(elsewhere)' > \"$6\"\necho '/bin/sh'; echo 'logout noise' >&2")
+                              + "echo \"$WOOLOO_CLAUDE_ANSWER\" > '\(sandbox.path("shell-answer"))'\n"
+                              + "/bin/ls -ld \"$(/usr/bin/dirname \"$WOOLOO_CLAUDE_ANSWER\")\" > '\(sandbox.path("shell-folder"))'\n"
+                              + "printf '%s\\n' '\(elsewhere)' > \"$WOOLOO_CLAUDE_ANSWER\"\necho '/bin/sh'; echo 'logout noise' >&2")
         let report = probe(shell: shell)
         XCTAssertEqual(report.path, elsewhere)
         XCTAssertEqual(report.version, .init(2, 1, 69))
-        let arguments = try String(contentsOfFile: sandbox.path("shell-args"), encoding: .utf8)
-        XCTAssertTrue(arguments.hasPrefix(#"-i -l -c command -v claude > "$1" sh /"#), arguments)
-        // The answer file is gone afterwards.
-        XCTAssertFalse(FileManager.default.fileExists(atPath: String(arguments.split(separator: " ").last ?? "").trimmingCharacters(in: .whitespacesAndNewlines)))
+        // An interactive login shell, given the command and nothing else: the answer's place is in the environment.
+        XCTAssertEqual(try String(contentsOfFile: sandbox.path("shell-args"), encoding: .utf8),
+                       "-i -l -c command -v claude > \"$WOOLOO_CLAUDE_ANSWER\"\n")
+        // In a private folder of its own, which is gone with the answer.
+        let answer = try String(contentsOfFile: sandbox.path("shell-answer"), encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines)
+        XCTAssertTrue(answer.hasSuffix("/answer"), answer)
+        let folder = (answer as NSString).deletingLastPathComponent
+        XCTAssertTrue((folder as NSString).lastPathComponent.hasPrefix("wooloo-claude-"), folder)
+        XCTAssertTrue(try String(contentsOfFile: sandbox.path("shell-folder"), encoding: .utf8).hasPrefix("drwx------"))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: answer))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: folder))
+    }
+
+    func testAShellWithNoclobberStillAnswers() throws {
+        let elsewhere = try fake(in: sandbox.path("profile-bin"))
+        // `setopt noclobber` in .zshrc: redirecting onto a file that exists is refused.
+        let shell = try makeShell("set -C\nprintf '%s\\n' '\(elsewhere)' > \"$WOOLOO_CLAUDE_ANSWER\"")
+        XCTAssertEqual(probe(shell: shell).path, elsewhere)
+        // The same shell, run on a file that was made for it, shows what that did.
+        let existing = sandbox.path("existing")
+        FileManager.default.createFile(atPath: existing, contents: Data())
+        let refused = try makeShell("set -C\nprintf 'x\\n' > '\(existing)' 2>/dev/null; echo $? > '\(sandbox.path("noclobber-status"))'")
+        _ = probe(shell: refused)
+        XCTAssertNotEqual(try String(contentsOfFile: sandbox.path("noclobber-status"), encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines), "0",
+                          "Noclobber does refuse an existing file, so the file must not be there before the shell runs")
+    }
+
+    func testTheAnswerIsNotTakenFromALink() throws {
+        let elsewhere = try fake(in: sandbox.path("profile-bin"))
+        let target = sandbox.path("target")
+        try "\(elsewhere)\n".write(toFile: target, atomically: true, encoding: .utf8)
+        // A shell that makes the answer a link to a file that holds a good path.
+        let shell = try makeShell("ln -s '\(target)' \"$WOOLOO_CLAUDE_ANSWER\"")
+        XCTAssertNil(probe(shell: shell).path)
     }
 
     func testTheLoginShellIsOnlyAskedWhenTheSearchCameUpEmptyAndItsAnswerIsChecked() throws {
         let found = try fake()
-        let asked = try makeShell("echo called >> '\(sandbox.path("shell-calls"))'\nprintf '/bin/sh\\n' > \"$6\"")
+        let asked = try makeShell("echo called >> '\(sandbox.path("shell-calls"))'\nprintf '/bin/sh\\n' > \"$WOOLOO_CLAUDE_ANSWER\"")
         XCTAssertEqual(probe(shell: asked).path, found)
         XCTAssertFalse(FileManager.default.fileExists(atPath: sandbox.path("shell-calls")), "Found without it")
         try FileManager.default.removeItem(atPath: found)
@@ -207,7 +239,7 @@ final class CrewClaudeAvailabilityTests: XCTestCase {
         #else
         let sleeper = 2
         #endif
-        let held = try makeShell("(sleep \(sleeper) &)\nprintf '%s\\n' '\(elsewhere)' > \"$6\"")
+        let held = try makeShell("(sleep \(sleeper) &)\nprintf '%s\\n' '\(elsewhere)' > \"$WOOLOO_CLAUDE_ANSWER\"")
         let started = Date()
         let report = probe(shell: held)
         XCTAssertEqual(report.path, elsewhere)
@@ -215,7 +247,7 @@ final class CrewClaudeAvailabilityTests: XCTestCase {
         XCTAssertLessThan(Date().timeIntervalSince(started), 8, "Not held for the sleeper's twenty seconds")
         #endif
         // Also when the shell itself does not return in time: what it wrote is still read.
-        let slow = try makeShell("(sleep \(sleeper) &)\nprintf '%s\\n' '\(elsewhere)' > \"$6\"\nexec sleep 30")
+        let slow = try makeShell("(sleep \(sleeper) &)\nprintf '%s\\n' '\(elsewhere)' > \"$WOOLOO_CLAUDE_ANSWER\"\nexec sleep 30")
         let begun = Date()
         XCTAssertEqual(probe(shell: slow).path, elsewhere)
         XCTAssertLessThan(Date().timeIntervalSince(begun), 10)
