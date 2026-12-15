@@ -20,6 +20,14 @@ enum CrewSetupWriter {
         let warning: String?
         /// Why `.gitignore` cannot be updated; the crew can still be created.
         let gitignoreProblem: String?
+        /// The flags `claude` must list for the crew this renders, as the plan counts them.
+        let requiredFlags: Set<String>
+    }
+
+    /// A crew.toml is there already: someone, or another window, made one while the assistant was open.
+    struct AlreadyExists: LocalizedError, Equatable, Sendable {
+        let path: String
+        var errorDescription: String? { "\(path) already exists; edit it directly. Setup never overwrites it" }
     }
 
     struct Created: Equatable, Sendable {
@@ -59,7 +67,18 @@ enum CrewSetupWriter {
         let check = CrewIgnoreRules.check(contents: contents ?? "", worktrees: setup.base != nil,
                                           ignore: setup.ignore && problem == nil, git: git(root).ignore)
         return Preview(rendering: rendering, gitignoreAddition: check.addition, warning: check.warning,
-                       gitignoreProblem: problem)
+                       gitignoreProblem: problem, requiredFlags: requiredFlags(of: rendering))
+    }
+
+    /// The flags the plan will count for the crew `rendering` makes, from the same function: what the
+    /// assistant says of `claude` and what the plan warns of cannot differ.
+    @available(*, noasync, message: "Blocks its thread: call it inside BlockingWork")
+    static func requiredFlags(of rendering: CrewInitManifest.Rendering) -> Set<String> {
+        let manifest = rendering.manifest
+        let options = rendering.options.map { text in
+            CrewClaudeOptions.make(CrewClaudeOptions.parse(text, roleNames: Set(manifest.roles.map(\.name))).source, manifest: manifest)
+        } ?? CrewClaudeOptions.none
+        return CrewClaudeAvailability.requiredFlags(manifest: manifest, options: options)
     }
 
     /// Creates the crew of `setup` in the project holding `directory`. Cancelling the task stops the wait
@@ -89,8 +108,7 @@ enum CrewSetupWriter {
         defer { lock.release() }
         let current = try CrewManifestStore.read(root: root)
         guard current.text == nil else {
-            throw CrewSaveError.refused("\(CrewBoardPath.join(root, CrewManifest.file)) already exists; edit it directly. "
-                + "Setup never overwrites it")
+            throw AlreadyExists(path: CrewBoardPath.join(root, CrewManifest.file))
         }
         // The options are indexed by role name: a file left from another crew would give these roles its options.
         guard current.sibling == .missing else {

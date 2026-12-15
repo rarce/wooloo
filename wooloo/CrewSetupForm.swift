@@ -40,6 +40,20 @@ struct CrewSetupForm: Equatable, Sendable {
         separateWorktrees = context.hasRemote && context.defaultBase != nil
     }
 
+    /// This form with the project's answers in the fields the person has not touched yet.
+    func filled(from context: CrewSetupContext) -> CrewSetupForm {
+        let initial = CrewSetupForm()
+        var merged = CrewSetupForm(context: context)
+        if preset != initial.preset { merged.preset = preset }
+        if name != initial.name { merged.name = name }
+        if separateWorktrees != initial.separateWorktrees { merged.separateWorktrees = separateWorktrees }
+        if base != initial.base { merged.base = base }
+        if useUnfetchedBase != initial.useUnfetchedBase { merged.useUnfetchedBase = useUnfetchedBase }
+        if models != initial.models { merged.models = models }
+        if ignore != initial.ignore { merged.ignore = ignore }
+        return merged
+    }
+
     /// Whether the crew's developers and reviewer get worktrees of their own.
     func usesWorktrees(_ context: CrewSetupContext?) -> Bool {
         switch preset.checkout {
@@ -58,8 +72,8 @@ struct CrewSetupForm: Equatable, Sendable {
         CrewSetup(preset: preset, name: name, base: usesWorktrees(context) ? trimmedBase : nil, models: models, ignore: ignore)
     }
 
-    /// The flags `claude` must list for the crew this form makes: the ones every start line has, and
-    /// those a models profile adds.
+    /// The flags `claude` must list for the crew this form makes, before there is a preview to count
+    /// them from: the ones every start line has, and those a models profile adds.
     var requiredFlags: Set<String> {
         CrewClaudeAvailability.baseFlags.union(models == .inherit ? [] : ["--model", "--effort", "--fallback-model"])
     }
@@ -92,6 +106,22 @@ enum CrewSetupWords {
 
     static let ignoreHelp = "Adds the files Crew generates (the board, prompts and, with worktrees, the worktrees folder) to .gitignore as one block at the end. "
         + "Your own lines are not changed, and a rule that is already there is not added again."
+}
+
+extension CrewSetupWords {
+    /// What to say once the crew is created: what creating did, after anything that reading the crew
+    /// again or planning its start already said, so that neither hides the other.
+    static func outcome(of created: CrewSetupWriter.Created, after said: (text: String, isError: Bool)?) -> (text: String, isError: Bool) {
+        var note: (text: String, isError: Bool)
+        switch created.ignore {
+        case .failed(let text): note = (text, true)
+        case .updated: note = ("Created \(CrewManifest.file) and added its rules to .gitignore.", false)
+        case .current, .skipped: note = ("Created \(CrewManifest.file).", false)
+        }
+        if let warning = created.warning { note.text += " " + warning }
+        guard let said else { return note }
+        return (said.text + "\n" + note.text, said.isError || note.isError)
+    }
 }
 
 /// How the assistant shows what is known of `claude`.

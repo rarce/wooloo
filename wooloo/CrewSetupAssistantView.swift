@@ -7,6 +7,8 @@ struct CrewSetupAssistantView: View {
     @StateObject private var model: CrewSetupModel
     /// Called with what was created, and whether to go on to the plan.
     let created: (CrewSetupWriter.Created, _ preview: Bool) -> Void
+    /// A crew.toml appeared meanwhile: the sheet reads the project again and moves on.
+    let appeared: () -> Void
     /// Opens the editor with an empty crew, to define the roles by hand.
     let defineManually: () -> Void
 
@@ -14,9 +16,11 @@ struct CrewSetupAssistantView: View {
     @Environment(\.woolooTypography) private var typography
 
     init(root: String, services: CrewSetupServices,
-         created: @escaping (CrewSetupWriter.Created, Bool) -> Void, defineManually: @escaping () -> Void) {
+         created: @escaping (CrewSetupWriter.Created, Bool) -> Void, appeared: @escaping () -> Void = {},
+         defineManually: @escaping () -> Void) {
         _model = StateObject(wrappedValue: CrewSetupModel(root: root, services: services))
         self.created = created
+        self.appeared = appeared
         self.defineManually = defineManually
     }
 
@@ -252,7 +256,7 @@ struct CrewSetupAssistantView: View {
         HStack {
             Button("Define Roles Manually…") { defineManually() }
             Spacer()
-            if let failure = model.failure, model.context != nil {
+            if let failure = model.createFailure {
                 Text(failure).font(.system(size: typography.caption)).foregroundStyle(theme.errorText)
                     .lineLimit(2).frame(maxWidth: 300, alignment: .trailing).textSelection(.enabled)
             } else if let blocker = model.blocker {
@@ -271,7 +275,11 @@ struct CrewSetupAssistantView: View {
 
     private func create(preview: Bool) {
         Task {
-            if let result = await model.create() { created(result, preview) }
+            if let result = await model.create() {
+                created(result, preview)
+            } else if model.crewAppeared {
+                appeared()
+            }
         }
     }
 }

@@ -166,12 +166,18 @@ struct CrewSpaceView: View {
                     }
                 } else if manifest.exists == false && !manualSetup && bringUpRoute == .nativeAssistant && connected {
                     CrewSetupAssistantView(root: manifest.root, services: setupServices,
-                                           created: { created($0, preview: $1) }, defineManually: { manualSetup = true })
+                                           created: { created($0, preview: $1) },
+                                           appeared: { Task { @MainActor in await run(.inspect) } }, defineManually: { manualSetup = true })
                 } else if manifest.exists == false && !manualSetup {
                     VStack(alignment: .leading, spacing: 12) {
                         Label("Configure and start a crew", systemImage: "person.3")
                             .font(.system(size: typography.heading, weight: .semibold))
-                        Text("Choose a workflow in the Herdr Crew setup assistant. Review the roles, agent and checkout settings before saving and starting sessions.")
+                        if bringUpRoute == .nativeAssistant {
+                            // The native assistant is on this page when the Space is connected.
+                            Text("Reconnect to this Space to set up a crew here: choose a workflow, review the roles and checkout settings, then create it. Or define the roles by hand.")
+                        } else {
+                            Text("Choose a workflow in the Herdr Crew setup assistant. Review the roles, agent and checkout settings before saving and starting sessions.")
+                        }
                         // Information, not a choice: the assistant itself asks which one.
                         Text("The assistant offers:").foregroundStyle(.secondary)
                         VStack(alignment: .leading, spacing: 3) {
@@ -696,15 +702,8 @@ struct CrewSpaceView: View {
         Task { @MainActor in
             await run(.inspect)
             if wantsPlan, manifest?.exists == true, manifest?.supported == true { await run(.plan) }
-            guard message == nil else { return }
-            switch result.ignore {
-            case .failed(let text): message = CrewMessage(text: text, isError: true)
-            case .updated: message = CrewMessage(text: "Created \(CrewManifest.file) and added its rules to .gitignore.")
-            case .current, .skipped: message = CrewMessage(text: "Created \(CrewManifest.file).")
-            }
-            if let warning = result.warning, message?.isError != true {
-                message = CrewMessage(text: (message?.text ?? "") + " " + warning)
-            }
+            let note = CrewSetupWords.outcome(of: result, after: message.map { ($0.text, $0.isError) })
+            message = CrewMessage(text: note.text, isError: note.isError)
         }
     }
 

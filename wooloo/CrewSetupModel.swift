@@ -12,15 +12,26 @@ final class CrewSetupModel: ObservableObject {
         case problem(String)
     }
 
-    @Published var form = CrewSetupForm()
+    /// Any change to the form drops what a failed Create said, which was about the form as it was.
+    @Published var form = CrewSetupForm() {
+        didSet {
+            guard form != oldValue else { return }
+            createFailure = nil
+            crewAppeared = false
+        }
+    }
     @Published private(set) var context: CrewSetupContext?
     @Published private(set) var baseStatus: CrewSetupBaseStatus?
     @Published private(set) var preview = Preview.none
     @Published private(set) var claude: CrewClaudeAvailability.Report?
     @Published private(set) var checkingClaude = false
     @Published private(set) var creating = false
-    /// Why the project could not be read, or the crew could not be created.
+    /// Why the project could not be read.
     @Published private(set) var failure: String?
+    /// Why the crew could not be created, until the form changes.
+    @Published private(set) var createFailure: String?
+    /// A crew.toml appeared while the assistant was open: the sheet should read the project again.
+    @Published private(set) var crewAppeared = false
 
     let root: String
     private let services: CrewSetupServices
@@ -37,18 +48,26 @@ final class CrewSetupModel: ObservableObject {
     var blocker: String? { form.blocker(context, baseStatus: baseStatus) }
     var canCreate: Bool { blocker == nil && !creating && context != nil }
 
-    /// What `claude` needs to list for the crew as it is now, judged on what was found.
-    var claudeRow: CrewSetupClaudeRow? {
-        claude.map { CrewSetupClaudeRow.make($0.requiring(form.requiredFlags)) }
+    /// The flags `claude` must list: counted from the files the crew would have, as the plan counts
+    /// them, and from the form's fields until there is a preview.
+    var requiredFlags: Set<String> {
+        if case .ready(let preview) = preview { return preview.requiredFlags }
+        return form.requiredFlags
     }
 
-    /// Reads the project and asks about `claude`, which the plan will want anyway.
+    /// What `claude` needs to list for the crew as it is now, judged on what was found.
+    var claudeRow: CrewSetupClaudeRow? {
+        claude.map { CrewSetupClaudeRow.make($0.requiring(requiredFlags)) }
+    }
+
+    /// Reads the project and asks about `claude`, which the plan will want anyway. What the person typed
+    /// before the project arrived stays.
     func load() async {
         guard context == nil else { return }
         do {
             let read = try await services.context(root)
             context = read
-            form = CrewSetupForm(context: read)
+            form = form.filled(from: read)
             failure = nil
         } catch {
             failure = error.localizedDescription
@@ -71,10 +90,12 @@ final class CrewSetupModel: ObservableObject {
         baseStatus = status
     }
 
-    /// The files the crew would be created with, whenever what the person chose can be written.
+    /// The files the crew would be created with, whenever what the person chose can be written. Every
+    /// preview reads `.gitignore` and asks Git, so it waits for the person to stop typing too.
     func refreshPreview() async {
         guard context != nil, blocker == nil else { preview = .none; return }
         let wanted = setup
+        do { try await Task.sleep(for: debounce) } catch { return }
         do {
             let result = try await services.preview(wanted, root)
             guard !Task.isCancelled, wanted == setup else { return }
@@ -88,20 +109,24 @@ final class CrewSetupModel: ObservableObject {
     func checkClaude(refresh: Bool) async {
         checkingClaude = true
         defer { checkingClaude = false }
-        claude = await services.claude(form.requiredFlags, refresh)
+        claude = await services.claude(requiredFlags, refresh)
     }
 
-    /// Creates the crew; nil, with `failure` set, when it was not.
+    /// Creates the crew; nil, with `createFailure` set (or `crewAppeared`), when it was not.
     func create() async -> CrewSetupWriter.Created? {
         guard canCreate else { return nil }
         creating = true
         defer { creating = false }
         do {
             let created = try await services.create(setup, root)
-            failure = nil
+            createFailure = nil
             return created
+        } catch let exists as CrewSetupWriter.AlreadyExists {
+            createFailure = exists.localizedDescription
+            crewAppeared = true
+            return nil
         } catch {
-            failure = error.localizedDescription
+            createFailure = error.localizedDescription
             return nil
         }
     }
