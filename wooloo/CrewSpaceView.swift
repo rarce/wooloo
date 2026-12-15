@@ -762,6 +762,8 @@ struct CrewRosterPanel: View {
     var bringUp: () -> Void = {}
     /// Why Bring Crew Up is off (it opens a tab, which a layout wooloo can't read refuses); nil when it works.
     var bringUpRefusal: String?
+    /// The engine that answers Crew; it decides whether Bring Crew Up is listed beside Start Crew….
+    var engine: CrewEngine = .current
     /// Agent states by terminal address, which follow Herdr's events; a pane id is the address on Core.
     var agentStates: [String: AgentState] = [:]
     @State private var missingTerminal: String?
