@@ -101,7 +101,7 @@ struct CrewSpaceView: View {
     }
     private var dirty: Bool { draft != saved }
     /// Whether the footer offers Save: changes to keep, or a crew still to create.
-    private var offersSave: Bool { dirty || (manifest?.exists == false && manualSetup) }
+    private var offersSave: Bool { dirty || (manifest?.exists == false && manualSetup) || manifest?.editable?.unfinished == true }
     private var editable: Bool { manifest?.supported == true }
     /// Whether ⌘S saves now: the same conditions as the footer's Save.
     private var canSave: Bool { connected && editable && offersSave && draft?.saveBlocker == nil && !busy }
@@ -279,6 +279,14 @@ struct CrewSpaceView: View {
                             Text(blocker)
                                 .font(.system(size: typography.caption))
                                 .foregroundStyle(theme.errorText)
+                                .lineLimit(2)
+                                .multilineTextAlignment(.trailing)
+                                .frame(maxWidth: 260, alignment: .trailing)
+                        }
+                        if blocker == nil, !dirty, manifest?.editable?.unfinished == true {
+                            Text("A save was left unfinished: save again to finish it.")
+                                .font(.system(size: typography.caption))
+                                .foregroundStyle(theme.warningText)
                                 .lineLimit(2)
                                 .multilineTextAlignment(.trailing)
                                 .frame(maxWidth: 260, alignment: .trailing)

@@ -429,9 +429,7 @@ struct CrewClaudeOptions: Equatable, Sendable {
     static func load(root: String, manifest: CrewManifest,
                      canonical: (String) -> Resolved? = CrewClaudeOptions.canonicalPath) throws -> CrewClaudeOptions {
         if CrewManifestStore.isUnfinished(root: root) {
-            throw CrewPlanner.Failure("\(CrewBoardPath.join(root, CrewManifestStore.unfinishedFile)) exists: a save of "
-                + "\(CrewManifest.file) and \(file) did not finish, and the options may not belong to these roles. "
-                + "Check both files and save the crew again.")
+            throw CrewPlanner.Failure(CrewManifestStore.unfinishedMessage(root: root))
         }
         let data: Data?
         do {
