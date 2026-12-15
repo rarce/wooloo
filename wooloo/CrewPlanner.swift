@@ -394,7 +394,7 @@ enum CrewPlanner {
 
     private static func join(_ root: String, _ relative: String) -> String { CrewBoardPath.join(root, relative) }
 
-    private static func promptPath(_ manifest: CrewManifest, _ name: String) -> String {
+    static func promptPath(_ manifest: CrewManifest, _ name: String) -> String {
         join(manifest.root, "\(promptsDirectory)/\(name).txt")
     }
 

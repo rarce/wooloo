@@ -49,6 +49,8 @@ struct CrewSpaceView: View {
     var initialRole: String?
     let request: (CrewOperation, CrewDraft?, String?, String?) async throws -> CrewReply
     let focus: (String) -> Bool
+    /// What the draft would start each role with; nil when the engine cannot say (the helper's).
+    var optionsPreview: (CrewDraft) async throws -> CrewOptionsPreview? = { _ in nil }
     /// The Space that holds a crew's claim, by the crew's id; nil when none does.
     var findOwner: (String) async -> CrewOwner? = { _ in nil }
     var goToSpace: (String) -> Void = { _ in }
@@ -66,6 +68,9 @@ struct CrewSpaceView: View {
     @State private var draft: CrewDraft?
     @FocusState private var nameFocused: Bool
     @State private var selected: UUID?
+    @State private var rolePage: RolePage = .instructions
+    @State private var draftPreview: CrewOptionsPreview?
+    @State private var draftPreviewProblem: String?
     @State private var preview: CrewReply?
     /// The person ticked the confirmation of this plan's Claude options.
     @State private var confirmedOptions = false
@@ -79,6 +84,21 @@ struct CrewSpaceView: View {
     @State private var confirmation: DiscardAction?
 
     private enum DiscardAction { case reload, close, connections }
+    private enum RolePage: Hashable { case instructions, options }
+    /// The selection of the crew's own page, which is no role.
+    private static let defaultsID = UUID(uuidString: "00000000-0000-0000-0000-00000000C0DE")!
+    private var showsDefaults: Bool { selected == Self.defaultsID }
+    /// The options file cannot be edited while it has errors; its options are then shown, not changed.
+    private var siblingEditable: Bool { manifest?.editable?.siblingProblem == nil }
+    /// What the preview of the draft depends on, so that it is made again only when that changes.
+    private struct PreviewKey: Equatable {
+        let draft: CrewDraft?
+        let wanted: Bool
+    }
+    private var previewKey: PreviewKey {
+        PreviewKey(draft: draft, wanted: editable && draft?.editsFields == true
+                   && (showsDefaults || (roleIndex != nil && rolePage == .options)))
+    }
     private var dirty: Bool { draft != saved }
     /// Whether the footer offers Save: changes to keep, or a crew still to create.
     private var offersSave: Bool { dirty || (manifest?.exists == false && manualSetup) || manifest?.editable?.unfinished == true }
@@ -162,6 +182,9 @@ struct CrewSpaceView: View {
                                 Text(draft.roles.count.formatted()).monospacedDigit()
                             }.foregroundStyle(.secondary).padding(.horizontal, 12).padding(.vertical, 8)
                             List(selection: $selected) {
+                                if editable && draft.editsFields {
+                                    Label("Crew defaults", systemImage: "slider.horizontal.3").tag(Self.defaultsID)
+                                }
                                 ForEach(draft.roles) { role in
                                     HStack {
                                         Image(systemName: CrewRoleSymbol.name(for: role.name)).accessibilityHidden(true)
@@ -194,7 +217,7 @@ struct CrewSpaceView: View {
                         }.frame(width: 200)
                         Divider()
                         // The editor fills what the sheet has; a read-only role scrolls.
-                        if editable && roleIndex != nil {
+                        if editable && roleIndex != nil && (rolePage == .instructions || !draft.editsFields) {
                             detail(manifest: manifest, draft: draft)
                                 .padding().frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                         } else {
@@ -261,7 +284,7 @@ struct CrewSpaceView: View {
                                 .frame(maxWidth: 260, alignment: .trailing)
                         }
                         if blocker == nil, !dirty, manifest?.editable?.unfinished == true {
-                            Text("A save was left unfinished: save again to finish it.")
+                            Text("A save was left unfinished: check crew.toml and wooloo-crew.toml, then save to clear it.")
                                 .font(.system(size: typography.caption))
                                 .foregroundStyle(theme.warningText)
                                 .lineLimit(2)
@@ -367,6 +390,7 @@ struct CrewSpaceView: View {
                     .background { saveKey(saves: { false }) }
             }
         }
+        .task(id: previewKey) { await refreshPreview() }
         .onChange(of: preview?.preview) { confirmedOptions = false }
         .onChange(of: connected) { _, online in
             connectionGeneration += 1
@@ -429,21 +453,44 @@ struct CrewSpaceView: View {
                         } else { list }
                     }
                 }
-                fieldTitle("Instructions")
-                if editable {
-                    TextEditor(text: field(\.prompt, id: role.id))
-                        .font(.system(size: typography.body))
-                        .scrollContentBackground(.hidden)
-                        .padding(4)
-                        .frame(minHeight: 84, maxHeight: .infinity)
-                        .background(theme.fieldBackground, in: RoundedRectangle(cornerRadius: 5))
-                        .overlay(RoundedRectangle(cornerRadius: 5).strokeBorder(Color.primary.opacity(0.14)))
-                } else { Text(role.prompt).textSelection(.enabled) }
-                if draft.writer == role.id {
-                    Label("Updates the shared board", systemImage: "list.clipboard")
-                } else if editable {
-                    Button("Make Board Writer") { self.draft?.writer = role.id }
+                if editable && !draft.editsFields {
+                    Label(CrewOptionsText.helperEngine, systemImage: "info.circle")
+                        .font(.system(size: typography.caption)).foregroundStyle(.secondary)
                 }
+                if editable && draft.editsFields {
+                    Picker("Page", selection: $rolePage) {
+                        Text("Instructions").tag(RolePage.instructions)
+                        Text("Options").tag(RolePage.options)
+                    }
+                    .pickerStyle(.segmented).labelsHidden().frame(maxWidth: 260)
+                }
+                if editable && draft.editsFields && rolePage == .options {
+                    siblingNotice
+                    CrewRoleOptionsPage(role: roleBinding(role), defaults: draft.defaults, crewStartMessage: draft.startMessage,
+                                        modelConflict: draft.modelConflict(for: role),
+                                        siblingEditable: siblingEditable, preview: draftPreview, previewProblem: draftPreviewProblem)
+                        .id(role.id)
+                } else {
+                    fieldTitle("Instructions")
+                    if editable {
+                        TextEditor(text: field(\.prompt, id: role.id))
+                            .font(.system(size: typography.body))
+                            .scrollContentBackground(.hidden)
+                            .padding(4)
+                            .frame(minHeight: 84, maxHeight: .infinity)
+                            .background(theme.fieldBackground, in: RoundedRectangle(cornerRadius: 5))
+                            .overlay(RoundedRectangle(cornerRadius: 5).strokeBorder(Color.primary.opacity(0.14)))
+                    } else { Text(role.prompt).textSelection(.enabled) }
+                    if draft.writer == role.id {
+                        Label("Updates the shared board", systemImage: "list.clipboard")
+                    } else if editable {
+                        Button("Make Board Writer") { self.draft?.writer = role.id }
+                    }
+                }
+            } else if showsDefaults, let binding = Binding($draft) {
+                siblingNotice
+                CrewDefaultsPage(draft: binding, siblingEditable: siblingEditable, preview: draftPreview,
+                                 previewProblem: draftPreviewProblem)
             } else {
                 Text(draft.roles.isEmpty ? "Add a role to configure this crew." : "Select a role to view its instructions.")
                     .foregroundStyle(.secondary)
@@ -481,6 +528,44 @@ struct CrewSpaceView: View {
             Toggle("I reviewed these options and allow this crew to start with them", isOn: $confirmedOptions)
         } else if claude.hasSensitive {
             Text("You confirmed these options on this Mac.").foregroundStyle(.secondary)
+        }
+    }
+
+    /// Why the options file cannot be edited, when it cannot.
+    @ViewBuilder private var siblingNotice: some View {
+        if let problem = manifest?.editable?.siblingProblem {
+            Label("\(problem). Fix it by hand to edit these options; their values are shown as the file has them.",
+                  systemImage: "exclamationmark.triangle")
+                .font(.system(size: typography.secondary)).foregroundStyle(theme.errorText)
+        }
+    }
+
+    private func roleBinding(_ role: CrewDraft.Role) -> Binding<CrewDraft.Role> {
+        Binding(get: { draft?.roles.first(where: { $0.id == role.id }) ?? role }, set: { value in
+            guard let i = draft?.roles.firstIndex(where: { $0.id == role.id }) else { return }
+            draft?.roles[i] = value
+        })
+    }
+
+    @MainActor private func refreshPreview() async {
+        guard previewKey.wanted, let draft else {
+            draftPreview = nil
+            draftPreviewProblem = nil
+            return
+        }
+        // Typing is not a request each key.
+        try? await Task.sleep(for: .milliseconds(250))
+        guard !Task.isCancelled else { return }
+        do {
+            let result = try await optionsPreview(draft)
+            guard !Task.isCancelled else { return }
+            draftPreview = result
+            draftPreviewProblem = nil
+        } catch is CancellationError {
+            return
+        } catch {
+            draftPreview = nil
+            draftPreviewProblem = error.localizedDescription
         }
     }
 
@@ -632,7 +717,8 @@ struct CrewSpaceView: View {
                 draft = newDraft
                 saved = newDraft
                 manifest = result
-                selected = newDraft.roles.first { $0.name == selectedName }?.id ?? newDraft.roles.first?.id
+                let onDefaults = showsDefaults && newDraft.editsFields
+                selected = onDefaults ? Self.defaultsID : (newDraft.roles.first { $0.name == selectedName }?.id ?? newDraft.roles.first?.id)
                 preview = nil
                 let found = result.exists == true ? await findOwner(result.crew) : nil
                 guard generation == connectionGeneration else { return }
