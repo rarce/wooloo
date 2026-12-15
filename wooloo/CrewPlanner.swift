@@ -429,24 +429,34 @@ enum CrewPlanner {
         return warnings
     }
 
-    /// The `-n`/`--name` a terminal's Claude was started with.
-    static func claudeName(of terminal: CrewPlanTerminal) -> String? {
+    /// The arguments of the Claude a terminal runs in front, after the program.
+    private static func claudeArguments(of terminal: CrewPlanTerminal) -> ArraySlice<String>? {
         guard let argv = terminal.foreground?.argv, let program = argv.first else { return nil }
         // An npm install of Claude Code runs as `node …/bin/claude`.
-        var index = 1
         if (program as NSString).lastPathComponent == "node" {
             guard argv.count > 1, (argv[1] as NSString).lastPathComponent == "claude" else { return nil }
-            index = 2
-        } else if (program as NSString).lastPathComponent != "claude" {
-            return nil
+            return argv.dropFirst(2)
         }
-        while index < argv.count {
-            let argument = argv[index]
-            if argument == "-n" || argument == "--name" { return index + 1 < argv.count ? argv[index + 1] : nil }
+        return (program as NSString).lastPathComponent == "claude" ? argv.dropFirst() : nil
+    }
+
+    /// The `-n`/`--name` a terminal's Claude was started with.
+    static func claudeName(of terminal: CrewPlanTerminal) -> String? {
+        guard let arguments = claudeArguments(of: terminal) else { return nil }
+        var index = arguments.startIndex
+        while index < arguments.endIndex {
+            let argument = arguments[index]
+            if argument == "-n" || argument == "--name" { return index + 1 < arguments.endIndex ? arguments[index + 1] : nil }
             for prefix in ["--name=", "-n="] where argument.hasPrefix(prefix) { return String(argument.dropFirst(prefix.count)) }
             index += 1
         }
         return nil
+    }
+
+    /// The conversation a terminal's Claude runs: the value of `--resume` or `--session-id`.
+    static func claudeConversation(of terminal: CrewPlanTerminal) -> String? {
+        guard let arguments = claudeArguments(of: terminal) else { return nil }
+        return zip(arguments, arguments.dropFirst()).first { $0.0 == "--resume" || $0.0 == "--session-id" }?.1
     }
 
     // MARK: Preview

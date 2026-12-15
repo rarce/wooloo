@@ -808,6 +808,34 @@ final class CrewLauncherTests: XCTestCase {
         XCTAssertEqual(reply.warnings, [])
         XCTAssertEqual(h.core.callsTo("terminal.send").count, 0, "Nothing running is started again")
         XCTAssertEqual(h.terminals().count, 2)
+        // What runs is kept for a later resume, though the helper of this version recorded nothing.
+        let sessions = CrewPlanSessions.read(path: h.common + "/" + CrewPlanSessions.file)
+        XCTAssertEqual(sessions["fx-lead"]?.session, leadSession)
+        XCTAssertEqual(sessions["fx-dev"]?.session, devSession)
+    }
+
+    func testARunningConversationIsKeptOnlyWhenItsLabelIsTheOneItsClaudeRuns() throws {
+        let h = try harness()
+        // The dev's label holds another conversation than the one its Claude runs.
+        try adopt(h) { tab, labels in if tab == "fx-dev" { labels["crew.session"] = "33333333-3333-4333-8333-333333333333" } }
+        XCTAssertEqual(try h.plan().actions.map(\.action), ["running", "running"])
+        _ = try h.start()
+        let sessions = CrewPlanSessions.read(path: h.common + "/" + CrewPlanSessions.file)
+        XCTAssertEqual(sessions["fx-lead"]?.session, leadSession)
+        XCTAssertNil(sessions["fx-dev"], "What the label says is not what runs")
+        // Starting again writes nothing more.
+        let before = try Data(contentsOf: URL(fileURLWithPath: h.common + "/" + CrewPlanSessions.file))
+        _ = try h.start()
+        XCTAssertEqual(try Data(contentsOf: URL(fileURLWithPath: h.common + "/" + CrewPlanSessions.file)), before)
+    }
+
+    func testARunningConversationThatCannotBeKeptIsAWarningNotAFailure() throws {
+        let h = try harness()
+        try adopt(h)
+        try FileManager.default.createDirectory(atPath: h.common + "/" + CrewPlanSessions.file, withIntermediateDirectories: false)
+        let reply = try h.start()
+        XCTAssertEqual(reply.warnings.count, 2)
+        XCTAssertTrue(reply.warnings[0].hasPrefix("could not keep the session of fx-lead for a later resume"), reply.warnings[0])
     }
 
     func testAnAdoptedConversationResumesUnderTheNameItHasSoItsOldPromptStillFindsIt() throws {
@@ -855,10 +883,15 @@ final class CrewLauncherTests: XCTestCase {
         XCTAssertTrue(try helperTrusts(h, "fx-dev"))
         XCTAssertTrue(try helperTrusts(h, "fx-lead"))
         XCTAssertEqual(CrewConversationNames.read(path: h.common + "/" + CrewConversationNames.file), [])
-        // The new conversation is the crew's record from now on, resumed under that name.
+        // Both conversations are kept beyond their terminals, the adopted one too: closing its tab resumes it.
+        let sessions = CrewPlanSessions.read(path: h.common + "/" + CrewPlanSessions.file)
+        XCTAssertEqual(sessions["fx-lead"]?.session, leadSession)
+        XCTAssertEqual(sessions["fx-dev"]?.session, dev)
         gone(h)
-        // Only what wooloo started is kept beyond the terminal (the helper of this version kept nothing).
-        XCTAssertEqual(try h.plan().actions.map(\.action), ["create", "resume"])
+        XCTAssertEqual(try h.plan().actions.map(\.action), ["resume", "resume"])
+        _ = try h.previewAndStart()
+        XCTAssertTrue(h.sent("fx-lead")[0].hasPrefix("claude --resume \(leadSession) -n fx-lead-\(leadSession) --"), h.sent("fx-lead")[0])
+        XCTAssertTrue(h.sent("fx-dev")[0].hasPrefix("claude --resume \(dev) -n fx-dev-\(dev) --"), h.sent("fx-dev")[0])
     }
 
     func testANativeCrewKeepsReadableNamesAcrossResumesAndAnUnreadableNamesFileFallsBackToTheHelpersName() throws {

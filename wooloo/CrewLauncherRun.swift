@@ -314,6 +314,18 @@ extension CrewLauncher {
             "claude exited as soon as it started in \(pane); see that tab"
         }
 
+        /// Keeps the conversation of every Claude role that is running, whoever started it: the helper
+        /// 0.16.1 recorded nothing, so a conversation it started could not be resumed once its tab was
+        /// closed. The terminal's `crew.session` must be the conversation its Claude runs.
+        func rememberRunning(_ terminals: [CrewPlanTerminal]) {
+            for terminal in terminals where !terminal.shellInFront && terminal.foreground?.pid != nil {
+                guard let name = terminal.label("crew.tab"), manifest.sessionRole(name)?.kind == .claude,
+                      let session = terminal.label("crew.session"), CrewPlanSessions.validSession(session),
+                      CrewPlanner.claudeConversation(of: terminal) == session else { continue }
+                remember(name: name, session: session)
+            }
+        }
+
         /// Keeps the conversation beyond its terminal, so that a later start resumes it even when the
         /// tab is gone.
         private func remember(name: String, session conversation: String) {

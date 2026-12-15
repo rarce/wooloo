@@ -126,6 +126,8 @@ enum CrewLauncher {
         let observed = try CrewPlanTerminal.read(on: connection, crew: crew)
         let state = CrewPlanner.state(space: run.place, terminals: CrewPlanner.crewTerminals(observed, crew: crew))
         try words { try CrewPlanner.validateInstances(state) }
+        // What runs is kept too, so that closing a tab the helper started later gives a resume.
+        run.rememberRunning(CrewPlanner.crewTerminals(observed, crew: crew))
         // What the start said, in plan order, then the names in use that the preview warned of.
         let nameWarnings = Array(preview.warnings.dropFirst(preview.plan.warnings.count))
         return try CrewPlanner.reply(manifest, revision: CrewManifestStore.revision(of: text), actions: preview.actions,
