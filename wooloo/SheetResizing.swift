@@ -32,6 +32,8 @@ final class SheetResizeGripView: NSImageView {
 
     override func mouseDown(with event: NSEvent) {
         guard let window else { return }
+        // From here the size is the person's: nothing sizes the sheet for them again.
+        NotificationCenter.default.post(name: .sheetResizeGripDidDrag, object: window)
         let frame = window.frame
         var maximum = window.contentMaxSize
         if let visible = window.screen?.visibleFrame {
@@ -59,9 +61,14 @@ final class SheetResizeGripView: NSImageView {
     }
 }
 
+extension Notification.Name {
+    /// Posted, with the sheet's window as its object, when the person takes hold of the resize grip.
+    static let sheetResizeGripDidDrag = Notification.Name("dev.wooloo.sheetResizeGripDidDrag")
+}
+
 /// SwiftUI can leave a sheet's window at a fixed size; this lets it be dragged larger, and keeps
 /// it no smaller than its content as the text size changes. With `initialSize` the window is also
-/// grown to it when the sheet appears, once, whatever SwiftUI made of the content's ideal size.
+/// grown to it when the sheet appears, whatever SwiftUI made of the content's ideal size.
 struct ResizableSheet: NSViewRepresentable {
     let minimumSize: CGSize
     var initialSize: CGSize?
@@ -74,40 +81,100 @@ struct ResizableSheet: NSViewRepresentable {
     }
 }
 
+/// Sizes the window of the sheet it is the background of. SwiftUI sizes a sheet's window when it presents
+/// it and may do so after this view has a window, so what is set at once may not stay: the minimum and the
+/// opening size are set once the window is attached to its parent and on screen (tried again until it is,
+/// a few times), and if SwiftUI shrinks the window again within a second of that, before the person has
+/// touched the grip, it is grown back, a few times at most. After the person takes the grip, nothing here
+/// sizes it again. The view is made again for each presentation, so each opens at its size.
 final class ResizableSheetView: NSView {
     var minimumSize = CGSize.zero {
-        didSet { if minimumSize != oldValue { applyLater() } }
+        didSet { if minimumSize != oldValue { enforceLater() } }
     }
     var initialSize: CGSize?
-    /// Whether this sheet has opened: the view is made again for each presentation, so this is once per
-    /// presentation, and the person's resizing, or a later layout, is never overridden by it.
+
+    private static let attempts = 10
+    private static let retryDelay = 0.02
+    private static let settleTime = 1.0
+    private static let regrowths = 3
+
+    /// The window has been grown to `initialSize`.
     private var opened = false
+    private var tries = 0
+    /// What the window was grown to, and until when a smaller one is SwiftUI's doing and is grown back.
+    private var target: CGSize?
+    private var settleUntil = Date.distantPast
+    private var regrown = 0
+    private var personResized = false
+    private var observers: [NSObjectProtocol] = []
 
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
-        window?.styleMask.insert(.resizable)
-        applyLater()
+        let center = NotificationCenter.default
+        observers.forEach { center.removeObserver($0) }
+        observers = []
+        guard let window else { return }
+        window.styleMask.insert(.resizable)
+        tries = 0
+        observers = [
+            center.addObserver(forName: NSWindow.didBecomeKeyNotification, object: window, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { if self?.initialSize != nil { self?.enforce() } }
+            },
+            center.addObserver(forName: NSWindow.didResizeNotification, object: window, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.windowResized() }
+            },
+            center.addObserver(forName: .sheetResizeGripDidDrag, object: window, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.personResized = true }
+            },
+            center.addObserver(forName: NSWindow.willStartLiveResizeNotification, object: window, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.personResized = true }
+            },
+        ]
+        enforceLater()
     }
 
     /// After SwiftUI's own update, which a window resize must not interrupt.
-    private func applyLater() {
-        DispatchQueue.main.async { [weak self] in
-            guard let self, let window = self.window else { return }
-            window.contentMinSize = self.minimumSize
-            // A new minimum does not grow a window that is already smaller.
-            let size = window.contentRect(forFrameRect: window.frame).size
-            var grown = CGSize(width: max(size.width, self.minimumSize.width),
-                               height: max(size.height, self.minimumSize.height))
-            if !self.opened, let wanted = self.initialSize {
-                self.opened = true
-                grown = SheetSizing.openingSize(current: grown, wanted: wanted, available: Self.room(of: window))
-            }
-            if grown != size { window.setContentSize(grown) }
+    private func enforceLater() {
+        DispatchQueue.main.async { [weak self] in self?.enforce() }
+    }
+
+    private func enforce() {
+        guard let window, !personResized else { return }
+        window.contentMinSize = minimumSize
+        // A new minimum does not grow a window that is already smaller.
+        let size = window.contentRect(forFrameRect: window.frame).size
+        let least = CGSize(width: max(size.width, minimumSize.width), height: max(size.height, minimumSize.height))
+        guard let wanted = initialSize, !opened else {
+            if least != size { window.setContentSize(least) }
+            return
         }
+        // Not yet attached to its parent, shown and placed on a screen: SwiftUI has not finished with it.
+        guard window.sheetParent != nil, window.isVisible, window.screen != nil else {
+            if least != size { window.setContentSize(least) }
+            if tries < Self.attempts {
+                tries += 1
+                DispatchQueue.main.asyncAfter(deadline: .now() + Self.retryDelay) { [weak self] in self?.enforce() }
+            }
+            return
+        }
+        opened = true
+        let grown = SheetSizing.openingSize(current: least, wanted: wanted, available: Self.room(of: window))
+        target = grown
+        settleUntil = Date().addingTimeInterval(Self.settleTime)
+        if grown != size { window.setContentSize(grown) }
+    }
+
+    /// SwiftUI sized the window again soon after it was grown, to less: grown back.
+    private func windowResized() {
+        guard opened, !personResized, let window, let target, Date() < settleUntil, regrown < Self.regrowths else { return }
+        let size = window.contentRect(forFrameRect: window.frame).size
+        guard size.width < target.width || size.height < target.height else { return }
+        regrown += 1
+        window.setContentSize(CGSize(width: max(size.width, target.width), height: max(size.height, target.height)))
     }
 
     /// The content size the screen leaves the sheet: across it, and down from the sheet's top edge, as an
-    /// attached sheet grows down.
+    /// attached sheet grows down. Read once the window is placed.
     private static func room(of window: NSWindow) -> CGSize? {
         guard let visible = window.screen?.visibleFrame else { return nil }
         let available = NSRect(x: 0, y: 0, width: visible.width, height: max(0, window.frame.maxY - visible.minY))

@@ -119,8 +119,9 @@ struct CrewSpaceView: View {
     private var bringUpRoute: CrewEngine.BringUpRoute {
         engine.bringUpRoute(crewExists: manifest?.exists, supported: manifest?.supported == true)
     }
-    /// What the footer says beside Save, one thing at a time: what stops the save, a save left unfinished, or
-    /// what a first save of this crew does not carry over.
+    /// What the footer says above Save, one thing at a time: what stops the save, a save left unfinished, or,
+    /// for an existing crew with the built-in engine and a change its save checks, the limit of that check
+    /// (it sees only the sessions in wooloo's state directory).
     private var footerNote: (text: String, style: NoteStyle)? {
         guard connected, editable, offersSave else { return nil }
         if let blocker = draft?.saveBlocker { return (blocker, .error) }
