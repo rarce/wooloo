@@ -136,8 +136,14 @@ extension CrewLauncher {
                 warnings.append("could not fetch \(remote)/\(branch); using the local ref (\(Self.describe(error)))")
             }
             try checkCancelled()
-            _ = try tools.git(root, ["worktree", "add", "--quiet", "--detach", path, "\(remote)/\(branch)"],
-                              tools.timing.worktree, cancellation)
+            do {
+                _ = try tools.git(root, ["worktree", "add", "--quiet", "--detach", path, "\(remote)/\(branch)"],
+                                  tools.timing.worktree, cancellation)
+            } catch {
+                // A cancelled add is a cancellation, not a failed worktree.
+                try checkCancelled()
+                throw error
+            }
             try validateWorktree(path)
         }
 
@@ -242,7 +248,8 @@ extension CrewLauncher {
             // The id is typed into a shell line: one that is not safe is no conversation to resume.
             guard CrewPlanSessions.validSession(conversation) else {
                 warnings.append("\(name): the saved conversation id is not usable; started a new conversation in \(pane)")
-                try startAgent(name: name, pane: pane, prompt: prompt, args: args, message: nil)
+                // A new conversation is given its role's first message, as a new one always is.
+                try startAgent(name: name, pane: pane, prompt: prompt, args: args, message: manifest.startMessage(for: name))
                 return
             }
             try label(pane, ["crew.agent": name, "crew.kind": "claude", "crew.session": conversation], for: name)

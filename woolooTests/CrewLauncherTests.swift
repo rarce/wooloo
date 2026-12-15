@@ -603,6 +603,8 @@ final class CrewLauncherTests: XCTestCase {
         XCTAssertEqual(lines.count, 1)
         XCTAssertTrue(lines[0].hasPrefix("claude --session-id "), lines[0])
         XCTAssertFalse(lines[0].contains("pwned"), lines[0])
+        // The new conversation is given the role's first message, as 0.17.0 gives a tab it made anew.
+        XCTAssertTrue(lines[0].hasSuffix(" 'Confirm your role in one line and wait for instructions from fx-lead.'"), lines[0])
         XCTAssertNotNil(UUID(uuidString: try XCTUnwrap(h.labels("fx-lead")?["crew.session"])), "The label is replaced")
     }
 
@@ -621,6 +623,26 @@ final class CrewLauncherTests: XCTestCase {
         XCTAssertTrue(seen.current.allSatisfy { $0 === cancellation }, "Git is given the start's cancellation")
         XCTAssertEqual(seen.current.count, 1, "No worktree after the cancel")
         XCTAssertFalse(FileManager.default.fileExists(atPath: h.root + "/.worktrees/wt-dev"))
+    }
+
+    func testACancelledWorktreeAddIsACancellation() throws {
+        let h = try harness(manifest: worktreeManifest(), remote: true)
+        let cancellation = ProcessCancellation()
+        h.cancellation = cancellation
+        let real = h.tools.git
+        h.tools.git = { directory, arguments, timeout, token in
+            if arguments.first == "worktree" {
+                cancellation.cancel()
+                throw CrewLauncher.Failure("git worktree add failed: terminated")
+            }
+            return try real(directory, arguments, timeout, token)
+        }
+        XCTAssertThrowsError(try h.start()) { XCTAssertTrue($0 is CancellationError, "\($0)") }
+        // Without a cancel, the same failure is the worktree's, with who is up.
+        h.cancellation = nil
+        XCTAssertThrowsError(try h.start()) {
+            XCTAssertTrue($0 is CrewLauncher.Failure, "\($0)")
+        }
     }
 
     func testAGeneratedFileThatIsNotTextDoesNotBlockAStart() throws {
