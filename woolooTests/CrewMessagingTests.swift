@@ -284,12 +284,40 @@ final class CrewMessagingTests: XCTestCase {
     func testRecipientStates() {
         change("t2", "status", ["app": "claude-code", "state": "blocked"])
         assertRefused(peer(), "blocked", "fx-dev is awaiting a user decision; nothing was sent")
-        change("t2", "status", ["app": "claude-code", "state": "done"])
-        XCTAssertEqual(peer().status, 0)
+        change("t2", "status", ["app": "claude-code", "state": "wat"])
         assertRefused(send(), "unreachable", "Unknown recipient state")
+        XCTAssertTrue(typed.isEmpty)
         change("t2", "status", ["app": "claude-code", "state": "working"])
         XCTAssertEqual(send().status, 0)
         XCTAssertEqual(core.callsTo("terminal.send").last?.params["if"] as? String, "working")
+    }
+
+    /// Claude reports `done` after every finished turn, so the role waits at its prompt in that state.
+    func testARecipientThatFinishedATurnReceivesTheMessage() {
+        change("t2", "status", ["app": "claude-code", "state": "done"])
+        XCTAssertEqual(peer().status, 0)
+        XCTAssertEqual(send().status, 0)
+        XCTAssertEqual(typed.count, 1)
+        // core's `if` takes `idle` or `working` only, so the send carries none.
+        let call = core.callsTo("terminal.send").last
+        XCTAssertNotNil(call)
+        XCTAssertNil(call?.params["if"])
+        XCTAssertEqual(call?.params["terminal"] as? String, "t2")
+    }
+
+    func testARecipientThatTurnsBlockedAfterBeingFoundDoneIsStillNotWrittenTo() throws {
+        change("t2", "status", ["app": "claude-code", "state": "done"])
+        beforeTyping = { [core] in core!.update { $0.facts["t2"]?["status"] = ["app": "claude-code", "state": "blocked"] } }
+        assertRefused(send(), "blocked", "Recipient blocked; nothing sent")
+        XCTAssertTrue(typed.isEmpty)
+        XCTAssertEqual(try record(), [], "A definite refusal releases the reservation")
+    }
+
+    func testARecipientThatStartedWorkingAfterBeingFoundDoneGetsTheMessageToo() {
+        change("t2", "status", ["app": "claude-code", "state": "done"])
+        beforeTyping = { [core] in core!.update { $0.facts["t2"]?["status"] = ["app": "claude-code", "state": "working"] } }
+        XCTAssertEqual(send().status, 0)
+        XCTAssertEqual(typed.count, 1)
     }
 
     func testADefiniteRefusalReleasesTheReservation() throws {

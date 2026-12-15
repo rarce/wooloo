@@ -151,6 +151,7 @@ Comportamiento de `terminal.send` en el código de herdr-core 0.1.21, 0.1.22 y 0
 
 - `if` solo admite `idle` o `working`; si el estado es otro responde `status_mismatch`, y `blocked` si el programa espera una decisión. En ambos casos no escribe nada.
 - Pega el texto y pulsa Enter después de que la persona deje de teclear (~3 s; hasta 60 s con un borrador sin enviar).
+- **Diferencia con el auxiliar (#354).** Claude deja el estado `done` al acabar cada turno y core lo mantiene hasta el siguiente, así que un rol que espera en su prompt casi siempre está en `done`. El auxiliar (`wooloo_messaging.rs`) solo lo acepta al descubrir y rechaza el envío con "Unknown recipient state". La CLI nativa también lo acepta al enviar. Como `if` solo admite `idle` o `working`, a un destinatario en `done` se le envía sin `if`: core rechaza un programa `blocked` aunque no haya `if` (`input.rs`, antes de comprobarlo), de modo que un rol que pasó a `blocked` entre el descubrimiento y el envío sigue sin recibir texto, y uno que pasó a `working` lo recibe, como un `working` conocido. `blocked` y los estados desconocidos se siguen rechazando. Comprobado en el código de herdr-core 0.1.23 (el comportamiento documentado para 0.1.21 y 0.1.22 es el mismo). El auxiliar no se toca: se retira en la fase 12.
 - Con `caller` de una terminal, core envuelve el texto en `<hc from="…">`. La CLI no lo pasa, para que el marco llegue como lo escribe el auxiliar.
 
 ## Propuesta de épica

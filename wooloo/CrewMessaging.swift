@@ -134,7 +134,8 @@ struct CrewMessaging {
         case "blocked": throw Refusal("blocked", "\(target) is awaiting a user decision; nothing was sent")
         case "idle": state = "idle"
         case "working": state = "working"
-        case "done" where expected == nil: state = "done"
+        // A finished turn leaves `done` until the next one starts, so it is a role waiting at its prompt.
+        case "done": state = "done"
         default: throw Refusal.unreachable("Unknown recipient state; nothing was sent")
         }
         var reply: [String: CrewJSON] = [
@@ -180,9 +181,12 @@ struct CrewMessaging {
         do { try record.save(recent) } catch { throw Refusal.unreachable(Self.describe(error)) }
         let written = link.written
         do {
-            // No `caller`: core would wrap the frame in a sender tag of its own.
-            let answer = try connection.callRaw("terminal.send", ["terminal": peer.address, "text": message, "if": state],
-                                                timeout: sendTimeout)
+            // No `caller`: core would wrap the frame in a sender tag of its own. `if` only takes `idle` or
+            // `working`, so a recipient that is `done` is sent to without it: core refuses a blocked
+            // program whatever `if` says, which is the guard against typing into a dialog.
+            var parameters: [String: Any] = ["terminal": peer.address, "text": message]
+            if state != "done" { parameters["if"] = state }
+            let answer = try connection.callRaw("terminal.send", parameters, timeout: sendTimeout)
             _ = try CoreConnection.result(Accepted.self, from: answer)
         } catch {
             let refusal: Refusal
