@@ -61,6 +61,15 @@ final class CrewSetupWriterTests: XCTestCase {
         guard case .updated = created.ignore else { return XCTFail("\(created.ignore)") }
     }
 
+    func testAnExistingGitignoreKeepsItsMode() throws {
+        try "node_modules/\n".write(toFile: gitignorePath, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o664], ofItemAtPath: gitignorePath)
+        _ = try create(review)
+        let mode = try FileManager.default.attributesOfItem(atPath: gitignorePath)[.posixPermissions] as? Int
+        XCTAssertEqual(mode, 0o664)
+        XCTAssertTrue(try XCTUnwrap(text(gitignorePath)).hasPrefix("node_modules/\n\n# Generated crew files\n"))
+    }
+
     func testRulesThatAreThereAreNotAddedAgain() throws {
         _ = try create(review)
         try FileManager.default.removeItem(atPath: manifestPath)
