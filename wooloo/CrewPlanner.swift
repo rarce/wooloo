@@ -314,7 +314,14 @@ enum CrewPlanner {
                                    workspace: CrewPlanState.Workspace?, environment e: Environment,
                                    into plan: inout CrewPlan) {
         let tabPanes = (workspace?.panes ?? []).filter { pane in tabs.contains { CrewBoardText.same($0.id, pane.tabID) } }
-        let sessionPane = tabPanes.first { $0.agentSession != nil }
+        // Only a tab an agent was launched in (`crew.agent`) holds a conversation. One that is not launched
+        // yet holds the id it was made with, which no conversation has: a start that stopped after making
+        // the tab leaves it so, and that id must not shadow what was recorded for the role.
+        let sessionPane = tabPanes.first { $0.launchedAgent != nil && $0.agentSession != nil }
+        // wooloo's own tab says `crew.kind` from the start; the helper's, before its agent, has neither label.
+        let unlaunched = sessionPane == nil ? tabPanes.first {
+            $0.launchedAgent == nil && $0.agentSession != nil && $0.sessionAgent == CrewManifest.Kind.claude.rawValue
+        } : nil
         // The terminal's record, else the one kept beyond it.
         var recorded: (pane: CrewPlanState.Pane, kind: CrewManifest.Kind, session: String)?
         if let pane = sessionPane {
@@ -336,6 +343,14 @@ enum CrewPlanner {
             warnPromptChanged(manifest, role, session: session, resuming: true, environment: e, into: &plan)
             warnUnbound(role, pane: pane, into: &plan)
             resumeSteps(manifest, e, &plan.steps, role.name, pane: .existing(pane.id), session: session)
+            return
+        }
+        // Nothing was ever started in it, and nothing was recorded: a new conversation in the same tab. What
+        // is recorded for the role, if anything, is resumed above and never replaced.
+        if e.resume, recorded == nil, let pane = unlaunched {
+            plan.verdicts.append((role.name, .new))
+            warnUnbound(role, pane: pane, into: &plan)
+            agentSteps(manifest, e, &plan.steps, role.name, pane: .existing(pane.id))
             return
         }
         plan.verdicts.append((role.name, .noAgent))
