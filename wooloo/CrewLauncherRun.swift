@@ -130,29 +130,21 @@ extension CrewLauncher {
         private func createWorktree(_ path: String, remote: String, branch: String) throws {
             _ = try validate(path, .directory)
             // Offline, the local ref of the remote's branch is what the worktree starts from.
-            do { _ = try tools.git(root, ["fetch", "--quiet", remote, branch], tools.timing.fetch) } catch {
+            do { _ = try tools.git(root, ["fetch", "--quiet", remote, branch], tools.timing.fetch, cancellation) } catch {
+                // A cancelled fetch is not an offline one.
+                try checkCancelled()
                 warnings.append("could not fetch \(remote)/\(branch); using the local ref (\(Self.describe(error)))")
             }
-            _ = try tools.git(root, ["worktree", "add", "--quiet", "--detach", path, "\(remote)/\(branch)"], tools.timing.worktree)
+            try checkCancelled()
+            _ = try tools.git(root, ["worktree", "add", "--quiet", "--detach", path, "\(remote)/\(branch)"],
+                              tools.timing.worktree, cancellation)
             try validateWorktree(path)
         }
 
-        /// Replaces a generated file without following links, or creates it.
+        /// Replaces a generated file without following links, or creates it, whatever it holds (a
+        /// corrupted prompt must not block a start).
         private func write(_ path: String, _ text: String) throws {
-            let name = relative(path)
-            for attempt in 0..<3 {
-                do {
-                    var current: String?
-                    if let data = try CrewManifestStore.readFile(name, root: root, limit: 16 << 20) {
-                        guard CrewJSON.isValidUTF8(Array(data)) else { throw Failure("\(path) is not valid UTF-8 text") }
-                        current = String(decoding: data, as: UTF8.self)
-                    }
-                    try CrewManifestStore.replace(name, root: root, expected: current, with: text)
-                    return
-                } catch CrewSaveError.changed {
-                    if attempt == 2 { throw Failure("\(path) keeps changing; try again") }
-                }
-            }
+            try CrewManifestStore.overwrite(relative(path), root: root, with: text)
         }
 
         // MARK: Terminals
@@ -171,7 +163,7 @@ extension CrewLauncher {
                         "WOOLOO_CREW_INSTANCE=\(instance)", "CREW_HOST=herdr-core", tools.shell(), "-l"]
             do {
                 return try connection.call("terminal.run", ["argv": argv, "cwd": cwd, "labels": labels,
-                                                            "no_parent": true, "keep": true],
+                                                            "no_parent": true, "no_notify": true, "keep": true],
                                            as: CoreTerminal.self).address
             } catch {
                 throw Failure("could not create tab \"\(label)\": \(Self.describe(error))")
@@ -247,6 +239,12 @@ extension CrewLauncher {
         }
 
         private func resumeAgent(name: String, pane: String, prompt: String, args: [String], session conversation: String) throws {
+            // The id is typed into a shell line: one that is not safe is no conversation to resume.
+            guard CrewPlanSessions.validSession(conversation) else {
+                warnings.append("\(name): the saved conversation id is not usable; started a new conversation in \(pane)")
+                try startAgent(name: name, pane: pane, prompt: prompt, args: args, message: nil)
+                return
+            }
             try label(pane, ["crew.agent": name, "crew.kind": "claude", "crew.session": conversation], for: name)
             let line = Self.launchLine(name: name, prompt: prompt, args: args, session: conversation, resume: true, message: nil)
             switch try launch(name: name, pane: pane, line: line) {

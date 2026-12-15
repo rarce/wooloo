@@ -18,8 +18,8 @@ enum CrewSaveError: LocalizedError, Equatable, Sendable {
     }
 }
 
-/// herdr-crew's project lock (`lock.rs`): an `flock` on `herdr-crew.lock` in the repository's
-/// common Git directory, exclusive by default, so the main checkout, its worktrees, the CLI and
+/// herdr-crew's project lock (`lock.rs`): an exclusive `flock` on `herdr-crew.lock` in the repository's
+/// common Git directory, so the main checkout, its worktrees, the CLI and
 /// wooloo change a project one at a time. The system drops it when the process exits. The same
 /// lock, on another file, keeps the recorded sessions (`herdr-crew-sessions.lock`).
 final class CrewProjectLock {
@@ -32,10 +32,10 @@ final class CrewProjectLock {
     private var descriptor: Int32
 
     /// Takes the lock kept in `commonDirectory` under `fileName`, waiting up to `wait` seconds while it
-    /// is held. `shared` lets other shared holders in, and keeps an exclusive one out.
+    /// is held.
     @available(*, noasync, message: "Blocks its thread: call it inside BlockingWork")
     init(commonDirectory: String, fileName: String = CrewProjectLock.fileName, wait: TimeInterval = CrewProjectLock.wait,
-         shared: Bool = false, isCancelled: () -> Bool = { false }) throws {
+         isCancelled: () -> Bool = { false }) throws {
         let path = (commonDirectory as NSString).appendingPathComponent(fileName)
         // Non-blocking, so that a FIFO in the file's place cannot hang the open; `flock` ignores it.
         let file = open(path, O_WRONLY | O_CREAT | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK, 0o666)
@@ -53,7 +53,7 @@ final class CrewProjectLock {
             throw notRegular
         }
         let deadline = ProcessInfo.processInfo.systemUptime + wait
-        while flock(file, (shared ? LOCK_SH : LOCK_EX) | LOCK_NB) != 0 {
+        while flock(file, LOCK_EX | LOCK_NB) != 0 {
             let code = errno
             if code != EWOULDBLOCK && code != EINTR {
                 _ = close(file)

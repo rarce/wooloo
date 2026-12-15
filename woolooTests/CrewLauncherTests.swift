@@ -55,7 +55,7 @@ final class CrewLauncherTests: XCTestCase {
         func runs() -> [FakeCore.Call] { core.callsTo("terminal.run") }
 
         func plan(fresh: Bool = false, appSpace: String? = nil) throws -> CrewReply {
-            try CrewPlanner.planReply(root: root, appSpace: appSpace, on: connection, fresh: fresh, host: tools.host)
+            try CrewPlanner.planReply(root: root, appSpace: appSpace, fresh: fresh, on: connection, host: tools.host)
         }
 
         func start(preview: String? = nil, appSpace: String? = nil) throws -> CrewReply {
@@ -179,7 +179,7 @@ final class CrewLauncherTests: XCTestCase {
                 },
                 git: { directory, arguments in try Self.git(directory, arguments) },
                 parseManifest: { _, _ in .failure(CrewBoardReader.Failure("unused")) }),
-            git: { directory, arguments, timeout in
+            git: { directory, arguments, timeout, _ in
                 gitCalls.withValue { $0.append(arguments + ["timeout=\(Int(timeout))"]) }
                 do { return try Self.git(directory, arguments) } catch let failure as CrewBoardReader.Failure {
                     throw CrewLauncher.Failure(failure.message)
@@ -548,6 +548,99 @@ final class CrewLauncherTests: XCTestCase {
         // The lead's tab was made before the dev's worktree was tried; no agent has started.
         XCTAssertEqual(h.terminals().count, 1)
         XCTAssertEqual(h.sent("wt-lead"), [])
+    }
+
+    // MARK: Names in use, stale ids and cancelled fetches
+
+    func testANameInUseIsFoundWhenTheListLeavesOutTheForeground() throws {
+        let h = try harness()
+        h.core.update {
+            $0.terminals = [CoreTerminal(address: "t9", labels: [:]), CoreTerminal(address: "t8", labels: [:])]
+            $0.facts["t9"] = ["foreground": ["pid": 5, "argv": ["claude", "-n", "fx-lead"], "cwd": "/x"] as [String: Any]]
+            $0.listOmitsFacts = true
+        }
+        let plan = try h.plan()
+        XCTAssertEqual(plan.warnings.count, 1)
+        XCTAssertTrue(plan.warnings[0].hasPrefix("another live Claude session in terminal t9 is already named \"fx-lead\""),
+                      plan.warnings[0])
+        // A start says so too, and goes on.
+        XCTAssertEqual(try h.start(preview: plan.preview).warnings, plan.warnings)
+        // The list that carries the argv needs no second read.
+        h.core.update { $0.listOmitsFacts = false; $0.calls = [] }
+        _ = try h.plan()
+        XCTAssertEqual(h.core.callsTo("terminal.get").compactMap { $0.params["terminal"] as? String }.sorted(), ["t3", "t4", "t8"],
+                       "t9's list entry has its argv: no second read")
+    }
+
+    func testAConversationIdThatIsNotSafeToTypeIsNotResumed() throws {
+        let h = try harness()
+        _ = try h.previewAndStart()
+        let lead = try XCTUnwrap(h.address("fx-lead"))
+        // The agent is gone from its tab, and the label holds text that is no conversation id.
+        h.core.update {
+            $0.terminals = $0.terminals.map {
+                guard $0.address == lead else { return $0 }
+                var labels = $0.labels
+                labels["crew.session"] = "x; touch /tmp/pwned"
+                var changed = CoreTerminal(address: $0.address, argv: $0.argv, cols: $0.cols, rows: $0.rows, cwd: $0.cwd,
+                                           labels: labels, name: $0.name, state: $0.state, status: nil, title: $0.title, turn: $0.turn)
+                changed.keep = $0.keep
+                return changed
+            }
+            var fact = $0.facts[lead] ?? [:]
+            if let pid = fact["pid"] as? Int { fact["foreground"] = ["pid": pid, "argv": ["zsh", "-l"], "cwd": h.root] as [String: Any] }
+            fact["status"] = nil
+            fact["status_ms"] = nil
+            $0.facts[lead] = fact
+            $0.sent[lead] = []
+        }
+        // The plan is the helper's, which resumes any id the label holds; a start does not type it.
+        let plan = try h.plan()
+        XCTAssertEqual(plan.actions.first { $0.role == "fx-lead" }?.action, "resume")
+        let reply = try h.start(preview: plan.preview)
+        XCTAssertEqual(reply.warnings, ["fx-lead: the saved conversation id is not usable; started a new conversation in \(lead)"])
+        let lines = h.sent("fx-lead")
+        XCTAssertEqual(lines.count, 1)
+        XCTAssertTrue(lines[0].hasPrefix("claude --session-id "), lines[0])
+        XCTAssertFalse(lines[0].contains("pwned"), lines[0])
+        XCTAssertNotNil(UUID(uuidString: try XCTUnwrap(h.labels("fx-lead")?["crew.session"])), "The label is replaced")
+    }
+
+    func testACancelledFetchIsNotAnOfflineOne() throws {
+        let h = try harness(manifest: worktreeManifest(), remote: true)
+        let cancellation = ProcessCancellation()
+        h.cancellation = cancellation
+        let seen = Locked<[ProcessCancellation?]>([])
+        let real = h.tools.git
+        h.tools.git = { directory, arguments, timeout, token in
+            seen.withValue { $0.append(token) }
+            if arguments.first == "fetch" { cancellation.cancel(); throw CrewLauncher.Failure("git fetch was cancelled") }
+            return try real(directory, arguments, timeout, token)
+        }
+        XCTAssertThrowsError(try h.start()) { XCTAssertTrue($0 is CancellationError, "\($0)") }
+        XCTAssertTrue(seen.current.allSatisfy { $0 === cancellation }, "Git is given the start's cancellation")
+        XCTAssertEqual(seen.current.count, 1, "No worktree after the cancel")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: h.root + "/.worktrees/wt-dev"))
+    }
+
+    func testAGeneratedFileThatIsNotTextDoesNotBlockAStart() throws {
+        let h = try harness()
+        try FileManager.default.createDirectory(atPath: h.root + "/.herdr/prompts", withIntermediateDirectories: true)
+        try Data([0xFF, 0xFE, 0x00, 0x80]).write(to: URL(fileURLWithPath: h.root + "/.herdr/prompts/fx-lead.txt"))
+        try Data(count: (16 << 20) + 1).write(to: URL(fileURLWithPath: h.root + "/.herdr/status.schema.json"))
+        _ = try h.previewAndStart()
+        XCTAssertTrue(try XCTUnwrap(read(h.root + "/.herdr/prompts/fx-lead.txt")).hasPrefix("You are fx-lead"))
+        XCTAssertEqual(read(h.root + "/.herdr/status.schema.json"), CrewBoardSchema.generate(CrewBoardSchema.Input(try CrewPlanner.load(root: h.root).manifest)))
+        XCTAssertEqual(h.terminals().count, 2)
+    }
+
+    func testRoleTerminalsAreStartedWithoutNotesToAParent() throws {
+        let h = try harness()
+        _ = try h.previewAndStart()
+        for run in h.runs() {
+            XCTAssertEqual(run.params["no_notify"] as? Bool, true)
+            XCTAssertEqual(run.params["no_parent"] as? Bool, true)
+        }
     }
 
     // MARK: Native plan

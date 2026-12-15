@@ -28,13 +28,13 @@ extension CrewPlanner {
     /// core `connection` talks to and the project's files, as a reply with the preview token. Nothing
     /// is written. `space` is the wooloo Space the crew is claimed for; a plan does not read it.
     @available(*, noasync, message: "Blocks its thread: call it inside BlockingWork")
-    static func planReply(root: String, space: String, appSpace: String?, on connection: CoreConnection,
-                          fresh: Bool = false) throws -> CrewReply {
-        try planReply(root: root, appSpace: appSpace, on: connection, fresh: fresh, host: .live)
+    static func planReply(root: String, space: String, appSpace: String?, fresh: Bool = false,
+                          on connection: CoreConnection) throws -> CrewReply {
+        try planReply(root: root, appSpace: appSpace, fresh: fresh, on: connection, host: .live)
     }
 
     @available(*, noasync, message: "Blocks its thread: call it inside BlockingWork")
-    static func planReply(root: String, appSpace: String?, on connection: CoreConnection, fresh: Bool,
+    static func planReply(root: String, appSpace: String?, fresh: Bool, on connection: CoreConnection,
                           host: CrewBoardHost) throws -> CrewReply {
         let (manifest, text) = try load(root: root)
         guard manifest.isEditable else { throw Failure(unsupported) }

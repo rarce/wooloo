@@ -9,14 +9,23 @@ extension CrewPlanTerminal {
     }
 
     /// The terminals `connection`'s core lists now, those of the crew `crew` read in full
-    /// (`terminal.get`: the foreground and its pid, which the list may leave out). One that ended
-    /// since the list is left out. Blocks on the connection.
+    /// (`terminal.get`: the foreground and its pid, which the list may leave out), and so is a live
+    /// one of another crew or of none whose program the list leaves out, for the names in use. One
+    /// that ended since the list is left out. Blocks on the connection.
     @available(*, noasync, message: "Blocks its thread: call it inside WorkspaceFiles.blocking")
     static func read(on connection: CoreConnection, crew: String) throws -> [CrewPlanTerminal] {
         var terminals: [CrewPlanTerminal] = []
         for listed in try list(on: connection) {
             if CrewPlanner.crewTerminals([listed], crew: crew).isEmpty {
-                terminals.append(listed)
+                // The names in use come from the program in front of each live terminal here: a list
+                // that leaves it out is completed with the terminal's own record.
+                guard listed.state == "live", !listed.address.contains("/"), listed.foreground?.argv == nil else {
+                    terminals.append(listed)
+                    continue
+                }
+                do {
+                    terminals.append(try connection.call("terminal.get", ["terminal": listed.address], as: CrewPlanTerminal.self))
+                } catch CoreProtocolError.remote(kind: "not_found", _) {}
                 continue
             }
             do {

@@ -117,21 +117,16 @@ final class CrewLauncherSessionsTests: XCTestCase {
         XCTAssertNoThrow(try CrewPlanSessions.record(commonDirectory: common, name: "lead", agent: "claude", session: "s"))
     }
 
-    func testASharedLockLetsOtherSharedHoldersInAndKeepsAnExclusiveOneOut() throws {
+    func testTheLocksFileNameIsTheCallersAndTheDefaultIsHerdrCrews() throws {
         let common = try directory()
-        let first = try CrewProjectLock(commonDirectory: common, wait: 1, shared: true)
-        let second = try CrewProjectLock(commonDirectory: common, wait: 1, shared: true)
-        XCTAssertThrowsError(try CrewProjectLock(commonDirectory: common, wait: 0.2)) { XCTAssertEqual($0 as? CrewSaveError, .busy) }
-        first.release()
-        XCTAssertThrowsError(try CrewProjectLock(commonDirectory: common, wait: 0.2)) { XCTAssertEqual($0 as? CrewSaveError, .busy) }
-        second.release()
-        let exclusive = try CrewProjectLock(commonDirectory: common, wait: 0.2)
-        XCTAssertThrowsError(try CrewProjectLock(commonDirectory: common, wait: 0.2, shared: true)) { XCTAssertEqual($0 as? CrewSaveError, .busy) }
-        exclusive.release()
-        // The lock's file name is the caller's; the default is herdr-crew's.
+        let project = try CrewProjectLock(commonDirectory: common, wait: 0.2)
         XCTAssertTrue(FileManager.default.fileExists(atPath: common + "/" + CrewProjectLock.fileName))
+        XCTAssertThrowsError(try CrewProjectLock(commonDirectory: common, wait: 0.2)) { XCTAssertEqual($0 as? CrewSaveError, .busy) }
+        // Another file is another lock.
         _ = try CrewProjectLock(commonDirectory: common, fileName: "other.lock", wait: 0.2)
         XCTAssertTrue(FileManager.default.fileExists(atPath: common + "/other.lock"))
+        project.release()
+        XCTAssertNoThrow(try CrewProjectLock(commonDirectory: common, wait: 0.2))
     }
 
     func testACancelledWaitStopsAtOnce() throws {

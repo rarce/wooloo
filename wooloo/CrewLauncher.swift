@@ -34,8 +34,10 @@ enum CrewLauncher {
     /// What the machine provides, replaceable in tests.
     struct Tools: Sendable {
         var host: CrewBoardHost
-        /// Runs Git without a terminal to ask for credentials, giving up after the time limit.
-        var git: @Sendable (_ directory: String, _ arguments: [String], _ timeout: TimeInterval) throws -> String
+        /// Runs Git without a terminal to ask for credentials, giving up after the time limit or when the
+        /// start is cancelled.
+        var git: @Sendable (_ directory: String, _ arguments: [String], _ timeout: TimeInterval,
+                            _ cancellation: ProcessCancellation?) throws -> String
         var timing = Timing()
         /// The login shell a role's terminal runs.
         var shell: @Sendable () -> String
@@ -162,10 +164,11 @@ extension CrewLauncher.Tools {
     static var live: CrewLauncher.Tools {
         CrewLauncher.Tools(
             host: .live,
-            git: { directory, arguments, timeout in
+            git: { directory, arguments, timeout, cancellation in
                 let location = WorkspaceFileLocation(machine: nil, session: "", workspaceID: "", workspaceLabel: "", root: directory)
                 do {
-                    let output = String(decoding: try WorkspaceFiles.git(location, arguments, limit: 1 << 20, timeout: timeout),
+                    let output = String(decoding: try WorkspaceFiles.git(location, arguments, limit: 1 << 20, timeout: timeout,
+                                                                     cancellation: cancellation),
                                         as: UTF8.self)
                     return output.hasSuffix("\n") ? String(output.dropLast()) : output
                 } catch {
