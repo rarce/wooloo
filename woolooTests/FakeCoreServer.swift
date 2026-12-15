@@ -295,6 +295,10 @@ final class FakeCoreServer: CoreTransport, @unchecked Sendable {
                 } else if let kind = core.refusedSends[address] {
                     errorKind = kind
                     result = nil
+                // `if` is `idle` or `working` (`IdleOrWorking` in the schema), whatever the status is.
+                } else if let wanted = params["if"] as? String, !["idle", "working"].contains(wanted) {
+                    errorKind = "invalid_params"
+                    result = nil
                 // herdr-core's order and kinds (`input.rs`): a blocked program first, then `if`.
                 } else if state == "blocked", params["force"] as? Bool != true {
                     errorKind = "blocked"
