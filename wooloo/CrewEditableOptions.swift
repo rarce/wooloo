@@ -87,6 +87,16 @@ extension CrewReply {
             siblingProblem = parsed.problem
         }
 
+        /// The fields of a crew that has no manifest yet: the options file's own defaults, which a first
+        /// save keeps, and no role, so a file that names any is a problem to fix by hand.
+        init(sibling: CrewManifestStore.Sibling) {
+            let parsed = Self.parse(sibling, roleNames: [])
+            defaults = CrewClaudeSettings(manifest: CrewManifest.ClaudeOptions(), sibling: parsed.source.project)
+            roles = []
+            siblingExists = sibling != .missing
+            siblingProblem = parsed.problem
+        }
+
         /// The file's values and the first thing wrong with it, worded with its line and column.
         static func parse(_ sibling: CrewManifestStore.Sibling, roleNames: Set<String>)
             -> (source: CrewClaudeOptions.Source, problem: String?) {

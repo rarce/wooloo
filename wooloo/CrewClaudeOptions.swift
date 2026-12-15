@@ -428,6 +428,11 @@ struct CrewClaudeOptions: Equatable, Sendable {
     @available(*, noasync, message: "Blocks its thread: call it inside BlockingWork")
     static func load(root: String, manifest: CrewManifest,
                      canonical: (String) -> Resolved? = CrewClaudeOptions.canonicalPath) throws -> CrewClaudeOptions {
+        if CrewManifestStore.isUnfinished(root: root) {
+            throw CrewPlanner.Failure("\(CrewBoardPath.join(root, CrewManifestStore.unfinishedFile)) exists: a save of "
+                + "\(CrewManifest.file) and \(file) did not finish, and the options may not belong to these roles. "
+                + "Check both files and save the crew again.")
+        }
         let data: Data?
         do {
             data = try CrewManifestStore.readFile(file, root: root, limit: maxBytes)

@@ -19,15 +19,20 @@ enum CrewManifestStore {
         let text: String?
         var sibling: Sibling = .missing
         /// What a save expects to find: the helper's value for the manifest, which the options file
-        /// joins once there is one, so that a crew without it keeps the helper's revision.
-        var revision: String? { text.map { CrewManifestStore.revision(of: $0, sibling: sibling) } }
+        /// joins once there is one, so that a crew without it keeps the helper's revision. A project with
+        /// no manifest has none either, unless there is an options file, which a first save must not
+        /// overwrite after it changed.
+        var revision: String? {
+            if let text { return CrewManifestStore.revision(of: text, sibling: sibling) }
+            return sibling == .missing ? nil : CrewManifestStore.revision(of: "", sibling: sibling)
+        }
     }
 
     struct Saved: Equatable, Sendable {
         let root: String
         let text: String
-        /// The options file as saved; nil when there is none.
-        var sibling: String?
+        /// The options file as saved, as `read` would see it.
+        var sibling: Sibling = .missing
         let revision: String
         let manifest: CrewManifest
     }
@@ -79,7 +84,8 @@ enum CrewManifestStore {
     static func saveBlocking(_ draft: CrewDraft, in directory: String, revision: String?, session: String,
                              terminals: () throws -> [CoreTerminal], board: CrewManifestTransition.BoardCheck,
                              stateDirectory: URL, lockWait: TimeInterval = CrewProjectLock.wait,
-                             cancellation: ProcessCancellation? = nil) throws -> Saved {
+                             cancellation: ProcessCancellation? = nil,
+                             afterManifest: () -> Void = {}) throws -> Saved {
         let root = try CrewManifest.mainRootBlocking(of: directory)
         let lock = try CrewProjectLock(root: root, wait: lockWait, cancellation: cancellation)
         defer { lock.release() }
@@ -94,21 +100,65 @@ enum CrewManifestStore {
             try CrewManifestTransition.check(from: old, to: rendering.manifest, terminals: try terminals(),
                                              session: session, stateDirectory: stateDirectory, board: board)
         }
-        try replace(CrewManifest.file, root: root, expected: current.text, with: rendering.text)
         var sibling = current.sibling
-        if let options {
-            do {
-                try replace(CrewClaudeOptions.file, root: root, expected: current.sibling.text, with: options)
-                sibling = .text(options)
-            } catch {
-                // crew.toml is saved, and the options file still names the roles as they were: a start
-                // is refused until the file agrees, never run with the wrong options.
-                throw CrewSaveError.refused("Saved \(CrewManifest.file), but not \(CrewClaudeOptions.file): "
-                    + "\(error.localizedDescription) Reload, and check that file.")
-            }
+        guard let options else {
+            try replace(CrewManifest.file, root: root, expected: current.text, with: rendering.text)
+            try? removeFile(unfinishedFile, root: root)
+            return Saved(root: root, text: rendering.text, sibling: sibling,
+                         revision: Self.revision(of: rendering.text, sibling: sibling), manifest: rendering.manifest)
         }
-        return Saved(root: root, text: rendering.text, sibling: sibling.text,
+        // Two files cannot be replaced at once. The marker says a save began, so that a start is refused
+        // if this stops between them: the options are indexed by role name, and a manifest that renamed
+        // or removed roles must never be started with the file as it was.
+        try overwrite(unfinishedFile, root: root, with: Self.unfinishedNote)
+        try replace(CrewManifest.file, root: root, expected: current.text, with: rendering.text)
+        afterManifest()
+        do {
+            try replace(CrewClaudeOptions.file, root: root, expected: current.sibling.text, with: options)
+            sibling = .text(options)
+        } catch {
+            // Back to what was there, so that nothing is saved and no role gets another's options.
+            do {
+                if let before = current.text {
+                    try replace(CrewManifest.file, root: root, expected: rendering.text, with: before)
+                } else {
+                    // A first save: the crew did not exist.
+                    try removeFile(CrewManifest.file, root: root)
+                }
+            } catch let restore {
+                throw CrewSaveError.refused("Saved \(CrewManifest.file), but not \(CrewClaudeOptions.file) "
+                    + "(\(error.localizedDescription)), and could not put \(CrewManifest.file) back "
+                    + "(\(restore.localizedDescription)). The crew will not start until a save succeeds: "
+                    + "reload, check both files and save again.")
+            }
+            try? removeFile(unfinishedFile, root: root)
+            throw CrewSaveError.refused("Nothing was saved: could not write \(CrewClaudeOptions.file): "
+                + "\(error.localizedDescription) Reload and try again.")
+        }
+        try? removeFile(unfinishedFile, root: root)
+        return Saved(root: root, text: rendering.text, sibling: sibling,
                      revision: Self.revision(of: rendering.text, sibling: sibling), manifest: rendering.manifest)
+    }
+
+    /// Left in `.herdr` while a save of both files is under way, and when it could not be undone.
+    static let unfinishedFile = ".herdr/wooloo-crew.saving"
+    static let unfinishedNote = "wooloo began saving crew.toml and wooloo-crew.toml together and did not finish.\n"
+        + "A crew is not started while this file exists. Check both files, then save the crew again in wooloo.\n"
+
+    /// Whether a save of both files was left unfinished.
+    @available(*, noasync, message: "Blocks its thread: call it inside BlockingWork")
+    static func isUnfinished(root: String) -> Bool {
+        ((try? readFile(unfinishedFile, root: root, limit: 4096)) ?? nil) != nil
+    }
+
+    /// Removes the regular file at `relative` if there is one.
+    @available(*, noasync, message: "Blocks its thread: call it inside BlockingWork")
+    static func removeFile(_ relative: String, root: String) throws {
+        guard let parent = try Directory.open(parentOf: relative, root: root, creating: false) else { return }
+        defer { parent.close() }
+        if unlinkat(parent.descriptor, parent.name, 0) != 0 && errno != ENOENT {
+            throw CrewSaveError.refused("could not remove \(parent.path): \(String(cString: strerror(errno)))")
+        }
     }
 
     @available(*, noasync, message: "Blocks its thread: call it inside BlockingWork")

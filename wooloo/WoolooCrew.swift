@@ -123,6 +123,7 @@ struct CrewDraft: Equatable, Sendable {
         }
         if reply.exists == false {
             editsFields = true
+            if let editable = reply.editable { defaults = editable.defaults }
             roles = [Role(name: "lead", prompt: "Coordinate the crew, assign tasks, and keep the shared board current.")]
         }
         writer = roles.first(where: { $0.name == reply.writer })?.id ?? roles.first?.id
