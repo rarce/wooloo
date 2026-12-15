@@ -2,7 +2,7 @@ import XCTest
 @testable import wooloo
 
 /// The `.gitignore` rules setup adds, held to what the pinned helper appended in
-/// woolooTests/Fixtures/Crew/init-*, with real Git deciding in a disposable repository.
+/// woolooTests/Fixtures/CrewInit/init-*, with real Git deciding in a disposable repository.
 final class CrewIgnoreRulesTests: XCTestCase {
     private var sandbox: WorkspaceGitSandbox!
     private var repo: String { sandbox.path("repo") }
