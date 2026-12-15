@@ -1706,43 +1706,6 @@ private struct HerdrSettingsSidebarRow: View {
     }
 }
 
-/// SwiftUI can leave a sheet's window at a fixed size; this lets it be dragged larger, and keeps
-/// it no smaller than its content as the text size changes.
-private struct ResizableSheet: NSViewRepresentable {
-    let minimumSize: CGSize
-
-    func makeNSView(context: Context) -> ResizableSheetView { ResizableSheetView() }
-
-    func updateNSView(_ view: ResizableSheetView, context: Context) {
-        view.minimumSize = minimumSize
-    }
-}
-
-private final class ResizableSheetView: NSView {
-    var minimumSize = CGSize.zero {
-        didSet { if minimumSize != oldValue { applyLater() } }
-    }
-
-    override func viewDidMoveToWindow() {
-        super.viewDidMoveToWindow()
-        window?.styleMask.insert(.resizable)
-        applyLater()
-    }
-
-    /// After SwiftUI's own update, which a window resize must not interrupt.
-    private func applyLater() {
-        DispatchQueue.main.async { [weak self] in
-            guard let self, let window = self.window else { return }
-            window.contentMinSize = self.minimumSize
-            // A new minimum does not grow a window that is already smaller.
-            let size = window.contentRect(forFrameRect: window.frame).size
-            let grown = CGSize(width: max(size.width, self.minimumSize.width),
-                               height: max(size.height, self.minimumSize.height))
-            if grown != size { window.setContentSize(grown) }
-        }
-    }
-}
-
 /// The whole config.toml in the code editor, with line numbers. Its text view substitutes no
 /// quotes or dashes and corrects no spelling.
 private struct HerdrConfigEditor: View {

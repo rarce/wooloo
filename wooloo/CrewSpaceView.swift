@@ -86,6 +86,7 @@ struct CrewSpaceView: View {
     @State private var freshRoles: Set<String> = []
     @State private var manualSetup = false
     @State private var skill: CrewReply.Skill?
+    @State private var skillInstalls = 0
     @State private var busy = false
     @State private var message: CrewMessage?
     @State private var owner: CrewOwner?
@@ -104,10 +105,12 @@ struct CrewSpaceView: View {
     private struct PreviewKey: Equatable {
         let draft: CrewDraft?
         let wanted: Bool
+        /// Counts the installs of the skill, which a role in a worktree is given the checkout for.
+        let skillInstalls: Int
     }
     private var previewKey: PreviewKey {
         PreviewKey(draft: draft, wanted: editable && draft?.editsFields == true
-                   && (showsDefaults || (roleIndex != nil && rolePage == .options)))
+                   && (showsDefaults || (roleIndex != nil && rolePage == .options)), skillInstalls: skillInstalls)
     }
     private var dirty: Bool { draft != saved }
     /// Whether the footer offers Save: changes to keep, or a crew still to create.
@@ -122,6 +125,8 @@ struct CrewSpaceView: View {
     private var ownedElsewhere: CrewOwner? { owner.flatMap { $0.id == space.id ? nil : $0 } }
     private var roleIndex: Int? { draft?.roles.firstIndex(where: { $0.id == selected }) }
     private let minimumSize = CGSize(width: 700, height: 480)
+    /// Large enough for a role's options and their preview without scrolling much.
+    private let idealSize = CGSize(width: 860, height: 600)
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -381,8 +386,9 @@ struct CrewSpaceView: View {
             }
         }
         .font(.system(size: typography.body))
-        .frame(minWidth: minimumSize.width, idealWidth: minimumSize.width, maxWidth: .infinity,
-               minHeight: minimumSize.height, idealHeight: minimumSize.height, maxHeight: .infinity)
+        .frame(minWidth: minimumSize.width, idealWidth: idealSize.width, maxWidth: .infinity,
+               minHeight: minimumSize.height, idealHeight: idealSize.height, maxHeight: .infinity)
+        .background(ResizableSheet(minimumSize: minimumSize))
         .disabled(busy)
         // After `.disabled(busy)`, which would otherwise turn the key off while the sheet reads or
         // saves, and outside the footer, which exists only when the crew can be edited.
@@ -517,7 +523,8 @@ struct CrewSpaceView: View {
                     siblingNotice
                     CrewRoleOptionsPage(role: roleBinding(role), defaults: draft.defaults, crewStartMessage: draft.startMessage,
                                         modelConflict: draft.modelConflict(for: role),
-                                        siblingEditable: siblingEditable, preview: draftPreview, previewProblem: draftPreviewProblem)
+                                        siblingEditable: siblingEditable, siblingProblem: manifest.editable?.siblingProblem,
+                                        preview: draftPreview, previewProblem: draftPreviewProblem)
                         .id(role.id)
                 } else {
                     fieldTitle("Instructions")
@@ -538,7 +545,8 @@ struct CrewSpaceView: View {
                 }
             } else if showsDefaults, let binding = Binding($draft) {
                 siblingNotice
-                CrewDefaultsPage(draft: binding, siblingEditable: siblingEditable, preview: draftPreview,
+                CrewDefaultsPage(draft: binding, siblingEditable: siblingEditable,
+                                 siblingProblem: manifest.editable?.siblingProblem, preview: draftPreview,
                                  previewProblem: draftPreviewProblem)
             } else {
                 Text(draft.roles.isEmpty ? "Add a role to configure this crew." : "Select a role to view its instructions.")
@@ -570,6 +578,10 @@ struct CrewSpaceView: View {
                         }
                     }
                     .accessibilityElement(children: .combine)
+                }
+                if let cutOff = CrewOptionsText.crewToolsWarning(role) {
+                    Label(cutOff, systemImage: "exclamationmark.triangle.fill")
+                        .font(.system(size: typography.caption)).foregroundStyle(theme.warningText)
                 }
             }
         }
@@ -782,6 +794,7 @@ struct CrewSpaceView: View {
             try Task.checkCancellation()
             guard generation == connectionGeneration else { return }
             if operation == .skill || operation == .installSkill {
+                if operation == .installSkill { skillInstalls += 1 }
                 skill = result.skill
                 preview = nil
             } else if operation == .inspect || operation == .save {
@@ -905,7 +918,8 @@ struct CrewRosterPanel: View {
             Text("The terminal for " + (missingTerminal ?? "this role") + " is no longer available. The roster has been refreshed.")
         }
         .task(id: [retry, boardModel.manifestVersion, editing ? 1 : 0]) {
-            guard !editing, let space else { return }
+            // Also while the editor is open: a save changes the roles, and the roster follows it.
+            guard let space else { return }
             do {
                 let incoming = try await boardModel.inspect(identity: space.identity) { try await space.read(.inspect) }
                 try Task.checkCancellation()
