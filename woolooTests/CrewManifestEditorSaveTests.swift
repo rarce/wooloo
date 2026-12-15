@@ -287,6 +287,25 @@ final class CrewManifestEditorSaveTests: XCTestCase {
         try save([lead])
     }
 
+    func testASessionInAnotherStateDirectoryIsNotSeenAndTheEditorSaysSo() throws {
+        let crew = CrewManifestTransition.crewID(root: repo)
+        let running = """
+        {"terminals":{"t9":{"state":"live","labels":{"herdr.space":"\(crew)","crew.tab":"fx-dev-2"}}}}
+        """
+        // Under the state directory wooloo has, the record refuses the change.
+        try record(session: "other", running)
+        assertFails(try refusal("edit-live/09-remove-elsewhere.json")) { try save([lead]) }
+        // The same record in a core whose XDG_STATE_HOME is not the one wooloo has: nothing tells wooloo about it.
+        try record(session: "other", #"{"terminals":{}}"#)
+        let alternative = URL(fileURLWithPath: sandbox.path("xdg-alt/herdr-core/other"))
+        try FileManager.default.createDirectory(at: alternative, withIntermediateDirectories: true)
+        try running.write(to: alternative.appendingPathComponent("terminals.json"), atomically: true, encoding: .utf8)
+        try save([lead])
+        // What the editor tells the person to do about the first case.
+        XCTAssertTrue(CrewManifestTransition.stateLimit.contains("close its terminals by hand"))
+        XCTAssertTrue(CrewManifestTransition.stateLimit.contains("XDG_STATE_HOME or HOME wooloo doesn't have"))
+    }
+
     func testRecordsThatCannotBeReadRefuseTheChange() throws {
         try record(session: "other", "{}")
         assertFails("Unrecognized terminal records at") { try save([lead]) }
