@@ -312,6 +312,11 @@ final class CrewNativeTests: XCTestCase {
         var owner = try await backend.crewOwner(of: CrewRoot.crewID(root: repo))
         XCTAssertNil(owner, "A plan claims nothing")
 
+        await assertRefused("The crew plan changed. Preview again before starting.") {
+            try await self.native(.start, revision: plan.revision, preview: "stale", runs: .live)
+        }
+        XCTAssertEqual(core.callsTo("terminal.run").count, 0, "A stale plan starts nothing")
+
         let started = try await native(.start, revision: plan.revision, preview: token, runs: .live)
         XCTAssertEqual(started.actions.map(\.action), ["create", "create"])
         owner = try await backend.crewOwner(of: CrewRoot.crewID(root: repo))
@@ -330,7 +335,7 @@ final class CrewNativeTests: XCTestCase {
         XCTAssertEqual(started.instances.map(\.address).sorted(), terminals.map(\.address).sorted())
         for terminal in terminals {
             let typed = core.lock.withLock { core.sent[terminal.address] ?? [] }.joined()
-            XCTAssertTrue(typed.contains("claude"), typed)
+            XCTAssertTrue(typed.hasPrefix("claude --session-id "), typed)
         }
         XCTAssertTrue(FileManager.default.fileExists(atPath: boardPath), "The board is seeded")
         let installed = FileManager.default.subpaths(atPath: runtime.path) ?? []
