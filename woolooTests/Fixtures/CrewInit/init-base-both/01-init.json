@@ -1,0 +1,18 @@
+{
+ "args": [
+  "init",
+  "--yes",
+  "--no-tui",
+  "--name",
+  "fx",
+  "--models",
+  "inherit",
+  "--preset",
+  "review",
+  "--base",
+  "origin/a\"b'c"
+ ],
+ "exit": 0,
+ "stderr": "",
+ "stdout": "Crew setup for {ROOT}\nCreates configuration only; assign tasks after starting your sessions.\nWorktrees start from a remote branch, not uncommitted local changes. No fetch runs during setup.\nWarning: origin/a\"b'c is not among the fetched remote branches. Check its name; `up` fetches it and stops if the remote lacks it.\n\nReviewed delivery (3 sessions): lead, developer, reviewer; implement -> review -> integrate\nWorkspace: fx\nAgent: claude\nModels: inherit (no model settings; every role uses your agent's own default)\nWorktree base: origin/a\"b'c\nBoard writer: fx-lead\nMemory: json (.herdr/status.json in the project)\n\n.gitignore additions:\n# Generated crew files\n/.herdr/status.json\n/.herdr/status.json.tmp\n/.herdr/.herdr-crew-*.tmp\n/.herdr/status.schema.json\n/.herdr/prompts/\n/.herdr/codex/\n/.worktrees/\n\nCreated {ROOT}/.herdr/crew.toml\nNext: review the prompts, run herdr-crew check, then herdr-crew up --dry-run.\nChange models and effort per role with herdr-crew config.\nStart sessions with herdr or herdr-crew up --no-attach when ready.\n"
+}

@@ -7,7 +7,7 @@ Builds the helper with scripts/build-crew.sh unless --helper names one, then run
 scenario offline: a disposable Git repository under /private/tmp/wooloo-tests and
 scripts/crew-contract/fake_hc.py in place of herdr-core, so no agent starts. Replies, the
 `hc` calls, the files written and the helper's diagnostics land in
-woolooTests/Fixtures/Crew/<scenario>/, with paths, random ids and times replaced by
+woolooTests/Fixtures/Crew/<scenario>/ (the `init-*` runs in woolooTests/Fixtures/CrewInit/), with paths, random ids and times replaced by
 placeholders. --check compares a fresh run with the saved fixtures and fails on any
 difference: the contract tests against the current helper.
 """
@@ -26,6 +26,9 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 FIXTURES = ROOT / "woolooTests" / "Fixtures" / "Crew"
+# What `init --yes` wrote lives beside the protocol fixtures, not among them: CrewContractTests lists
+# the scenario directories of Crew/ and decodes their protocol replies.
+INIT_FIXTURES = FIXTURES.parent / "CrewInit"
 FAKE_HC = ROOT / "scripts" / "crew-contract" / "fake_hc.py"
 SANDBOX = Path(os.environ.get("WOOLOO_FIXTURES_SANDBOX", "/private/tmp/wooloo-tests"))
 
@@ -1220,6 +1223,84 @@ def scenario_plan(helper, out):
     (out / "plan" / "cases.json").write_text(text)
 
 
+INIT_ARGS = ["init", "--yes", "--no-tui", "--name", "fx", "--models", "inherit"]
+
+
+def init_case(helper, out, name, args, *, remote=True, gitignore=None, setup=None):
+    """One `init --yes` run in a fresh repository: what it printed, and the files before and after."""
+    s = Scenario(helper, f"init-{name}", out)
+    s.init_repo(None, remote=remote)
+    if setup:
+        setup(s)
+    if gitignore is not None:
+        (s.repo / ".gitignore").write_text(gitignore)
+    s.snapshot_files("before")
+    s.call("init", INIT_ARGS + args)
+    s.snapshot_files("after")
+    # A `.gitignore` among the fixtures would hide the files beside it from Git: stored as gitignore.txt.
+    for kept in s.out.glob("files-*/.gitignore"):
+        kept.rename(kept.with_name("gitignore.txt"))
+    s.close()
+
+
+def scenario_init(helper, out):
+    """What `init --yes` writes for each preset, base, name and `.gitignore`: the oracle of the Swift port."""
+    base = ["--base", "origin/main"]
+    for preset in ("solo", "review", "parallel", "research"):
+        init_case(helper, out, preset, ["--preset", preset] + (base if preset in ("review", "parallel") else []))
+    init_case(helper, out, "review-shared", ["--preset", "review", "--shared-checkout"], remote=False)
+    init_case(helper, out, "review-default-base", ["--preset", "review"])
+    init_case(helper, out, "review-no-remote", ["--preset", "review"], remote=False)
+    init_case(helper, out, "parallel-no-remote", ["--preset", "parallel"], remote=False)
+    for key, value in (("quote", 'origin/a"b'), ("apostrophe", "origin/it's"), ("both", "origin/a\"b'c"),
+                       ("unicode", "origin/\u00e9"), ("slash", "origin/release/1.0")):
+        init_case(helper, out, f"base-{key}", ["--preset", "review", "--base", value])
+
+    def master_only(s):
+        s.git("branch", "-m", "master")
+        s.git("push", "-q", "origin", "master")
+        s.git("push", "-q", "origin", "--delete", "main")
+        s.git("fetch", "-q", "--prune", "origin")
+        s.git("branch", "--set-upstream-to=origin/master", "master")
+
+    def feature_upstream(s):
+        s.git("checkout", "-q", "-b", "feature")
+        s.git("push", "-q", "origin", "feature")
+        s.git("fetch", "-q", "origin")
+        s.git("branch", "--set-upstream-to=origin/feature", "feature")
+
+    def recorded_head(s):
+        s.git("checkout", "-q", "-b", "develop")
+        s.git("push", "-q", "origin", "develop")
+        s.git("fetch", "-q", "origin")
+        s.git("remote", "set-head", "origin", "develop")
+        s.git("checkout", "-q", "main")
+
+    for key, setup in (("master", master_only), ("feature", feature_upstream), ("recorded-head", recorded_head)):
+        init_case(helper, out, f"default-base-{key}", ["--preset", "review"], setup=setup)
+    rules = {
+        "empty": "",
+        "no-newline": "node_modules",
+        "own-lines": "node_modules/\n*.log\n",
+        "all-covered": "/.herdr/status.json\n/.herdr/status.json.tmp\n/.herdr/.herdr-crew-*.tmp\n"
+                       "/.herdr/status.schema.json\n/.herdr/prompts/\n/.herdr/codex/\n/.worktrees/\n",
+        "partial": "/.herdr/status.json\n/.worktrees/\n",
+        "herdr-dir": ".herdr/\n",
+        "herdr-star-keep-crew": "/.herdr/*\n!/.herdr/crew.toml\n",
+        "whitelist": "/*\n!/src/\n!/.gitignore\n",
+        "negation-names-rule": "/.herdr/status.json\n!/.herdr/prompts\n",
+        "unanchored": ".herdr/status.json\n.worktrees\n",
+    }
+    for key, text in rules.items():
+        init_case(helper, out, f"gitignore-{key}", ["--preset", "review"] + base, gitignore=text)
+    init_case(helper, out, "gitignore-solo", ["--preset", "solo"], gitignore="node_modules/\n")
+    init_case(helper, out, "no-ignore", ["--preset", "review", "--no-ignore"] + base, gitignore="node_modules/\n")
+    init_case(helper, out, "gitignore-info-exclude", ["--preset", "review"] + base,
+              setup=lambda s: (s.repo / ".git" / "info" / "exclude").write_text("/.herdr/\n/.worktrees/\n"))
+    init_case(helper, out, "gitignore-symlink", ["--preset", "review"] + base,
+              setup=lambda s: os.symlink("elsewhere", s.repo / ".gitignore"))
+
+
 SCENARIOS = [scenario_inspect, scenario_new, scenario_rejected, scenario_manifests, scenario_start, scenario_worktree,
              scenario_save, scenario_skill]
 SCENARIOS += [scenario_edit]
@@ -1227,6 +1308,7 @@ SCENARIOS += [scenario_edit_live]
 SCENARIOS += [scenario_board]
 SCENARIOS += [scenario_start_inline]
 SCENARIOS += [scenario_plan]
+SCENARIOS += [scenario_init]
 
 
 def build_helper() -> Path:
@@ -1236,13 +1318,35 @@ def build_helper() -> Path:
     return out / "herdr-crew"
 
 
-def generate(helper: Path, out: Path):
-    if out.exists():
-        shutil.rmtree(out)
-    out.mkdir(parents=True)
+def split_init(out: Path):
+    """Moves the `init-*` recordings of `out` to the CrewInit folder beside it."""
+    target = out.parent / INIT_FIXTURES.name
+    for directory in sorted(out.glob("init-*")):
+        target.mkdir(exist_ok=True)
+        shutil.move(str(directory), str(target / directory.name))
+
+
+def generate(helper: Path, out: Path, only=None):
+    """All scenarios, or with `only` just `scenario_<only>`: its `<only>-*` directories are replaced."""
     SANDBOX.mkdir(parents=True, exist_ok=True)
+    if only:
+        scenarios = [s for s in SCENARIOS if s.__name__ == f"scenario_{only}"]
+        if not scenarios:
+            raise SystemExit(f"no scenario named {only}")
+        out.mkdir(parents=True, exist_ok=True)
+        for old in list(out.glob(f"{only}-*")) + list((out.parent / INIT_FIXTURES.name).glob(f"{only}-*")):
+            shutil.rmtree(old)
+        for scenario in scenarios:
+            scenario(helper, out)
+        split_init(out)
+        return
+    for old in (out, out.parent / INIT_FIXTURES.name):
+        if old.exists():
+            shutil.rmtree(old)
+    out.mkdir(parents=True)
     for scenario in SCENARIOS:
         scenario(helper, out)
+    split_init(out)
     (out / "README.md").write_text(
         "Golden fixtures of the pinned Crew helper, written by scripts/crew-fixtures.py.\n"
         "Do not edit by hand: run the script again. Placeholders: {ROOT} repository, {WORK}\n"
@@ -1250,10 +1354,12 @@ def generate(helper: Path, out: Path):
         "ids in order of appearance, {TIME} and {EPOCH} times.\n")
 
 
-def compare(expected: Path, actual: Path) -> int:
+def compare(expected: Path, actual: Path, only=None) -> int:
     differences = 0
     names = sorted({p.relative_to(expected) for p in expected.rglob("*") if p.is_file()}
                    | {p.relative_to(actual) for p in actual.rglob("*") if p.is_file()})
+    if only:
+        names = [n for n in names if n.parts[0].startswith(f"{only}-")]
     for name in names:
         a, b = expected / name, actual / name
         if not a.exists() or not b.exists():
@@ -1270,17 +1376,20 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--helper", type=Path, help="a built herdr-crew helper (default: build one)")
     parser.add_argument("--check", action="store_true", help="compare with the saved fixtures")
+    parser.add_argument("--only", help="regenerate only the scenario function with this name suffix (e.g. init), keeping the other fixtures")
     args = parser.parse_args()
     helper = (args.helper or build_helper()).resolve()
     if args.check:
         fresh = Path(tempfile.mkdtemp(prefix="crew-fixtures-")) / "Crew"
-        generate(helper, fresh)
-        differences = compare(FIXTURES, fresh)
+        generate(helper, fresh, args.only)
+        differences = compare(FIXTURES, fresh, args.only)
+        if args.only in (None, "init"):
+            differences += compare(INIT_FIXTURES, fresh.parent / INIT_FIXTURES.name, args.only)
         shutil.rmtree(fresh.parent)
         print("Crew fixtures match the helper." if not differences else f"{differences} file(s) differ.")
         sys.exit(1 if differences else 0)
-    generate(helper, FIXTURES)
-    print(f"Wrote {FIXTURES.relative_to(ROOT)}")
+    generate(helper, FIXTURES, args.only)
+    print(f"Wrote {FIXTURES.relative_to(ROOT)}" + (f" and {INIT_FIXTURES.relative_to(ROOT)}" if args.only in (None, "init") else ""))
 
 
 if __name__ == "__main__":

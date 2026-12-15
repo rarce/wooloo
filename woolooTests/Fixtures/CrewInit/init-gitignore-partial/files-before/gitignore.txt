@@ -1,0 +1,2 @@
+/.herdr/status.json
+/.worktrees/

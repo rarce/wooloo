@@ -1,0 +1,18 @@
+{
+ "args": [
+  "init",
+  "--yes",
+  "--no-tui",
+  "--name",
+  "fx",
+  "--models",
+  "inherit",
+  "--preset",
+  "review",
+  "--base",
+  "origin/main"
+ ],
+ "exit": 1,
+ "stderr": "herdr-crew: .gitignore is not a regular file; use --no-ignore and add the rules manually\n",
+ "stdout": "Crew setup for {ROOT}\nCreates configuration only; assign tasks after starting your sessions.\nWorktrees start from a remote branch, not uncommitted local changes. No fetch runs during setup.\n"
+}

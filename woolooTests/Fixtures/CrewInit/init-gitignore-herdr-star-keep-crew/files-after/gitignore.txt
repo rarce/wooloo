@@ -1,0 +1,5 @@
+/.herdr/*
+!/.herdr/crew.toml
+
+# Generated crew files
+/.worktrees/

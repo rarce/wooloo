@@ -102,18 +102,27 @@ enum CrewManifestStore {
             try CrewManifestTransition.check(from: old, to: rendering.manifest, terminals: try terminals(),
                                              session: session, stateDirectory: stateDirectory, board: board)
         }
+        return try write(rendering.text, manifest: rendering.manifest, options: options, over: current, root: root,
+                         afterManifest: afterManifest)
+    }
+
+    /// Replaces the manifest (and the options file, when there are options) of a project whose files are
+    /// as `current` says, under its lock: one file or two, as `saveBlocking` and a first save write them.
+    @available(*, noasync, message: "Blocks its thread: call it inside BlockingWork")
+    static func write(_ text: String, manifest: CrewManifest, options: String?, over current: Snapshot, root: String,
+                      afterManifest: () -> Void = {}) throws -> Saved {
         var sibling = current.sibling
         guard let options else {
-            try replace(CrewManifest.file, root: root, expected: current.text, with: rendering.text)
+            try replace(CrewManifest.file, root: root, expected: current.text, with: text)
             try? removeFile(unfinishedFile, root: root)
-            return Saved(root: root, text: rendering.text, sibling: sibling,
-                         revision: Self.revision(of: rendering.text, sibling: sibling), manifest: rendering.manifest)
+            return Saved(root: root, text: text, sibling: sibling,
+                         revision: Self.revision(of: text, sibling: sibling), manifest: manifest)
         }
         // Two files cannot be replaced at once. The marker says a save began, so that a start is refused
         // if this stops between them: the options are indexed by role name, and a manifest that renamed
         // or removed roles must never be started with the file as it was.
         try overwrite(unfinishedFile, root: root, with: Self.unfinishedNote)
-        try replace(CrewManifest.file, root: root, expected: current.text, with: rendering.text)
+        try replace(CrewManifest.file, root: root, expected: current.text, with: text)
         afterManifest()
         do {
             try replace(CrewClaudeOptions.file, root: root, expected: current.sibling.text, with: options)
@@ -122,10 +131,10 @@ enum CrewManifestStore {
             // Back to what was there, so that nothing is saved and no role gets another's options.
             do {
                 if let before = current.text {
-                    try replace(CrewManifest.file, root: root, expected: rendering.text, with: before)
+                    try replace(CrewManifest.file, root: root, expected: text, with: before)
                 } else {
                     // A first save: the crew did not exist. Only what this save wrote is removed.
-                    guard try readFile(CrewManifest.file, root: root, limit: maxManifestBytes) == Data(rendering.text.utf8) else {
+                    guard try readFile(CrewManifest.file, root: root, limit: maxManifestBytes) == Data(text.utf8) else {
                         throw CrewSaveError.refused("\(CrewManifest.file) changed meanwhile")
                     }
                     try removeFile(CrewManifest.file, root: root)
@@ -141,8 +150,8 @@ enum CrewManifestStore {
                 + "\(error.localizedDescription) Reload and try again.")
         }
         try? removeFile(unfinishedFile, root: root)
-        return Saved(root: root, text: rendering.text, sibling: sibling,
-                     revision: Self.revision(of: rendering.text, sibling: sibling), manifest: rendering.manifest)
+        return Saved(root: root, text: text, sibling: sibling,
+                     revision: Self.revision(of: text, sibling: sibling), manifest: manifest)
     }
 
     /// Left in `.herdr` while a save of both files is under way, and when it could not be undone.
