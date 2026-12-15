@@ -213,6 +213,10 @@ struct CrewMessaging {
             case "blocked", "status_mismatch":
                 refusal = Refusal("blocked", "Recipient blocked; nothing sent")
             // Core cancelled the send, which we asked it to when it was held past the budget: nothing was typed.
+            // That holds for a recipient on this core. Core answers `cancelled` at once to a send it relayed to
+            // another machine (remote.rs, `send_cancelled()`), even if the remote core already typed; crew sends
+            // never take that path, since `crewTerminals` drops addresses with a "/". If remote recipients are
+            // ever allowed, this mapping must change.
             case "cancelled":
                 refusal = .unreachable("A person's unsent draft in \(peer.role), or another send to it still in progress, "
                     + "held the message; nothing was sent. Send again after they send or clear it.")
@@ -227,8 +231,8 @@ struct CrewMessaging {
                     if case .timedOut? = error as? CoreProtocolError {
                         // Core gives no sign of whether the message was held or already typed.
                         detail += "A person's unsent draft in \(peer.role), or another send to it still in progress, "
-                            + "may have held it. It was cancelled, and core did not answer in \(String(format: "%g", sendGrace)) s more, "
-                            + "so it cannot say whether the message was typed. "
+                            + "may have held it. A cancel was requested, but core did not answer within "
+                            + "\(String(format: "%g", sendGrace)) s more, so whether the message was typed is unknown. "
                     }
                     throw Refusal("uncertain", detail + "Verify receipt before retrying through any channel.")
                 }

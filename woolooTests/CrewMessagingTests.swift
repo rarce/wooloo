@@ -412,8 +412,8 @@ final class CrewMessagingTests: XCTestCase {
         let (output, transports) = sendWithBudget()
         assertRefused(output, "uncertain", "Cannot confirm 0badf00d to fx-dev")
         XCTAssertTrue(output.standardError?.contains("unsent draft in fx-dev") == true, output.standardError ?? "")
-        XCTAssertTrue(output.standardError?.contains("It was cancelled, and core did not answer in 0.2 s more") == true,
-                      output.standardError ?? "")
+        XCTAssertTrue(output.standardError?.contains("A cancel was requested, but core did not answer within 0.2 s more, "
+                                                     + "so whether the message was typed is unknown.") == true, output.standardError ?? "")
         XCTAssertTrue(output.standardError?.contains("Verify receipt before retrying") == true, output.standardError ?? "")
         XCTAssertEqual(cancels.count, 1, "It asked once")
         XCTAssertFalse(transports.isEmpty)
