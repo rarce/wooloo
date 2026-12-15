@@ -44,9 +44,10 @@ final class CrewOptionsSaveTests: XCTestCase {
 
     @discardableResult
     private func save(_ draft: CrewDraft, revision: String?, terminals: () throws -> [CoreTerminal] = { [] },
-                      lockWait: TimeInterval = 10) throws -> CrewManifestStore.Saved {
+                      lockWait: TimeInterval = 10, afterManifest: () -> Void = {}) throws -> CrewManifestStore.Saved {
         try CrewManifestStore.saveBlocking(draft, in: repo, revision: revision, session: "crew-fixtures", terminals: terminals,
-                                           board: { _, _ in nil }, stateDirectory: sessions, lockWait: lockWait)
+                                           board: { _, _ in nil }, stateDirectory: sessions, lockWait: lockWait,
+                                           afterManifest: afterManifest)
     }
 
     private func write(_ text: String, to path: String) throws {
@@ -103,7 +104,7 @@ final class CrewOptionsSaveTests: XCTestCase {
         draft.defaults.model = "opus"
         draft.roles[0].claude.allowedTools = ["Read"]
         let saved = try save(draft, revision: revision)
-        XCTAssertEqual(saved.sibling, sibling)
+        XCTAssertEqual(saved.sibling.text, sibling)
         XCTAssertEqual(saved.text, content)
         XCTAssertEqual(saved.revision, try snapshot().revision)
         XCTAssertNotEqual(saved.revision, CrewManifestStore.revision(of: content))
@@ -127,7 +128,7 @@ final class CrewOptionsSaveTests: XCTestCase {
         draft.roles[0].prompt = "Changed."
         let saved = try save(draft, revision: revision)
         XCTAssertNil(sibling)
-        XCTAssertNil(saved.sibling)
+        XCTAssertEqual(saved.sibling, .missing)
         XCTAssertEqual(saved.revision, CrewManifestStore.revision(of: content), "Without the file it is the helper's revision")
     }
 
@@ -177,19 +178,151 @@ final class CrewOptionsSaveTests: XCTestCase {
         XCTAssertEqual(sibling, "[claude]\nagent = \"other\"\n")
     }
 
-    func testAChangeToTheOptionsFileWhileSavingSavesTheManifestAndSaysSo() throws {
+    func testAChangeToTheOptionsFileWhileSavingSavesNothing() throws {
         var (draft, revision) = try open()
         draft.defaults.permissionMode = "plan"
         draft.roles[0].prompt = "Changed."
+        let before = content
         XCTAssertThrowsError(try save(draft, revision: revision, terminals: {
             try write("[claude]\nagent = \"meanwhile\"\n", to: siblingPath)
             return []
         })) { error in
             let message = error.localizedDescription
-            XCTAssertTrue(message.contains("Saved .herdr/crew.toml, but not .herdr/wooloo-crew.toml"), message)
+            XCTAssertTrue(message.contains("Nothing was saved"), message)
+            XCTAssertTrue(message.contains(".herdr/wooloo-crew.toml"), message)
         }
-        XCTAssertTrue(content.contains("Changed."))
+        XCTAssertEqual(content, before, "crew.toml is put back")
         XCTAssertEqual(sibling, "[claude]\nagent = \"meanwhile\"\n", "Another writer's file is not overwritten")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: repo + "/" + CrewManifestStore.unfinishedFile))
+    }
+
+    private func roles() throws -> [String] { try XCTUnwrap(manifest()).roles.map(\.name) }
+
+    /// The options file as it was, which a failed write leaves, for the roles of `names` swapped or replaced.
+    private func failingSave(_ draft: CrewDraft, revision: String?) {
+        XCTAssertThrowsError(try save(draft, revision: revision, terminals: {
+            try write(optionsBefore + "\n# changed meanwhile\n", to: siblingPath)
+            return []
+        })) { XCTAssertTrue($0.localizedDescription.contains("Nothing was saved"), $0.localizedDescription) }
+    }
+
+    private let optionsBefore = "[roles.fx-lead]\npermission_mode = \"plan\"\n\n[roles.fx-dev]\nagent = \"d\"\n"
+
+    func testSwappedRolesAreNeverStartedWithEachOthersOptionsAfterAFailedWrite() throws {
+        try write(optionsBefore, to: siblingPath)
+        var (draft, revision) = try open()
+        draft.roles[0].name = "fx-dev"
+        draft.roles[1].name = "fx-lead"
+        let before = content
+        failingSave(draft, revision: revision)
+        XCTAssertEqual(content, before, "The manifest is back as it was, so the names still match the file")
+        XCTAssertEqual(try roles(), ["fx-lead", "fx-dev"])
+        let options = try CrewClaudeOptions.load(root: repo, manifest: try XCTUnwrap(manifest()))
+        XCTAssertEqual(options.arguments(role: "fx-lead"), ["--permission-mode", "plan"])
+        XCTAssertEqual(options.arguments(role: "fx-dev"), ["--agent", "d"])
+    }
+
+    func testARemovedRoleWhoseNameIsReusedKeepsNoOneElsesOptionsAfterAFailedWrite() throws {
+        try write(optionsBefore, to: siblingPath)
+        var (draft, revision) = try open()
+        draft.roles.removeAll { $0.name == "fx-dev" }
+        draft.roles.append(CrewDraft.Role(name: "fx-dev", prompt: "A different role."))
+        let before = content
+        failingSave(draft, revision: revision)
+        XCTAssertEqual(content, before)
+        XCTAssertEqual(try CrewClaudeOptions.load(root: repo, manifest: try XCTUnwrap(manifest())).arguments(role: "fx-dev"), ["--agent", "d"])
+        XCTAssertFalse(FileManager.default.fileExists(atPath: repo + "/" + CrewManifestStore.unfinishedFile))
+    }
+
+    func testIfTheManifestCannotBePutBackNothingStartsUntilASaveSucceeds() throws {
+        try write(optionsBefore, to: siblingPath)
+        var (draft, revision) = try open()
+        draft.roles[0].name = "fx-dev"
+        draft.roles[1].name = "fx-lead"
+        XCTAssertThrowsError(try save(draft, revision: revision, terminals: {
+            try write(optionsBefore + "\n# changed meanwhile\n", to: siblingPath)
+            return []
+        }, afterManifest: {
+            // Somebody else saves crew.toml too, so that it can no longer be put back.
+            try? write(content + "\n# somebody else\n", to: manifestPath)
+        })) { error in
+            XCTAssertTrue(error.localizedDescription.contains("could not put"), error.localizedDescription)
+        }
+        let manifest = try XCTUnwrap(manifest())
+        XCTAssertThrowsError(try CrewClaudeOptions.load(root: repo, manifest: manifest)) { error in
+            XCTAssertTrue("\(error)".contains("did not finish") || "\(error.localizedDescription)".contains("did not finish"), "\(error)")
+        }
+        XCTAssertTrue(CrewManifestStore.isUnfinished(root: repo))
+        // A save that completes clears it.
+        var again = try open()
+        again.draft.roles[0].claude.tools = ["Read"]
+        try save(again.draft, revision: again.revision)
+        XCTAssertFalse(CrewManifestStore.isUnfinished(root: repo))
+        XCTAssertNoThrow(try CrewClaudeOptions.load(root: repo, manifest: try XCTUnwrap(self.manifest())))
+    }
+
+    func testASaveThatCompletesLeavesNoMarker() throws {
+        var (draft, revision) = try open()
+        draft.defaults.permissionMode = "plan"
+        try save(draft, revision: revision)
+        XCTAssertFalse(CrewManifestStore.isUnfinished(root: repo))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: repo + "/" + CrewManifestStore.unfinishedFile))
+    }
+
+    func testTheReplyAfterASaveKeepsAnOptionsFileThatCannotBeRead() throws {
+        try FileManager.default.createSymbolicLink(atPath: siblingPath, withDestinationPath: sandbox.path("elsewhere.toml"))
+        var (draft, revision) = try open()
+        draft.roles[0].prompt = "Changed."
+        let saved = try save(draft, revision: revision)
+        guard case .unreadable = saved.sibling else { return XCTFail("\(saved.sibling)") }
+        let reply = CrewReply.native(root: saved.root, manifest: saved.manifest, exists: true, revision: saved.revision,
+                                     sibling: saved.sibling)
+        XCTAssertTrue(reply.editable?.siblingProblem?.contains("wooloo-crew.toml") == true)
+        XCTAssertEqual(saved.revision, try snapshot().revision)
+    }
+
+    // MARK: A crew that does not exist yet
+
+    private func removeManifest() throws { try FileManager.default.removeItem(atPath: manifestPath) }
+
+    func testANewCrewStartsFromTheOptionsFileTheProjectHas() throws {
+        try removeManifest()
+        try write("[claude]\npermission_mode = \"plan\"\n", to: siblingPath)
+        let reply = try CrewNative.inspect(repo)
+        XCTAssertEqual(reply.exists, false)
+        XCTAssertEqual(reply.editable?.defaults.permissionMode, "plan")
+        XCTAssertNotNil(reply.revision, "A change to the file since is detected")
+        var draft = CrewDraft(reply: reply)
+        XCTAssertEqual(draft.defaults.permissionMode, "plan")
+        XCTAssertTrue(draft.editsFields)
+        draft.defaults.model = "opus"
+        try save(draft, revision: reply.revision)
+        XCTAssertEqual(sibling, "[claude]\npermission_mode = \"plan\"\n", "Kept byte for byte")
+        XCTAssertTrue(content.contains("model = \"opus\""))
+    }
+
+    func testANewCrewKeepsAnOptionsFileThatNamesRolesItHasNotGotYet() throws {
+        try removeManifest()
+        let file = "[claude]\nagent = \"a\"\n\n[roles.x]\npermission_mode = \"plan\"\n"
+        try write(file, to: siblingPath)
+        let reply = try CrewNative.inspect(repo)
+        XCTAssertNotNil(reply.editable?.siblingProblem, "The file names a role that is not there")
+        let draft = CrewDraft(reply: reply)
+        XCTAssertNoThrow(try save(draft, revision: reply.revision))
+        XCTAssertEqual(sibling, file)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: manifestPath))
+    }
+
+    func testANewCrewNoticesTheOptionsFileChangingMeanwhile() throws {
+        try removeManifest()
+        try write("[claude]\nagent = \"a\"\n", to: siblingPath)
+        let reply = try CrewNative.inspect(repo)
+        try write("[claude]\nagent = \"b\"\n", to: siblingPath)
+        XCTAssertThrowsError(try save(CrewDraft(reply: reply), revision: reply.revision)) { XCTAssertEqual($0 as? CrewSaveError, .changed) }
+        XCTAssertFalse(FileManager.default.fileExists(atPath: manifestPath))
+        // Without the file there is no revision, as before.
+        try FileManager.default.removeItem(atPath: siblingPath)
+        XCTAssertNil(try CrewNative.inspect(repo).revision)
     }
 
     func testARefusalWritesNeitherFile() throws {
@@ -269,7 +402,7 @@ final class CrewOptionsSaveTests: XCTestCase {
         draft.roles[1].claude.model = "haiku"
         let saved = try save(draft, revision: revision)
         let reply = CrewReply.native(root: saved.root, manifest: saved.manifest, exists: true, revision: saved.revision,
-                                     sibling: saved.sibling.map { .text($0) } ?? .missing)
+                                     sibling: saved.sibling)
         let editable = try XCTUnwrap(reply.editable)
         XCTAssertEqual(editable.defaults.permissionMode, "plan")
         XCTAssertEqual(editable.roles[1].claude.model, "haiku")

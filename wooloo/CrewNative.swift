@@ -64,7 +64,14 @@ extension CrewReply {
                          writer: manifest?.board.writer, version: 1, root: root,
                          crew: CrewRoot.crewID(root: root), supported: manifest?.isEditable ?? true,
                          roles: roles ?? [], steps: nil, actions: [], warnings: [])
-        if let manifest, let sibling { reply.editable = Editable(manifest: manifest, sibling: sibling) }
+        if let sibling {
+            if let manifest {
+                reply.editable = Editable(manifest: manifest, sibling: sibling)
+            } else if exists == false {
+                // A new crew starts from the options file the project already has.
+                reply.editable = Editable(sibling: sibling)
+            }
+        }
         return reply
     }
 }
@@ -77,7 +84,7 @@ enum CrewNative {
         let root = try CrewManifest.mainRootBlocking(of: directory)
         let snapshot = try CrewManifestStore.read(root: root)
         guard let text = snapshot.text else {
-            return .native(root: root, exists: false)
+            return .native(root: root, exists: false, revision: snapshot.revision, sibling: snapshot.sibling)
         }
         let manifest: CrewManifest
         switch CrewManifest.parse(text: text, root: root) {
@@ -142,7 +149,7 @@ extension CoreSessionBackend {
                 terminals: { try connection.call("terminal.list", [:], as: CoreListResult.self).terminals },
                 board: CrewNative.boardCheck)
             return .native(root: saved.root, manifest: saved.manifest, exists: true, revision: saved.revision,
-                           sibling: saved.sibling.map { .text($0) } ?? .missing)
+                           sibling: saved.sibling)
         case .plan:
             let connection = try connectedCrewSession()
             let appSpace = appSpaceID(of: space)
