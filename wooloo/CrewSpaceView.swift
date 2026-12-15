@@ -96,7 +96,7 @@ struct CrewSpaceView: View {
         let wanted: Bool
     }
     private var previewKey: PreviewKey {
-        PreviewKey(draft: draft, wanted: editable && draft?.editsFields == true && preview == nil
+        PreviewKey(draft: draft, wanted: editable && draft?.editsFields == true
                    && (showsDefaults || (roleIndex != nil && rolePage == .options)))
     }
     private var dirty: Bool { draft != saved }
@@ -217,7 +217,7 @@ struct CrewSpaceView: View {
                         }.frame(width: 200)
                         Divider()
                         // The editor fills what the sheet has; a read-only role scrolls.
-                        if editable && roleIndex != nil && rolePage == .instructions {
+                        if editable && roleIndex != nil && (rolePage == .instructions || !draft.editsFields) {
                             detail(manifest: manifest, draft: draft)
                                 .padding().frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                         } else {
@@ -284,7 +284,7 @@ struct CrewSpaceView: View {
                                 .frame(maxWidth: 260, alignment: .trailing)
                         }
                         if blocker == nil, !dirty, manifest?.editable?.unfinished == true {
-                            Text("A save was left unfinished: save again to finish it.")
+                            Text("A save was left unfinished: check crew.toml and wooloo-crew.toml, then save to clear it.")
                                 .font(.system(size: typography.caption))
                                 .foregroundStyle(theme.warningText)
                                 .lineLimit(2)

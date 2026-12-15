@@ -180,7 +180,7 @@ private struct ListOptionRow: View {
     private var problem: String? {
         guard let value else { return nil }
         if value.count > CrewClaudeOptions.maxEntries { return "At most \(CrewClaudeOptions.maxEntries) entries." }
-        return value.lazy.compactMap { CrewClaudeOptions.invalidEntry($0, directory: key == .addDir) }.first.map { "Entry \($0)." }
+        return value.lazy.compactMap { CrewClaudeOptions.invalidEntry($0, directory: key == .addDir) }.first.map { "Invalid entry: \($0)." }
     }
 }
 

@@ -183,3 +183,21 @@ Cada fase es una PR. Entre paréntesis, de qué depende.
 12. **Retirada del auxiliar** (7, 8, 11 y una release con el motor nativo por defecto). *Aceptación:* el bundle no contiene `Helpers/herdr-crew*`, firma y release actualizadas, avisos regenerados.
 
 **Un crew nuevo sobre un archivo hermano que ya existe.** Inspeccionar un proyecto sin `crew.toml` devuelve también los valores de `[claude]` del archivo hermano (los roles que nombre son un error que arreglar a mano, porque aún no hay roles) y una revisión que cubre el archivo (sin archivo sigue siendo nula): el primer guardado conserva el archivo byte a byte salvo lo que el borrador cambie, y detecta que cambió desde la inspección. La respuesta de un guardado lleva el archivo hermano tal como se lee (`missing`, `text` o `unreadable`), así que un enlace o un archivo que no es UTF-8 sigue dando su aviso tras guardar.
+
+## Editor: pantallas, perfiles y vista previa (fase 10, #337, segunda parte)
+
+**Pantallas.** La lista de roles empieza con "Crew defaults": los valores del proyecto (`model`, `effort`, `fallback_model` de `[claude]` en `crew.toml`; `permission_mode`, `allowed_tools`, `disallowed_tools`, `tools`, `add_dir`, `agent` de `[claude]` del archivo hermano), el mensaje de arranque y las instrucciones comunes. Cada rol tiene dos páginas, Instructions y Options: Options reúne worktree, instancias extra, mensaje de arranque (heredar, ninguno, propio) y las mismas opciones de Claude, que sustituyen a las del crew. En cada fila una lista sin marcar hereda; marcada, sustituye la lista del nivel de arriba. No hay `bypassPermissions` entre los modos, las entradas de las listas se validan al teclearlas (las mismas reglas que el lector de la fase 9) y no se puede añadir una clave libre. Con el motor del auxiliar los campos nuevos no se editan (solo se ve una nota): el auxiliar no los guarda. Con un archivo hermano con errores, las opciones que viven en él se ven pero no se editan.
+
+**Avisos.** "herdr-crew ignora `.herdr/wooloo-crew.toml`" sale solo cuando el archivo hermano tiene contenido o el borrador lo crearía. "Las opciones sensibles siguen pidiendo confirmación en el próximo arranque; guardar nunca las acepta" sale siempre. Las opciones sensibles muestran el motivo de la clasificación de la fase 9 (no se duplica la regla: la vista previa usa `CrewClaudeOptions.make`).
+
+**Perfiles** (`CrewModelProfile.all`, una sola tabla; es lo único que nombra modelos). Escriben solo `model`, `effort` y `fallback_model`, nunca otra opción ni un nombre guardado: son valores normales de `crew.toml`, y la pantalla muestra el perfil cuyos valores coinciden con los del borrador, o "Custom".
+
+| perfil | coordinador (el que escribe el tablero) | resto de roles |
+|---|---|---|
+| economy | sonnet, low, respaldo haiku | haiku, low, sin respaldo |
+| balanced | opus, medium, respaldo sonnet | sonnet, medium, respaldo haiku |
+| quality | opus, high, respaldo sonnet | opus, high, respaldo sonnet |
+
+Aplicar uno pone los valores del "resto" en `[claude]` y los del coordinador como valores propios del rol que escribe el tablero (nada si son iguales). Un rol con modelo propio (no escrito por un perfil) lo conserva salvo que se marque "Also replace the model options of …". El catálogo ofrece los alias `opus`, `sonnet`, `haiku`, `opusplan`, `sonnet[1m]` y `opus[1m]` y acepta cualquier otro nombre; los esfuerzos son los de `CrewManifest.ClaudeOptions.efforts`.
+
+**Vista previa ("What it starts with").** `CoreSessionBackend.crewOptionsPreview` (solo con el motor nativo) renderiza el borrador sobre los archivos actuales como lo haría un guardado, relee el archivo hermano con el lector de la fase 9 y, por cada rol de Claude, construye los argumentos con `CrewPlanner.agentArguments` y la línea con `CrewLauncher.Run.launchLine`: la misma ruta que un arranque, sin copia. Muestra cada opción con su origen (rol, crew, el valor por defecto de Claude) y la línea que se teclearía; el id de la conversación es un marcador. Supone que la skill no está instalada (no cambia las opciones de Claude). `CrewPlanner.promptPath` pasó de `private` a interno para esto.
