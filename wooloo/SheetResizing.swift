@@ -60,13 +60,16 @@ final class SheetResizeGripView: NSImageView {
 }
 
 /// SwiftUI can leave a sheet's window at a fixed size; this lets it be dragged larger, and keeps
-/// it no smaller than its content as the text size changes.
+/// it no smaller than its content as the text size changes. With `initialSize` the window is also
+/// grown to it when the sheet appears, once, whatever SwiftUI made of the content's ideal size.
 struct ResizableSheet: NSViewRepresentable {
     let minimumSize: CGSize
+    var initialSize: CGSize?
 
     func makeNSView(context: Context) -> ResizableSheetView { ResizableSheetView() }
 
     func updateNSView(_ view: ResizableSheetView, context: Context) {
+        view.initialSize = initialSize
         view.minimumSize = minimumSize
     }
 }
@@ -75,6 +78,10 @@ final class ResizableSheetView: NSView {
     var minimumSize = CGSize.zero {
         didSet { if minimumSize != oldValue { applyLater() } }
     }
+    var initialSize: CGSize?
+    /// Whether this sheet has opened: the view is made again for each presentation, so this is once per
+    /// presentation, and the person's resizing, or a later layout, is never overridden by it.
+    private var opened = false
 
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
@@ -89,9 +96,21 @@ final class ResizableSheetView: NSView {
             window.contentMinSize = self.minimumSize
             // A new minimum does not grow a window that is already smaller.
             let size = window.contentRect(forFrameRect: window.frame).size
-            let grown = CGSize(width: max(size.width, self.minimumSize.width),
+            var grown = CGSize(width: max(size.width, self.minimumSize.width),
                                height: max(size.height, self.minimumSize.height))
+            if !self.opened, let wanted = self.initialSize {
+                self.opened = true
+                grown = SheetSizing.openingSize(current: grown, wanted: wanted, available: Self.room(of: window))
+            }
             if grown != size { window.setContentSize(grown) }
         }
+    }
+
+    /// The content size the screen leaves the sheet: across it, and down from the sheet's top edge, as an
+    /// attached sheet grows down.
+    private static func room(of window: NSWindow) -> CGSize? {
+        guard let visible = window.screen?.visibleFrame else { return nil }
+        let available = NSRect(x: 0, y: 0, width: visible.width, height: max(0, window.frame.maxY - visible.minY))
+        return window.contentRect(forFrameRect: available).size
     }
 }

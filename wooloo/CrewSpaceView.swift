@@ -119,6 +119,20 @@ struct CrewSpaceView: View {
     private var bringUpRoute: CrewEngine.BringUpRoute {
         engine.bringUpRoute(crewExists: manifest?.exists, supported: manifest?.supported == true)
     }
+    /// What the footer says beside Save, one thing at a time: what stops the save, a save left unfinished, or
+    /// what a first save of this crew does not carry over.
+    private var footerNote: (text: String, style: NoteStyle)? {
+        guard connected, editable, offersSave else { return nil }
+        if let blocker = draft?.saveBlocker { return (blocker, .error) }
+        if !dirty, manifest?.editable?.unfinished == true {
+            return ("A save was left unfinished: check crew.toml and wooloo-crew.toml, then save to clear it.", .warning)
+        }
+        if CrewManifestTransition.showsStateLimit(engine: engine, exists: manifest?.exists == true, draft: draft, saved: saved) {
+            return (CrewManifestTransition.stateLimit, .secondary)
+        }
+        return nil
+    }
+    private enum NoteStyle { case error, warning, secondary }
     /// Whether ⌘S saves now: the same conditions as the footer's Save.
     private var canSave: Bool { connected && editable && offersSave && draft?.saveBlocker == nil && !busy }
     /// The crew runs in another Space: starting it from here would be refused.
@@ -300,6 +314,16 @@ struct CrewSpaceView: View {
             if preview == nil, editable, manifest?.exists == true, bringUpRoute != .nativePlan {
                 Text(Self.bringUpHelp).font(.system(size: typography.caption)).foregroundStyle(.secondary).padding(.horizontal)
             }
+            if let note = footerNote {
+                // The whole width, wrapped: beside the buttons it was cut short at the sheet's default width.
+                Text(note.text)
+                    .font(.system(size: typography.caption))
+                    .foregroundStyle(note.style == .error ? theme.errorText : note.style == .warning ? theme.warningText : Color.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .textSelection(.enabled)
+                    .padding(.horizontal).padding(.vertical, 4)
+            }
             Divider()
             HStack {
                 if preview != nil {
@@ -319,31 +343,6 @@ struct CrewSpaceView: View {
                 if connected && editable {
                     if offersSave {
                         let blocker = draft?.saveBlocker
-                        if let blocker {
-                            Text(blocker)
-                                .font(.system(size: typography.caption))
-                                .foregroundStyle(theme.errorText)
-                                .lineLimit(2)
-                                .multilineTextAlignment(.trailing)
-                                .frame(maxWidth: 260, alignment: .trailing)
-                        }
-                        if blocker == nil, !dirty, manifest?.editable?.unfinished == true {
-                            Text("A save was left unfinished: check crew.toml and wooloo-crew.toml, then save to clear it.")
-                                .font(.system(size: typography.caption))
-                                .foregroundStyle(theme.warningText)
-                                .lineLimit(2)
-                                .multilineTextAlignment(.trailing)
-                                .frame(maxWidth: 260, alignment: .trailing)
-                        }
-                        if blocker == nil, CrewManifestTransition.showsStateLimit(
-                            engine: engine, exists: manifest?.exists == true, draft: draft, saved: saved) {
-                            Text(CrewManifestTransition.stateLimit)
-                                .font(.system(size: typography.caption))
-                                .foregroundStyle(.secondary)
-                                .lineLimit(3)
-                                .multilineTextAlignment(.trailing)
-                                .frame(maxWidth: 260, alignment: .trailing)
-                        }
                         Button(manifest?.exists == false ? "Create Crew" : "Save Changes") { perform(.save) }
                             .buttonStyle(.borderedProminent)
                             .keyboardShortcut(.defaultAction)
@@ -397,7 +396,7 @@ struct CrewSpaceView: View {
         .font(.system(size: typography.body))
         .frame(minWidth: minimumSize.width, idealWidth: idealSize.width, maxWidth: .infinity,
                minHeight: minimumSize.height, idealHeight: idealSize.height, maxHeight: .infinity)
-        .background(ResizableSheet(minimumSize: minimumSize))
+        .background(ResizableSheet(minimumSize: minimumSize, initialSize: idealSize))
         .disabled(busy)
         // After `.disabled(busy)`, which would otherwise turn the key off while the sheet reads or
         // saves, and outside the footer, which exists only when the crew can be edited.
