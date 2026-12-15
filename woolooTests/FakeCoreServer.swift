@@ -50,6 +50,18 @@ final class FakeCore: @unchecked Sendable {
     var lostConversations: Set<String> = []
     /// `terminal.list` leaves out what `terminal.get` adds (the foreground and its argv).
     var listOmitsFacts = false
+    /// A `terminal.send` is held before it types, as herdr-core does behind a person's unsent draft, until
+    /// the client cancels it (`$/cancelRequest`) or the connection closes (then nothing is typed).
+    var holdsSends = false
+    enum Cancellation {
+        /// Core does not answer a cancel.
+        case ignored
+        /// The send had not typed: core replies with the error `cancelled`.
+        case cancelsTheSend
+        /// The send was already being typed: it finishes and replies as usual.
+        case letsTheSendFinish
+    }
+    var cancellation = Cancellation.cancelsTheSend
     /// `terminal.send` to these addresses is refused with the error kind named: nothing is typed.
     var refusedSends: [String: String] = [:]
     private var statusClock: UInt64 = 0
@@ -263,12 +275,35 @@ final class FakeCoreServer: CoreTransport, @unchecked Sendable {
         }
     }
 
-    private func answer(_ payload: Data) throws {
+    /// The `terminal.send` calls held for a cancel, by request id.
+    private var heldSends: [(id: Int, payload: Data)] = []
+
+    private func answer(_ payload: Data, holding: Bool = true) throws {
         let request = try JSONSerialization.jsonObject(with: payload) as? [String: Any] ?? [:]
         let method = request["method"] as? String ?? ""
         let params = request["params"] as? [String: Any] ?? [:]
         core.calls.append(FakeCore.Call(method: method, params: params))
         methods.append(method)
+        if method == "$/cancelRequest" {
+            // A notification: it has no reply of its own.
+            guard let id = params["id"] as? Int, let index = heldSends.firstIndex(where: { $0.id == id }) else { return }
+            switch core.cancellation {
+            case .ignored: break
+            case .cancelsTheSend:
+                heldSends.remove(at: index)
+                let reply: [String: Any] = ["jsonrpc": "2.0", "id": id, "error": [
+                    "code": -32000, "message": "send cancelled before typing", "data": ["kind": "cancelled"]]]
+                enqueue(CoreFrame(channel: 0, kind: .data, payload: try JSONSerialization.data(withJSONObject: reply)).encoded())
+            case .letsTheSendFinish:
+                let held = heldSends.remove(at: index)
+                try answer(held.payload, holding: false)
+            }
+            return
+        }
+        if method == "terminal.send", holding, core.holdsSends, let id = request["id"] as? Int {
+            heldSends.append((id, payload))
+            return
+        }
         core.trace.append("call:\(method):\(params["history"] ?? "")")
         var errorKind = "refused"
         let result: Any?

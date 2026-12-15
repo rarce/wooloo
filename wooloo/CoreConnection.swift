@@ -377,8 +377,12 @@ final class CoreConnection: @unchecked Sendable {
         }
     }
 
-    /// Calls `method` and returns the whole reply.
-    func callRaw(_ method: String, _ params: [String: Any] = [:], timeout: TimeInterval = 10, presentation: Bool = false) throws -> Data {
+    /// Calls `method` and returns the whole reply. With `cancelling`, a call not answered in `timeout`
+    /// is cancelled (`$/cancelRequest`, which herdr-core 0.1.21 and later honour for `terminal.send`) and
+    /// its answer is awaited `cancelling` seconds more: core replies to a cancelled send as it would
+    /// have, or with the error `cancelled` when it had not typed anything.
+    func callRaw(_ method: String, _ params: [String: Any] = [:], timeout: TimeInterval = 10, cancelling grace: TimeInterval? = nil,
+                 presentation: Bool = false) throws -> Data {
         let semaphore = DispatchSemaphore(value: 0)
         let id = try lock.withLock { () throws -> Int in
             guard !ended else { throw CoreProtocolError.closed }
@@ -394,7 +398,14 @@ final class CoreConnection: @unchecked Sendable {
             lock.withLock { waiting[id] = nil; presentationRequests.remove(id) }
             throw error
         }
-        let answered = semaphore.wait(timeout: .now() + timeout) == .success
+        var answered = semaphore.wait(timeout: .now() + timeout) == .success
+        if !answered, let grace {
+            let cancel: [String: Any] = ["jsonrpc": "2.0", "method": "$/cancelRequest", "params": ["id": id]]
+            if let payload = try? JSONSerialization.data(withJSONObject: cancel) {
+                try? send(CoreFrame(channel: 0, kind: .data, payload: payload))
+            }
+            answered = semaphore.wait(timeout: .now() + grace) == .success
+        }
         let reply = lock.withLock { () -> Data? in
             waiting[id] = nil
             presentationRequests.remove(id)
