@@ -68,6 +68,15 @@ final class CrewOptionsEditorTests: XCTestCase {
         }
         XCTAssertEqual(CrewManifestStore.reason(of: "stream did not contain valid UTF-8", root: "/work/repo"),
                        "stream did not contain valid UTF-8")
+        // The message holds the resolved path, of which the given one can be the tail (/var is /private/var).
+        let real = "/private/var/x/.herdr/wooloo-crew.toml"
+        XCTAssertEqual(CrewManifestStore.reason(of: "\(real) must not be a symlink", root: "/var/x"), "must not be a symlink")
+        XCTAssertEqual(CrewManifestStore.reason(of: "could not open \(real): Permission denied", root: "/var/x"),
+                       "could not open .herdr/wooloo-crew.toml: Permission denied")
+        let spaced = "/private/var/My Projects/x/.herdr/wooloo-crew.toml"
+        XCTAssertEqual(CrewManifestStore.reason(of: "\(spaced) must be a regular file", root: "/var/My Projects/x"), "must be a regular file")
+        XCTAssertEqual(CrewManifestStore.reason(of: "could not read \(spaced): Input/output error", root: "/var/My Projects/x"),
+                       "could not read .herdr/wooloo-crew.toml: Input/output error")
     }
 
     func testASymlinkedOptionsFileIsReportedOnce() throws {

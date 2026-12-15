@@ -215,21 +215,44 @@ enum CrewManifestStore {
 
     /// What went wrong with the options file, worded to follow its name (`.herdr/wooloo-crew.toml: …`):
     /// a message that opens with the file's path says it once, and one that names it later uses the
-    /// name and not the whole path. The path is the project's (as given, or as resolved), so a space
-    /// or any other character in it is no different.
+    /// name and not the whole path. The path in a message is the project's as resolved (`/var` is
+    /// `/private/var`), and may hold spaces, so it is found by what it must be: the project's path,
+    /// resolved first, standing where a path stands in `Directory.problem`'s messages (at the start, or
+    /// after a space), or else the absolute path that ends in the file's name.
     static func reason(of message: String, root: String) -> String {
         let name = CrewClaudeOptions.file
         var roots = [root]
         if let resolved = realpath(root, nil) {
-            roots.append(String(cString: resolved))
+            roots.insert(String(cString: resolved), at: 0)
             free(resolved)
         }
-        for base in roots {
-            let full = (base.hasSuffix("/") ? base : base + "/") + name
-            if message.hasPrefix(full + " ") { return String(message.dropFirst(full.count + 1)) }
-            if let range = message.range(of: full) { return message.replacingCharacters(in: range, with: name) }
+        func standsAlone(_ range: Range<String.Index>) -> Bool {
+            range.lowerBound == message.startIndex || message[message.index(before: range.lowerBound)] == " "
         }
-        return message
+        var path: Range<String.Index>?
+        for base in roots where path == nil {
+            let full = (base.hasSuffix("/") ? base : base + "/") + name
+            var from = message.startIndex
+            while path == nil, let range = message.range(of: full, range: from..<message.endIndex) {
+                if standsAlone(range) { path = range }
+                from = range.upperBound
+            }
+        }
+        if path == nil, let end = message.range(of: "/" + name) {
+            // The first place a path can start that holds the file: the start, or after a space, at a "/".
+            var start = message.startIndex
+            while start < end.lowerBound {
+                if message[start] == "/", standsAlone(start..<message.index(after: start)) { break }
+                guard let next = message[start...].firstIndex(of: " ").map({ message.index(after: $0) }) else { return message }
+                start = next
+            }
+            if start < end.lowerBound { path = start..<end.upperBound }
+        }
+        guard let path else { return message }
+        if path.lowerBound == message.startIndex, message[path.upperBound...].hasPrefix(" ") {
+            return String(message[message.index(after: path.upperBound)...])
+        }
+        return message.replacingCharacters(in: path, with: name)
     }
 
     // MARK: Files below the checkout
