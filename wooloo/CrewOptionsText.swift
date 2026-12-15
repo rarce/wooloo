@@ -48,12 +48,18 @@ enum CrewOptionsText {
     static func crewToolsWarning(tools: [String]?, disallowed: [String]?) -> String? {
         var missing: [String] = []
         // `--tools ""` is none; "default" is every built-in tool, these included.
-        if let tools, !tools.contains("default") { missing += crewTools.filter { !tools.contains($0) } }
-        missing += crewTools.filter { disallowed?.contains($0) == true && !missing.contains($0) }
+        if let tools = tools.map(names), !tools.contains("default") { missing += crewTools.filter { !tools.contains($0) } }
+        let blocked = disallowed.map(names) ?? []
+        missing += crewTools.filter { blocked.contains($0) && !missing.contains($0) }
         guard !missing.isEmpty else { return nil }
         let names = crewTools.filter(missing.contains).joined(separator: " and ")
         return "\(names) \(missing.count == 1 ? "is" : "are") not available with these options, which cuts a role off "
             + "from the crew’s messaging. It can still run wooloo-crew send, only if Bash is allowed."
+    }
+
+    /// The tool names of a list: Claude takes several, comma or space separated, in one argument.
+    private static func names(_ list: [String]) -> [String] {
+        list.flatMap { $0.split(whereSeparator: { $0 == "," || $0.isWhitespace }).map(String.init) }
     }
 
     /// The same for a role of the plan, from the options it is to start with.
@@ -64,8 +70,10 @@ enum CrewOptionsText {
 
     /// The first thing wrong with the options file or with the change to it, from the preview that was
     /// made (or why it could not be).
-    static func previewProblem(preview: CrewOptionsPreview?, problem: String?) -> String? {
-        problem ?? preview?.problem
+    /// `shown` is what the page already says (the options file's own problem), not said twice.
+    static func previewProblem(preview: CrewOptionsPreview?, problem: String?, shown: String? = nil) -> String? {
+        let found = problem ?? preview?.problem
+        return found == shown ? nil : found
     }
 
     /// Where a value comes from, for a role or for the crew's defaults.

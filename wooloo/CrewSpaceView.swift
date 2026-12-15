@@ -503,7 +503,8 @@ struct CrewSpaceView: View {
                     siblingNotice
                     CrewRoleOptionsPage(role: roleBinding(role), defaults: draft.defaults, crewStartMessage: draft.startMessage,
                                         modelConflict: draft.modelConflict(for: role),
-                                        siblingEditable: siblingEditable, preview: draftPreview, previewProblem: draftPreviewProblem)
+                                        siblingEditable: siblingEditable, siblingProblem: manifest.editable?.siblingProblem,
+                                        preview: draftPreview, previewProblem: draftPreviewProblem)
                         .id(role.id)
                 } else {
                     fieldTitle("Instructions")
@@ -524,7 +525,8 @@ struct CrewSpaceView: View {
                 }
             } else if showsDefaults, let binding = Binding($draft) {
                 siblingNotice
-                CrewDefaultsPage(draft: binding, siblingEditable: siblingEditable, preview: draftPreview,
+                CrewDefaultsPage(draft: binding, siblingEditable: siblingEditable,
+                                 siblingProblem: manifest.editable?.siblingProblem, preview: draftPreview,
                                  previewProblem: draftPreviewProblem)
             } else {
                 Text(draft.roles.isEmpty ? "Add a role to configure this crew." : "Select a role to view its instructions.")

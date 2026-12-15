@@ -209,22 +209,27 @@ enum CrewManifestStore {
             guard let text = String(data: data, encoding: .utf8) else { return .unreadable("stream did not contain valid UTF-8") }
             return .text(text)
         } catch {
-            return .unreadable(reason(of: error.localizedDescription))
+            return .unreadable(reason(of: error.localizedDescription, root: root))
         }
     }
 
     /// What went wrong with the options file, worded to follow its name (`.herdr/wooloo-crew.toml: …`):
     /// a message that opens with the file's path says it once, and one that names it later uses the
-    /// name and not the whole path.
-    static func reason(of message: String) -> String {
+    /// name and not the whole path. The path is the project's (as given, or as resolved), so a space
+    /// or any other character in it is no different.
+    static func reason(of message: String, root: String) -> String {
         let name = CrewClaudeOptions.file
-        guard let range = message.range(of: name) else { return message }
-        var start = range.lowerBound
-        while start > message.startIndex, !message[message.index(before: start)].isWhitespace { start = message.index(before: start) }
-        if start == message.startIndex, message[range.upperBound...].hasPrefix(" ") {
-            return String(message[message.index(after: range.upperBound)...])
+        var roots = [root]
+        if let resolved = realpath(root, nil) {
+            roots.append(String(cString: resolved))
+            free(resolved)
         }
-        return message.replacingCharacters(in: start..<range.upperBound, with: name)
+        for base in roots {
+            let full = (base.hasSuffix("/") ? base : base + "/") + name
+            if message.hasPrefix(full + " ") { return String(message.dropFirst(full.count + 1)) }
+            if let range = message.range(of: full) { return message.replacingCharacters(in: range, with: name) }
+        }
+        return message
     }
 
     // MARK: Files below the checkout

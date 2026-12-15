@@ -214,6 +214,8 @@ private struct ListOptionRow: View {
 struct CrewDefaultsPage: View {
     @Binding var draft: CrewDraft
     let siblingEditable: Bool
+    /// Why the options file cannot be edited, which the sheet says above this page.
+    var siblingProblem: String?
     let preview: CrewOptionsPreview?
     let previewProblem: String?
 
@@ -226,7 +228,7 @@ struct CrewDefaultsPage: View {
             Text("Crew defaults").font(.system(size: typography.title, weight: .semibold))
             Text("What every role starts with unless its own page says otherwise.")
                 .font(.system(size: typography.secondary)).foregroundStyle(.secondary)
-            CrewOptionsProblemView(preview: preview, problem: previewProblem)
+            CrewOptionsProblemView(preview: preview, problem: previewProblem, shown: siblingProblem)
             profiles
             CrewClaudeSettingsEditor(settings: $draft.defaults, inherited: nil, siblingEditable: siblingEditable,
                                      modelConflict: draft.modelConflict(for: nil))
@@ -303,6 +305,8 @@ struct CrewRoleOptionsPage: View {
     /// Why the model and fallback model this role gets cannot start; nil when they can.
     var modelConflict: String?
     let siblingEditable: Bool
+    /// Why the options file cannot be edited, which the sheet says above this page.
+    var siblingProblem: String?
     let preview: CrewOptionsPreview?
     let previewProblem: String?
 
@@ -317,7 +321,7 @@ struct CrewRoleOptionsPage: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            CrewOptionsProblemView(preview: preview, problem: previewProblem)
+            CrewOptionsProblemView(preview: preview, problem: previewProblem, shown: siblingProblem)
             Text("Checkout").font(.system(size: typography.heading, weight: .semibold))
             Toggle("Start in a worktree of its own", isOn: $role.worktree)
             Text("Needs a [worktrees] table in crew.toml. A running role keeps its checkout until it is restarted.")
@@ -415,12 +419,14 @@ struct CrewOptionsPreviewView: View {
 struct CrewOptionsProblemView: View {
     let preview: CrewOptionsPreview?
     let problem: String?
+    /// What the page already says of the options file; not said again.
+    var shown: String?
 
     @Environment(\.woolooTheme) private var theme
     @Environment(\.woolooTypography) private var typography
 
     var body: some View {
-        if let text = CrewOptionsText.previewProblem(preview: preview, problem: problem) {
+        if let text = CrewOptionsText.previewProblem(preview: preview, problem: problem, shown: shown) {
             Label(text, systemImage: "exclamationmark.triangle")
                 .font(.system(size: typography.secondary)).foregroundStyle(theme.errorText)
                 .textSelection(.enabled)
