@@ -209,8 +209,22 @@ enum CrewManifestStore {
             guard let text = String(data: data, encoding: .utf8) else { return .unreadable("stream did not contain valid UTF-8") }
             return .text(text)
         } catch {
-            return .unreadable(error.localizedDescription)
+            return .unreadable(reason(of: error.localizedDescription))
         }
+    }
+
+    /// What went wrong with the options file, worded to follow its name (`.herdr/wooloo-crew.toml: …`):
+    /// a message that opens with the file's path says it once, and one that names it later uses the
+    /// name and not the whole path.
+    static func reason(of message: String) -> String {
+        let name = CrewClaudeOptions.file
+        guard let range = message.range(of: name) else { return message }
+        var start = range.lowerBound
+        while start > message.startIndex, !message[message.index(before: start)].isWhitespace { start = message.index(before: start) }
+        if start == message.startIndex, message[range.upperBound...].hasPrefix(" ") {
+            return String(message[message.index(after: range.upperBound)...])
+        }
+        return message.replacingCharacters(in: start..<range.upperBound, with: name)
     }
 
     // MARK: Files below the checkout

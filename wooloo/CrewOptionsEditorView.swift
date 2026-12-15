@@ -7,21 +7,32 @@ struct CrewClaudeSettingsEditor: View {
     let inherited: CrewClaudeSettings?
     /// False when the options file cannot be edited: its options are shown and not changed.
     let siblingEditable: Bool
+    /// Why the model and fallback model this level gets cannot start, shown beside the fallback model.
+    var modelConflict: String?
 
     @Environment(\.woolooTheme) private var theme
     @Environment(\.woolooTypography) private var typography
 
     private var level: String { inherited == nil ? "crew" : "role" }
 
+    /// A field's name beside it, wide enough for the longest.
+    private func labeled<Content: View>(_ label: String, @ViewBuilder _ content: () -> Content) -> some View {
+        HStack(alignment: .firstTextBaseline) {
+            Text(label).frame(width: typography.metric(120), alignment: .leading)
+            content()
+        }
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             title("Model")
             modelRow("Model", path: \.model, inheritedValue: inherited?.model, offersCatalog: true)
-            HStack {
+            labeled("Effort") {
                 Picker("Effort", selection: $settings.effort) {
                     Text(CrewOptionsText.origin(own: false, inherited: inherited?.effort)).tag(String?.none)
                     ForEach(CrewModelCatalog.efforts, id: \.self) { Text($0).tag(String?.some($0)) }
                 }
+                .labelsHidden()
                 .frame(maxWidth: 300)
                 Spacer()
             }
@@ -29,6 +40,7 @@ struct CrewClaudeSettingsEditor: View {
             if let problem = settings.manifestOptions.problems.first {
                 warning(problem)
             }
+            if let modelConflict { warning(modelConflict) }
 
             title("Permissions and tools")
             VStack(alignment: .leading, spacing: 10) {
@@ -39,6 +51,11 @@ struct CrewClaudeSettingsEditor: View {
                               key: .disallowedTools, value: $settings.disallowedTools, inherited: inherited?.disallowedTools, level: level)
                 ListOptionRow(title: "Tools", help: "The built-in tools Claude has; set and empty means none.",
                               key: .tools, value: $settings.tools, inherited: inherited?.tools, level: level)
+                if let cutOff = CrewOptionsText.crewToolsWarning(tools: settings.tools ?? inherited?.tools,
+                                                                 disallowed: settings.disallowedTools ?? inherited?.disallowedTools) {
+                    Label(cutOff, systemImage: "exclamationmark.triangle.fill")
+                        .font(.system(size: typography.caption)).foregroundStyle(theme.warningText)
+                }
                 ListOptionRow(title: "Extra directories", help: "Absolute, or relative to the role’s checkout. A directory outside the repository is confirmed before a start.",
                               key: .addDir, value: $settings.addDir, inherited: inherited?.addDir, level: level)
                 agentRow
@@ -63,9 +80,10 @@ struct CrewClaudeSettingsEditor: View {
 
     private func modelRow(_ label: String, path: WritableKeyPath<CrewClaudeSettings, String?>, inheritedValue: String?,
                           offersCatalog: Bool) -> some View {
-        HStack {
+        labeled(label) {
             TextField(label, text: text(path),
                       prompt: Text(CrewOptionsText.origin(own: false, inherited: inheritedValue)))
+                .labelsHidden()
                 .frame(maxWidth: 300)
             if offersCatalog {
                 Menu("Choose") {
@@ -84,7 +102,7 @@ struct CrewClaudeSettingsEditor: View {
 
     private var modePicker: some View {
         VStack(alignment: .leading, spacing: 2) {
-            HStack {
+            labeled("Permission mode") {
                 Picker("Permission mode", selection: $settings.permissionMode) {
                     let fallback = inherited?.permissionMode.map(CrewOptionsText.modeTitle)
                     Text(CrewOptionsText.origin(own: false, inherited: fallback)).tag(String?.none)
@@ -92,6 +110,7 @@ struct CrewClaudeSettingsEditor: View {
                         Text(CrewOptionsText.modeTitle(mode.rawValue)).tag(String?.some(mode.rawValue))
                     }
                 }
+                .labelsHidden()
                 .frame(maxWidth: 380)
                 Spacer()
             }
@@ -99,14 +118,21 @@ struct CrewClaudeSettingsEditor: View {
                 Label("Confirmed before a start: \(reason).", systemImage: "exclamationmark.triangle.fill")
                     .font(.system(size: typography.caption)).foregroundStyle(theme.warningText)
             }
+            if let note = CrewOptionsText.modeNote(settings.permissionMode ?? inherited?.permissionMode) {
+                Label(note, systemImage: "info.circle")
+                    .font(.system(size: typography.caption)).foregroundStyle(.secondary)
+            }
         }
     }
 
     private var agentRow: some View {
         VStack(alignment: .leading, spacing: 2) {
-            TextField("Agent", text: text(\.agent),
-                      prompt: Text(CrewOptionsText.origin(own: false, inherited: inherited?.agent)))
-                .frame(maxWidth: 300)
+            labeled("Agent") {
+                TextField("Agent", text: text(\.agent),
+                          prompt: Text(CrewOptionsText.origin(own: false, inherited: inherited?.agent)))
+                    .labelsHidden()
+                    .frame(maxWidth: 300)
+            }
             if let agent = settings.agent {
                 if !CrewClaudeOptions.validAgent(agent) {
                     warning("An agent name has letters, digits and . _ : - and starts with a letter or digit.")
@@ -200,10 +226,12 @@ struct CrewDefaultsPage: View {
             Text("Crew defaults").font(.system(size: typography.title, weight: .semibold))
             Text("What every role starts with unless its own page says otherwise.")
                 .font(.system(size: typography.secondary)).foregroundStyle(.secondary)
+            CrewOptionsProblemView(preview: preview, problem: previewProblem)
             profiles
-            CrewClaudeSettingsEditor(settings: $draft.defaults, inherited: nil, siblingEditable: siblingEditable)
-            let conflicts = [("Crew defaults", draft.modelConflict(for: nil))]
-                + draft.roles.map { ($0.name, draft.modelConflict(for: $0)) }
+            CrewClaudeSettingsEditor(settings: $draft.defaults, inherited: nil, siblingEditable: siblingEditable,
+                                     modelConflict: draft.modelConflict(for: nil))
+            // The crew's own is beside its fields; each role's is told here, as it is on that role's page.
+            let conflicts = draft.roles.map { ($0.name, draft.modelConflict(for: $0)) }
             ForEach(conflicts.compactMap { place, why in why.map { "\(place): \($0)" } }, id: \.self) { text in
                 Label(text, systemImage: "exclamationmark.triangle")
                     .font(.system(size: typography.secondary)).foregroundStyle(theme.errorText)
@@ -289,6 +317,7 @@ struct CrewRoleOptionsPage: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
+            CrewOptionsProblemView(preview: preview, problem: previewProblem)
             Text("Checkout").font(.system(size: typography.heading, weight: .semibold))
             Toggle("Start in a worktree of its own", isOn: $role.worktree)
             Text("Needs a [worktrees] table in crew.toml. A running role keeps its checkout until it is restarted.")
@@ -313,11 +342,8 @@ struct CrewRoleOptionsPage: View {
                     .lineLimit(1...3)
             }
 
-            CrewClaudeSettingsEditor(settings: $role.claude, inherited: defaults, siblingEditable: siblingEditable)
-            if let modelConflict {
-                Label(modelConflict, systemImage: "exclamationmark.triangle")
-                    .font(.system(size: typography.secondary)).foregroundStyle(theme.errorText)
-            }
+            CrewClaudeSettingsEditor(settings: $role.claude, inherited: defaults, siblingEditable: siblingEditable,
+                                     modelConflict: modelConflict)
             VStack(alignment: .leading, spacing: 4) {
                 if !role.claude.siblingValues.isEmpty || !defaults.siblingValues.isEmpty {
                     Label(CrewOptionsText.ignoredByHelper, systemImage: "info.circle")
@@ -344,14 +370,10 @@ struct CrewOptionsPreviewView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             Text("What it starts with").font(.system(size: typography.heading, weight: .semibold))
-            if let problem {
-                Label(problem, systemImage: "exclamationmark.triangle")
-                    .font(.system(size: typography.secondary)).foregroundStyle(theme.errorText)
+            if problem != nil {
+                // Said at the top of the page, where the options are.
+                Text("Fix the problem at the top of this page to see it.").foregroundStyle(.secondary)
             } else if let preview {
-                if let issue = preview.problem {
-                    Label(issue, systemImage: "exclamationmark.triangle")
-                        .font(.system(size: typography.secondary)).foregroundStyle(theme.errorText)
-                }
                 ForEach(preview.roles.filter { role == nil || $0.name == role }, id: \.name) { entry in
                     VStack(alignment: .leading, spacing: 3) {
                         if role == nil { Text(entry.name).font(.system(size: typography.emphasis, weight: .semibold)) }
@@ -384,6 +406,24 @@ struct CrewOptionsPreviewView: View {
             } else {
                 Text("Preview unavailable.").foregroundStyle(.secondary)
             }
+        }
+    }
+}
+
+/// Why the options cannot be previewed or saved as they are (the options file does not read, or a
+/// change to it is refused), at the top of the page that sets them rather than at its end.
+struct CrewOptionsProblemView: View {
+    let preview: CrewOptionsPreview?
+    let problem: String?
+
+    @Environment(\.woolooTheme) private var theme
+    @Environment(\.woolooTypography) private var typography
+
+    var body: some View {
+        if let text = CrewOptionsText.previewProblem(preview: preview, problem: problem) {
+            Label(text, systemImage: "exclamationmark.triangle")
+                .font(.system(size: typography.secondary)).foregroundStyle(theme.errorText)
+                .textSelection(.enabled)
         }
     }
 }

@@ -13,6 +13,71 @@ final class CrewOptionsEditorTests: XCTestCase {
         XCTAssertEqual(CrewOptionsText.list(from: CrewOptionsText.lines(entries)), entries)
     }
 
+    func testTheCrewToolsWarningNamesWhatIsMissing() {
+        XCTAssertNil(CrewOptionsText.crewToolsWarning(tools: nil, disallowed: nil), "Nothing set: Claude has them")
+        XCTAssertNil(CrewOptionsText.crewToolsWarning(tools: ["Bash", "SendMessage", "ListAgents"], disallowed: ["WebFetch"]))
+        XCTAssertNil(CrewOptionsText.crewToolsWarning(tools: ["default"], disallowed: nil), "default is every built-in tool")
+        let none = CrewOptionsText.crewToolsWarning(tools: [], disallowed: nil)
+        XCTAssertEqual(none, "SendMessage and ListAgents are not available with these options, which cuts a role off from the "
+                       + "crew’s messaging. It can still run wooloo-crew send, only if Bash is allowed.")
+        let one = CrewOptionsText.crewToolsWarning(tools: ["Read", "SendMessage"], disallowed: nil)
+        XCTAssertTrue(one?.hasPrefix("ListAgents is not available") == true, one ?? "nil")
+        let blocked = CrewOptionsText.crewToolsWarning(tools: nil, disallowed: ["WebFetch", "SendMessage"])
+        XCTAssertTrue(blocked?.hasPrefix("SendMessage is not available") == true, blocked ?? "nil")
+        // Both ways of losing the same tool name it once.
+        let both = CrewOptionsText.crewToolsWarning(tools: ["Read"], disallowed: ["ListAgents"])
+        XCTAssertTrue(both?.hasPrefix("SendMessage and ListAgents are not available") == true, both ?? "nil")
+    }
+
+    func testThePlanWarnsFromTheOptionsARoleStartsWith() {
+        func role(_ options: [(String, [String])]) -> CrewClaudeSummary.Role {
+            CrewClaudeSummary.Role(name: "dev", options: options.map {
+                CrewClaudeSummary.Option(key: $0.0, values: $0.1, origin: "role", sensitive: nil)
+            })
+        }
+        XCTAssertNil(CrewOptionsText.crewToolsWarning(role([("permission_mode", ["default"])])))
+        XCTAssertNotNil(CrewOptionsText.crewToolsWarning(role([("tools", [])])), "An empty list is no tools")
+        XCTAssertNotNil(CrewOptionsText.crewToolsWarning(role([("tools", ["Bash"])])))
+        XCTAssertNotNil(CrewOptionsText.crewToolsWarning(role([("disallowed_tools", ["ListAgents"])])))
+    }
+
+    func testAcceptEditsSaysItAsksAboutWoolooCrew() {
+        XCTAssertNotNil(CrewOptionsText.modeNote("acceptEdits"))
+        XCTAssertNil(CrewOptionsText.modeNote("auto"))
+        XCTAssertNil(CrewOptionsText.modeNote(nil))
+    }
+
+    func testTheOptionsProblemIsTheRefusalOrTheFilesOwn() {
+        let file = CrewOptionsPreview(roles: [], problem: ".herdr/wooloo-crew.toml:3:1: unknown key")
+        XCTAssertEqual(CrewOptionsText.previewProblem(preview: file, problem: nil), file.problem)
+        XCTAssertEqual(CrewOptionsText.previewProblem(preview: file, problem: "refused"), "refused")
+        XCTAssertNil(CrewOptionsText.previewProblem(preview: CrewOptionsPreview(roles: [], problem: nil), problem: nil))
+        XCTAssertNil(CrewOptionsText.previewProblem(preview: nil, problem: nil))
+    }
+
+    func testTheOptionsFilesReasonSaysTheFileOnce() {
+        let path = "/work/repo/.herdr/wooloo-crew.toml"
+        XCTAssertEqual(CrewManifestStore.reason(of: "\(path) must not be a symlink"), "must not be a symlink")
+        XCTAssertEqual(CrewManifestStore.reason(of: "\(path) must be a regular file"), "must be a regular file")
+        XCTAssertEqual(CrewManifestStore.reason(of: "could not open \(path): Permission denied"),
+                       "could not open .herdr/wooloo-crew.toml: Permission denied")
+        // A directory above it is not the file: its own message stands.
+        XCTAssertEqual(CrewManifestStore.reason(of: "/work/repo/.herdr must not be a symlink"), "/work/repo/.herdr must not be a symlink")
+        XCTAssertEqual(CrewManifestStore.reason(of: "stream did not contain valid UTF-8"), "stream did not contain valid UTF-8")
+    }
+
+    func testASymlinkedOptionsFileIsReportedOnce() throws {
+        let root = NSTemporaryDirectory() + "wooloo-reason-\(UUID().uuidString)"
+        defer { try? FileManager.default.removeItem(atPath: root) }
+        try FileManager.default.createDirectory(atPath: root + "/.herdr", withIntermediateDirectories: true)
+        try "x = 1\n".write(toFile: root + "/elsewhere.toml", atomically: true, encoding: .utf8)
+        try FileManager.default.createSymbolicLink(atPath: root + "/.herdr/wooloo-crew.toml", withDestinationPath: root + "/elsewhere.toml")
+        guard case .unreadable(let reason) = CrewManifestStore.readSibling(root: root) else { return XCTFail("followed the link") }
+        XCTAssertEqual(reason, "must not be a symlink")
+        let shown = CrewReply.Editable.parse(.unreadable(reason), roleNames: []).problem
+        XCTAssertEqual(shown, ".herdr/wooloo-crew.toml: must not be a symlink")
+    }
+
     func testEveryModeHasAName() {
         for mode in CrewClaudeOptions.PermissionMode.allCases {
             XCTAssertNotEqual(CrewOptionsText.modeTitle(mode.rawValue), mode.rawValue.isEmpty ? "" : "\u{0}")
