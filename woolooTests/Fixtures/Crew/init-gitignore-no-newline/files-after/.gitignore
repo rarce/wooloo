@@ -1,0 +1,10 @@
+node_modules
+
+# Generated crew files
+/.herdr/status.json
+/.herdr/status.json.tmp
+/.herdr/.herdr-crew-*.tmp
+/.herdr/status.schema.json
+/.herdr/prompts/
+/.herdr/codex/
+/.worktrees/

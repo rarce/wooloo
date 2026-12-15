@@ -1357,7 +1357,7 @@ extension WorkspaceFiles {
     }
 
     /// Avoid the Apple git/xcrun shims: on a fresh Mac they prompt to install developer tools.
-    private static let localGit: String? = {
+    static let localGit: String? = {
         let paths = ["/opt/homebrew/bin/git", "/usr/local/bin/git", "/var/db/xcode_select_link/usr/bin/git",
                      "/Library/Developer/CommandLineTools/usr/bin/git", "/Applications/Xcode.app/Contents/Developer/usr/bin/git"]
             + (ProcessInfo.processInfo.environment["PATH"] ?? "").split(separator: ":")

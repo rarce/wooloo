@@ -1,0 +1,9 @@
+/.herdr/status.json
+!/.herdr/prompts
+
+# Generated crew files
+/.herdr/status.json.tmp
+/.herdr/.herdr-crew-*.tmp
+/.herdr/status.schema.json
+/.herdr/codex/
+/.worktrees/
