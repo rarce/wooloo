@@ -48,4 +48,21 @@ enum CrewOptionsText {
     static func setsSiblingOptions(_ draft: CrewDraft) -> Bool {
         !draft.defaults.siblingValues.isEmpty || draft.roles.contains { !$0.claude.siblingValues.isEmpty }
     }
+
+    /// How a role's first message is shown: what was picked, not only what the text is, so that clearing
+    /// a custom message while it is being edited does not turn it into "None".
+    enum StartMode: Hashable, Sendable { case inherit, noMessage, custom }
+
+    /// `custom` is whether the person chose Custom for this role (or it already has a message).
+    static func startMode(_ message: String?, custom: Bool) -> StartMode {
+        guard let message else { return .inherit }
+        return message.isEmpty && !custom ? .noMessage : .custom
+    }
+
+    /// Whether to start with Custom chosen: the role has a message of its own.
+    static func startsCustom(_ message: String?) -> Bool { message.map { !$0.isEmpty } ?? false }
+
+    static let previewCaption = "A new conversation is named after the role (the helper’s name, "
+        + "<role>-<id>, in a crew it started); resuming one types --resume <id> and no start message. "
+        + "The conversation id is chosen at the start."
 }

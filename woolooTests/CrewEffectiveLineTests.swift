@@ -8,6 +8,10 @@ final class CrewEffectiveLineTests: XCTestCase {
     version = 1
     start_message = "Hello."
 
+    [worktrees]
+    dir = ".worktrees"
+    base = "origin/main"
+
     [workspace]
     label = "fx"
 
@@ -34,8 +38,10 @@ final class CrewEffectiveLineTests: XCTestCase {
         return draft
     }
 
-    private func preview(_ draft: CrewDraft, sibling: CrewManifestStore.Sibling = .missing) throws -> CrewOptionsPreview {
-        try CrewOptionsPreview.make(draft, manifest: Self.base, sibling: sibling, root: root, canonical: { path in
+    private func preview(_ draft: CrewDraft, sibling: CrewManifestStore.Sibling = .missing,
+                         skillInstalled: Bool = false) throws -> CrewOptionsPreview {
+        try CrewOptionsPreview.make(draft, manifest: Self.base, sibling: sibling, root: root, skillInstalled: skillInstalled,
+                                    canonical: { path in
             CrewClaudeOptions.Resolved(path: path, complete: true)
         })
     }
@@ -118,5 +124,27 @@ final class CrewEffectiveLineTests: XCTestCase {
 
     func testADraftThatCannotBeSavedHasNoPreview() throws {
         XCTAssertThrowsError(try preview(try draft { $0.defaults.permissionMode = "bypassPermissions" }))
+    }
+
+    func testAWorktreeRoleWithTheSkillInstalledGetsTheCheckoutAndTheSeparator() throws {
+        let draft = try draft { $0.roles[1].worktree = true }
+        let without = try preview(draft)
+        XCTAssertFalse(without.roles[1].line.contains("--add-dir"), without.roles[1].line)
+        let with = try preview(draft, skillInstalled: true)
+        let rendering = try CrewManifestEditor.render(draft, over: Self.base, root: root)
+        var environment = CrewPlanner.Environment()
+        environment.skillInstalled = true
+        environment.claude = CrewClaudeOptions.make(CrewClaudeOptions.Source(), manifest: rendering.manifest,
+                                                    canonical: { CrewClaudeOptions.Resolved(path: $0, complete: true) })
+        for role in with.roles {
+            let expected = CrewLauncher.Run.launchLine(
+                conversationName: role.name, prompt: CrewPlanner.promptPath(rendering.manifest, role.name),
+                args: CrewPlanner.agentArguments(rendering.manifest, environment, role.name),
+                session: CrewOptionsPreview.sessionPlaceholder, resume: false,
+                message: rendering.manifest.startMessage(for: role.name))
+            XCTAssertEqual(role.line, expected)
+        }
+        XCTAssertTrue(with.roles[1].line.contains("--add-dir \(root) -- Hello."), with.roles[1].line)
+        XCTAssertFalse(with.roles[0].line.contains("--add-dir"), "Only a role in a worktree gets the checkout")
     }
 }

@@ -167,7 +167,23 @@ struct CrewDraft: Equatable, Sendable {
                 return "\(place): \(why)."
             }
         }
+        if let why = modelConflict(for: nil) { return "Crew defaults: \(why)" }
+        for role in roles {
+            if let why = modelConflict(for: role) { return "\(role.name): \(why)" }
+        }
         return nil
+    }
+
+    /// Why a role (or, for nil, the crew's defaults) would not start: Claude Code exits when the fallback
+    /// model is the main model ("Fallback model cannot be the same as the main model"). Both are those
+    /// the role is given, its own or the crew's, and the fallback may list several.
+    func modelConflict(for role: Role?) -> String? {
+        let model = role.flatMap { $0.claude.model } ?? defaults.model
+        let fallback = role.flatMap { $0.claude.fallbackModel } ?? defaults.fallbackModel
+        guard let model, let fallback else { return nil }
+        let main = model.trimmingCharacters(in: .whitespaces)
+        guard fallback.split(separator: ",").contains(where: { $0.trimmingCharacters(in: .whitespaces) == main }) else { return nil }
+        return "the fallback model is the same as the model (\(main)); Claude Code does not start like that. Choose another."
     }
 
     /// Reorders by drag, as the list's `onMove` hands it over.
@@ -523,7 +539,8 @@ extension CoreSessionBackend {
         return try await BlockingWork.run {
             let main = try CrewManifest.mainRootBlocking(of: root)
             let snapshot = try CrewManifestStore.read(root: main)
-            return try CrewOptionsPreview.make(draft, manifest: snapshot.text, sibling: snapshot.sibling, root: main)
+            return try CrewOptionsPreview.make(draft, manifest: snapshot.text, sibling: snapshot.sibling, root: main,
+                                               skillInstalled: CrewPlanInputs.skillInstalled(root: main, host: .live))
         }
     }
 
