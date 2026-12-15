@@ -208,7 +208,7 @@ enum CrewPlanner {
             }
         }
 
-        plan.readableNames = readableNames(plan.verdicts, state: state, environment: e)
+        plan.readableNames = readableNames(plan.verdicts, state: state, environment: e, manifest: manifest)
 
         let schema = CrewBoardSchema.generate(CrewBoardSchema.Input(manifest))
         if e.currentSchema.map({ !same($0, schema) }) ?? true {
@@ -225,7 +225,7 @@ enum CrewPlanner {
     /// recorded session that wooloo did not start), keeps every new conversation of the crew in that
     /// name too. Those that this plan replaces do not count: their old prompts go with them.
     static func readableNames(_ verdicts: [(role: String, verdict: CrewPlanVerdict)], state: CrewPlanState,
-                              environment e: Environment) -> Set<String> {
+                              environment e: Environment, manifest: CrewManifest) -> Set<String> {
         let same = CrewBoardText.same
         var replaced: [String] = []
         for (role, verdict) in verdicts {
@@ -248,7 +248,8 @@ enum CrewPlanner {
         }
         if !helperCrew {
             helperCrew = e.recorded.contains { role, record in
-                record.kind == .claude && helperStarted(record.session) && !isReplaced(role)
+                // A record of a role that is no longer in the manifest has no prompt that cites anyone.
+                manifest.sessionRole(role) != nil && record.kind == .claude && helperStarted(record.session) && !isReplaced(role)
             }
         }
         var readable: Set<String> = []
@@ -456,7 +457,11 @@ enum CrewPlanner {
     /// The conversation a terminal's Claude runs: the value of `--resume` or `--session-id`.
     static func claudeConversation(of terminal: CrewPlanTerminal) -> String? {
         guard let arguments = claudeArguments(of: terminal) else { return nil }
-        return zip(arguments, arguments.dropFirst()).first { $0.0 == "--resume" || $0.0 == "--session-id" }?.1
+        // Only its options: what follows `--` is the first message. `--fork-session` makes a resume run a
+        // new conversation, not the one it names.
+        let options = Array(arguments.prefix { $0 != "--" })
+        guard !options.contains("--fork-session") else { return nil }
+        return zip(options, options.dropFirst()).first { $0.0 == "--resume" || $0.0 == "--session-id" }?.1
     }
 
     // MARK: Preview

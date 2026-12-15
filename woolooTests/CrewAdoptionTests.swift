@@ -231,6 +231,26 @@ final class CrewAdoptionTests: XCTestCase {
         XCTAssertEqual(try preview([], root: root, environment: environment).plan.readableNames, ["fx-lead", "fx-dev"])
     }
 
+    func testARecordedSessionOfARoleOutsideTheManifestDoesNotKeepTheCrewHelperNamed() throws {
+        let root = try makeDirectory()
+        var environment = CrewPlanner.Environment()
+        environment.recorded = ["fx-gone": .init(kind: .claude, session: one)]
+        XCTAssertEqual(try preview([], root: root, environment: environment).plan.readableNames, ["fx-lead", "fx-dev"])
+    }
+
+    func testTheConversationATerminalRunsComesFromItsOptionsAlone() {
+        func conversation(_ argv: [String]) -> String? {
+            CrewPlanner.claudeConversation(of: CrewPlanTerminal(address: "t1", foreground: .init(pid: 9, name: "claude", argv: argv)))
+        }
+        XCTAssertEqual(conversation(["claude", "--resume", one, "-n", "x"]), one)
+        XCTAssertEqual(conversation(["claude", "--session-id", two, "--add-dir", "/r", "--", "go"]), two)
+        XCTAssertEqual(conversation(["node", "/x/bin/claude", "--resume", one]), one)
+        XCTAssertNil(conversation(["claude", "--add-dir", "/r", "--", "--resume", one]), "The message is not an option")
+        XCTAssertNil(conversation(["claude", "--resume", one, "--fork-session"]), "A fork runs another conversation")
+        XCTAssertNil(conversation(["zsh", "-l"]))
+        XCTAssertNil(conversation(["claude", "--model", "sonnet"]))
+    }
+
     func testAConversationThisPlanReplacesDoesNotKeepTheCrewHelperNamed() throws {
         let root = try makeDirectory()
         let crew = CrewPlanner.crewID(root: root)

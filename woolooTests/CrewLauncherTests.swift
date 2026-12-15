@@ -456,6 +456,44 @@ final class CrewLauncherTests: XCTestCase {
         XCTAssertEqual(h.sent("fx-dev").count, 0)
     }
 
+    func testAStartThatStopsOnTheWayLeavesNothingThatLooksLikeTheHelpers() throws {
+        // Cancelled when the second terminal is labelled for its agent (a), and when the first is, with both
+        // tabs made and holding the id the tab starts with (b): the next start resumes under the role's name.
+        for (label, address) in [("the second agent", "t2"), ("the first agent", "t1")] {
+            let h = try harness()
+            let cancellation = ProcessCancellation()
+            h.cancellation = cancellation
+            h.core.update {
+                $0.overrides["terminal.label"] = { params in
+                    if params["terminal"] as? String == address { cancellation.cancel() }
+                    return [:]
+                }
+            }
+            XCTAssertThrowsError(try h.start(), label) { XCTAssertTrue($0 is CancellationError) }
+            h.cancellation = nil
+            h.core.update { $0.overrides["terminal.label"] = nil }
+            let names = CrewConversationNames.read(path: h.common + "/" + CrewConversationNames.file)
+            for tab in h.terminals() { XCTAssertTrue(names.contains(try XCTUnwrap(tab.labels["crew.session"])), "\(label): \(tab.labels)") }
+            _ = try h.previewAndStart()
+            for role in ["fx-lead", "fx-dev"] {
+                let lines = h.sent(role).filter { $0.hasPrefix("claude ") }
+                XCTAssertTrue(lines.last?.contains(" -n \(role) ") == true, "\(label) \(role): \(lines)")
+            }
+        }
+    }
+
+    func testACancellationWhileANameIsBeingNotedEndsTheStart() throws {
+        let h = try harness()
+        let cancellation = ProcessCancellation()
+        h.cancellation = cancellation
+        // Another writer holds the sessions lock: noting a name waits for it, and a cancel ends the wait.
+        let held = try CrewProjectLock(commonDirectory: h.common, fileName: CrewPlanSessions.lockFile, wait: 1)
+        defer { held.release() }
+        DispatchQueue.global().asyncAfter(deadline: .now() + 0.3) { cancellation.cancel() }
+        XCTAssertThrowsError(try h.start()) { XCTAssertTrue($0 is CancellationError, "\($0)") }
+        XCTAssertEqual(h.core.callsTo("terminal.send").count, 0)
+    }
+
     func testAnUnsupportedCrewIsRefused() throws {
         let h = try harness()
         let codex = try fixtureManifest().replacingOccurrences(of: "name = \"fx-dev\"", with: "name = \"fx-dev\"\nkind = \"codex\"")
@@ -882,7 +920,8 @@ final class CrewLauncherTests: XCTestCase {
         // The lead's old prompt asks the helper's `wooloo-peer` for fx-dev, which trusts it and so finds it.
         XCTAssertTrue(try helperTrusts(h, "fx-dev"))
         XCTAssertTrue(try helperTrusts(h, "fx-lead"))
-        XCTAssertEqual(CrewConversationNames.read(path: h.common + "/" + CrewConversationNames.file), [])
+        XCTAssertFalse(CrewConversationNames.read(path: h.common + "/" + CrewConversationNames.file).contains(dev),
+                       "The dev's conversation is named as the helper names it, not noted as wooloo's")
         // Both conversations are kept beyond their terminals, the adopted one too: closing its tab resumes it.
         let sessions = CrewPlanSessions.read(path: h.common + "/" + CrewPlanSessions.file)
         XCTAssertEqual(sessions["fx-lead"]?.session, leadSession)
@@ -900,7 +939,10 @@ final class CrewLauncherTests: XCTestCase {
         let lead = try XCTUnwrap(h.labels("fx-lead")?["crew.session"])
         let dev = try XCTUnwrap(h.labels("fx-dev")?["crew.session"])
         XCTAssertTrue(h.sent("fx-lead")[0].hasPrefix("claude --session-id \(lead) -n fx-lead --"), h.sent("fx-lead")[0])
-        XCTAssertEqual(CrewConversationNames.read(path: h.common + "/" + CrewConversationNames.file), [lead, dev])
+        // The ids the tabs held before their agents are noted too (they are no conversation of the helper's).
+        let noted = CrewConversationNames.read(path: h.common + "/" + CrewConversationNames.file)
+        XCTAssertEqual(noted.count, 4)
+        XCTAssertEqual(Array(noted.suffix(2)), [lead, dev])
 
         gone(h)
         _ = try h.previewAndStart()

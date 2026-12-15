@@ -162,11 +162,16 @@ extension CrewLauncher {
         /// Space, started through `env` so that the role's `wooloo-crew` finds this core.
         private func createTerminal(in workspace: String, label: String, cwd: String) throws -> String {
             let instance = tools.hex(8)
+            // The id the tab holds until its agent starts is wooloo's own: noted before the tab has it, so
+            // that a start that stops here leaves a tab the next one resumes under the role's name. A
+            // failure to note it only means the helper's name, which the agent's own start warns of.
+            let provisional = tools.uuid()
+            _ = try note(provisional)
             let labels = [
                 "herdr.space": workspace, "herdr.tab": "\(workspace)-\(tools.hex(4))", "crew.core": instance,
                 "crew.project": crew, CoreStructure.spaceLabel: space,
                 // A crash after the run leaves enough identity for the planner to recover this role.
-                "crew.kind": "claude", "crew.session": tools.uuid(), "crew.tab": label,
+                "crew.kind": "claude", "crew.session": provisional, "crew.tab": label,
             ]
             let argv = ["/usr/bin/env", "-u", "HC_SOCKET", "CREW_HC_BIN=\(hc)", "HC_SESSION=\(session)",
                         "WOOLOO_CREW_INSTANCE=\(instance)", "CREW_HOST=herdr-core", tools.shell(), "-l"]
@@ -245,27 +250,42 @@ extension CrewLauncher {
             return words.map(CrewPlanner.shellWord).joined(separator: " ")
         }
 
-        /// The name `claude` is given for a conversation `name` is about to start. One that wooloo names
-        /// after the role is noted first, so that a later resume keeps that name; when it cannot be
-        /// noted, it is named in the helper's way, which is never wrong.
-        private func newConversationName(_ name: String, conversation: String) -> String {
-            guard readable.contains(name) else { return CrewConversationNames.name(role: name, conversation: conversation, readable: false) }
+        /// Notes that wooloo names `conversation` after its role (`CrewConversationNames`): the error that
+        /// kept it from being noted, or nil. A cancellation is not such an error: it ends the start.
+        private func note(_ conversation: String) throws -> Error? {
+            try checkCancelled()
             do {
                 try CrewConversationNames.mark(commonDirectory: commonDirectory, conversation: conversation,
                                                isCancelled: { cancellation?.isCancelled == true })
-                return CrewConversationNames.name(role: name, conversation: conversation, readable: true)
+                return nil
+            } catch is CancellationError {
+                throw CancellationError()
             } catch {
+                return error
+            }
+        }
+
+        /// The name `claude` is given for a conversation `name` is about to start. One that wooloo names
+        /// after the role is noted first, and before any label holds it, so that a start that stops on the
+        /// way never leaves a conversation of wooloo's that looks like the helper's; when it cannot be
+        /// noted, it is named in the helper's way, which is never wrong.
+        private func newConversationName(_ name: String, conversation: String) throws -> String {
+            guard readable.contains(name) else { return CrewConversationNames.name(role: name, conversation: conversation, readable: false) }
+            if let error = try note(conversation) {
                 warnings.append("could not note the name of \(name)'s conversation (\(Self.describe(error))); "
                     + "it is named \(name)-\(conversation)")
                 return CrewConversationNames.name(role: name, conversation: conversation, readable: false)
             }
+            return CrewConversationNames.name(role: name, conversation: conversation, readable: true)
         }
 
         private func startAgent(name: String, pane: String, prompt: String, args: [String], message: String?) throws {
             let conversation = tools.uuid()
+            // Named, and noted, before the label that holds it.
+            let conversationName = try newConversationName(name, conversation: conversation)
             try label(pane, ["crew.agent": name, "crew.kind": "claude", "crew.session": conversation], for: name)
-            let line = Self.launchLine(conversationName: newConversationName(name, conversation: conversation),
-                                       prompt: prompt, args: args, session: conversation, resume: false, message: message)
+            let line = Self.launchLine(conversationName: conversationName, prompt: prompt, args: args,
+                                       session: conversation, resume: false, message: message)
             switch try launch(name: name, pane: pane, line: line) {
             case .reported(false): break
             case .reported(true), .silent:
