@@ -347,10 +347,9 @@ class Scenario:
         target = self.out / f"files-{label}"
         for path in sorted(self.repo.rglob("*")):
             rel = path.relative_to(self.repo)
-            if not path.is_file() or rel.parts[0] == ".git" and rel.name not in (
-                    "herdr-crew-sessions.json", "herdr-crew-send.json"):
-                continue
-            if rel.parts[0] == ".git" and rel.parts[1:2] == ("worktrees",):
+            # Nothing under .git/ is kept: Git cannot store it, so a fixture there would be written by
+            # every run and missing from every checkout, and --check would always report it.
+            if not path.is_file() or rel.parts[0] == ".git":
                 continue
             dest = target / rel
             dest.parent.mkdir(parents=True, exist_ok=True)
