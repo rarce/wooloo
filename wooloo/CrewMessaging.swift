@@ -17,8 +17,21 @@ struct CrewMessaging {
     /// What the recipient sees around the message, so that its body cannot close the frame.
     var nonce: () -> String = { String(format: "%08x", UInt32.random(in: .min ... .max)) }
     var lockWait = CrewProjectLock.wait
-    /// More than the 60 s core waits for a person to finish typing.
-    var sendTimeout: TimeInterval = 90
+    /// How long core can take to answer a send that no person's draft holds (`terminal.send`, herdr-core
+    /// 0.1.21 to 0.1.23): its quiet pause after a person's last key, the wait for a starting agent's output to
+    /// settle (a terminal under 10 s old), the paste, its gap and Enter, and the wait for the agent to go
+    /// `working` after the text is in. A first message to a role just started takes the last three.
+    static let coreQuietPause: TimeInterval = 3
+    static let coreSettleWait: TimeInterval = 5
+    static let coreTypingTime: TimeInterval = 0.2
+    static let coreStartedWait: TimeInterval = 5
+    /// How long a send waits for core's answer: the waits above (13.2 s, all at once) and a margin. Core also
+    /// holds a send while a person has an unsent draft in the recipient (up to 60 s since their last key) and
+    /// then types after the draft, which submits it with the message; the budget is far below that hold. When
+    /// it runs out the command ends, which closes the connection, and core cancels a send that is still held
+    /// before it types anything.
+    static let draftBudget: TimeInterval = coreQuietPause + coreSettleWait + coreTypingTime + coreStartedWait + 1.8
+    var sendTimeout: TimeInterval = draftBudget
 
     struct Output: Equatable, Sendable {
         var standardOutput: String?
@@ -200,8 +213,14 @@ struct CrewMessaging {
                 var why = Self.describe(error)
                 if why.hasSuffix(".") { why.removeLast() }
                 guard link.written == written else {
-                    throw Refusal("uncertain", "Cannot confirm \(id) to \(peer.role): \(why). "
-                        + "Verify receipt before retrying through any channel.")
+                    var detail = "Cannot confirm \(id) to \(peer.role): \(why). "
+                    if case .timedOut? = error as? CoreProtocolError {
+                        // Core gives no sign of whether the message was held or already typed.
+                        detail += "A person's unsent draft in \(peer.role), or another send to it still in progress, "
+                            + "may have held it; core then cancels the send when this command ends, before typing "
+                            + "anything, unless it was already being typed. "
+                    }
+                    throw Refusal("uncertain", detail + "Verify receipt before retrying through any channel.")
                 }
                 // The request never left: core cannot act on a frame it did not get whole.
                 refusal = .rejected("\(why); nothing was sent")
