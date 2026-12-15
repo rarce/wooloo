@@ -47,7 +47,7 @@ extension CrewReply {
     /// A reply about the checkout `root`, shaped as the helper shapes it: what an operation does
     /// not say is left out.
     static func native(root: String, manifest: CrewManifest? = nil, exists: Bool? = nil, revision: String? = nil,
-                       board: CrewBoard? = nil, skill: Skill? = nil) -> CrewReply {
+                       board: CrewBoard? = nil, skill: Skill? = nil, sibling: CrewManifestStore.Sibling? = nil) -> CrewReply {
         let roles = manifest.map { manifest in
             manifest.roles.map { role in
                 let options = role.modelAndEffort
@@ -56,7 +56,7 @@ extension CrewReply {
                             model: options.model, effort: options.effort)
             }
         }
-        return CrewReply(skill: skill, board: board,
+        var reply = CrewReply(skill: skill, board: board,
                          topology: manifest.map { $0.isTree ? "Tree" : "Tabs" },
                          memory: manifest.map { $0.usesWikiMemory ? "Wiki" : "JSON" },
                          workers: manifest.map { $0.codexWorkers.map(\.name) },
@@ -64,6 +64,8 @@ extension CrewReply {
                          writer: manifest?.board.writer, version: 1, root: root,
                          crew: CrewRoot.crewID(root: root), supported: manifest?.isEditable ?? true,
                          roles: roles ?? [], steps: nil, actions: [], warnings: [])
+        if let manifest, let sibling { reply.editable = Editable(manifest: manifest, sibling: sibling) }
+        return reply
     }
 }
 
@@ -73,7 +75,8 @@ enum CrewNative {
     @available(*, noasync, message: "Blocks its thread: call it inside BlockingWork")
     static func inspect(_ directory: String) throws -> CrewReply {
         let root = try CrewManifest.mainRootBlocking(of: directory)
-        guard let text = try CrewManifestStore.read(root: root).text else {
+        let snapshot = try CrewManifestStore.read(root: root)
+        guard let text = snapshot.text else {
             return .native(root: root, exists: false)
         }
         let manifest: CrewManifest
@@ -88,8 +91,8 @@ enum CrewNative {
             }.joined(separator: "\n"))
         }
         if let problem = manifest.generatedPathProblem() { throw WorkspaceFileError.message(problem.message) }
-        return .native(root: root, manifest: manifest, exists: true,
-                       revision: CrewManifestStore.revision(of: text))
+        return .native(root: root, manifest: manifest, exists: true, revision: snapshot.revision,
+                       sibling: snapshot.sibling)
     }
 
     @available(*, noasync, message: "Blocks its thread: call it inside BlockingWork")
@@ -138,7 +141,8 @@ extension CoreSessionBackend {
                 draft, in: directory, revision: revision, session: session,
                 terminals: { try connection.call("terminal.list", [:], as: CoreListResult.self).terminals },
                 board: CrewNative.boardCheck)
-            return .native(root: saved.root, manifest: saved.manifest, exists: true, revision: saved.revision)
+            return .native(root: saved.root, manifest: saved.manifest, exists: true, revision: saved.revision,
+                           sibling: saved.sibling.map { .text($0) } ?? .missing)
         case .plan:
             let connection = try connectedCrewSession()
             let appSpace = appSpaceID(of: space)

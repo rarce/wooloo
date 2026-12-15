@@ -4,16 +4,30 @@ import Foundation
 /// revision the draft was made from, and replacing the file atomically without following
 /// symlinks. The app still saves through the helper; this is the native path it will move to.
 enum CrewManifestStore {
+    /// `.herdr/wooloo-crew.toml`, which herdr-crew does not know and so does not read.
+    enum Sibling: Equatable, Sendable {
+        case missing
+        case text(String)
+        /// A link, a file that is not a regular one, too large, or not UTF-8.
+        case unreadable(String)
+
+        var text: String? { if case .text(let text) = self { text } else { nil } }
+    }
+
     struct Snapshot: Equatable, Sendable {
         /// Nil when there is no manifest.
         let text: String?
-        /// What a save expects to find, the same value the helper reports.
-        var revision: String? { text.map(CrewManifestStore.revision) }
+        var sibling: Sibling = .missing
+        /// What a save expects to find: the helper's value for the manifest, which the options file
+        /// joins once there is one, so that a crew without it keeps the helper's revision.
+        var revision: String? { text.map { CrewManifestStore.revision(of: $0, sibling: sibling) } }
     }
 
     struct Saved: Equatable, Sendable {
         let root: String
         let text: String
+        /// The options file as saved; nil when there is none.
+        var sibling: String?
         let revision: String
         let manifest: CrewManifest
     }
@@ -23,6 +37,22 @@ enum CrewManifestStore {
 
     /// FNV-1a of the bytes, in hex: a stable short key, not a cryptographic hash.
     static func revision(of text: String) -> String { CrewRoot.shortKey(text) }
+
+    /// The revision of the manifest together with the options file beside it. Without that file it
+    /// is the helper's, so a crew that does not use it reads as it always did.
+    static func revision(of text: String, sibling: Sibling) -> String {
+        switch sibling {
+        case .missing: return revision(of: text)
+        case .text(let other): return revision(of: text + "\u{0}" + CrewClaudeOptions.file + "\u{0}" + other)
+        case .unreadable: return revision(of: text + "\u{0}" + CrewClaudeOptions.file + "\u{0}unreadable")
+        }
+    }
+
+    /// The same for the project at `root`, reading the options file now.
+    @available(*, noasync, message: "Blocks its thread: call it inside BlockingWork")
+    static func revision(of text: String, root: String) -> String {
+        revision(of: text, sibling: readSibling(root: root))
+    }
 
     /// Saves `draft` for the project holding `directory`, expecting the manifest at `revision`,
     /// nil for none. `terminals` lists those of `session` and is called under the lock, so that
@@ -57,24 +87,54 @@ enum CrewManifestStore {
         guard current.revision == revision else { throw CrewSaveError.changed }
         let rendering = try CrewManifestEditor.render(draft, over: current.text, root: root)
         if let problem = rendering.manifest.generatedPathProblem() { throw CrewSaveError.refused(problem.message) }
+        // Everything that can refuse does so before either file is written.
+        let options = try CrewClaudeOptionsEditor.render(draft, over: current.sibling, old: rendering.previous,
+                                                         new: rendering.manifest)
         if let old = rendering.previous {
             try CrewManifestTransition.check(from: old, to: rendering.manifest, terminals: try terminals(),
                                              session: session, stateDirectory: stateDirectory, board: board)
         }
         try replace(CrewManifest.file, root: root, expected: current.text, with: rendering.text)
-        return Saved(root: root, text: rendering.text, revision: Self.revision(of: rendering.text),
-                     manifest: rendering.manifest)
+        var sibling = current.sibling
+        if let options {
+            do {
+                try replace(CrewClaudeOptions.file, root: root, expected: current.sibling.text, with: options)
+                sibling = .text(options)
+            } catch {
+                // crew.toml is saved, and the options file still names the roles as they were: a start
+                // is refused until the file agrees, never run with the wrong options.
+                throw CrewSaveError.refused("Saved \(CrewManifest.file), but not \(CrewClaudeOptions.file): "
+                    + "\(error.localizedDescription) Reload, and check that file.")
+            }
+        }
+        return Saved(root: root, text: rendering.text, sibling: sibling.text,
+                     revision: Self.revision(of: rendering.text, sibling: sibling), manifest: rendering.manifest)
     }
 
     @available(*, noasync, message: "Blocks its thread: call it inside BlockingWork")
     static func read(root: String) throws -> Snapshot {
         guard let data = try readFile(CrewManifest.file, root: root, limit: maxManifestBytes) else {
-            return Snapshot(text: nil)
+            return Snapshot(text: nil, sibling: readSibling(root: root))
         }
         guard let text = String(data: data, encoding: .utf8) else {
             throw CrewSaveError.refused("\(CrewManifest.file): stream did not contain valid UTF-8")
         }
-        return Snapshot(text: text)
+        return Snapshot(text: text, sibling: readSibling(root: root))
+    }
+
+    /// The options file; a file that cannot be read is not an error here, so that the manifest can
+    /// still be seen and saved, but nothing is written to it.
+    @available(*, noasync, message: "Blocks its thread: call it inside BlockingWork")
+    static func readSibling(root: String) -> Sibling {
+        do {
+            guard let data = try readFile(CrewClaudeOptions.file, root: root, limit: CrewClaudeOptions.maxBytes) else {
+                return .missing
+            }
+            guard let text = String(data: data, encoding: .utf8) else { return .unreadable("stream did not contain valid UTF-8") }
+            return .text(text)
+        } catch {
+            return .unreadable(error.localizedDescription)
+        }
     }
 
     // MARK: Files below the checkout
