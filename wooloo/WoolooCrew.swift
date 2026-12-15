@@ -514,6 +514,18 @@ extension CoreSessionBackend {
         }
     }
 
+    /// What `draft` would start each role with, from the project's files as they are now: nil unless the
+    /// native engine is chosen, which is the only one that can save the options. Nothing is written.
+    func crewOptionsPreview(root: String, draft: CrewDraft, engine: CrewEngine = .current) async throws -> CrewOptionsPreview? {
+        guard engine == .native, draft.editsFields else { return nil }
+        try checkLocalCrewTarget()
+        return try await BlockingWork.run {
+            let main = try CrewManifest.mainRootBlocking(of: root)
+            let snapshot = try CrewManifestStore.read(root: main)
+            return try CrewOptionsPreview.make(draft, manifest: snapshot.text, sibling: snapshot.sibling, root: main)
+        }
+    }
+
     /// The Space that holds the crew's claim, if any. Reads the layout only: it never opens a transport.
     func crewOwner(of crew: String) async throws -> String? {
         try await BlockingWork.run {

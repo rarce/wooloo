@@ -342,6 +342,9 @@ private struct DestinationContentView: View {
                                                     draft: draft, revision: revision, preview: preview)
             }, focus: { address in
                 liveCrew(space) != nil && focusPane(address)
+            }, optionsPreview: { draft in
+                guard let space = liveCrew(space) else { return nil }
+                return try await space.backend.crewOptionsPreview(root: space.root, draft: draft)
             }, findOwner: { crew in
                 guard let live = liveCrew(space), let id = try? await live.backend.crewOwner(of: crew) else { return nil }
                 return CrewOwner(id: id, label: herdr.session?.spaces.first { $0.id == id }?.label ?? "another Space")
