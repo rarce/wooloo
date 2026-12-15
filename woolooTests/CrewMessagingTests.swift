@@ -343,7 +343,7 @@ final class CrewMessagingTests: XCTestCase {
 
     func testASendHeldByAPersonsDraftIsCutOffAtTheBudgetAndCoreIsLeftToCancelIt() throws {
         // Core holds a send while a person has an unsent draft (up to 60 s), then types after the draft.
-        XCTAssertEqual(CrewMessaging.draftBudget, 10)
+        XCTAssertEqual(CrewMessaging.draftBudget, 15, accuracy: 0.001)
         XCTAssertEqual(messaging.sendTimeout, CrewMessaging.draftBudget, "Not the 90 s that outlasts core's hold")
         core.heldReplies = ["terminal.send"]
         stdin = Data("hello".utf8)
@@ -371,6 +371,27 @@ final class CrewMessagingTests: XCTestCase {
         XCTAssertEqual(try record().count, 1)
         core.heldReplies = []
         assertRefused(send("hello"), "rateLimited", "don't repeat it")
+    }
+
+    func testASendCoreAnswersLateWithoutADraftIsStillSubmitted() throws {
+        // A first message to a role just started: settle (5 s), typing (0.2 s) and the wait for it to go
+        // working (5 s) come to 10.2 s, and with a person's quiet pause 13.2 s. All of it is inside the budget.
+        let slowest = CrewMessaging.coreQuietPause + CrewMessaging.coreSettleWait + CrewMessaging.coreTypingTime
+            + CrewMessaging.coreStartedWait
+        XCTAssertGreaterThan(CrewMessaging.draftBudget, slowest)
+        XCTAssertGreaterThan(CrewMessaging.draftBudget, 10.5)
+        // The same thing at a tenth of the scale: the reply comes after 0.5 s, within a 1 s budget.
+        core.heldReplies = ["terminal.send"]
+        stdin = Data("hello".utf8)
+        var messaging = messaging
+        messaging.sendTimeout = 1
+        DispatchQueue.global().asyncAfter(deadline: .now() + 0.5) { [core] in
+            let servers = core!.lock.withLock { core!.connections }
+            servers.forEach { $0.releaseReplies() }
+        }
+        let output = messaging.run(["--root", repo, "send", "fx-dev", devToken])
+        XCTAssertEqual(output.status, 0, output.standardError ?? "")
+        XCTAssertTrue(output.standardOutput?.contains(#""status":"submitted""#) == true, output.standardOutput ?? "")
     }
 
     func testAMessageThatNeverLeftIsRejectedAndReleased() throws {

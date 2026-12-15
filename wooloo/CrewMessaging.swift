@@ -17,12 +17,20 @@ struct CrewMessaging {
     /// What the recipient sees around the message, so that its body cannot close the frame.
     var nonce: () -> String = { String(format: "%08x", UInt32.random(in: .min ... .max)) }
     var lockWait = CrewProjectLock.wait
-    /// How long a send waits for core's answer. Core holds a send while a person has an unsent draft in the
-    /// recipient (up to 60 s since their last key) and then types after the draft, which submits it with the
-    /// message. Core's other waits (its 3 s quiet pause, up to 5 s for a starting agent to settle) fit in the
-    /// budget; when it runs out the command ends, which closes the connection, and core cancels a send that is
-    /// still held before it types anything (`terminal.send`, herdr-core 0.1.21 to 0.1.23).
-    static let draftBudget: TimeInterval = 10
+    /// How long core can take to answer a send that no person's draft holds (`terminal.send`, herdr-core
+    /// 0.1.21 to 0.1.23): its quiet pause after a person's last key, the wait for a starting agent's output to
+    /// settle (a terminal under 10 s old), the paste, its gap and Enter, and the wait for the agent to go
+    /// `working` after the text is in. A first message to a role just started takes the last three.
+    static let coreQuietPause: TimeInterval = 3
+    static let coreSettleWait: TimeInterval = 5
+    static let coreTypingTime: TimeInterval = 0.2
+    static let coreStartedWait: TimeInterval = 5
+    /// How long a send waits for core's answer: the waits above (13.2 s, all at once) and a margin. Core also
+    /// holds a send while a person has an unsent draft in the recipient (up to 60 s since their last key) and
+    /// then types after the draft, which submits it with the message; the budget is far below that hold. When
+    /// it runs out the command ends, which closes the connection, and core cancels a send that is still held
+    /// before it types anything.
+    static let draftBudget: TimeInterval = coreQuietPause + coreSettleWait + coreTypingTime + coreStartedWait + 1.8
     var sendTimeout: TimeInterval = draftBudget
 
     struct Output: Equatable, Sendable {
