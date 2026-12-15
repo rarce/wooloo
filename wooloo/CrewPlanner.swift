@@ -1,0 +1,452 @@
+import Foundation
+
+/// herdr-crew's plan for a host that owns its Space, ported without I/O: `hc::state_of`,
+/// `plan::plan_layout` in embedded mode (herdr-crew 0.16.1 with wooloo's patch, and the
+/// recorded conversations of 0.17.0's `up`), `validate_instances` and the preview token of
+/// `wooloo-v1`. Everything it needs comes in as values; `CrewPlanInputs` reads them.
+enum CrewPlanner {
+    struct Failure: Error, Equatable, Sendable, CustomStringConvertible {
+        let description: String
+        init(_ description: String) { self.description = description }
+    }
+
+    /// What the plan needs to know outside the terminals.
+    struct Environment: Equatable, Sendable {
+        /// Sessions whose worktree already exists.
+        var worktrees: Set<String> = []
+        /// The host resumes agents that are gone: a lost agent's tab is left as a shell.
+        var resume = true
+        /// Each session's last conversation, kept beyond its terminal (`sessions.rs`).
+        var recorded: [String: Recorded] = [:]
+        /// The user chose a new conversation for every role over resuming the recorded ones.
+        var fresh = false
+        var statusExists = false
+        /// The current content of `.herdr/status.schema.json`, when there is one.
+        var currentSchema: String?
+        /// Whether wooloo's skill is installed in the project: roles in worktrees then see it.
+        var skillInstalled = false
+        /// The Space the roles go to; `preview` sets it.
+        var place: String
+
+        init(place: String = "") { self.place = place }
+    }
+
+    struct Recorded: Equatable, Sendable {
+        let kind: CrewManifest.Kind
+        let session: String
+    }
+
+    static let unsupported = "Wooloo start requires Claude roles and JSON memory"
+    static let schemaFile = ".herdr/status.schema.json"
+    static let promptsDirectory = ".herdr/prompts"
+
+    // MARK: Terminals
+
+    /// A crew's id, stable for its main checkout (`hc::space_id`).
+    static func crewID(root: String) -> String { CrewManifestTransition.crewID(root: root) }
+
+    /// The crew a terminal belongs to: its `crew.project`, or for one made before that label, the
+    /// Space named after the project (`hc::crew_of`).
+    static func crew(of terminal: CrewPlanTerminal) -> String? {
+        if let project = terminal.label("crew.project"), !project.isEmpty { return project }
+        return terminal.label("herdr.space")
+    }
+
+    /// The live terminals of the crew `crew` that a plan reads: those of this core (an address with a
+    /// `/` belongs to another machine).
+    static func crewTerminals(_ terminals: [CrewPlanTerminal], crew: String) -> [CrewPlanTerminal] {
+        terminals.filter { terminal in
+            terminal.state == "live" && (Self.crew(of: terminal).map { CrewBoardText.same($0, crew) } ?? false)
+                && !terminal.address.contains("/")
+        }
+    }
+
+    /// A crew stays in the Space its oldest terminal lives in; a new one joins `wanted`, and without
+    /// that a Space named after the project (`hc::placement`).
+    static func placement(_ terminals: [CrewPlanTerminal], wanted: String?, project: String) -> String {
+        var oldest: (created: UInt64, space: String)?
+        for terminal in terminals {
+            guard let space = terminal.label("herdr.space"), !space.isEmpty else { continue }
+            let created = terminal.createdMs ?? .max
+            // The first of equal ages stays, as `min_by_key` keeps it.
+            if oldest == nil || created < oldest!.created { oldest = (created, space) }
+        }
+        return oldest?.space ?? wanted ?? project
+    }
+
+    /// The crew's state from its Space's terminals, those with `crew.tab` (`hc::state_of`).
+    static func state(space: String, terminals: [CrewPlanTerminal]) -> CrewPlanState {
+        var tabs: [CrewPlanState.Tab] = []
+        var panes: [CrewPlanState.Pane] = []
+        var agents: [CrewPlanState.Agent] = []
+        for terminal in terminals {
+            guard let tab = terminal.label("herdr.tab") else { continue }
+            let address = terminal.address
+            if let name = terminal.label("crew.tab"), !tabs.contains(where: { CrewBoardText.same($0.id, tab) }) {
+                tabs.append(.init(id: tab, label: name))
+            }
+            panes.append(.init(
+                id: address, tabID: tab,
+                agentSession: terminal.label("crew.session").flatMap { $0.isEmpty ? nil : $0 },
+                sessionAgent: terminal.label("crew.kind")))
+            // An agent runs while something other than the shell is in front and either the crew
+            // started it or it reports a status. Right after a core restart a kept terminal has no
+            // foreground yet: it is coming back as a shell, so it has no agent.
+            let app = terminal.statusApp
+            let crewAgent = terminal.label("crew.agent")
+            let inFront = terminal.foreground?.pid != nil && !terminal.shellInFront
+            if inFront, crewAgent != nil || app != nil {
+                agents.append(.init(kind: app.map(kind(ofApp:)) ?? terminal.label("crew.kind"), name: crewAgent,
+                                    tabID: tab, paneID: address))
+            }
+        }
+        return CrewPlanState(
+            workspace: panes.isEmpty ? nil : .init(id: space, tabs: tabs, panes: panes), agents: agents)
+    }
+
+    /// The agent kind from an OSC 7501 `app`.
+    static func kind(ofApp app: String) -> String {
+        switch app {
+        case "claude-code": "claude"
+        case "antigravity": "agy"
+        default: app
+        }
+    }
+
+    /// `validate_instances`: a start is refused while two live terminals claim the same role tab or
+    /// one tab holds two terminals.
+    static func validateInstances(_ state: CrewPlanState) throws {
+        guard let workspace = state.workspace else { return }
+        var labels: [[UInt8]] = []
+        for tab in workspace.tabs {
+            let bytes = Array(tab.label.utf8)
+            if labels.contains(bytes) { throw Failure("multiple live terminals claim the same crew role or tab") }
+            labels.append(bytes)
+        }
+        var tabsWithPane: Set<[UInt8]> = []
+        for pane in workspace.panes where !tabsWithPane.insert(Array(pane.tabID.utf8)).inserted {
+            throw Failure("multiple live terminals claim the same crew role or tab")
+        }
+    }
+
+    // MARK: Plan
+
+    /// The plan of `manifest` for `state`: `plan_layout` with the host owning the Space.
+    static func plan(_ manifest: CrewManifest, state: CrewPlanState, environment e: Environment) throws -> CrewPlan {
+        guard manifest.isEditable else { throw Failure(unsupported) }
+        let same = CrewBoardText.same
+        var plan = CrewPlan()
+        let workspace = state.workspace
+        let tabs = workspace?.tabs ?? []
+
+        let foreign = tabs.filter { !manifest.isKnownTab($0.label) && state.agent(inTab: $0.id) != nil }
+        for tab in foreign {
+            plan.steps.append(.warn(
+                "tab \"\(tab.label)\" (\(tab.id)) has a live agent that belongs to no role; no agent will be started "
+                    + "until it is renamed with its role's label: herdr tab rename \(tab.id) <role>"))
+        }
+
+        var create: [String] = []
+        var resumed: [String: String] = [:]
+        for role in manifest.roles {
+            if let agent = state.agents.first(where: { $0.name.map { same($0, role.name) } ?? false }) {
+                plan.verdicts.append((role.name, .occupied(describe(agent))))
+                warnAgentMismatch(&plan.steps, role: role, agent: agent)
+                continue
+            }
+            let sameTabs = tabs.filter { same($0.label, role.name) }
+            if !sameTabs.isEmpty {
+                if let agent = sameTabs.lazy.compactMap({ state.agent(inTab: $0.id) }).first {
+                    plan.verdicts.append((role.name, .occupied(describe(agent))))
+                    warnAgentMismatch(&plan.steps, role: role, agent: agent)
+                } else {
+                    stoppedTab(manifest, role, tabs: sameTabs, workspace: workspace, environment: e, into: &plan)
+                }
+                continue
+            }
+            if let first = foreign.first {
+                plan.verdicts.append((role.name, .leaveAlone("foreign agent in \"\(first.label)\"")))
+                continue
+            }
+            // A crew whose tabs are gone resumes each role's recorded conversation in a new tab.
+            if let recorded = e.recorded[role.name], e.resume, !e.fresh, recorded.kind == role.kind {
+                plan.verdicts.append((role.name, .resume(recorded.session)))
+                resumed[role.name] = recorded.session
+            } else {
+                plan.verdicts.append((role.name, .create))
+            }
+            create.append(role.name)
+        }
+
+        for name in create { tabSteps(manifest, e, &plan.steps, name) }
+        for name in create {
+            let pane = CrewPlanPane.ofTab(name)
+            if let session = resumed[name] {
+                resumeSteps(manifest, e, &plan.steps, name, pane: pane, session: session)
+            } else {
+                agentSteps(manifest, e, &plan.steps, name, pane: pane)
+            }
+        }
+
+        let schema = CrewBoardSchema.generate(CrewBoardSchema.Input(manifest))
+        if e.currentSchema.map({ !same($0, schema) }) ?? true {
+            plan.steps.append(.writeSchema(path: join(manifest.root, schemaFile)))
+        }
+        if !e.statusExists { plan.steps.append(.seedStatus(path: join(manifest.root, manifest.board.file))) }
+        return plan
+    }
+
+    private static func describe(_ agent: CrewPlanState.Agent) -> String {
+        agent.name.map { "agent \"\($0)\" in \(agent.paneID)" } ?? "unnamed agent in \(agent.paneID)"
+    }
+
+    private static func warnAgentMismatch(_ steps: inout [CrewPlanStep], role: CrewManifest.Role, agent: CrewPlanState.Agent) {
+        if let running = agent.kind, !CrewBoardText.same(running, role.kind.rawValue) {
+            steps.append(.warn(
+                "role \(role.name) is still running \(running); configured agent is \(role.kind.rawValue) for new "
+                    + "conversations. Its current instructions have not changed. Save its work and "
+                    + "close its tab before running up to start a new conversation with the configured "
+                    + "agent; recovery keeps the original agent and context"))
+        }
+    }
+
+    /// A role's tab that exists with no agent in it.
+    private static func stoppedTab(_ manifest: CrewManifest, _ role: CrewManifest.Role, tabs: [CrewPlanState.Tab],
+                                   workspace: CrewPlanState.Workspace?, environment e: Environment,
+                                   into plan: inout CrewPlan) {
+        let tabPanes = (workspace?.panes ?? []).filter { pane in tabs.contains { CrewBoardText.same($0.id, pane.tabID) } }
+        let sessionPane = tabPanes.first { $0.agentSession != nil }
+        // The terminal's record, else the one kept beyond it.
+        var recorded: (pane: CrewPlanState.Pane, kind: CrewManifest.Kind, session: String)?
+        if let pane = sessionPane {
+            // A recorded agent that is none of the four kinds is not a record to resume.
+            if let session = pane.agentSession, let kind = pane.sessionAgent.flatMap(CrewManifest.Kind.init(rawValue:)) {
+                recorded = (pane, kind, session)
+            }
+        } else if let pane = tabPanes.first, let record = e.recorded[role.name] {
+            recorded = (pane, record.kind, record.session)
+        }
+        if e.resume, e.fresh, let (pane, _, _) = recorded {
+            plan.verdicts.append((role.name, .new))
+            agentSteps(manifest, e, &plan.steps, role.name, pane: .existing(pane.id))
+            return
+        }
+        if e.resume, let (pane, kind, session) = recorded, kind == role.kind {
+            plan.verdicts.append((role.name, .resume(session)))
+            resumeSteps(manifest, e, &plan.steps, role.name, pane: .existing(pane.id), session: session)
+            return
+        }
+        plan.verdicts.append((role.name, .noAgent))
+        let recordedAgent = sessionPane?.sessionAgent
+        if let agent = recordedAgent, CrewManifest.Kind(rawValue: agent) == nil {
+            plan.steps.append(.warn("tab \(role.name) has no agent; its recorded \(agent) session must be recovered with that agent's own resume command"))
+            return
+        }
+        let recordedKind = recordedAgent.flatMap(CrewManifest.Kind.init(rawValue:)) ?? role.kind
+        let session = sessionPane?.agentSession
+        switch recordedKind {
+        case .codex:
+            plan.steps.append(.warn("tab \(role.name) has no agent; use `herdr-crew codex-resume <binding>` in that tab with its saved binding from `herdr-crew codex-list` (recorded session: \(session ?? "unknown"))"))
+        case .pi:
+            plan.steps.append(.warn(session.map {
+                "tab \(role.name) has no agent; restart it there with `pi --session \(shellWord($0))`"
+            } ?? "tab \(role.name) has no agent and herdr knows no session; close the tab and run `herdr-crew up` to start it again with its prompt"))
+        case .agy:
+            plan.steps.append(.warn(session.map {
+                "tab \(role.name) has no agent; restart it there with `agy --conversation \(shellWord($0))`"
+            } ?? "tab \(role.name) has no agent and herdr knows no session; close the tab and run `herdr-crew up` to start it again with its prompt"))
+        case .claude:
+            plan.steps.append(.warn(session.map {
+                "tab \(role.name) has no agent; restart it there with `claude -r \(shellWord($0)) -n \(role.name)`"
+            } ?? "tab \(role.name) has no agent and herdr knows no session; restart it there with `claude -r \(role.name)` and pick its conversation, or, if it never had one, close the tab and run `herdr-crew up`"))
+        }
+    }
+
+    /// `s` as one shell word, quoted only when it needs it, for a command the user copies.
+    static func shellWord(_ text: String) -> String {
+        let plain = Set("/._-+:".utf8)
+        if !text.isEmpty, text.utf8.allSatisfy({ ($0 >= 0x30 && $0 <= 0x39) || ($0 >= 0x41 && $0 <= 0x5A) || ($0 >= 0x61 && $0 <= 0x7A) || plain.contains($0) }) {
+            return text
+        }
+        return "'" + text.replacingOccurrences(of: "'", with: "'\\''") + "'"
+    }
+
+    private static func join(_ root: String, _ relative: String) -> String { CrewBoardPath.join(root, relative) }
+
+    private static func promptPath(_ manifest: CrewManifest, _ name: String) -> String {
+        join(manifest.root, "\(promptsDirectory)/\(name).txt")
+    }
+
+    private static func tabSteps(_ manifest: CrewManifest, _ e: Environment, _ steps: inout [CrewPlanStep], _ name: String) {
+        guard let role = manifest.sessionRole(name) else { return }
+        var cwd = manifest.root
+        if role.worktree, let worktrees = manifest.worktrees {
+            let path = join(join(manifest.root, worktrees.dir), name)
+            if !e.worktrees.contains(name) {
+                steps.append(.createWorktree(name: name, path: path, remote: worktrees.remote, branch: worktrees.branch))
+            }
+            cwd = path
+        }
+        steps.append(.createTab(workspace: e.place, label: name, cwd: cwd))
+    }
+
+    /// `AgentOptions::args`: the model options of the role, and the project's checkout when a role
+    /// in a worktree has wooloo's skill in it.
+    static func agentArguments(_ manifest: CrewManifest, _ e: Environment, _ name: String) -> [String] {
+        guard let role = manifest.sessionRole(name) else { return [] }
+        var arguments: [String] = []
+        for (flag, value) in [("--model", role.claude.model), ("--effort", role.claude.effort),
+                              ("--fallback-model", role.claude.fallbackModel)] {
+            if let value { arguments += [flag, value] }
+        }
+        if role.worktree, role.kind == .claude, e.skillInstalled { arguments += ["--add-dir", manifest.root] }
+        return arguments
+    }
+
+    private static func resumeSteps(_ manifest: CrewManifest, _ e: Environment, _ steps: inout [CrewPlanStep], _ name: String,
+                                    pane: CrewPlanPane, session: String) {
+        let path = promptPath(manifest, name)
+        steps.append(.writePrompt(name: name, path: path))
+        steps.append(.resumeAgent(args: agentArguments(manifest, e, name), name: name, pane: pane, prompt: path, session: session))
+    }
+
+    private static func agentSteps(_ manifest: CrewManifest, _ e: Environment, _ steps: inout [CrewPlanStep], _ name: String,
+                                   pane: CrewPlanPane) {
+        let path = promptPath(manifest, name)
+        steps.append(.writePrompt(name: name, path: path))
+        steps.append(.startAgent(args: agentArguments(manifest, e, name), name: name, pane: pane, prompt: path,
+                                 message: manifest.startMessage(for: name)))
+    }
+
+    // MARK: Names in use
+
+    /// A live Claude session of the core, other than `role`'s own terminal, that already carries the
+    /// name `role`: peers are found by name, so two of them make `SendMessage` ambiguous.
+    static func sessionNameWarnings(_ plan: CrewPlan, manifest: CrewManifest, terminals: [CrewPlanTerminal]) -> [String] {
+        var warnings: [String] = []
+        for (role, verdict) in plan.verdicts {
+            switch verdict {
+            case .create, .resume, .repair, .new: break
+            case .occupied, .noAgent, .leaveAlone: continue
+            }
+            for terminal in terminals where terminal.state == "live" && !terminal.address.contains("/") {
+                guard claudeName(of: terminal).map({ CrewBoardText.same($0, role) }) ?? false else { continue }
+                warnings.append(
+                    "another live Claude session in terminal \(terminal.address) is already named \"\(role)\"; "
+                        + "SendMessage finds peers by name, so messages to \(role) will not name one session alone. "
+                        + "Close it or rename it before starting \(role)")
+            }
+        }
+        return warnings
+    }
+
+    /// The `-n`/`--name` a terminal's Claude was started with.
+    static func claudeName(of terminal: CrewPlanTerminal) -> String? {
+        guard let argv = terminal.foreground?.argv, let program = argv.first else { return nil }
+        // An npm install of Claude Code runs as `node …/bin/claude`.
+        var index = 1
+        if (program as NSString).lastPathComponent == "node" {
+            guard argv.count > 1, (argv[1] as NSString).lastPathComponent == "claude" else { return nil }
+            index = 2
+        } else if (program as NSString).lastPathComponent != "claude" {
+            return nil
+        }
+        while index < argv.count {
+            let argument = argv[index]
+            if argument == "-n" || argument == "--name" { return index + 1 < argv.count ? argv[index + 1] : nil }
+            for prefix in ["--name=", "-n="] where argument.hasPrefix(prefix) { return String(argument.dropFirst(prefix.count)) }
+            index += 1
+        }
+        return nil
+    }
+
+    // MARK: Preview
+
+    /// A plan, with the token that a start must present to prove it plans the same.
+    struct Preview: Equatable, Sendable {
+        let plan: CrewPlan
+        let warnings: [String]
+        let token: String
+        let instances: [Instance]
+        /// What the reply names as steps: the worktrees to create.
+        var steps: [String] {
+            plan.steps.compactMap { if case .createWorktree = $0 { $0.text } else { nil } }
+        }
+        var actions: [(role: String, action: String)] { plan.verdicts.map { ($0.role, $0.verdict.action) } }
+
+        struct Instance: Equatable, Sendable {
+            let role: String
+            let address: String
+            let session: String?
+        }
+
+        static func == (lhs: Preview, rhs: Preview) -> Bool {
+            lhs.plan == rhs.plan && lhs.warnings == rhs.warnings && lhs.token == rhs.token && lhs.instances == rhs.instances
+        }
+    }
+
+    /// `crew`'s plan from the core's terminals: the crew's own filtered and read, the instances
+    /// validated, the plan made and the token taken. `others` are all the live terminals of the
+    /// core, for the names in use. `manifestText` is the manifest's source, whose revision the token
+    /// holds.
+    static func preview(_ manifest: CrewManifest, manifestText: String?, terminals: [CrewPlanTerminal],
+                        appSpace: String?, environment: Environment) throws -> Preview {
+        try preview(manifest, manifestText: manifestText, terminals: terminals, appSpace: appSpace) { environment }
+    }
+
+    /// The same, reading the environment (the worktrees on disk) only after the manifest is known
+    /// to be supported and the terminals are valid, in the order the helper refuses things.
+    static func preview(_ manifest: CrewManifest, manifestText: String?, terminals: [CrewPlanTerminal],
+                        appSpace: String?, environment makeEnvironment: () throws -> Environment) throws -> Preview {
+        guard manifest.isEditable else { throw Failure(unsupported) }
+        let crew = crewID(root: manifest.root)
+        let own = crewTerminals(terminals, crew: crew)
+        let space = placement(own, wanted: appSpace, project: crew)
+        let state = Self.state(space: space, terminals: own)
+        try validateInstances(state)
+        var environment = try makeEnvironment()
+        environment.place = state.workspace?.id ?? placement([], wanted: appSpace, project: crew)
+        let plan = try Self.plan(manifest, state: state, environment: environment)
+        let warnings = plan.warnings + sessionNameWarnings(plan, manifest: manifest, terminals: terminals)
+        let token = token(revision: manifestText.map(CrewManifestStore.revision(of:)), plan: plan, warnings: warnings, state: state)
+        return Preview(plan: plan, warnings: warnings, token: token, instances: instances(of: state))
+    }
+
+    /// The crew's terminals, one per role tab, in the order the tabs were found.
+    static func instances(of state: CrewPlanState) -> [Preview.Instance] {
+        guard let workspace = state.workspace else { return [] }
+        return workspace.tabs.compactMap { tab in
+            guard let pane = workspace.panes.first(where: { CrewBoardText.same($0.tabID, tab.id) }) else { return nil }
+            return Preview.Instance(role: tab.label, address: pane.id, session: pane.agentSession)
+        }
+    }
+
+    /// The token of a plan: a digest of the manifest's revision, what the plan does and says, and
+    /// which conversation each pane holds. A start whose plan hashes differently must be previewed
+    /// again.
+    static func token(revision: String?, plan: CrewPlan, warnings: [String], state: CrewPlanState) -> String {
+        var sessions = CrewJSON.Object()
+        if let panes = state.workspace?.panes {
+            var pairs: [(key: String, value: CrewJSON)] = []
+            for pane in panes { pairs.append((pane.id, pane.agentSession.map(CrewJSON.string) ?? .null)) }
+            sessions = CrewJSON.Object(pairs: pairs)
+        }
+        let actions = plan.verdicts.map { entry -> CrewJSON in
+            CrewJSON.object(CrewJSON.Object(pairs: [("role", .string(entry.role)), ("action", .string(entry.verdict.action))]))
+        }
+        let signature = CrewJSON.array([
+            revision.map(CrewJSON.string) ?? .null,
+            .array(actions),
+            .array(warnings.map(CrewJSON.string)),
+            .array(plan.actions.map { .string($0.text) }),
+            state.workspace == nil ? .null : .object(sessions),
+        ])
+        return CrewManifestStore.revision(of: signature.compact)
+    }
+
+    /// A start presents the token of the preview it was confirmed from: refused when the plan since
+    /// changed.
+    static func validate(token expected: String?, against current: String) throws {
+        if let expected, expected != current { throw Failure("The crew plan changed. Preview again before starting.") }
+    }
+}

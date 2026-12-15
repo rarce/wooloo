@@ -1,0 +1,434 @@
+import XCTest
+@testable import wooloo
+
+/// `CrewPlanner` against herdr-crew: the plans the pinned helper made for crafted terminals
+/// (woolooTests/Fixtures/Crew/plan/cases.json, `scenario_plan` of scripts/crew-fixtures.py) and for
+/// the recorded scenarios, replayed through the native planner, then what the helper does not decide
+/// (the preview token, the names in use, the conversations kept beyond a terminal, as herdr-crew
+/// 0.17.0 plans them).
+final class CrewPlannerTests: XCTestCase {
+    private static let fixtures = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+        .appendingPathComponent("Fixtures/Crew")
+
+    private var directories: [URL] = []
+
+    override func tearDown() {
+        for directory in directories { try? FileManager.default.removeItem(at: directory) }
+        directories = []
+        super.tearDown()
+    }
+
+    // MARK: Helpers
+
+    /// A real directory: the crew's id is a hash of its canonical path.
+    private func makeRoot() throws -> String {
+        let base = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("wooloo-plan-\(UUID().uuidString.prefix(8))")
+        try FileManager.default.createDirectory(at: base, withIntermediateDirectories: true)
+        directories.append(base)
+        return try XCTUnwrap(realpath(base.path, nil).map { String(cString: $0) })
+    }
+
+    private func manifests() throws -> [String: String] {
+        guard case .object(let root) = try CrewJSON.parse(Array(Data(contentsOf: Self.fixtures.appendingPathComponent("plan/cases.json")))),
+              case .object(let object)? = root["manifests"] else { throw CrewJSONError(message: "no manifests") }
+        var result: [String: String] = [:]
+        for entry in object.entries { if case .string(let text) = entry.value { result[entry.key] = text } }
+        return result
+    }
+
+    private func parse(_ text: String, root: String) throws -> CrewManifest {
+        switch CrewManifest.parse(text: text, root: root) {
+        case .success(let manifest): return manifest
+        case .failure(let errors): throw XCTSkip("manifest refused: \(errors)")
+        }
+    }
+
+    private func terminals(_ json: CrewJSON, root: String) throws -> [CrewPlanTerminal] {
+        let text = json.compact.replacingOccurrences(of: "{ROOT}", with: root)
+            .replacingOccurrences(of: "{CREW}", with: CrewPlanner.crewID(root: root))
+            .replacingOccurrences(of: "{CREW1}", with: CrewPlanner.crewID(root: root))
+        return try JSONDecoder().decode([CrewPlanTerminal].self, from: Data(text.utf8))
+    }
+
+    /// What the helper's reply says of a plan, as the reply words it.
+    private struct Words: Equatable {
+        var actions: [String]
+        var steps: [String]
+        var warnings: [String]
+        var instances: [String]
+    }
+
+    private func words(_ preview: CrewPlanner.Preview, root: String) -> Words {
+        Words(actions: preview.actions.map { "\($0.role):\($0.action)" },
+              steps: preview.steps.map { $0.replacingOccurrences(of: root, with: "{ROOT}") },
+              warnings: preview.warnings.map { $0.replacingOccurrences(of: root, with: "{ROOT}") },
+              instances: preview.instances.map { "\($0.role)@\($0.address):\($0.session ?? "-")" })
+    }
+
+    private func expected(_ reply: CrewJSON) -> Words {
+        func strings(_ key: String) -> [String] {
+            guard case .object(let object) = reply, case .array(let items)? = object[key] else { return [] }
+            return items.compactMap { if case .string(let text) = $0 { text } else { nil } }
+        }
+        var actions: [String] = [], instances: [String] = []
+        if case .object(let object) = reply {
+            if case .array(let items)? = object["actions"] {
+                for item in items {
+                    if case .object(let entry) = item, case .string(let role)? = entry["role"], case .string(let action)? = entry["action"] {
+                        actions.append("\(role):\(action)")
+                    }
+                }
+            }
+            if case .array(let items)? = object["instances"] {
+                for item in items {
+                    if case .object(let entry) = item, case .string(let role)? = entry["role"], case .string(let address)? = entry["address"] {
+                        var session = "-"
+                        if case .string(let value)? = entry["session"] { session = value }
+                        instances.append("\(role)@\(address):\(session)")
+                    }
+                }
+            }
+        }
+        return Words(actions: actions, steps: strings("steps"), warnings: strings("warnings"), instances: instances)
+    }
+
+    private func preview(_ manifest: CrewManifest, text: String, _ terminals: [CrewPlanTerminal],
+                         environment: CrewPlanner.Environment = CrewPlanner.Environment()) throws -> CrewPlanner.Preview {
+        try CrewPlanner.preview(manifest, manifestText: text, terminals: terminals, appSpace: "space-1", environment: environment)
+    }
+
+    // MARK: Against the helper
+
+    func testEveryCaseOfTheCorpusPlansAsTheHelperPlanned() throws {
+        let manifestTexts = try manifests()
+        guard case .object(let root) = try CrewJSON.parse(Array(Data(contentsOf: Self.fixtures.appendingPathComponent("plan/cases.json")))),
+              case .array(let cases)? = root["cases"] else { return XCTFail("no cases") }
+        XCTAssertGreaterThanOrEqual(cases.count, 55)
+        var planned = 0, refused = 0
+        for entry in cases {
+            guard case .object(let item) = entry, case .string(let name)? = item["name"], case .string(let key)? = item["manifest"],
+                  let text = manifestTexts[key], let terminalsJSON = item["terminals"] else { XCTFail("malformed case"); continue }
+            let directory = try makeRoot()
+            let manifest = try parse(text, root: directory)
+            var environment = CrewPlanner.Environment()
+            if case .array(let names)? = item["worktrees"] {
+                environment.worktrees = Set(names.compactMap { if case .string(let value) = $0 { value } else { nil } })
+            }
+            let live = try terminals(terminalsJSON, root: directory)
+            if case .number(.unsigned(0))? = item["exit"] {
+                guard let reply = item["reply"] else { XCTFail("\(name): no reply"); continue }
+                let result = try preview(manifest, text: text, live, environment: environment)
+                XCTAssertEqual(words(result, root: directory), expected(reply), name)
+                XCTAssertEqual(result.token.count, 16, name)
+                planned += 1
+            } else {
+                guard case .string(let message)? = item["error"] else { XCTFail("\(name): no error"); continue }
+                XCTAssertThrowsError(try preview(manifest, text: text, live, environment: environment), name) { error in
+                    XCTAssertEqual("herdr-crew: \((error as? CrewPlanner.Failure)?.description ?? "")\n", message, name)
+                }
+                refused += 1
+            }
+        }
+        XCTAssertGreaterThanOrEqual(planned, 50)
+        XCTAssertEqual(refused, 7, "Terminals that two roles claim, and manifests a start cannot run")
+    }
+
+    /// The plans recorded in the scenarios of the phase-0 fixtures, with the terminals the app gave.
+    func testRecordedPlansOfTheStartScenarios() throws {
+        let manifestTexts = try manifests()
+        let scenarios: [(String, String, String)] = [
+            ("start", "01-plan.json", "base"), ("start", "03-plan-again.json", "base"), ("start", "05-plan-lost.json", "base"),
+            ("worktree", "01-plan.json", "worktrees"), ("edit-live", "01-plan.json", "base"),
+        ]
+        for (folder, file, key) in scenarios {
+            let record = try CrewJSON.parse(Array(Data(contentsOf: Self.fixtures.appendingPathComponent("\(folder)/\(file)"))))
+            guard case .object(let object) = record, case .object(let stdin)? = object["stdin"], let live = stdin["terminals"],
+                  let reply = object["stdout"] else { return XCTFail("\(folder)/\(file): malformed") }
+            let directory = try makeRoot()
+            let text = try XCTUnwrap(manifestTexts[key])
+            let result = try preview(try parse(text, root: directory), text: text, try terminals(live, root: directory))
+            XCTAssertEqual(words(result, root: directory), expected(reply), "\(folder)/\(file)")
+        }
+    }
+
+    func testTheRecordedStartPlansDecideCreateRunningAndResume() throws {
+        func actions(_ folder: String, _ file: String) throws -> [String] {
+            let record = try CrewJSON.parse(Array(Data(contentsOf: Self.fixtures.appendingPathComponent("\(folder)/\(file)"))))
+            guard case .object(let object) = record, let reply = object["stdout"] else { return [] }
+            return expected(reply).actions
+        }
+        XCTAssertEqual(try actions("start", "01-plan.json"), ["fx-lead:create", "fx-dev:create"])
+        XCTAssertEqual(try actions("start", "03-plan-again.json"), ["fx-lead:running", "fx-dev:running"])
+        XCTAssertEqual(try actions("start", "05-plan-lost.json"), ["fx-lead:running", "fx-dev:resume"])
+    }
+
+    // MARK: Decisions the helper tables do not reach
+
+    private let lead = "11111111-1111-4111-8111-111111111111"
+    private let dev = "22222222-2222-4222-8222-222222222222"
+
+    private func terminal(_ address: String, tab: String?, role: String? = nil, kind: String? = "claude", session: String? = nil,
+                          crew: String, front: Bool = false, name: String? = nil, state: String = "live",
+                          herdrTab: String? = nil, created: UInt64 = 1) -> CrewPlanTerminal {
+        var labels = ["herdr.space": "space-1", "herdr.tab": herdrTab ?? "tab-\(address)", "crew.project": crew]
+        if let tab { labels["crew.tab"] = tab }
+        if let role { labels["crew.agent"] = role }
+        if let kind { labels["crew.kind"] = kind }
+        if let session { labels["crew.session"] = session }
+        var foreground: CrewPlanTerminal.Foreground?
+        if front { foreground = .init(pid: 9, name: "claude", argv: ["claude"] + (name.map { ["-n", $0] } ?? [])) }
+        return CrewPlanTerminal(address: address, state: state, labels: labels, pid: 1, createdMs: created, cwd: nil,
+                                foreground: foreground, statusApp: front ? "claude-code" : nil)
+    }
+
+    private func base() throws -> (root: String, crew: String, text: String, manifest: CrewManifest) {
+        let root = try makeRoot()
+        let text = try XCTUnwrap(manifests()["base"])
+        return (root, CrewPlanner.crewID(root: root), text, try parse(text, root: root))
+    }
+
+    func testAMissingTabResumesTheConversationKeptBeyondItsTerminal() throws {
+        let (_, _, text, manifest) = try base()
+        var environment = CrewPlanner.Environment()
+        environment.recorded = ["fx-lead": .init(kind: .claude, session: lead)]
+        let result = try preview(manifest, text: text, [], environment: environment)
+        XCTAssertEqual(result.actions.map { "\($0.role):\($0.action)" }, ["fx-lead:resume", "fx-dev:create"])
+        let resumed = result.plan.steps.compactMap { step -> String? in
+            if case .resumeAgent(_, let name, let pane, _, let session) = step { "\(name) \(pane.text) \(session)" } else { nil }
+        }
+        XCTAssertEqual(resumed, ["fx-lead <pane of \"fx-lead\"> \(lead)"])
+    }
+
+    func testAStartedFreshOrWithoutResumeOrOfAnotherKindDoesNotResumeWhatWasKept() throws {
+        let (_, _, text, manifest) = try base()
+        var environment = CrewPlanner.Environment()
+        environment.recorded = ["fx-lead": .init(kind: .claude, session: lead), "fx-dev": .init(kind: .codex, session: dev)]
+        environment.fresh = true
+        XCTAssertEqual(try preview(manifest, text: text, [], environment: environment).actions.map(\.action), ["create", "create"])
+        environment.fresh = false
+        environment.resume = false
+        XCTAssertEqual(try preview(manifest, text: text, [], environment: environment).actions.map(\.action), ["create", "create"])
+        environment.resume = true
+        XCTAssertEqual(try preview(manifest, text: text, [], environment: environment).actions.map(\.action), ["resume", "create"],
+                       "A conversation of another agent is not the role's")
+    }
+
+    func testAStoppedTabStartsANewConversationWhenAskedAndResumesTheRecordedOtherwise() throws {
+        let (_, crew, text, manifest) = try base()
+        let stopped = [terminal("t1", tab: "fx-lead", crew: crew, front: true, name: "fx-lead"),
+                       terminal("t2", tab: "fx-dev", crew: crew)]
+        var environment = CrewPlanner.Environment()
+        environment.recorded = ["fx-dev": .init(kind: .claude, session: dev)]
+        var result = try preview(manifest, text: text, stopped, environment: environment)
+        XCTAssertEqual(result.actions.map { "\($0.role):\($0.action)" }, ["fx-lead:running", "fx-dev:resume"])
+        XCTAssertEqual(result.plan.verdicts.last?.verdict.text, "resume (session \(dev))")
+        environment.fresh = true
+        result = try preview(manifest, text: text, stopped, environment: environment)
+        XCTAssertEqual(result.actions.map(\.action), ["running", "new"])
+        XCTAssertEqual(result.plan.verdicts.last?.verdict.text, "new conversation")
+        let starts = result.plan.steps.compactMap { step -> String? in
+            if case .startAgent(_, let name, let pane, _, _) = step { "\(name) \(pane.text)" } else { nil }
+        }
+        XCTAssertEqual(starts, ["fx-dev t2"], "The conversation starts in the tab that is there")
+    }
+
+    func testAPaneOwnRecordWinsOverTheFileAndAnUnknownAgentIsNeverResumed() throws {
+        let (_, crew, text, manifest) = try base()
+        var environment = CrewPlanner.Environment()
+        environment.recorded = ["fx-dev": .init(kind: .claude, session: "from-the-file")]
+        let own = [terminal("t1", tab: "fx-dev", kind: "claude", session: dev, crew: crew)]
+        XCTAssertEqual(try preview(manifest, text: text, own, environment: environment).plan.verdicts.last?.verdict.text,
+                       "resume (session \(dev))")
+        let unknown = [terminal("t1", tab: "fx-dev", kind: "gemini", session: dev, crew: crew)]
+        let result = try preview(manifest, text: text, unknown, environment: environment)
+        XCTAssertEqual(result.actions.map(\.action), ["create", "stopped"])
+        XCTAssertTrue(result.warnings.contains { $0.contains("its recorded gemini session") })
+    }
+
+    func testWarningsAndStepsOfWorktreesSchemaAndBoard() throws {
+        let root = try makeRoot()
+        let text = try XCTUnwrap(manifests()["worktrees"])
+        let manifest = try parse(text, root: root)
+        var environment = CrewPlanner.Environment()
+        environment.skillInstalled = true
+        environment.statusExists = true
+        let result = try preview(manifest, text: text, [], environment: environment)
+        XCTAssertEqual(result.steps, ["create the worktree of wt-dev in \(root)/.worktrees/wt-dev from origin/main"])
+        let starts = result.plan.steps.compactMap { step -> [String]? in
+            if case .startAgent(let args, let name, _, _, _) = step { [name] + args } else { nil }
+        }
+        XCTAssertEqual(starts.first, ["wt-lead"])
+        XCTAssertTrue(try XCTUnwrap(starts.last).contains("--add-dir"), "A role in a worktree sees the project's skill")
+        XCTAssertTrue(result.plan.steps.contains { if case .writeSchema = $0 { true } else { false } })
+        XCTAssertFalse(result.plan.steps.contains { if case .seedStatus = $0 { true } else { false } },
+                       "A board that exists is not seeded again")
+        environment.worktrees = ["wt-dev"]
+        XCTAssertEqual(try preview(manifest, text: text, [], environment: environment).steps, [])
+    }
+
+    func testAnUnsupportedManifestHasNoPlan() throws {
+        let root = try makeRoot()
+        let text = try XCTUnwrap(manifests()["codex"])
+        let manifest = try parse(text, root: root)
+        XCTAssertThrowsError(try preview(manifest, text: text, [])) { error in
+            XCTAssertEqual((error as? CrewPlanner.Failure)?.description, "Wooloo start requires Claude roles and JSON memory")
+        }
+    }
+
+    // MARK: Names in use
+
+    func testWarnsWhenAnotherLiveClaudeSessionAlreadyUsesTheRoleName() throws {
+        let (_, crew, text, manifest) = try base()
+        let others = [terminal("t7", tab: nil, kind: nil, crew: "", front: true, name: "fx-dev"),
+                      terminal("t8", tab: nil, kind: nil, crew: "", front: true, name: "unrelated"),
+                      terminal("t9", tab: nil, kind: nil, crew: "", front: true, name: "fx-lead", state: "exited"),
+                      terminal("host/t1", tab: nil, kind: nil, crew: "", front: true, name: "fx-dev"),
+                      terminal("t1", tab: "fx-lead", crew: crew, front: true, name: "fx-lead")]
+        let result = try preview(manifest, text: text, others)
+        XCTAssertEqual(result.actions.map { "\($0.role):\($0.action)" }, ["fx-lead:running", "fx-dev:create"])
+        XCTAssertEqual(result.warnings.count, 1)
+        XCTAssertTrue(try XCTUnwrap(result.warnings.first).hasPrefix(
+            "another live Claude session in terminal t7 is already named \"fx-dev\""), result.warnings.joined())
+        XCTAssertTrue(CrewPlanner.sessionNameWarnings(result.plan, manifest: manifest, terminals: []).isEmpty)
+    }
+
+    func testAnNpmInstalledClaudeSessionAlsoHoldsTheName() throws {
+        let (_, crew, text, manifest) = try base()
+        var npm = terminal("t7", tab: nil, kind: nil, crew: "", front: true)
+        npm.foreground = .init(pid: 9, name: "node", argv: ["node", "/usr/lib/node_modules/@anthropic-ai/claude-code/bin/claude", "-n", "fx-dev"])
+        let result = try preview(manifest, text: text, [npm, terminal("t1", tab: "fx-lead", crew: crew, front: true, name: "fx-lead")])
+        XCTAssertEqual(result.warnings.count, 1)
+        XCTAssertTrue(try XCTUnwrap(result.warnings.first).contains("terminal t7 is already named \"fx-dev\""))
+    }
+
+    func testTheNameOfAClaudeSessionComesFromItsOwnArguments() {
+        func name(_ argv: [String]?) -> String? {
+            CrewPlanner.claudeName(of: CrewPlanTerminal(address: "t", state: "live", labels: [:], pid: nil, createdMs: nil, cwd: nil,
+                                                          foreground: argv.map { .init(pid: 1, name: nil, argv: $0) }, statusApp: nil))
+        }
+        XCTAssertEqual(name(["claude", "-n", "a"]), "a")
+        XCTAssertEqual(name(["/usr/local/bin/claude", "--name", "b"]), "b")
+        XCTAssertEqual(name(["claude", "--name=c"]), "c")
+        XCTAssertEqual(name(["node", "/usr/lib/node_modules/@anthropic-ai/claude-code/bin/claude", "-n", "d"]), "d",
+                       "An npm install runs under node")
+        XCTAssertEqual(name(["/usr/bin/env", "node", "/x/bin/claude", "--name=e"]), nil, "Only node itself is looked through")
+        XCTAssertEqual(name(["node", "/x/bin/claude.js", "-n", "f"]), nil)
+        XCTAssertNil(name(["node", "/x/server.js", "-n", "g"]))
+        XCTAssertNil(name(["node"]))
+        XCTAssertNil(name(["claude", "-n"]))
+        XCTAssertNil(name(["claude"]))
+        XCTAssertNil(name(["zsh", "-n", "a"]))
+        XCTAssertNil(name(nil))
+    }
+
+    // MARK: The preview token
+
+    func testThePreviewTokenIsStableAndChangesWithWhatTheStartWouldDo() throws {
+        let (_, crew, text, manifest) = try base()
+        let running = [terminal("t1", tab: "fx-lead", role: "fx-lead", session: lead, crew: crew, front: true, name: "fx-lead")]
+        let first = try preview(manifest, text: text, running)
+        XCTAssertEqual(try preview(manifest, text: text, running).token, first.token)
+        XCTAssertNotEqual(try preview(manifest, text: text, []).token, first.token, "Another plan")
+        XCTAssertNotEqual(try preview(manifest, text: text + "\n", running).token, first.token, "Another manifest")
+        let otherSession = [terminal("t1", tab: "fx-lead", role: "fx-lead", session: dev, crew: crew, front: true, name: "fx-lead")]
+        XCTAssertNotEqual(try preview(manifest, text: text, otherSession).token, first.token, "Another conversation in the pane")
+        var seeded = CrewPlanner.Environment()
+        seeded.statusExists = true
+        XCTAssertNotEqual(try preview(manifest, text: text, running, environment: seeded).token, first.token,
+                          "A board seeded since changes the steps")
+        let moved = [terminal("t5", tab: "fx-lead", role: "fx-lead", session: lead, crew: crew, front: true, name: "fx-lead")]
+        XCTAssertNotEqual(try preview(manifest, text: text, moved).token, first.token, "Another pane")
+    }
+
+    func testAStartPresentingAStaleTokenIsRefused() throws {
+        XCTAssertNoThrow(try CrewPlanner.validate(token: "0123456789abcdef", against: "0123456789abcdef"))
+        XCTAssertNoThrow(try CrewPlanner.validate(token: nil, against: "0123456789abcdef"), "A start without a preview plans for itself")
+        XCTAssertThrowsError(try CrewPlanner.validate(token: "0123456789abcdef", against: "fedcba9876543210")) { error in
+            XCTAssertEqual((error as? CrewPlanner.Failure)?.description, "The crew plan changed. Preview again before starting.")
+        }
+    }
+
+    func testTheTokenIgnoresTheTerminalsOfOtherCrewsUnlessTheyTakeARoleName() throws {
+        let (_, crew, text, manifest) = try base()
+        let mine = [terminal("t1", tab: "fx-lead", role: "fx-lead", session: lead, crew: crew, front: true, name: "fx-lead")]
+        let other = terminal("t2", tab: "fx-dev", role: "fx-dev", session: dev, crew: "crew-0000000000000000", front: true, name: "elsewhere")
+        XCTAssertEqual(try preview(manifest, text: text, mine + [other]).token, try preview(manifest, text: text, mine).token)
+        let taking = terminal("t2", tab: "fx-dev", role: "fx-dev", session: dev, crew: "crew-0000000000000000", front: true, name: "fx-dev")
+        XCTAssertNotEqual(try preview(manifest, text: text, mine + [taking]).token, try preview(manifest, text: text, mine).token,
+                          "The warning that another session has the name is part of the plan")
+    }
+
+    // MARK: Instances
+
+    func testTwoTerminalsOfARoleOrOfATabRefuseThePlan() {
+        func state(_ tabs: [(String, String)], panes: [(String, String)]) -> CrewPlanState {
+            CrewPlanState(workspace: .init(id: "s", tabs: tabs.map { .init(id: $0.0, label: $0.1) },
+                                           panes: panes.map { .init(id: $0.0, tabID: $0.1, agentSession: nil, sessionAgent: nil) }),
+                          agents: [])
+        }
+        XCTAssertNoThrow(try CrewPlanner.validateInstances(state([("a", "r1"), ("b", "r2")], panes: [("p1", "a"), ("p2", "b")])))
+        XCTAssertNoThrow(try CrewPlanner.validateInstances(CrewPlanState(workspace: nil, agents: [])))
+        XCTAssertThrowsError(try CrewPlanner.validateInstances(state([("a", "r1"), ("b", "r1")], panes: [])))
+        XCTAssertThrowsError(try CrewPlanner.validateInstances(state([("a", "r1")], panes: [("p1", "a"), ("p2", "a")])))
+        XCTAssertNoThrow(try CrewPlanner.validateInstances(state([("a", "r1"), ("b", "R1")], panes: [])), "Roles compare byte by byte")
+    }
+
+    // MARK: Terminals as the core lists them
+
+    func testTerminalsAreReadLeniently() throws {
+        let json = """
+        {"terminals": [
+          {"address": "t1", "state": "live", "pid": 10, "created_ms": 5, "cwd": "/x",
+           "labels": {"crew.tab": "a", "n": 3, "m": null}, "foreground": {"pid": 11, "name": "claude", "argv": ["claude", 4]},
+           "status": {"app": "claude-code", "state": "idle"}, "future": [1, 2]},
+          {"state": "live"},
+          {"address": 5},
+          {"address": "t2", "labels": "none", "pid": "x", "foreground": null, "status": null}
+        ]}
+        """
+        let list = try JSONDecoder().decode(CrewPlanTerminal.List.self, from: Data(json.utf8))
+        XCTAssertEqual(list.terminals.map(\.address), ["t1", "t2"], "A record without an address is not a terminal")
+        let first = list.terminals[0]
+        XCTAssertEqual(first.labels, ["crew.tab": "a"], "Only text labels are read")
+        XCTAssertEqual(first.pid, 10)
+        XCTAssertEqual(first.statusApp, "claude-code")
+        XCTAssertFalse(first.shellInFront)
+        let second = list.terminals[1]
+        XCTAssertTrue(second.labels.isEmpty)
+        XCTAssertNil(second.pid)
+        XCTAssertNil(second.foreground)
+        var shell = first
+        shell.foreground = .init(pid: 10, name: "zsh", argv: ["zsh"])
+        XCTAssertTrue(shell.shellInFront, "The shell is in front when its own process is")
+    }
+
+    func testPlacementKeepsACrewInTheSpaceOfItsOldestTerminal() throws {
+        let crew = "crew-x"
+        let young = terminal("t1", tab: "a", crew: crew, created: 9)
+        var old = terminal("t2", tab: "b", crew: crew, created: 3)
+        old.labels["herdr.space"] = "space-9"
+        XCTAssertEqual(CrewPlanner.placement([young, old], wanted: "w", project: crew), "space-9")
+        XCTAssertEqual(CrewPlanner.placement([], wanted: "w", project: crew), "w")
+        XCTAssertEqual(CrewPlanner.placement([], wanted: nil, project: crew), crew)
+        XCTAssertEqual(CrewPlanner.placement([young, terminal("t3", tab: "b", crew: crew, created: 9)], wanted: nil, project: crew), "space-1")
+    }
+
+    func testTheCrewOfATerminalCamesFromItsProjectLabelOrItsLegacySpaceLabel() {
+        func crew(_ labels: [String: String]) -> String? {
+            CrewPlanner.crew(of: CrewPlanTerminal(address: "t", state: "live", labels: labels, pid: nil, createdMs: nil, cwd: nil,
+                                                    foreground: nil, statusApp: nil))
+        }
+        XCTAssertEqual(crew(["crew.project": "crew-a"]), "crew-a")
+        XCTAssertEqual(crew(["herdr.space": "crew-b"]), "crew-b")
+        XCTAssertEqual(crew(["crew.project": "crew-a", "herdr.space": "crew-b"]), "crew-a")
+        XCTAssertNil(crew(["crew.project": ""]))
+        XCTAssertNil(crew([:]))
+    }
+
+    func testShellWordsAreQuotedOnlyWhenTheyNeedIt() {
+        XCTAssertEqual(CrewPlanner.shellWord("abc-1_2.3/x:y+z"), "abc-1_2.3/x:y+z")
+        XCTAssertEqual(CrewPlanner.shellWord("it's"), "'it'\\''s'")
+        XCTAssertEqual(CrewPlanner.shellWord("a b"), "'a b'")
+        XCTAssertEqual(CrewPlanner.shellWord(""), "''")
+    }
+}
