@@ -1,0 +1,355 @@
+import XCTest
+@testable import wooloo
+
+/// The native Crew engine behind `CoreSessionBackend.crew`: files of a real project, a fake core,
+/// and a fake plan and start. No helper is installed, so anything that ran it would fail.
+final class CrewNativeTests: XCTestCase {
+    private static let fixtures = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+        .appendingPathComponent("Fixtures/Crew")
+
+    private var sandbox: WorkspaceGitSandbox!
+    private var repo: String { sandbox.path("repo") }
+    private var manifestPath: String { repo + "/.herdr/crew.toml" }
+    private var boardPath: String { repo + "/.herdr/status.json" }
+    private var helper: URL { URL(fileURLWithPath: sandbox.path("Helpers/herdr-crew")) }
+    private var runtime: URL { URL(fileURLWithPath: sandbox.path("runtime")) }
+    private var core: FakeCore!
+    private var backend: CoreSessionBackend!
+    private var savedState: String?
+
+    private static let board = """
+    {"$schema": "status.schema.json", "version": 1, "updatedAt": "2026-12-14T10:00:00Z", "updatedBy": "fx-lead",
+     "sessions": [{"role": "fx-dev", "state": "working", "now": "Implement the parser", "next": ["Tests"],
+                   "updatedAt": "2026-12-14T10:00:00Z"}],
+     "owner": {"urgent": ["Choose the base branch"], "beforeMain": [], "optional": []}, "recent": []}
+    """
+
+    private var shell: CoreTerminal { CoreTerminal(address: "t9", cwd: "/private/tmp", labels: [:]) }
+
+    override func setUpWithError() throws {
+        sandbox = try WorkspaceGitSandbox()
+        try sandbox.sh("""
+        git init -q -b main repo
+        cd repo
+        git -c user.name=t -c user.email=t@example.invalid commit -q --allow-empty -m init
+        mkdir .herdr
+        """)
+        try write(try baseManifest(), to: manifestPath)
+        // A save looks for other sessions' terminals here, not among the user's own.
+        savedState = ProcessInfo.processInfo.environment["XDG_STATE_HOME"]
+        setenv("XDG_STATE_HOME", sandbox.path("state"), 1)
+        try FileManager.default.createDirectory(atPath: sandbox.path("state/herdr-core"), withIntermediateDirectories: true)
+        core = FakeCore()
+        core.terminals = [shell]
+        // With a terminal of its own, as a Space without one is dropped on reconciliation.
+        let layout = CoreStructure(spaces: [.init(id: "s1", name: "api", folder: nil,
+                                                  tabs: [.init(id: "a", name: nil, root: .terminal("t9"))])])
+        core.documents["wooloo"] = (layout.encoded(over: nil), 1)
+        backend = CoreSessionBackend(target: .local(hc: "/selected/hc", session: "second"),
+                                     layoutStore: { .wooloo }, makeTransport: { [core] _ in core!.connect() })
+    }
+
+    override func tearDown() {
+        backend.disconnect()
+        if let savedState { setenv("XDG_STATE_HOME", savedState, 1) } else { unsetenv("XDG_STATE_HOME") }
+        sandbox.tearDown()
+    }
+
+    // MARK: The setting
+
+    func testTheEngineIsTheHelperUnlessSettingsSayOtherwise() throws {
+        let name = "wooloo-crew-engine-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: name))
+        defer { defaults.removePersistentDomain(forName: name) }
+        XCTAssertEqual(CrewEngine.current(in: defaults), .helper)
+        defaults.set("native", forKey: CrewEngine.settingKey)
+        XCTAssertEqual(CrewEngine.current(in: defaults), .native)
+        defaults.set("from a later version", forKey: CrewEngine.settingKey)
+        XCTAssertEqual(CrewEngine.current(in: defaults), .helper)
+    }
+
+    func testTheHelperEngineStillRunsTheHelper() async {
+        do {
+            _ = try await backend.crew(.inspect, root: repo, space: "s1", helper: helper, runtimeRoot: runtime,
+                                       engine: .helper, runs: unexpected())
+            XCTFail("There is no helper to run")
+        } catch {}
+    }
+
+    // MARK: Inspecting
+
+    func testInspectingAnswersAsTheHelperDid() async throws {
+        let reply = try await native(.inspect)
+        let recorded = try recorded("inspect/01-inspect.json")
+        XCTAssertEqual(shape(reply), shape(recorded))
+        XCTAssertEqual(reply.root, repo)
+        XCTAssertEqual(reply.crew, CrewRoot.crewID(root: repo))
+        XCTAssertEqual(reply.revision, CrewManifestStore.revision(of: try baseManifest()))
+        XCTAssertNil(reply.readOnlyReason)
+    }
+
+    func testAProjectWithoutAManifestCanBeSetUp() async throws {
+        try FileManager.default.removeItem(atPath: manifestPath)
+        let reply = try await native(.inspect)
+        XCTAssertEqual(shape(reply), shape(try recorded("new/01-inspect.json")))
+        XCTAssertEqual(CrewDraft(reply: reply).roles.map(\.name), ["lead"])
+    }
+
+    func testALinkedWorktreeShowsTheMainCheckoutsCrew() async throws {
+        try sandbox.sh("git -C repo worktree add -q --detach ../linked")
+        let reply = try await native(.inspect, in: sandbox.path("linked"))
+        XCTAssertEqual(reply.root, repo)
+        XCTAssertEqual(reply.roles.map(\.name), ["fx-lead", "fx-dev"])
+    }
+
+    func testAnInvalidManifestSaysWhere() async throws {
+        try write(try baseManifest() + "\n[surprise]\n", to: manifestPath)
+        await assertRefused("herdr-crew: \(manifestPath):") { try await self.native(.inspect) }
+    }
+
+    // MARK: The board
+
+    func testTheBoardIsReadNatively() async throws {
+        var board = try await native(.board).board
+        XCTAssertEqual(board?.state, .missing)
+        XCTAssertEqual(board?.writer, "fx-lead")
+        try write(Self.board, to: boardPath)
+        board = try await native(.board).board
+        XCTAssertEqual(board?.state, .ready)
+        XCTAssertEqual(board?.content?.sessions.map(\.role), ["fx-dev"])
+        XCTAssertEqual(board?.content?.owner.urgent, ["Choose the base branch"])
+        try FileManager.default.removeItem(atPath: manifestPath)
+        board = try await native(.board).board
+        XCTAssertEqual(board?.state, .noManifest)
+    }
+
+    // MARK: Saving
+
+    func testSavingWritesTheManifestAndRepliesAsInspectingDoes() async throws {
+        _ = try backend.connection()
+        let before = try await native(.inspect)
+        var draft = CrewDraft(reply: before)
+        draft.roles[1].prompt = "You are {{NAME}}, the developer."
+        let saved = try await native(.save, draft: draft, revision: before.revision)
+        XCTAssertEqual(saved.roles.map(\.prompt).last, "You are {{NAME}}, the developer.")
+        XCTAssertNotEqual(saved.revision, before.revision)
+        let after = try await native(.inspect)
+        XCTAssertEqual(saved.revision, after.revision)
+        XCTAssertEqual(shape(saved), shape(after))
+        let stale = draft
+        await assertRefused("The manifest changed. Reload before saving.") {
+            try await self.native(.save, draft: stale, revision: before.revision)
+        }
+    }
+
+    func testSavingChecksTheSessionsTerminalsAndTheBoard() async throws {
+        core.terminals = [shell, CoreTerminal(address: "t1", cwd: repo, labels: [
+            "crew.project": CrewRoot.crewID(root: repo), "crew.tab": "fx-dev"])]
+        _ = try backend.connection()
+        let before = try await native(.inspect)
+        var changed = CrewDraft(reply: before)
+        changed.roles[1].prompt = "Something else."
+        let prompt = changed
+        await assertRefused("Close the terminal for fx-dev in session second") {
+            try await self.native(.save, draft: prompt, revision: before.revision)
+        }
+        core.terminals = [shell]
+        try write(Self.board, to: boardPath)
+        var smaller = CrewDraft(reply: before)
+        smaller.roles.remove(at: 1)
+        let removed = smaller
+        await assertRefused("The current board would be invalid: ") {
+            try await self.native(.save, draft: removed, revision: before.revision)
+        }
+        XCTAssertEqual(try String(contentsOfFile: manifestPath, encoding: .utf8), try baseManifest())
+    }
+
+    // MARK: The skill
+
+    func testTheSkillIsReviewedThenInstalledAndAReplacedCopyIsKept() async throws {
+        let directory = repo + "/.claude/skills/wooloo-crew"
+        var skill = try await native(.skill).skill
+        XCTAssertNil(skill?.existing)
+        XCTAssertEqual(skill?.revision, "missing")
+        XCTAssertEqual(skill?.template, CrewNativeSkill.template)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: directory), "A review writes nothing")
+        for command in ["wooloo-crew", "wooloo-peer ROLE", "wooloo-send ROLE TOKEN"] {
+            XCTAssertTrue(CrewNativeSkill.template.contains(command), command)
+        }
+
+        skill = try await native(.installSkill, revision: "missing").skill
+        XCTAssertEqual(skill?.existing, CrewNativeSkill.template)
+        XCTAssertEqual(try String(contentsOfFile: directory + "/SKILL.md", encoding: .utf8), CrewNativeSkill.template)
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: directory), ["SKILL.md"])
+
+        try write("the project's own", to: directory + "/SKILL.md")
+        await assertRefused("The skill changed.") { try await self.native(.installSkill, revision: skill?.revision) }
+        let reviewed = try await native(.skill).skill
+        XCTAssertEqual(reviewed?.existing, "the project's own")
+        _ = try await native(.installSkill, revision: reviewed?.revision)
+        XCTAssertEqual(try String(contentsOfFile: directory + "/SKILL.md", encoding: .utf8), CrewNativeSkill.template)
+        let kept = try FileManager.default.contentsOfDirectory(atPath: directory).filter { $0 != "SKILL.md" }
+        XCTAssertEqual(kept.count, 1)
+        XCTAssertEqual(try kept.map { try String(contentsOfFile: directory + "/" + $0, encoding: .utf8) },
+                       ["the project's own"])
+    }
+
+    func testASymlinkedSkillIsNeitherReadNorReplaced() async throws {
+        let elsewhere = sandbox.path("elsewhere")
+        try FileManager.default.createDirectory(atPath: elsewhere, withIntermediateDirectories: true)
+        try FileManager.default.createSymbolicLink(atPath: repo + "/.claude", withDestinationPath: elsewhere)
+        for operation in [CrewOperation.skill, .installSkill] {
+            do {
+                _ = try await native(operation, revision: "missing")
+                XCTFail("\(operation) followed a symlink")
+            } catch {}
+        }
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: elsewhere), [])
+    }
+
+    // MARK: Planning and starting
+
+    func testPlanningAsksForTheMainCheckoutsPlan() async throws {
+        _ = try backend.connection()
+        try sandbox.sh("git -C repo worktree add -q --detach ../linked")
+        var runs = unexpected()
+        let asked = Asked()
+        runs.plan = { root, space, appSpace, _ in
+            asked.note([root, space, appSpace ?? "none"])
+            return .native(root: root, revision: "planned")
+        }
+        let reply = try await native(.plan, in: sandbox.path("linked"), runs: runs)
+        XCTAssertEqual(reply.revision, "planned")
+        XCTAssertEqual(asked.values, [[repo, "s1", "none"]])
+    }
+
+    func testStartingClaimsTheCrewAndGivesTheLauncherTheSelectedConnection() async throws {
+        _ = try backend.connection()
+        var runs = unexpected()
+        let asked = Asked()
+        runs.start = { run, _, _ in
+            asked.note([run.root, run.space, run.appSpace ?? "none", run.preview ?? "", run.revision ?? "",
+                        run.hc, run.session, run.crewCLI.path, run.runtimeRoot.path])
+            return .native(root: run.root)
+        }
+        _ = try await native(.start, revision: "r1", preview: "p1", runs: runs)
+        XCTAssertEqual(asked.values, [[repo, "s1", "none", "p1", "r1", "/selected/hc", "second",
+                                       sandbox.path("Helpers/wooloo-crew"), runtime.path]])
+        let owner = try await backend.crewOwner(of: CrewRoot.crewID(root: repo))
+        XCTAssertEqual(owner, "s1")
+    }
+
+    func testAFailedStartKeepsTheClaimAndACancelledOneMakesNone() async throws {
+        _ = try backend.connection()
+        let cancelled = ProcessCancellation()
+        cancelled.cancel()
+        do {
+            _ = try await native(.start, cancellation: cancelled)
+            XCTFail("A cancelled start does not run")
+        } catch { XCTAssertTrue(error is CancellationError) }
+        var owner = try await backend.crewOwner(of: CrewRoot.crewID(root: repo))
+        XCTAssertNil(owner)
+
+        var runs = unexpected()
+        runs.start = { _, _, _ in throw WorkspaceFileError.message("Could not start fx-dev. Up now: fx-lead.") }
+        let failing = runs
+        await assertRefused("Could not start fx-dev. Up now: fx-lead.") {
+            try await self.native(.start, runs: failing)
+        }
+        owner = try await backend.crewOwner(of: CrewRoot.crewID(root: repo))
+        XCTAssertEqual(owner, "s1", "Starting again recovers the roles")
+    }
+
+    func testACrewWoolooCannotStartIsNotClaimed() async throws {
+        _ = try backend.connection()
+        try write(try baseManifest().replacingOccurrences(of: "name = \"fx-dev\"",
+                                                          with: "name = \"fx-dev\"\nkind = \"codex\""), to: manifestPath)
+        await assertRefused("Crew requires Claude roles") { try await self.native(.start) }
+        let owner = try await backend.crewOwner(of: CrewRoot.crewID(root: repo))
+        XCTAssertNil(owner)
+    }
+
+    func testPlanningNeedsAConnection() async {
+        await assertRefused("Connect") { try await self.native(.plan) }
+    }
+
+    // MARK: Words
+
+    func testAPlanThatStartsANewConversationSaysSo() {
+        let actions = [CrewReply.Action(role: "lead", action: "new")]
+        XCTAssertEqual(CrewPlanWords.effect("new"), .start)
+        XCTAssertEqual(CrewPlanWords.verb("new"), "Starts a new conversation in its idle terminal")
+        XCTAssertEqual(CrewPlanWords.summary(actions, roles: ["lead"]), "Will start a new conversation for lead.")
+        XCTAssertEqual(CrewPlanWords.startTitle(actions, roles: ["lead"]), "Start 1 Role")
+        XCTAssertEqual(CrewPlanWords.result(actions, roles: ["lead"]), "Crew started: 1 started.")
+    }
+
+    // MARK: Support
+
+    private final class Asked: @unchecked Sendable {
+        private let lock = NSLock()
+        private var noted: [[String]] = []
+        var values: [[String]] { lock.withLock { noted } }
+        func note(_ value: [String]) { lock.withLock { noted.append(value) } }
+    }
+
+    private func unexpected() -> CrewNativeRuns {
+        CrewNativeRuns(plan: { _, _, _, _ in
+            XCTFail("No plan was asked for")
+            throw CoreProtocolError.closed
+        }, start: { _, _, _ in
+            XCTFail("Nothing was to start")
+            throw CoreProtocolError.closed
+        })
+    }
+
+    private func native(_ operation: CrewOperation, in directory: String? = nil, draft: CrewDraft? = nil,
+                        revision: String? = nil, preview: String? = nil, cancellation: ProcessCancellation? = nil,
+                        runs: CrewNativeRuns? = nil) async throws -> CrewReply {
+        try await backend.crew(operation, root: directory ?? repo, space: "s1", helper: helper, draft: draft,
+                               revision: revision, preview: preview, runtimeRoot: runtime,
+                               cancellation: cancellation, engine: .native, runs: runs ?? unexpected())
+    }
+
+    private func assertRefused(_ message: String, file: StaticString = #filePath, line: UInt = #line,
+                               _ work: () async throws -> CrewReply) async {
+        do {
+            _ = try await work()
+            XCTFail("Not refused: \(message)", file: file, line: line)
+        } catch {
+            XCTAssertTrue(error.localizedDescription.contains(message), error.localizedDescription,
+                          file: file, line: line)
+        }
+    }
+
+    private func baseManifest() throws -> String {
+        try String(contentsOf: Self.fixtures.appendingPathComponent("manifests/base.toml"), encoding: .utf8)
+    }
+
+    private func write(_ text: String, to path: String) throws {
+        try text.write(toFile: path, atomically: true, encoding: .utf8)
+    }
+
+    /// The helper's recorded reply, with this checkout for its placeholder.
+    private func recorded(_ name: String) throws -> CrewReply {
+        let data = try Data(contentsOf: Self.fixtures.appendingPathComponent(name))
+        let record = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        let stdout = try JSONSerialization.data(withJSONObject: XCTUnwrap(record["stdout"]))
+        let text = String(decoding: stdout, as: UTF8.self)
+            .replacingOccurrences(of: "{ROOT}", with: repo.replacingOccurrences(of: "/", with: "\\/"))
+        return try JSONDecoder().decode(CrewReply.self, from: Data(text.utf8))
+    }
+
+    /// What a reply says, apart from the ids that differ between runs.
+    private func shape(_ reply: CrewReply) -> [String] {
+        var lines = ["supported \(reply.supported)", "exists \(String(describing: reply.exists))",
+                     "writer \(reply.writer ?? "-")", "topology \(reply.topology ?? "-")", "memory \(reply.memory ?? "-")",
+                     "workers \(reply.workers ?? [])", "actions \(reply.actions.count)", "warnings \(reply.warnings)",
+                     "instances \(reply.instances.count)", "revision \(reply.revision == nil ? "none" : "one")"]
+        for role in reply.roles {
+            lines.append([role.name, role.agent, role.model ?? "-", role.effort ?? "-", role.checkout ?? "-",
+                          role.prompt ?? "-"].joined(separator: " | "))
+        }
+        return lines
+    }
+}

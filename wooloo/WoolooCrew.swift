@@ -471,15 +471,41 @@ extension CoreSessionBackend {
         }
     }
 
-    /// Phase 1 entry point for the Space controls. The caller supplies the pinned helper.
+    /// Claims the crew for the Space, starts it with `start` and files the terminals it made.
+    func startClaimedCrew(_ crew: String, in space: String, cancellation: ProcessCancellation?,
+                          start: () throws -> CrewReply) throws -> CrewReply {
+        if cancellation?.isCancelled == true { throw CancellationError() }
+        try mutate { structure, terminals in
+            try structure.claimCrew(crew, in: space, terminals: terminals)
+        }
+        let reply = try start()
+        // Reconciliation also runs on reconnect if the start or the app exits before this write.
+        try mutate { _, _ in () }
+        return reply
+    }
+
+    private func checkLocalCrewTarget() throws {
+        guard target.banner == nil, target.arguments.count == 3,
+              target.arguments.prefix(2) == ["connect", "--session"] else {
+            throw WorkspaceFileError.message("Crew requires a local herdr-core connection.")
+        }
+    }
+
+    /// The Crew operations of the Space controls, answered by the chosen engine. The caller supplies
+    /// the pinned helper, beside which the native engine finds `wooloo-crew`.
     func crew(_ operation: CrewOperation, root: String, space: String, helper: URL, draft: CrewDraft? = nil,
               revision: String? = nil, preview: String? = nil, runtimeRoot: URL = HerdrRuntimePaths.supportRoot,
-              cancellation: ProcessCancellation? = nil) async throws -> CrewReply {
-        try await BlockingWork.run {
-            guard self.target.banner == nil, self.target.arguments.count == 3,
-                  self.target.arguments.prefix(2) == ["connect", "--session"] else {
-                throw WorkspaceFileError.message("Crew requires a local herdr-core connection.")
-            }
+              cancellation: ProcessCancellation? = nil, engine: CrewEngine = .current,
+              runs: CrewNativeRuns = .live) async throws -> CrewReply {
+        if engine == .native {
+            try checkLocalCrewTarget()
+            return try await nativeCrew(
+                operation, root: root, space: space, draft: draft, revision: revision, preview: preview,
+                crewCLI: helper.deletingLastPathComponent().appendingPathComponent("wooloo-crew"),
+                runtimeRoot: runtimeRoot, cancellation: cancellation, runs: runs)
+        }
+        return try await BlockingWork.run {
+            try self.checkLocalCrewTarget()
             let session = self.target.arguments[2]
             let environment = ["CREW_HC_BIN": self.target.executable, "HC_SESSION": session]
             func request(_ operation: CrewOperation, project: String? = nil, terminals: [Any] = []) throws -> CrewReply {
@@ -523,24 +549,19 @@ extension CoreSessionBackend {
                 return try request(.plan, project: manifest.root, terminals: terminals)
             }
             guard manifest.supported else { throw WorkspaceFileError.message("Crew requires Claude roles and JSON memory.") }
-            if cancellation?.isCancelled == true { throw CancellationError() }
-            try self.mutate { structure, terminals in
-                try structure.claimCrew(manifest.crew, in: space, terminals: terminals)
+            return try self.startClaimedCrew(manifest.crew, in: space, cancellation: cancellation) {
+                try request(.start, project: manifest.root)
             }
-            let reply = try request(.start, project: manifest.root)
-            // Reconciliation also runs on reconnect if the helper or app exits before this write.
-            try self.mutate { _, _ in () }
-            return reply
         }
     }
 }
 
-/// What the helper's startup plan says, in words. The helper's `wooloo-v1` reply gives each role
-/// one of six verdicts (Vendor/herdr-crew/wooloo.rs); any other verb passes through as written.
+/// What a startup plan says, in words. A reply gives each role one of the verdicts of
+/// `CrewPlanVerdict` (the helper has all but `new`); any other verb passes through as written.
 enum CrewPlanWords {
     /// What start does with a role.
     enum Effect: Equatable {
-        /// Starts it in a new terminal.
+        /// Starts a new conversation: in a new terminal, or over the recorded one in its idle one.
         case start
         /// Starts its agent again: the recorded conversation resumes, or the board tab's idle shell runs it.
         case recover
@@ -552,7 +573,7 @@ enum CrewPlanWords {
 
     static func effect(_ action: String) -> Effect {
         switch action {
-        case "create": .start
+        case "create", "new": .start
         case "resume", "repair": .recover
         case "running", "stopped", "skip": .none
         default: .other
@@ -570,6 +591,7 @@ enum CrewPlanWords {
         case "resume": "Resumes its session"
         case "repair": "Starts in its idle terminal"
         case "skip": "Left alone"
+        case "new": "Starts a new conversation in its idle terminal"
         default: action.capitalized
         }
     }
@@ -604,10 +626,14 @@ enum CrewPlanWords {
         func names(_ verbs: Set<String>) -> [String] {
             actions.filter { verbs.contains($0.action) }.map { name($0, roles: roles) }
         }
-        let known: Set<String> = ["create", "resume", "repair", "running", "stopped", "skip"]
+        let known: Set<String> = ["create", "new", "resume", "repair", "running", "stopped", "skip"]
         var parts: [String] = []
         let started = names(["create"])
         if !started.isEmpty { parts.append("Will start \(list(started)).") }
+        let fresh = names(["new"])
+        if !fresh.isEmpty {
+            parts.append("Will start \(fresh.count == 1 ? "a new conversation" : "new conversations") for \(list(fresh)).")
+        }
         let resumed = names(["resume"])
         if !resumed.isEmpty { parts.append("Will resume \(list(resumed)).") }
         let repaired = names(["repair"])
@@ -665,20 +691,20 @@ enum CrewPlanWords {
         let own = actions.filter { !isBoard($0, roles: roles) }
         func count(_ verbs: Set<String>) -> Int { own.filter { verbs.contains($0.action) }.count }
         var parts: [String] = []
-        let started = count(["create"]), recovered = count(["resume", "repair"])
+        let started = count(["create", "new"]), recovered = count(["resume", "repair"])
         let running = count(["running"]), stopped = count(["stopped"]), skipped = count(["skip"])
         if started > 0 { parts.append("\(started) started") }
         if recovered > 0 { parts.append("\(recovered) recovered") }
         if running > 0 { parts.append("\(running) already running") }
         if stopped > 0 { parts.append("\(stopped) without an agent") }
         if skipped > 0 { parts.append("\(skipped) left alone") }
-        let known: Set<String> = ["create", "resume", "repair", "running", "stopped", "skip"]
+        let known: Set<String> = ["create", "new", "resume", "repair", "running", "stopped", "skip"]
         for verb in Set(own.map(\.action)).subtracting(known).sorted() {
             parts.append("\(count([verb])) \(verb)")
         }
         for board in actions.filter({ isBoard($0, roles: roles) }) {
             switch board.action {
-            case "create": parts.append("the board started")
+            case "create", "new": parts.append("the board started")
             case "resume", "repair": parts.append("the board recovered")
             case "running": parts.append("the board already running")
             case "stopped": parts.append("the board without an agent")
