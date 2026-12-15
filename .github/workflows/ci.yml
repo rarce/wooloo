@@ -97,8 +97,9 @@ jobs:
       # where it sits, such as a back-deployed Swift runtime library.
       - name: Check what wooloo-crew links
         run: |
-          # Built with coverage, it would write default.profraw into the directory a role runs it from.
-          if nm build/DerivedData/Build/Products/Debug/wooloo.app/Contents/Helpers/wooloo-crew | grep llvm_profile; then
+          # Built with coverage, it would write default.profraw into the directory a role runs it from. The
+          # profile runtime may still be linked; the coverage mapping is what instrumented code leaves.
+          if otool -l build/DerivedData/Build/Products/Debug/wooloo.app/Contents/Helpers/wooloo-crew | grep __llvm_covmap; then
             echo "::error::wooloo-crew is built with code coverage"
             exit 1
           fi

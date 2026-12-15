@@ -1421,6 +1421,8 @@
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				CLANG_COVERAGE_MAPPING = NO;
+				CLANG_ENABLE_CODE_COVERAGE = NO;
+				ENABLE_CODE_COVERAGE = NO;
 				ENABLE_DEBUG_DYLIB = NO;
 				LD_RUNPATH_SEARCH_PATHS = "";
 				PRODUCT_BUNDLE_IDENTIFIER = dev.wooloo.crew;
@@ -1433,6 +1435,8 @@
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				CLANG_COVERAGE_MAPPING = NO;
+				CLANG_ENABLE_CODE_COVERAGE = NO;
+				ENABLE_CODE_COVERAGE = NO;
 				LD_RUNPATH_SEARCH_PATHS = "";
 				PRODUCT_BUNDLE_IDENTIFIER = dev.wooloo.crew;
 				PRODUCT_NAME = "$(TARGET_NAME)";

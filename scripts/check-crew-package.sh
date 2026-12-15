@@ -41,8 +41,10 @@ PY
 tool="$app/Contents/Helpers/wooloo-crew"
 for arch in arm64 x86_64; do lipo "$tool" -verify_arch "$arch"; done
 codesign --verify --strict --all-architectures "$tool"
-# Built with coverage, the tool writes default.profraw into whatever directory a role runs it from.
-if nm -arch all "$tool" 2>/dev/null | grep -q llvm_profile; then
+# Built with coverage, the tool writes default.profraw into whatever directory a role runs it from. Xcode links
+# the profile runtime whenever a build gathers coverage, even into a target that opted out, so look for the
+# coverage mapping that only instrumented code leaves.
+if otool -arch all -l "$tool" | grep -q __llvm_covmap; then
     echo "error: wooloo-crew is built with code coverage and would leave profile files in the current directory" >&2
     exit 1
 fi
