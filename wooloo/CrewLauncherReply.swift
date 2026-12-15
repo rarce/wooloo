@@ -45,7 +45,7 @@ extension CrewPlanner {
         let plan = try CrewPlanner.preview(manifest, manifestText: text, terminals: terminals, appSpace: appSpace) {
             try CrewPlanInputs.environment(for: manifest, host: host, fresh: fresh)
         }
-        return try reply(manifest, revision: CrewManifestStore.revision(of: text), actions: plan.actions, steps: plan.steps,
+        return try reply(manifest, revision: CrewManifestStore.revision(of: text, root: root), actions: plan.actions, steps: plan.steps,
                          warnings: plan.warnings, instances: plan.instances, preview: plan.token, claude: plan.claude)
     }
 }

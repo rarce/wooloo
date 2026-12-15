@@ -428,6 +428,9 @@ struct CrewClaudeOptions: Equatable, Sendable {
     @available(*, noasync, message: "Blocks its thread: call it inside BlockingWork")
     static func load(root: String, manifest: CrewManifest,
                      canonical: (String) -> Resolved? = CrewClaudeOptions.canonicalPath) throws -> CrewClaudeOptions {
+        if CrewManifestStore.isUnfinished(root: root) {
+            throw CrewPlanner.Failure(CrewManifestStore.unfinishedMessage(root: root))
+        }
         let data: Data?
         do {
             data = try CrewManifestStore.readFile(file, root: root, limit: maxBytes)

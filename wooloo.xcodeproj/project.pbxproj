@@ -83,11 +83,18 @@
 		C3000000000000000000CC15 /* CrewPlanLive.swift in Sources */ = {isa = PBXBuildFile; fileRef = C3000000000000000000CC05 /* CrewPlanLive.swift */; };
 		C50000000000000000000022 /* CrewNativeSkill.swift in Sources */ = {isa = PBXBuildFile; fileRef = C50000000000000000000021 /* CrewNativeSkill.swift */; };
 		C70000000000000000000004 /* CrewClaudeAcceptance.swift in Sources */ = {isa = PBXBuildFile; fileRef = C70000000000000000000003 /* CrewClaudeAcceptance.swift */; };
+		C80000000000000000000002 /* CrewTOMLEdit.swift in Sources */ = {isa = PBXBuildFile; fileRef = C80000000000000000000001 /* CrewTOMLEdit.swift */; };
+		C80000000000000000000004 /* CrewClaudeOptionsEditor.swift in Sources */ = {isa = PBXBuildFile; fileRef = C80000000000000000000003 /* CrewClaudeOptionsEditor.swift */; };
+		C80000000000000000000006 /* CrewManifestFields.swift in Sources */ = {isa = PBXBuildFile; fileRef = C80000000000000000000005 /* CrewManifestFields.swift */; };
+		C80000000000000000000008 /* CrewEditableOptions.swift in Sources */ = {isa = PBXBuildFile; fileRef = C80000000000000000000007 /* CrewEditableOptions.swift */; };
 		C70000000000000000000002 /* CrewClaudeOptions.swift in Sources */ = {isa = PBXBuildFile; fileRef = C70000000000000000000001 /* CrewClaudeOptions.swift */; };
 		C50000000000000000000012 /* CrewNative.swift in Sources */ = {isa = PBXBuildFile; fileRef = C50000000000000000000011 /* CrewNative.swift */; };
 		C3000000000000000000CC16 /* CrewPlannerTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C3000000000000000000CC06 /* CrewPlannerTests.swift */; };
 		C50000000000000000000032 /* CrewNativeTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C50000000000000000000031 /* CrewNativeTests.swift */; };
 		C70000000000000000000008 /* CrewClaudeAcceptanceTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C70000000000000000000007 /* CrewClaudeAcceptanceTests.swift */; };
+		C80000000000000000000012 /* CrewClaudeOptionsEditorTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C80000000000000000000011 /* CrewClaudeOptionsEditorTests.swift */; };
+		C80000000000000000000014 /* CrewManifestFieldsTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C80000000000000000000013 /* CrewManifestFieldsTests.swift */; };
+		C80000000000000000000016 /* CrewOptionsSaveTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C80000000000000000000015 /* CrewOptionsSaveTests.swift */; };
 		C70000000000000000000006 /* CrewClaudeOptionsTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C70000000000000000000005 /* CrewClaudeOptionsTests.swift */; };
 		C3000000000000000000CC17 /* CrewPlanInputsTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C3000000000000000000CC07 /* CrewPlanInputsTests.swift */; };
 		C3000000000000000000CB17 /* CrewBoardReader.swift in Sources */ = {isa = PBXBuildFile; fileRef = C3000000000000000000CB07 /* CrewBoardReader.swift */; };
@@ -377,11 +384,18 @@
 		C3000000000000000000CC05 /* CrewPlanLive.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CrewPlanLive.swift; sourceTree = "<group>"; };
 		C50000000000000000000021 /* CrewNativeSkill.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CrewNativeSkill.swift; sourceTree = "<group>"; };
 		C70000000000000000000003 /* CrewClaudeAcceptance.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CrewClaudeAcceptance.swift; sourceTree = "<group>"; };
+		C80000000000000000000001 /* CrewTOMLEdit.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CrewTOMLEdit.swift; sourceTree = "<group>"; };
+		C80000000000000000000003 /* CrewClaudeOptionsEditor.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CrewClaudeOptionsEditor.swift; sourceTree = "<group>"; };
+		C80000000000000000000005 /* CrewManifestFields.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CrewManifestFields.swift; sourceTree = "<group>"; };
+		C80000000000000000000007 /* CrewEditableOptions.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CrewEditableOptions.swift; sourceTree = "<group>"; };
 		C70000000000000000000001 /* CrewClaudeOptions.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CrewClaudeOptions.swift; sourceTree = "<group>"; };
 		C50000000000000000000011 /* CrewNative.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CrewNative.swift; sourceTree = "<group>"; };
 		C3000000000000000000CC06 /* CrewPlannerTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CrewPlannerTests.swift; sourceTree = "<group>"; };
 		C50000000000000000000031 /* CrewNativeTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CrewNativeTests.swift; sourceTree = "<group>"; };
 		C70000000000000000000007 /* CrewClaudeAcceptanceTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CrewClaudeAcceptanceTests.swift; sourceTree = "<group>"; };
+		C80000000000000000000011 /* CrewClaudeOptionsEditorTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CrewClaudeOptionsEditorTests.swift; sourceTree = "<group>"; };
+		C80000000000000000000013 /* CrewManifestFieldsTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CrewManifestFieldsTests.swift; sourceTree = "<group>"; };
+		C80000000000000000000015 /* CrewOptionsSaveTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CrewOptionsSaveTests.swift; sourceTree = "<group>"; };
 		C70000000000000000000005 /* CrewClaudeOptionsTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CrewClaudeOptionsTests.swift; sourceTree = "<group>"; };
 		C3000000000000000000CC07 /* CrewPlanInputsTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CrewPlanInputsTests.swift; sourceTree = "<group>"; };
 		C3000000000000000000CB07 /* CrewBoardReader.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CrewBoardReader.swift; sourceTree = "<group>"; };
@@ -605,6 +619,10 @@
 				C3000000000000000000CC05 /* CrewPlanLive.swift */,
 				C50000000000000000000021 /* CrewNativeSkill.swift */,
 				C70000000000000000000003 /* CrewClaudeAcceptance.swift */,
+				C80000000000000000000001 /* CrewTOMLEdit.swift */,
+				C80000000000000000000003 /* CrewClaudeOptionsEditor.swift */,
+				C80000000000000000000005 /* CrewManifestFields.swift */,
+				C80000000000000000000007 /* CrewEditableOptions.swift */,
 				C70000000000000000000001 /* CrewClaudeOptions.swift */,
 				C50000000000000000000011 /* CrewNative.swift */,
 				C3000000000000000000CB07 /* CrewBoardReader.swift */,
@@ -805,6 +823,9 @@
 				C3000000000000000000CC06 /* CrewPlannerTests.swift */,
 				C50000000000000000000031 /* CrewNativeTests.swift */,
 				C70000000000000000000007 /* CrewClaudeAcceptanceTests.swift */,
+				C80000000000000000000011 /* CrewClaudeOptionsEditorTests.swift */,
+				C80000000000000000000013 /* CrewManifestFieldsTests.swift */,
+				C80000000000000000000015 /* CrewOptionsSaveTests.swift */,
 				C70000000000000000000005 /* CrewClaudeOptionsTests.swift */,
 				C3000000000000000000CC07 /* CrewPlanInputsTests.swift */,
 				C3000000000000000000CB0A /* CrewBoardTests.swift */,
@@ -1066,6 +1087,10 @@
 				C3000000000000000000CC15 /* CrewPlanLive.swift in Sources */,
 				C50000000000000000000022 /* CrewNativeSkill.swift in Sources */,
 				C70000000000000000000004 /* CrewClaudeAcceptance.swift in Sources */,
+				C80000000000000000000002 /* CrewTOMLEdit.swift in Sources */,
+				C80000000000000000000004 /* CrewClaudeOptionsEditor.swift in Sources */,
+				C80000000000000000000006 /* CrewManifestFields.swift in Sources */,
+				C80000000000000000000008 /* CrewEditableOptions.swift in Sources */,
 				C70000000000000000000002 /* CrewClaudeOptions.swift in Sources */,
 				C50000000000000000000012 /* CrewNative.swift in Sources */,
 				C3000000000000000000CB17 /* CrewBoardReader.swift in Sources */,
@@ -1249,6 +1274,9 @@
 				C3000000000000000000CC16 /* CrewPlannerTests.swift in Sources */,
 				C50000000000000000000032 /* CrewNativeTests.swift in Sources */,
 				C70000000000000000000008 /* CrewClaudeAcceptanceTests.swift in Sources */,
+				C80000000000000000000012 /* CrewClaudeOptionsEditorTests.swift in Sources */,
+				C80000000000000000000014 /* CrewManifestFieldsTests.swift in Sources */,
+				C80000000000000000000016 /* CrewOptionsSaveTests.swift in Sources */,
 				C70000000000000000000006 /* CrewClaudeOptionsTests.swift in Sources */,
 				C3000000000000000000CC17 /* CrewPlanInputsTests.swift in Sources */,
 				C3000000000000000000CB1A /* CrewBoardTests.swift in Sources */,

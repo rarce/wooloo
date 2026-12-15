@@ -143,7 +143,7 @@ enum CrewLauncher {
         run.rememberRunning(CrewPlanner.crewTerminals(observed, crew: crew))
         // What the start said, in plan order, then the names in use that the preview warned of.
         let nameWarnings = Array(preview.warnings.dropFirst(preview.plan.warnings.count))
-        return try CrewPlanner.reply(manifest, revision: CrewManifestStore.revision(of: text), actions: preview.actions,
+        return try CrewPlanner.reply(manifest, revision: CrewManifestStore.revision(of: text, root: root), actions: preview.actions,
                                      steps: preview.steps, warnings: run.warnings + nameWarnings,
                                      instances: CrewPlanner.instances(of: state), preview: nil)
     }

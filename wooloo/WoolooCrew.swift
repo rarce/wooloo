@@ -45,6 +45,8 @@ struct CrewReply: Decodable, Sendable {
     let warnings: [String]
     /// The Claude options the roles start with, when the crew sets any (native plans only).
     var claude: CrewClaudeSummary?
+    /// What the editor can change beyond names and prompts (native inspections and saves only).
+    var editable: Editable?
 
     /// Why wooloo can't edit this crew, from the manifest: Codex roles, or memory that is not JSON.
     /// Nil for a crew it can edit.
@@ -84,13 +86,44 @@ struct CrewDraft: Equatable, Sendable {
         var original: String?
         var name: String
         var prompt: String
+        /// Starts in a git worktree of its own.
+        var worktree = false
+        /// Several instances of the role may run.
+        var extra = false
+        /// Nil takes the crew's; empty means none for this role.
+        var startMessage: String?
+        /// This role's own options: nil takes the crew's default.
+        var claude = CrewClaudeSettings()
     }
     var roles: [Role]
     var writer: UUID?
+    /// The crew-wide `common_prompt` and `start_message`, nil when the manifest has none.
+    var commonPrompt: String?
+    var startMessage: String?
+    /// The crew's Claude options, which a role without its own takes.
+    var defaults = CrewClaudeSettings()
+    /// Whether the fields above are the manifest's, to be saved. A draft made from a reply that did
+    /// not describe them (the helper's) leaves them as they are in the files.
+    var editsFields = false
 
     init(reply: CrewReply) {
         roles = reply.roles.map { Role(original: $0.name, name: $0.name, prompt: $0.prompt ?? "") }
+        if let editable = reply.editable, reply.exists != false {
+            editsFields = true
+            commonPrompt = editable.commonPrompt
+            startMessage = editable.startMessage
+            defaults = editable.defaults
+            for index in roles.indices {
+                guard let fields = editable.roles.first(where: { $0.name == roles[index].name }) else { continue }
+                roles[index].worktree = fields.worktree
+                roles[index].extra = fields.extra
+                roles[index].startMessage = fields.startMessage
+                roles[index].claude = fields.claude
+            }
+        }
         if reply.exists == false {
+            editsFields = true
+            if let editable = reply.editable { defaults = editable.defaults }
             roles = [Role(name: "lead", prompt: "Coordinate the crew, assign tasks, and keep the shared board current.")]
         }
         writer = roles.first(where: { $0.name == reply.writer })?.id ?? roles.first?.id
@@ -116,6 +149,23 @@ struct CrewDraft: Equatable, Sendable {
         var seen = Set<String>()
         for role in roles where !seen.insert(Self.key(role.name)).inserted {
             return "Two roles are called “\(role.name.trimmingCharacters(in: .whitespacesAndNewlines))”: rename one to save the crew."
+        }
+        return fieldProblem
+    }
+
+    /// Why the fields beyond names and prompts can't be saved; nil when they can.
+    var fieldProblem: String? {
+        guard editsFields else { return nil }
+        if let why = startMessage.flatMap(CrewManifest.startMessageProblem) { return "Start message: \(why)." }
+        for role in roles {
+            if let why = role.startMessage.flatMap(CrewManifest.startMessageProblem) {
+                return "\(role.name)’s start message: \(why)."
+            }
+        }
+        for (place, settings) in [("Crew defaults", defaults)] + roles.map({ ($0.name, $0.claude) }) {
+            if let why = settings.manifestOptions.problems.first ?? CrewClaudeOptionsEditor.problem(of: settings) {
+                return "\(place): \(why)."
+            }
         }
         return nil
     }

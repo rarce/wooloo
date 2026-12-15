@@ -31,7 +31,12 @@ enum CrewManifestEditor {
         }
         let new = try manifest(updated, root: root)
         try verify(new, from: old, draft.roles, originals, writer: writer)
-        return Rendering(text: updated, manifest: new, previous: old)
+        guard draft.editsFields else { return Rendering(text: updated, manifest: new, previous: old) }
+        // The fields are written over the roles as just saved, whose order is the draft's.
+        let withFields = try CrewManifestFields.apply(draft, to: updated, manifest: new)
+        let final = try manifest(withFields, root: root)
+        try verifyFields(final, from: new, draft)
+        return Rendering(text: withFields, manifest: final, previous: old)
     }
 
     /// A string value as `toml_writer` writes it by default. With `singleLine`, as inside an
@@ -145,6 +150,31 @@ enum CrewManifestEditor {
                 }
         }
         guard asDrafted else {
+            throw CrewSaveError.refused("wooloo can’t make this change without altering other parts of "
+                + "\(CrewManifest.file). Edit the file by hand.")
+        }
+    }
+
+    /// The manifest with the draft's fields must read as the draft in them, and as before in all else.
+    private static func verifyFields(_ new: CrewManifest, from old: CrewManifest, _ draft: CrewDraft) throws {
+        func sameText(_ a: String?, _ b: String?) -> Bool { a.map { a in b.map { same(a, $0) } ?? false } ?? (b == nil) }
+        let fields = new.roles.count == old.roles.count && new.roles.count == draft.roles.count
+            && sameText(new.commonPrompt, draft.commonPrompt) && sameText(new.startMessage, draft.startMessage)
+            && new.claude == draft.defaults.manifestOptions
+            && zip(new.roles, draft.roles).allSatisfy { role, drafted in
+                role.worktree == drafted.worktree && role.extra == drafted.extra
+                    && sameText(role.startMessage, drafted.startMessage)
+                    && role.claudeOverrides == drafted.claude.manifestOptions
+            }
+        let rest = new.version == old.version && new.kind == old.kind && new.codex == old.codex && new.pi == old.pi
+            && new.agy == old.agy && new.label == old.label && new.codexTree == old.codexTree
+            && new.agyTree == old.agyTree && new.board == old.board && new.memory == old.memory
+            && new.worktrees == old.worktrees && new.codexWorkers == old.codexWorkers
+            && zip(new.roles, old.roles).allSatisfy { role, before in
+                same(role.name, before.name) && same(role.prompt, before.prompt) && role.kind == before.kind
+                    && role.codex == before.codex && role.pi == before.pi && role.agy == before.agy
+            }
+        guard fields && rest else {
             throw CrewSaveError.refused("wooloo can’t make this change without altering other parts of "
                 + "\(CrewManifest.file). Edit the file by hand.")
         }
@@ -295,7 +325,7 @@ enum CrewManifestEditor {
     }
 
     /// Where the values that `table` holds outside tables with headers of their own end.
-    private static func valueEnd(_ table: CrewTOML.Table) -> Int {
+    static func valueEnd(_ table: CrewTOML.Table) -> Int {
         table.entries.reduce(0) { end, entry in
             switch entry.item.value {
             case .table(let child):
