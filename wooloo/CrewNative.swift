@@ -47,7 +47,8 @@ extension CrewReply {
     /// A reply about the checkout `root`, shaped as the helper shapes it: what an operation does
     /// not say is left out.
     static func native(root: String, manifest: CrewManifest? = nil, exists: Bool? = nil, revision: String? = nil,
-                       board: CrewBoard? = nil, skill: Skill? = nil, sibling: CrewManifestStore.Sibling? = nil) -> CrewReply {
+                       board: CrewBoard? = nil, skill: Skill? = nil, sibling: CrewManifestStore.Sibling? = nil,
+                       unfinished: Bool = false) -> CrewReply {
         let roles = manifest.map { manifest in
             manifest.roles.map { role in
                 let options = role.modelAndEffort
@@ -71,6 +72,7 @@ extension CrewReply {
                 // A new crew starts from the options file the project already has.
                 reply.editable = Editable(sibling: sibling)
             }
+            reply.editable?.unfinished = unfinished
         }
         return reply
     }
@@ -84,7 +86,8 @@ enum CrewNative {
         let root = try CrewManifest.mainRootBlocking(of: directory)
         let snapshot = try CrewManifestStore.read(root: root)
         guard let text = snapshot.text else {
-            return .native(root: root, exists: false, revision: snapshot.revision, sibling: snapshot.sibling)
+            return .native(root: root, exists: false, revision: snapshot.revision, sibling: snapshot.sibling,
+                           unfinished: snapshot.unfinished)
         }
         let manifest: CrewManifest
         switch CrewManifest.parse(text: text, root: root) {
@@ -99,7 +102,7 @@ enum CrewNative {
         }
         if let problem = manifest.generatedPathProblem() { throw WorkspaceFileError.message(problem.message) }
         return .native(root: root, manifest: manifest, exists: true, revision: snapshot.revision,
-                       sibling: snapshot.sibling)
+                       sibling: snapshot.sibling, unfinished: snapshot.unfinished)
     }
 
     @available(*, noasync, message: "Blocks its thread: call it inside BlockingWork")

@@ -261,6 +261,68 @@ final class CrewOptionsSaveTests: XCTestCase {
         XCTAssertNoThrow(try CrewClaudeOptions.load(root: repo, manifest: try XCTUnwrap(self.manifest())))
     }
 
+    private var markerPath: String { repo + "/" + CrewManifestStore.unfinishedFile }
+
+    func testAMarkerLeftBehindCanBeClearedBySavingWithNothingChanged() throws {
+        try write(CrewManifestStore.unfinishedNote, to: markerPath)
+        let reply = try CrewNative.inspect(repo)
+        XCTAssertEqual(reply.editable?.unfinished, true, "The editor offers Save, even with nothing changed")
+        XCTAssertThrowsError(try CrewClaudeOptions.load(root: repo, manifest: try XCTUnwrap(manifest()))) { error in
+            let message = "\(error)"
+            XCTAssertTrue(message.contains("save the crew again"), message)
+            XCTAssertTrue(message.contains("delete \(repo)/.herdr/wooloo-crew.saving"), message)
+        }
+        XCTAssertTrue(CrewManifestStore.unfinishedNote.contains("delete this file"))
+        let (draft, revision) = try open()
+        let reopened = CrewDraft(reply: reply)
+        XCTAssertEqual(reopened.roles.map(\.name), draft.roles.map(\.name))
+        XCTAssertEqual(reopened.defaults, draft.defaults)
+        try save(draft, revision: revision)
+        XCTAssertFalse(CrewManifestStore.isUnfinished(root: repo))
+        XCTAssertEqual(try CrewNative.inspect(repo).editable?.unfinished, false)
+        XCTAssertNoThrow(try CrewClaudeOptions.load(root: repo, manifest: try XCTUnwrap(manifest())))
+    }
+
+    func testAnythingAtTheMarkersNameCountsAsUnfinished() throws {
+        XCTAssertFalse(CrewManifestStore.isUnfinished(root: repo))
+        try FileManager.default.createDirectory(atPath: markerPath, withIntermediateDirectories: false)
+        XCTAssertTrue(CrewManifestStore.isUnfinished(root: repo), "A directory")
+        XCTAssertThrowsError(try CrewClaudeOptions.load(root: repo, manifest: try XCTUnwrap(manifest())))
+        try FileManager.default.removeItem(atPath: markerPath)
+        try FileManager.default.createSymbolicLink(atPath: markerPath, withDestinationPath: sandbox.path("nowhere"))
+        XCTAssertTrue(CrewManifestStore.isUnfinished(root: repo), "A link, even a dangling one")
+        try FileManager.default.removeItem(atPath: markerPath)
+        try Data(count: 1 << 20).write(to: URL(fileURLWithPath: markerPath))
+        XCTAssertTrue(CrewManifestStore.isUnfinished(root: repo), "A file too large to read")
+        XCTAssertTrue(try CrewNative.inspect(repo).editable?.unfinished == true)
+    }
+
+    func testAFirstSaveThatCannotBeUndoneLeavesWhatSomebodyElseWroteAndTheMarker() throws {
+        try removeManifest()
+        let reply = try CrewNative.inspect(repo)
+        var draft = CrewDraft(reply: reply)
+        draft.defaults.permissionMode = "plan"
+        XCTAssertThrowsError(try save(draft, revision: reply.revision, afterManifest: {
+            // The options file appears, so that its write fails, and crew.toml is not what was written.
+            try? write("[claude]\nagent = \"x\"\n", to: siblingPath)
+            try? write("# somebody else's crew\n", to: manifestPath)
+        })) { XCTAssertTrue($0.localizedDescription.contains("could not put"), $0.localizedDescription) }
+        XCTAssertEqual(content, "# somebody else's crew\n", "Not removed")
+        XCTAssertTrue(CrewManifestStore.isUnfinished(root: repo))
+    }
+
+    func testAFirstSaveThatFailsOnTheOptionsFileRemovesTheCrewItWrote() throws {
+        try removeManifest()
+        let reply = try CrewNative.inspect(repo)
+        var draft = CrewDraft(reply: reply)
+        draft.defaults.permissionMode = "plan"
+        XCTAssertThrowsError(try save(draft, revision: reply.revision, afterManifest: {
+            try? write("[claude]\nagent = \"x\"\n", to: siblingPath)
+        })) { XCTAssertTrue($0.localizedDescription.contains("Nothing was saved"), $0.localizedDescription) }
+        XCTAssertFalse(FileManager.default.fileExists(atPath: manifestPath))
+        XCTAssertFalse(CrewManifestStore.isUnfinished(root: repo))
+    }
+
     func testASaveThatCompletesLeavesNoMarker() throws {
         var (draft, revision) = try open()
         draft.defaults.permissionMode = "plan"

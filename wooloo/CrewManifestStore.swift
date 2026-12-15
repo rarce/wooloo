@@ -18,6 +18,8 @@ enum CrewManifestStore {
         /// Nil when there is no manifest.
         let text: String?
         var sibling: Sibling = .missing
+        /// A save of both files was left unfinished: anything at the marker's name counts.
+        var unfinished = false
         /// What a save expects to find: the helper's value for the manifest, which the options file
         /// joins once there is one, so that a crew without it keeps the helper's revision. A project with
         /// no manifest has none either, unless there is an options file, which a first save must not
@@ -122,7 +124,10 @@ enum CrewManifestStore {
                 if let before = current.text {
                     try replace(CrewManifest.file, root: root, expected: rendering.text, with: before)
                 } else {
-                    // A first save: the crew did not exist.
+                    // A first save: the crew did not exist. Only what this save wrote is removed.
+                    guard try readFile(CrewManifest.file, root: root, limit: maxManifestBytes) == Data(rendering.text.utf8) else {
+                        throw CrewSaveError.refused("\(CrewManifest.file) changed meanwhile")
+                    }
                     try removeFile(CrewManifest.file, root: root)
                 }
             } catch let restore {
@@ -143,12 +148,24 @@ enum CrewManifestStore {
     /// Left in `.herdr` while a save of both files is under way, and when it could not be undone.
     static let unfinishedFile = ".herdr/wooloo-crew.saving"
     static let unfinishedNote = "wooloo began saving crew.toml and wooloo-crew.toml together and did not finish.\n"
-        + "A crew is not started while this file exists. Check both files, then save the crew again in wooloo.\n"
+        + "A crew is not started while this file exists. Check both files, then save the crew again in wooloo,\n"
+        + "or, once both files are right, delete this file.\n"
 
-    /// Whether a save of both files was left unfinished.
+    /// What a start says when the marker is there.
+    static func unfinishedMessage(root: String) -> String {
+        "\(CrewBoardPath.join(root, unfinishedFile)) exists: a save of \(CrewManifest.file) and \(CrewClaudeOptions.file) did not "
+            + "finish, and the options may not belong to these roles. Check both files and save the crew again in wooloo, "
+            + "or, once both files are right, delete \(CrewBoardPath.join(root, unfinishedFile))."
+    }
+
+    /// Whether a save of both files was left unfinished: anything at the marker's name counts, a link, a
+    /// directory or a file that cannot be read included, so that this never fails open.
     @available(*, noasync, message: "Blocks its thread: call it inside BlockingWork")
     static func isUnfinished(root: String) -> Bool {
-        ((try? readFile(unfinishedFile, root: root, limit: 4096)) ?? nil) != nil
+        guard let parent = try? Directory.open(parentOf: unfinishedFile, root: root, creating: false) else { return false }
+        defer { parent.close() }
+        var status = stat()
+        return fstatat(parent.descriptor, parent.name, &status, AT_SYMLINK_NOFOLLOW) == 0
     }
 
     /// Removes the regular file at `relative` if there is one.
@@ -164,12 +181,12 @@ enum CrewManifestStore {
     @available(*, noasync, message: "Blocks its thread: call it inside BlockingWork")
     static func read(root: String) throws -> Snapshot {
         guard let data = try readFile(CrewManifest.file, root: root, limit: maxManifestBytes) else {
-            return Snapshot(text: nil, sibling: readSibling(root: root))
+            return Snapshot(text: nil, sibling: readSibling(root: root), unfinished: isUnfinished(root: root))
         }
         guard let text = String(data: data, encoding: .utf8) else {
             throw CrewSaveError.refused("\(CrewManifest.file): stream did not contain valid UTF-8")
         }
-        return Snapshot(text: text, sibling: readSibling(root: root))
+        return Snapshot(text: text, sibling: readSibling(root: root), unfinished: isUnfinished(root: root))
     }
 
     /// The options file; a file that cannot be read is not an error here, so that the manifest can

@@ -72,6 +72,9 @@ extension CrewReply {
         var siblingExists: Bool
         /// Why that file cannot be edited (it does not parse, or cannot be read); nil when it can.
         var siblingProblem: String?
+        /// A save of both files was left unfinished (`.herdr/wooloo-crew.saving`): a start is refused, and
+        /// Save is offered, with nothing changed, to finish it.
+        var unfinished = false
 
         init(manifest: CrewManifest, sibling: CrewManifestStore.Sibling) {
             let parsed = Self.parse(sibling, roleNames: Set(manifest.roles.map(\.name)))
