@@ -303,11 +303,31 @@ extension CrewLauncher {
             }
         }
 
+        /// Keeps the digest of the prompt `conversation` of `name` is started with, so that a later plan can
+        /// say when the manifest's prompt has moved on from it. Not being able to is a warning: the
+        /// conversation starts, only without a change of its prompt being noticed.
+        private func notePrompt(of name: String, conversation: String) throws {
+            guard let role = manifest.sessionRole(name) else { return }
+            try checkCancelled()
+            do {
+                try CrewConversationNames.recordPrompt(
+                    commonDirectory: commonDirectory, conversation: conversation,
+                    digest: CrewConversationNames.promptDigest(manifest, role: role),
+                    isCancelled: { cancellation?.isCancelled == true })
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch {
+                warnings.append("could not note the prompt of \(name)'s conversation (\(Self.describe(error))); "
+                    + "a later change to it will not be pointed out")
+            }
+        }
+
         private func startAgent(name: String, pane: String, prompt: String, args: [String], message: String?) throws {
             try checkDirectories(of: name)
             let conversation = tools.uuid()
             // Named, and noted, before the label that holds it.
             let conversationName = try newConversationName(name, conversation: conversation)
+            try notePrompt(of: name, conversation: conversation)
             try label(pane, ["crew.agent": name, "crew.kind": "claude", "crew.session": conversation], for: name)
             let line = Self.launchLine(conversationName: conversationName, prompt: prompt, args: args,
                                        session: conversation, resume: false, message: message)
@@ -343,6 +363,8 @@ extension CrewLauncher {
                 // `claude --resume` exits when it has no such conversation: the agent died before its
                 // first message was saved. Start that conversation instead.
                 try checkDirectories(of: name)
+                // Started anew, it has the prompt of now.
+                try notePrompt(of: name, conversation: conversation)
                 let anew = Self.launchLine(conversationName: conversationName, prompt: prompt, args: args,
                                            session: conversation, resume: false, message: nil)
                 var waiting = false
