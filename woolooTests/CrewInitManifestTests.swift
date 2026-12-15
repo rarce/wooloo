@@ -2,10 +2,10 @@ import XCTest
 @testable import wooloo
 
 /// The presets and the manifest setup writes, held to what the pinned helper's `init --yes` wrote in
-/// woolooTests/Fixtures/Crew/init-*: every preset, base, checkout and base spelling, byte for byte.
+/// woolooTests/Fixtures/CrewInit/init-*: every preset, base, checkout and base spelling, byte for byte.
 final class CrewInitManifestTests: XCTestCase {
     private static let fixtures = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
-        .appendingPathComponent("Fixtures/Crew")
+        .appendingPathComponent("Fixtures/CrewInit")
     private let root = "/tmp/wooloo-tests/init-root"
 
     struct Recorded {

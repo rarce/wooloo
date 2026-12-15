@@ -7,7 +7,7 @@ Builds the helper with scripts/build-crew.sh unless --helper names one, then run
 scenario offline: a disposable Git repository under /private/tmp/wooloo-tests and
 scripts/crew-contract/fake_hc.py in place of herdr-core, so no agent starts. Replies, the
 `hc` calls, the files written and the helper's diagnostics land in
-woolooTests/Fixtures/Crew/<scenario>/, with paths, random ids and times replaced by
+woolooTests/Fixtures/Crew/<scenario>/ (the `init-*` runs in woolooTests/Fixtures/CrewInit/), with paths, random ids and times replaced by
 placeholders. --check compares a fresh run with the saved fixtures and fails on any
 difference: the contract tests against the current helper.
 """
@@ -26,6 +26,9 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 FIXTURES = ROOT / "woolooTests" / "Fixtures" / "Crew"
+# What `init --yes` wrote lives beside the protocol fixtures, not among them: CrewContractTests lists
+# the scenario directories of Crew/ and decodes their protocol replies.
+INIT_FIXTURES = FIXTURES.parent / "CrewInit"
 FAKE_HC = ROOT / "scripts" / "crew-contract" / "fake_hc.py"
 SANDBOX = Path(os.environ.get("WOOLOO_FIXTURES_SANDBOX", "/private/tmp/wooloo-tests"))
 
@@ -1315,6 +1318,14 @@ def build_helper() -> Path:
     return out / "herdr-crew"
 
 
+def split_init(out: Path):
+    """Moves the `init-*` recordings of `out` to the CrewInit folder beside it."""
+    target = out.parent / INIT_FIXTURES.name
+    for directory in sorted(out.glob("init-*")):
+        target.mkdir(exist_ok=True)
+        shutil.move(str(directory), str(target / directory.name))
+
+
 def generate(helper: Path, out: Path, only=None):
     """All scenarios, or with `only` just `scenario_<only>`: its `<only>-*` directories are replaced."""
     SANDBOX.mkdir(parents=True, exist_ok=True)
@@ -1323,16 +1334,19 @@ def generate(helper: Path, out: Path, only=None):
         if not scenarios:
             raise SystemExit(f"no scenario named {only}")
         out.mkdir(parents=True, exist_ok=True)
-        for old in out.glob(f"{only}-*"):
+        for old in list(out.glob(f"{only}-*")) + list((out.parent / INIT_FIXTURES.name).glob(f"{only}-*")):
             shutil.rmtree(old)
         for scenario in scenarios:
             scenario(helper, out)
+        split_init(out)
         return
-    if out.exists():
-        shutil.rmtree(out)
+    for old in (out, out.parent / INIT_FIXTURES.name):
+        if old.exists():
+            shutil.rmtree(old)
     out.mkdir(parents=True)
     for scenario in SCENARIOS:
         scenario(helper, out)
+    split_init(out)
     (out / "README.md").write_text(
         "Golden fixtures of the pinned Crew helper, written by scripts/crew-fixtures.py.\n"
         "Do not edit by hand: run the script again. Placeholders: {ROOT} repository, {WORK}\n"
@@ -1369,11 +1383,13 @@ def main():
         fresh = Path(tempfile.mkdtemp(prefix="crew-fixtures-")) / "Crew"
         generate(helper, fresh, args.only)
         differences = compare(FIXTURES, fresh, args.only)
+        if args.only in (None, "init"):
+            differences += compare(INIT_FIXTURES, fresh.parent / INIT_FIXTURES.name, args.only)
         shutil.rmtree(fresh.parent)
         print("Crew fixtures match the helper." if not differences else f"{differences} file(s) differ.")
         sys.exit(1 if differences else 0)
     generate(helper, FIXTURES, args.only)
-    print(f"Wrote {FIXTURES.relative_to(ROOT)}")
+    print(f"Wrote {FIXTURES.relative_to(ROOT)}" + (f" and {INIT_FIXTURES.relative_to(ROOT)}" if args.only in (None, "init") else ""))
 
 
 if __name__ == "__main__":

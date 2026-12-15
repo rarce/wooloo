@@ -2,7 +2,7 @@ import XCTest
 @testable import wooloo
 
 /// The base setup suggests and checks, with the answers the helper got in the same repositories
-/// (woolooTests/Fixtures/Crew/init-default-base-*), then with real Git.
+/// (woolooTests/Fixtures/CrewInit/init-default-base-*), then with real Git.
 final class CrewWorktreeBaseTests: XCTestCase {
     /// A Git that answers `for-each-ref` and `rev-parse @{upstream}` from a table.
     private func git(refs: [String], upstream: String? = nil, remotes: [String] = ["origin"]) -> CrewWorktreeBase.Git {
