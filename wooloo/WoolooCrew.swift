@@ -132,6 +132,16 @@ struct CrewDraft: Equatable, Sendable {
 
     private static func key(_ name: String) -> String { name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }
 
+    /// Whether saving this draft over `saved` changes what the save check refuses on while a role runs: a role's
+    /// prompt, the roster or the board writer. Options, models, start messages and the crew's common text are
+    /// not checked.
+    func changesWhatTheSaveChecks(from saved: CrewDraft) -> Bool {
+        guard Set(roles.map(\.name)) == Set(saved.roles.map(\.name)) else { return true }
+        func writerName(_ draft: CrewDraft) -> String? { draft.roles.first { $0.id == draft.writer }?.name }
+        if writerName(self) != writerName(saved) { return true }
+        return saved.roles.contains { old in roles.first { $0.name == old.name }?.prompt != old.prompt }
+    }
+
     /// Why this role's name can't be saved, in words for under its field; nil when it can.
     func nameProblem(for id: UUID) -> String? {
         guard let role = roles.first(where: { $0.id == id }) else { return nil }

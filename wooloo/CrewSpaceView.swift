@@ -335,6 +335,15 @@ struct CrewSpaceView: View {
                                 .multilineTextAlignment(.trailing)
                                 .frame(maxWidth: 260, alignment: .trailing)
                         }
+                        if blocker == nil, CrewManifestTransition.showsStateLimit(
+                            engine: engine, exists: manifest?.exists == true, draft: draft, saved: saved) {
+                            Text(CrewManifestTransition.stateLimit)
+                                .font(.system(size: typography.caption))
+                                .foregroundStyle(.secondary)
+                                .lineLimit(3)
+                                .multilineTextAlignment(.trailing)
+                                .frame(maxWidth: 260, alignment: .trailing)
+                        }
                         Button(manifest?.exists == false ? "Create Crew" : "Save Changes") { perform(.save) }
                             .buttonStyle(.borderedProminent)
                             .keyboardShortcut(.defaultAction)
