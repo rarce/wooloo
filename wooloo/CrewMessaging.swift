@@ -17,8 +17,13 @@ struct CrewMessaging {
     /// What the recipient sees around the message, so that its body cannot close the frame.
     var nonce: () -> String = { String(format: "%08x", UInt32.random(in: .min ... .max)) }
     var lockWait = CrewProjectLock.wait
-    /// More than the 60 s core waits for a person to finish typing.
-    var sendTimeout: TimeInterval = 90
+    /// How long a send waits for core's answer. Core holds a send while a person has an unsent draft in the
+    /// recipient (up to 60 s since their last key) and then types after the draft, which submits it with the
+    /// message. Core's other waits (its 3 s quiet pause, up to 5 s for a starting agent to settle) fit in the
+    /// budget; when it runs out the command ends, which closes the connection, and core cancels a send that is
+    /// still held before it types anything (`terminal.send`, herdr-core 0.1.21 to 0.1.23).
+    static let draftBudget: TimeInterval = 10
+    var sendTimeout: TimeInterval = draftBudget
 
     struct Output: Equatable, Sendable {
         var standardOutput: String?
@@ -200,8 +205,14 @@ struct CrewMessaging {
                 var why = Self.describe(error)
                 if why.hasSuffix(".") { why.removeLast() }
                 guard link.written == written else {
-                    throw Refusal("uncertain", "Cannot confirm \(id) to \(peer.role): \(why). "
-                        + "Verify receipt before retrying through any channel.")
+                    var detail = "Cannot confirm \(id) to \(peer.role): \(why). "
+                    if case .timedOut? = error as? CoreProtocolError {
+                        // Core gives no sign of whether the message was held or already typed.
+                        detail += "A person's unsent draft in \(peer.role), or another send to it still in progress, "
+                            + "may have held it; core then cancels the send when this command ends, before typing "
+                            + "anything, unless it was already being typed. "
+                    }
+                    throw Refusal("uncertain", detail + "Verify receipt before retrying through any channel.")
                 }
                 // The request never left: core cannot act on a frame it did not get whole.
                 refusal = .rejected("\(why); nothing was sent")

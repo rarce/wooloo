@@ -341,6 +341,38 @@ final class CrewMessagingTests: XCTestCase {
         assertRefused(send("hello"), "rateLimited", "don't repeat it")
     }
 
+    func testASendHeldByAPersonsDraftIsCutOffAtTheBudgetAndCoreIsLeftToCancelIt() throws {
+        // Core holds a send while a person has an unsent draft (up to 60 s), then types after the draft.
+        XCTAssertEqual(CrewMessaging.draftBudget, 10)
+        XCTAssertEqual(messaging.sendTimeout, CrewMessaging.draftBudget, "Not the 90 s that outlasts core's hold")
+        core.heldReplies = ["terminal.send"]
+        stdin = Data("hello".utf8)
+        var held = messaging
+        held.sendTimeout = 0.2
+        let connect = held.connect
+        let transports = OpenedTransports()
+        held.connect = { hc, session in
+            let transport = try connect(hc, session)
+            transports.add(transport)
+            return transport
+        }
+        let output = held.run(["--root", repo, "send", "fx-dev", devToken])
+        // Not a definite refusal: core says nothing of whether the text was held or already typed.
+        assertRefused(output, "uncertain", "Cannot confirm 0badf00d to fx-dev")
+        XCTAssertTrue(output.standardError?.contains("unsent draft in fx-dev") == true, output.standardError ?? "")
+        XCTAssertTrue(output.standardError?.contains("cancels the send when this command ends, before typing anything") == true,
+                      output.standardError ?? "")
+        XCTAssertTrue(output.standardError?.contains("Verify receipt before retrying") == true, output.standardError ?? "")
+        // The connection the send is held on is closed, which is what makes core cancel the hold.
+        let opened = transports.all
+        XCTAssertFalse(opened.isEmpty)
+        for transport in opened { XCTAssertThrowsError(try transport.write(Data("x".utf8))) }
+        // The reservation stays: a second try of the same text is refused as a repeat.
+        XCTAssertEqual(try record().count, 1)
+        core.heldReplies = []
+        assertRefused(send("hello"), "rateLimited", "don't repeat it")
+    }
+
     func testAMessageThatNeverLeftIsRejectedAndReleased() throws {
         unwritable = "terminal.send"
         assertRefused(send(), "rejected", "nothing was sent")
@@ -417,6 +449,13 @@ final class CrewMessagingTests: XCTestCase {
         XCTAssertEqual(try String(contentsOf: tool, encoding: .utf8), "new", "Prompts still name the earlier copy")
         XCTAssertEqual(try String(contentsOf: helper, encoding: .utf8), "old")
     }
+}
+
+private final class OpenedTransports: @unchecked Sendable {
+    private let lock = NSLock()
+    private var transports: [CoreTransport] = []
+    func add(_ transport: CoreTransport) { lock.withLock { transports.append(transport) } }
+    var all: [CoreTransport] { lock.withLock { transports } }
 }
 
 private final class FailingTransport: CoreTransport, @unchecked Sendable {
