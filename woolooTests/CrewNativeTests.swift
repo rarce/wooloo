@@ -232,13 +232,33 @@ final class CrewNativeTests: XCTestCase {
         try sandbox.sh("git -C repo worktree add -q --detach ../linked")
         var runs = unexpected()
         let asked = Asked()
-        runs.plan = { root, space, appSpace, _ in
+        runs.plan = { root, space, appSpace, _, _ in
             asked.note([root, space, appSpace ?? "none"])
             return .native(root: root, revision: "planned")
         }
         let reply = try await native(.plan, in: sandbox.path("linked"), runs: runs)
         XCTAssertEqual(reply.revision, "planned")
         XCTAssertEqual(asked.values, [[repo, "s1", "none"]])
+    }
+
+    func testTheRolesChosenForANewConversationReachThePlanAndTheStart() async throws {
+        _ = try backend.connection()
+        var runs = unexpected()
+        let asked = Asked()
+        runs.plan = { root, _, _, fresh, _ in
+            asked.note(["plan"] + fresh.sorted())
+            return .native(root: root, revision: "planned")
+        }
+        runs.start = { run, _, _ in
+            asked.note(["start"] + run.freshRoles.sorted())
+            return .native(root: run.root)
+        }
+        _ = try await backend.crew(.plan, root: repo, space: "s1", helper: helper, freshRoles: ["lead"],
+                                   runtimeRoot: runtime, engine: .native, runs: runs)
+        _ = try await backend.crew(.start, root: repo, space: "s1", helper: helper, revision: "r", preview: "p",
+                                   freshRoles: ["lead", "dev"], runtimeRoot: runtime, engine: .native, runs: runs)
+        _ = try await native(.plan, runs: runs)
+        XCTAssertEqual(asked.values, [["plan", "lead"], ["start", "dev", "lead"], ["plan"]])
     }
 
     func testStartingClaimsTheCrewAndGivesTheLauncherTheSelectedConnection() async throws {
@@ -538,7 +558,7 @@ final class CrewNativeTests: XCTestCase {
     }
 
     private func unexpected() -> CrewNativeRuns {
-        CrewNativeRuns(plan: { _, _, _, _ in
+        CrewNativeRuns(plan: { _, _, _, _, _ in
             XCTFail("No plan was asked for")
             throw CoreProtocolError.closed
         }, start: { _, _, _ in

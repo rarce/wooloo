@@ -13,6 +13,21 @@ enum CrewManifestTransition {
     /// The project's crew id.
     static func crewID(root: String) -> String { CrewRoot.crewID(root: root) }
 
+    /// What the check of a save cannot see, for the editor to say beside Save. herdr-core tells wooloo neither
+    /// where a session keeps its state nor which other sessions exist, so the sessions beyond the selected one
+    /// are those found under `stateDirectory`, which follows wooloo's own environment. wooloo starts the cores
+    /// it connects to with that same environment, so only a core someone else started can differ.
+    static let stateLimit = "The check covers the sessions in wooloo's state directory; a core running with an "
+        + "XDG_STATE_HOME or HOME wooloo doesn't have is invisible, so close its terminals by hand before "
+        + "changing prompts, roster or board writer."
+
+    /// Whether the editor says `stateLimit` beside Save: only for the built-in engine, whose saves go through
+    /// this check (the helper's go to herdr-crew), and only for changes the check can refuse.
+    static func showsStateLimit(engine: CrewEngine, exists: Bool, draft: CrewDraft?, saved: CrewDraft?) -> Bool {
+        guard engine == .native, exists, let draft, let saved else { return false }
+        return draft.changesWhatTheSaveChecks(from: saved)
+    }
+
     /// Where herdr-core keeps its sessions' terminal records.
     static func stateDirectory(environment: [String: String] = ProcessInfo.processInfo.environment) -> URL {
         let state = environment["XDG_STATE_HOME"].flatMap { $0.isEmpty ? nil : $0 }

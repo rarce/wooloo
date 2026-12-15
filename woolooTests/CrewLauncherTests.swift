@@ -54,13 +54,15 @@ final class CrewLauncherTests: XCTestCase {
         }
         func runs() -> [FakeCore.Call] { core.callsTo("terminal.run") }
 
-        func plan(fresh: Bool = false, appSpace: String? = nil) throws -> CrewReply {
-            try CrewPlanner.planReply(root: root, appSpace: appSpace, fresh: fresh, on: connection, host: tools.host)
+        func plan(fresh: Bool = false, freshRoles: Set<String> = [], appSpace: String? = nil) throws -> CrewReply {
+            try CrewPlanner.planReply(root: root, appSpace: appSpace, fresh: fresh, freshRoles: freshRoles,
+                                      on: connection, host: tools.host)
         }
 
-        func start(preview: String? = nil, acceptedOptions: String? = nil, appSpace: String? = nil) throws -> CrewReply {
+        func start(preview: String? = nil, acceptedOptions: String? = nil, freshRoles: Set<String> = [],
+                   appSpace: String? = nil) throws -> CrewReply {
             try CrewLauncher.start(root: root, space: "space-1", appSpace: appSpace, preview: preview, revision: nil,
-                                   acceptedOptions: acceptedOptions, on: connection,
+                                   acceptedOptions: acceptedOptions, freshRoles: freshRoles, on: connection,
                                    hc: "/usr/local/bin/hc", session: "crew-test", crewCLI: cli, runtimeRoot: runtime,
                                    cancellation: cancellation, tools: tools)
         }
@@ -459,7 +461,7 @@ final class CrewLauncherTests: XCTestCase {
 
     func testAStartThatStopsOnTheWayLeavesNothingThatLooksLikeTheHelpers() throws {
         // Cancelled when the second terminal is labelled for its agent (a), and when the first is, with both
-        // tabs made and holding the id the tab starts with (b): the next start resumes under the role's name.
+        // tabs made and holding the id the tab starts with (b): the next start names its conversation after the role.
         for (label, address) in [("the second agent", "t2"), ("the first agent", "t1")] {
             let h = try harness()
             let cancellation = ProcessCancellation()
@@ -473,14 +475,108 @@ final class CrewLauncherTests: XCTestCase {
             XCTAssertThrowsError(try h.start(), label) { XCTAssertTrue($0 is CancellationError) }
             h.cancellation = nil
             h.core.update { $0.overrides["terminal.label"] = nil }
+            // The id a tab is made with names no conversation, so it is not noted as one wooloo names.
             let names = CrewConversationNames.read(path: h.common + "/" + CrewConversationNames.file)
-            for tab in h.terminals() { XCTAssertTrue(names.contains(try XCTUnwrap(tab.labels["crew.session"])), "\(label): \(tab.labels)") }
+            for tab in h.terminals() { XCTAssertFalse(names.contains(try XCTUnwrap(tab.labels["crew.session"])), "\(label): \(tab.labels)") }
             _ = try h.previewAndStart()
             for role in ["fx-lead", "fx-dev"] {
                 let lines = h.sent(role).filter { $0.hasPrefix("claude ") }
                 XCTAssertTrue(lines.last?.contains(" -n \(role) ") == true, "\(label) \(role): \(lines)")
             }
         }
+    }
+
+    /// The agent is gone from `address`, which holds its labels: the shell is back in front.
+    private func stopAgent(_ h: Harness, at address: String) {
+        h.core.update {
+            var fact = $0.facts[address] ?? [:]
+            if let pid = fact["pid"] as? Int { fact["foreground"] = ["pid": pid, "argv": ["zsh", "-l"], "cwd": h.root] as [String: Any] }
+            fact["status"] = nil
+            fact["status_ms"] = nil
+            $0.facts[address] = fact
+            $0.sent[address] = []
+        }
+    }
+
+    /// A start cancelled when the dev's agent is labelled: its tab exists, a bare shell holding the id it was
+    /// made with, and the lead is up.
+    private func startCancelledAtTheDevsAgent(_ h: Harness) throws -> String {
+        let cancellation = ProcessCancellation()
+        h.cancellation = cancellation
+        h.core.update {
+            $0.overrides["terminal.label"] = { params in
+                if params["terminal"] as? String == "t2" { cancellation.cancel() }
+                return [:]
+            }
+        }
+        XCTAssertThrowsError(try h.start()) { XCTAssertTrue($0 is CancellationError) }
+        h.cancellation = nil
+        h.core.update { $0.overrides["terminal.label"] = nil }
+        let dev = try XCTUnwrap(h.address("fx-dev"))
+        let labels = try XCTUnwrap(h.labels("fx-dev"))
+        XCTAssertNil(labels["crew.agent"], "The agent was not launched: \(labels)")
+        XCTAssertEqual(h.sent("fx-dev").filter { $0.hasPrefix("claude ") }, [])
+        return dev
+    }
+
+    private func recordedSession(_ h: Harness, _ role: String) -> String? {
+        CrewPlanSessions.read(path: h.common + "/" + CrewPlanSessions.file)[role]?.session
+    }
+
+    func testACancelledStartKeepsTheRecordedConversationOfATabItNeverStartedAnAgentIn() throws {
+        let h = try harness()
+        // An earlier conversation of the dev, recorded when its tab was closed.
+        try CrewPlanSessions.record(commonDirectory: h.common, name: "fx-dev", agent: "claude", session: devSession)
+        let dev = try startCancelledAtTheDevsAgent(h)
+        let provisional = try XCTUnwrap(h.labels("fx-dev")?["crew.session"])
+        XCTAssertNotEqual(provisional, devSession)
+        // The plan says what the run does: it resumes the recorded conversation in the same tab.
+        let plan = try h.plan()
+        XCTAssertEqual(plan.actions.first { $0.role == "fx-dev" }?.action, "resume")
+        _ = try h.start(preview: plan.preview)
+        XCTAssertEqual(h.address("fx-dev"), dev, "The tab is kept")
+        let lines = h.sent("fx-dev").filter { $0.hasPrefix("claude ") }
+        XCTAssertEqual(lines.count, 1)
+        XCTAssertTrue(lines[0].hasPrefix("claude --resume \(devSession) "), lines[0])
+        XCTAssertEqual(recordedSession(h, "fx-dev"), devSession, "The record is not replaced")
+        // The tab now says which conversation it holds, not the id it was made with.
+        XCTAssertEqual(h.labels("fx-dev")?["crew.session"], devSession)
+        XCTAssertEqual(h.labels("fx-dev")?["crew.agent"], "fx-dev")
+        // And a start later, with the agent gone again, it is still that conversation that resumes.
+        stopAgent(h, at: dev)
+        let again = try h.plan()
+        XCTAssertEqual(again.actions.first { $0.role == "fx-dev" }?.action, "resume")
+        _ = try h.start(preview: again.preview)
+        let later = h.sent("fx-dev").filter { $0.hasPrefix("claude ") }
+        XCTAssertEqual(later.count, 1)
+        XCTAssertTrue(later[0].hasPrefix("claude --resume \(devSession) "), later[0])
+        XCTAssertFalse(later[0].contains(provisional), later[0])
+        XCTAssertEqual(recordedSession(h, "fx-dev"), devSession)
+    }
+
+    func testACancelledStartThatLeftATabWithNoConversationStartsANewOneInIt() throws {
+        let h = try harness()
+        let dev = try startCancelledAtTheDevsAgent(h)
+        let provisional = try XCTUnwrap(h.labels("fx-dev")?["crew.session"])
+        XCTAssertNil(recordedSession(h, "fx-dev"))
+        let plan = try h.plan()
+        XCTAssertEqual(plan.actions.first { $0.role == "fx-dev" }?.action, "new")
+        _ = try h.start(preview: plan.preview)
+        XCTAssertEqual(h.address("fx-dev"), dev, "The tab is kept")
+        let started = try XCTUnwrap(h.labels("fx-dev")?["crew.session"])
+        XCTAssertNotEqual(started, provisional)
+        let lines = h.sent("fx-dev").filter { $0.hasPrefix("claude ") }
+        XCTAssertEqual(lines.count, 1)
+        XCTAssertTrue(lines[0].hasPrefix("claude --session-id \(started) "), lines[0])
+        XCTAssertEqual(recordedSession(h, "fx-dev"), started)
+        // The next time, that conversation resumes, not the id the tab was made with.
+        stopAgent(h, at: dev)
+        let again = try h.plan()
+        XCTAssertEqual(again.actions.first { $0.role == "fx-dev" }?.action, "resume")
+        _ = try h.start(preview: again.preview)
+        let later = h.sent("fx-dev").filter { $0.hasPrefix("claude ") }
+        XCTAssertTrue(later.last?.hasPrefix("claude --resume \(started) ") == true, "\(later)")
+        XCTAssertEqual(recordedSession(h, "fx-dev"), started)
     }
 
     func testAStartThatStopsOnTheWayInAMixedCrewLeavesTheNewTabHelperNamed() throws {
@@ -503,7 +599,10 @@ final class CrewLauncherTests: XCTestCase {
         XCTAssertFalse(CrewConversationNames.read(path: h.common + "/" + CrewConversationNames.file).contains(provisional),
                        "The old prompts must find what this tab becomes")
         _ = try h.previewAndStart()
-        XCTAssertTrue(h.sent("fx-dev").last?.hasPrefix("claude --resume \(provisional) -n fx-dev-\(provisional) --") == true,
+        // The tab never held a conversation: it starts one, named for the helper, and the tab is relabelled with it.
+        let started = try XCTUnwrap(h.labels("fx-dev")?["crew.session"])
+        XCTAssertNotEqual(started, provisional)
+        XCTAssertTrue(h.sent("fx-dev").last?.hasPrefix("claude --session-id \(started) -n fx-dev-\(started) --") == true,
                       "\(h.sent("fx-dev"))")
         XCTAssertTrue(try helperTrusts(h, "fx-dev"))
     }
@@ -965,10 +1064,9 @@ final class CrewLauncherTests: XCTestCase {
         let lead = try XCTUnwrap(h.labels("fx-lead")?["crew.session"])
         let dev = try XCTUnwrap(h.labels("fx-dev")?["crew.session"])
         XCTAssertTrue(h.sent("fx-lead")[0].hasPrefix("claude --session-id \(lead) -n fx-lead --"), h.sent("fx-lead")[0])
-        // The ids the tabs held before their agents are noted too (they are no conversation of the helper's).
+        // Only the conversations are noted: the ids the tabs held before their agents are no conversation.
         let noted = CrewConversationNames.read(path: h.common + "/" + CrewConversationNames.file)
-        XCTAssertEqual(noted.count, 4)
-        XCTAssertEqual(Array(noted.suffix(2)), [lead, dev])
+        XCTAssertEqual(noted, [lead, dev])
 
         gone(h)
         _ = try h.previewAndStart()
@@ -1041,6 +1139,73 @@ final class CrewLauncherTests: XCTestCase {
         XCTAssertThrowsError(try h.start(preview: before.preview), "A start confirmed from the old plan is refused")
     }
 
+    // MARK: A new conversation for one role
+
+    func testANewConversationForOneRoleLeavesTheOthersResuming() throws {
+        let h = try harness()
+        _ = try h.previewAndStart()
+        let dev = try XCTUnwrap(h.labels("fx-dev")?["crew.session"])
+        gone(h)
+        try editLeadPrompt(h, to: "You are {{NAME}}, the lead, now in charge of {{REPO}}.")
+        let plan = try h.plan(freshRoles: ["fx-lead"])
+        XCTAssertEqual(plan.actions.map(\.action), ["create", "resume"])
+        XCTAssertEqual(promptWarnings(plan), [], "A new conversation takes the prompt of now")
+        // The plan the sheet confirmed is a different one from the plain plan: its token says so.
+        XCTAssertNotEqual(plan.preview, try h.plan().preview)
+        XCTAssertThrowsError(try h.start(preview: plan.preview), "Started without the choice that made the plan")
+        XCTAssertThrowsError(try h.start(preview: plan.preview, freshRoles: ["fx-dev"]), "Started with another choice")
+        _ = try h.start(preview: plan.preview, freshRoles: ["fx-lead"])
+        let lead = try XCTUnwrap(h.labels("fx-lead")?["crew.session"])
+        XCTAssertTrue(h.sent("fx-lead")[0].hasPrefix("claude --session-id \(lead) -n fx-lead "), h.sent("fx-lead")[0])
+        XCTAssertTrue(h.sent("fx-dev")[0].hasPrefix("claude --resume \(dev) "), h.sent("fx-dev")[0])
+        // The new conversation is the one recorded: closing the tab resumes it.
+        XCTAssertEqual(CrewPlanSessions.read(path: h.common + "/" + CrewPlanSessions.file)["fx-lead"]?.session, lead)
+        gone(h)
+        XCTAssertEqual(try h.plan().actions.map(\.action), ["resume", "resume"])
+        XCTAssertEqual(promptWarnings(try h.plan()), [], "It was started with the prompt of now")
+    }
+
+    func testARunningRoleHasNoNewConversationToChoose() throws {
+        let h = try harness()
+        _ = try h.previewAndStart()
+        let plan = try h.plan(freshRoles: ["fx-lead"])
+        XCTAssertEqual(plan.actions.map(\.action), ["running", "running"])
+        XCTAssertEqual(plan.preview, try h.plan().preview, "Nothing to change, nothing in the token")
+    }
+
+    func testANewConversationForARoleInAnIdleTabStartsInThatTabNamedAsTheHelpersAre() throws {
+        let h = try harness()
+        try adopt(h, stopped: ["fx-lead", "fx-dev"])
+        let plan = try h.plan(freshRoles: ["fx-lead"])
+        XCTAssertEqual(plan.actions.map(\.action), ["new", "resume"])
+        let reply = try h.start(preview: plan.preview, freshRoles: ["fx-lead"])
+        XCTAssertEqual(reply.warnings, [])
+        let lead = try XCTUnwrap(h.labels("fx-lead")?["crew.session"])
+        XCTAssertNotEqual(lead, leadSession)
+        // In a crew the helper started, a new conversation is named as the helper names it, so that the other
+        // roles' old prompts, which cite that name, still reach it; and it is not noted as wooloo's.
+        XCTAssertTrue(h.sent("fx-lead")[0].hasPrefix("claude --session-id \(lead) -n fx-lead-\(lead) --append-system-prompt-file "),
+                      h.sent("fx-lead")[0])
+        XCTAssertTrue(h.sent("fx-dev")[0].hasPrefix("claude --resume \(devSession) -n fx-dev-\(devSession) --"), h.sent("fx-dev")[0])
+        XCTAssertTrue(try helperTrusts(h, "fx-lead"))
+        XCTAssertFalse(CrewConversationNames.read(path: h.common + "/" + CrewConversationNames.file).contains(lead))
+        XCTAssertEqual(h.terminals().count, 2, "In the terminal it had")
+    }
+
+    func testANewConversationInANativeCrewIsNotedAndNamedLikeAnyNewOne() throws {
+        let h = try harness()
+        _ = try h.previewAndStart()
+        let before = try XCTUnwrap(h.labels("fx-lead")?["crew.session"])
+        gone(h)
+        let plan = try h.plan(freshRoles: ["fx-lead"])
+        _ = try h.start(preview: plan.preview, freshRoles: ["fx-lead"])
+        let lead = try XCTUnwrap(h.labels("fx-lead")?["crew.session"])
+        XCTAssertNotEqual(lead, before)
+        XCTAssertTrue(h.sent("fx-lead")[0].hasPrefix("claude --session-id \(lead) -n fx-lead "), h.sent("fx-lead")[0])
+        let noted = CrewConversationNames.read(path: h.common + "/" + CrewConversationNames.file)
+        XCTAssertTrue(noted.contains(lead), "wooloo started it, so its name is readable")
+    }
+
     func testANewConversationHasTheNewPromptAndStopsTheWarning() throws {
         let h = try harness()
         _ = try h.previewAndStart()
@@ -1049,7 +1214,7 @@ final class CrewLauncherTests: XCTestCase {
         let fresh = try h.plan(fresh: true)
         XCTAssertEqual(fresh.actions.map(\.action), ["create", "create"])
         XCTAssertEqual(promptWarnings(fresh), [], "A new conversation takes the prompt of now")
-        // The launcher does not take a fresh start yet: forgetting the recorded conversations gives the same one.
+        // Forgetting the recorded conversations gives the same plan as asking for a new one.
         for role in ["fx-lead", "fx-dev"] { try CrewPlanSessions.forget(commonDirectory: h.common, name: role) }
         let anew = try h.plan()
         XCTAssertEqual(anew.actions.map(\.action), ["create", "create"])
@@ -1158,14 +1323,11 @@ final class CrewLauncherTests: XCTestCase {
         let reply = try h.previewAndStart()
         let lead = try XCTUnwrap(h.labels("fx-lead")?["crew.session"])
         XCTAssertTrue(h.sent("fx-lead")[0].hasPrefix("claude --session-id \(lead) -n fx-lead-\(lead) --"), h.sent("fx-lead")[0])
-        // Each role says so twice: for the id its tab starts with, and for its conversation; then that the prompt
-        // of its conversation was not noted either.
-        XCTAssertEqual(reply.warnings.count, 6)
-        XCTAssertTrue(reply.warnings[0].hasPrefix("could not note the name of fx-lead's new tab ("), reply.warnings[0])
-        XCTAssertTrue(reply.warnings[0].hasSuffix("the crew keeps names of that form until all roles are started fresh"), reply.warnings[0])
-        XCTAssertTrue(reply.warnings[2].hasPrefix("could not note the name of fx-lead's conversation ("), reply.warnings[2])
-        XCTAssertTrue(reply.warnings[2].contains("it is named fx-lead-\(lead), and the crew keeps names of that form until all roles are started fresh"),
-                      reply.warnings[2])
+        // Each role says so for its conversation, then that the prompt of its conversation was not noted either.
+        XCTAssertEqual(reply.warnings.count, 4)
+        XCTAssertTrue(reply.warnings[0].hasPrefix("could not note the name of fx-lead's conversation ("), reply.warnings[0])
+        XCTAssertTrue(reply.warnings[0].contains("it is named fx-lead-\(lead), and the crew keeps names of that form until all roles are started fresh"),
+                      reply.warnings[0])
         XCTAssertTrue(try helperTrusts(h, "fx-lead"))
     }
 

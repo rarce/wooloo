@@ -132,6 +132,16 @@ struct CrewDraft: Equatable, Sendable {
 
     private static func key(_ name: String) -> String { name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }
 
+    /// Whether saving this draft over `saved` changes what the save check refuses on while a role runs: a role's
+    /// prompt, the roster or the board writer. Options, models, start messages and the crew's common text are
+    /// not checked.
+    func changesWhatTheSaveChecks(from saved: CrewDraft) -> Bool {
+        guard Set(roles.map(\.name)) == Set(saved.roles.map(\.name)) else { return true }
+        func writerName(_ draft: CrewDraft) -> String? { draft.roles.first { $0.id == draft.writer }?.name }
+        if writerName(self) != writerName(saved) { return true }
+        return saved.roles.contains { old in roles.first { $0.name == old.name }?.prompt != old.prompt }
+    }
+
     /// Why this role's name can't be saved, in words for under its field; nil when it can.
     func nameProblem(for id: UUID) -> String? {
         guard let role = roles.first(where: { $0.id == id }) else { return nil }
@@ -577,14 +587,14 @@ extension CoreSessionBackend {
     /// the pinned helper, beside which the native engine finds `wooloo-crew`.
     func crew(_ operation: CrewOperation, root: String, space: String, helper: URL, draft: CrewDraft? = nil,
               revision: String? = nil, preview: String? = nil, acceptedOptions: String? = nil,
-              runtimeRoot: URL = HerdrRuntimePaths.supportRoot,
+              freshRoles: Set<String> = [], runtimeRoot: URL = HerdrRuntimePaths.supportRoot,
               cancellation: ProcessCancellation? = nil, engine: CrewEngine = .current,
               runs: CrewNativeRuns = .live) async throws -> CrewReply {
         if engine == .native {
             try checkLocalCrewTarget()
             return try await nativeCrew(
                 operation, root: root, space: space, draft: draft, revision: revision, preview: preview,
-                acceptedOptions: acceptedOptions,
+                acceptedOptions: acceptedOptions, freshRoles: freshRoles,
                 crewCLI: helper.deletingLastPathComponent().appendingPathComponent("wooloo-crew"),
                 runtimeRoot: runtimeRoot, cancellation: cancellation, runs: runs)
         }
@@ -665,6 +675,19 @@ enum CrewPlanWords {
     }
 
     static func isRunning(_ action: String) -> Bool { action == "running" }
+
+    /// Whether the plan lets the person choose a new conversation for this role: it resumes the recorded
+    /// one, or it starts a new one now because they chose so (in its idle terminal, `new`, or in a new one,
+    /// `create`, so that the choice can be taken back). A role that runs has nothing to choose (its tab is
+    /// closed first, as the plan says), and the board is no role.
+    static func canStartFresh(_ action: CrewReply.Action, roles: [String], chosen: Set<String>) -> Bool {
+        guard !isBoard(action, roles: roles) else { return false }
+        return action.action == "resume" || (["new", "create"].contains(action.action) && chosen.contains(action.role))
+    }
+
+    /// What the choice does, under the role's row.
+    static let freshNote = "The earlier conversation stays in Claude's own storage but is no longer resumed from here. "
+        + "Nothing changes until you start the crew."
 
     /// How a role's action reads in the plan.
     static func verb(_ action: String) -> String {

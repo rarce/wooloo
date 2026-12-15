@@ -7,13 +7,14 @@ enum CrewPlanInputs {
     static let skillPath = ".claude/skills/wooloo-crew/SKILL.md"
 
     /// The planner's environment for `manifest`; `place` is where its roles go. `fresh` asks for
-    /// new conversations over the recorded ones.
+    /// new conversations over the recorded ones, and `freshRoles` for those of some roles only.
     @available(*, noasync, message: "Blocks its thread: call it inside WorkspaceFiles.blocking")
     static func environment(for manifest: CrewManifest, host: CrewBoardHost, place: String = "",
-                            fresh: Bool = false) throws -> CrewPlanner.Environment {
+                            fresh: Bool = false, freshRoles: Set<String> = []) throws -> CrewPlanner.Environment {
         var environment = CrewPlanner.Environment(place: place)
         environment.worktrees = try existingWorktrees(manifest, host: host)
         environment.fresh = fresh
+        environment.freshRoles = freshRoles
         environment.statusExists = exists(CrewBoardPath.join(manifest.root, manifest.board.file))
         environment.currentSchema = readText(CrewBoardPath.join(manifest.root, CrewPlanner.schemaFile))
         environment.skillInstalled = skillInstalled(root: manifest.root, host: host)
