@@ -1,0 +1,184 @@
+import Foundation
+
+/// Starts a crew natively: the worktrees, the prompts, a kept terminal for each role, the agent's
+/// launch line and the wait for its first status, and the record of its conversation. It does what
+/// `herdr-crew`'s `wooloo-v1 start` does on herdr-core (`herdr::execute` over `hc`), and what
+/// 0.17.0's `up` adds: a role whose conversation was recorded resumes it.
+///
+/// It runs inside `BlockingWork`, after the caller has claimed the crew for its Space, holding the
+/// project's lock for the whole start so that the CLI, the helper and a second start wait.
+enum CrewLauncher {
+    /// Why a start stopped, in words for the Crew tab. After the first change it also says which
+    /// roles are up, since a retry starts only the rest.
+    struct Failure: LocalizedError, Equatable, Sendable {
+        let message: String
+        init(_ message: String) { self.message = message }
+        var errorDescription: String? { message }
+    }
+
+    /// How long each wait lasts: the helper's, and shorter ones for tests.
+    struct Timing: Sendable {
+        /// A new terminal's shell may still be reading its startup files.
+        var shellWait: TimeInterval = 30
+        /// The agent's first status report.
+        var readyWait: TimeInterval = 60
+        /// How long a typed command may leave the shell in front before the agent counts as gone.
+        var exitGrace: TimeInterval = 5
+        var poll: TimeInterval = 0.25
+        var lockWait: TimeInterval = CrewProjectLock.wait
+        /// `git fetch` of a worktree's base, which falls back to the local ref when it fails.
+        var fetch: TimeInterval = 60
+        var worktree: TimeInterval = 300
+    }
+
+    /// What the machine provides, replaceable in tests.
+    struct Tools: Sendable {
+        var host: CrewBoardHost
+        /// Runs Git without a terminal to ask for credentials, giving up after the time limit or when the
+        /// start is cancelled.
+        var git: @Sendable (_ directory: String, _ arguments: [String], _ timeout: TimeInterval,
+                            _ cancellation: ProcessCancellation?) throws -> String
+        var timing = Timing()
+        /// The login shell a role's terminal runs.
+        var shell: @Sendable () -> String
+        var uuid: @Sendable () -> String = { UUID().uuidString.lowercased() }
+        var hex: @Sendable (_ bytes: Int) -> String = { count in
+            var generator = SystemRandomNumberGenerator()
+            return (0..<count).map { _ in String(format: "%02x", UInt8.random(in: .min ... .max, using: &generator)) }.joined()
+        }
+        /// RFC 3339 in the local zone, as the board stamps its updates.
+        var now: @Sendable () -> String = { CrewLauncher.rfc3339(Date()) }
+        var sleep: @Sendable (TimeInterval) -> Void = { Thread.sleep(forTimeInterval: $0) }
+        var clock: @Sendable () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }
+    }
+
+    /// Runs `body`, giving any error from the crew's own helpers the words the Crew tab shows.
+    static func words<Value>(_ body: () throws -> Value) throws -> Value {
+        do { return try body() } catch let failure as CrewBoardReader.Failure { throw Failure(failure.message) }
+    }
+
+    /// Starts the crew of the project at `root`, the main checkout, in the Space `space` of the core
+    /// that `connection` talks to. `hc` and `session` name that core for the terminals' environment;
+    /// `crewCLI` is the `wooloo-crew` of this app, which is installed by digest under `runtimeRoot` for
+    /// the prompts to run. `preview` is the token of the plan the person confirmed: a start whose plan
+    /// has changed since is refused. `revision` is the manifest revision the caller read, kept for the
+    /// shape of the call.
+    ///
+    /// The reply has the shape of the helper's: what was done to each role, the live terminals, the
+    /// warnings the start gave. When a step fails the error says what failed and which roles are up;
+    /// starting again does the rest.
+    @available(*, noasync, message: "Blocks its thread: call it inside BlockingWork")
+    static func start(root: String, space: String, appSpace: String?, preview: String?, revision: String?,
+                      on connection: CoreConnection, hc: String, session: String,
+                      crewCLI: URL, runtimeRoot: URL = HerdrRuntimePaths.supportRoot,
+                      cancellation: ProcessCancellation?) throws -> CrewReply {
+        try start(root: root, space: space, appSpace: appSpace, preview: preview, revision: revision, on: connection,
+                  hc: hc, session: session, crewCLI: crewCLI, runtimeRoot: runtimeRoot, cancellation: cancellation,
+                  tools: .live)
+    }
+
+    @available(*, noasync, message: "Blocks its thread: call it inside BlockingWork")
+    static func start(root: String, space: String, appSpace: String?, preview token: String?, revision: String?,
+                      on connection: CoreConnection, hc: String, session: String,
+                      crewCLI: URL, runtimeRoot: URL, cancellation: ProcessCancellation?, tools: Tools) throws -> CrewReply {
+        func checkCancelled() throws { if cancellation?.isCancelled == true { throw CancellationError() } }
+        try checkCancelled()
+        let commonDirectory = try words { try CrewRoot.commonDirectory(of: root, git: tools.host.git) }
+        // Held until the start is over: one command at a time changes a project.
+        let lock = try CrewProjectLock(commonDirectory: commonDirectory, wait: tools.timing.lockWait,
+                                       isCancelled: { cancellation?.isCancelled == true })
+        defer { lock.release() }
+
+        let (manifest, text) = try CrewPlanner.load(root: root)
+        guard manifest.isEditable else { throw Failure(CrewPlanner.unsupported) }
+        let crew = CrewPlanner.crewID(root: root)
+        let terminals = try CrewPlanTerminal.read(on: connection, crew: crew)
+        let preview = try words {
+            try CrewPlanner.preview(manifest, manifestText: text, terminals: terminals, appSpace: appSpace) {
+                try CrewPlanInputs.environment(for: manifest, host: tools.host)
+            }
+        }
+        try CrewPlanner.validate(token: token, against: preview.token)
+
+        let own = CrewPlanner.crewTerminals(terminals, crew: crew)
+        let before = CrewPlanner.state(space: CrewPlanner.placement(own, wanted: appSpace, project: crew), terminals: own)
+        // Where the plan's roles go: the crew's Space, else where a new crew belongs.
+        let place = before.workspace?.id ?? CrewPlanner.placement([], wanted: appSpace, project: crew)
+        let run = Run(manifest: manifest, root: root, crew: crew, place: place,
+                      space: space, connection: connection, hc: hc, session: session, tools: tools,
+                      commonDirectory: commonDirectory, cancellation: cancellation)
+        try run.preflight(preview.plan)
+        // The prompts tell the roles which `wooloo-crew` to run: the copy kept by digest, which
+        // outlives this app's location.
+        let launcher = try installCLI(crewCLI, runtimeRoot: runtimeRoot)
+        run.launcher = launcher.path
+        run.skillInstalled = CrewPlanInputs.skillInstalled(root: root, host: tools.host)
+
+        do {
+            try run.execute(preview.plan)
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch {
+            throw Failure(run.failureMessage(error, terminals: { try CrewPlanTerminal.read(on: connection, crew: crew) }))
+        }
+
+        let observed = try CrewPlanTerminal.read(on: connection, crew: crew)
+        let state = CrewPlanner.state(space: run.place, terminals: CrewPlanner.crewTerminals(observed, crew: crew))
+        try words { try CrewPlanner.validateInstances(state) }
+        // What the start said, in plan order, then the names in use that the preview warned of.
+        let nameWarnings = Array(preview.warnings.dropFirst(preview.plan.warnings.count))
+        return try CrewPlanner.reply(manifest, revision: CrewManifestStore.revision(of: text), actions: preview.actions,
+                                     steps: preview.steps, warnings: run.warnings + nameWarnings,
+                                     instances: CrewPlanner.instances(of: state), preview: nil)
+    }
+
+    /// `wooloo-crew`, copied under `runtimeRoot` by digest (the prompts of a crew cite it, and a role
+    /// may run long after this app was updated).
+    static func installCLI(_ bundled: URL, runtimeRoot: URL) throws -> URL {
+        guard FileManager.default.isExecutableFile(atPath: bundled.path) else {
+            throw Failure("wooloo-crew is missing from this copy of wooloo (\(bundled.path)).")
+        }
+        do {
+            return try CrewRuntime.executable(from: bundled, in: runtimeRoot, name: "wooloo-crew")
+        } catch {
+            throw Failure("could not install wooloo-crew: \(error.localizedDescription)")
+        }
+    }
+
+    /// `now_rfc3339`: `%Y-%m-%dT%H:%M:%S%:z` in the system's zone.
+    static func rfc3339(_ date: Date) -> String {
+        var time = time_t(date.timeIntervalSince1970)
+        var parts = tm()
+        localtime_r(&time, &parts)
+        var buffer = [CChar](repeating: 0, count: 32)
+        strftime(&buffer, buffer.count, "%Y-%m-%dT%H:%M:%S", &parts)
+        let offset = Int(parts.tm_gmtoff)
+        let magnitude = abs(offset)
+        func two(_ value: Int) -> String { value < 10 ? "0\(value)" : "\(value)" }
+        return String(decoding: buffer.prefix { $0 != 0 }.map { UInt8(bitPattern: $0) }, as: UTF8.self) + (offset < 0 ? "-" : "+") + two(magnitude / 3600) + ":" + two(magnitude % 3600 / 60)
+    }
+}
+
+extension CrewLauncher.Tools {
+    /// The app's: its Git, its path checks, the user's shell.
+    static var live: CrewLauncher.Tools {
+        CrewLauncher.Tools(
+            host: .live,
+            git: { directory, arguments, timeout, cancellation in
+                let location = WorkspaceFileLocation(machine: nil, session: "", workspaceID: "", workspaceLabel: "", root: directory)
+                do {
+                    let output = String(decoding: try WorkspaceFiles.git(location, arguments, limit: 1 << 20, timeout: timeout,
+                                                                     cancellation: cancellation),
+                                        as: UTF8.self)
+                    return output.hasSuffix("\n") ? String(output.dropLast()) : output
+                } catch {
+                    throw CrewLauncher.Failure("git \(arguments.joined(separator: " ")) failed: \(error.localizedDescription)")
+                }
+            },
+            shell: {
+                let environment = ProcessInfo.processInfo.environment["SHELL"].flatMap { $0.hasPrefix("/") ? $0 : nil }
+                let login = getpwuid(getuid()).flatMap { $0.pointee.pw_shell }.map { String(cString: $0) }
+                return environment ?? login ?? "/bin/sh"
+            })
+    }
+}

@@ -101,6 +101,18 @@ enum CrewManifestStore {
         try parent.replace(expected: expected.map { Data($0.utf8) }, with: Data(text.utf8))
     }
 
+    /// Replaces the file at `relative` with `text` whatever it holds, as herdr-crew's `files::write`
+    /// does for the files a start generates: the same directory walk and rename, but a content that
+    /// is not text, or is large, cannot block it. A link or a file that is not a regular one still does.
+    @available(*, noasync, message: "Blocks its thread: call it inside BlockingWork")
+    static func overwrite(_ relative: String, root: String, with text: String) throws {
+        guard let parent = try Directory.open(parentOf: relative, root: root, creating: true) else {
+            throw CrewSaveError.refused("could not open the directory of \(relative)")
+        }
+        defer { parent.close() }
+        try parent.replace(expected: nil, with: Data(text.utf8), compare: false)
+    }
+
     /// An open directory and the name of a file in it.
     private struct Directory {
         let descriptor: Int32
@@ -183,7 +195,7 @@ enum CrewManifestStore {
             }
         }
 
-        func replace(expected: Data?, with data: Data) throws {
+        func replace(expected: Data?, with data: Data, compare: Bool = true) throws {
             let temporary = ".herdr-crew-\(getpid())-\(UUID().uuidString).tmp"
             let file = openat(descriptor, temporary, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0o644)
             guard file >= 0 else { throw Self.problem("create a temporary file for", path) }
@@ -218,7 +230,9 @@ enum CrewManifestStore {
             // After `fchmod`, so that the permissions reach the disk with the content.
             guard fsync(file) == 0 else { throw Self.problem("write", path) }
             // Compared last, to leave another writer as little room as possible.
-            guard try read(limit: max(expected?.count ?? 0, maxManifestBytes)) == expected else { throw CrewSaveError.changed }
+            if compare {
+                guard try read(limit: max(expected?.count ?? 0, maxManifestBytes)) == expected else { throw CrewSaveError.changed }
+            }
             guard renameat(descriptor, temporary, descriptor, name) == 0 else { throw Self.problem("replace", path) }
         }
     }

@@ -18,21 +18,25 @@ enum CrewSaveError: LocalizedError, Equatable, Sendable {
     }
 }
 
-/// herdr-crew's project lock (`lock.rs`): an exclusive `flock` on `herdr-crew.lock` in the
-/// repository's common Git directory, so the main checkout, its worktrees, the CLI and wooloo
-/// change a project one at a time. The system drops it when the process exits.
+/// herdr-crew's project lock (`lock.rs`): an exclusive `flock` on `herdr-crew.lock` in the repository's
+/// common Git directory, so the main checkout, its worktrees, the CLI and
+/// wooloo change a project one at a time. The system drops it when the process exits. The same
+/// lock, on another file, keeps the recorded sessions (`herdr-crew-sessions.lock`).
 final class CrewProjectLock {
     static let fileName = "herdr-crew.lock"
     /// How long herdr-crew waits for another command.
     static let wait: TimeInterval = 120
+    /// How long a write of the recorded sessions waits: a hook must never hang its agent.
+    static let sessionsWait: TimeInterval = 2
 
     private var descriptor: Int32
 
-    /// Takes the lock kept in `commonDirectory`, waiting up to `wait` seconds while it is held.
+    /// Takes the lock kept in `commonDirectory` under `fileName`, waiting up to `wait` seconds while it
+    /// is held.
     @available(*, noasync, message: "Blocks its thread: call it inside BlockingWork")
-    init(commonDirectory: String, wait: TimeInterval = CrewProjectLock.wait,
+    init(commonDirectory: String, fileName: String = CrewProjectLock.fileName, wait: TimeInterval = CrewProjectLock.wait,
          isCancelled: () -> Bool = { false }) throws {
-        let path = (commonDirectory as NSString).appendingPathComponent(Self.fileName)
+        let path = (commonDirectory as NSString).appendingPathComponent(fileName)
         // Non-blocking, so that a FIFO in the file's place cannot hang the open; `flock` ignores it.
         let file = open(path, O_WRONLY | O_CREAT | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK, 0o666)
         let notRegular = CrewSaveError.refused("\(path) is not a regular file, so the crew’s lock cannot be taken. "
