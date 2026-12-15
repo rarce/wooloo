@@ -418,7 +418,7 @@ final class CrewClaudeAvailabilityTests: XCTestCase {
         XCTAssertEqual(store.known?.version, .init(2, 1, 80))
     }
 
-    func testAPreviewNeverWaitsForTheLoginCheckAndWarmsItForTheNextOne() async throws {
+    func testAPreviewNeverWaitsForTheLoginCheckAndWarmsItForTheNextOne() {
         let counter = Counter()
         let release = DispatchSemaphore(value: 0)
         let store = CrewClaudeAvailability.Store(probe: { known, login in
@@ -433,10 +433,10 @@ final class CrewClaudeAvailabilityTests: XCTestCase {
         XCTAssertEqual(preview.problems, [])
         XCTAssertEqual(store.forPreview(required: []).login, .notChecked, "Still held")
         // The warm-up asked once, for the login only, and is waiting on the semaphore.
-        for _ in 0..<100 where counter.calls.count < 2 { try await Task.sleep(nanoseconds: 20_000_000) }
+        for _ in 0..<100 where counter.calls.count < 2 { Thread.sleep(forTimeInterval: 0.02) }
         XCTAssertEqual(counter.calls.map(\.login), [false, true])
         release.signal()
-        for _ in 0..<100 where store.known?.login == .notChecked { try await Task.sleep(nanoseconds: 20_000_000) }
+        for _ in 0..<100 where store.known?.login == .notChecked { Thread.sleep(forTimeInterval: 0.02) }
         let next = store.forPreview(required: [])
         XCTAssertEqual(next.login, .signedOut, "The next preview has it")
         XCTAssertEqual(next.problems, [.signedOut])
