@@ -42,9 +42,10 @@ enum CrewPlanInputs {
 
     // MARK: Worktrees
 
-    struct Failure: Error, Equatable, Sendable, CustomStringConvertible {
+    struct Failure: LocalizedError, Equatable, Sendable, CustomStringConvertible {
         let description: String
         init(_ description: String) { self.description = description }
+        var errorDescription: String? { description }
     }
 
     private static func canonical(_ path: String) -> String? {
@@ -91,7 +92,7 @@ enum CrewPlanInputs {
         return existing
     }
 
-    private static func registeredWorktrees(_ root: String, host: CrewBoardHost) throws -> [String] {
+    static func registeredWorktrees(_ root: String, host: CrewBoardHost) throws -> [String] {
         do {
             return try host.git(root, ["worktree", "list", "--porcelain", "-z"]).split(separator: "\0", omittingEmptySubsequences: false)
                 .compactMap { $0.hasPrefix("worktree ") ? String($0.dropFirst("worktree ".count)) : nil }
@@ -102,7 +103,7 @@ enum CrewPlanInputs {
 
     /// An existing role directory must be an exact registered worktree of this repository, not
     /// merely a directory inside a checkout (`git::validate_worktree`).
-    private static func validateWorktree(_ root: String, _ relative: String, host: CrewBoardHost) throws {
+    static func validateWorktree(_ root: String, _ relative: String, host: CrewBoardHost) throws {
         let path: String
         switch host.validate(root, relative, .directory) {
         case .success(let value): path = value

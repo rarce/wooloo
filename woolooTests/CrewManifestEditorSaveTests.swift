@@ -290,9 +290,17 @@ final class CrewManifestEditorSaveTests: XCTestCase {
     func testRecordsThatCannotBeReadRefuseTheChange() throws {
         try record(session: "other", "{}")
         assertFails("Unrecognized terminal records at") { try save([lead]) }
-        assertFails("Cannot inspect local sessions") { try save([lead], state: sessions.appendingPathComponent("none")) }
+        // A state path that is not a directory cannot be inspected.
+        let file = sessions.appendingPathComponent("file")
+        try Data().write(to: file)
+        assertFails("Cannot inspect local sessions") { try save([lead], state: file) }
         // Nothing to inspect when no running role could be affected.
-        try save([dev, lead], state: sessions.appendingPathComponent("none"))
+        try save([dev, lead], state: file)
+    }
+
+    func testAMissingStateDirectoryMeansNoOtherSessionsRun() throws {
+        // herdr-core never ran on this Mac.
+        try save([lead], state: sessions.appendingPathComponent("none"))
     }
 
     func testAChangeThatWouldInvalidateTheBoardIsRefused() throws {

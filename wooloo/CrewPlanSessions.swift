@@ -1,7 +1,7 @@
 import Foundation
 
 /// The last conversation of each crew session, kept beyond its terminal: herdr-crew 0.17.0's
-/// `sessions.rs`, read only (a start records them). One file in the repository's common Git
+/// `sessions.rs`: read by a plan, written by a start. One file in the repository's common Git
 /// directory, shared with the CLI that writes it. A writer holds `herdr-crew-sessions.lock`
 /// exclusively and replaces the file by rename, so a reader needs no lock: it sees the whole old
 /// file or the whole new one.
@@ -93,6 +93,99 @@ enum CrewPlanSessions {
     static func recorded(_ records: [String: Record]) -> [String: CrewPlanner.Recorded] {
         records.compactMapValues { record in
             CrewManifest.Kind(rawValue: record.agent).map { CrewPlanner.Recorded(kind: $0, session: record.session) }
+        }
+    }
+}
+
+// MARK: Writing
+
+extension CrewPlanSessions {
+    /// Why a record was not kept, in the words of `sessions.rs`.
+    struct WriteFailure: LocalizedError, Equatable, Sendable {
+        let message: String
+        var errorDescription: String? { message }
+    }
+
+    /// Records `session` as the last conversation of the crew session `name` (`sessions::record`):
+    /// under `herdr-crew-sessions.lock`, waiting two seconds, written to a temporary file that
+    /// replaces the record by rename. Nothing is written when the record already says so.
+    @available(*, noasync, message: "Blocks its thread: call it inside BlockingWork")
+    static func record(commonDirectory: String, name: String, agent: String, session: String,
+                       isCancelled: () -> Bool = { false }) throws {
+        guard validName(name), validSession(session), CrewManifest.Kind(rawValue: agent) != nil else {
+            throw WriteFailure(message: "not a session to record: \(name) \(agent) \(session)")
+        }
+        let record = Record(agent: agent, session: session)
+        try update(commonDirectory: commonDirectory, isCancelled: isCancelled) { sessions in
+            guard sessions[name] != record else { return false }
+            sessions[name] = record
+            return true
+        }
+    }
+
+    /// Forgets the recorded conversation of `name`, one that could not be resumed (`sessions::forget`).
+    @available(*, noasync, message: "Blocks its thread: call it inside BlockingWork")
+    static func forget(commonDirectory: String, name: String, isCancelled: () -> Bool = { false }) throws {
+        try update(commonDirectory: commonDirectory, isCancelled: isCancelled) { $0.removeValue(forKey: name) != nil }
+    }
+
+    /// The file as `serde_json::to_string_pretty` writes it: `version`, then the sessions by name.
+    static func encode(_ sessions: [String: Record]) -> String {
+        var map = CrewJSON.Object()
+        for name in sessions.keys.sorted(by: { Array($0.utf8).lexicographicallyPrecedes(Array($1.utf8)) }) {
+            guard let record = sessions[name] else { continue }
+            map.insert(name, .object(CrewJSON.Object(pairs: [("agent", .string(record.agent)), ("session", .string(record.session))])))
+        }
+        // The record is a struct, written in its field order (`version` first), around a sorted map.
+        let body = CrewJSON.object(map).pretty.split(separator: "\n", omittingEmptySubsequences: false)
+            .map(String.init).enumerated().map { $0.offset == 0 ? $0.element : "  " + $0.element }.joined(separator: "\n")
+        return "{\n  \"version\": \(format),\n  \"sessions\": \(body)\n}\n"
+    }
+
+    @available(*, noasync, message: "Blocks its thread: call it inside BlockingWork")
+    private static func update(commonDirectory: String, isCancelled: () -> Bool,
+                               _ change: (inout [String: Record]) -> Bool) throws {
+        let file = CrewBoardPath.join(commonDirectory, Self.file)
+        let lock: CrewProjectLock
+        do {
+            lock = try CrewProjectLock(commonDirectory: commonDirectory, fileName: lockFile,
+                                       wait: CrewProjectLock.sessionsWait, isCancelled: isCancelled)
+        } catch CrewSaveError.busy {
+            throw WriteFailure(message: "the session record is busy")
+        }
+        defer { lock.release() }
+        var status = stat()
+        if lstat(file, &status) == 0, status.st_mode & S_IFMT != S_IFREG {
+            throw WriteFailure(message: "\(file) is not a regular file")
+        }
+        // A record that cannot be read is replaced, as `sessions.rs` does.
+        var sessions = read(path: file)
+        guard change(&sessions) else { return }
+        // A fresh exclusive temporary, renamed over the record: readers never see half a file.
+        let temporary = "\(file).\(getpid()).tmp"
+        unlink(temporary)
+        let descriptor = open(temporary, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0o666)
+        func failure(_ code: Int32) -> WriteFailure {
+            WriteFailure(message: "could not write \(file): \(String(cString: strerror(code)))")
+        }
+        guard descriptor >= 0 else { throw failure(errno) }
+        var code: Int32 = 0
+        let bytes = Array(encode(sessions).utf8)
+        var offset = 0
+        while offset < bytes.count {
+            let count = bytes[offset...].withUnsafeBytes { write(descriptor, $0.baseAddress, $0.count) }
+            if count < 0 {
+                if errno == EINTR { continue }
+                code = errno
+                break
+            }
+            offset += count
+        }
+        if close(descriptor) != 0, code == 0 { code = errno }
+        if code == 0, rename(temporary, file) != 0 { code = errno }
+        if code != 0 {
+            unlink(temporary)
+            throw failure(code)
         }
     }
 }

@@ -1,0 +1,357 @@
+import Foundation
+
+extension CrewLauncher {
+    /// One start: the plan it carries out, where, and what it said on the way.
+    final class Run {
+        let manifest: CrewManifest
+        let root: String
+        let crew: String
+        /// The Space the new terminals go to.
+        let place: String
+        /// The wooloo Space the crew was claimed for.
+        let space: String
+        let connection: CoreConnection
+        let hc: String
+        let session: String
+        let tools: Tools
+        let commonDirectory: String
+        let cancellation: ProcessCancellation?
+        /// The installed `wooloo-crew`, set before the steps run.
+        var launcher = ""
+        var skillInstalled = false
+        /// What the start said, in the order it said it: the plan's warnings and the ones met on the way.
+        private(set) var warnings: [String] = []
+        /// The terminal of each tab the plan has created.
+        private var panes: [String: String] = [:]
+
+        init(manifest: CrewManifest, root: String, crew: String, place: String, space: String, connection: CoreConnection,
+             hc: String, session: String, tools: Tools, commonDirectory: String, cancellation: ProcessCancellation?) {
+            self.manifest = manifest
+            self.root = root
+            self.crew = crew
+            self.place = place
+            self.space = space
+            self.connection = connection
+            self.hc = hc
+            self.session = session
+            self.tools = tools
+            self.commonDirectory = commonDirectory
+            self.cancellation = cancellation
+        }
+
+        // MARK: Checks before anything changes
+
+        func checkCancelled() throws { if cancellation?.isCancelled == true { throw CancellationError() } }
+
+        /// `herdr::execute`'s first loop: every file a start writes and every worktree it makes is
+        /// checked before the first change, so a refusal leaves nothing half done.
+        func preflight(_ plan: CrewPlan) throws {
+            for step in plan.steps {
+                switch step {
+                case .writePrompt(_, let path), .writeSchema(let path), .seedStatus(let path):
+                    _ = try validate(path, .file)
+                case .createWorktree(_, let path, let remote, let branch):
+                    _ = try validate(path, .directory)
+                    do { try validateBase(remote: remote, branch: branch) } catch {
+                        throw Failure("worktrees.base \"\(remote)/\(branch)\": \(Self.describe(error))")
+                    }
+                case .createTab(_, let label, let cwd):
+                    if manifest.sessionRole(label)?.worktree == true {
+                        _ = try validate(cwd, .directory)
+                        if FileManager.default.fileExists(atPath: cwd) { try validateWorktree(cwd) }
+                    }
+                case .startAgent, .resumeAgent, .warn: break
+                }
+            }
+        }
+
+        private func relative(_ path: String) -> String {
+            let prefix = root.hasSuffix("/") ? root : root + "/"
+            return path.hasPrefix(prefix) ? String(path.dropFirst(prefix.count)) : path
+        }
+
+        private func validate(_ path: String, _ kind: CrewBoardHost.PathKind) throws -> String {
+            switch tools.host.validate(root, relative(path), kind) {
+            case .success(let canonical): return canonical
+            case .failure(let failure): throw Failure(failure.message)
+            }
+        }
+
+        private func validateWorktree(_ path: String) throws {
+            try CrewLauncher.words { try CrewPlanInputs.validateWorktree(root, relative(path), host: tools.host) }
+        }
+
+        /// `git::validate_base`, offline: a configured remote and a branch name Git accepts.
+        private func validateBase(remote: String, branch: String) throws {
+            if remote.isEmpty || branch.isEmpty { throw Failure("use a configured remote and branch, such as origin/main") }
+            if remote.hasPrefix("-") || branch.hasPrefix("-") { throw Failure("remote and branch names cannot start with -") }
+            let remotes = try CrewLauncher.words { try tools.host.git(root, ["remote"]) }
+            guard remotes.split(separator: "\n", omittingEmptySubsequences: false).contains(where: { $0 == remote }) else {
+                throw Failure("remote \"\(remote)\" is not configured in this repository")
+            }
+            do { _ = try tools.host.git(root, ["check-ref-format", "refs/heads/\(branch)"]) } catch {
+                throw Failure("\"\(branch)\" is not a valid Git branch name")
+            }
+        }
+
+        // MARK: Steps
+
+        func execute(_ plan: CrewPlan) throws {
+            for step in plan.steps {
+                try checkCancelled()
+                switch step {
+                case .warn(let message): warnings.append(message)
+                case .createWorktree(_, let path, let remote, let branch): try createWorktree(path, remote: remote, branch: branch)
+                case .createTab(let workspace, let label, let cwd):
+                    if manifest.sessionRole(label)?.worktree == true { try validateWorktree(cwd) }
+                    panes[label] = try createTerminal(in: workspace, label: label, cwd: cwd)
+                case .writePrompt(let name, let path):
+                    try write(path, CrewLauncherPrompt.render(manifest, name: name, launcher: launcher,
+                                                              skillInstalled: skillInstalled))
+                case .startAgent(let args, let name, let pane, let prompt, let message):
+                    try startAgent(name: name, pane: try address(of: pane), prompt: prompt, args: args, message: message)
+                case .resumeAgent(let args, let name, let pane, let prompt, let session):
+                    try resumeAgent(name: name, pane: try address(of: pane), prompt: prompt, args: args, session: session)
+                case .writeSchema(let path): try write(path, CrewBoardSchema.generate(CrewBoardSchema.Input(manifest)))
+                case .seedStatus(let path): try write(path, CrewBoardSchema.seed(writer: manifest.board.writer, now: tools.now()))
+                }
+            }
+        }
+
+        private func address(of pane: CrewPlanPane) throws -> String {
+            switch pane {
+            case .existing(let address): return address
+            case .ofTab(let label):
+                guard let address = panes[label] else { throw Failure("no pane for \"\(label)\"") }
+                return address
+            }
+        }
+
+        private func createWorktree(_ path: String, remote: String, branch: String) throws {
+            _ = try validate(path, .directory)
+            // Offline, the local ref of the remote's branch is what the worktree starts from.
+            do { _ = try tools.git(root, ["fetch", "--quiet", remote, branch], tools.timing.fetch) } catch {
+                warnings.append("could not fetch \(remote)/\(branch); using the local ref (\(Self.describe(error)))")
+            }
+            _ = try tools.git(root, ["worktree", "add", "--quiet", "--detach", path, "\(remote)/\(branch)"], tools.timing.worktree)
+            try validateWorktree(path)
+        }
+
+        /// Replaces a generated file without following links, or creates it.
+        private func write(_ path: String, _ text: String) throws {
+            let name = relative(path)
+            for attempt in 0..<3 {
+                do {
+                    var current: String?
+                    if let data = try CrewManifestStore.readFile(name, root: root, limit: 16 << 20) {
+                        guard CrewJSON.isValidUTF8(Array(data)) else { throw Failure("\(path) is not valid UTF-8 text") }
+                        current = String(decoding: data, as: UTF8.self)
+                    }
+                    try CrewManifestStore.replace(name, root: root, expected: current, with: text)
+                    return
+                } catch CrewSaveError.changed {
+                    if attempt == 2 { throw Failure("\(path) keeps changing; try again") }
+                }
+            }
+        }
+
+        // MARK: Terminals
+
+        /// A kept login shell in a new tab of `workspace` (`hc::new_tab`): labelled for the crew and the
+        /// Space, started through `env` so that the role's `wooloo-crew` finds this core.
+        private func createTerminal(in workspace: String, label: String, cwd: String) throws -> String {
+            let instance = tools.hex(8)
+            let labels = [
+                "herdr.space": workspace, "herdr.tab": "\(workspace)-\(tools.hex(4))", "crew.core": instance,
+                "crew.project": crew, CoreStructure.spaceLabel: space,
+                // A crash after the run leaves enough identity for the planner to recover this role.
+                "crew.kind": "claude", "crew.session": tools.uuid(), "crew.tab": label,
+            ]
+            let argv = ["/usr/bin/env", "-u", "HC_SOCKET", "CREW_HC_BIN=\(hc)", "HC_SESSION=\(session)",
+                        "WOOLOO_CREW_INSTANCE=\(instance)", "CREW_HOST=herdr-core", tools.shell(), "-l"]
+            do {
+                return try connection.call("terminal.run", ["argv": argv, "cwd": cwd, "labels": labels,
+                                                            "no_parent": true, "keep": true],
+                                           as: CoreTerminal.self).address
+            } catch {
+                throw Failure("could not create tab \"\(label)\": \(Self.describe(error))")
+            }
+        }
+
+        /// `terminal.get`'s facts that the launch reads.
+        struct Facts: Decodable {
+            struct Foreground: Decodable { let pid: Int64? }
+            struct Status: Decodable { let state: String? }
+            let pid: Int64?
+            let foreground: Foreground?
+            let status: Status?
+            let statusMs: Int64?
+
+            enum CodingKeys: String, CodingKey { case pid, foreground, status, statusMs = "status_ms" }
+
+            /// The shell itself is in the foreground: nothing runs in it.
+            var shellInFront: Bool {
+                if let front = foreground?.pid, let pid { return front == pid }
+                return false
+            }
+        }
+
+        private func facts(of pane: String, for name: String) throws -> Facts {
+            do { return try connection.call("terminal.get", ["terminal": pane], as: Facts.self) } catch {
+                throw Failure("could not start \(name) in \(pane): \(Self.describe(error))")
+            }
+        }
+
+        private func label(_ pane: String, _ labels: [String: String], for name: String) throws {
+            do { _ = try connection.call("terminal.label", ["terminal": pane, "labels": labels], as: CrewLauncher.Accepted.self) } catch {
+                throw Failure("could not start \(name) in \(pane): \(Self.describe(error))")
+            }
+        }
+
+        // MARK: Agents
+
+        /// What a launched agent did.
+        enum Launch: Equatable {
+            /// It reported a status: whether it waits for an answer (blocked at a dialog).
+            case reported(waiting: Bool)
+            /// It runs but reported nothing yet.
+            case silent
+            /// The shell is back in front: the agent exited.
+            case exited
+        }
+
+        /// `launch_line`: `claude`, the conversation, the role's arguments and the first message. A
+        /// resumed conversation keeps the name it has: an adopted one is called `<role>-<uuid>`, which
+        /// the prompts it recorded cite, so `-n` is left to a new conversation.
+        static func launchLine(name: String, prompt: String, args: [String], session: String, resume: Bool,
+                               message: String?) -> String {
+            var words = ["claude", resume ? "--resume" : "--session-id", session]
+            if !resume { words += ["-n", name] }
+            words += ["--append-system-prompt-file", prompt] + args
+            if let message, !resume { words.append(message) }
+            return words.map(CrewPlanner.shellWord).joined(separator: " ")
+        }
+
+        private func startAgent(name: String, pane: String, prompt: String, args: [String], message: String?) throws {
+            let conversation = tools.uuid()
+            try label(pane, ["crew.agent": name, "crew.kind": "claude", "crew.session": conversation], for: name)
+            let line = Self.launchLine(name: name, prompt: prompt, args: args, session: conversation, resume: false,
+                                       message: message)
+            switch try launch(name: name, pane: pane, line: line) {
+            case .reported(false): break
+            case .reported(true), .silent:
+                warnings.append("\(name) in \(pane) is waiting for an answer at startup; check that tab")
+            case .exited: throw Failure(Self.exited(name, pane))
+            }
+            remember(name: name, session: conversation)
+        }
+
+        private func resumeAgent(name: String, pane: String, prompt: String, args: [String], session conversation: String) throws {
+            try label(pane, ["crew.agent": name, "crew.kind": "claude", "crew.session": conversation], for: name)
+            let line = Self.launchLine(name: name, prompt: prompt, args: args, session: conversation, resume: true, message: nil)
+            switch try launch(name: name, pane: pane, line: line) {
+            case .reported(false): break
+            case .reported(true), .silent:
+                warnings.append("\(name) resumed in \(pane) but waits for an answer; check that tab")
+            case .exited:
+                // `claude --resume` exits when it has no such conversation: the agent died before its
+                // first message was saved. Start that conversation instead.
+                let anew = Self.launchLine(name: name, prompt: prompt, args: args, session: conversation, resume: false,
+                                           message: nil)
+                var waiting = false
+                switch try launch(name: name, pane: pane, line: anew) {
+                case .reported(let blocked): waiting = blocked
+                case .silent: waiting = true
+                case .exited: throw Failure(Self.exited(name, pane))
+                }
+                warnings.append("\(name): session \(conversation) held no conversation to resume (the agent stopped before "
+                    + "saving one); started it anew in \(pane)\(waiting ? ", where it waits for an answer" : "")")
+            }
+            remember(name: name, session: conversation)
+        }
+
+        private static func exited(_ name: String, _ pane: String) -> String {
+            "claude exited as soon as it started in \(pane); see that tab"
+        }
+
+        /// Keeps the conversation beyond its terminal, so that a later start resumes it even when the
+        /// tab is gone.
+        private func remember(name: String, session conversation: String) {
+            do {
+                try CrewPlanSessions.record(commonDirectory: commonDirectory, name: name, agent: "claude",
+                                            session: conversation, isCancelled: { cancellation?.isCancelled == true })
+            } catch {
+                warnings.append("could not keep the session of \(name) for a later resume: \(Self.describe(error))")
+            }
+        }
+
+        /// Waits for the pane's shell, types `line` and waits for the agent's first status report
+        /// after it: a status left by an earlier program does not count.
+        private func launch(name: String, pane: String, line: String) throws -> Launch {
+            let timing = tools.timing
+            let since = tools.clock()
+            var before: Facts
+            while true {
+                try checkCancelled()
+                before = try facts(of: pane, for: name)
+                if before.shellInFront { break }
+                if tools.clock() - since >= timing.shellWait {
+                    throw Failure("could not start \(name) in \(pane): its shell is not in the foreground")
+                }
+                tools.sleep(timing.poll)
+            }
+            do {
+                // Core pastes the line and presses Enter once the person stops typing.
+                _ = try connection.call("terminal.send", ["terminal": pane, "text": line], as: CrewLauncher.Accepted.self, timeout: 90)
+            } catch {
+                throw Failure("could not start \(name) in \(pane): \(Self.describe(error))")
+            }
+            let sent = tools.clock()
+            var seen = false
+            while true {
+                try checkCancelled()
+                let current = try facts(of: pane, for: name)
+                // The status may arrive before core refreshes the foreground sample: an immediate retry
+                // would then try to resume an agent that already runs.
+                let confirmed = current.foreground?.pid != nil && !current.shellInFront
+                if let state = current.status?.state, current.statusMs != before.statusMs || before.status == nil, confirmed {
+                    return .reported(waiting: !["idle", "done", "working"].contains(state))
+                }
+                if current.shellInFront {
+                    if seen || tools.clock() - sent >= timing.exitGrace { return .exited }
+                } else {
+                    seen = true
+                }
+                if tools.clock() - sent >= timing.readyWait { return .silent }
+                tools.sleep(timing.poll)
+            }
+        }
+
+        // MARK: Failure
+
+        /// `kind: message` for a refusal of core, as `hc` prints it; anything else in its own words.
+        static func describe(_ error: Error) -> String {
+            if case CoreProtocolError.remote(let kind, let message) = error { return "\(kind ?? "error"): \(message)" }
+            return error.localizedDescription
+        }
+
+        /// What a failed step says, and which roles are up now: a start again does the rest.
+        func failureMessage(_ error: Error, terminals: () throws -> [CrewPlanTerminal]) -> String {
+            var message = Self.describe(error)
+            while message.hasSuffix(".") { message.removeLast() }
+            guard let read = try? terminals() else { return message + "." }
+            let state = CrewPlanner.state(space: place, terminals: CrewPlanner.crewTerminals(read, crew: crew))
+            let names = Set(state.agents.compactMap(\.name))
+            let up = names.filter { manifest.sessionOrder($0) != nil }.sorted {
+                let (a, b) = (manifest.sessionOrder($0)!, manifest.sessionOrder($1)!)
+                return (a.index, a.instance) < (b.index, b.instance)
+            }
+            return message + ". Up now: " + (up.isEmpty ? "none" : up.joined(separator: ", ")) + "."
+        }
+    }
+
+    /// `terminal.send`'s and `terminal.label`'s answers: nothing the launcher reads.
+    struct Accepted: Decodable {
+        init(from decoder: Decoder) throws {}
+    }
+}
