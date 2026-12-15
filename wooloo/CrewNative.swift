@@ -46,6 +46,11 @@ struct CrewNativeRuns: Sendable {
 
     var plan: @Sendable (_ root: String, _ space: String, _ appSpace: String?, _ connection: CoreConnection) throws -> CrewReply
     var start: @Sendable (Start, _ connection: CoreConnection, _ cancellation: ProcessCancellation?) throws -> CrewReply
+    /// What is known of `claude` for a plan, judged against the flags the crew's lines use. It never waits for
+    /// the login check, and tests replace it.
+    var availability: @Sendable (_ required: Set<String>) -> CrewClaudeAvailability.Report = {
+        CrewClaudeAvailability.forPreview(required: $0)
+    }
 
     static let live = CrewNativeRuns(
         plan: { root, space, appSpace, connection in
@@ -173,13 +178,18 @@ extension CoreSessionBackend {
             let connection = try connectedCrewSession()
             let appSpace = appSpaceID(of: space)
             return try await BlockingWork.run {
-                var reply = try runs.plan(try CrewManifest.mainRootBlocking(of: directory), space, appSpace, connection)
+                let root = try CrewManifest.mainRootBlocking(of: directory)
+                var reply = try runs.plan(root, space, appSpace, connection)
                 // Whether this Mac already holds a confirmation of exactly these options.
                 if var claude = reply.claude {
                     claude.accepted = CrewClaudeAcceptance.files(in: CrewClaudeAcceptance.directory(in: runtimeRoot))
                         .accepted(reply.crew) == claude.fingerprint
                     reply.claude = claude
                 }
+                // What is wrong with `claude` is shown with the plan but is no part of its token, which the
+                // planner made: a start never reads it, so it cannot disagree with its preview.
+                let available = runs.availability(CrewClaudeAvailability.requiredFlags(root: root))
+                reply.warnings += CrewClaudeAvailability.warnings(available)
                 return reply
             }
         case .start:
