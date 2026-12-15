@@ -291,6 +291,63 @@ final class CrewNativeTests: XCTestCase {
         await assertRefused("Connect") { try await self.native(.plan) }
     }
 
+    /// The whole native path, with the real planner and launcher against a fake core whose shells
+    /// start a `claude` that reports its status.
+    func testPlanningAndStartingThroughTheLiveRunsBringsTheCrewUp() async throws {
+        core.tracksShells = true
+        // Beside the helper, which is not there: the native engine runs only `wooloo-crew`.
+        try FileManager.default.createDirectory(atPath: sandbox.path("Helpers"), withIntermediateDirectories: true)
+        let cli = sandbox.path("Helpers/wooloo-crew")
+        try write("#!/bin/sh\nexit 0\n", to: cli)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: cli)
+        _ = try backend.connection()
+        let roles = ["fx-lead", "fx-dev"]
+
+        let plan = try await native(.plan, runs: .live)
+        XCTAssertEqual(plan.actions.map(\.role), roles)
+        XCTAssertEqual(plan.actions.map(\.action), ["create", "create"])
+        XCTAssertEqual(plan.revision, CrewManifestStore.revision(of: try baseManifest()))
+        let token = try XCTUnwrap(plan.preview)
+        XCTAssertEqual(core.callsTo("terminal.run").count, 0, "A plan starts nothing")
+        var owner = try await backend.crewOwner(of: CrewRoot.crewID(root: repo))
+        XCTAssertNil(owner, "A plan claims nothing")
+
+        let started = try await native(.start, revision: plan.revision, preview: token, runs: .live)
+        XCTAssertEqual(started.actions.map(\.action), ["create", "create"])
+        owner = try await backend.crewOwner(of: CrewRoot.crewID(root: repo))
+        XCTAssertEqual(owner, "s1")
+
+        let runs = core.callsTo("terminal.run")
+        XCTAssertEqual(runs.count, 2)
+        for run in runs {
+            let argv = try XCTUnwrap(run.params["argv"] as? [String])
+            XCTAssertTrue(argv.contains("CREW_HC_BIN=/selected/hc"), "\(argv)")
+            XCTAssertTrue(argv.contains("HC_SESSION=second"), "\(argv)")
+        }
+        let terminals = core.lock.withLock { core.terminals }.filter { $0.labels["crew.tab"] != nil }
+        XCTAssertEqual(terminals.compactMap { $0.labels["crew.tab"] }, roles)
+        XCTAssertEqual(started.instances.map(\.role).sorted(), roles.sorted())
+        XCTAssertEqual(started.instances.map(\.address).sorted(), terminals.map(\.address).sorted())
+        for terminal in terminals {
+            let typed = core.lock.withLock { core.sent[terminal.address] ?? [] }.joined()
+            XCTAssertTrue(typed.contains("claude"), typed)
+        }
+        XCTAssertTrue(FileManager.default.fileExists(atPath: boardPath), "The board is seeded")
+        let installed = FileManager.default.subpaths(atPath: runtime.path) ?? []
+        XCTAssertTrue(installed.contains { $0.hasSuffix("wooloo-crew") }, "\(installed)")
+
+        // The reconciliation after the start files the new terminals in the Space that asked.
+        let document = core.lock.withLock { core.documents["wooloo"]?.value }
+        let space = try XCTUnwrap(CoreStructure.decode(document)?.spaces.first { $0.id == "s1" })
+        XCTAssertTrue(Set(terminals.map(\.address)).isSubset(of: space.tabs.flatMap(\.root.terminals)))
+
+        // Starting again duplicates nothing.
+        let again = try await native(.plan, runs: .live)
+        XCTAssertEqual(again.actions.map(\.action), ["running", "running"])
+        _ = try await native(.start, revision: again.revision, preview: try XCTUnwrap(again.preview), runs: .live)
+        XCTAssertEqual(core.callsTo("terminal.run").count, 2)
+    }
+
     // MARK: Words
 
     func testAPlanThatStartsANewConversationSaysSo() {
