@@ -41,6 +41,11 @@ PY
 tool="$app/Contents/Helpers/wooloo-crew"
 for arch in arm64 x86_64; do lipo "$tool" -verify_arch "$arch"; done
 codesign --verify --strict --all-architectures "$tool"
+# Built with coverage, the tool writes default.profraw into whatever directory a role runs it from.
+if nm -arch all "$tool" 2>/dev/null | grep -q llvm_profile; then
+    echo "error: wooloo-crew is built with code coverage and would leave profile files in the current directory" >&2
+    exit 1
+fi
 if otool -arch all -L "$tool" | grep -E '@(rpath|executable_path|loader_path)'; then
     echo "error: wooloo-crew depends on libraries it cannot find once copied" >&2
     exit 1
