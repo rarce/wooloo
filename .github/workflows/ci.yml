@@ -97,9 +97,43 @@ jobs:
       # where it sits, such as a back-deployed Swift runtime library.
       - name: Check what wooloo-crew links
         run: |
+          # Built with coverage, it would write default.profraw into the directory a role runs it from. The
+          # profile runtime may still be linked; the coverage mapping is what instrumented code leaves.
+          if otool -l build/DerivedData/Build/Products/Debug/wooloo.app/Contents/Helpers/wooloo-crew | grep __llvm_covmap; then
+            echo "::error::wooloo-crew is built with code coverage"
+            exit 1
+          fi
           libraries=$(otool -L build/DerivedData/Build/Products/Debug/wooloo.app/Contents/Helpers/wooloo-crew)
           if grep -E '@(rpath|executable_path|loader_path)' <<<"$libraries"; then
             echo "::error::wooloo-crew depends on libraries it cannot find once copied"
+            exit 1
+          fi
+
+      # The tool is run from each role's checkout. A build that gathers coverage overrides CLANG_COVERAGE_MAPPING for
+      # every target, which instruments the ones that do not opt out with ENABLE_CODE_COVERAGE = NO, and an
+      # instrumented tool leaves default.profraw in the directory it runs from. The suite above does not gather
+      # coverage, so this builds the tool alone with that override and checks what it leaves.
+      - name: Check wooloo-crew leaves no coverage files
+        run: |
+          set -eo pipefail
+          xcodebuild build \
+            -project wooloo.xcodeproj -target wooloo-crew -configuration Debug \
+            -clonedSourcePackagesDirPath build/DerivedData/SourcePackages \
+            -disableAutomaticPackageResolution -skipPackageUpdates \
+            SYMROOT="$PWD/build/CrewCoverage/Products" OBJROOT="$PWD/build/CrewCoverage/Intermediates" \
+            CLANG_COVERAGE_MAPPING=YES \
+            CODE_SIGN_IDENTITY=- CODE_SIGN_STYLE=Manual DEVELOPMENT_TEAM=
+          tool=$(find build/CrewCoverage -name wooloo-crew -type f -perm -u+x | head -n 1)
+          test -n "$tool"
+          if otool -l "$tool" | grep __llvm_covmap; then
+            echo "::error::wooloo-crew is built with code coverage"
+            exit 1
+          fi
+          directory=$(mktemp -d)
+          (cd "$directory" && env -u LLVM_PROFILE_FILE "$OLDPWD/$tool" --version)
+          if [ -n "$(ls -A "$directory")" ]; then
+            ls -la "$directory"
+            echo "::error::wooloo-crew left files in the directory it ran from"
             exit 1
           fi
 
