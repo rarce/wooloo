@@ -64,23 +64,29 @@ enum CrewLauncher {
     /// has changed since is refused. `revision` is the manifest revision the caller read, kept for the
     /// shape of the call.
     ///
+    /// The Claude options of `.herdr/wooloo-crew.toml` start only as the person confirmed them:
+    /// `acceptedOptions` is the fingerprint they confirmed, and a start with options needs `preview`.
+    /// The check is made here, under the project's lock, against the options the plan was made from,
+    /// so that no caller can start a crew without it.
+    ///
     /// The reply has the shape of the helper's: what was done to each role, the live terminals, the
     /// warnings the start gave. When a step fails the error says what failed and which roles are up;
     /// starting again does the rest.
     @available(*, noasync, message: "Blocks its thread: call it inside BlockingWork")
     static func start(root: String, space: String, appSpace: String?, preview: String?, revision: String?,
-                      on connection: CoreConnection, hc: String, session: String,
+                      acceptedOptions: String? = nil, on connection: CoreConnection, hc: String, session: String,
                       crewCLI: URL, runtimeRoot: URL = HerdrRuntimePaths.supportRoot,
                       cancellation: ProcessCancellation?) throws -> CrewReply {
-        try start(root: root, space: space, appSpace: appSpace, preview: preview, revision: revision, on: connection,
-                  hc: hc, session: session, crewCLI: crewCLI, runtimeRoot: runtimeRoot, cancellation: cancellation,
-                  tools: .live)
+        try start(root: root, space: space, appSpace: appSpace, preview: preview, revision: revision,
+                  acceptedOptions: acceptedOptions, on: connection, hc: hc, session: session, crewCLI: crewCLI,
+                  runtimeRoot: runtimeRoot, cancellation: cancellation, tools: .live)
     }
 
     @available(*, noasync, message: "Blocks its thread: call it inside BlockingWork")
     static func start(root: String, space: String, appSpace: String?, preview token: String?, revision: String?,
-                      on connection: CoreConnection, hc: String, session: String,
-                      crewCLI: URL, runtimeRoot: URL, cancellation: ProcessCancellation?, tools: Tools) throws -> CrewReply {
+                      acceptedOptions: String? = nil, on connection: CoreConnection, hc: String, session: String,
+                      crewCLI: URL, runtimeRoot: URL, cancellation: ProcessCancellation?, tools: Tools,
+                      acceptance: CrewClaudeAcceptance? = nil) throws -> CrewReply {
         func checkCancelled() throws { if cancellation?.isCancelled == true { throw CancellationError() } }
         try checkCancelled()
         let commonDirectory = try words { try CrewRoot.commonDirectory(of: root, git: tools.host.git) }
@@ -93,12 +99,18 @@ enum CrewLauncher {
         guard manifest.isEditable else { throw Failure(CrewPlanner.unsupported) }
         let crew = CrewPlanner.crewID(root: root)
         let terminals = try CrewPlanTerminal.read(on: connection, crew: crew)
+        // The options the plan is made from are the ones checked and started.
+        var claude = CrewClaudeOptions.none
         let preview = try words {
             try CrewPlanner.preview(manifest, manifestText: text, terminals: terminals, appSpace: appSpace) {
-                try CrewPlanInputs.environment(for: manifest, host: tools.host)
+                let environment = try CrewPlanInputs.environment(for: manifest, host: tools.host)
+                claude = environment.claude
+                return environment
             }
         }
         try CrewPlanner.validate(token: token, against: preview.token)
+        try (acceptance ?? .files(in: CrewClaudeAcceptance.directory(in: runtimeRoot)))
+            .authorize(claude, crew: crew, root: root, confirmed: acceptedOptions, preview: token)
 
         let own = CrewPlanner.crewTerminals(terminals, crew: crew)
         let before = CrewPlanner.state(space: CrewPlanner.placement(own, wanted: appSpace, project: crew), terminals: own)
@@ -114,6 +126,7 @@ enum CrewLauncher {
         let launcher = try installCLI(crewCLI, runtimeRoot: runtimeRoot)
         run.launcher = launcher.path
         run.skillInstalled = CrewPlanInputs.skillInstalled(root: root, host: tools.host)
+        run.claude = claude
 
         do {
             try run.execute(preview.plan)

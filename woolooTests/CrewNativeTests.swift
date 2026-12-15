@@ -294,13 +294,7 @@ final class CrewNativeTests: XCTestCase {
     /// The whole native path, with the real planner and launcher against a fake core whose shells
     /// start a `claude` that reports its status.
     func testPlanningAndStartingThroughTheLiveRunsBringsTheCrewUp() async throws {
-        core.tracksShells = true
-        // Beside the helper, which is not there: the native engine runs only `wooloo-crew`.
-        try FileManager.default.createDirectory(atPath: sandbox.path("Helpers"), withIntermediateDirectories: true)
-        let cli = sandbox.path("Helpers/wooloo-crew")
-        try write("#!/bin/sh\nexit 0\n", to: cli)
-        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: cli)
-        _ = try backend.connection()
+        try prepareLive()
         let roles = ["fx-lead", "fx-dev"]
 
         let plan = try await native(.plan, runs: .live)
@@ -353,6 +347,109 @@ final class CrewNativeTests: XCTestCase {
         XCTAssertEqual(core.callsTo("terminal.run").count, 2)
     }
 
+    // MARK: Claude options
+
+    private var optionsPath: String { repo + "/" + CrewClaudeOptions.file }
+    private var acceptancePath: String {
+        CrewClaudeAcceptance.directory(in: runtime).appendingPathComponent(CrewRoot.crewID(root: repo) + ".json").path
+    }
+
+    /// What a role's terminal was typed.
+    private func typed(_ role: String) throws -> String {
+        let terminal = try XCTUnwrap(core.lock.withLock { core.terminals }.first { $0.labels["crew.tab"] == role })
+        return core.lock.withLock { core.sent[terminal.address] ?? [] }.joined()
+    }
+
+    func testSensitiveClaudeOptionsStartOnlyOnceTheyAreConfirmed() async throws {
+        try prepareLive()
+        try write(#"[roles.fx-dev]\#npermission_mode = "acceptEdits"\#nallowed_tools = ["Bash(git *)"]\#n"#, to: optionsPath)
+
+        let plan = try await native(.plan, runs: .live)
+        let claude = try XCTUnwrap(plan.claude)
+        XCTAssertEqual(claude.roles.map(\.name), ["fx-lead", "fx-dev"])
+        XCTAssertTrue(claude.needsConfirmation)
+        XCTAssertFalse(claude.accepted)
+        XCTAssertEqual(claude.roles[1].options.map(\.key), ["permission_mode", "allowed_tools"])
+        XCTAssertEqual(claude.roles[1].options.map { $0.sensitive != nil }, [true, true])
+        XCTAssertNil(claude.roles[0].options.first?.sensitive)
+        let token = try XCTUnwrap(plan.preview)
+
+        func refused(_ message: String, accepted: String?, preview: String?) async {
+            await assertRefused(message) {
+                try await self.native(.start, revision: plan.revision, preview: preview, acceptedOptions: accepted, runs: .live)
+            }
+            XCTAssertEqual(self.core.callsTo("terminal.run").count, 0, "Nothing started: \(message)")
+        }
+        await refused("need your confirmation", accepted: nil, preview: token)
+        await refused("need your confirmation", accepted: "another fingerprint", preview: token)
+        await refused("Preview the crew before starting it", accepted: claude.fingerprint, preview: nil)
+        var owner = try await backend.crewOwner(of: CrewRoot.crewID(root: repo))
+        XCTAssertNil(owner, "A refused start claims nothing")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: acceptancePath))
+
+        _ = try await native(.start, revision: plan.revision, preview: token, acceptedOptions: claude.fingerprint, runs: .live)
+        owner = try await backend.crewOwner(of: CrewRoot.crewID(root: repo))
+        XCTAssertEqual(owner, "s1")
+        XCTAssertEqual(core.callsTo("terminal.run").count, 2)
+        let devLine = try typed("fx-dev")
+        XCTAssertTrue(devLine.contains(" --permission-mode acceptEdits --allowed-tools 'Bash(git *)'"), devLine)
+        XCTAssertFalse(try typed("fx-lead").contains("--permission-mode"), "Another role's options are not this one's")
+        let record = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: URL(fileURLWithPath: acceptancePath))) as? [String: Any])
+        XCTAssertEqual(record["fingerprint"] as? String, claude.fingerprint)
+        XCTAssertEqual(record["root"] as? String, repo)
+
+        // The next plan knows this Mac accepted them, and a start needs no new confirmation.
+        let again = try await native(.plan, runs: .live)
+        XCTAssertTrue(try XCTUnwrap(again.claude).accepted)
+        XCTAssertFalse(try XCTUnwrap(again.claude).needsConfirmation)
+        _ = try await native(.start, revision: again.revision, preview: try XCTUnwrap(again.preview), runs: .live)
+
+        // Changing an option asks again, and the token is of the new plan.
+        try write(#"[roles.fx-dev]\#npermission_mode = "auto"\#nallowed_tools = ["Bash(git *)"]\#n"#, to: optionsPath)
+        let changed = try await native(.plan, runs: .live)
+        XCTAssertTrue(try XCTUnwrap(changed.claude).needsConfirmation)
+        XCTAssertNotEqual(changed.preview, again.preview)
+        await assertRefused("need your confirmation") {
+            try await self.native(.start, revision: changed.revision, preview: try XCTUnwrap(changed.preview), runs: .live)
+        }
+        await assertRefused("The crew plan changed") {
+            try await self.native(.start, revision: changed.revision, preview: token, acceptedOptions: changed.claude?.fingerprint, runs: .live)
+        }
+    }
+
+    func testClaudeOptionsThatRelaxNothingStartWithoutAConfirmation() async throws {
+        try prepareLive()
+        try write(#"[claude]\#ndisallowed_tools = ["WebFetch"]\#n[roles.fx-lead]\#npermission_mode = "plan"\#n"#, to: optionsPath)
+        let plan = try await native(.plan, runs: .live)
+        XCTAssertNotNil(plan.claude)
+        XCTAssertFalse(try XCTUnwrap(plan.claude).needsConfirmation)
+        _ = try await native(.start, revision: plan.revision, preview: try XCTUnwrap(plan.preview), runs: .live)
+        XCTAssertEqual(core.callsTo("terminal.run").count, 2)
+        let leadLine = try typed("fx-lead")
+        XCTAssertTrue(leadLine.contains(" --permission-mode plan --disallowed-tools WebFetch"), leadLine)
+        XCTAssertTrue(try typed("fx-dev").contains(" --disallowed-tools WebFetch"))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: acceptancePath), "Nothing was asked, so nothing is kept")
+    }
+
+    func testAnOptionTheCrewMayNotSetStopsThePlanAndTheStart() async throws {
+        try prepareLive()
+        try write(#"[claude]\#n\#nsettings = "hooks.json"\#n"#, to: optionsPath)
+        await assertRefused("\(optionsPath):3:1: claude.settings: not supported") { try await self.native(.plan, runs: .live) }
+        await assertRefused("claude.settings: not supported") { try await self.native(.start, preview: "token", runs: .live) }
+        XCTAssertEqual(core.callsTo("terminal.run").count, 0)
+        // A crew with no sibling file plans without options.
+        try FileManager.default.removeItem(atPath: optionsPath)
+        let plan = try await native(.plan, runs: .live)
+        XCTAssertNil(plan.claude)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: acceptancePath))
+    }
+
+    func testInspectingReadsTheManifestAndNotTheSiblingFile() async throws {
+        try write(#"[claude]\#nsettings = "x"\#n"#, to: optionsPath)
+        let reply = try await backend.crew(.inspect, root: repo, space: "s1", helper: helper, runtimeRoot: runtime, engine: .native, runs: unexpected())
+        XCTAssertNil(reply.claude, "Inspecting reads the manifest only")
+    }
+
     // MARK: Words
 
     func testAPlanThatStartsANewConversationSaysSo() {
@@ -383,11 +480,22 @@ final class CrewNativeTests: XCTestCase {
         })
     }
 
+    /// A core that runs shells and a `wooloo-crew` beside the (absent) helper, for starts through the live runs.
+    private func prepareLive() throws {
+        core.tracksShells = true
+        // Beside the helper, which is not there: the native engine runs only `wooloo-crew`.
+        try FileManager.default.createDirectory(atPath: sandbox.path("Helpers"), withIntermediateDirectories: true)
+        let cli = sandbox.path("Helpers/wooloo-crew")
+        try write("#!/bin/sh\nexit 0\n", to: cli)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: cli)
+        _ = try backend.connection()
+    }
+
     private func native(_ operation: CrewOperation, in directory: String? = nil, draft: CrewDraft? = nil,
-                        revision: String? = nil, preview: String? = nil, cancellation: ProcessCancellation? = nil,
-                        runs: CrewNativeRuns? = nil) async throws -> CrewReply {
+                        revision: String? = nil, preview: String? = nil, acceptedOptions: String? = nil,
+                        cancellation: ProcessCancellation? = nil, runs: CrewNativeRuns? = nil) async throws -> CrewReply {
         try await backend.crew(operation, root: directory ?? repo, space: "s1", helper: helper, draft: draft,
-                               revision: revision, preview: preview, runtimeRoot: runtime,
+                               revision: revision, preview: preview, acceptedOptions: acceptedOptions, runtimeRoot: runtime,
                                cancellation: cancellation, engine: .native, runs: runs ?? unexpected())
     }
 

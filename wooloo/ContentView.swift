@@ -346,7 +346,7 @@ private struct DestinationContentView: View {
                 guard let live = liveCrew(space), let id = try? await live.backend.crewOwner(of: crew) else { return nil }
                 return CrewOwner(id: id, label: herdr.session?.spaces.first { $0.id == id }?.label ?? "another Space")
             }, goToSpace: { destinations.select(herdr, workspaceID: $0) },
-            startCrew: { startCrew(space, plan: $0) }, startBusy: crewStart.run != nil,
+            startCrew: { startCrew(space, plan: $0, acceptedOptions: $1) }, startBusy: crewStart.run != nil,
             showConnections: { window.showsSessionPicker = true })
             .environment(\.woolooTheme, theme)
             .environment(\.woolooTypography, textScale)
@@ -2036,7 +2036,7 @@ private struct DestinationContentView: View {
     }
 
     /// Starts the planned crew in the background: the Crew tab shows it, whatever the sheet does.
-    private func startCrew(_ space: CrewSpace, plan: CrewReply) {
+    private func startCrew(_ space: CrewSpace, plan: CrewReply, acceptedOptions: String?) {
         guard let token = plan.preview else { return }
         window.showsSidebar = true
         showCrew = true
@@ -2046,7 +2046,8 @@ private struct DestinationContentView: View {
             guard let live = liveCrew(space) else { throw WorkspaceFileError.message("Reconnect to this Space to continue.") }
             let helper = Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/herdr-crew")
             return try await live.backend.crew(.start, root: live.root, space: live.id, helper: helper,
-                                               revision: plan.revision, preview: token, cancellation: cancellation)
+                                               revision: plan.revision, preview: token, acceptedOptions: acceptedOptions,
+                                               cancellation: cancellation)
         }, live: {
             Set(try await space.liveTerminals(crew: plan.crew).compactMap { $0.labels["crew.tab"] })
         })

@@ -74,13 +74,30 @@ El formato ya admite `model`, `effort` y `fallback_model` en `[claude]` y `[role
 
 | Opción | Flag | En la v1 |
 |---|---|---|
-| modo de permisos | `--permission-mode` (`manual`, `acceptEdits`, `auto`, `plan`, `dontAsk`) | sí; `bypassPermissions` excluido |
+| modo de permisos | `--permission-mode` (`default`, `manual`, `acceptEdits`, `auto`, `plan`, `dontAsk`; `manual` se pasa como `default`) | sí; `bypassPermissions` excluido |
 | herramientas | `--allowed-tools`, `--disallowed-tools`, `--tools` | sí; `--allowed-tools` cuenta como opción sensible |
 | directorios | `--add-dir` | sí, sensible fuera del repositorio |
 | agente | `--agent` (de `.claude/agents`) | sí |
 | ajustes, MCP, agentes en línea, plugins | `--settings`, `--mcp-config`, `--agents`, `--plugin-dir` | **no**: pueden ejecutar código (hooks, servidores stdio) y probablemente se saltan la confianza de carpeta de Claude |
 
 **Dónde se guardan.** herdr-crew rechaza claves desconocidas (`config.rs`), así que las nuevas van en un archivo hermano versionado, `.herdr/wooloo-crew.toml`, indexado por nombre de rol (`[roles.<nombre>]`, porque `crew.toml` usa `[[roles]]`). Renombrar un rol desde wooloo renombra su entrada. La revisión del manifiesto cubre los dos archivos. `herdr-crew up` ignora este archivo: el editor avisa de que, arrancado desde la CLI, un rol no tendrá esas restricciones.
+
+**Formato (fase 9, solo lectura; el editor llega en la fase 10).**
+
+    [claude]                       # valores por defecto de todos los roles
+    permission_mode = "plan"
+    disallowed_tools = ["WebFetch"]
+
+    [roles.dev]                    # un rol; una clave aquí sustituye a la de [claude]
+    permission_mode = "acceptEdits"
+    allowed_tools = ["Bash(git *)"]
+    add_dir = ["../compartido"]
+
+Claves: `permission_mode`, `allowed_tools`, `disallowed_tools`, `tools`, `add_dir`, `agent`. Una lista del rol reemplaza a la del proyecto, no se suma. Un rol que no está en `crew.toml` o una clave desconocida (también escrita con guiones: `allowed-tools`) es un error con línea y columna; así una errata no quita una restricción sin avisar. Se rechazan además `permission_mode = "bypassPermissions"` y las claves `dangerously_skip_permissions`, `settings`, `mcp_config`, `agents` y `plugin_dir`, y cualquier entrada que empiece por `-` (Claude la leería como otra opción), esté vacía, tenga caracteres de control o pase de 512 bytes, con un máximo de 64 por lista. `add_dir` se escribe absoluto o relativo al checkout del rol, sin `~`.
+
+`permission_mode` admite `default` y `manual` como el modo por defecto de Claude: ambos pasan `--permission-mode default` y no son sensibles; sirven para que un rol vuelva al modo por defecto sobre un `[claude]` más permisivo. Sin la opción no se pasa flag, y entonces Claude toma el modo de `.claude/settings.json` del repositorio, que puede ser `acceptEdits`: la vista previa lo muestra como "Claude's configured default". Un `add_dir` con alguna parte que aún no existe (el worktree de un rol lo crea el arranque, y un enlace que venga en la rama base podría apuntar a cualquier sitio) es sensible con el motivo "does not exist yet; where it points is checked at start".
+
+Las opciones llegan a la línea de arranque después de `--model`, `--effort` y `--fallback-model` y antes del `--add-dir` del checkout principal que ya se añade a los roles en worktrees (que es del repositorio y no cuenta como sensible): `--permission-mode`, `--allowed-tools`, `--disallowed-tools`, `--tools`, `--add-dir`, `--agent`. Una instancia extra (`dev-2`) usa las del rol `dev`. Con el motor `helper` el archivo se ignora.
 
 **Reanudación.** En herdr-core el auxiliar ya reanuda con las opciones del rol (`claude --resume <id> -n … --append-system-prompt-file … --model …`); el problema de "reanudar sin flags" es del servidor TUI. Lo que falta comprobar en vivo es qué se aplica al reanudar con el prompt grabado: `--model`, `--effort` y `--permission-mode` deberían aplicarse; un prompt cambiado no, y la vista previa debe decir que hace falta una conversación nueva.
 
@@ -98,7 +115,11 @@ De Orca, Vibe Kanban, Conductor y Emdash:
 
 Un manifiesto de un repositorio ajeno decide prompts, permisos, herramientas y directorios. wooloo:
 
-- Pide confirmar las opciones sensibles (`acceptEdits`, `auto`, `--allowed-tools`, `--add-dir` fuera del repositorio) antes del primer arranque y cada vez que cambian; la aceptación se ata al token de vista previa. Esto llega antes o junto con la primera fase que pase esas opciones.
+- Pide confirmar las opciones sensibles antes del primer arranque y cada vez que cambian (fase 9). Son sensibles `permission_mode = "acceptEdits"` y `"auto"`, cualquier `allowed_tools` no vacío, `add_dir` fuera del repositorio y `agent`. Un `add_dir` es interior si su ruta real (resueltos enlaces simbólicos y `..`) es la raíz del repositorio, su directorio de worktrees o está dentro; un enlace que sale del repositorio, una ruta que no se puede resolver o un directorio de nombre parecido (`/repo-dos`) cuentan como exteriores. `agent` es sensible porque ejecuta `.claude/agents/<nombre>.md` del repositorio, con sus herramientas y permisos: la huella cubre el nombre, no el archivo, y la vista previa lo dice.
+- **Huella.** SHA-256 de las opciones efectivas de todos los roles (JSON canónico, `add_dir` ya resuelto); no se usa FNV porque quien escribe el repositorio podría fabricar una colisión. Es `nil` sin opciones, y entonces el token de vista previa es el de siempre. Con opciones se añade al token, de modo que un arranque con un plan de otro estado de los archivos se rechaza ("The crew plan changed").
+- **Registro por Mac.** `Application Support/wooloo/crew/accepted-claude-options/<crew>.json` (directorio 0700, archivo 0600, escritura atómica, sin seguir enlaces): `{"version":1,"root":…,"fingerprint":…,"accepted":…}`. Guarda solo la última huella aceptada de cada crew. Un arranque cuyas opciones no tienen nada sensible borra la entrada, de modo que volver a unas opciones aceptadas antes también pregunta.
+- **Vista previa y arranque.** El plan muestra cada opción de cada rol con su origen (proyecto, rol, valor por defecto de Claude) y marca las sensibles con su motivo; si la huella no está aceptada, el botón de arrancar espera a una casilla de confirmación. El arranque nativo recibe la huella confirmada y se rechaza si hay opciones sensibles sin aceptar, si lo confirmado no es la huella actual o si no trae el token de vista previa (cualquier crew con opciones lo exige). Solo entonces registra la aceptación y arranca. Si luego el arranque falla, la aceptación se conserva: la persona confirmó esas opciones. La comprobación se hace dentro de `CrewLauncher.start`, con el bloqueo del proyecto y sobre las mismas opciones con las que se calculó el token (la capa nativa de Crew la repite antes de reclamar el crew para el Space, solo para negarse antes). Justo antes de escribir la línea de cada rol, también al reanudar, el arranque vuelve a resolver sus `add_dir`: si el worktree ya existe y un enlace de la rama base los desvió, el rol no arranca y el error lo dice. El registro es del usuario del sistema, no de wooloo: cualquier proceso del mismo usuario, incluido un agente del crew con permiso para ejecutar Bash, podría escribir un registro de aceptación.
+- Limitación: la revisión que devuelve el plan y que espera un guardado sigue siendo la de `crew.toml`; la combinada con el archivo hermano llega con el editor (fase 10). El token sí cubre los dos archivos.
 - No ofrece `bypassPermissions`, `--dangerously-skip-permissions`, `--settings`, `--mcp-config`, `--agents` ni `--plugin-dir` desde el repositorio.
 - Escribe sin seguir symlinks, pasa argumentos como arreglo y cita con `WorkspaceFiles.quote` lo que va a una terminal.
 - Ejecuta `git fetch` con `GIT_TERMINAL_PROMPT=0` y tiempo límite; sin red usa la referencia local conocida.

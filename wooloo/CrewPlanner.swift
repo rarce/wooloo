@@ -29,6 +29,8 @@ enum CrewPlanner {
         var currentSchema: String?
         /// Whether wooloo's skill is installed in the project: roles in worktrees then see it.
         var skillInstalled = false
+        /// The Claude options of `.herdr/wooloo-crew.toml`, applied to the roles.
+        var claude = CrewClaudeOptions.none
         /// The Space the roles go to; `preview` sets it.
         var place: String
 
@@ -378,8 +380,9 @@ enum CrewPlanner {
         steps.append(.createTab(workspace: e.place, label: name, cwd: cwd))
     }
 
-    /// `AgentOptions::args`: the model options of the role, and the project's checkout when a role
-    /// in a worktree has wooloo's skill in it.
+    /// `AgentOptions::args`: the model options of the role, its Claude options from
+    /// `.herdr/wooloo-crew.toml`, and the project's checkout when a role in a worktree has wooloo's
+    /// skill in it.
     static func agentArguments(_ manifest: CrewManifest, _ e: Environment, _ name: String) -> [String] {
         guard let role = manifest.sessionRole(name) else { return [] }
         var arguments: [String] = []
@@ -387,6 +390,7 @@ enum CrewPlanner {
                               ("--fallback-model", role.claude.fallbackModel)] {
             if let value { arguments += [flag, value] }
         }
+        arguments += e.claude.arguments(role: role.name)
         if role.worktree, role.kind == .claude, e.skillInstalled { arguments += ["--add-dir", manifest.root] }
         return arguments
     }
@@ -472,6 +476,8 @@ enum CrewPlanner {
         let warnings: [String]
         let token: String
         let instances: [Instance]
+        /// The Claude options the roles start with, when `.herdr/wooloo-crew.toml` sets any.
+        var claude: CrewClaudeSummary?
         /// What the reply names as steps: the worktrees to create.
         var steps: [String] {
             plan.steps.compactMap { if case .createWorktree = $0 { $0.text } else { nil } }
@@ -486,6 +492,7 @@ enum CrewPlanner {
 
         static func == (lhs: Preview, rhs: Preview) -> Bool {
             lhs.plan == rhs.plan && lhs.warnings == rhs.warnings && lhs.token == rhs.token && lhs.instances == rhs.instances
+                && lhs.claude == rhs.claude
         }
     }
 
@@ -512,8 +519,10 @@ enum CrewPlanner {
         environment.place = state.workspace?.id ?? placement([], wanted: appSpace, project: crew)
         let plan = try Self.plan(manifest, state: state, environment: environment)
         let warnings = plan.warnings + sessionNameWarnings(plan, manifest: manifest, terminals: terminals)
-        let token = token(revision: manifestText.map(CrewManifestStore.revision(of:)), plan: plan, warnings: warnings, state: state)
-        return Preview(plan: plan, warnings: warnings, token: token, instances: instances(of: state))
+        let token = token(revision: manifestText.map(CrewManifestStore.revision(of:)), plan: plan, warnings: warnings, state: state,
+                           claude: environment.claude.fingerprint)
+        return Preview(plan: plan, warnings: warnings, token: token, instances: instances(of: state),
+                       claude: environment.claude.summary)
     }
 
     /// The crew's terminals, one per role tab, in the order the tabs were found.
@@ -526,9 +535,11 @@ enum CrewPlanner {
     }
 
     /// The token of a plan: a digest of the manifest's revision, what the plan does and says, and
-    /// which conversation each pane holds. A start whose plan hashes differently must be previewed
-    /// again.
-    static func token(revision: String?, plan: CrewPlan, warnings: [String], state: CrewPlanState) -> String {
+    /// which conversation each pane holds, and the fingerprint of the Claude options when there are
+    /// any (without them the token is the helper's). A start whose plan hashes differently must be
+    /// previewed again.
+    static func token(revision: String?, plan: CrewPlan, warnings: [String], state: CrewPlanState,
+                      claude: String? = nil) -> String {
         var sessions = CrewJSON.Object()
         if let panes = state.workspace?.panes {
             var pairs: [(key: String, value: CrewJSON)] = []
@@ -538,13 +549,15 @@ enum CrewPlanner {
         let actions = plan.verdicts.map { entry -> CrewJSON in
             CrewJSON.object(CrewJSON.Object(pairs: [("role", .string(entry.role)), ("action", .string(entry.verdict.action))]))
         }
-        let signature = CrewJSON.array([
+        var items: [CrewJSON] = [
             revision.map(CrewJSON.string) ?? .null,
             .array(actions),
             .array(warnings.map(CrewJSON.string)),
             .array(plan.actions.map { .string($0.text) }),
             state.workspace == nil ? .null : .object(sessions),
-        ])
+        ]
+        if let claude { items.append(.string(claude)) }
+        let signature = CrewJSON.array(items)
         return CrewManifestStore.revision(of: signature.compact)
     }
 
