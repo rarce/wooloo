@@ -8,6 +8,7 @@
 
 /* Begin PBXBuildFile section */
 		C4000000000000000000AA26 /* CrewLauncherSessionsTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C4000000000000000000AA06 /* CrewLauncherSessionsTests.swift */; };
+		C600000000000000000000B2 /* CrewAdoptionTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C600000000000000000000A2 /* CrewAdoptionTests.swift */; };
 		C4000000000000000000AA25 /* CrewLauncherTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C4000000000000000000AA05 /* CrewLauncherTests.swift */; };
 		C4000000000000000000AA24 /* CrewLauncherReply.swift in Sources */ = {isa = PBXBuildFile; fileRef = C4000000000000000000AA04 /* CrewLauncherReply.swift */; };
 		C4000000000000000000AA23 /* CrewLauncherRun.swift in Sources */ = {isa = PBXBuildFile; fileRef = C4000000000000000000AA03 /* CrewLauncherRun.swift */; };
@@ -77,6 +78,7 @@
 		C3000000000000000000CC11 /* CrewPlanModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = C3000000000000000000CC01 /* CrewPlanModel.swift */; };
 		C3000000000000000000CC12 /* CrewPlanner.swift in Sources */ = {isa = PBXBuildFile; fileRef = C3000000000000000000CC02 /* CrewPlanner.swift */; };
 		C3000000000000000000CC13 /* CrewPlanSessions.swift in Sources */ = {isa = PBXBuildFile; fileRef = C3000000000000000000CC03 /* CrewPlanSessions.swift */; };
+		C600000000000000000000B1 /* CrewConversationNames.swift in Sources */ = {isa = PBXBuildFile; fileRef = C600000000000000000000A1 /* CrewConversationNames.swift */; };
 		C3000000000000000000CC14 /* CrewPlanInputs.swift in Sources */ = {isa = PBXBuildFile; fileRef = C3000000000000000000CC04 /* CrewPlanInputs.swift */; };
 		C3000000000000000000CC15 /* CrewPlanLive.swift in Sources */ = {isa = PBXBuildFile; fileRef = C3000000000000000000CC05 /* CrewPlanLive.swift */; };
 		C50000000000000000000022 /* CrewNativeSkill.swift in Sources */ = {isa = PBXBuildFile; fileRef = C50000000000000000000021 /* CrewNativeSkill.swift */; };
@@ -296,6 +298,7 @@
 
 /* Begin PBXFileReference section */
 		C4000000000000000000AA06 /* CrewLauncherSessionsTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CrewLauncherSessionsTests.swift; sourceTree = "<group>"; };
+		C600000000000000000000A2 /* CrewAdoptionTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CrewAdoptionTests.swift; sourceTree = "<group>"; };
 		C4000000000000000000AA05 /* CrewLauncherTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CrewLauncherTests.swift; sourceTree = "<group>"; };
 		C4000000000000000000AA04 /* CrewLauncherReply.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CrewLauncherReply.swift; sourceTree = "<group>"; };
 		C4000000000000000000AA03 /* CrewLauncherRun.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CrewLauncherRun.swift; sourceTree = "<group>"; };
@@ -365,6 +368,7 @@
 		C3000000000000000000CC01 /* CrewPlanModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CrewPlanModel.swift; sourceTree = "<group>"; };
 		C3000000000000000000CC02 /* CrewPlanner.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CrewPlanner.swift; sourceTree = "<group>"; };
 		C3000000000000000000CC03 /* CrewPlanSessions.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CrewPlanSessions.swift; sourceTree = "<group>"; };
+		C600000000000000000000A1 /* CrewConversationNames.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CrewConversationNames.swift; sourceTree = "<group>"; };
 		C3000000000000000000CC04 /* CrewPlanInputs.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CrewPlanInputs.swift; sourceTree = "<group>"; };
 		C3000000000000000000CC05 /* CrewPlanLive.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CrewPlanLive.swift; sourceTree = "<group>"; };
 		C50000000000000000000021 /* CrewNativeSkill.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CrewNativeSkill.swift; sourceTree = "<group>"; };
@@ -588,6 +592,7 @@
 				C4000000000000000000AA03 /* CrewLauncherRun.swift */,
 				C4000000000000000000AA04 /* CrewLauncherReply.swift */,
 				C3000000000000000000CC03 /* CrewPlanSessions.swift */,
+				C600000000000000000000A1 /* CrewConversationNames.swift */,
 				C3000000000000000000CC04 /* CrewPlanInputs.swift */,
 				C3000000000000000000CC05 /* CrewPlanLive.swift */,
 				C50000000000000000000021 /* CrewNativeSkill.swift */,
@@ -786,6 +791,7 @@
 				C3000000000000000000CB09 /* CrewBoardCorpus.swift */,
 				C4000000000000000000AA05 /* CrewLauncherTests.swift */,
 				C4000000000000000000AA06 /* CrewLauncherSessionsTests.swift */,
+				C600000000000000000000A2 /* CrewAdoptionTests.swift */,
 				C3000000000000000000CC06 /* CrewPlannerTests.swift */,
 				C50000000000000000000031 /* CrewNativeTests.swift */,
 				C3000000000000000000CC07 /* CrewPlanInputsTests.swift */,
@@ -1043,6 +1049,7 @@
 				C4000000000000000000AA23 /* CrewLauncherRun.swift in Sources */,
 				C4000000000000000000AA24 /* CrewLauncherReply.swift in Sources */,
 				C3000000000000000000CC13 /* CrewPlanSessions.swift in Sources */,
+				C600000000000000000000B1 /* CrewConversationNames.swift in Sources */,
 				C3000000000000000000CC14 /* CrewPlanInputs.swift in Sources */,
 				C3000000000000000000CC15 /* CrewPlanLive.swift in Sources */,
 				C50000000000000000000022 /* CrewNativeSkill.swift in Sources */,
@@ -1224,6 +1231,7 @@
 				C3000000000000000000CB19 /* CrewBoardCorpus.swift in Sources */,
 				C4000000000000000000AA25 /* CrewLauncherTests.swift in Sources */,
 				C4000000000000000000AA26 /* CrewLauncherSessionsTests.swift in Sources */,
+				C600000000000000000000B2 /* CrewAdoptionTests.swift in Sources */,
 				C3000000000000000000CC16 /* CrewPlannerTests.swift in Sources */,
 				C50000000000000000000032 /* CrewNativeTests.swift in Sources */,
 				C3000000000000000000CC17 /* CrewPlanInputsTests.swift in Sources */,

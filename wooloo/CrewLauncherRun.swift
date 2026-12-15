@@ -23,6 +23,8 @@ extension CrewLauncher {
         private(set) var warnings: [String] = []
         /// The terminal of each tab the plan has created.
         private var panes: [String: String] = [:]
+        /// The roles whose conversation is named after the role alone, as the plan decided.
+        private var readable: Set<String> = []
 
         init(manifest: CrewManifest, root: String, crew: String, place: String, space: String, connection: CoreConnection,
              hc: String, session: String, tools: Tools, commonDirectory: String, cancellation: ProcessCancellation?) {
@@ -97,6 +99,7 @@ extension CrewLauncher {
         // MARK: Steps
 
         func execute(_ plan: CrewPlan) throws {
+            readable = plan.readableNames
             for step in plan.steps {
                 try checkCancelled()
                 switch step {
@@ -218,23 +221,51 @@ extension CrewLauncher {
             case exited
         }
 
-        /// `launch_line`: `claude`, the conversation, the role's arguments and the first message. A
-        /// resumed conversation keeps the name it has: an adopted one is called `<role>-<uuid>`, which
-        /// the prompts it recorded cite, so `-n` is left to a new conversation.
-        static func launchLine(name: String, prompt: String, args: [String], session: String, resume: Bool,
+        /// Claude's options that take every word up to the next flag: a message after one of them would be
+        /// read as one more of its values.
+        static let variadicFlags: Set<String> = ["--add-dir", "--allowed-tools", "--allowedTools", "--disallowed-tools",
+                                                 "--disallowedTools", "--tools"]
+
+        /// `launch_line`: `claude`, the conversation and its name, the role's arguments and the first
+        /// message. `conversationName` is what `-n` gets (`CrewConversationNames`): a resumed
+        /// conversation is given the name it was started with, so that the prompt it recorded, which
+        /// cites the helper's `wooloo-peer`, still finds it.
+        ///
+        /// **Unlike the helper**, the message follows a `--` when a variadic option (`--add-dir` of a
+        /// role in a worktree, `--allowed-tools`) comes before it: the helper types it right after, where
+        /// Claude takes it for one of that option's values.
+        static func launchLine(conversationName: String, prompt: String, args: [String], session: String, resume: Bool,
                                message: String?) -> String {
-            var words = ["claude", resume ? "--resume" : "--session-id", session]
-            if !resume { words += ["-n", name] }
+            var words = ["claude", resume ? "--resume" : "--session-id", session, "-n", conversationName]
             words += ["--append-system-prompt-file", prompt] + args
-            if let message, !resume { words.append(message) }
+            if let message, !resume {
+                if args.contains(where: variadicFlags.contains) { words.append("--") }
+                words.append(message)
+            }
             return words.map(CrewPlanner.shellWord).joined(separator: " ")
+        }
+
+        /// The name `claude` is given for a conversation `name` is about to start. One that wooloo names
+        /// after the role is noted first, so that a later resume keeps that name; when it cannot be
+        /// noted, it is named in the helper's way, which is never wrong.
+        private func newConversationName(_ name: String, conversation: String) -> String {
+            guard readable.contains(name) else { return CrewConversationNames.name(role: name, conversation: conversation, readable: false) }
+            do {
+                try CrewConversationNames.mark(commonDirectory: commonDirectory, conversation: conversation,
+                                               isCancelled: { cancellation?.isCancelled == true })
+                return CrewConversationNames.name(role: name, conversation: conversation, readable: true)
+            } catch {
+                warnings.append("could not note the name of \(name)'s conversation (\(Self.describe(error))); "
+                    + "it is named \(name)-\(conversation)")
+                return CrewConversationNames.name(role: name, conversation: conversation, readable: false)
+            }
         }
 
         private func startAgent(name: String, pane: String, prompt: String, args: [String], message: String?) throws {
             let conversation = tools.uuid()
             try label(pane, ["crew.agent": name, "crew.kind": "claude", "crew.session": conversation], for: name)
-            let line = Self.launchLine(name: name, prompt: prompt, args: args, session: conversation, resume: false,
-                                       message: message)
+            let line = Self.launchLine(conversationName: newConversationName(name, conversation: conversation),
+                                       prompt: prompt, args: args, session: conversation, resume: false, message: message)
             switch try launch(name: name, pane: pane, line: line) {
             case .reported(false): break
             case .reported(true), .silent:
@@ -253,7 +284,11 @@ extension CrewLauncher {
                 return
             }
             try label(pane, ["crew.agent": name, "crew.kind": "claude", "crew.session": conversation], for: name)
-            let line = Self.launchLine(name: name, prompt: prompt, args: args, session: conversation, resume: true, message: nil)
+            // Named as it was started: after the role alone only if wooloo started it so.
+            let conversationName = CrewConversationNames.name(role: name, conversation: conversation,
+                                                              readable: readable.contains(name))
+            let line = Self.launchLine(conversationName: conversationName, prompt: prompt, args: args, session: conversation,
+                                       resume: true, message: nil)
             switch try launch(name: name, pane: pane, line: line) {
             case .reported(false): break
             case .reported(true), .silent:
@@ -261,8 +296,8 @@ extension CrewLauncher {
             case .exited:
                 // `claude --resume` exits when it has no such conversation: the agent died before its
                 // first message was saved. Start that conversation instead.
-                let anew = Self.launchLine(name: name, prompt: prompt, args: args, session: conversation, resume: false,
-                                           message: nil)
+                let anew = Self.launchLine(conversationName: conversationName, prompt: prompt, args: args,
+                                           session: conversation, resume: false, message: nil)
                 var waiting = false
                 switch try launch(name: name, pane: pane, line: anew) {
                 case .reported(let blocked): waiting = blocked

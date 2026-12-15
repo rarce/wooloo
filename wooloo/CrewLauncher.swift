@@ -104,8 +104,9 @@ enum CrewLauncher {
         let before = CrewPlanner.state(space: CrewPlanner.placement(own, wanted: appSpace, project: crew), terminals: own)
         // Where the plan's roles go: the crew's Space, else where a new crew belongs.
         let place = before.workspace?.id ?? CrewPlanner.placement([], wanted: appSpace, project: crew)
+        // New roles join the wooloo Space the crew's oldest terminal is in, as they join its Space.
         let run = Run(manifest: manifest, root: root, crew: crew, place: place,
-                      space: space, connection: connection, hc: hc, session: session, tools: tools,
+                      space: CrewPlanner.woolooSpace(own, wanted: space), connection: connection, hc: hc, session: session, tools: tools,
                       commonDirectory: commonDirectory, cancellation: cancellation)
         try run.preflight(preview.plan)
         // The prompts tell the roles which `wooloo-crew` to run: the copy kept by digest, which

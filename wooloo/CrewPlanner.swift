@@ -19,6 +19,9 @@ enum CrewPlanner {
         var resume = true
         /// Each session's last conversation, kept beyond its terminal (`sessions.rs`).
         var recorded: [String: Recorded] = [:]
+        /// The conversations wooloo started itself, named after their role; any other one was started
+        /// by the helper (`CrewConversationNames`).
+        var nativeConversations: Set<String> = []
         /// The user chose a new conversation for every role over resuming the recorded ones.
         var fresh = false
         var statusExists = false
@@ -75,6 +78,18 @@ enum CrewPlanner {
         return oldest?.space ?? wanted ?? project
     }
 
+    /// The wooloo Space a crew's new terminals go to: the one its oldest terminal is in, like the Space of
+    /// `placement`, so that the roles of a crew the helper started stay together; else `wanted`.
+    static func woolooSpace(_ terminals: [CrewPlanTerminal], wanted: String) -> String {
+        var oldest: (created: UInt64, space: String)?
+        for terminal in terminals {
+            guard let space = terminal.label(CoreStructure.spaceLabel), !space.isEmpty else { continue }
+            let created = terminal.createdMs ?? .max
+            if oldest == nil || created < oldest!.created { oldest = (created, space) }
+        }
+        return oldest?.space ?? wanted
+    }
+
     /// The crew's state from its Space's terminals, those with `crew.tab` (`hc::state_of`).
     static func state(space: String, terminals: [CrewPlanTerminal]) -> CrewPlanState {
         var tabs: [CrewPlanState.Tab] = []
@@ -86,10 +101,14 @@ enum CrewPlanner {
             if let name = terminal.label("crew.tab"), !tabs.contains(where: { CrewBoardText.same($0.id, tab) }) {
                 tabs.append(.init(id: tab, label: name))
             }
-            panes.append(.init(
-                id: address, tabID: tab,
-                agentSession: terminal.label("crew.session").flatMap { $0.isEmpty ? nil : $0 },
-                sessionAgent: terminal.label("crew.kind")))
+            let session = terminal.label("crew.session").flatMap { $0.isEmpty ? nil : $0 }
+            var pane = CrewPlanState.Pane(id: address, tabID: tab, agentSession: session, sessionAgent: terminal.label("crew.kind"))
+            pane.launchedAgent = terminal.label("crew.agent").flatMap { $0.isEmpty ? nil : $0 }
+            pane.hasCore = terminal.label("crew.core").map { !$0.isEmpty } ?? false
+            if let name = terminal.label("crew.tab"), let session {
+                pane.helperNamed = claudeName(of: terminal).map { $0 == "\(name)-\(session)" } ?? false
+            }
+            panes.append(pane)
             // An agent runs while something other than the shell is in front and either the crew
             // started it or it reports a status. Right after a core restart a kept terminal has no
             // foreground yet: it is coming back as a shell, so it has no agent.
@@ -189,12 +208,58 @@ enum CrewPlanner {
             }
         }
 
+        plan.readableNames = readableNames(plan.verdicts, state: state, environment: e)
+
         let schema = CrewBoardSchema.generate(CrewBoardSchema.Input(manifest))
         if e.currentSchema.map({ !same($0, schema) }) ?? true {
             plan.steps.append(.writeSchema(path: join(manifest.root, schemaFile)))
         }
         if !e.statusExists { plan.steps.append(.seedStatus(path: join(manifest.root, manifest.board.file))) }
         return plan
+    }
+
+    /// The roles whose conversation is named after the role alone (`CrewConversationNames`): a resumed
+    /// one that wooloo started, and a new one while the crew holds no conversation the helper started.
+    /// The helper's own `wooloo-peer`, which old prompts cite, finds only conversations named
+    /// `<role>-<uuid>`; so one that it started, live (named so) or kept (a pane's `crew.session` or a
+    /// recorded session that wooloo did not start), keeps every new conversation of the crew in that
+    /// name too. Those that this plan replaces do not count: their old prompts go with them.
+    static func readableNames(_ verdicts: [(role: String, verdict: CrewPlanVerdict)], state: CrewPlanState,
+                              environment e: Environment) -> Set<String> {
+        let same = CrewBoardText.same
+        var replaced: [String] = []
+        for (role, verdict) in verdicts {
+            switch verdict {
+            case .create, .new: replaced.append(role)
+            default: break
+            }
+        }
+        func isReplaced(_ role: String) -> Bool { replaced.contains { same($0, role) } }
+        func helperStarted(_ session: String) -> Bool { !e.nativeConversations.contains(session) }
+        var helperCrew = false
+        if let workspace = state.workspace {
+            for pane in workspace.panes where pane.helperNamed || pane.agentSession.map(helperStarted) == true {
+                // A recorded agent that is not Claude holds no conversation that gets a name.
+                if let agent = pane.sessionAgent, agent != CrewManifest.Kind.claude.rawValue { continue }
+                if let tab = workspace.tabs.first(where: { same($0.id, pane.tabID) }), isReplaced(tab.label) { continue }
+                helperCrew = true
+                break
+            }
+        }
+        if !helperCrew {
+            helperCrew = e.recorded.contains { role, record in
+                record.kind == .claude && helperStarted(record.session) && !isReplaced(role)
+            }
+        }
+        var readable: Set<String> = []
+        for (role, verdict) in verdicts {
+            switch verdict {
+            case .create, .new: if !helperCrew { readable.insert(role) }
+            case .resume(let session): if !helperStarted(session) { readable.insert(role) }
+            default: break
+            }
+        }
+        return readable
     }
 
     private static func describe(_ agent: CrewPlanState.Agent) -> String {
@@ -221,7 +286,7 @@ enum CrewPlanner {
         var recorded: (pane: CrewPlanState.Pane, kind: CrewManifest.Kind, session: String)?
         if let pane = sessionPane {
             // A recorded agent that is none of the four kinds is not a record to resume.
-            if let session = pane.agentSession, let kind = pane.sessionAgent.flatMap(CrewManifest.Kind.init(rawValue:)) {
+            if let session = pane.agentSession, let kind = launchedKind(of: pane, role: role) {
                 recorded = (pane, kind, session)
             }
         } else if let pane = tabPanes.first, let record = e.recorded[role.name] {
@@ -229,11 +294,13 @@ enum CrewPlanner {
         }
         if e.resume, e.fresh, let (pane, _, _) = recorded {
             plan.verdicts.append((role.name, .new))
+            warnUnbound(role, pane: pane, into: &plan)
             agentSteps(manifest, e, &plan.steps, role.name, pane: .existing(pane.id))
             return
         }
         if e.resume, let (pane, kind, session) = recorded, kind == role.kind {
             plan.verdicts.append((role.name, .resume(session)))
+            warnUnbound(role, pane: pane, into: &plan)
             resumeSteps(manifest, e, &plan.steps, role.name, pane: .existing(pane.id), session: session)
             return
         }
@@ -261,6 +328,25 @@ enum CrewPlanner {
                 "tab \(role.name) has no agent; restart it there with `claude -r \(shellWord($0)) -n \(role.name)`"
             } ?? "tab \(role.name) has no agent and herdr knows no session; restart it there with `claude -r \(role.name)` and pick its conversation, or, if it never had one, close the tab and run `herdr-crew up`"))
         }
+    }
+
+    /// The agent a stopped pane's record is of: its `crew.kind`. **Unlike the helper**, a pane that has no
+    /// `crew.kind` at all but was launched for a role (`crew.agent`) holds that Claude role's conversation:
+    /// the label came later than the other two, and a crew made before it could not be resumed. A pane
+    /// without `crew.agent` never had an agent launched, so there is nothing to resume.
+    private static func launchedKind(of pane: CrewPlanState.Pane, role: CrewManifest.Role) -> CrewManifest.Kind? {
+        if let agent = pane.sessionAgent { return CrewManifest.Kind(rawValue: agent) }
+        return pane.launchedAgent != nil && role.kind == .claude ? .claude : nil
+    }
+
+    /// A tab from before `crew.core` runs in a shell that has no `WOOLOO_CREW_INSTANCE`: its agent
+    /// resumes, but neither the helper's CLI nor wooloo's can tell which terminal sends. The tab is left
+    /// as it is.
+    private static func warnUnbound(_ role: CrewManifest.Role, pane: CrewPlanState.Pane, into plan: inout CrewPlan) {
+        guard !pane.hasCore else { return }
+        plan.steps.append(.warn(
+            "tab \(role.name) is not bound to this core (it has no crew.core label), so \(role.name) cannot message its peers; "
+                + "close the tab and start again to give \(role.name) a new one"))
     }
 
     /// `s` as one shell word, quoted only when it needs it, for a command the user copies.
@@ -330,6 +416,8 @@ enum CrewPlanner {
             case .create, .resume, .repair, .new: break
             case .occupied, .noAgent, .leaveAlone: continue
             }
+            // A conversation named `<role>-<uuid>` has a name nothing else carries.
+            guard plan.readableNames.contains(role) else { continue }
             for terminal in terminals where terminal.state == "live" && !terminal.address.contains("/") {
                 guard claudeName(of: terminal).map({ CrewBoardText.same($0, role) }) ?? false else { continue }
                 warnings.append(
