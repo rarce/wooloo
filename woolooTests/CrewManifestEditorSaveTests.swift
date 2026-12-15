@@ -306,6 +306,35 @@ final class CrewManifestEditorSaveTests: XCTestCase {
         XCTAssertTrue(CrewManifestTransition.stateLimit.contains("XDG_STATE_HOME or HOME wooloo doesn't have"))
     }
 
+    func testTheStateLimitIsSaidOnlyForChangesTheSaveCheckCanRefuse() throws {
+        let saved = try CrewManifestEditorTests.draft([lead, dev], writer: "fx-lead")
+        func shows(_ draft: CrewDraft?, engine: CrewEngine = .native, exists: Bool = true) -> Bool {
+            CrewManifestTransition.showsStateLimit(engine: engine, exists: exists, draft: draft, saved: saved)
+        }
+        XCTAssertFalse(shows(saved), "Nothing changed")
+        var edited = saved
+        edited.roles[1].worktree.toggle()
+        edited.roles[1].extra.toggle()
+        edited.roles[1].startMessage = "Go"
+        edited.commonPrompt = "Shared"
+        XCTAssertFalse(shows(edited), "Options, start messages and common text are not checked")
+        edited = saved
+        edited.roles[1].prompt += " More."
+        XCTAssertTrue(shows(edited), "A role's prompt")
+        XCTAssertFalse(shows(edited, engine: .helper), "The helper's saves go to herdr-crew")
+        XCTAssertFalse(shows(edited, exists: false), "A crew being created has nothing running")
+        XCTAssertFalse(shows(nil))
+        edited = saved
+        edited.roles[1].name = "fx-other"
+        XCTAssertTrue(shows(edited), "A rename changes the roster")
+        edited = saved
+        edited.roles.removeLast()
+        XCTAssertTrue(shows(edited), "A removed role")
+        edited = saved
+        edited.writer = edited.roles[1].id
+        XCTAssertTrue(shows(edited), "The board writer")
+    }
+
     func testRecordsThatCannotBeReadRefuseTheChange() throws {
         try record(session: "other", "{}")
         assertFails("Unrecognized terminal records at") { try save([lead]) }

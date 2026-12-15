@@ -311,7 +311,8 @@ struct CrewSpaceView: View {
                                 .multilineTextAlignment(.trailing)
                                 .frame(maxWidth: 260, alignment: .trailing)
                         }
-                        if blocker == nil, dirty, manifest?.exists == true {
+                        if blocker == nil, CrewManifestTransition.showsStateLimit(
+                            engine: engine, exists: manifest?.exists == true, draft: draft, saved: saved) {
                             Text(CrewManifestTransition.stateLimit)
                                 .font(.system(size: typography.caption))
                                 .foregroundStyle(.secondary)
