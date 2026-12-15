@@ -112,7 +112,7 @@ enum CrewNative {
 extension CoreSessionBackend {
     /// `crew` without the helper, once the connection is known to be local.
     func nativeCrew(_ operation: CrewOperation, root directory: String, space: String, draft: CrewDraft?,
-                    revision: String?, preview: String?, crewCLI: URL, runtimeRoot: URL,
+                    revision: String?, preview: String?, acceptedOptions: String? = nil, crewCLI: URL, runtimeRoot: URL,
                     cancellation: ProcessCancellation?, runs: CrewNativeRuns) async throws -> CrewReply {
         let session = target.arguments[2]
         switch operation {
@@ -140,7 +140,14 @@ extension CoreSessionBackend {
             let connection = try connectedCrewSession()
             let appSpace = appSpaceID(of: space)
             return try await BlockingWork.run {
-                try runs.plan(try CrewManifest.mainRootBlocking(of: directory), space, appSpace, connection)
+                var reply = try runs.plan(try CrewManifest.mainRootBlocking(of: directory), space, appSpace, connection)
+                // Whether this Mac already holds a confirmation of exactly these options.
+                if var claude = reply.claude {
+                    claude.accepted = CrewClaudeAcceptance.files(in: CrewClaudeAcceptance.directory(in: runtimeRoot))
+                        .accepted(reply.crew) == claude.fingerprint
+                    reply.claude = claude
+                }
+                return reply
             }
         case .start:
             // Unlimited: starting can wait long for the project's lock.
@@ -150,10 +157,16 @@ extension CoreSessionBackend {
                 guard manifest.supported else {
                     throw WorkspaceFileError.message("Crew requires Claude roles and JSON memory.")
                 }
+                // Sensitive Claude options start only once the person confirmed them, here and not in
+                // the launcher: the plan token binds the options this reads to the ones it started.
+                let (loaded, _) = try CrewPlanner.load(root: manifest.root)
+                try CrewClaudeAcceptance.files(in: CrewClaudeAcceptance.directory(in: runtimeRoot)).authorize(
+                    try CrewClaudeOptions.load(root: manifest.root, manifest: loaded), crew: manifest.crew,
+                    root: manifest.root, confirmed: acceptedOptions, preview: preview)
                 let run = CrewNativeRuns.Start(
                     root: manifest.root, space: space, appSpace: self.appSpaceID(of: space), preview: preview,
-                    revision: revision, hc: self.target.executable, session: session, crewCLI: crewCLI,
-                    runtimeRoot: runtimeRoot)
+                    revision: revision, hc: self.target.executable, session: session,
+                    crewCLI: crewCLI, runtimeRoot: runtimeRoot)
                 return try self.startClaimedCrew(manifest.crew, in: space, cancellation: cancellation) {
                     try runs.start(run, connection, cancellation)
                 }

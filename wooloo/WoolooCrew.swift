@@ -43,6 +43,8 @@ struct CrewReply: Decodable, Sendable {
     let steps: [String]?
     let actions: [Action]
     let warnings: [String]
+    /// The Claude options the roles start with, when the crew sets any (native plans only).
+    var claude: CrewClaudeSummary?
 
     /// Why wooloo can't edit this crew, from the manifest: Codex roles, or memory that is not JSON.
     /// Nil for a crew it can edit.
@@ -494,13 +496,15 @@ extension CoreSessionBackend {
     /// The Crew operations of the Space controls, answered by the chosen engine. The caller supplies
     /// the pinned helper, beside which the native engine finds `wooloo-crew`.
     func crew(_ operation: CrewOperation, root: String, space: String, helper: URL, draft: CrewDraft? = nil,
-              revision: String? = nil, preview: String? = nil, runtimeRoot: URL = HerdrRuntimePaths.supportRoot,
+              revision: String? = nil, preview: String? = nil, acceptedOptions: String? = nil,
+              runtimeRoot: URL = HerdrRuntimePaths.supportRoot,
               cancellation: ProcessCancellation? = nil, engine: CrewEngine = .current,
               runs: CrewNativeRuns = .live) async throws -> CrewReply {
         if engine == .native {
             try checkLocalCrewTarget()
             return try await nativeCrew(
                 operation, root: root, space: space, draft: draft, revision: revision, preview: preview,
+                acceptedOptions: acceptedOptions,
                 crewCLI: helper.deletingLastPathComponent().appendingPathComponent("wooloo-crew"),
                 runtimeRoot: runtimeRoot, cancellation: cancellation, runs: runs)
         }

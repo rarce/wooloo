@@ -17,6 +17,7 @@ enum CrewPlanInputs {
         environment.statusExists = exists(CrewBoardPath.join(manifest.root, manifest.board.file))
         environment.currentSchema = readText(CrewBoardPath.join(manifest.root, CrewPlanner.schemaFile))
         environment.skillInstalled = skillInstalled(root: manifest.root, host: host)
+        environment.claude = try CrewClaudeOptions.load(root: manifest.root, manifest: manifest)
         environment.recorded = CrewPlanSessions.recorded(CrewPlanSessions.read(root: manifest.root, host: host))
         return environment
     }

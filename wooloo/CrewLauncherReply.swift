@@ -5,7 +5,8 @@ extension CrewPlanner {
     /// tab reads it unchanged: the roles and what happens to each, the steps worth showing, the
     /// warnings, the live terminals and, for a plan, the token a start must present.
     static func reply(_ manifest: CrewManifest, revision: String?, actions: [(role: String, action: String)],
-                      steps: [String], warnings: [String], instances: [Preview.Instance], preview: String?) throws -> CrewReply {
+                      steps: [String], warnings: [String], instances: [Preview.Instance], preview: String?,
+                      claude: CrewClaudeSummary? = nil) throws -> CrewReply {
         let root = manifest.root
         let roles = manifest.roles.map { role -> [String: Any] in
             let (model, effort) = role.modelAndEffort
@@ -21,7 +22,9 @@ extension CrewPlanner {
             "instances": instances.map { ["role": $0.role, "address": $0.address, "session": $0.session ?? NSNull()] as [String: Any] },
         ]
         if let preview { value["preview"] = preview }
-        return try JSONDecoder().decode(CrewReply.self, from: JSONSerialization.data(withJSONObject: value))
+        var reply = try JSONDecoder().decode(CrewReply.self, from: JSONSerialization.data(withJSONObject: value))
+        reply.claude = claude
+        return reply
     }
 
     /// The native `plan` of the crew at `root`, the main checkout: its manifest, the terminals of the
@@ -43,6 +46,6 @@ extension CrewPlanner {
             try CrewPlanInputs.environment(for: manifest, host: host, fresh: fresh)
         }
         return try reply(manifest, revision: CrewManifestStore.revision(of: text), actions: plan.actions, steps: plan.steps,
-                         warnings: plan.warnings, instances: plan.instances, preview: plan.token)
+                         warnings: plan.warnings, instances: plan.instances, preview: plan.token, claude: plan.claude)
     }
 }

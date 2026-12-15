@@ -53,7 +53,8 @@ struct CrewSpaceView: View {
     var findOwner: (String) async -> CrewOwner? = { _ in nil }
     var goToSpace: (String) -> Void = { _ in }
     /// Starts the planned crew outside the sheet, which then closes.
-    var startCrew: (CrewReply) -> Void = { _ in }
+    /// The second value is the fingerprint of the Claude options the person confirmed, if any.
+    var startCrew: (CrewReply, String?) -> Void = { _, _ in }
     /// Another start in this window is still running.
     var startBusy = false
     /// Shows the window's Connections, for a Space that is not connected.
@@ -66,6 +67,8 @@ struct CrewSpaceView: View {
     @FocusState private var nameFocused: Bool
     @State private var selected: UUID?
     @State private var preview: CrewReply?
+    /// The person ticked the confirmation of this plan's Claude options.
+    @State private var confirmedOptions = false
     @State private var manualSetup = false
     @State private var skill: CrewReply.Skill?
     @State private var busy = false
@@ -120,6 +123,7 @@ struct CrewSpaceView: View {
                             ForEach(preview.steps ?? [], id: \.self) { Text($0).font(.system(size: typography.caption)).textSelection(.enabled) }
                             if !preview.warnings.isEmpty { groupHeading("Warnings") }
                             ForEach(preview.warnings, id: \.self) { Text($0).foregroundStyle(theme.warningText) }
+                            if let claude = preview.claude { claudeOptions(claude) }
                             if !preview.instances.isEmpty { groupHeading("Terminals") }
                             let openTitles = CrewTerminalNames.openTitles(roles: preview.instances.map(\.role))
                             ForEach(Array(zip(preview.instances, openTitles)), id: \.0.address) { instance, title in
@@ -266,13 +270,14 @@ struct CrewSpaceView: View {
                         if plan.preview != nil {
                             if let title = CrewPlanWords.startTitle(plan.actions, roles: plan.roles.map(\.name)) {
                                 Button(title) {
-                                    startCrew(plan)
+                                    startCrew(plan, confirmedOptions ? plan.claude?.fingerprint : nil)
                                     dismiss()
                                 }
                                 .buttonStyle(.borderedProminent)
                                 .keyboardShortcut(.defaultAction)
-                                .disabled(ownedElsewhere != nil || startBusy)
-                                .help(startHelp)
+                                .disabled(ownedElsewhere != nil || startBusy || (plan.claude?.needsConfirmation == true && !confirmedOptions))
+                                .help(plan.claude?.needsConfirmation == true && !confirmedOptions
+                                      ? "Confirm the Claude options first." : startHelp)
                             } else {
                                 Text(CrewPlanWords.idleNote(plan.actions)).foregroundStyle(.secondary)
                             }
@@ -354,6 +359,7 @@ struct CrewSpaceView: View {
                     .background { saveKey(saves: { false }) }
             }
         }
+        .onChange(of: preview?.preview) { confirmedOptions = false }
         .onChange(of: connected) { _, online in
             connectionGeneration += 1
             preview = nil
@@ -434,6 +440,39 @@ struct CrewSpaceView: View {
                 Text(draft.roles.isEmpty ? "Add a role to configure this crew." : "Select a role to view its instructions.")
                     .foregroundStyle(.secondary)
             }
+        }
+    }
+
+    /// The Claude options each role starts with and where they come from; those that relax what
+    /// Claude may do are marked, and a start waits for the person to confirm them.
+    @ViewBuilder
+    private func claudeOptions(_ claude: CrewClaudeSummary) -> some View {
+        groupHeading("Claude options")
+        ForEach(claude.roles, id: \.name) { role in
+            VStack(alignment: .leading, spacing: 2) {
+                Text(role.name).font(.system(size: typography.emphasis, weight: .semibold))
+                ForEach(role.options, id: \.key) { option in
+                    VStack(alignment: .leading, spacing: 0) {
+                        HStack(alignment: .firstTextBaseline, spacing: 4) {
+                            if option.sensitive != nil {
+                                Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(theme.warningText)
+                                    .accessibilityLabel("Needs confirmation")
+                            }
+                            Text("\(option.title): \(option.valueText)").textSelection(.enabled)
+                            Text("(\(option.originText))").foregroundStyle(.secondary)
+                        }
+                        if let reason = option.sensitive {
+                            Text(reason).font(.system(size: typography.caption)).foregroundStyle(theme.warningText)
+                        }
+                    }
+                    .accessibilityElement(children: .combine)
+                }
+            }
+        }
+        if claude.needsConfirmation {
+            Toggle("I reviewed these options and allow this crew to start with them", isOn: $confirmedOptions)
+        } else if claude.hasSensitive {
+            Text("You confirmed these options on this Mac.").foregroundStyle(.secondary)
         }
     }
 
