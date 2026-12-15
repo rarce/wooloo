@@ -19,6 +19,7 @@ enum CrewPlanInputs {
         environment.skillInstalled = skillInstalled(root: manifest.root, host: host)
         environment.claude = try CrewClaudeOptions.load(root: manifest.root, manifest: manifest)
         environment.recorded = CrewPlanSessions.recorded(CrewPlanSessions.read(root: manifest.root, host: host))
+        environment.nativeConversations = CrewConversationNames.read(root: manifest.root, host: host)
         return environment
     }
 
