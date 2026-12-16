@@ -1,40 +1,5 @@
 import Foundation
 
-/// What answers Crew: the bundled herdr-crew helper, or wooloo's own code.
-enum CrewEngine: String, CaseIterable, Identifiable, Sendable {
-    case helper, native
-
-    static let settingKey = "WoolooCrewEngine"
-    /// The engine chosen in Settings: the built-in one unless it says otherwise. A value from another
-    /// version that this one doesn't know also means the built-in engine.
-    static var current: CrewEngine { current(in: .standard) }
-    static func current(in defaults: UserDefaults) -> CrewEngine {
-        defaults.string(forKey: settingKey).flatMap(CrewEngine.init) ?? .native
-    }
-
-    var id: Self { self }
-    var title: String { self == .helper ? "herdr-crew helper" : "Built into wooloo" }
-
-    /// What Bring Crew Up does. With the built-in engine and a crew.toml it opens the plan and its
-    /// confirmations, as Start Crew… does, so that the Claude options in `wooloo-crew.toml` and the
-    /// roles' names are those of every other start. With no crew.toml it opens wooloo's own setup
-    /// assistant. `herdr-crew up` in a terminal remains for the helper engine (also for creating a crew,
-    /// its setup assistant) and for a crew the built-in engine cannot edit.
-    enum BringUpRoute: Equatable, Sendable {
-        case nativePlan
-        case helperTerminal
-        /// The helper's setup assistant, in a terminal.
-        case setupAssistant
-        /// wooloo's own, in the Crew sheet.
-        case nativeAssistant
-    }
-
-    func bringUpRoute(crewExists: Bool?, supported: Bool) -> BringUpRoute {
-        guard crewExists == true else { return self == .native ? .nativeAssistant : .setupAssistant }
-        return self == .native && supported ? .nativePlan : .helperTerminal
-    }
-}
-
 /// The native plan and start. Both need a core with agents, so tests replace them.
 struct CrewNativeRuns: Sendable {
     struct Start: Sendable {

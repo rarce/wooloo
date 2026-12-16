@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
 """Records what the pinned Crew helper does, as golden fixtures for the native Crew port.
 
-    scripts/crew-fixtures.py [--helper PATH] [--check]
+    scripts/crew-fixtures.py --helper PATH [--check]
 
-Builds the helper with scripts/build-crew.sh unless --helper names one, then runs each
-scenario offline: a disposable Git repository under /private/tmp/wooloo-tests and
+wooloo no longer bundles the helper (#339), so the fixtures are a frozen record. To record them
+again, build the pinned helper with scripts/build-crew.sh as it was before its removal
+(`git show 0bae6e1:scripts/build-crew.sh`, with the Vendor/herdr-crew of that commit) and pass
+it with --helper. The script runs each scenario offline: a disposable Git repository under /private/tmp/wooloo-tests and
 scripts/crew-contract/fake_hc.py in place of herdr-core, so no agent starts. Replies, the
 `hc` calls, the files written and the helper's diagnostics land in
 woolooTests/Fixtures/Crew/<scenario>/ (the `init-*` runs in woolooTests/Fixtures/CrewInit/), with paths, random ids and times replaced by
@@ -1310,13 +1312,6 @@ SCENARIOS += [scenario_plan]
 SCENARIOS += [scenario_init]
 
 
-def build_helper() -> Path:
-    out = Path(tempfile.mkdtemp(prefix="crew-helper-"))
-    subprocess.run([str(ROOT / "scripts" / "build-crew.sh"), str(out)], check=True,
-                   env=dict(os.environ, ARCHS=""))
-    return out / "herdr-crew"
-
-
 def split_init(out: Path):
     """Moves the `init-*` recordings of `out` to the CrewInit folder beside it."""
     target = out.parent / INIT_FIXTURES.name
@@ -1373,11 +1368,12 @@ def compare(expected: Path, actual: Path, only=None) -> int:
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--helper", type=Path, help="a built herdr-crew helper (default: build one)")
+    parser.add_argument("--helper", type=Path, required=True,
+                        help="a herdr-crew helper built from the pinned revision (see above)")
     parser.add_argument("--check", action="store_true", help="compare with the saved fixtures")
     parser.add_argument("--only", help="regenerate only the scenario function with this name suffix (e.g. init), keeping the other fixtures")
     args = parser.parse_args()
-    helper = (args.helper or build_helper()).resolve()
+    helper = args.helper.resolve()
     if args.check:
         fresh = Path(tempfile.mkdtemp(prefix="crew-fixtures-")) / "Crew"
         generate(helper, fresh, args.only)

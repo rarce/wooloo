@@ -1,7 +1,7 @@
 import Foundation
 
 /// What the setup assistant asks for: the choices of `herdr-crew init` that a crew of Claude roles with
-/// JSON memory and tabs has. Other agents, tree topologies and wiki memory need the helper engine.
+/// JSON memory and tabs has. Other agents, tree topologies and wiki memory need the herdr-crew command-line tool.
 struct CrewSetup: Hashable, Sendable {
     enum Models: Hashable, Sendable {
         /// No model options: every role uses Claude Code's own defaults.

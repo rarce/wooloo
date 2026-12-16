@@ -99,7 +99,7 @@ struct CrewSetupForm: Equatable, Sendable {
 /// The words of the assistant.
 enum CrewSetupWords {
     static let otherAgents = "This assistant makes crews of Claude Code sessions with the board kept in the project and one tab per role. "
-        + "Crews of other agents (Codex, pi, agy), tree topologies and wiki memory need the herdr-crew helper engine: choose it in Settings, under Crew."
+        + "Crews of other agents (Codex, pi, agy), tree topologies and wiki memory need the herdr-crew command-line tool, installed separately: run herdr-crew up in a terminal in the project."
 
     static let trustNote = "Claude Code asks whether to trust each new folder the first time it opens in it, and every worktree is a new folder. "
         + "Answer it in that role's terminal; the role's first message waits for you."

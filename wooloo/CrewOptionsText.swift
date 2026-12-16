@@ -85,7 +85,6 @@ enum CrewOptionsText {
     static let ignoredByHelper = "herdr-crew ignores .herdr/wooloo-crew.toml: a role started with herdr-crew up gets none of the "
         + "permission, tool, directory or agent options. wooloo applies them when it starts the crew."
     static let confirmation = "Options that relax what Claude may do still ask for confirmation at the next start. Saving never accepts them."
-    static let helperEngine = "Options are edited with the built-in Crew engine (Settings → herdr-core). The helper saves names and instructions only."
 
     /// Whether any Claude option of the file (not `crew.toml`) is set in `draft`.
     static func setsSiblingOptions(_ draft: CrewDraft) -> Bool {

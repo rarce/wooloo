@@ -150,7 +150,7 @@ final class CrewSetupFormTests: XCTestCase {
     }
 
     func testTheAssistantSaysWhereOtherAgentsAreMade() {
-        XCTAssertTrue(CrewSetupWords.otherAgents.contains("herdr-crew helper"))
+        XCTAssertTrue(CrewSetupWords.otherAgents.contains("herdr-crew command-line tool, installed separately"))
         XCTAssertTrue(CrewSetupWords.otherAgents.contains("Codex"))
         XCTAssertTrue(CrewSetupWords.trustNote.contains("trust"))
     }

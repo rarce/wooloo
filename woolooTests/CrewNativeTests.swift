@@ -2,7 +2,7 @@ import XCTest
 @testable import wooloo
 
 /// The native Crew engine behind `CoreSessionBackend.crew`: files of a real project, a fake core,
-/// and a fake plan and start. No helper is installed, so anything that ran it would fail.
+/// and a fake plan and start.
 final class CrewNativeTests: XCTestCase {
     private static let fixtures = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
         .appendingPathComponent("Fixtures/Crew")
@@ -11,7 +11,7 @@ final class CrewNativeTests: XCTestCase {
     private var repo: String { sandbox.path("repo") }
     private var manifestPath: String { repo + "/.herdr/crew.toml" }
     private var boardPath: String { repo + "/.herdr/status.json" }
-    private var helper: URL { URL(fileURLWithPath: sandbox.path("Helpers/herdr-crew")) }
+    private var crewCLI: URL { URL(fileURLWithPath: sandbox.path("Helpers/wooloo-crew")) }
     private var runtime: URL { URL(fileURLWithPath: sandbox.path("runtime")) }
     private var core: FakeCore!
     private var backend: CoreSessionBackend!
@@ -53,27 +53,6 @@ final class CrewNativeTests: XCTestCase {
         backend.disconnect()
         if let savedState { setenv("XDG_STATE_HOME", savedState, 1) } else { unsetenv("XDG_STATE_HOME") }
         sandbox.tearDown()
-    }
-
-    // MARK: The setting
-
-    func testTheEngineIsBuiltInUnlessSettingsSayOtherwise() throws {
-        let name = "wooloo-crew-engine-\(UUID().uuidString)"
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: name))
-        defer { defaults.removePersistentDomain(forName: name) }
-        XCTAssertEqual(CrewEngine.current(in: defaults), .native)
-        defaults.set("helper", forKey: CrewEngine.settingKey)
-        XCTAssertEqual(CrewEngine.current(in: defaults), .helper)
-        defaults.set("from a later version", forKey: CrewEngine.settingKey)
-        XCTAssertEqual(CrewEngine.current(in: defaults), .native)
-    }
-
-    func testTheHelperEngineStillRunsTheHelper() async {
-        do {
-            _ = try await backend.crew(.inspect, root: repo, space: "s1", helper: helper, runtimeRoot: runtime,
-                                       engine: .helper, runs: unexpected())
-            XCTFail("There is no helper to run")
-        } catch {}
     }
 
     // MARK: Inspecting
@@ -253,10 +232,10 @@ final class CrewNativeTests: XCTestCase {
             asked.note(["start"] + run.freshRoles.sorted())
             return .native(root: run.root)
         }
-        _ = try await backend.crew(.plan, root: repo, space: "s1", helper: helper, freshRoles: ["lead"],
-                                   runtimeRoot: runtime, engine: .native, runs: runs)
-        _ = try await backend.crew(.start, root: repo, space: "s1", helper: helper, revision: "r", preview: "p",
-                                   freshRoles: ["lead", "dev"], runtimeRoot: runtime, engine: .native, runs: runs)
+        _ = try await backend.crew(.plan, root: repo, space: "s1", crewCLI: crewCLI, freshRoles: ["lead"],
+                                   runtimeRoot: runtime, runs: runs)
+        _ = try await backend.crew(.start, root: repo, space: "s1", crewCLI: crewCLI, revision: "r", preview: "p",
+                                   freshRoles: ["lead", "dev"], runtimeRoot: runtime, runs: runs)
         _ = try await native(.plan, runs: runs)
         XCTAssertEqual(asked.values, [["plan", "lead"], ["start", "dev", "lead"], ["plan"]])
     }
@@ -466,7 +445,7 @@ final class CrewNativeTests: XCTestCase {
 
     func testInspectingReadsTheManifestAndNotTheSiblingFile() async throws {
         try write(#"[claude]\#nsettings = "x"\#n"#, to: optionsPath)
-        let reply = try await backend.crew(.inspect, root: repo, space: "s1", helper: helper, runtimeRoot: runtime, engine: .native, runs: unexpected())
+        let reply = try await backend.crew(.inspect, root: repo, space: "s1", crewCLI: crewCLI, runtimeRoot: runtime, runs: unexpected())
         XCTAssertNil(reply.claude, "Inspecting reads the manifest only")
     }
 
@@ -567,10 +546,9 @@ final class CrewNativeTests: XCTestCase {
         })
     }
 
-    /// A core that runs shells and a `wooloo-crew` beside the (absent) helper, for starts through the live runs.
+    /// A core that runs shells and a bundled `wooloo-crew`, for starts through the live runs.
     private func prepareLive() throws {
         core.tracksShells = true
-        // Beside the helper, which is not there: the native engine runs only `wooloo-crew`.
         try FileManager.default.createDirectory(atPath: sandbox.path("Helpers"), withIntermediateDirectories: true)
         let cli = sandbox.path("Helpers/wooloo-crew")
         try write("#!/bin/sh\nexit 0\n", to: cli)
@@ -581,9 +559,9 @@ final class CrewNativeTests: XCTestCase {
     private func native(_ operation: CrewOperation, in directory: String? = nil, draft: CrewDraft? = nil,
                         revision: String? = nil, preview: String? = nil, acceptedOptions: String? = nil,
                         cancellation: ProcessCancellation? = nil, runs: CrewNativeRuns? = nil) async throws -> CrewReply {
-        try await backend.crew(operation, root: directory ?? repo, space: "s1", helper: helper, draft: draft,
+        try await backend.crew(operation, root: directory ?? repo, space: "s1", crewCLI: crewCLI, draft: draft,
                                revision: revision, preview: preview, acceptedOptions: acceptedOptions, runtimeRoot: runtime,
-                               cancellation: cancellation, engine: .native, runs: runs ?? unexpected())
+                               cancellation: cancellation, runs: runs ?? unexpected())
     }
 
     private func assertRefused(_ message: String, file: StaticString = #filePath, line: UInt = #line,

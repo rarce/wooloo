@@ -335,10 +335,9 @@ private struct DestinationContentView: View {
     private var windowSheets: some View {
         windowBehavior
         .sheet(item: $crewSpace) { space in
-            CrewSpaceView(space: space, connected: liveCrew(space) != nil, previewOnOpen: previewCrew, bringUpOnOpen: bringUpCrew, bringUpRefusal: bringUpRefusal, initialRole: initialRole, request: { operation, draft, revision, preview in
+            CrewSpaceView(space: space, connected: liveCrew(space) != nil, previewOnOpen: previewCrew, bringUpOnOpen: bringUpCrew, initialRole: initialRole, request: { operation, draft, revision, preview in
                 guard let space = liveCrew(space) else { throw WorkspaceFileError.message("Reconnect to this Space to continue.") }
-                let helper = Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/herdr-crew")
-                return try await space.backend.crew(operation, root: space.root, space: space.id, helper: helper,
+                return try await space.backend.crew(operation, root: space.root, space: space.id,
                                                     draft: draft, revision: revision, preview: preview)
             }, focus: { address in
                 liveCrew(space) != nil && focusPane(address)
@@ -816,8 +815,6 @@ private struct DestinationContentView: View {
                     CrewRosterPanel(space: selectedCrew, unavailable: crewUnavailable,
                                     editing: crewSpace != nil, boardModel: crewBoard, start: crewStart, manage: openCrew, focus: focusPane,
                                     board: { boardSpace = selectedCrew },
-                                    bringUp: { runCrewCommand(.bringUp) },
-                                    bringUpRefusal: bringUpRefusal,
                                     agentStates: Dictionary(herdr.session?.agents.map { ($0.paneID, $0.state) } ?? [],
                                                             uniquingKeysWith: { first, _ in first }))
                         .id(selectedCrew?.identity)
@@ -1324,9 +1321,6 @@ private struct DestinationContentView: View {
     }
 
     private var canCreateTerminalTab: Bool { herdr.isConnected && herdr.selectedWorkspaceID != nil && !herdr.layoutLocked }
-
-    /// Why Bring Crew Up is off: it opens a terminal tab, which a locked herdr-core layout refuses.
-    private var bringUpRefusal: String? { herdr.layoutLocked ? CoreLayoutRefusal.unreadable.errorDescription : nil }
 
     /// Why a tab or pane change is off while wooloo can't read the layout; empty otherwise.
     private var layoutLockedHelp: String {
@@ -2039,13 +2033,11 @@ private struct DestinationContentView: View {
         return "Select a Space with a local folder."
     }
 
-    /// The plan with a new conversation for some roles, which only the built-in engine can make.
+    /// The plan with a new conversation for some roles.
     private func crewFreshPlan(for space: CrewSpace) -> ((String?, Set<String>) async throws -> CrewReply)? {
-        guard CrewEngine.current == .native else { return nil }
-        return { revision, fresh in
+        { revision, fresh in
             guard let live = liveCrew(space) else { throw WorkspaceFileError.message("Reconnect to this Space to continue.") }
-            let helper = Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/herdr-crew")
-            return try await live.backend.crew(.plan, root: live.root, space: live.id, helper: helper,
+            return try await live.backend.crew(.plan, root: live.root, space: live.id,
                                                revision: revision, freshRoles: fresh)
         }
     }
@@ -2059,8 +2051,7 @@ private struct DestinationContentView: View {
                         board: CrewPlanWords.boardToStart(plan.actions, roles: plan.roles.map(\.name)),
                         start: { cancellation in
             guard let live = liveCrew(space) else { throw WorkspaceFileError.message("Reconnect to this Space to continue.") }
-            let helper = Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/herdr-crew")
-            return try await live.backend.crew(.start, root: live.root, space: live.id, helper: helper,
+            return try await live.backend.crew(.start, root: live.root, space: live.id,
                                                revision: plan.revision, preview: token, acceptedOptions: acceptedOptions,
                                                freshRoles: freshRoles, cancellation: cancellation)
         }, live: {

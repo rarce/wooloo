@@ -520,9 +520,10 @@ final class CrewMessagingTests: XCTestCase {
             try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: url.path)
             return url
         }
-        let helper = try CrewRuntime.executable(from: binary("helper", "old"), in: support)
+        // A copy of the helper an earlier version installed, which prompts recorded then still name.
+        let helper = try CrewRuntime.executable(from: binary("helper", "old"), in: support, name: "herdr-crew")
         XCTAssertEqual(helper.lastPathComponent, "herdr-crew")
-        let tool = try CrewRuntime.executable(from: binary("tool", "new"), in: support, name: "wooloo-crew")
+        let tool = try CrewRuntime.executable(from: binary("tool", "new"), in: support)
         XCTAssertEqual(tool.lastPathComponent, "wooloo-crew")
         XCTAssertEqual(tool.deletingLastPathComponent().deletingLastPathComponent(),
                        helper.deletingLastPathComponent().deletingLastPathComponent())

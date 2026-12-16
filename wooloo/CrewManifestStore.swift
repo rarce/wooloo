@@ -2,7 +2,7 @@ import Foundation
 
 /// Reads and saves `.herdr/crew.toml` as herdr-crew does: under the project's lock, against the
 /// revision the draft was made from, and replacing the file atomically without following
-/// symlinks. The app still saves through the helper; this is the native path it will move to.
+/// symlinks.
 enum CrewManifestStore {
     /// `.herdr/wooloo-crew.toml`, which herdr-crew does not know and so does not read.
     enum Sibling: Equatable, Sendable {

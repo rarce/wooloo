@@ -620,21 +620,15 @@ final class ContentPanelsTests: XCTestCase {
 
     func testCrewRosterActions() {
         XCTAssertEqual(CrewRosterAction.actions(exists: false, supported: true).map(\.title), ["Set Up Crew…"])
+        XCTAssertEqual(CrewRosterAction.actions(exists: false, supported: false).map(\.title), ["Set Up Crew…"])
+        // Bring Crew Up is Start Crew…, so only Start Crew… is listed.
         XCTAssertEqual(CrewRosterAction.actions(exists: true, supported: true).map(\.title),
-                       ["Manage Crew…", "Start Crew…", "Crew Board…", "Bring Crew Up…"])
-        XCTAssertEqual(CrewRosterAction.actions(exists: nil, supported: false).map(\.title),
-                       ["Manage Crew…", "Crew Board…", "Bring Crew Up…"])
-    }
-
-    func testBringCrewUpIsStartCrewUnderTheNativeEngine() {
-        XCTAssertEqual(CrewRosterAction.actions(exists: true, supported: true, engine: .native).map(\.title),
                        ["Manage Crew…", "Start Crew…", "Crew Board…"])
-        XCTAssertEqual(CrewRosterAction.actions(exists: true, supported: true, engine: .helper).map(\.title),
-                       ["Manage Crew…", "Start Crew…", "Crew Board…", "Bring Crew Up…"])
-        // A crew the built-in engine cannot edit has no Start Crew…, so it keeps the terminal.
-        XCTAssertEqual(CrewRosterAction.actions(exists: true, supported: false, engine: .native).map(\.title),
-                       ["Manage Crew…", "Crew Board…", "Bring Crew Up…"])
-        XCTAssertEqual(CrewRosterAction.actions(exists: false, supported: true, engine: .native).map(\.title), ["Set Up Crew…"])
+        // A crew wooloo can't edit, it can't start either: herdr-crew, installed separately, does.
+        XCTAssertEqual(CrewRosterAction.actions(exists: true, supported: false).map(\.title),
+                       ["Manage Crew…", "Crew Board…"])
+        XCTAssertEqual(CrewRosterAction.actions(exists: nil, supported: false).map(\.title),
+                       ["Manage Crew…", "Crew Board…"])
     }
 
     // MARK: Behaviour of the sheet
@@ -689,14 +683,15 @@ final class ContentPanelsTests: XCTestCase {
         let codex = try XCTUnwrap(crew(supported: false, agents: [("lead", "claude"), ("dev", "codex")], memory: "JSON").readOnlyReason)
         XCTAssertTrue(codex.contains("Codex roles (dev)"), codex)
         XCTAssertFalse(codex.contains("Wiki memory"), codex)
-        XCTAssertTrue(codex.contains("Bring Up in Terminal…"), codex)
+        XCTAssertTrue(codex.contains("herdr-crew command-line tool, installed separately"), codex)
+        XCTAssertFalse(codex.contains("Bring Up in Terminal"), codex)
         let wiki = try XCTUnwrap(crew(supported: false, agents: [("lead", "claude")], memory: "Wiki").readOnlyReason)
         XCTAssertTrue(wiki.contains("Wiki memory"), wiki)
         XCTAssertFalse(wiki.contains("roles ("), wiki)
         let both = try XCTUnwrap(crew(supported: false, agents: [("dev", "codex")], memory: "Wiki").readOnlyReason)
         XCTAssertTrue(both.contains("Codex roles (dev) and Wiki memory"), both)
         let unknown = try XCTUnwrap(crew(supported: false, agents: [("lead", "claude")], memory: nil).readOnlyReason)
-        XCTAssertTrue(unknown.hasPrefix("wooloo can’t edit this crew."), unknown)
+        XCTAssertTrue(unknown.hasPrefix("wooloo can’t edit or start this crew."), unknown)
     }
 
     func testTerminalsAreNamedByRoleNotByAddress() throws {

@@ -337,8 +337,7 @@ struct CrewBoardView: View {
         .onAppear {
             guard !shared else { return }
             model.start {
-                let helper = Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/herdr-crew")
-                return try await space.backend.crew(.board, root: space.root, space: space.id, helper: helper)
+                try await space.backend.crew(.board, root: space.root, space: space.id)
             }
         }
         .onDisappear { if !shared { model.stop() } }

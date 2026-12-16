@@ -308,8 +308,8 @@ final class CrewManifestEditorSaveTests: XCTestCase {
 
     func testTheStateLimitIsSaidOnlyForChangesTheSaveCheckCanRefuse() throws {
         let saved = try CrewManifestEditorTests.draft([lead, dev], writer: "fx-lead")
-        func shows(_ draft: CrewDraft?, engine: CrewEngine = .native, exists: Bool = true) -> Bool {
-            CrewManifestTransition.showsStateLimit(engine: engine, exists: exists, draft: draft, saved: saved)
+        func shows(_ draft: CrewDraft?, exists: Bool = true) -> Bool {
+            CrewManifestTransition.showsStateLimit(exists: exists, draft: draft, saved: saved)
         }
         XCTAssertFalse(shows(saved), "Nothing changed")
         var edited = saved
@@ -321,7 +321,6 @@ final class CrewManifestEditorSaveTests: XCTestCase {
         edited = saved
         edited.roles[1].prompt += " More."
         XCTAssertTrue(shows(edited), "A role's prompt")
-        XCTAssertFalse(shows(edited, engine: .helper), "The helper's saves go to herdr-crew")
         XCTAssertFalse(shows(edited, exists: false), "A crew being created has nothing running")
         XCTAssertFalse(shows(nil))
         edited = saved
