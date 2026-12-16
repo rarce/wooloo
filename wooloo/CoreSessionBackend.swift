@@ -691,11 +691,17 @@ final class CoreSessionBackend: SessionBackend, @unchecked Sendable {
         .message("The Space was closed before the tab could be opened.")
     }
 
+    /// Where a new Space opened from `space` starts: the Space's folder, else its first terminal's.
+    /// A folder known to be gone (a removed worktree, a cleaned-up temporary folder) is skipped,
+    /// as no shell can start there; with none left, the home folder.
     private func folder(of space: String) throws -> String? {
         let current = try arrangement(on: connection())
         guard let found = current.structure.spaces.first(where: { $0.id == space }) else { return nil }
         let first = found.tabs.first?.root.terminals.first
-        return found.folder ?? current.terminals.first { $0.address == first }?.currentDirectory
+        let candidates = [found.folder, current.terminals.first { $0.address == first }?.currentDirectory]
+            .compactMap { $0 }.filter { !$0.isEmpty }
+        guard !candidates.isEmpty else { return nil }
+        return candidates.first { folders.exists($0) != false } ?? folders.home()
     }
 
     /// Removes what `remove` takes out of the arrangement, then ends its terminals. In shared

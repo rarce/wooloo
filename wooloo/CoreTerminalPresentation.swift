@@ -684,42 +684,50 @@ final class CoreTerminalPresentation: TerminalPresentation, @unchecked Sendable 
         guard let channel = subscribed.channel else { return }
         var lines = CoreEventLines()
         connection.route(channel: channel, onData: { [weak self] data in
-            guard let self else { return }
             let events = lines.append(data)
             guard !events.isEmpty else { return }
-            self.lock.withLock {
-                for event in events {
-                    if let seq = event.seq {
-                        if seq > self.lastEventSeq + 1 {
-                            self.pendingInputByPane = [:]
-                            self.invalidateTree()
-                        }
-                        self.lastEventSeq = max(self.lastEventSeq, seq)
-                    }
-                    if ["lost", "restarted", "finished", "missed"].contains(event.type ?? "") {
-                        let affected = event.terminal.map { [$0] } ?? Array(self.pendingInputByPane.keys)
-                        for terminal in affected {
-                            self.pendingInputByPane[terminal] = nil
-                        }
-                    }
-                }
-                for event in events where event.type == "size" {
-                    if let terminal = event.terminal, let cols = event.data?.cols, let rows = event.data?.rows {
-                        self.reportedSizes[terminal] = (cols, rows)
-                    }
-                }
-                // Heartbeats and non-structural terminal metadata change no tree.
-                if events.contains(where: { event in
-                    guard let type = event.type else { return false }
-                    return !Self.nonStructuralEventTypes.contains(type)
-                }) { self.invalidateTree() }
-            }
-            self.wake.signal()
+            self?.receive(events)
         }, onClose: { [weak self] in
-            guard let self else { return }
-            self.lock.withLock { self.eventsOpen = false; self.pendingInputByPane = [:]; self.invalidateTree() }
-            self.wake.signal()
+            self?.eventsEnded()
         })
+    }
+
+    // The event handlers stay out of `subscribe`'s closures: inlined there, Swift 6.4
+    // (Xcode 27) crashes in AllocBoxToStack while optimizing `subscribe` (-O).
+    private func receive(_ events: [CoreEvent]) {
+        lock.withLock {
+            for event in events {
+                if let seq = event.seq {
+                    if seq > lastEventSeq + 1 {
+                        pendingInputByPane = [:]
+                        invalidateTree()
+                    }
+                    lastEventSeq = max(lastEventSeq, seq)
+                }
+                if ["lost", "restarted", "finished", "missed"].contains(event.type ?? "") {
+                    let affected = event.terminal.map { [$0] } ?? Array(pendingInputByPane.keys)
+                    for terminal in affected {
+                        pendingInputByPane[terminal] = nil
+                    }
+                }
+            }
+            for event in events where event.type == "size" {
+                if let terminal = event.terminal, let cols = event.data?.cols, let rows = event.data?.rows {
+                    reportedSizes[terminal] = (cols, rows)
+                }
+            }
+            // Heartbeats and non-structural terminal metadata change no tree.
+            if events.contains(where: { event in
+                guard let type = event.type else { return false }
+                return !Self.nonStructuralEventTypes.contains(type)
+            }) { invalidateTree() }
+        }
+        wake.signal()
+    }
+
+    private func eventsEnded() {
+        lock.withLock { eventsOpen = false; pendingInputByPane = [:]; invalidateTree() }
+        wake.signal()
     }
 
     /// Called only with lock held. Whether the cached tree shows `paneID` in `tabID`.

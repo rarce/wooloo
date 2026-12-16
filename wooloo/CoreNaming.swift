@@ -14,9 +14,17 @@ struct CoreFolders: Sendable {
     var top: @Sendable (String) -> String?
     /// Counts the answers that arrived late, so names are drawn again.
     var version: @Sendable () -> Int = { 0 }
+    /// Whether a folder is there; nil while unknown, as on an SSH machine, where the core is
+    /// left to refuse it.
+    var exists: @Sendable (String) -> Bool? = { _ in nil }
 
     static let local = CoreFolders(home: { NSHomeDirectory() },
-                                   top: { CoreFolders.checkoutTop(of: $0, home: NSHomeDirectory()) })
+                                   top: { CoreFolders.checkoutTop(of: $0, home: NSHomeDirectory()) },
+                                   exists: { path in
+                                       var isFolder: ObjCBool = false
+                                       return FileManager.default.fileExists(atPath: path, isDirectory: &isFolder)
+                                           && isFolder.boolValue
+                                   })
 
     /// Asks an SSH machine in the background; a folder is named after itself until it answers.
     static func remote(_ machine: HerdrMachineProfile) -> CoreFolders {
