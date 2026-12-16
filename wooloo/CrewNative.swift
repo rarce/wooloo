@@ -5,14 +5,15 @@ enum CrewEngine: String, CaseIterable, Identifiable, Sendable {
     case helper, native
 
     static let settingKey = "WoolooCrewEngine"
-    /// The engine chosen in Settings: the helper unless it says otherwise.
+    /// The engine chosen in Settings: the built-in one unless it says otherwise. A value from another
+    /// version that this one doesn't know also means the built-in engine.
     static var current: CrewEngine { current(in: .standard) }
     static func current(in defaults: UserDefaults) -> CrewEngine {
-        defaults.string(forKey: settingKey).flatMap(CrewEngine.init) ?? .helper
+        defaults.string(forKey: settingKey).flatMap(CrewEngine.init) ?? .native
     }
 
     var id: Self { self }
-    var title: String { self == .helper ? "herdr-crew helper" : "Built into wooloo (preview)" }
+    var title: String { self == .helper ? "herdr-crew helper" : "Built into wooloo" }
 
     /// What Bring Crew Up does. With the built-in engine and a crew.toml it opens the plan and its
     /// confirmations, as Start Crew… does, so that the Claude options in `wooloo-crew.toml` and the

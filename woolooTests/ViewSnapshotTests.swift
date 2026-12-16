@@ -130,7 +130,7 @@ final class ViewSnapshotTests: XCTestCase {
         let space = CrewSpace(id: "review", label: "Review", root: "/workspace/review", context: "fixture",
                               backend: CoreSessionBackend(target: .local(hc: "/unused", session: "fixture")))
         var operations: [CrewOperation] = []
-        let view = CrewSpaceView(space: space, previewOnOpen: true, request: { operation, _, _, _ in
+        let view = CrewSpaceView(space: space, previewOnOpen: true, engine: .helper, request: { operation, _, _, _ in
             operations.append(operation)
             var payload: [String: Any] = ["version": 1, "root": space.root, "crew": "review", "supported": true,
                                           "exists": true, "revision": "one", "writer": "lead", "instances": [],

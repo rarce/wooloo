@@ -552,7 +552,8 @@ final class CoreStructureTests: XCTestCase {
         """
         try script.write(to: helper, atomically: true, encoding: .utf8)
         try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: helper.path)
-        let result = try await backend.crew(.plan, root: "/linked/worktree", space: "s2", helper: helper, runtimeRoot: folder)
+        let result = try await backend.crew(.plan, root: "/linked/worktree", space: "s2", helper: helper, runtimeRoot: folder,
+                                          engine: .helper)
         XCTAssertEqual(result.crew, "crew-test")
         let runtime = try CrewRuntime.executable(from: helper, in: folder)
         let data = try Data(contentsOf: URL(fileURLWithPath: runtime.path + ".request"))
@@ -602,7 +603,7 @@ final class CoreStructureTests: XCTestCase {
         let began = Date()
         do {
             _ = try await backend.crew(.start, root: "/main", space: "s1", helper: helper, preview: "reviewed",
-                                       runtimeRoot: folder, cancellation: cancellation)
+                                       runtimeRoot: folder, cancellation: cancellation, engine: .helper)
             XCTFail("A cancelled start fails")
         } catch {
             XCTAssertFalse(error is CancellationError, "It was running: the helper was stopped")
@@ -636,7 +637,7 @@ final class CoreStructureTests: XCTestCase {
         cancellation.cancel()
         do {
             _ = try await backend.crew(.start, root: "/main", space: "s1", helper: helper, preview: "reviewed",
-                                       runtimeRoot: folder, cancellation: cancellation)
+                                       runtimeRoot: folder, cancellation: cancellation, engine: .helper)
             XCTFail("A cancelled start does not run")
         } catch {
             XCTAssertTrue(error is CancellationError)
