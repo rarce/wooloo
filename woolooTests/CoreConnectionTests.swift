@@ -340,10 +340,11 @@ final class CoreConnectionTests: XCTestCase {
     // MARK: Session backend
 
     private func backend(_ core: FakeCore, layoutStore: CoreLayoutStore = .wooloo,
-                         now: @escaping @Sendable () -> Date = { Date() }) -> CoreSessionBackend {
+                         now: @escaping @Sendable () -> Date = { Date() },
+                         folders: CoreFolders = .local) -> CoreSessionBackend {
         CoreSessionBackend(target: .local(hc: "/usr/local/bin/hc", session: "wooloo-ui-test"),
                            layoutStore: { layoutStore },
-                           makeTransport: { _ in core.connect() }, now: now)
+                           makeTransport: { _ in core.connect() }, now: now, folders: folders)
     }
 
     private final class TestClock: @unchecked Sendable { var now = Date(timeIntervalSince1970: 0) }
@@ -416,6 +417,27 @@ final class CoreConnectionTests: XCTestCase {
         try backend.perform(.closeTab(tabID: tab))
         XCTAssertEqual(Set(core.callsTo("terminal.kill").compactMap { $0.params["terminal"] as? String }), ["t2", "t3"])
         XCTAssertEqual(try XCTUnwrap(structure(core)).spaces.first?.tabs.count, 1)
+    }
+
+    /// #355: a Space opened from one whose folder was deleted starts elsewhere, not where no
+    /// shell can start.
+    func testNewSpaceSkipsASourceFolderThatIsGone() throws {
+        let core = FakeCore()
+        let gone = CoreFolders(home: { "/Users/me" }, top: { _ in nil }, exists: { $0 != "/src/gone" })
+        let backend = backend(core, folders: gone)
+        let source = try backend.create(.space(sourceSpaceID: nil, cwd: "/src/gone", label: nil))
+        _ = try backend.create(.space(sourceSpaceID: source, cwd: nil, label: nil))
+        XCTAssertEqual(core.callsTo("terminal.run").last?.params["cwd"] as? String, "/Users/me",
+                       "With the Space's folder and its shell's both gone, the home folder")
+        core.update { $0.terminals[0].foreground = .init(cwd: "/src/other") }
+        _ = try backend.create(.space(sourceSpaceID: source, cwd: nil, label: nil))
+        XCTAssertEqual(core.callsTo("terminal.run").last?.params["cwd"] as? String, "/src/other",
+                       "The shell's folder, when only the Space's is gone")
+        let unknown = CoreFolders(home: { "/Users/me" }, top: { _ in nil })
+        let remote = self.backend(core, folders: unknown)
+        _ = try remote.create(.space(sourceSpaceID: source, cwd: nil, label: nil))
+        XCTAssertEqual(core.callsTo("terminal.run").last?.params["cwd"] as? String, "/src/gone",
+                       "A folder not known to be gone is still used")
     }
 
     func testNewTabFollowsRootTerminalAfterChangingDirectory() throws {
