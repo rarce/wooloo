@@ -43,7 +43,6 @@ struct HerdrSettingsView: View {
     @AppStorage("DimInactiveWindows") private var dimsInactiveWindows = true
     @AppStorage(HerdrCoreSupport.settingKey) private var coreConnections = false
     @AppStorage(HerdrCoreSupport.layoutStoreKey) private var coreLayoutStore = CoreLayoutStore.shared.rawValue
-    @AppStorage(CrewEngine.settingKey) private var crewEngine = CrewEngine.native.rawValue
     @State private var showsAdvancedCoreSettings = false
     @State private var shortcutSearch = ""
     /// What is in the new-pane folder field while Custom folder is being used; nil follows the file.
@@ -1156,17 +1155,6 @@ struct HerdrSettingsView: View {
                         NotificationCenter.default.post(name: HerdrCoreSupport.layoutStoreDidChangeNotification, object: nil)
                     }
                 }
-            }
-        }
-        section("Crew", hint: "wooloo only · applies to the next Crew action. The engine reads, edits, plans and starts crews. The built-in one is the default; with it, Bring Crew Up… opens the plan to confirm, like Start Crew…, and a project with no crew.toml gets wooloo's own setup assistant (Claude roles, JSON memory and tabs; crews of other agents, trees and wiki memory need the helper). Only crews the built-in engine cannot edit use the helper in a terminal. Each engine has its own /wooloo-crew skill, so after switching, Crew Skill shows the installed one as different. Only the built-in engine reads .herdr/wooloo-crew.toml, where the Claude options of each role live, and asks you to confirm the ones that relax permissions.") {
-            field("Crew engine") {
-                Picker("Crew engine", selection: $crewEngine) {
-                    ForEach(CrewEngine.allCases) { engine in Text(engine.title).tag(engine.rawValue) }
-                }
-                .pickerStyle(.segmented)
-                .labelsHidden()
-                .fixedSize()
-                .accessibilityIdentifier("crew-engine")
             }
         }
     }

@@ -174,26 +174,4 @@ final class CrewOptionsEditorTests: XCTestCase {
         draft.roles[0].startMessage = nil
         XCTAssertNil(draft.saveBlocker)
     }
-
-    // MARK: Bring Crew Up follows the engine
-
-    func testBringUpOpensTheNativePlanUnderTheNativeEngine() {
-        XCTAssertEqual(CrewEngine.native.bringUpRoute(crewExists: true, supported: true), .nativePlan)
-    }
-
-    func testBringUpKeepsTheHelperUnderTheHelperEngine() {
-        XCTAssertEqual(CrewEngine.helper.bringUpRoute(crewExists: true, supported: true), .helperTerminal)
-        XCTAssertEqual(CrewEngine.helper.bringUpRoute(crewExists: true, supported: false), .helperTerminal)
-    }
-
-    func testACrewTheNativeEngineCannotEditStillComesUpInATerminal() {
-        XCTAssertEqual(CrewEngine.native.bringUpRoute(crewExists: true, supported: false), .helperTerminal)
-    }
-
-    func testACrewWithoutAManifestIsSetUpByTheEnginesOwnAssistant() {
-        for (crewExists, supported) in [(false, true), (nil, false), (false, false)] {
-            XCTAssertEqual(CrewEngine.helper.bringUpRoute(crewExists: crewExists, supported: supported), .setupAssistant)
-            XCTAssertEqual(CrewEngine.native.bringUpRoute(crewExists: crewExists, supported: supported), .nativeAssistant)
-        }
-    }
 }

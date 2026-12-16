@@ -61,7 +61,7 @@ struct CrewReply: Decodable, Sendable {
         }
         if let memory, memory.lowercased() != "json" { reasons.append("\(memory) memory") }
         let because = reasons.isEmpty ? "" : " because of its " + reasons.joined(separator: " and ")
-        return "wooloo can’t edit this crew" + because + ". It edits crews of Claude roles with JSON memory. Edit it with herdr-crew, or choose Bring Up in Terminal…"
+        return "wooloo can’t edit or start this crew" + because + CrewManifest.readOnlyAdvice
     }
 
     func workerNames(for prompt: String) -> [String] {
@@ -104,7 +104,7 @@ struct CrewDraft: Equatable, Sendable {
     /// The crew's Claude options, which a role without its own takes.
     var defaults = CrewClaudeSettings()
     /// Whether the fields above are the manifest's, to be saved. A draft made from a reply that did
-    /// not describe them (the helper's) leaves them as they are in the files.
+    /// not describe them (one for a crew still to create) leaves them as they are in the files.
     var editsFields = false
 
     init(reply: CrewReply) {
@@ -473,9 +473,13 @@ enum CrewRoleSymbol {
 }
 
 enum CrewRuntime {
+    /// The bundled `wooloo-crew`, which the roles run from a copy in Application Support.
+    static var bundledCLI: URL { Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/wooloo-crew") }
+
     /// Prompts retain the exact executable they were generated with across app moves and updates, so
-    /// copies are kept by digest and never deleted. `wooloo-crew` installs beside the helper's.
-    static func executable(from bundleHelper: URL, in support: URL, name: String = "herdr-crew") throws -> URL {
+    /// copies are kept by digest and never deleted: also those of the herdr-crew helper earlier
+    /// versions bundled, which prompts recorded before its removal still name.
+    static func executable(from bundleHelper: URL, in support: URL, name: String = "wooloo-crew") throws -> URL {
         let manager = FileManager.default
         let bytes = try Data(contentsOf: bundleHelper, options: .mappedIfSafe)
         let digest = SHA256.hash(data: bytes).map { String(format: "%02x", $0) }.joined()
@@ -493,59 +497,10 @@ enum CrewRuntime {
 }
 
 extension CoreSessionBackend {
-    func openCrewUp(root: String, space: String, helper: URL) async throws -> String {
-        let manifest = try await crew(.inspect, root: root, space: space, helper: helper)
-        return try await BlockingWork.run {
-            let connection = try self.connectedCrewSession()
-            let executable = try CrewRuntime.executable(
-                from: helper.deletingLastPathComponent().appendingPathComponent("herdr-crew-up"),
-                in: HerdrRuntimePaths.supportRoot)
-            let existing = try self.mutate { structure, terminals in
-                try structure.claimCrew(manifest.crew, in: space, terminals: terminals)
-                return terminals.first { $0.state == "live" && !$0.address.contains("/")
-                    && $0.labels["wooloo.crew.up"] == manifest.crew }?.address
-            }
-            if let existing { return existing }
-            // Keep diagnostics visible after up exits. All project-controlled arguments are positional.
-            let script = #"""
-            "$1" --root "$2" up --no-attach
-            printf '\nPress Return to close this terminal.'
-            read -r answer
-            """#
-            let appSpace = self.appSpaceID(of: space)
-            let args = ["/usr/bin/env", "-u", "HC_SOCKET", "HC_SESSION=" + self.target.arguments[2],
-                        "CREW_HOST=herdr-core", "CREW_HERDR_APP_BIN=/usr/bin/false", "CREW_HC_BIN=" + self.target.executable,
-                        // Where a new crew goes; without an app Space, one of its own.
-                        "CREW_HC_SPACE=" + (appSpace ?? manifest.crew), "/bin/sh", "-c", script, "crew-up",
-                        executable.path, manifest.root]
-            let tab = HerdrAppStructure.newTabID()
-            var labels = [CoreStructure.spaceLabel: space, "wooloo.crew.up": manifest.crew]
-            // Unfiled and wooloo's own Spaces are not the app's: labelled for it, it would make
-            // a Space of them.
-            if let appSpace {
-                labels[HerdrAppStructure.spaceLabel] = appSpace
-                labels[HerdrAppStructure.tabLabel] = tab
-            }
-            let params: [String: Any] = ["argv": args, "name": "up-" + manifest.crew, "cwd": manifest.root,
-                                         "labels": labels, "no_parent": true]
-            let address = try connection.call("terminal.run", params, as: CoreTerminal.self).address
-            try self.mutate { structure, _ in
-                guard let destination = structure.spaces.firstIndex(where: { $0.id == space }) else { return }
-                if let (s, t) = structure.tab(of: address) {
-                    let old = structure.spaces[s].tabs[t]
-                    guard old.root == .terminal(address), !old.explicitlyFiled else { return }
-                    structure.spaces[s].tabs.remove(at: t)
-                }
-                structure.spaces[destination].tabs.append(.init(id: tab, name: "Crew up", root: .terminal(address)))
-            }
-            return address
-        }
-    }
-
-    /// What `draft` would start each role with, from the project's files as they are now: nil unless the
-    /// native engine is chosen, which is the only one that can save the options. Nothing is written.
-    func crewOptionsPreview(root: String, draft: CrewDraft, engine: CrewEngine = .current) async throws -> CrewOptionsPreview? {
-        guard engine == .native, draft.editsFields else { return nil }
+    /// What `draft` would start each role with, from the project's files as they are now: nil for a draft
+    /// that does not edit the options. Nothing is written.
+    func crewOptionsPreview(root: String, draft: CrewDraft) async throws -> CrewOptionsPreview? {
+        guard draft.editsFields else { return nil }
         try checkLocalCrewTarget()
         return try await BlockingWork.run {
             let main = try CrewManifest.mainRootBlocking(of: root)
@@ -583,75 +538,22 @@ extension CoreSessionBackend {
         }
     }
 
-    /// The Crew operations of the Space controls, answered by the chosen engine. The caller supplies
-    /// the pinned helper, beside which the native engine finds `wooloo-crew`.
-    func crew(_ operation: CrewOperation, root: String, space: String, helper: URL, draft: CrewDraft? = nil,
-              revision: String? = nil, preview: String? = nil, acceptedOptions: String? = nil,
+    /// The Crew operations of the Space controls. `crewCLI` is the bundled `wooloo-crew`, which the
+    /// roles are given a copy of.
+    func crew(_ operation: CrewOperation, root: String, space: String, crewCLI: URL = CrewRuntime.bundledCLI,
+              draft: CrewDraft? = nil, revision: String? = nil, preview: String? = nil, acceptedOptions: String? = nil,
               freshRoles: Set<String> = [], runtimeRoot: URL = HerdrRuntimePaths.supportRoot,
-              cancellation: ProcessCancellation? = nil, engine: CrewEngine = .current,
-              runs: CrewNativeRuns = .live) async throws -> CrewReply {
-        if engine == .native {
-            try checkLocalCrewTarget()
-            return try await nativeCrew(
-                operation, root: root, space: space, draft: draft, revision: revision, preview: preview,
-                acceptedOptions: acceptedOptions, freshRoles: freshRoles,
-                crewCLI: helper.deletingLastPathComponent().appendingPathComponent("wooloo-crew"),
-                runtimeRoot: runtimeRoot, cancellation: cancellation, runs: runs)
-        }
-        return try await BlockingWork.run {
-            try self.checkLocalCrewTarget()
-            let session = self.target.arguments[2]
-            let environment = ["CREW_HC_BIN": self.target.executable, "HC_SESSION": session]
-            func request(_ operation: CrewOperation, project: String? = nil, terminals: [Any] = []) throws -> CrewReply {
-                var payload: [String: Any] = [
-                    "version": 1, "operation": operation.rawValue, "root": project ?? root, "space": space, "terminals": terminals
-                ]
-                payload["appSpace"] = self.appSpaceID(of: space)
-                payload["revision"] = revision
-                payload["preview"] = preview
-                payload["draft"] = draft?.payload
-                let input = try JSONSerialization.data(withJSONObject: payload)
-                let executable = try (operation == .plan || operation == .start)
-                    ? CrewRuntime.executable(from: helper, in: runtimeRoot) : helper
-                let data = try WorkspaceFiles.run(executable.path, ["wooloo-v1"], environment: environment,
-                                                  input: input, limit: 4 << 20, timeout: operation == .start ? 900 : 30,
-                                                  cancellation: operation == .start ? cancellation : nil)
-                let result = try JSONDecoder().decode(CrewReply.self, from: data)
-                guard result.version == 1 else { throw WorkspaceFileError.message("Unsupported Crew protocol.") }
-                return result
-            }
-            if [.inspect, .board, .skill, .installSkill].contains(operation) { return try request(operation) }
-            let connection = try self.connectedCrewSession()
-            if operation == .save { return try request(.save) }
-            let manifest = try request(.inspect)
-            if operation == .plan {
-                let list = try connection.call("terminal.list", [:], as: CoreListResult.self)
-                var terminals: [[String: Any]] = []
-                for terminal in list.terminals where terminal.crewID == manifest.crew && !terminal.address.contains("/") {
-                    let data = try connection.callRaw("terminal.get", ["terminal": terminal.address])
-                    let rpc = try JSONSerialization.jsonObject(with: data) as? [String: Any]
-                    if let error = rpc?["error"] as? [String: Any] {
-                        let kind = (error["data"] as? [String: Any])?["kind"] as? String
-                        if kind == "not_found" { continue }
-                        throw CoreProtocolError.remote(kind: kind, message: error["message"] as? String ?? "Could not inspect the terminal.")
-                    }
-                    guard let facts = rpc?["result"] as? [String: Any] else {
-                        throw WorkspaceFileError.message("The core did not return terminal details.")
-                    }
-                    terminals.append(facts)
-                }
-                return try request(.plan, project: manifest.root, terminals: terminals)
-            }
-            guard manifest.supported else { throw WorkspaceFileError.message("Crew requires Claude roles and JSON memory.") }
-            return try self.startClaimedCrew(manifest.crew, in: space, cancellation: cancellation) {
-                try request(.start, project: manifest.root)
-            }
-        }
+              cancellation: ProcessCancellation? = nil, runs: CrewNativeRuns = .live) async throws -> CrewReply {
+        try checkLocalCrewTarget()
+        return try await nativeCrew(
+            operation, root: root, space: space, draft: draft, revision: revision, preview: preview,
+            acceptedOptions: acceptedOptions, freshRoles: freshRoles, crewCLI: crewCLI,
+            runtimeRoot: runtimeRoot, cancellation: cancellation, runs: runs)
     }
 }
 
 /// What a startup plan says, in words. A reply gives each role one of the verdicts of
-/// `CrewPlanVerdict` (the helper has all but `new`); any other verb passes through as written.
+/// `CrewPlanVerdict`; any other verb passes through as written.
 enum CrewPlanWords {
     /// What start does with a role.
     enum Effect: Equatable {
@@ -703,7 +605,7 @@ enum CrewPlanWords {
         }
     }
 
-    /// The helper plans the crew's board tab beside the roles, keyed by the board's own tab label.
+    /// A plan lists the crew's board tab beside the roles, keyed by the board's own tab label.
     /// `roles` are the manifest's role names: whatever else a plan names is the board.
     static func isBoard(_ action: CrewReply.Action, roles: [String]) -> Bool {
         !roles.isEmpty && !roles.contains(action.role)
@@ -784,7 +686,7 @@ enum CrewPlanWords {
         }
     }
 
-    /// What the plan page says when the helper lists no role at all.
+    /// What the plan page says when a plan lists no role at all.
     static let emptyPlan = "The plan lists no role actions."
 
     /// Why the plan has nothing to start.
@@ -871,7 +773,7 @@ final class CrewStartModel: ObservableObject {
     static let stoppedMessage = "Crew start stopped. Roles already started keep running; Start Crew… again shows what’s left."
     static let failureAdvice = " Some roles may have started; Start Crew… again shows what’s left."
 
-    /// Starts the crew in the background. `space` is the Space's label. `start` runs the helper,
+    /// Starts the crew in the background. `space` is the Space's label. `start` starts the roles,
     /// which `cancel()` can stop; `live` names the roles that have a live terminal now. False
     /// while another start runs.
     @discardableResult
@@ -911,7 +813,7 @@ final class CrewStartModel: ObservableObject {
         return true
     }
 
-    /// Stops the helper. Whatever it already started keeps running.
+    /// Stops the start. Whatever it already started keeps running.
     func cancel() {
         guard var current = run, !current.cancelling else { return }
         current.cancelling = true

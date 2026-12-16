@@ -214,13 +214,12 @@ final class CoreStructureTests: XCTestCase {
         let model = CrewBoardModel()
         defer { model.stop() }
         let backend = CoreSessionBackend(target: .local(hc: "/unused", session: "board-test"))
-        let helper = Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/herdr-crew")
         func wait(_ condition: () -> Bool) async throws {
             let deadline = Date().addingTimeInterval(15)
             while !condition() && Date() < deadline { try await Task.sleep(for: .milliseconds(50)) }
             XCTAssertTrue(condition(), model.message ?? "Timed out waiting for board")
         }
-        model.start { try await backend.crew(.board, root: root.path, space: "fixture", helper: helper) }
+        model.start { try await backend.crew(.board, root: root.path, space: "fixture") }
         try await wait { model.board?.state == .noManifest }
         try FileManager.default.createDirectory(at: board, withIntermediateDirectories: false)
         try definition.write(to: manifest, atomically: true, encoding: .utf8)
@@ -534,118 +533,6 @@ final class CoreStructureTests: XCTestCase {
         XCTAssertEqual(CoreStructure.decode(core.documents["wooloo"]?.value)?.crewSpaces["crew-project"], "s1")
     }
 
-    func testCrewPreviewUsesTheSelectedConnectionAndPinnedHelper() async throws {
-        let core = FakeCore()
-        let backend = CoreSessionBackend(target: .local(hc: "/selected/hc", session: "second"),
-                                         makeTransport: { _ in core.connect() })
-        _ = try backend.connection()
-        defer { backend.disconnect() }
-        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: folder) }
-        let helper = folder.appendingPathComponent("crew helper")
-        let script = """
-        #!/bin/sh
-        [ "$1" = wooloo-v1 ] && [ "$HC_SESSION" = second ] && [ "$CREW_HC_BIN" = /selected/hc ] || exit 2
-        cat > "$0.request"
-        echo '{"version":1,"root":"/main","crew":"crew-test","supported":true,"roles":[],"actions":[],"warnings":[],"instances":[]}'
-        """
-        try script.write(to: helper, atomically: true, encoding: .utf8)
-        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: helper.path)
-        let result = try await backend.crew(.plan, root: "/linked/worktree", space: "s2", helper: helper, runtimeRoot: folder,
-                                          engine: .helper)
-        XCTAssertEqual(result.crew, "crew-test")
-        let runtime = try CrewRuntime.executable(from: helper, in: folder)
-        let data = try Data(contentsOf: URL(fileURLWithPath: runtime.path + ".request"))
-        let input = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
-        XCTAssertEqual(input["operation"] as? String, "plan")
-        XCTAssertEqual(input["space"] as? String, "s2")
-        XCTAssertEqual(input["root"] as? String, "/main")
-        XCTAssertEqual(input["appSpace"] as? String, "s2")
-        XCTAssertTrue(core.callsTo("doc.set").isEmpty)
-    }
-
-    private func fakeHelper(_ script: String, in folder: URL) throws -> URL {
-        let helper = folder.appendingPathComponent("crew helper")
-        try script.write(to: helper, atomically: true, encoding: .utf8)
-        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: helper.path)
-        return helper
-    }
-
-    func testCancellingACrewStartStopsTheHelperAtOnce() async throws {
-        let core = FakeCore()
-        core.terminals = [terminal("t1"), terminal("t4")]
-        core.documents["wooloo"] = (arranged.encoded(over: nil), 1)
-        let backend = CoreSessionBackend(target: .local(hc: "/selected/hc", session: "second"),
-                                         layoutStore: { .wooloo }, makeTransport: { _ in core.connect() })
-        _ = try backend.connection()
-        defer { backend.disconnect() }
-        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: folder) }
-        // Answers an inspection; a start announces itself and sleeps, as a slow Claude start does.
-        let helper = try fakeHelper("""
-        #!/bin/sh
-        input=$(cat)
-        case "$input" in
-          *'"operation":"start"'*) touch "$0.started"; exec sleep 60 ;;
-        esac
-        echo '{"version":1,"root":"/main","crew":"crew-test","supported":true,"roles":[],"actions":[],"warnings":[],"instances":[]}'
-        """, in: folder)
-        let marker = try CrewRuntime.executable(from: helper, in: folder).path + ".started"
-        let cancellation = ProcessCancellation()
-        Task.detached {
-            for _ in 0..<500 where !FileManager.default.fileExists(atPath: marker) {
-                try? await Task.sleep(for: .milliseconds(10))
-            }
-            cancellation.cancel()
-        }
-        let began = Date()
-        do {
-            _ = try await backend.crew(.start, root: "/main", space: "s1", helper: helper, preview: "reviewed",
-                                       runtimeRoot: folder, cancellation: cancellation, engine: .helper)
-            XCTFail("A cancelled start fails")
-        } catch {
-            XCTAssertFalse(error is CancellationError, "It was running: the helper was stopped")
-        }
-        XCTAssertTrue(FileManager.default.fileExists(atPath: marker), "The helper had started")
-        XCTAssertLessThan(Date().timeIntervalSince(began), 20, "It did not wait out the sleep")
-        XCTAssertTrue(cancellation.isCancelled)
-        XCTAssertEqual(CoreStructure.decode(core.documents["wooloo"]?.value)?.crewSpaces["crew-test"], "s1",
-                       "The claim stays, so starting again recovers the roles")
-    }
-
-    func testACrewStartCancelledBeforeItBeginsNeverRunsTheHelper() async throws {
-        let core = FakeCore()
-        core.terminals = [terminal("t1"), terminal("t4")]
-        core.documents["wooloo"] = (arranged.encoded(over: nil), 1)
-        let backend = CoreSessionBackend(target: .local(hc: "/selected/hc", session: "second"),
-                                         layoutStore: { .wooloo }, makeTransport: { _ in core.connect() })
-        _ = try backend.connection()
-        defer { backend.disconnect() }
-        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: folder) }
-        let helper = try fakeHelper("""
-        #!/bin/sh
-        input=$(cat)
-        case "$input" in *'"operation":"start"'*) touch "$0.started" ;; esac
-        echo '{"version":1,"root":"/main","crew":"crew-test","supported":true,"roles":[],"actions":[],"warnings":[],"instances":[]}'
-        """, in: folder)
-        let marker = try CrewRuntime.executable(from: helper, in: folder).path + ".started"
-        let cancellation = ProcessCancellation()
-        cancellation.cancel()
-        do {
-            _ = try await backend.crew(.start, root: "/main", space: "s1", helper: helper, preview: "reviewed",
-                                       runtimeRoot: folder, cancellation: cancellation, engine: .helper)
-            XCTFail("A cancelled start does not run")
-        } catch {
-            XCTAssertTrue(error is CancellationError)
-        }
-        XCTAssertFalse(FileManager.default.fileExists(atPath: marker))
-        XCTAssertNil(CoreStructure.decode(core.documents["wooloo"]?.value)?.crewSpaces["crew-test"], "No claim was made")
-    }
-
     func testACrewKnowsItsOwningSpaceAndNamesItInTheRefusal() async throws {
         let core = FakeCore()
         core.terminals = ["t1", "t2", "t3", "t4"].map { terminal($0) }
@@ -719,7 +606,7 @@ final class CoreStructureTests: XCTestCase {
             throw CoreProtocolError.closed
         })
         do {
-            _ = try await backend.crew(.plan, root: "/project", space: "s1", helper: URL(fileURLWithPath: "/unused"))
+            _ = try await backend.crew(.plan, root: "/project", space: "s1")
             XCTFail("Disconnected preview should fail")
         } catch {
             XCTAssertTrue(error.localizedDescription.contains("Connect"))

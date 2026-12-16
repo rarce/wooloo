@@ -37,11 +37,11 @@ class NormalizeTests(unittest.TestCase):
 
 
 class OneOffGoldenTests(unittest.TestCase):
-    def test_one_off_goldens_name_the_pinned_helper_revision(self):
-        """`--check` cannot regenerate Fixtures/CrewBoardOneOff; a helper bump must fail until they are."""
-        script = (ROOT / "scripts/build-crew.sh").read_text()
-        match = re.search(r"^revision=([0-9a-f]{40})$", script, re.MULTILINE)
-        self.assertIsNotNone(match, "scripts/build-crew.sh no longer names the helper revision as revision=<sha>")
+    def test_one_off_goldens_name_the_ported_revision(self):
+        """The goldens and the notices name the herdr-crew revision the Swift port follows."""
+        notices = (ROOT / "scripts/third-party-notices.py").read_text()
+        match = re.search(r"github.com/rarce/herdr-crew/tree/([0-9a-f]{40})", notices)
+        self.assertIsNotNone(match, "scripts/third-party-notices.py no longer names the ported herdr-crew revision")
         readme = (ROOT / "woolooTests/Fixtures/CrewBoardOneOff/README.md").read_text()
         self.assertIn(match.group(1), readme,
                       "Regenerate woolooTests/Fixtures/CrewBoardOneOff for the new herdr-crew revision, "

@@ -20,8 +20,7 @@ struct CrewSpace: Identifiable {
     }
 
     func read(_ operation: CrewOperation) async throws -> CrewReply {
-        let helper = Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/herdr-crew")
-        return try await backend.crew(operation, root: root, space: id, helper: helper)
+        try await backend.crew(operation, root: root, space: id)
     }
 }
 
@@ -42,16 +41,13 @@ struct CrewSpaceView: View {
     var connected = true
     @State private var connectionGeneration = 0
     var previewOnOpen = false
-    /// Brings the crew up in a terminal once the sheet has read it, as the Bring Crew Up command does.
+    /// Does what the Bring Crew Up command does once the sheet has read the crew: shows its startup plan,
+    /// or, with no crew yet, the setup assistant, which is the sheet's own page.
     var bringUpOnOpen = false
-    /// The engine that answers Crew; Bring Up follows it.
-    var engine: CrewEngine = .current
-    /// Why a terminal tab can't be opened now (a herdr-core layout wooloo can't read); nil when it can.
-    var bringUpRefusal: String?
     var initialRole: String?
     let request: (CrewOperation, CrewDraft?, String?, String?) async throws -> CrewReply
     let focus: (String) -> Bool
-    /// What the draft would start each role with; nil when the engine cannot say (the helper's).
+    /// What the draft would start each role with; nil when it cannot say.
     var optionsPreview: (CrewDraft) async throws -> CrewOptionsPreview? = { _ in nil }
     /// The Space that holds a crew's claim, by the crew's id; nil when none does.
     var findOwner: (String) async -> CrewOwner? = { _ in nil }
@@ -61,13 +57,13 @@ struct CrewSpaceView: View {
     /// The third value is the roles the person chose to start a new conversation for.
     var startCrew: (CrewReply, String?, Set<String>) -> Void = { _, _, _ in }
     /// The plan with some roles started on a new conversation, over their recorded one: the manifest's
-    /// revision and those roles. Nil when the engine cannot (the helper's), and then the plan offers no choice.
+    /// revision and those roles. Nil when it cannot, and then the plan offers no choice.
     var requestFresh: ((String?, Set<String>) async throws -> CrewReply)?
     /// Another start in this window is still running.
     var startBusy = false
     /// Shows the window's Connections, for a Space that is not connected.
     var showConnections: () -> Void = {}
-    /// What the built-in engine's setup assistant reads and writes; tests replace it.
+    /// What the setup assistant reads and writes; tests replace it.
     var setupServices: CrewSetupServices = .live
 
     @Environment(\.dismiss) private var dismiss
@@ -116,11 +112,8 @@ struct CrewSpaceView: View {
     /// Whether the footer offers Save: changes to keep, or a crew still to create.
     private var offersSave: Bool { dirty || (manifest?.exists == false && manualSetup) || manifest?.editable?.unfinished == true }
     private var editable: Bool { manifest?.supported == true }
-    private var bringUpRoute: CrewEngine.BringUpRoute {
-        engine.bringUpRoute(crewExists: manifest?.exists, supported: manifest?.supported == true)
-    }
     /// What the footer says above Save, one thing at a time: what stops the save, a save left unfinished, or,
-    /// for an existing crew with the built-in engine and a change its save checks, the limit of that check
+    /// for an existing crew and a change its save checks, the limit of that check
     /// (it sees only the sessions in wooloo's state directory).
     private var footerNote: (text: String, style: NoteStyle)? {
         guard connected, editable, offersSave else { return nil }
@@ -128,7 +121,7 @@ struct CrewSpaceView: View {
         if !dirty, manifest?.editable?.unfinished == true {
             return ("A save was left unfinished: check crew.toml and wooloo-crew.toml, then save to clear it.", .warning)
         }
-        if CrewManifestTransition.showsStateLimit(engine: engine, exists: manifest?.exists == true, draft: draft, saved: saved) {
+        if CrewManifestTransition.showsStateLimit(exists: manifest?.exists == true, draft: draft, saved: saved) {
             return (CrewManifestTransition.stateLimit, .secondary)
         }
         return nil
@@ -203,7 +196,7 @@ struct CrewSpaceView: View {
                             }
                         }.padding().frame(maxWidth: .infinity, alignment: .leading)
                     }
-                } else if manifest.exists == false && !manualSetup && bringUpRoute == .nativeAssistant && connected {
+                } else if manifest.exists == false && !manualSetup && connected {
                     CrewSetupAssistantView(root: manifest.root, services: setupServices,
                                            created: { created($0, preview: $1) },
                                            appeared: { Task { @MainActor in await run(.inspect) } }, defineManually: { manualSetup = true })
@@ -211,12 +204,8 @@ struct CrewSpaceView: View {
                     VStack(alignment: .leading, spacing: 12) {
                         Label("Configure and start a crew", systemImage: "person.3")
                             .font(.system(size: typography.heading, weight: .semibold))
-                        if bringUpRoute == .nativeAssistant {
-                            // The native assistant is on this page when the Space is connected.
-                            Text("Reconnect to this Space to set up a crew here: choose a workflow, review the roles and checkout settings, then create it. Or define the roles by hand.")
-                        } else {
-                            Text("Choose a workflow in the Herdr Crew setup assistant. Review the roles, agent and checkout settings before saving and starting sessions.")
-                        }
+                        // The assistant is on this page when the Space is connected.
+                        Text("Reconnect to this Space to set up a crew here: choose a workflow, review the roles and checkout settings, then create it. Or define the roles by hand.")
                         // Information, not a choice: the assistant itself asks which one.
                         Text("The assistant offers:").foregroundStyle(.secondary)
                         VStack(alignment: .leading, spacing: 3) {
@@ -312,9 +301,6 @@ struct CrewSpaceView: View {
                     .foregroundStyle(message.isError ? theme.errorText : Color.secondary)
                     .textSelection(.enabled).padding(.horizontal)
             }
-            if preview == nil, editable, manifest?.exists == true, bringUpRoute != .nativePlan {
-                Text(Self.bringUpHelp).font(.system(size: typography.caption)).foregroundStyle(.secondary).padding(.horizontal)
-            }
             if let note = footerNote {
                 // The whole width, wrapped: beside the buttons it was cut short at the sheet's default width.
                 Text(note.text)
@@ -375,17 +361,6 @@ struct CrewSpaceView: View {
                             .help(startHelp)
                     }
                 }
-                // With the built-in engine Start Crew… is the way up, with its plan and confirmations.
-                if connected, let manifest, !dirty, preview == nil, manifest.exists == true || !manualSetup,
-                   bringUpRoute == .helperTerminal || bringUpRoute == .setupAssistant {
-                    let nativeStart = editable && manifest.exists == true
-                    Button(manifest.exists == true ? "Bring Up in Terminal…" : "Open Setup Assistant…") {
-                        Task { await openUp() }
-                    }
-                    .modifier(ProminentUnless(secondary: nativeStart))
-                    .disabled(ownedElsewhere != nil || bringUpRefusal != nil)
-                    .help(bringUpRefusal ?? (manifest.exists == true ? Self.bringUpHelp : ""))
-                }
             }
             .padding()
             .padding(.trailing, 10)
@@ -409,14 +384,9 @@ struct CrewSpaceView: View {
             await run(.inspect)
             if let initialRole { selected = draft?.roles.first { $0.name == initialRole }?.id ?? selected }
             if previewOnOpen && editable && manifest?.exists == true && ownedElsewhere == nil { await run(.plan) }
-            else if bringUpOnOpen && ownedElsewhere == nil {
-                switch bringUpRoute {
-                case .nativePlan: await run(.plan)
-                case .helperTerminal, .setupAssistant: if bringUpRefusal == nil { await openUp() }
-                // The assistant is the sheet's own page: it is already there.
-                case .nativeAssistant: break
-                }
-            }
+            // Bring Crew Up is Start Crew…; with no crew the assistant is already the sheet's page, and a crew
+            // wooloo can't edit shows why.
+            else if bringUpOnOpen && editable && manifest?.exists == true && ownedElsewhere == nil { await run(.plan) }
         }
         .sheet(isPresented: Binding(get: { skill != nil }, set: { if !$0 { skill = nil } })) {
             if let skill {
@@ -470,8 +440,6 @@ struct CrewSpaceView: View {
         }
     }
 
-    static let bringUpHelp = "Bring Up in Terminal runs herdr-crew up, with its recovery options, in a tab in this Space."
-
     private var startHelp: String {
         if let ownedElsewhere { return "This crew runs in Space “\(ownedElsewhere.label)”." }
         return startBusy ? "Another crew is starting." : ""
@@ -516,10 +484,6 @@ struct CrewSpaceView: View {
                                 .frame(maxHeight: min(88, CGFloat(workers.count) * typography.metric(18)))
                         } else { list }
                     }
-                }
-                if editable && !draft.editsFields {
-                    Label(CrewOptionsText.helperEngine, systemImage: "info.circle")
-                        .font(.system(size: typography.caption)).foregroundStyle(.secondary)
                 }
                 if editable && draft.editsFields {
                     Picker("Page", selection: $rolePage) {
@@ -748,23 +712,6 @@ struct CrewSpaceView: View {
         }
     }
 
-    @MainActor private func openUp() async {
-        guard connected, !busy, bringUpRefusal == nil else { return }
-        busy = true
-        defer { busy = false }
-        let generation = connectionGeneration
-        do {
-            let helper = Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/herdr-crew")
-            let address = try await space.backend.openCrewUp(root: space.root, space: space.id, helper: helper)
-            for _ in 0..<30 {
-                guard connected, generation == connectionGeneration else { return }
-                if focus(address) { dismiss(); return }
-                try await Task.sleep(for: .milliseconds(100))
-            }
-            message = CrewMessage(text: "Crew setup is open in a new terminal in this Space.")
-        } catch { message = CrewMessage(text: error.localizedDescription, isError: true) }
-    }
-
     /// ⌘S belongs to this sheet in every state: a missing or disabled shortcut lets the key fall
     /// through to the menu's Save, which saves the document behind the sheet. It saves when there
     /// is something to save, else it only beeps. `saves` is asked at the key press: a value taken
@@ -847,12 +794,6 @@ struct CrewRosterPanel: View {
     let focus: (String) -> Bool
     /// Opens the full crew board.
     var board: () -> Void = {}
-    /// Brings the crew up in a terminal, with the helper's recovery options.
-    var bringUp: () -> Void = {}
-    /// Why Bring Crew Up is off (it opens a tab, which a layout wooloo can't read refuses); nil when it works.
-    var bringUpRefusal: String?
-    /// The engine that answers Crew; it decides whether Bring Crew Up is listed beside Start Crew….
-    var engine: CrewEngine = .current
     /// Agent states by terminal address, which follow Herdr's events; a pane id is the address on Core.
     var agentStates: [String: AgentState] = [:]
     @State private var missingTerminal: String?
@@ -1019,16 +960,10 @@ struct CrewRosterPanel: View {
 
     private func actionsMenu(_ manifest: CrewReply) -> some View {
         Menu {
-            ForEach(CrewRosterAction.actions(exists: manifest.exists, supported: manifest.supported, engine: engine), id: \.self) { action in
+            ForEach(CrewRosterAction.actions(exists: manifest.exists, supported: manifest.supported), id: \.self) { action in
                 Button(action.title) {
-                    switch action {
-                    case .board: board()
-                    case .bringUp: bringUp()
-                    default: manage(action == .preview, nil)
-                    }
+                    if action == .board { board() } else { manage(action == .preview, nil) }
                 }
-                .disabled(action == .bringUp && bringUpRefusal != nil)
-                .help(action == .bringUp ? bringUpRefusal ?? "" : "")
             }
         } label: {
             Image(systemName: "ellipsis")
@@ -1177,7 +1112,7 @@ struct CrewRosterPanel: View {
 /// What the roster offers for the project's crew: "Set Up" as a link while there is none, the
 /// rest in its "⋯" menu.
 enum CrewRosterAction: Hashable {
-    case setUp, manage, preview, board, bringUp
+    case setUp, manage, preview, board
 
     var title: String {
         switch self {
@@ -1185,26 +1120,12 @@ enum CrewRosterAction: Hashable {
         case .manage: "Manage Crew…"
         case .preview: "Start Crew…"
         case .board: "Crew Board…"
-        case .bringUp: "Bring Crew Up…"
         }
     }
 
-    /// With the built-in engine Bring Crew Up is Start Crew…, so only one of them is listed.
-    static func actions(exists: Bool?, supported: Bool, engine: CrewEngine = .helper) -> [CrewRosterAction] {
+    /// Bring Crew Up is Start Crew…, so only Start Crew… is listed; a crew wooloo can't edit, it can't start.
+    static func actions(exists: Bool?, supported: Bool) -> [CrewRosterAction] {
         if exists == false { return [.setUp] }
-        guard supported else { return [.manage, .board, .bringUp] }
-        return engine == .native ? [.manage, .preview, .board] : [.manage, .preview, .board, .bringUp]
-    }
-}
-
-
-/// A prominent button, or an ordinary one when the sheet has a better primary action.
-private struct ProminentUnless: ViewModifier {
-    let secondary: Bool
-
-    @ViewBuilder
-    func body(content: Content) -> some View {
-        if secondary { content.buttonStyle(.bordered) }
-        else { content.buttonStyle(.borderedProminent).keyboardShortcut(.defaultAction) }
+        return supported ? [.manage, .preview, .board] : [.manage, .board]
     }
 }

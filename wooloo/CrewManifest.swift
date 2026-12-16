@@ -278,7 +278,7 @@ struct CrewManifest: Equatable, Sendable {
     var usesWikiMemory: Bool { memory == .wiki }
 
     /// Whether wooloo can edit and start this crew: Claude roles only, one tab per role and the
-    /// JSON board. Others open read only, and herdr-crew still runs them.
+    /// JSON board. Others open read only; the herdr-crew command-line tool, installed separately, runs them.
     var isEditable: Bool { readOnlyReason == nil }
 
     /// Why wooloo can't edit this crew, in the words `CrewReply.readOnlyReason` uses; nil when it can.
@@ -293,9 +293,13 @@ struct CrewManifest: Equatable, Sendable {
         if agyTree { reasons.append("agy tree topology") }
         if memory != .json { reasons.append("Wiki memory") }
         guard !reasons.isEmpty else { return nil }
-        return "wooloo can’t edit this crew because of its " + reasons.joined(separator: " and ")
-            + ". It edits crews of Claude roles with JSON memory. Edit it with herdr-crew, or choose Bring Up in Terminal…"
+        return "wooloo can’t edit or start this crew because of its " + reasons.joined(separator: " and ")
+            + Self.readOnlyAdvice
     }
+
+    /// What a crew wooloo can't edit is left to: the herdr-crew command-line tool, which wooloo no longer bundles.
+    static let readOnlyAdvice = ". It edits and starts crews of Claude roles with JSON memory. "
+        + "Use the herdr-crew command-line tool, installed separately, for this one: run herdr-crew up in a terminal in its folder."
 
     func role(_ name: String) -> Role? { roles.first { $0.name == name } }
 

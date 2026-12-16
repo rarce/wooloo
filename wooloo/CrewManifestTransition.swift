@@ -21,10 +21,9 @@ enum CrewManifestTransition {
         + "XDG_STATE_HOME or HOME wooloo doesn't have is invisible, so close its terminals by hand before "
         + "changing prompts, roster or board writer."
 
-    /// Whether the editor says `stateLimit` beside Save: only for the built-in engine, whose saves go through
-    /// this check (the helper's go to herdr-crew), and only for changes the check can refuse.
-    static func showsStateLimit(engine: CrewEngine, exists: Bool, draft: CrewDraft?, saved: CrewDraft?) -> Bool {
-        guard engine == .native, exists, let draft, let saved else { return false }
+    /// Whether the editor says `stateLimit` beside Save: only for changes the check can refuse.
+    static func showsStateLimit(exists: Bool, draft: CrewDraft?, saved: CrewDraft?) -> Bool {
+        guard exists, let draft, let saved else { return false }
         return draft.changesWhatTheSaveChecks(from: saved)
     }
 
