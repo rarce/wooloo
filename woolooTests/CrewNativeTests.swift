@@ -57,15 +57,15 @@ final class CrewNativeTests: XCTestCase {
 
     // MARK: The setting
 
-    func testTheEngineIsTheHelperUnlessSettingsSayOtherwise() throws {
+    func testTheEngineIsBuiltInUnlessSettingsSayOtherwise() throws {
         let name = "wooloo-crew-engine-\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: name))
         defer { defaults.removePersistentDomain(forName: name) }
-        XCTAssertEqual(CrewEngine.current(in: defaults), .helper)
-        defaults.set("native", forKey: CrewEngine.settingKey)
         XCTAssertEqual(CrewEngine.current(in: defaults), .native)
-        defaults.set("from a later version", forKey: CrewEngine.settingKey)
+        defaults.set("helper", forKey: CrewEngine.settingKey)
         XCTAssertEqual(CrewEngine.current(in: defaults), .helper)
+        defaults.set("from a later version", forKey: CrewEngine.settingKey)
+        XCTAssertEqual(CrewEngine.current(in: defaults), .native)
     }
 
     func testTheHelperEngineStillRunsTheHelper() async {

@@ -5,7 +5,7 @@
 ## Decisiones
 
 - **Solo Claude Code.** Codex, pi y agy quedan fuera. Las opciones de Claude pasan a ser de primera clase.
-- **Sin herdr-crew.** Al final de la épica wooloo deja de compilar y empaquetar `herdr-crew` y `herdr-crew-up` (`scripts/build-crew.sh`, `Vendor/herdr-crew`, la fase de Cargo de Xcode, `Contents/Helpers`). Todo lo que hacía el auxiliar se implementa en wooloo. Hasta alcanzar paridad, el auxiliar sigue disponible detrás de un ajuste.
+- **Sin herdr-crew.** Al final de la épica wooloo deja de compilar y empaquetar `herdr-crew` y `herdr-crew-up` (`scripts/build-crew.sh`, `Vendor/herdr-crew`, la fase de Cargo de Xcode, `Contents/Helpers`). Todo lo que hacía el auxiliar se implementa en wooloo. Tras la validación en vivo (#334) el motor propio es el predeterminado; el auxiliar sigue disponible en Settings → herdr-core → Crew engine hasta su retirada (fase 12), y quien lo eligió lo conserva.
 - **`.herdr/crew.toml` compatible.** wooloo lee y escribe la parte Claude del formato de herdr-crew y conserva comentarios, claves y tablas que no entiende. Un crew con roles que no son Claude se muestra en modo lectura con el motivo.
 - **Adopción de crews existentes.** wooloo reconoce las terminales y sesiones que arrancó el auxiliar y las reanuda con su propio arranque.
 - **Mensajería nativa más CLI de wooloo.** Primero `ListAgents`/`SendMessage` de Claude; como respaldo, un ejecutable Swift de wooloo que entrega por herdr-core.
@@ -251,6 +251,31 @@ Aplicar uno pone los valores del "resto" en `[claude]` y los del coordinador com
 **Nota de confianza.** Claude Code pregunta si se confía en cada carpeta nueva la primera vez, y cada worktree lo es. La nota sale en el asistente cuando habrá worktrees y en el plan cuando tiene pasos de checkout (los worktrees por crear); no se lee `~/.claude.json`.
 
 **Ajustes de la revisión (#363).** Un fallo de "Create" se borra cuando cambia el formulario; si el fallo es que `crew.toml` ya existe (`CrewSetupWriter.AlreadyExists`, otra ventana lo creó), la hoja vuelve a leer el proyecto y sigue. La vista previa espera 350 ms como la comprobación de la base. Los flags que exige `claude` salen de los archivos de la vista previa con `CrewClaudeAvailability.requiredFlags(manifest:options:)`, la misma función del plan (con worktrees cuenta `--add-dir`), de modo que asistente y plan coinciden. `load()` conserva lo que la persona escribió antes de que llegara el proyecto. El aviso posterior a crear (`CrewSetupWords.outcome`) se añade a lo que dijo la relectura o el plan, no lo sustituye. La página de un Space desconectado ya no manda al asistente del auxiliar.
+
+## Validación en vivo (fase 7, #334)
+
+Tres pasadas en un Mac, el 15 y el 16 de diciembre de 2026, con wooloo-dev Debug (`9ceb1d8`, `636f05c` y `11d3c61`), Claude Code 2.1.347, herdr-core 0.1.21, la sesión `wooloo-ui-test` y repositorios desechables en `/private/tmp` con remotos locales. Las listas y los resultados están en los comentarios de #334; aquí queda el resumen.
+
+**Pasa.**
+- **Reanudar** aplica `--model`, `--effort`, `--permission-mode` y `--agent`, en la misma pestaña y con la misma conversación. Reanudar sin `-n` conserva el nombre; sin opciones, el esfuerzo vuelve al de Claude.
+- **Prompt grabado.** Una conversación reanudada conserva el prompt con que empezó, aunque el archivo del prompt ya haya cambiado. El plan lo avisa (#357) y ofrece una conversación nueva para ese rol (#375); la nueva usa el prompt actual.
+- **Confianza de carpeta** en un worktree nuevo: tras aceptarla, el rol responde a su primer mensaje. El mensaje llega también tras opciones de varios valores (`--add-dir <raíz> --`).
+- **Mensajería** en los dos sentidos, con `SendMessage` y con `wooloo-crew send`, también a un rol en `done` (#356), sin envoltorio `<hc from>`. La CLI corre desde Application Support.
+- **Nombres legibles** en la pestaña, la línea de estado, `/resume` y `ListAgents`.
+- **Opciones de Claude:** los cinco modos de permisos, las listas con varios valores (`Bash(git *)` llega como un argumento), la confirmación antes de arrancar y el registro con permisos 0700/0600. Las terminales de los roles tienen `notify: false`.
+- **Adopción y crews mixtos:** un crew del auxiliar se reanuda en sus pestañas con `<rol>-<uuid>` y su prompt; un rol nuevo del crew mixto toma el mismo formato; los mensajes entre roles adoptados y nuevos llegan con las dos CLI.
+- **Arreglos de la segunda pasada,** comprobados en la tercera: un arranque cancelado conserva la conversación de cada rol (#366, #372); un borrador sin enviar de una persona ya no se envía con el mensaje, que responde `unreachable` hacia los 15 s y llega al reenviar (#367, #373, #374); el editor dice qué sesiones ve su comprobación (#368, #376); los detalles del editor (#370, #371) y el tamaño de la hoja, que abre a 860 × 600 (#377).
+
+**Límites conocidos.**
+- Un borrador que core no ve, como uno escrito con `hc keys`, sigue enviándose junto con el mensaje.
+- Una sesión de core con otro `XDG_STATE_HOME` o `HOME` no se ve desde el editor (#368, "Editor: ajustes…").
+- La CLI antigua del auxiliar (`herdr-crew --root R wooloo-send`) no entrega a un rol nativo en `done`. Los prompts del auxiliar usan `herdr-crew send`, que sí funciona. Se deja para la fase 12.
+- Desde un rol del auxiliar, `SendMessage` a un rol adoptado falla, porque ahora se llama `<rol>-<uuid>`; el respaldo del prompt, `herdr-crew send`, funciona.
+- `--tools ""` quita también `SendMessage` y `ListAgents`, y con `acceptEdits` Claude pregunta la primera vez que el rol ejecuta `wooloo-crew`. El editor avisa de los dos casos.
+
+**Sin comprobar.** El aviso de nombre en uso con Claude instalado por npm (este Mac tiene la instalación nativa), el modo claro, el redimensionado con el control de la esquina de la hoja, y lo que necesita una release: `scripts/check-crew-package.sh`, la firma de `wooloo-crew` y la parte x86_64 (#346).
+
+**Decisión.** Con lo anterior, el motor propio pasa a ser el predeterminado (`CrewEngine.current` sin ajuste guardado, o con uno que esta versión no conoce). Quien eligió el auxiliar en Settings lo conserva. El auxiliar sigue empaquetado hasta la fase 12, que lo retira tras una release con el motor propio por defecto.
 
 ## Editor: ajustes de la segunda validación en vivo (#370)
 
