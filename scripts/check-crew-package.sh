@@ -13,8 +13,10 @@ if [ -e "$app/Contents/Resources/Licenses/herdr-crew" ]; then
     exit 1
 fi
 notices="$app/Contents/Resources/THIRD_PARTY_NOTICES.txt"
-grep -qx 'herdr-crew Crew engine (ported to Swift)' "$notices"
-grep -qx 'Copyright (c) 2026 Roberto Arce' "$notices"
+# The herdr-crew entry, up to the next rule, keeps its MIT license and copyright.
+entry=$(awk '/^herdr-crew Crew engine \(ported to Swift\)$/ { found = 1 } found && /^={78}$/ && ++rules == 2 { exit } found' "$notices")
+grep -qx 'MIT License' <<<"$entry"
+grep -qx 'Copyright (c) 2026 Roberto Arce' <<<"$entry"
 codesign --verify --deep --strict --all-architectures "$app"
 fixture=$(mktemp -d)
 trap 'rm -rf "$fixture"' EXIT
