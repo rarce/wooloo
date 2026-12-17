@@ -24,26 +24,30 @@ struct CrewClaudeSettingsEditor: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            title("Model")
-            modelRow("Model", path: \.model, inheritedValue: inherited?.model, offersCatalog: true)
-            labeled("Effort") {
-                Picker("Effort", selection: $settings.effort) {
-                    Text(CrewOptionsText.origin(own: false, inherited: inherited?.effort)).tag(String?.none)
-                    ForEach(CrewModelCatalog.efforts, id: \.self) { Text($0).tag(String?.some($0)) }
+        VStack(alignment: .leading, spacing: 14) {
+            VStack(alignment: .leading, spacing: 8) {
+                title("Model")
+                modelRow("Model", path: \.model, inheritedValue: inherited?.model, offersCatalog: true)
+                labeled("Effort") {
+                    Picker("Effort", selection: $settings.effort) {
+                        Text(CrewOptionsText.origin(own: false, inherited: inherited?.effort)).tag(String?.none)
+                        ForEach(CrewModelCatalog.efforts, id: \.self) { Text($0).tag(String?.some($0)) }
+                    }
+                    .labelsHidden()
+                    .frame(maxWidth: 300)
+                    Spacer()
                 }
-                .labelsHidden()
-                .frame(maxWidth: 300)
-                Spacer()
+                modelRow("Fallback model", path: \.fallbackModel, inheritedValue: inherited?.fallbackModel, offersCatalog: true)
+                if let problem = settings.manifestOptions.problems.first {
+                    warning(problem)
+                }
+                if let modelConflict { warning(modelConflict) }
             }
-            modelRow("Fallback model", path: \.fallbackModel, inheritedValue: inherited?.fallbackModel, offersCatalog: true)
-            if let problem = settings.manifestOptions.problems.first {
-                warning(problem)
-            }
-            if let modelConflict { warning(modelConflict) }
 
-            title("Permissions and tools")
+            Divider()
+
             VStack(alignment: .leading, spacing: 10) {
+                title("Permissions and tools")
                 modePicker
                 ListOptionRow(title: "Allowed tools", help: "Tools Claude runs without asking, such as Bash(git *). Anything listed is confirmed before a start.",
                               key: .allowedTools, value: $settings.allowedTools, inherited: inherited?.allowedTools, level: level)
@@ -84,6 +88,7 @@ struct CrewClaudeSettingsEditor: View {
             TextField(label, text: text(path),
                       prompt: Text(CrewOptionsText.origin(own: false, inherited: inheritedValue)))
                 .labelsHidden()
+                .textFieldStyle(.roundedBorder)
                 .frame(maxWidth: 300)
             if offersCatalog {
                 Menu("Choose") {
@@ -120,7 +125,7 @@ struct CrewClaudeSettingsEditor: View {
             }
             if let note = CrewOptionsText.modeNote(settings.permissionMode ?? inherited?.permissionMode) {
                 Label(note, systemImage: "info.circle")
-                    .font(.system(size: typography.caption)).foregroundStyle(.secondary)
+                    .font(.system(size: typography.caption)).foregroundStyle(theme.subtext)
             }
         }
     }
@@ -131,6 +136,7 @@ struct CrewClaudeSettingsEditor: View {
                 TextField("Agent", text: text(\.agent),
                           prompt: Text(CrewOptionsText.origin(own: false, inherited: inherited?.agent)))
                     .labelsHidden()
+                    .textFieldStyle(.roundedBorder)
                     .frame(maxWidth: 300)
             }
             if let agent = settings.agent {
@@ -166,8 +172,8 @@ private struct ListOptionRow: View {
             })) {
                 VStack(alignment: .leading, spacing: 0) {
                     Text(title)
-                    Text(value == nil ? inheritedText : "set for this \(level), replaces the list above")
-                        .font(.system(size: typography.caption)).foregroundStyle(.secondary)
+                    Text(value == nil ? inheritedText : "Set for this \(level); replaces the list above")
+                        .font(.system(size: typography.caption)).foregroundStyle(theme.subtext)
                 }
             }
             if value != nil {
@@ -177,7 +183,7 @@ private struct ListOptionRow: View {
                     .padding(4)
                     .frame(minHeight: 44, maxHeight: 96)
                     .background(theme.fieldBackground, in: RoundedRectangle(cornerRadius: 5))
-                    .overlay(RoundedRectangle(cornerRadius: 5).strokeBorder(Color.primary.opacity(0.14)))
+                    .overlay(RoundedRectangle(cornerRadius: 5).strokeBorder(theme.text.opacity(0.14)))
                     .accessibilityLabel(title)
                     .accessibilityHint("One entry a line")
                 if let problem = problem {
@@ -185,7 +191,7 @@ private struct ListOptionRow: View {
                         .font(.system(size: typography.caption)).foregroundStyle(theme.errorText)
                 }
             }
-            Text(help).font(.system(size: typography.caption)).foregroundStyle(.secondary)
+            Text(help).font(.system(size: typography.caption)).foregroundStyle(theme.subtext)
         }
         .onAppear { buffer = CrewOptionsText.lines(value) }
         .onChange(of: buffer) { _, text in
@@ -199,8 +205,8 @@ private struct ListOptionRow: View {
     }
 
     private var inheritedText: String {
-        guard let inherited else { return level == "crew" ? "not set" : "not set: Claude’s configured default" }
-        return "crew default: \(inherited.isEmpty ? "none" : inherited.joined(separator: ", "))"
+        guard let inherited else { return level == "crew" ? "Not set" : "Not set (Claude’s configured default)" }
+        return "Crew default: \(inherited.isEmpty ? "none" : inherited.joined(separator: ", "))"
     }
 
     private var problem: String? {
@@ -224,12 +230,15 @@ struct CrewDefaultsPage: View {
     @Environment(\.woolooTypography) private var typography
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            Text("Crew defaults").font(.system(size: typography.title, weight: .semibold))
-            Text("What every role starts with unless its own page says otherwise.")
-                .font(.system(size: typography.secondary)).foregroundStyle(.secondary)
+        VStack(alignment: .leading, spacing: 16) {
+            VStack(alignment: .leading, spacing: 4) {
+                Text("Crew defaults").font(.system(size: typography.title, weight: .semibold))
+                Text("What every role starts with unless its own page says otherwise.")
+                    .font(.system(size: typography.secondary)).foregroundStyle(theme.subtext)
+            }
             CrewOptionsProblemView(preview: preview, problem: previewProblem, shown: siblingProblem)
             profiles
+            Divider()
             CrewClaudeSettingsEditor(settings: $draft.defaults, inherited: nil, siblingEditable: siblingEditable,
                                      modelConflict: draft.modelConflict(for: nil))
             // The crew's own is beside its fields; each role's is told here, as it is on that role's page.
@@ -239,24 +248,31 @@ struct CrewDefaultsPage: View {
                     .font(.system(size: typography.secondary)).foregroundStyle(theme.errorText)
             }
             notices
-            Text("Start message").font(.system(size: typography.heading, weight: .semibold))
-            Toggle("Send a first message to every role", isOn: Binding(get: { draft.startMessage != nil }, set: {
-                draft.startMessage = $0 ? CrewManifestEditor.defaultStartMessage : nil
-            }))
-            if draft.startMessage != nil {
-                TextField("Start message", text: Binding(get: { draft.startMessage ?? "" }, set: { draft.startMessage = $0 }), axis: .vertical)
-                    .lineLimit(1...3)
+            Divider()
+            VStack(alignment: .leading, spacing: 8) {
+                Text("Start message").font(.system(size: typography.heading, weight: .semibold))
+                Toggle("Send a first message to every role", isOn: Binding(get: { draft.startMessage != nil }, set: {
+                    draft.startMessage = $0 ? CrewManifestEditor.defaultStartMessage : nil
+                }))
+                if draft.startMessage != nil {
+                    TextField("Start message", text: Binding(get: { draft.startMessage ?? "" }, set: { draft.startMessage = $0 }), axis: .vertical)
+                        .textFieldStyle(.roundedBorder)
+                        .lineLimit(1...3)
+                }
             }
-            Text("Common instructions").font(.system(size: typography.heading, weight: .semibold))
-            Text("Added to the instructions of every role.")
-                .font(.system(size: typography.caption)).foregroundStyle(.secondary)
-            TextEditor(text: Binding(get: { draft.commonPrompt ?? "" }, set: { draft.commonPrompt = $0.isEmpty ? nil : $0 }))
-                .font(.system(size: typography.body))
-                .scrollContentBackground(.hidden)
-                .padding(4)
-                .frame(minHeight: 84, maxHeight: 160)
-                .background(theme.fieldBackground, in: RoundedRectangle(cornerRadius: 5))
-                .overlay(RoundedRectangle(cornerRadius: 5).strokeBorder(Color.primary.opacity(0.14)))
+            VStack(alignment: .leading, spacing: 8) {
+                Text("Common instructions").font(.system(size: typography.heading, weight: .semibold))
+                Text("Added to the instructions of every role.")
+                    .font(.system(size: typography.caption)).foregroundStyle(theme.subtext)
+                TextEditor(text: Binding(get: { draft.commonPrompt ?? "" }, set: { draft.commonPrompt = $0.isEmpty ? nil : $0 }))
+                    .font(.system(size: typography.body))
+                    .scrollContentBackground(.hidden)
+                    .padding(4)
+                    .frame(minHeight: 84, maxHeight: 160)
+                    .background(theme.fieldBackground, in: RoundedRectangle(cornerRadius: 5))
+                    .overlay(RoundedRectangle(cornerRadius: 5).strokeBorder(theme.text.opacity(0.14)))
+            }
+            Divider()
             CrewOptionsPreviewView(preview: preview, problem: previewProblem, role: nil)
         }
     }
@@ -274,10 +290,10 @@ struct CrewDefaultsPage: View {
                         .accessibilityValue(current == profile ? "Current" : "")
                 }
                 Text(current.map { "Current: \($0.title)" } ?? "Custom")
-                    .font(.system(size: typography.secondary)).foregroundStyle(.secondary)
+                    .font(.system(size: typography.secondary)).foregroundStyle(theme.subtext)
             }
             Text("A profile sets the model, effort and fallback model of the crew and of its board writer; nothing else.")
-                .font(.system(size: typography.caption)).foregroundStyle(.secondary)
+                .font(.system(size: typography.caption)).foregroundStyle(theme.subtext)
             let own = CrewModelProfile.rolesKeepingTheirOwn(draft)
             if !own.isEmpty {
                 Toggle("Also replace the model options of \(own.joined(separator: ", "))", isOn: $overwriteRoles)
@@ -293,7 +309,7 @@ struct CrewDefaultsPage: View {
             }
             Label(CrewOptionsText.confirmation, systemImage: "lock")
         }
-        .font(.system(size: typography.caption)).foregroundStyle(.secondary)
+        .font(.system(size: typography.caption)).foregroundStyle(theme.subtext)
     }
 }
 
@@ -320,31 +336,40 @@ struct CrewRoleOptionsPage: View {
     private var startMode: CrewOptionsText.StartMode { CrewOptionsText.startMode(role.startMessage, custom: custom) }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
+        VStack(alignment: .leading, spacing: 16) {
             CrewOptionsProblemView(preview: preview, problem: previewProblem, shown: siblingProblem)
-            Text("Checkout").font(.system(size: typography.heading, weight: .semibold))
-            Toggle("Start in a worktree of its own", isOn: $role.worktree)
-            Text("Needs a [worktrees] table in crew.toml. A running role keeps its checkout until it is restarted.")
-                .font(.system(size: typography.caption)).foregroundStyle(.secondary)
-            Toggle("Allow extra instances", isOn: $role.extra)
+            VStack(alignment: .leading, spacing: 6) {
+                Text("Checkout").font(.system(size: typography.heading, weight: .semibold))
+                Toggle("Start in a worktree of its own", isOn: $role.worktree)
+                Text("Needs a [worktrees] table in crew.toml. A running role keeps its checkout until it is restarted.")
+                    .font(.system(size: typography.caption)).foregroundStyle(theme.subtext)
+                Toggle("Allow extra instances", isOn: $role.extra)
+            }
 
-            Text("Start message").font(.system(size: typography.heading, weight: .semibold))
-            Picker("First message", selection: Binding(get: { startMode }, set: { mode in
-                switch mode {
-                case .inherit: custom = false; role.startMessage = nil
-                case .noMessage: custom = false; role.startMessage = ""
-                case .custom: custom = true; role.startMessage = crewStartMessage ?? CrewManifestEditor.defaultStartMessage
+            Divider()
+
+            VStack(alignment: .leading, spacing: 8) {
+                Text("Start message").font(.system(size: typography.heading, weight: .semibold))
+                Picker("First message", selection: Binding(get: { startMode }, set: { mode in
+                    switch mode {
+                    case .inherit: custom = false; role.startMessage = nil
+                    case .noMessage: custom = false; role.startMessage = ""
+                    case .custom: custom = true; role.startMessage = crewStartMessage ?? CrewManifestEditor.defaultStartMessage
+                    }
+                })) {
+                    Text(crewStartMessage.map { "Crew’s: \($0)" } ?? "Crew’s (none)").tag(CrewOptionsText.StartMode.inherit)
+                    Text("None").tag(CrewOptionsText.StartMode.noMessage)
+                    Text("Custom").tag(CrewOptionsText.StartMode.custom)
                 }
-            })) {
-                Text(crewStartMessage.map { "Crew’s: \($0)" } ?? "Crew’s (none)").tag(CrewOptionsText.StartMode.inherit)
-                Text("None").tag(CrewOptionsText.StartMode.noMessage)
-                Text("Custom").tag(CrewOptionsText.StartMode.custom)
+                .pickerStyle(.menu).frame(maxWidth: 420)
+                if startMode == .custom {
+                    TextField("Start message", text: Binding(get: { role.startMessage ?? "" }, set: { role.startMessage = $0 }), axis: .vertical)
+                        .textFieldStyle(.roundedBorder)
+                        .lineLimit(1...3)
+                }
             }
-            .pickerStyle(.menu).frame(maxWidth: 420)
-            if startMode == .custom {
-                TextField("Start message", text: Binding(get: { role.startMessage ?? "" }, set: { role.startMessage = $0 }), axis: .vertical)
-                    .lineLimit(1...3)
-            }
+
+            Divider()
 
             CrewClaudeSettingsEditor(settings: $role.claude, inherited: defaults, siblingEditable: siblingEditable,
                                      modelConflict: modelConflict)
@@ -354,7 +379,8 @@ struct CrewRoleOptionsPage: View {
                 }
                 Label(CrewOptionsText.confirmation, systemImage: "lock")
             }
-            .font(.system(size: typography.caption)).foregroundStyle(.secondary)
+            .font(.system(size: typography.caption)).foregroundStyle(theme.subtext)
+            Divider()
             CrewOptionsPreviewView(preview: preview, problem: previewProblem, role: role.name)
         }
         .onAppear { custom = CrewOptionsText.startsCustom(role.startMessage) }
@@ -376,7 +402,7 @@ struct CrewOptionsPreviewView: View {
             Text("What it starts with").font(.system(size: typography.heading, weight: .semibold))
             if problem != nil {
                 // Said at the top of the page, where the options are.
-                Text("Fix the problem at the top of this page to see it.").foregroundStyle(.secondary)
+                Text("Fix the problem at the top of this page to see it.").foregroundStyle(theme.subtext)
             } else if let preview {
                 ForEach(preview.roles.filter { role == nil || $0.name == role }, id: \.name) { entry in
                     VStack(alignment: .leading, spacing: 3) {
@@ -389,7 +415,7 @@ struct CrewOptionsPreviewView: View {
                                             .accessibilityLabel("Needs confirmation")
                                     }
                                     Text("\(option.displayTitle): \(option.valueText)").textSelection(.enabled)
-                                    Text("(\(option.originText))").foregroundStyle(.secondary)
+                                    Text("(\(option.originText))").foregroundStyle(theme.subtext)
                                 }
                                 if let reason = option.sensitive {
                                     Text(reason).font(.system(size: typography.caption)).foregroundStyle(theme.warningText)
@@ -406,9 +432,9 @@ struct CrewOptionsPreviewView: View {
                     }
                 }
                 Text(CrewOptionsText.previewCaption)
-                    .font(.system(size: typography.caption)).foregroundStyle(.secondary)
+                    .font(.system(size: typography.caption)).foregroundStyle(theme.subtext)
             } else {
-                Text("Preview unavailable.").foregroundStyle(.secondary)
+                Text("Preview unavailable.").foregroundStyle(theme.subtext)
             }
         }
     }
