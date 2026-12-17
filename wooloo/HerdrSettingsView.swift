@@ -10,6 +10,7 @@ struct HerdrSettingsView: View {
     private var sessionName: String { hostModel.destination.session }
     private var machine: HerdrMachineProfile? { hostModel.destination.machine }
     private var remoteHost: String? { machine?.label }
+    private let isCoreSession: Bool
     let onSaved: () -> Void
     /// Tells the window which page was last open, to reopen on it.
     let onCategoryChange: (Category) -> Void
@@ -163,8 +164,8 @@ struct HerdrSettingsView: View {
     }
 
     init(socketPath: String, sessionName: String, machine: HerdrMachineProfile? = nil, showShortcuts: Bool = false,
-         showRemoteAccess: Bool = false, initialCategory: Category? = nil, onCategoryChange: @escaping (Category) -> Void = { _ in },
-         onSaved: @escaping () -> Void = {}) {
+         showRemoteAccess: Bool = false, isCoreSession: Bool = false, initialCategory: Category? = nil,
+         onCategoryChange: @escaping (Category) -> Void = { _ in }, onSaved: @escaping () -> Void = {}) {
         // Two models even for one file: This Mac pages save as they change, host pages when asked.
         // A window on this Mac's Herdr can ask it to read what This Mac pages save.
         _localModel = StateObject(wrappedValue: HerdrSettingsModel(
@@ -172,6 +173,7 @@ struct HerdrSettingsView: View {
             appliesOnChange: true, advancedEditsThisFile: machine == nil))
         _hostModel = StateObject(wrappedValue: HerdrSettingsModel(
             destination: HerdrSettingsDestination(machine: machine, socketPath: socketPath, session: sessionName)))
+        self.isCoreSession = isCoreSession
         self.onSaved = onSaved
         self.onCategoryChange = onCategoryChange
         _category = State(initialValue: initialCategory ?? (showShortcuts ? .shortcuts : showRemoteAccess ? .remoteAccess : .terminal))
@@ -1179,15 +1181,29 @@ struct HerdrSettingsView: View {
 
     @ViewBuilder
     private var remoteAccessFields: some View {
-        if machine == nil { localTunnelFields }
-        MobileSSHAccessView(machine: machine, session: sessionName, tunnelHostname: remoteAccess.runningHostname,
-                            authorizing: $authorizingMobile)
-            .id("\(machine?.id ?? "local")|\(sessionName)")
-        if machine != nil && remoteAccess.isActive {
-            Section {
-                HStack {
-                    description("This Mac also has a local tunnel active, separate from the selected remote server.")
-                    Button("Stop Local Tunnel") { remoteAccess.stop() }
+        if isCoreSession {
+            section("Connect wooloo mobile") {
+                description("wooloo mobile and Remote Access currently connect to Herdr TUI sessions, not herdr-core sessions.")
+            }
+            if remoteAccess.isActive {
+                Section {
+                    HStack {
+                        description("This Mac also has a local tunnel active, separate from this herdr-core session.")
+                        Button("Stop Local Tunnel") { remoteAccess.stop() }
+                    }
+                }
+            }
+        } else {
+            if machine == nil { localTunnelFields }
+            MobileSSHAccessView(machine: machine, session: sessionName, tunnelHostname: remoteAccess.runningHostname,
+                                acceptsLocalSSH: remoteAccess.acceptsSSH == true, authorizing: $authorizingMobile)
+                .id("\(machine?.id ?? "local")|\(sessionName)")
+            if machine != nil && remoteAccess.isActive {
+                Section {
+                    HStack {
+                        description("This Mac also has a local tunnel active, separate from the selected remote server.")
+                        Button("Stop Local Tunnel") { remoteAccess.stop() }
+                    }
                 }
             }
         }

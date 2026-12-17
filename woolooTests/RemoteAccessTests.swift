@@ -27,6 +27,9 @@ final class RemoteAccessTests: XCTestCase {
         let line = "2026-10-07T14:09:27Z INF |  https://wanna-cricket-jay-losing.trycloudflare.com                                 |"
         XCTAssertEqual(RemoteAccessTunnelLog.quickHostname(in: line), "wanna-cricket-jay-losing.trycloudflare.com")
         XCTAssertNil(RemoteAccessTunnelLog.quickHostname(in: "2026-10-07T14:09:27Z INF Requesting new quick Tunnel on trycloudflare.com..."))
+        XCTAssertNil(RemoteAccessTunnelLog.quickHostname(in: #"failed to request quick Tunnel: Post "https://api.trycloudflare.com/tunnel""#))
+        XCTAssertNil(RemoteAccessTunnelLog.quickHostname(in: "https://login.trycloudflare.com/.well-known/jwks.json"))
+        XCTAssertNil(RemoteAccessTunnelLog.quickHostname(in: "2026-10-07T14:09:27Z INF https://api.trycloudflare.com"))
     }
 
     func testRecognizesRegisteredConnectionsAndErrors() {
@@ -53,7 +56,31 @@ final class RemoteAccessTests: XCTestCase {
 
     func testNormalizesPastedHostnames() {
         XCTAssertEqual(RemoteAccessLink.normalizedHostname(" https://SSH.example.com/path \n"), "ssh.example.com")
+        XCTAssertEqual(RemoteAccessLink.normalizedHostname("https://user@SSH.example.com:8443/path?a=1#frag"), "ssh.example.com")
         XCTAssertEqual(RemoteAccessLink.normalizedHostname("ssh.example.com"), "ssh.example.com")
+    }
+
+    func testDirectSSHCommandStripsIPv6Brackets() {
+        XCTAssertEqual(RemoteAccessLink.directSSHCommand(hostname: "[2001:db8::1]", user: "me", port: 2222),
+                       "ssh -p 2222 'me@2001:db8::1'")
+        XCTAssertEqual(RemoteAccessLink.directSSHCommand(hostname: "server.example.test", user: "me", port: 22),
+                       "ssh -p 22 'me@server.example.test'")
+    }
+
+    func testQRImageDecodesAcrossRepeatedCalls() throws {
+        let firstURL = try XCTUnwrap(RemoteAccessLink.herdroid(
+            hostname: "a-b.trycloudflare.com", user: "me", session: "default", label: "Mac",
+            herdrPath: "/usr/local/bin/herdr", fingerprints: ["SHA256:ab+c/d"]))
+        let secondURL = try XCTUnwrap(RemoteAccessLink.herdroid(
+            hostname: "c-d.trycloudflare.com", user: "me", session: "work", label: "Mac",
+            herdrPath: "/usr/local/bin/herdr", fingerprints: ["SHA256:xyz"]))
+        let detector = try XCTUnwrap(CIDetector(ofType: CIDetectorTypeQRCode, context: nil,
+                                                options: [CIDetectorAccuracy: CIDetectorAccuracyHigh]))
+        for url in [firstURL, firstURL, secondURL] {
+            let image = try XCTUnwrap(RemoteAccessLink.qrImage(for: url))
+            let feature = try XCTUnwrap(detector.features(in: CIImage(cgImage: image)).first as? CIQRCodeFeature)
+            XCTAssertEqual(feature.messageString, url.absoluteString)
+        }
     }
 
     func testFingerprintsMatchOpenSSH() throws {
@@ -450,6 +477,86 @@ final class RemoteAccessTests: XCTestCase {
         try await waitFor { model.state == .stopped }
     }
 
+    func testStartingDetailShowsRetryErrorWhileCloudflaredRetries() async throws {
+        let model = makeModel(script: """
+            echo "2026-10-07T14:09:27Z ERR failed to request quick Tunnel: 429 Too Many Requests" >&2
+            exec sleep 30
+            """)
+        defer { model.stop() }
+        model.start()
+        try await waitFor {
+            model.state == .starting
+                && model.startingDetail == "Retrying after error: failed to request quick Tunnel: 429 Too Many Requests"
+        }
+    }
+
+    func testShowQuickTunnelNowSkipsDNSWaitAndCancelsPolling() async throws {
+        let polls = Locked(0)
+        let model = makeModel(script: """
+            echo "2026-10-07T14:09:27Z INF |  https://fake-host.trycloudflare.com  |" >&2
+            echo "2026-10-07T14:09:28Z INF Registered tunnel connection connIndex=0" >&2
+            exec sleep 30
+            """, isPublished: { _ in
+                polls.withLock { $0 += 1 }
+                return false
+            }, dnsWaitLimit: .seconds(30), dnsPollInterval: .milliseconds(40))
+        defer { model.stop() }
+        model.start()
+        try await waitFor { model.canShowQuickTunnelNow && polls.value >= 1 }
+        XCTAssertTrue(model.startingDetail?.contains("fake-host.trycloudflare.com") == true)
+
+        model.showQuickTunnelNow()
+        XCTAssertEqual(model.state, .running(hostname: "fake-host.trycloudflare.com"))
+        XCTAssertFalse(model.canShowQuickTunnelNow)
+        XCTAssertNil(model.startingDetail)
+        try await Task.sleep(for: .milliseconds(80))
+        let countAfterShow = polls.value
+        try await Task.sleep(for: .milliseconds(160))
+        XCTAssertEqual(polls.value, countAfterShow)
+    }
+
+    func testStopCancelsInFlightDNSWait() async throws {
+        let polls = Locked(0)
+        let model = makeModel(script: """
+            echo "2026-10-07T14:09:27Z INF |  https://fake-host.trycloudflare.com  |" >&2
+            echo "2026-10-07T14:09:28Z INF Registered tunnel connection connIndex=0" >&2
+            exec sleep 30
+            """, isPublished: { _ in
+                polls.withLock { $0 += 1 }
+                return false
+            }, dnsWaitLimit: .seconds(30), dnsPollInterval: .milliseconds(40))
+        model.start()
+        try await waitFor { model.canShowQuickTunnelNow && polls.value >= 1 }
+        model.stop()
+        XCTAssertEqual(model.state, .stopped)
+        XCTAssertFalse(model.canShowQuickTunnelNow)
+        XCTAssertNil(model.startingDetail)
+        try await Task.sleep(for: .milliseconds(80))
+        let countAfterStop = polls.value
+        try await Task.sleep(for: .milliseconds(160))
+        XCTAssertEqual(polls.value, countAfterStop)
+    }
+
+    func testDNSWaitRespectsWallClockDeadlineWhenIsPublishedIsSlow() async throws {
+        let polls = Locked(0)
+        let model = makeModel(script: """
+            echo "2026-10-07T14:09:27Z INF |  https://fake-host.trycloudflare.com  |" >&2
+            echo "2026-10-07T14:09:28Z INF Registered tunnel connection connIndex=0" >&2
+            exec sleep 30
+            """, isPublished: { _ in
+                polls.withLock { $0 += 1 }
+                Thread.sleep(forTimeInterval: 0.12)
+                return false
+            }, dnsWaitLimit: .milliseconds(250), dnsPollInterval: .milliseconds(50))
+        defer { model.stop() }
+        let start = ContinuousClock.now
+        model.start()
+        try await waitFor({ model.state == .running(hostname: "fake-host.trycloudflare.com") }, timeout: 3)
+        let elapsed = ContinuousClock.now - start
+        XCTAssertLessThan(elapsed, .seconds(1.5))
+        XCTAssertLessThanOrEqual(polls.value, 4)
+    }
+
     // MARK: Helpers
 
     private var memoryTokens: RemoteAccessTokenStore {
@@ -462,12 +569,18 @@ final class RemoteAccessTests: XCTestCase {
     private func makeModel(script: String,
                            check: @escaping @Sendable () -> RemoteAccessSSHCheck = {
                                .keysOnly(user: "me", methods: ["publickey"])
-                           }, recheckInterval: Duration = .seconds(300)) -> RemoteAccessModel {
+                           },
+                           isPublished: @escaping @Sendable (String) -> Bool = { _ in true },
+                           recheckInterval: Duration = .seconds(300),
+                           dnsWaitLimit: Duration = .seconds(45),
+                           dnsPollInterval: Duration = .seconds(2)) -> RemoteAccessModel {
         let url = directory.appendingPathComponent("cloudflared-\(UUID().uuidString)")
         try? ("#!/bin/sh\n" + script + "\n").write(to: url, atomically: true, encoding: .utf8)
         try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: url.path)
         return RemoteAccessModel(defaults: defaults, tokens: memoryTokens, executable: { url.path },
-                                 isPublished: { _ in true }, checkSSHSignIn: check, recheckInterval: recheckInterval)
+                                 isPublished: isPublished, checkSSHSignIn: check,
+                                 recheckInterval: recheckInterval, dnsWaitLimit: dnsWaitLimit,
+                                 dnsPollInterval: dnsPollInterval)
     }
 
     /// A fake `cloudflared` that leaves `marker` behind once it runs, then registers a quick tunnel.

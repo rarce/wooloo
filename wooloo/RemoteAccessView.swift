@@ -18,14 +18,20 @@ struct RemoteAccessConnectionView: View {
 
     var body: some View {
         HStack(alignment: .top, spacing: 20) {
-            if let link, let image = RemoteAccessLink.qrImage(for: link) {
-                Image(decorative: image, scale: 1)
-                    .interpolation(.none)
-                    .resizable()
-                    .frame(width: 168, height: 168)
-                    .padding(8)
-                    .background(Color.white, in: RoundedRectangle(cornerRadius: 8))
-                    .accessibilityLabel("QR code for the Android app")
+            if let link {
+                if let image = RemoteAccessLink.qrImage(for: link) {
+                    Image(image, scale: 1, label: Text("QR code for wooloo mobile"))
+                        .interpolation(.none)
+                        .resizable()
+                        .frame(width: 168, height: 168)
+                        .padding(8)
+                        .background(Color.white, in: RoundedRectangle(cornerRadius: 8))
+                } else {
+                    Text("Could not generate a QR code for this link. Use Copy App Link instead.")
+                        .font(.system(size: typography.secondary))
+                        .foregroundStyle(theme.warning)
+                        .frame(width: 168, alignment: .leading)
+                }
             }
             VStack(alignment: .leading, spacing: 12) {
                 Text("Scan in wooloo mobile to add \(connection.label) and session \(connection.session), then select the phone's SSH key authorized below.")
@@ -36,7 +42,7 @@ struct RemoteAccessConnectionView: View {
                 copyRow("SSH user · Herdr session", "\(connection.user) · \(connection.session)", copies: connection.user)
                 copyRow("From another computer", transport == .cloudflare
                         ? RemoteAccessLink.sshCommand(hostname: hostname, user: connection.user)
-                        : "ssh -p \(port) \(WorkspaceFiles.quote(connection.user + "@" + hostname))")
+                        : RemoteAccessLink.directSSHCommand(hostname: hostname, user: connection.user, port: port))
                 if let link {
                     Button("Copy App Link", systemImage: "link") { AppActions.copy(link.absoluteString) }
                 }
@@ -85,6 +91,9 @@ struct RemoteAccessStatusView: View {
                     .textSelection(.enabled)
                 Spacer(minLength: 0)
                 if model.isActive {
+                    if model.canShowQuickTunnelNow {
+                        Button("Show QR Now") { model.showQuickTunnelNow() }
+                    }
                     Button("Stop") { model.stop() }
                 } else if case .needsConfirmation = model.state {
                     EmptyView()
@@ -114,7 +123,7 @@ struct RemoteAccessStatusView: View {
         case .stopped: "Off"
         case .checking: "Checking which sign-in methods this Mac's SSH server accepts…"
         case .needsConfirmation(let check): check.summary
-        case .starting: "Connecting to Cloudflare and publishing the address…"
+        case .starting: model.startingDetail ?? "Connecting to Cloudflare…"
         case .running(let hostname):
             model.runsWithoutVerifiedKeys
                 ? "On at \(hostname), without verified key-only SSH"
@@ -182,7 +191,7 @@ struct RemoteAccessIndicator: View {
         case .failed(let message): "Remote access stopped: \(message)"
         case .needsConfirmation: "Remote access is waiting for your confirmation"
         case .checking: "Remote access is checking this Mac's SSH sign-in"
-        case .stopped, .starting: "Remote access is connecting"
+        case .stopped, .starting: model.startingDetail ?? "Remote access is connecting"
         }
     }
 }
