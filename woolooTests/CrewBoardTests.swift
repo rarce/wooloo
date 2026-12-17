@@ -275,4 +275,52 @@ final class CrewBoardTests: XCTestCase {
                 "cannot choose an operational memory directory: set HOME or CREW_MEMORY_DIR")
         }
     }
+
+    @MainActor
+    func testBoardModelTracksRefreshingAndInvalidPath() async throws {
+        let model = CrewBoardModel()
+        defer { model.stop() }
+        let path = "/tmp/example/.herdr/status.json"
+        let invalidPayload = """
+            {"version":1,"root":"/tmp/example","crew":"example","supported":true,"exists":true,
+             "instances":[],"actions":[],"warnings":[],"roles":[],
+             "board":{"state":"invalid","path":"\(path)","error":"Invalid JSON"}}
+            """
+        let readyPayload = """
+            {"version":1,"root":"/tmp/example","crew":"example","supported":true,"exists":true,
+             "instances":[],"actions":[],"warnings":[],"roles":[],
+             "board":{"state":"ready","path":"\(path)","writer":"lead",
+                      "content":{"updatedAt":"2026-12-14T13:00:00Z","sessions":[],
+                                 "owner":{"urgent":[],"beforeMain":[],"optional":[]},"recent":[]}}}
+            """
+        let invalidReply = try JSONDecoder().decode(CrewReply.self, from: Data(invalidPayload.utf8))
+        let readyReply = try JSONDecoder().decode(CrewReply.self, from: Data(readyPayload.utf8))
+
+        var returnReady = false
+        model.start(identity: ["local", "board", "/tmp/example"]) {
+            try await Task.sleep(for: .milliseconds(120))
+            return returnReady ? readyReply : invalidReply
+        }
+        XCTAssertTrue(model.isRefreshing)
+
+        let deadline = Date().addingTimeInterval(3)
+        while model.isRefreshing && Date() < deadline {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        XCTAssertFalse(model.isRefreshing)
+        XCTAssertNil(model.board)
+        XCTAssertEqual(model.invalidPath, path)
+        XCTAssertTrue(model.message?.contains("Invalid JSON") == true)
+
+        returnReady = true
+        model.refresh()
+        XCTAssertTrue(model.isRefreshing)
+        let readyDeadline = Date().addingTimeInterval(3)
+        while model.isRefreshing && Date() < readyDeadline {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        XCTAssertFalse(model.isRefreshing)
+        XCTAssertNil(model.invalidPath)
+        XCTAssertEqual(model.board?.state, .ready)
+    }
 }

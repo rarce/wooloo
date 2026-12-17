@@ -27,6 +27,8 @@ final class CrewBoardModel: ObservableObject {
     @Published private(set) var lastRead: Date?
     @Published private(set) var message: String?
     @Published private(set) var crew: String?
+    @Published private(set) var isRefreshing = false
+    @Published private(set) var invalidPath: String?
 
     private final class Root {
         var watcher: WorkspaceFileWatcher?
@@ -63,6 +65,8 @@ final class CrewBoardModel: ObservableObject {
         lastRead = nil
         message = nil
         crew = nil
+        isRefreshing = false
+        invalidPath = nil
         if let key = key(identity), let cached = roots[key]?.board {
             publish(cached)
         } else {
@@ -77,6 +81,8 @@ final class CrewBoardModel: ObservableObject {
         read = nil
         activeRoot = nil
         again = false
+        isRefreshing = false
+        invalidPath = nil
         for root in roots.values { root.watcher?.stop() }
         roots = [:]
         aliases = [:]
@@ -171,8 +177,14 @@ final class CrewBoardModel: ObservableObject {
         if pending != nil { again = true; return }
         let token = generation
         let requested = identity
+        isRefreshing = true
         pending = Task { [self] in
-            defer { if generation == token { pending = nil } }
+            defer {
+                if generation == token {
+                    pending = nil
+                    isRefreshing = false
+                }
+            }
             do {
                 try await Task.sleep(for: .milliseconds(75))
                 repeat {
@@ -204,11 +216,13 @@ final class CrewBoardModel: ObservableObject {
         message = nil
         if incoming.state == .invalid {
             message = incoming.error ?? "Invalid board."
+            invalidPath = incoming.path ?? board?.path
             if board?.state != .ready || (incoming.path != nil && incoming.path != board?.path) {
                 board = nil
                 lastRead = nil
             }
         } else {
+            invalidPath = nil
             board = incoming
             lastRead = incoming.state == .ready ? Date() : nil
         }
@@ -224,6 +238,8 @@ struct CrewBoardView: View {
     var shared = false
     /// Focuses a terminal by address, as the sidebar does; false when it is gone.
     var focus: (String) -> Bool = { _ in false }
+    /// Opens Manage Crew (`false`) or Startup Plan (`true`) from empty board states.
+    var manageCrew: ((Bool) -> Void)? = nil
     @Environment(\.dismiss) private var dismiss
     @Environment(\.woolooTheme) private var theme
     @Environment(\.woolooTypography) private var typography
@@ -232,14 +248,18 @@ struct CrewBoardView: View {
     @State private var detailed = true
     @State private var terminalGone = false
 
+    private let minimumSize = CGSize(width: 570, height: 430)
+    private let idealSize = CGSize(width: 680, height: 560)
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
+        VStack(alignment: .leading, spacing: 0) {
             HStack {
                 VStack(alignment: .leading) {
                     Text("Crew Board").font(.system(size: typography.title, weight: .semibold))
-                    Text(space.label).font(.system(size: typography.body)).foregroundStyle(.secondary)
+                    Text(space.label).font(.system(size: typography.body)).foregroundStyle(theme.subtext).lineLimit(1)
                 }
                 Spacer()
+                if model.isRefreshing { ProgressView().controlSize(.small) }
                 if model.board?.state == .ready {
                     Picker("Board detail", selection: $detailed) {
                         Text("Compact").tag(false)
@@ -247,93 +267,185 @@ struct CrewBoardView: View {
                     }.pickerStyle(.segmented).labelsHidden().fixedSize()
                 }
                 Button("Refresh", systemImage: "arrow.clockwise") { model.refresh() }
-                Button("Done") { dismiss() }.keyboardShortcut(.cancelAction)
+                    .disabled(model.isRefreshing)
+                    .keyboardShortcut("r", modifiers: .command)
+                    .help("Refresh board (⌘R)")
             }
+            .padding()
             Divider()
             ScrollView {
-                VStack(alignment: .leading, spacing: 12) {
+                VStack(alignment: .leading, spacing: 16) {
                     if let message = model.message {
-                        Text(message).foregroundStyle(theme.warningText)
-                        if let date = model.lastRead {
-                            Text("Last valid read: \(date.formatted(date: .abbreviated, time: .standard))")
-                                .font(.system(size: typography.secondary)).dimForeground()
+                        VStack(alignment: .leading, spacing: 6) {
+                            Label(message, systemImage: "exclamationmark.triangle")
+                                .foregroundStyle(theme.warningText)
+                                .textSelection(.enabled)
+                            if let date = model.lastRead {
+                                Text("Last valid read: \(date.formatted(date: .abbreviated, time: .standard))")
+                                    .font(.system(size: typography.secondary)).dimForeground()
+                                    .textSelection(.enabled)
+                            }
+                            if model.board == nil {
+                                if let path = model.invalidPath {
+                                    Text(path)
+                                        .font(.system(size: typography.caption, design: .monospaced))
+                                        .dimForeground()
+                                        .textSelection(.enabled)
+                                }
+                                Button("Retry") { model.refresh() }
+                                    .disabled(model.isRefreshing)
+                            }
                         }
                     }
                     if terminalGone {
-                        Text("That terminal is no longer available.").foregroundStyle(.secondary)
+                        Label("That terminal is no longer available.", systemImage: "info.circle")
+                            .foregroundStyle(theme.subtext)
                     }
                     if let board = model.board {
                         switch board.state {
                         case .ready:
                             if let content = board.content {
-                                heading("Pending decisions")
-                                let owner = content.owner
-                                if owner.urgent.isEmpty && owner.beforeMain.isEmpty && owner.optional.isEmpty {
-                                    Text("No pending decisions.").dimForeground()
-                                }
-                                // An answer goes to the board writer, where its terminal is live.
-                                let answer = CrewRoster.writerAddress(writer: board.writer, terminals: terminals)
-                                items("Urgent", owner.urgent, color: theme.errorText, answer: answer, writer: board.writer)
-                                if detailed {
-                                    items("Before main", owner.beforeMain, answer: answer, writer: board.writer)
-                                    items("Optional", owner.optional, answer: answer, writer: board.writer)
-                                } else if !owner.beforeMain.isEmpty || !owner.optional.isEmpty {
-                                    Text("Before main: \(owner.beforeMain.count) · Optional: \(owner.optional.count)")
-                                        .font(.system(size: typography.caption))
+                                VStack(alignment: .leading, spacing: 6) {
+                                    heading("Pending decisions")
+                                    let owner = content.owner
+                                    if owner.urgent.isEmpty && owner.beforeMain.isEmpty && owner.optional.isEmpty {
+                                        Text("No pending decisions.").dimForeground()
+                                    }
+                                    // An answer goes to the board writer, where its terminal is live.
+                                    let answer = CrewRoster.writerAddress(writer: board.writer, terminals: terminals)
+                                    items("Urgent", owner.urgent, color: theme.errorText, answer: answer, writer: board.writer)
+                                    if detailed {
+                                        items("Before main", owner.beforeMain, answer: answer, writer: board.writer)
+                                        items("Optional", owner.optional, answer: answer, writer: board.writer)
+                                    } else if !owner.beforeMain.isEmpty || !owner.optional.isEmpty {
+                                        Text("Before main: \(owner.beforeMain.count) · Optional: \(owner.optional.count)")
+                                            .font(.system(size: typography.caption))
+                                            .foregroundStyle(theme.subtext)
+                                    }
                                 }
                                 ForEach(content.sessions, id: \.role) { role in
                                     Divider()
-                                    HStack {
-                                        roleHeading(role, address: CrewRoster.address(of: role.role, terminals: terminals))
-                                        Spacer()
-                                        Text(role.state.lowercased()).font(.system(size: typography.secondary))
-                                            .accessibilityLabel("Declared state: " + role.state)
-                                    }
-                                    Text("Now · " + role.now)
-                                    if detailed {
-                                        items("Next", role.next)
-                                        if let note = role.note { Text("Note · " + note).italic() }
-                                        if let date = role.updatedAt {
-                                            CrewBoardTime(raw: date) { Text($0.text) }
-                                                .font(.system(size: typography.caption)).dimForeground()
+                                    VStack(alignment: .leading, spacing: 5) {
+                                        HStack {
+                                            roleHeading(role, address: CrewRoster.address(of: role.role, terminals: terminals))
+                                            Spacer()
+                                            Text(role.state.lowercased())
+                                                .font(.system(size: typography.secondary))
+                                                .foregroundStyle(theme.subtext)
+                                                .accessibilityLabel("Declared state: " + role.state)
+                                        }
+                                        Text("Now · " + role.now).textSelection(.enabled)
+                                        if detailed {
+                                            items("Next", role.next)
+                                            if let note = role.note {
+                                                Text("Note · " + note).italic().textSelection(.enabled)
+                                            }
+                                            if let date = role.updatedAt {
+                                                CrewBoardTime(raw: date) { Text($0.text) }
+                                                    .font(.system(size: typography.caption)).dimForeground()
+                                            }
                                         }
                                     }
                                 }
                                 if detailed && !content.recent.isEmpty {
                                     Divider()
-                                    heading("Recent activity")
-                                    ForEach(Array(content.recent.enumerated()), id: \.offset) { _, entry in
-                                        CrewBoardTime(raw: entry.at) { Text("\($0.text) · \(entry.text)") }
+                                    VStack(alignment: .leading, spacing: 6) {
+                                        heading("Recent activity")
+                                        ForEach(Array(content.recent.enumerated()), id: \.offset) { _, entry in
+                                            CrewBoardTime(raw: entry.at) { Text("\($0.text) · \(entry.text)") }
+                                                .textSelection(.enabled)
+                                        }
                                     }
                                 }
-                                CrewBoardTime(raw: content.updatedAt) {
-                                    Text(CrewBoardWords.updatedLine(writer: board.writer, at: $0))
-                                }
-                                .font(.system(size: typography.caption))
                                 if detailed, let path = board.path {
-                                    Text(path).font(.system(size: typography.caption)).dimForeground()
+                                    Text(path)
+                                        .font(.system(size: typography.caption, design: .monospaced))
+                                        .dimForeground()
+                                        .textSelection(.enabled)
                                 }
                             }
                         case .missing, .noManifest, .wiki:
                             if let text = CrewBoardWords.emptyBoard(board.state, writer: board.writer) {
-                                Text(text).dimForeground()
+                                VStack(alignment: .leading, spacing: 10) {
+                                    Text(text).foregroundStyle(theme.subtext).textSelection(.enabled)
+                                    if let manageCrew {
+                                        if board.state == .noManifest {
+                                            Button("Set Up Crew…") {
+                                                dismiss()
+                                                manageCrew(false)
+                                            }
+                                        } else {
+                                            Button("Start Crew…") {
+                                                dismiss()
+                                                manageCrew(true)
+                                            }
+                                        }
+                                    }
+                                }
                             }
                         case .invalid: EmptyView()
                         }
                     } else if model.message == nil { ProgressView("Reading board…") }
                     if detailed && model.crew != nil {
                         Divider()
-                        heading("Live terminals")
-                        if let terminalError { Text(terminalError).foregroundStyle(.secondary) }
-                        else if terminals.isEmpty { Text("No live crew terminals.").dimForeground() }
-                        ForEach(terminals, id: \.address) { terminal in
-                            Text(CrewBoardWords.terminalLine(tab: terminal.labels["crew.tab"], state: terminal.state))
+                        VStack(alignment: .leading, spacing: 6) {
+                            heading("Live terminals")
+                            if let terminalError {
+                                Text(terminalError).foregroundStyle(theme.subtext).textSelection(.enabled)
+                            } else if terminals.isEmpty {
+                                Text("No live crew terminals.").dimForeground()
+                            }
+                            ForEach(terminals, id: \.address) { terminal in
+                                CrewBoardActionRow(
+                                    help: "Open this terminal",
+                                    trailingSymbol: "terminal",
+                                    action: { open(terminal.address) }
+                                ) {
+                                    Label(CrewBoardWords.terminalLine(tab: terminal.labels["crew.tab"], state: terminal.state),
+                                          systemImage: "terminal")
+                                }
+                            }
                         }
                     }
-                }.frame(maxWidth: .infinity, alignment: .leading).textSelection(.enabled)
+                }
+                .padding()
+                .frame(maxWidth: .infinity, alignment: .leading)
             }
-        }.padding().frame(minWidth: 570, idealWidth: 650, minHeight: 430, idealHeight: 540)
+            Divider()
+            HStack {
+                if model.board?.state == .ready, let board = model.board, let content = board.content {
+                    CrewBoardTime(raw: content.updatedAt) {
+                        Text(CrewBoardWords.updatedLine(writer: board.writer, at: $0))
+                    }
+                    .font(.system(size: typography.caption))
+                    .foregroundStyle(theme.subtext)
+                } else {
+                    Text(space.root)
+                        .font(.system(size: typography.caption))
+                        .dimForeground()
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                        .help(space.root)
+                        .textSelection(.enabled)
+                }
+                Spacer()
+                Button("Done") { dismiss() }.keyboardShortcut(.cancelAction)
+            }
+            .padding()
+            .padding(.trailing, 10)
+            .overlay(alignment: .bottomTrailing) {
+                SheetResizeGrip(tint: theme.subtext, minimumSize: minimumSize)
+                    .frame(width: 24, height: 22)
+            }
+        }
         .font(.system(size: typography.body))
+        .foregroundStyle(theme.text)
+        .tint(theme.accent)
+        .frame(minWidth: minimumSize.width, idealWidth: idealSize.width, maxWidth: .infinity,
+               minHeight: minimumSize.height, idealHeight: idealSize.height, maxHeight: .infinity)
+        .background(theme.contentBackground)
+        .background(ResizableSheet(minimumSize: minimumSize, initialSize: idealSize))
+        .preferredColorScheme(theme.colorScheme)
         .onAppear {
             guard !shared else { return }
             model.start {
@@ -373,10 +485,13 @@ struct CrewBoardView: View {
                 .font(.system(size: typography.heading, weight: .semibold))
         }
         if let address {
-            Button { open(address) } label: { label.contentShape(Rectangle()) }
-                .buttonStyle(.plain)
-                .help("Open the terminal for \(role.role)")
-                .accessibilityHint("Opens its terminal")
+            CrewBoardActionRow(
+                help: "Open the terminal for \(role.role)",
+                accessibilityHint: "Opens its terminal",
+                trailingSymbol: "terminal",
+                fillWidth: false,
+                action: { open(address) }
+            ) { label }
         } else {
             label
         }
@@ -390,17 +505,63 @@ struct CrewBoardView: View {
     @ViewBuilder private func items(_ title: String, _ values: [String], color: Color? = nil,
                                     answer: String? = nil, writer: String? = nil) -> some View {
         if !values.isEmpty {
-            Text(title).font(.system(size: typography.emphasis, weight: .semibold)).foregroundStyle(color ?? Color.primary)
+            Text(title).font(.system(size: typography.emphasis, weight: .semibold)).foregroundStyle(color ?? theme.text)
             ForEach(Array(values.enumerated()), id: \.offset) { _, value in
                 if let answer {
-                    Button { open(answer) } label: { Text("• " + value).multilineTextAlignment(.leading).contentShape(Rectangle()) }
-                        .buttonStyle(.plain)
-                        .help("Open \(writer ?? "the board writer")’s terminal to answer")
+                    CrewBoardActionRow(
+                        help: "Open \(writer ?? "the board writer")’s terminal to answer",
+                        trailingSymbol: "arrow.up.forward",
+                        action: { open(answer) }
+                    ) {
+                        Text("• " + value).multilineTextAlignment(.leading)
+                    }
                 } else {
-                    Text("• " + value)
+                    Text("• " + value).textSelection(.enabled)
                 }
             }
         }
+    }
+}
+
+/// Interactive row in Crew Board with hover highlight and trailing affordance icon.
+private struct CrewBoardActionRow<Label: View>: View {
+    let help: String
+    var accessibilityHint: String? = nil
+    let trailingSymbol: String
+    var fillWidth = true
+    let action: () -> Void
+    @ViewBuilder let label: () -> Label
+
+    @State private var hovering = false
+    @Environment(\.woolooTheme) private var theme
+    @Environment(\.woolooTypography) private var typography
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 8) {
+                label()
+                if fillWidth { Spacer(minLength: 4) }
+                Image(systemName: trailingSymbol)
+                    .font(.system(size: typography.caption))
+                    .foregroundStyle(hovering ? theme.accent : theme.subtext)
+                    .accessibilityHidden(true)
+            }
+            .padding(.horizontal, 6)
+            .padding(.vertical, 3)
+            .background(hovering ? theme.rowHover : Color.clear, in: RoundedRectangle(cornerRadius: 5))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { hovering = $0 }
+        .help(help)
+        .modifier(OptionalAccessibilityHint(hint: accessibilityHint))
+    }
+}
+
+private struct OptionalAccessibilityHint: ViewModifier {
+    let hint: String?
+    func body(content: Content) -> some View {
+        if let hint { content.accessibilityHint(hint) } else { content }
     }
 }
 

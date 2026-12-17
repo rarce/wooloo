@@ -11,17 +11,23 @@ struct CrewSetupAssistantView: View {
     let appeared: () -> Void
     /// Opens the editor with an empty crew, to define the roles by hand.
     let defineManually: () -> Void
+    /// Closes the containing sheet when the assistant owns the footer.
+    var onClose: (() -> Void)?
+    var minimumSheetSize: CGSize
 
     @Environment(\.woolooTheme) private var theme
     @Environment(\.woolooTypography) private var typography
 
     init(root: String, services: CrewSetupServices,
          created: @escaping (CrewSetupWriter.Created, Bool) -> Void, appeared: @escaping () -> Void = {},
-         defineManually: @escaping () -> Void) {
+         defineManually: @escaping () -> Void, onClose: (() -> Void)? = nil,
+         minimumSheetSize: CGSize = CGSize(width: 700, height: 480)) {
         _model = StateObject(wrappedValue: CrewSetupModel(root: root, services: services))
         self.created = created
         self.appeared = appeared
         self.defineManually = defineManually
+        self.onClose = onClose
+        self.minimumSheetSize = minimumSheetSize
     }
 
     /// What the base check and the preview depend on, so that each is made again only when that changes.
@@ -35,7 +41,7 @@ struct CrewSetupAssistantView: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 18) {
                     Text(CrewSetupWords.otherAgents)
-                        .font(.system(size: typography.secondary)).foregroundStyle(.secondary)
+                        .font(.system(size: typography.secondary)).foregroundStyle(theme.subtext)
                     if let failure = model.failure, model.context == nil {
                         Label(failure, systemImage: "exclamationmark.triangle").foregroundStyle(theme.errorText)
                     }
@@ -48,6 +54,24 @@ struct CrewSetupAssistantView: View {
                 }
                 .padding()
                 .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            if let failure = model.createFailure {
+                Label(failure, systemImage: "exclamationmark.triangle")
+                    .font(.system(size: typography.caption))
+                    .foregroundStyle(theme.errorText)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .textSelection(.enabled)
+                    .padding(.horizontal)
+                    .padding(.vertical, 6)
+            } else if let blocker = model.blocker {
+                Text(blocker)
+                    .font(.system(size: typography.caption))
+                    .foregroundStyle(theme.subtext)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal)
+                    .padding(.vertical, 6)
             }
             Divider()
             actions
@@ -69,27 +93,12 @@ struct CrewSetupAssistantView: View {
     }
 
     private var workflow: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: 4) {
             title("Workflow")
             ForEach(CrewPreset.allCases) { preset in
-                Button { model.form.preset = preset } label: {
-                    HStack(alignment: .firstTextBaseline, spacing: 8) {
-                        Image(systemName: model.form.preset == preset ? "largecircle.fill.circle" : "circle")
-                            .foregroundStyle(model.form.preset == preset ? Color.accentColor : Color.secondary)
-                            .accessibilityHidden(true)
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(preset.title)
-                            Text(preset.summary).font(.system(size: typography.caption)).foregroundStyle(.secondary)
-                            Text(preset.roles.map(\.suffix).joined(separator: ", "))
-                                .font(.system(size: typography.caption, design: .monospaced)).dimForeground()
-                        }
-                        Spacer(minLength: 0)
-                    }
-                    .contentShape(Rectangle())
+                CrewPresetRow(preset: preset, selected: model.form.preset == preset) {
+                    model.form.preset = preset
                 }
-                .buttonStyle(.plain)
-                .accessibilityElement(children: .combine)
-                .accessibilityAddTraits(model.form.preset == preset ? [.isButton, .isSelected] : .isButton)
             }
         }
     }
@@ -107,7 +116,7 @@ struct CrewSetupAssistantView: View {
                     .font(.system(size: typography.caption)).foregroundStyle(theme.errorText)
             } else {
                 Text("The roles are named after it: \(model.form.preset.roles.map { "\(model.form.name)-\($0.suffix)" }.joined(separator: ", ")).")
-                    .font(.system(size: typography.caption)).foregroundStyle(.secondary)
+                    .font(.system(size: typography.caption)).foregroundStyle(theme.subtext)
             }
         }
     }
@@ -124,7 +133,7 @@ struct CrewSetupAssistantView: View {
                      ? "Worktrees start from a remote branch, and this project has no Git remote. Add one, or choose another workflow."
                      : "This project has no Git remote, so every role shares the main checkout.")
                     .font(.system(size: typography.caption))
-                    .foregroundStyle(model.form.preset.checkout == .worktrees ? theme.errorText : Color.secondary)
+                    .foregroundStyle(model.form.preset.checkout == .worktrees ? theme.errorText : theme.subtext)
             } else if model.usesWorktrees {
                 HStack {
                     Text("Start from")
@@ -133,10 +142,10 @@ struct CrewSetupAssistantView: View {
                 }
                 baseStatus
                 Text("Worktrees start from a remote branch, not from uncommitted local changes. Nothing is fetched while setting up.")
-                    .font(.system(size: typography.caption)).foregroundStyle(.secondary)
+                    .font(.system(size: typography.caption)).foregroundStyle(theme.subtext)
             } else {
                 Text("Every role works in the main checkout. Only the one that edits should change files.")
-                    .font(.system(size: typography.caption)).foregroundStyle(.secondary)
+                    .font(.system(size: typography.caption)).foregroundStyle(theme.subtext)
             }
         }
     }
@@ -156,7 +165,7 @@ struct CrewSetupAssistantView: View {
         } else if !model.form.trimmedBase.isEmpty {
             HStack(spacing: 6) {
                 ProgressView().controlSize(.small)
-                Text("Checking the branch…").font(.system(size: typography.caption)).foregroundStyle(.secondary)
+                Text("Checking the branch…").font(.system(size: typography.caption)).foregroundStyle(theme.subtext)
             }
         }
     }
@@ -171,14 +180,14 @@ struct CrewSetupAssistantView: View {
             .pickerStyle(.segmented).labelsHidden().frame(maxWidth: 360)
             .accessibilityLabel("Models")
             Text(model.form.models.profile?.detail ?? "No model settings: every role uses Claude Code's own defaults.")
-                .font(.system(size: typography.caption)).foregroundStyle(.secondary)
+                .font(.system(size: typography.caption)).foregroundStyle(theme.subtext)
         }
     }
 
     private var gitignoreField: some View {
         VStack(alignment: .leading, spacing: 4) {
             Toggle("Ignore generated crew files in .gitignore", isOn: $model.form.ignore)
-            Text(CrewSetupWords.ignoreHelp).font(.system(size: typography.caption)).foregroundStyle(.secondary)
+            Text(CrewSetupWords.ignoreHelp).font(.system(size: typography.caption)).foregroundStyle(theme.subtext)
         }
     }
 
@@ -191,7 +200,7 @@ struct CrewSetupAssistantView: View {
             claudeRow
             if model.usesWorktrees {
                 Label(CrewSetupWords.trustNote, systemImage: "lock.shield")
-                    .font(.system(size: typography.secondary)).foregroundStyle(.secondary)
+                    .font(.system(size: typography.secondary)).foregroundStyle(theme.subtext)
             }
             switch model.preview {
             case .none: EmptyView()
@@ -226,23 +235,23 @@ struct CrewSetupAssistantView: View {
         HStack(alignment: .firstTextBaseline, spacing: 8) {
             if let row = model.claudeRow {
                 Image(systemName: row.isReady ? "checkmark.circle" : "exclamationmark.triangle")
-                    .foregroundStyle(row.isReady ? Color.secondary : theme.warningText).accessibilityHidden(true)
+                    .foregroundStyle(row.isReady ? theme.subtext : theme.warningText).accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 2) {
                     Text(row.title)
                     ForEach(row.problems, id: \.self) {
                         Text($0).font(.system(size: typography.caption)).foregroundStyle(theme.warningText)
                     }
                     ForEach(row.unknowns, id: \.self) {
-                        Text($0).font(.system(size: typography.caption)).foregroundStyle(.secondary)
+                        Text($0).font(.system(size: typography.caption)).foregroundStyle(theme.subtext)
                     }
                     if row.isReady {
                         Text("Found, new enough, signed in, and it lists the options the roles start with.")
-                            .font(.system(size: typography.caption)).foregroundStyle(.secondary)
+                            .font(.system(size: typography.caption)).foregroundStyle(theme.subtext)
                     }
                 }
             } else {
                 ProgressView().controlSize(.small)
-                Text("Checking claude…").foregroundStyle(.secondary)
+                Text("Checking claude…").foregroundStyle(theme.subtext)
             }
             Spacer(minLength: 0)
             Button("Check Again") { Task { await model.checkClaude(refresh: true) } }
@@ -256,14 +265,10 @@ struct CrewSetupAssistantView: View {
         HStack {
             Button("Define Roles Manually…") { defineManually() }
             Spacer()
-            if let failure = model.createFailure {
-                Text(failure).font(.system(size: typography.caption)).foregroundStyle(theme.errorText)
-                    .lineLimit(2).frame(maxWidth: 300, alignment: .trailing).textSelection(.enabled)
-            } else if let blocker = model.blocker {
-                Text(blocker).font(.system(size: typography.caption)).foregroundStyle(.secondary)
-                    .lineLimit(2).frame(maxWidth: 300, alignment: .trailing)
-            }
             if model.creating { ProgressView().controlSize(.small) }
+            if let onClose {
+                Button("Done") { onClose() }.keyboardShortcut(.cancelAction)
+            }
             Button("Create Crew") { create(preview: false) }.disabled(!model.canCreate)
             Button("Create and Preview Start…") { create(preview: true) }
                 .buttonStyle(.borderedProminent).keyboardShortcut(.defaultAction).disabled(!model.canCreate)
@@ -271,6 +276,10 @@ struct CrewSetupAssistantView: View {
         }
         .padding()
         .padding(.trailing, 10)
+        .overlay(alignment: .bottomTrailing) {
+            SheetResizeGrip(tint: theme.subtext, minimumSize: minimumSheetSize)
+                .frame(width: 24, height: 22)
+        }
     }
 
     private func create(preview: Bool) {
@@ -281,5 +290,41 @@ struct CrewSetupAssistantView: View {
                 appeared()
             }
         }
+    }
+}
+
+private struct CrewPresetRow: View {
+    let preset: CrewPreset
+    let selected: Bool
+    let action: () -> Void
+
+    @State private var hovering = false
+    @Environment(\.woolooTheme) private var theme
+    @Environment(\.woolooTypography) private var typography
+
+    var body: some View {
+        Button(action: action) {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Image(systemName: selected ? "largecircle.fill.circle" : "circle")
+                    .foregroundStyle(selected ? theme.accent : theme.subtext)
+                    .accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(preset.title)
+                    Text(preset.summary).font(.system(size: typography.caption)).foregroundStyle(theme.subtext)
+                    Text(preset.roles.map(\.suffix).joined(separator: ", "))
+                        .font(.system(size: typography.caption, design: .monospaced)).dimForeground()
+                }
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, 8)
+            .padding(.vertical, 6)
+            .background(selected ? theme.rowSelected : hovering ? theme.rowHover : Color.clear,
+                        in: RoundedRectangle(cornerRadius: 5))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { hovering = $0 }
+        .accessibilityElement(children: .combine)
+        .accessibilityAddTraits(selected ? [.isButton, .isSelected] : .isButton)
     }
 }

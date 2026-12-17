@@ -357,9 +357,11 @@ private struct DestinationContentView: View {
         .sheet(item: $boardSpace) { space in
             Group {
                 if space.identity == selectedCrew?.identity {
-                    CrewBoardView(space: space, model: crewBoard, shared: true, focus: focusPane)
+                    CrewBoardView(space: space, model: crewBoard, shared: true, focus: focusPane,
+                                  manageCrew: { openCrew($0, nil) })
                 } else {
-                    CrewBoardView(space: space, focus: focusPane)
+                    CrewBoardView(space: space, focus: focusPane,
+                                  manageCrew: { openCrew($0, nil) })
                 }
             }
             .environment(\.woolooTheme, theme)
@@ -816,7 +818,8 @@ private struct DestinationContentView: View {
                                     editing: crewSpace != nil, boardModel: crewBoard, start: crewStart, manage: openCrew, focus: focusPane,
                                     board: { boardSpace = selectedCrew },
                                     agentStates: Dictionary(herdr.session?.agents.map { ($0.paneID, $0.state) } ?? [],
-                                                            uniquingKeysWith: { first, _ in first }))
+                                                            uniquingKeysWith: { first, _ in first }),
+                                    activePaneID: herdr.selectedPaneID)
                         .id(selectedCrew?.identity)
                 } else { agentRows(groups) }
             }
