@@ -14,33 +14,67 @@ The diff model SHALL parse a patch from its bytes and keep, for the file header 
 #### Scenario: Bytes in, bytes out
 - **WHEN** a patch of several files and hunks is parsed
 - **THEN** concatenating each file's header bytes and its hunks' raw bytes gives the patch's bytes, except for lines between files that belong to neither.
-#### Scenario: Not UTF-8
-- **WHEN** a patch contains bytes that are not valid UTF-8
-- **THEN** the model parses it with replacement characters in the text and reports `isLossless == false`.
 
-Checks. CI: `DiffModelTests` (CRLF, BOM, no newline, round trip, lossy flag) and the unchanged `ParsedDiffTests` and `DiffHighlighterTests`. Mac: none.
+Checks. CI: `DiffModelTests` (CRLF, BOM, no newline, round trip) and the unchanged `ParsedDiffTests` and `DiffHighlighterTests`. Mac: none.
+
+### Requirement: Non-UTF-8 is decided per file
+The model SHALL split a patch at each `diff --git` line and judge each file's bytes on their own: a file that is not valid UTF-8 is shown with replacement characters and marked, and the other files of the patch are shown as they are.
+#### Scenario: One Latin-1 file in a commit
+- **WHEN** a patch holds one file whose lines are Latin-1 and another that is UTF-8
+- **THEN** both are shown, the Latin-1 file's header says "Not UTF-8: shown with replacement characters; actions unavailable", the other file has no such note, and `isLossless` is false for the first file and true for the second.
+#### Scenario: A single-file diff
+- **WHEN** the Changes tab opens a changed file whose patch is not valid UTF-8
+- **THEN** its diff is shown with replacement characters and the same note, not an empty diff and not a message in place of it.
+#### Scenario: Through the string path
+- **WHEN** a patch reaches the model as a `String` produced by `WorkspaceFiles`
+- **THEN** a file that was not UTF-8 still carries its mark, which `WorkspaceFiles.patchText` writes as a header line the parser reads and does not show as a diff line.
+#### Scenario: A valid patch
+- **WHEN** every file of a patch is valid UTF-8
+- **THEN** the patch and its text are unchanged and `isLossless` is true.
+
+Checks. CI: `DiffModelTests` (per-file split with two files from `Data`), `WorkspaceFilesDiffTests` (a sandbox repository: a Latin-1 file in the working tree, and a commit of a Latin-1 and a UTF-8 file through `patchText`). Mac: open a Latin-1 file from Changes and from a commit.
+
+### Requirement: The patch format is pinned
+Every repository diff command in `WorkspaceFiles+Diff` SHALL put `-c diff.suppressBlankEmpty=false -c diff.noprefix=false -c diff.mnemonicPrefix=false -c diff.relative=false -c core.quotePath=true` before `diff` or `diff-tree`, and `--no-color --src-prefix=a/ --dst-prefix=b/` and `--unified=3` after it, so that a user's or repository's configuration cannot change the bytes the parser reads. `diff --no-index` of Compare with Disk and the Settings comparison takes the same pins.
+#### Scenario: Hostile config
+- **WHEN** a sandbox repository sets `diff.suppressBlankEmpty=true`, `diff.noprefix=true`, `diff.mnemonicPrefix=true`, `diff.relative=true`, `core.quotePath=false`, `color.ui=always` and `diff.context=9` in its own config, for a file in a subfolder with a blank context line and a non-ASCII name
+- **THEN** the working-tree, staged and unstaged patches and a commit's patch are byte-for-byte those of the same repository without that config.
+#### Scenario: Quoted paths
+- **WHEN** a path has non-ASCII characters, a tab or a quote, so git writes it in C-style quotes with octal escapes
+- **THEN** the parser unquotes it and the file's path is the real one, in the header and in `DiffFileKey`.
+#### Scenario: Over SSH
+- **WHEN** the same diffs run on an SSH machine
+- **THEN** the remote command carries the same pins.
+
+Checks. CI: `WorkspaceFilesDiffTests` (hostile config, unquoting, command text through the fake `ssh`) and `DiffModelTests` for unquoting. Mac: a file with an accented name opened from Changes shows its real name.
 
 ### Requirement: Stable ids and anchors
-Rows SHALL have ids that are the same for the same patch and that survive a refresh in which other parts of the diff change, and a line SHALL be nameable by an anchor that can be found again in a newer diff.
+Rows SHALL have ids that are the same for the same patch in every display mode and that survive a refresh in which other parts of the diff change, and a line SHALL be nameable by an anchor that can be found again in a newer diff.
 #### Scenario: Same patch, same ids
-- **WHEN** the same patch is parsed and built into rows twice
-- **THEN** every row has the same id both times, in any display mode.
+- **WHEN** the same patch is parsed and built into rows twice, in unified and in split
+- **THEN** every row has the same id both times, and a line has the same `DiffLineID` in both modes.
 #### Scenario: A hunk is added above
 - **WHEN** a hunk appears above a hunk of the same file and the lower hunk's text is unchanged
 - **THEN** the lower hunk and its lines keep their ids.
-#### Scenario: Two hunks that begin alike
-- **WHEN** two hunks of a file have the same function context and the same first changed line
-- **THEN** their ids differ, in file order.
+#### Scenario: Identical hunks
+- **WHEN** two hunks of a file have the same function context and the same first changed line, with the same `+` or `-` marker
+- **THEN** their ids differ, in file order, and a test names this case.
+#### Scenario: What is hashed
+- **WHEN** one hunk begins with the removal of `x` and another with the addition of `x`
+- **THEN** their ids differ, because the first changed line is hashed with its `+` or `-` marker.
+#### Scenario: Kinds of row
+- **WHEN** rows are built
+- **THEN** a row id is the file key, the kind of row and, when it has one, a hunk id: file headers, end-of-file gaps and placeholders have none; context lines revealed from a gap are named by the file key and their old and new line numbers; a split row is named by its pair of line ids, a context line paired with itself.
 #### Scenario: An anchor after an edit
 - **WHEN** lines are added above an anchored line and the line's text is unchanged
 - **THEN** the anchor resolves to that line at its new number; with the line removed it resolves to nothing; with the text repeated nearby it resolves to the one whose preceding lines match.
 
-Checks. CI: `DiffRowsTests` and `DiffModelTests`. Mac: none.
+Checks. CI: `DiffRowsTests`, `DiffModelTests`. Mac: none.
 
 ### Requirement: The row builder takes its inputs explicitly
-The rows of a diff SHALL be built from the parsed diff, the display mode and explicit inputs for expansion, options and the hunk-header format, and with the default inputs SHALL be the rows the view shows today.
+The rows of a diff SHALL be built from the parsed diff, the display mode and explicit inputs for expansion, options, the hunk-header format and decorations, and with the default inputs SHALL be the rows the view shows today.
 #### Scenario: Default inputs
-- **WHEN** rows are built with the default `DiffExpansion`, `DiffOptions` and header formatter
+- **WHEN** rows are built with the default `DiffExpansion`, `DiffOptions`, header formatter and decorations
 - **THEN** they match the rows `ParsedDiff.rows(_:expanded:)` returned before, for unified and split, with and without the whole files.
 #### Scenario: Revealing part of a gap
 - **WHEN** the expansion reveals 20 lines from the top of a 50-line gap
@@ -50,15 +84,32 @@ The rows of a diff SHALL be built from the parsed diff, the display mode and exp
 - **THEN** the hunk's row carries that title and the raw header stays on the hunk.
 #### Scenario: Whitespace ignored
 - **WHEN** `DiffOptions.ignoresWhitespace` is true
-- **THEN** `gitArguments` contains `-w` and `allowsHunkActions` is false; with the defaults `gitArguments` is empty and the diff commands are the ones used before.
+- **THEN** `gitArguments` contains `-w` and `allowsHunkActions` is false; with the defaults `gitArguments` is only `--unified=3`.
 
 Checks. CI: `DiffRowsTests`. Mac: the diff snapshots do not change.
+
+### Requirement: Rows carry decorations
+`DiffRowInputs` SHALL include a Foundation-only `DiffRowDecorations`, and the builder SHALL attach to each row the decoration that matches it, so that the table renders them generically and the issues that produce them only supply values.
+#### Scenario: What a decoration holds
+- **WHEN** decorations are given
+- **THEN** a file may be marked viewed, struck out, or carry a banner text; a hunk is staged none, partial or full; a line has a note count and an outdated flag.
+#### Scenario: Matching rows
+- **WHEN** rows are built with decorations for a file, a hunk and a line
+- **THEN** the file header, the hunk header and the line's row carry them, in unified and in split, and rows without a matching entry carry none.
+#### Scenario: The default
+- **WHEN** no decorations are given
+- **THEN** no row carries one and the rows equal those without the input.
+
+Checks. CI: `DiffRowsTests`. Mac: none until #388 draws them.
 
 ### Requirement: Line selection
 A pure selection over built rows SHALL cover lines of one file, extend by range, and report the selected lines and the hunks they touch.
 #### Scenario: Click, shift-click and arrows
 - **WHEN** a line is selected and another is shift-clicked, or the selection is extended by one line with the arrow keys
-- **THEN** every line between them is selected, hunk and file headers and gaps are skipped, and a range across hunks selects the lines of each.
+- **THEN** every line between them in patch order is selected, hunk and file headers and gaps are skipped, and a range across hunks selects the lines of each.
+#### Scenario: Split rows
+- **WHEN** the range runs across split rows
+- **THEN** it covers the lines of both sides between the anchor and the head in patch order, removed and added; a click on the left side of a row picks that row's old-side line and a click on the right side its new-side line; on a side with no line it picks the row's other line; a context line is both.
 #### Scenario: Another file
 - **WHEN** a selection is extended onto a line of another file
 - **THEN** the selection stays where it was.
@@ -68,27 +119,19 @@ A pure selection over built rows SHALL cover lines of one file, extend by range,
 
 Checks. CI: `DiffSelectionTests`. Mac: none until #388 wires the gestures.
 
-### Requirement: A diff that can't be shown says why
-Wooloo SHALL NOT show an empty diff for a file whose patch is not valid UTF-8.
-#### Scenario: A Latin-1 file
-- **WHEN** a changed file's patch contains invalid UTF-8
-- **THEN** its Changes tab shows a message naming the file and saying it isn't UTF-8 text, not "No text diff available", and the same holds for the file in a commit.
-#### Scenario: A valid patch
-- **WHEN** a patch is valid UTF-8
-- **THEN** it is shown unchanged.
-
-Checks. CI: `WorkspaceFilesDiffTests` with a sandbox repository holding a file of Latin-1 bytes (working tree and a commit). Mac: open such a file from Changes.
-
 ### Requirement: Renames from status
-The diff of a change whose status says it was renamed SHALL name both paths.
+The diff of a change whose status says it was renamed SHALL name both paths, and the whole-file sides SHALL follow the scope.
 #### Scenario: A staged rename
 - **WHEN** a file was renamed with `git mv` and opened from Changes
-- **THEN** the diff shows a rename from the old path, with the content changes if there are any, not an addition.
+- **THEN** the All and Staged patches show a rename from the old path, with the content changes if there are any, not an addition.
+#### Scenario: Sides by scope
+- **WHEN** the sides of a renamed file are loaded
+- **THEN** for All and Staged the old side is `HEAD:./<originalPath>`; for Unstaged the old side is the index at the new path and the patch has no rename; the new side is the working tree, or the index for Staged.
 #### Scenario: A move git has not staged
 - **WHEN** a file was moved in the working tree without staging
 - **THEN** the changes show a deletion and an untracked file, as before.
 
-Checks. CI: `WorkspaceFilesDiffTests` with a sandbox repository (rename with and without edits; an unstaged move). Mac: rename a file with `git mv` and open it from Changes.
+Checks. CI: `WorkspaceFilesDiffTests` with a sandbox repository (rename with and without edits, staged and unstaged edits on top, an unstaged move; the sides for each scope). Mac: rename a file with `git mv`, edit it, and open it from Changes in each scope.
 
 ### Requirement: Diff reads take no optional locks
 Every command that reads a diff SHALL run with `GIT_OPTIONAL_LOCKS=0`, locally and on an SSH machine.
@@ -101,22 +144,36 @@ Every command that reads a diff SHALL run with `GIT_OPTIONAL_LOCKS=0`, locally a
 
 Checks. CI: `WorkspaceFilesDiffTests` (local read with `index.lock` present; the command text sent through the fake `ssh`). Mac: none.
 
-### Requirement: Review commands exist and stay out of the way
-The Review menu and the command palette SHALL list the review commands, all unavailable unless a review view has the keyboard, and the commands SHALL have no shortcut yet.
+### Requirement: Every review command is declared
+The Review menu and the command palette SHALL list every command the epic plans, all unavailable until the issue that implements them, and the commands SHALL have no shortcut yet.
+#### Scenario: The list
+- **WHEN** the menu and palette are built
+- **THEN** they hold: Open Review Changes and Review Worktree…; the scopes Unstaged, Staged, All and Branch; next and previous change and file; stage and next, unstage and next, discard; stage, unstage and discard file and stage all viewed; mark viewed and next file; add note, send notes and show notes; expand and collapse context, expand and collapse all files; unified or split, wrap lines and ignore whitespace; open at line; the copy commands (lines, old side, new side, patch); find in review; refresh; Commit….
 #### Scenario: No review view
 - **WHEN** no review view is registered
 - **THEN** every Review menu item is disabled and `reviewActions` is empty.
 #### Scenario: A registered view
 - **WHEN** a view registers a handler and says which commands apply
 - **THEN** those items are enabled, and choosing one runs the handler once; unregistering by a view that is not the current owner changes nothing.
-#### Scenario: The document kind
-- **WHEN** a session lists a document of kind `review`
-- **THEN** it round-trips through the session's encoding, and nothing in the app opens one.
 
-Checks. CI: `ReviewCommandTests` (availability, target ownership, palette entries, kind coding). Mac: the Review menu is in the menu bar with disabled items; no key behaves differently, including in a terminal.
+Checks. CI: `ReviewCommandTests` (the full list, availability, target ownership, palette entries). Mac: the Review menu is in the menu bar with disabled items; no key behaves differently, including in a terminal.
+
+### Requirement: An unknown document kind does not lose the session
+Decoding a saved editor session SHALL skip a document whose kind the build does not know and restore the others.
+#### Scenario: A session saved with `review`
+- **WHEN** a build without the `review` kind reads a session that lists a document of that kind among others
+- **THEN** the others restore, the unknown one is skipped, and the session index is not treated as corrupt and moved aside.
+#### Scenario: The kind itself
+- **WHEN** a document of kind `review` is encoded and decoded
+- **THEN** it round-trips, and nothing in the app opens one yet.
+#### Scenario: A document that is damaged
+- **WHEN** a listed document has a known kind but other fields that do not decode
+- **THEN** the session is still reported as unreadable, as before.
+
+Checks. CI: `WorkspaceSessionPersistenceTests`. Mac: none.
 
 ### Requirement: The model has no UI dependencies
-The diff model, row builder, anchors, selection, actions, options and review command files SHALL import only Foundation.
+The diff model, row builder, anchors, selection, actions, options, decorations and review command files SHALL import only Foundation.
 #### Scenario: Compiled without AppKit
 - **WHEN** those files and their tests are built in a Swift package that has only Foundation
 - **THEN** they compile and the tests pass.
@@ -124,7 +181,7 @@ The diff model, row builder, anchors, selection, actions, options and review com
 Checks. CI: macOS CI builds everything; a scratch check in `swift:6.2` Docker builds the Foundation-only files before the PR is opened. Mac: none.
 
 ### Requirement: No visible change
-The diff views SHALL look and behave as before.
+The diff views SHALL look and behave as before, except that a file that is not UTF-8 shows its note and its diff.
 #### Scenario: Snapshots
 - **WHEN** the `diff-unified`, `diff-split`, `compare-disk-unified`, `compare-disk-split` and `explorer-changes` snapshots are compared
 - **THEN** they match the saved images.
