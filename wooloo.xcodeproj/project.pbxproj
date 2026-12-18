@@ -153,6 +153,7 @@
 		A10000000000000000000026 /* WorkspaceFiles.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000000000000000000027 /* WorkspaceFiles.swift */; };
 		AFE100000000000000000004 /* WorkspaceFiles+Listing.swift in Sources */ = {isa = PBXBuildFile; fileRef = AFE100000000000000000005 /* WorkspaceFiles+Listing.swift */; };
 		AFE100000000000000000002 /* WorkspaceFiles+Git.swift in Sources */ = {isa = PBXBuildFile; fileRef = AFE100000000000000000003 /* WorkspaceFiles+Git.swift */; };
+		C9000000000000390009D000 /* WorkspaceEventFilter.swift in Sources */ = {isa = PBXBuildFile; fileRef = C9000000000000390009C000 /* WorkspaceEventFilter.swift */; };
 		C9000000000000390009B000 /* ReviewReadParsing.swift in Sources */ = {isa = PBXBuildFile; fileRef = C9000000000000390009A000 /* ReviewReadParsing.swift */; };
 		C9000000000000000000D1AE /* DiffRowLabels.swift in Sources */ = {isa = PBXBuildFile; fileRef = C9000000000000000000D12E /* DiffRowLabels.swift */; };
 		C9000000000000000000D1AD /* ReviewNoteSanitizer.swift in Sources */ = {isa = PBXBuildFile; fileRef = C9000000000000000000D12D /* ReviewNoteSanitizer.swift */; };
@@ -287,6 +288,7 @@
 		C30000000000000000000012 /* HerdrConfigDocumentTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C30000000000000000000013 /* HerdrConfigDocumentTests.swift */; };
 		C30000000000000000000014 /* HerdrShortcutsTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C30000000000000000000015 /* HerdrShortcutsTests.swift */; };
 		C30000000000000000000016 /* ParsedDiffTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C30000000000000000000017 /* ParsedDiffTests.swift */; };
+		C9000000000000390009F000 /* WorkspaceEventFilterTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C9000000000000390009E000 /* WorkspaceEventFilterTests.swift */; };
 		C90000000000003900062000 /* ReviewReadParsingTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C90000000000003900061000 /* ReviewReadParsingTests.swift */; };
 		C90000000000003900052000 /* WorkspaceFilesReviewTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C90000000000003900051000 /* WorkspaceFilesReviewTests.swift */; };
 		C90000000000003900042000 /* ReviewUpdatesTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C90000000000003900041000 /* ReviewUpdatesTests.swift */; };
@@ -555,6 +557,7 @@
 		A10000000000000000000027 /* WorkspaceFiles.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WorkspaceFiles.swift; sourceTree = "<group>"; };
 		AFE100000000000000000005 /* WorkspaceFiles+Listing.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "WorkspaceFiles+Listing.swift"; sourceTree = "<group>"; };
 		AFE100000000000000000003 /* WorkspaceFiles+Git.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "WorkspaceFiles+Git.swift"; sourceTree = "<group>"; };
+		C9000000000000390009C000 /* WorkspaceEventFilter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WorkspaceEventFilter.swift; sourceTree = "<group>"; };
 		C9000000000000390009A000 /* ReviewReadParsing.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReviewReadParsing.swift; sourceTree = "<group>"; };
 		C9000000000000000000D12E /* DiffRowLabels.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DiffRowLabels.swift; sourceTree = "<group>"; };
 		C9000000000000000000D12D /* ReviewNoteSanitizer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReviewNoteSanitizer.swift; sourceTree = "<group>"; };
@@ -686,6 +689,7 @@
 		C30000000000000000000013 /* HerdrConfigDocumentTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HerdrConfigDocumentTests.swift; sourceTree = "<group>"; };
 		C30000000000000000000015 /* HerdrShortcutsTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HerdrShortcutsTests.swift; sourceTree = "<group>"; };
 		C30000000000000000000017 /* ParsedDiffTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ParsedDiffTests.swift; sourceTree = "<group>"; };
+		C9000000000000390009E000 /* WorkspaceEventFilterTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WorkspaceEventFilterTests.swift; sourceTree = "<group>"; };
 		C90000000000003900061000 /* ReviewReadParsingTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReviewReadParsingTests.swift; sourceTree = "<group>"; };
 		C90000000000003900051000 /* WorkspaceFilesReviewTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WorkspaceFilesReviewTests.swift; sourceTree = "<group>"; };
 		C90000000000003900041000 /* ReviewUpdatesTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReviewUpdatesTests.swift; sourceTree = "<group>"; };
@@ -882,6 +886,7 @@
 				A10000000000000000000027 /* WorkspaceFiles.swift */,
 				AFE100000000000000000005 /* WorkspaceFiles+Listing.swift */,
 				AFE100000000000000000003 /* WorkspaceFiles+Git.swift */,
+				C9000000000000390009C000 /* WorkspaceEventFilter.swift */,
 				C9000000000000390009A000 /* ReviewReadParsing.swift */,
 				C9000000000000000000D12E /* DiffRowLabels.swift */,
 				C9000000000000000000D12D /* ReviewNoteSanitizer.swift */,
@@ -1026,6 +1031,7 @@
 				C30000000000000000000013 /* HerdrConfigDocumentTests.swift */,
 				C30000000000000000000015 /* HerdrShortcutsTests.swift */,
 				C30000000000000000000017 /* ParsedDiffTests.swift */,
+				C9000000000000390009E000 /* WorkspaceEventFilterTests.swift */,
 				C90000000000003900061000 /* ReviewReadParsingTests.swift */,
 				C90000000000003900051000 /* WorkspaceFilesReviewTests.swift */,
 				C90000000000003900041000 /* ReviewUpdatesTests.swift */,
@@ -1434,6 +1440,7 @@
 				A10000000000000000000026 /* WorkspaceFiles.swift in Sources */,
 				AFE100000000000000000004 /* WorkspaceFiles+Listing.swift in Sources */,
 				AFE100000000000000000002 /* WorkspaceFiles+Git.swift in Sources */,
+				C9000000000000390009D000 /* WorkspaceEventFilter.swift in Sources */,
 				C9000000000000390009B000 /* ReviewReadParsing.swift in Sources */,
 				C9000000000000000000D1AE /* DiffRowLabels.swift in Sources */,
 				C9000000000000000000D1AD /* ReviewNoteSanitizer.swift in Sources */,
@@ -1566,6 +1573,7 @@
 				C30000000000000000000012 /* HerdrConfigDocumentTests.swift in Sources */,
 				C30000000000000000000014 /* HerdrShortcutsTests.swift in Sources */,
 				C30000000000000000000016 /* ParsedDiffTests.swift in Sources */,
+				C9000000000000390009F000 /* WorkspaceEventFilterTests.swift in Sources */,
 				C90000000000003900062000 /* ReviewReadParsingTests.swift in Sources */,
 				C90000000000003900052000 /* WorkspaceFilesReviewTests.swift in Sources */,
 				C90000000000003900042000 /* ReviewUpdatesTests.swift in Sources */,
