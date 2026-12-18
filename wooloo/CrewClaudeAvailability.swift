@@ -399,8 +399,10 @@ enum CrewClaudeAvailability {
                 "/bin/sh", ["-c", #"cd / || exit 1; exec "$0" "$@" 2>/dev/null"#, executable] + arguments,
                 environment: environment, limit: limit, timeout: timeout, label: "claude-check")
             return .output(String(decoding: data, as: UTF8.self))
+        } catch WorkspaceFileError.outputTooLarge {
+            return .unavailable
         } catch WorkspaceFileError.message(let output) {
-            return output == "Command failed" || output == "Output is too large" ? .unavailable : .failed(output)
+            return output == "Command failed" ? .unavailable : .failed(output)
         } catch {
             return .unavailable
         }

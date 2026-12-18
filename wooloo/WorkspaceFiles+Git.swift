@@ -1092,7 +1092,7 @@ extension WorkspaceFiles {
         func outcome(_ index: Int, limit: Int) -> Result<Data, Error> {
             guard index < parsed.count else { return .failure(incomplete) }
             let section = parsed[index]
-            if section.output.count > limit { return .failure(WorkspaceFileError.message("Output is too large")) }
+            if section.output.count > limit { return .failure(WorkspaceFileError.outputTooLarge) }
             if section.status != 0 {
                 return .failure(WorkspaceFileError.message(failureMessage(errors: section.errors, output: section.output)))
             }

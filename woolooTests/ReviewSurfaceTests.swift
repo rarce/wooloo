@@ -30,6 +30,18 @@ final class ReviewSurfaceTests: XCTestCase {
         XCTAssertTrue(condition(), description)
     }
 
+    /// The over-limit read is the typed outcome, so the file is a placeholder from the case and not from its message.
+    func testAPatchOverTheReadLimitMarksTheFileTooLarge() async throws {
+        try sandbox.write(["a.txt": String(repeating: "0123456789abcdef\n", count: 130_000)], in: "repo")
+        let session = session()
+        session.open()
+        await waitUntil("listing") { !session.isLoading && !session.state.files.isEmpty }
+        session.visibleFilesChanged(Set(session.diff.files.map(\.key)))
+        await waitUntil("marked") { session.state.entry("a.txt")?.kind == .tooLarge }
+        XCTAssertEqual(session.state.load("a.txt"), .loaded, "it is a placeholder, not a failed read")
+        session.close()
+    }
+
     func testASessionOpensOnTheFirstScopeWithChangesAndListsThem() async {
         let session = session()
         session.open()
