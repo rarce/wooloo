@@ -170,6 +170,8 @@
 		C9000000000000000000D1A1 /* ReviewUndo.swift in Sources */ = {isa = PBXBuildFile; fileRef = C9000000000000000000D121 /* ReviewUndo.swift */; };
 		C9000000000000000000D1A0 /* ReviewActions.swift in Sources */ = {isa = PBXBuildFile; fileRef = C9000000000000000000D120 /* ReviewActions.swift */; };
 		C9000000000000000000E508 /* ReviewActionRunner.swift in Sources */ = {isa = PBXBuildFile; fileRef = C9000000000000000000E507 /* ReviewActionRunner.swift */; };
+		C9000000000000000000E50A /* DiffActionBar.swift in Sources */ = {isa = PBXBuildFile; fileRef = C9000000000000000000E509 /* DiffActionBar.swift */; };
+		C9000000000000000000E50C /* ReviewSession+Actions.swift in Sources */ = {isa = PBXBuildFile; fileRef = C9000000000000000000E50B /* ReviewSession+Actions.swift */; };
 		C9000000000000000000D19F /* ReviewFileList.swift in Sources */ = {isa = PBXBuildFile; fileRef = C9000000000000000000D11F /* ReviewFileList.swift */; };
 		C9000000000000000000D19E /* ReviewSurfaceView.swift in Sources */ = {isa = PBXBuildFile; fileRef = C9000000000000000000D11E /* ReviewSurfaceView.swift */; };
 		C9000000000000000000D19D /* WorkspaceFiles+Review.swift in Sources */ = {isa = PBXBuildFile; fileRef = C9000000000000000000D11D /* WorkspaceFiles+Review.swift */; };
@@ -582,6 +584,8 @@
 		C9000000000000000000D121 /* ReviewUndo.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReviewUndo.swift; sourceTree = "<group>"; };
 		C9000000000000000000D120 /* ReviewActions.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReviewActions.swift; sourceTree = "<group>"; };
 		C9000000000000000000E507 /* ReviewActionRunner.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReviewActionRunner.swift; sourceTree = "<group>"; };
+		C9000000000000000000E509 /* DiffActionBar.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DiffActionBar.swift; sourceTree = "<group>"; };
+		C9000000000000000000E50B /* ReviewSession+Actions.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReviewSession+Actions.swift; sourceTree = "<group>"; };
 		C9000000000000000000D11F /* ReviewFileList.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReviewFileList.swift; sourceTree = "<group>"; };
 		C9000000000000000000D11E /* ReviewSurfaceView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReviewSurfaceView.swift; sourceTree = "<group>"; };
 		C9000000000000000000D11D /* WorkspaceFiles+Review.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "WorkspaceFiles+Review.swift"; sourceTree = "<group>"; };
@@ -919,6 +923,8 @@
 				C9000000000000000000D121 /* ReviewUndo.swift */,
 				C9000000000000000000D120 /* ReviewActions.swift */,
 				C9000000000000000000E507 /* ReviewActionRunner.swift */,
+				C9000000000000000000E509 /* DiffActionBar.swift */,
+				C9000000000000000000E50B /* ReviewSession+Actions.swift */,
 				C9000000000000000000D11F /* ReviewFileList.swift */,
 				C9000000000000000000D11E /* ReviewSurfaceView.swift */,
 				C9000000000000000000D11D /* WorkspaceFiles+Review.swift */,
@@ -1481,6 +1487,8 @@
 				C9000000000000000000D1A1 /* ReviewUndo.swift in Sources */,
 				C9000000000000000000D1A0 /* ReviewActions.swift in Sources */,
 				C9000000000000000000E508 /* ReviewActionRunner.swift in Sources */,
+				C9000000000000000000E50A /* DiffActionBar.swift in Sources */,
+				C9000000000000000000E50C /* ReviewSession+Actions.swift in Sources */,
 				C9000000000000000000D19F /* ReviewFileList.swift in Sources */,
 				C9000000000000000000D19E /* ReviewSurfaceView.swift in Sources */,
 				C9000000000000000000D19D /* WorkspaceFiles+Review.swift in Sources */,

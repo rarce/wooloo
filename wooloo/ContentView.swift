@@ -1117,6 +1117,7 @@ private struct DestinationContentView: View {
         return ReviewTab(session: window.reviews.session(for: document.location, spaceRoot: space?.isLocal == true ? space?.root : nil),
                          space: space, panes: commands.reviewPanes,
                          focused: focused, commandTarget: window.review,
+                         unsavedPaths: Set(documentStore.documents.filter { $0.isDirty && $0.location.identity == document.location.identity }.map(\.path)),
                          onOpenWorktree: { commands.openReview(root: $0) },
                          onOpenFile: { commands.openReviewFile($0, in: document.location) })
             .id(document.id)

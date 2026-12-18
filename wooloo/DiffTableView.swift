@@ -92,6 +92,8 @@ final class DiffTableController {
     func nextFile() { table?.jump(toKind: .fileHeader, forward: true) }
     func previousFile() { table?.jump(toKind: .fileHeader, forward: false) }
     func rowFrame(of id: DiffRowID) -> CGRect? { table?.rowFrame(of: id) }
+    /// Gives the keyboard back to the table, after a button acted.
+    func focus() { table?.focusTable() }
     var topRowAnchor: DiffTopRowAnchor? { table?.captureAnchor() }
     func restore(_ anchor: DiffTopRowAnchor) { table?.restore(anchor) }
 }
@@ -110,7 +112,15 @@ final class DiffTableView: NSScrollView, NSTableViewDataSource, NSTableViewDeleg
     var onToggleFile: (DiffFileKey) -> Void = { _ in }
     var onReveal: (DiffGap) -> Void = { _ in }
     var onVisibleFiles: (Set<DiffFileKey>) -> Void = { _ in }
+    /// What acts on the diff (stage, unstage, discard): asked for each header's buttons and the context menu.
+    /// The owner bumps its inputs revision when availability changes, so the rows are configured again.
+    var actions: any DiffActions = NoDiffActions()
+    var onAction: (DiffAction, DiffTarget) -> Void = { _, _ in }
+    /// The undo manager the Edit menu reaches while the table has focus (the review's own).
+    var reviewUndoManager: UndoManager?
     var effects = DiffTableEffects()
+
+    func focusTable() { window?.makeFirstResponder(table) }
     /// Runs a pass over all the rows' heights off the main thread. Tests replace it to hold a pass back.
     var passExecutor: (@escaping @Sendable () -> Void) -> Void = { work in DispatchQueue.global(qos: .userInitiated).async(execute: work) }
 
@@ -648,6 +658,23 @@ final class DiffTableView: NSScrollView, NSTableViewDataSource, NSTableViewDeleg
         }
     }
 
+    /// The buttons a target gets: the actions the view does not offer at all (no reason) are left out; the others
+    /// are shown, off with their reason when they cannot run.
+    private func actionItems(for target: DiffTarget, subject: String) -> [DiffActionBar.Item] {
+        [DiffAction.stage, .unstage, .discard].compactMap { action in
+            switch actions.availability(of: action, for: target) {
+            case .available: DiffActionBar.Item(action: action, enabled: true, reason: nil, subject: subject)
+            case .unavailable(let reason?): DiffActionBar.Item(action: action, enabled: false, reason: reason, subject: subject)
+            case .unavailable(nil): nil
+            }
+        }
+    }
+
+    @objc private func runMenuAction(_ sender: NSMenuItem) {
+        guard let action = DiffAction(rawValue: sender.representedObject as? String ?? "") else { return }
+        onAction(action, .lines(selection.selectedLines(in: lineIndex)))
+    }
+
     /// A right-click on a line outside the selection selects that line first.
     func menu(at point: CGPoint) -> NSMenu? {
         guard let hit = lineID(at: point), let line = hit.line else { return nil }
@@ -672,6 +699,26 @@ final class DiffTableView: NSScrollView, NSTableViewDataSource, NSTableViewDeleg
                 item.toolTip = reason
             }
             menu.addItem(item)
+        }
+        let target = DiffTarget.lines(lines)
+        var acting: [NSMenuItem] = []
+        for action in [DiffAction.stage, .unstage, .discard] {
+            let title = lines.count == 1 ? "\(DiffActionBar.title(action)) Line" : "\(DiffActionBar.title(action)) Lines"
+            let item = NSMenuItem(title: title, action: #selector(runMenuAction(_:)), keyEquivalent: "")
+            item.target = self
+            item.representedObject = action.rawValue
+            switch actions.availability(of: action, for: target) {
+            case .available: item.isEnabled = true
+            case .unavailable(let reason?):
+                item.isEnabled = false
+                item.toolTip = reason
+            case .unavailable(nil): continue
+            }
+            acting.append(item)
+        }
+        if !acting.isEmpty {
+            menu.addItem(.separator())
+            acting.forEach(menu.addItem)
         }
         return menu
     }
@@ -745,12 +792,22 @@ final class DiffTableView: NSScrollView, NSTableViewDataSource, NSTableViewDeleg
             view.configure(file: file, path: content.pathOverride ?? file.path, showsStatus: content.showsFileStatus,
                            collapsed: content.collapsedFiles.contains(key), typography: content.typography, palette: palette,
                            decoration: decoration)
+            let target = DiffTarget.file(key)
+            view.configureActions(actionItems(for: target, subject: "file \(file.path)"), font: NSFont.systemFont(ofSize: content.typography.secondary),
+                                  palette: palette) { [weak self] action in self?.onAction(action, target) }
             return view
         case .hunk(let title):
             let view = reuse("hunk") { DiffHunkHeaderView(frame: .zero) }
             var staged = DiffStagedState.none
             if case .hunk(let value)? = item.decoration { staged = value.staged }
             view.configure(title: title, font: fonts.regular, palette: palette, staged: staged)
+            if let hunk = item.id.hunk {
+                let target = DiffTarget.hunk(hunk)
+                view.configureActions(actionItems(for: target, subject: "hunk \(title)"), font: NSFont.systemFont(ofSize: content.typography.secondary),
+                                      palette: palette) { [weak self] action in self?.onAction(action, target) }
+            } else {
+                view.configureActions([], font: fonts.regular, palette: palette) { _ in }
+            }
             return view
         case .gap(let gap, let count):
             let view = reuse("gap") { DiffGapView(frame: .zero) }
@@ -783,6 +840,7 @@ final class DiffNSTable: NSTableView {
 
     override var acceptsFirstResponder: Bool { true }
     override var isFlipped: Bool { true }
+    override var undoManager: UndoManager? { owner?.reviewUndoManager ?? super.undoManager }
 
     override func mouseDown(with event: NSEvent) {
         window?.makeFirstResponder(self)

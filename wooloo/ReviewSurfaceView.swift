@@ -34,6 +34,19 @@ final class ReviewSession: ObservableObject {
     let options = DiffOptions()
 
     let controller = DiffTableController()
+    // The actions (issue #392); see ReviewSession+Actions.swift.
+    /// An action is running: every action is unavailable meanwhile.
+    @Published var isActing = false { didSet { if isActing != oldValue { actionsChanged() } } }
+    /// The last refusal or result worth saying, shown under the header until the next action.
+    @Published var actionMessage: String?
+    @Published var discardPrompt: ReviewDiscardPrompt?
+    /// The review's own undo stack, answered to the Edit menu while the table has focus.
+    let undoManager = ReviewUndoManager()
+    /// Editor tabs with unsaved changes in this worktree (a discard of those files is refused).
+    var unsavedPaths: Set<String> = []
+    /// Files an action wrote, so the window can reload clean editor tabs of them.
+    var didChangeFiles: ([String]) -> Void = { _ in }
+    var actionsCache: (key: ReviewActionsKey, actions: ReviewActions)?
     private var patches: [String: String] = [:]
     private var stagedPatches: [String: String] = [:]
     private var composedText = ""
@@ -72,7 +85,11 @@ final class ReviewSession: ObservableObject {
         viewed = viewedFile.load()
         live.onChange = { [weak self] paths in self?.submit(Request(paths: paths)) }
         live.onPoll = { [weak self] in await self?.pollOnce() ?? false }
+        configureUndo()
     }
+
+    /// Something the table's buttons depend on changed: the rows are configured again.
+    func actionsChanged() { inputsRevision &+= 1 }
 
     var root: String { location.root }
     var summary: (viewed: Int, total: Int) { state.viewedSummary(viewed, root: root) }
@@ -459,6 +476,8 @@ struct ReviewSurfaceView: View {
     var onOpenFile: (String) -> Void = { _ in }
     var isFocused = true
     var commandTarget: ReviewCommandTarget?
+    /// Paths of this worktree with an editor tab that has unsaved changes.
+    var unsavedPaths: Set<String> = []
     @AppStorage(DiffDisplayMode.storageKey) private var mode = DiffDisplayMode.unified
     @AppStorage(EditorLineWrapping.storageKey) private var wraps = false
     @State private var commandToken = UUID()
@@ -470,6 +489,12 @@ struct ReviewSurfaceView: View {
         VStack(spacing: 0) {
             header
             Divider()
+            if let message = session.actionMessage {
+                Text(message).font(.system(size: typography.secondary)).foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 10).padding(.vertical, 4)
+                    .accessibilityIdentifier("review-action-message")
+                Divider()
+            }
             HStack(spacing: 0) {
                 ReviewFileList(session: session, onOpenFile: onOpenFile).frame(width: 240)
                 Divider()
@@ -490,6 +515,16 @@ struct ReviewSurfaceView: View {
         .onChange(of: controlActive) { _, state in session.live.windowIsActive = state != .inactive }
         .onChange(of: session.state) { _, _ in register() }
         .accessibilityIdentifier("review-surface")
+        .onAppear { session.setUnsavedPaths(unsavedPaths) }
+        .onChange(of: unsavedPaths) { _, paths in session.setUnsavedPaths(paths) }
+        .confirmationDialog(session.discardPrompt?.plan.title ?? "", isPresented: Binding(
+            get: { session.discardPrompt != nil }, set: { if !$0 { session.discardPrompt = nil } }), titleVisibility: .visible,
+                            presenting: session.discardPrompt) { prompt in
+            Button("Discard", role: .destructive) { prompt.run() }
+            Button("Cancel", role: .cancel) {}
+        } message: { prompt in
+            Text(prompt.plan.detail)
+        }
     }
 
     private var header: some View {
@@ -540,7 +575,9 @@ struct ReviewSurfaceView: View {
                           inputsRevision: session.inputsRevision, diffRevision: session.diffRevision,
                           controller: session.controller, sideProvider: session.sideProvider,
                           onVisibleFiles: { session.visibleFilesChanged($0) },
-                          onCollapsedFiles: { session.setCollapsed($0) })
+                          onCollapsedFiles: { session.setCollapsed($0) },
+                          actions: session.actions, onAction: { session.perform($0, on: $1) },
+                          reviewUndoManager: session.undoManager)
         }
     }
 
@@ -561,6 +598,7 @@ struct ReviewSurfaceView: View {
         switch command {
         case .scopeUnstaged, .scopeStaged, .scopeAll, .scopeBranch, .refresh, .toggleSplit, .toggleWrap: true
         case .nextFile, .previousFile, .nextChange, .previousChange, .markViewedAndNextFile: !session.state.files.isEmpty
+        case .stageAllViewed: session.canStageAllViewed
         default: false
         }
     }
@@ -581,6 +619,7 @@ struct ReviewSurfaceView: View {
             case .nextChange: session.controller.nextHunk()
             case .previousChange: session.controller.previousHunk()
             case .markViewedAndNextFile: session.markViewedAndGoToNext(from: session.selectedPath)
+            case .stageAllViewed: session.stageAllViewed()
             default: break
             }
         }
@@ -594,13 +633,14 @@ struct ReviewTab: View {
     let panes: [ReviewWorktrees.Pane]
     var focused = true
     var commandTarget: ReviewCommandTarget?
+    var unsavedPaths: Set<String> = []
     var onOpenWorktree: (String) -> Void = { _ in }
     var onOpenFile: (String) -> Void = { _ in }
     @State private var worktrees: [ReviewWorktreeEntry] = []
 
     var body: some View {
         ReviewSurfaceView(session: session, worktrees: worktrees, onSwitchWorktree: onOpenWorktree, onOpenFile: onOpenFile,
-                          isFocused: focused, commandTarget: commandTarget)
+                          isFocused: focused, commandTarget: commandTarget, unsavedPaths: unsavedPaths)
             .task(id: space?.identity) {
                 guard let space else { return }
                 worktrees = await ContentCommands.reviewWorktreeEntries(at: space, panes: panes, focusedDirectory: nil).entries
