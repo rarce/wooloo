@@ -1,43 +1,58 @@
 ## 1. Preparation (after #389 and #390 are in the epic)
 
-- [ ] 1.1 Merge `epic/diff-review`; read #389's API and #390's session. List which internals the core offers for the restore primitives (lock, script pieces, atomic write); ask the lead before changing anything in #389's file. Check the `git-hunk-staging` spec for requirement-name collisions with the ADDED ones.
-- [ ] 1.1b `WorkspaceFiles+GitRestore.swift` (new file, added to the project, ids with the `C9` prefix): restore index entry under `index.lock` as in design 3b, and write bytes under the hash guard.
-- [ ] 1.2 Name the seam `ReviewStaging` (protocol over the core's functions) so the model tests use a fake.
+- [ ] 1.1 Merge `epic/diff-review`. Read #389's `WorkspaceFiles+GitStaging.swift`, #390's session and patch read. Check `openspec/specs/change-review/spec.md` for requirement-name collisions with the ADDED ones.
+- [ ] 1.2 In #389's file, access level or extraction only (confirm with the lead before anything else): `writeIndex` and the discard write pieces `internal` or one shared lock function; `stagingBase`'s script text as an `internal` helper for the plan read. Its tests stay green and unchanged.
+- [ ] 1.3 Name the seam `ReviewStaging` (protocol over the core, the plan read, the file-level operations and the restores) so model tests use a fake.
+- [ ] 1.4 Add `WorkspaceFiles+GitRestore.swift`, `ReviewActions.swift` (existing reservation) and `ReviewUndo.swift` (existing reservation) to the project where not yet listed (`C9` ids; new files only).
 
-## 2. Model (Foundation, tested on Linux)
+## 2. Core additions (`WorkspaceFiles+GitRestore.swift`)
 
-- [ ] 2.1 `ReviewActions.availability`: the scope table, the file refusals with the core's reasons, dirty tab, busy.
-- [ ] 2.2 Selection to core calls: hunk id and line ids to raw hunks, split per file; version token from the listing.
-- [ ] 2.3 `ReviewUndo`: entry kinds (index, worktree, trash), guarded undo and redo, 50 levels, 1 MB and 4 MB caps, refusal messages.
-- [ ] 2.4 Confirmation decision as a pure function (`ReviewDiscardPlan`: what is asked, with which wording, undoable or not).
-- [ ] 2.5 Stage all viewed: selection of files, one action, one entry.
-- [ ] 2.6 `ReviewViewedFile.load()` starts with `dispatchPrecondition(condition: .notOnQueue(<the writes queue>))` (m11 of #390, kept out of that PR to save a CI round).
+- [ ] 2.1 Plan read: `stagingBase` script plus raw hash, size, mode, raw bytes within the cap, symlink target, HEAD entries (and old path's), in one round trip.
+- [ ] 2.2 Stage a file with `git add` semantics on the locked copy, checked staged entry against the prediction; binary, new, untracked, deleted, mode-only, symlink, intent-to-add replaced; refusals (unmerged, gitlink, special file); failing filter leaves the index untouched.
+- [ ] 2.3 Unstage a file: restore the HEAD entry or remove it (new file, unborn HEAD); a rename is both paths in one lock, all or nothing.
+- [ ] 2.4 Discard a tracked file through smudge: deleted file recreated, staged-added (`A.`, `AM`) restored to its index content, symlink recreated; refusals (unmerged, gitlink, read-only, index changed).
+- [ ] 2.5 Discard of an untracked file (Trash) and of an intent-to-add file (entry removed under the lock, then Trash; entry put back when the Trash move fails).
+- [ ] 2.6 `ReviewViewedFile.load()` starts with `dispatchPrecondition(condition: .notOnQueue(<the writes queue>))` (m11 of #390).
+- [ ] 2.7 Restore index entry: write only if the current entry equals X; absent, entry, and intent-to-add (`git add -N` on the locked copy); multi-path, all or nothing; the shared lock.
+- [ ] 2.8 Restore bytes: raw, no filters, atomic, the target's mode or the entry's when absent, only if the raw hash equals X; redo re-checks "before".
 
-## 3. Interface
+## 3. Model (Foundation, tested on Linux where Git-free)
 
-- [ ] 3.1 Hunk header buttons and context menu items from `availability`; dimmed with a tooltip when there is a reason.
-- [ ] 3.2 Line selection actions (stage/unstage/discard selected lines) and their keyboard equivalents handed to #391.
-- [ ] 3.3 `undoManager` on the review's first responder; Edit menu Undo/Redo titles ("Undo Stage Hunk"); transient message for a refused undo.
-- [ ] 3.4 Discard confirmation sheet; Trash for a whole untracked or new file; clean tab reload.
-- [ ] 3.5 "Stage all viewed" in the toolbar and the palette (`ContentCommands`, `WoolooCommandAvailability`, `WoolooApp` menu).
-- [ ] 3.6 Accessibility labels and VoiceOver actions for the buttons ("Stage hunk 2 of 5").
+- [ ] 3.1 `ReviewActions.availability`: the scope table, file refusals with the core's reasons, dirty tab for discard only, busy, stale.
+- [ ] 3.2 `LineSelection` from the patch on screen; hunk and line ids to chosen lines; one core call per file; `patchWasCut`.
+- [ ] 3.3 `ReviewDiscardPlan`: ask or not, wording, undoable or not, decided from the plan read's size before writing.
+- [ ] 3.4 `ReviewUndo`: entry kinds (index, work-tree content, Trash, Trash plus i-t-a), guarded undo and redo, 50 levels, caps counting both byte strings, refusal messages, registration on the main actor in one undo group.
+- [ ] 3.5 Stage all viewed: file order, stop at the first refusal, one entry for the files done, "Staged 3 of 5: <file> changed".
 
-## 4. Tests (CI, macOS)
+## 4. Interface
 
-- [ ] 4.1 Availability matrix: every scope × action × target kind, including refusals and busy.
-- [ ] 4.2 Undo/redo of stage, unstage, discard and trash against a fake core; refusal when the file changed; entry dropped after a refusal; caps; entries survive a refresh.
-- [ ] 4.3 Dirty tab refuses a discard; clean tab reloads.
-- [ ] 4.4 Confirmation: hunk and line selection do not ask; file and several files do; over the cap asks and registers no entry.
-- [ ] 4.5 With a `WorkspaceGitSandbox` repository: stage a hunk and `git diff --cached` equals the selection; discard a hunk and the file equals the expected bytes; undo returns it.
-- [ ] 4.6 Stage all viewed stages only viewed files and is one undo.
+- [ ] 4.1 Hunk header buttons and context menu items from `availability`; dimmed with a tooltip when there is a reason; buttons never first responder; focus returns to the table after an action.
+- [ ] 4.2 Line selection actions and their keyboard equivalents handed to #391.
+- [ ] 4.3 `undoManager` on the table; `windowWillReturnUndoManager` fallback; Edit menu titles ("Undo Stage Hunk"); transient message for a refused undo.
+- [ ] 4.4 Discard confirmation sheet; Trash for untracked and i-t-a files; clean tab reload with its guard.
+- [ ] 4.5 "Stage all viewed" in the toolbar and the palette (`ContentCommands`, `WoolooCommandAvailability`, `WoolooApp` menu).
+- [ ] 4.6 Accessibility labels and VoiceOver actions ("Stage hunk 2 of 5").
 
-## 5. Mac checks (stay unticked, collected in #397)
+## 5. Tests (CI, macOS)
 
-- [ ] 5.1 Stage, unstage and discard by hunk and by line, with undo and redo, in a real repository, local and over SSH.
-- [ ] 5.2 ⌘Z in the review undoes the review's action only; in the editor and the explorer it does not.
-- [ ] 5.3 A refused undo after the agent edits the file shows the message and leaves the file as the agent wrote it.
-- [ ] 5.4 A 2 MB file discard asks and cannot be undone; a whole untracked file goes to the Trash and comes back.
+- [ ] 5.1 A review patch's `index` line has 40-character ids (`--full-index` through `ReviewPatchRead`/`pinnedDiff`); the token is `stagingBase` at action time, never the viewed-key hashes.
+- [ ] 5.2 Availability matrix: every scope × action × target kind, including untracked (file-level only), refusals, busy, stale, dirty tab (stage allowed, discard refused).
+- [ ] 5.3 Sandbox, file-level: stage binary, new, untracked, deleted, mode-only, symlink, executable, filtered (`* text eol=crlf`, a clean filter that fails), intent-to-add; unstage including a rename and an unborn HEAD; discard tracked (deleted, staged-added, symlink), untracked, intent-to-add; `index.lock` held, `index.lock` gone after a failure and after SIGPIPE, race refused.
+- [ ] 5.4 Sandbox, restore: index entry restore for each state including i-t-a (after "stage a hunk of an i-t-a file, undo": `git diff` shows a new file and `git diff --cached` shows nothing); restore refused when the entry changed; bytes restore with no filters, target absent takes the entry's mode, refused when the raw hash differs; redo guard.
+- [ ] 5.5 Undo/redo against a fake core: refusal drops the entry; entries survive a refresh; caps (a 1 MB file costs 2 MB); one action is one ⌘Z, also for several files.
+- [ ] 5.6 i-t-a discard and its single undo: the file comes back from the Trash and the i-t-a entry is restored; refused whole when the path is occupied or an entry exists.
+- [ ] 5.7 Confirmation: hunk and line selection do not ask; file and several files do; over the cap asks and registers no entry; decided before any write.
+- [ ] 5.8 Tabs: dirty tab refuses a discard and allows a stage; clean tab reloads, guarded.
+- [ ] 5.9 Stage all viewed stages only viewed files; stops at the first refusal with one entry for those done; undo restores exactly those.
 
-## 6. Close
+## 6. Mac checks (stay unticked, collected in #397)
 
-- [ ] 6.1 Archive the change and merge the delta into `openspec/specs/git-hunk-staging/spec.md`.
+- [ ] 6.1 Stage, unstage and discard by hunk, line and file, with undo and redo, in a real repository, local and over SSH.
+- [ ] 6.2 ⌘Z in the review undoes the review's action only; in the editor and the explorer it does not.
+- [ ] 6.2b Click a header button, then ⌘Z: the review's action is undone.
+- [ ] 6.3 A refused undo after the agent edits the file shows the message and leaves the agent's version.
+- [ ] 6.4 A 2 MB file discard asks and cannot be undone; an untracked file goes to the Trash and comes back; an i-t-a file's discard and undo restore both.
+
+## 7. Close
+
+- [ ] 7.1 Archive the change and merge the delta into `openspec/specs/change-review/spec.md`.

@@ -1,6 +1,6 @@
 ## Context
 
-The table already draws hunks and selects lines (#388) and asks a `DiffActions` what is available (#386). The review surface (#390) knows the scope, the viewed marks and the diff the person sees. The staging core (#389) takes a selection and a version token and either does the work or refuses with a reason. This change connects them and decides the behaviour that is not in Git: undo, confirmation, tabs. Epic decisions: D4, D6, D8.
+The table draws hunks and selects lines (#388) and asks a `DiffActions` what is available (#386). The review surface (#390) knows the scope, the viewed marks and the patches on screen. The staging core (#389) acts on **lines and hunks of a text file**: `stagingBase(for:)` reads the index entry, its content, the clean work-tree hash and the facts that refuse line actions in one round trip; `stage`, `unstage` and `discard` take a `LineSelection` (the file's parsed patch, the chosen line ids, `patchWasCut`) and that base, and throw `.changed` when the patch's `index` line or the work tree no longer matches. This change connects them and adds what is missing: whole-file operations, restore for undo, and the behaviour that is not Git's (undo, confirmation, tabs). Epic decisions: D4, D6, D8.
 
 ## Decisions
 
@@ -12,72 +12,102 @@ The table already draws hunks and selects lines (#388) and asks a `DiffActions` 
 |---|---|---|---|
 | Unstaged | file, hunk, lines | not offered, "Already unstaged" | file, hunk, lines |
 | Staged | not offered | file, hunk, lines | not offered, "Discard works on unstaged changes; switch to Unstaged" |
-| All, Branch | not offered, "This view only reads; switch to Unstaged" | same with "Staged" | same with "Unstaged" |
+| All, Branch | not offered, "This view only reads; switch to Unstaged" | same, "Staged" | same, "Unstaged" |
 
-On top of the scope, the file decides: a hunk or line target on a file the core refuses at that granularity (binary, symlink, gitlink, unmerged, skip-worktree or sparse, not UTF-8, patch cut at the size limit) is `.unavailable(reason:)` with the core's own reason, and the file-level action stays available when the core allows it (a binary file can still be staged whole). The reasons are the core's strings, not rewritten here, so the two cannot drift. A discard of a file with unsaved editor changes is unavailable with "Save or close the editor tab first". While an action runs in a worktree, every action there is unavailable ("Working…"); actions on one worktree run one at a time, in the order asked.
+Then the file decides. A hunk or line target on a file the core refuses at that granularity (binary, symlink, gitlink, unmerged, skip-worktree or sparse, not UTF-8, patch cut at the size limit, **untracked or new**) is unavailable with the core's own reason (`GitStagingRefusal`; for an untracked file the core's "Stage the whole file first"); the file-level action stays available when design 4 allows it. An unmerged file offers no action at all ("Resolve the conflict first"), and a gitlink none ("Use git in a terminal for submodules"). A discard of a file with an editor tab that has unsaved changes is unavailable ("Save or close the editor tab first"); stage and unstage are not affected by tabs (design 6). While an action runs in a worktree every action there is unavailable ("Working…"); actions on one worktree run one at a time, in the order asked.
 
-### 2. The action runs against the diff on screen
+### 2. The race token is the core's, read at action time
 
-`perform` hands the core the selection plus the version token of the diff the person is looking at: the index blob and the working-tree content hash of the file, which the review's listing already computes for the viewed key. If either changed, the core refuses (the agent edited the file, or something else staged), the session refreshes that file, and the person sees "The file changed; review it again". Nothing is applied against a diff the person did not see. A hunk target is resolved to its raw bytes through its `DiffHunkID`; a line target to the line ids inside one hunk's parse. A selection that crosses hunks is split per hunk and sent as one core call per file, so a file is staged atomically or not at all.
+The listing's viewed-key hashes are **not** a token: they are raw `--no-filters` hashes of the work tree against the HEAD blob and say nothing about the index blob the core checks. At action time the session:
 
-### 3. Undo records states, not recipes
+1. reads `WorkspaceFiles.stagingBase(for:at:)` for the path in one round trip (design 3 extends that read for file-level actions);
+2. builds a `LineSelection` from the patch **on screen** (the `DiffFile` of the table's row model and the chosen line ids; a hunk is all of its change lines), with `patchWasCut` from the review's patch read;
+3. calls the core, which refuses `.changed` by itself when the patch's `index` line, the index entry or the work tree no longer match.
 
-`ReviewUndo` holds an `UndoManager` created by the session, with a levels limit of 50. The surface (the table's scroll view, and the session's toolbar) overrides `undoManager` so the Edit menu and ⌘Z reach it through the responder chain only while the review has focus; the document editors and the explorer keep their own, so one ⌘Z never undoes in another place. Each entry stores:
+The review's patches carry `--full-index` (`ReviewPatchRead` through `pinnedDiff`), so the `index` line has full ids that the core can compare with the base's blob; a test asserts that a review patch's `index` line has 40-character ids (64 in a SHA-256 repository). `.changed` refreshes that file and says "The file changed; review it again". Nothing is applied against a diff the person did not see.
 
-- **Index change (stage, unstage):** the index entry before and after for each path (`mode`, blob id, or absent), the worktree root and the path. Undo writes the "before" entry back with the core's `update-index --cacheinfo` (or `--force-remove` when it was absent) **only if** the index entry still equals "after". Redo is the same with the two swapped.
-- **Worktree change (discard of content):** the exact bytes and mode before, the raw hash after. Undo writes the bytes back by the core's atomic, mode-preserving write **only if** the file's raw hash still equals "after". Redo re-applies by writing the "after" bytes under the same check, so the entry keeps both byte strings (each up to the cap).
-- **Trash (whole untracked or new file):** the `WorkspaceTrashedItem` the explorer's `WorkspaceFiles.trash` returns. Undo moves it back with the explorer's inverse (`WorkspaceFileEdit`), and refuses if the original path is occupied again.
+Additionally, because the core's work-tree check compares the base read *now* with itself, the session refuses an action whose file the live updates have marked stale since its patch was loaded (the raw hash from the plan read differs from the one the session holds for that file). This is a staleness guard on the screen's data, not a substitute for the core's token.
 
-A refused undo does nothing to the file and says why in a transient message ("Not undone: the file changed after the discard"), and the entry is dropped so the stack does not stay stuck. Entries survive a refresh of the diff (they speak of files, not rows) and are dropped when the session closes. The "before" bytes are kept in memory only, never written to disk by wooloo.
+A selection that crosses hunks is one core call per file with all chosen lines, so a file is staged atomically or not at all. Files are separate calls (design 8).
 
-**The cap.** The content a discard replaces is kept up to 1 MB per file, 4 MB per entry. If a discard would exceed it, the action asks (point 4), says "This cannot be undone", and registers no entry. Stage and unstage have no cap: their entries are two index entries.
+### 3. The plan read, and the size decided before writing
 
-### 3b. Restore primitives live in a file this change owns
+Before any write, the session runs one **plan read** per file: `stagingBase`'s script text (extracted to an `internal` helper in #389's file, access level or extraction only) plus, in the same shell and the same round trip, the extras actions need: the raw (`--no-filters`) hash of the work-tree file, its size, its mode (executable bit), the raw bytes **if they are within the cap**, the symlink target when it is a symlink, and the HEAD entry of the path (and of the old path of a rename). The result is the token for file-level actions (the index entry and the predicted staged entry) and the "before" state for undo.
 
-The restore operations (write an index entry back, write bytes back under a hash guard) go in a new `wooloo/WorkspaceFiles+GitRestore.swift`, which this change adds to the Xcode project; nothing in #389's `WorkspaceFiles+GitStaging.swift` is edited, and if something there has to change, the lead decides first. The file reuses #389's internals (its script pieces and helpers), not a second variant of them. Writing an index entry follows #389's final lock discipline, as its scripts do:
+`ReviewDiscardPlan` is a pure function of the plan read and the target. It decides, before anything is written: whether to ask, with which wording, and whether the action is undoable. The rule uses the size the read returned: content to keep ≤ 1 MB per file and ≤ 4 MB per entry (design 5); larger means "ask, cannot be undone" and no bytes are kept. Undo never depends on the core's `previousContent` (which is the clean form and is absent above 1 MB).
 
-1. take `index.lock` with `O_EXCL` (a noclobber create); if it is held, the core's retry-and-wait policy applies, then "Git is busy (another git process, maybe an agent)";
-2. check **under the lock** that the entry is still the "after" state the undo entry recorded, so the check and the write cannot be separated by another writer;
-3. `cp -p` the index to the temporary file, set `GIT_INDEX_FILE` to it, run `update-index --cacheinfo` (or `--force-remove`) there, and `rename` it over `index` while the lock is still held, so the swap keeps the index's permissions and is atomic;
-4. release the lock before reporting any verdict, and `trap` PIPE (and the other exit paths) so a closed stdout cannot leave `index.lock` behind.
+### 4. File-level operations (new, in `WorkspaceFiles+GitRestore.swift`)
 
-Writing bytes back to the working tree follows the core's discard script: temporary file next to the target, the target's mode, the raw-hash check immediately before `mv`. Tests reuse the core's sandbox cases for lock held, race refused and no stale `index.lock` after a failure.
+All index writes go through the shared lock function (design 7); all of them check under the lock and either do everything or nothing. Verdicts use the core's vocabulary (`index-changed`, `worktree-changed`, `busy`, a refusal reason) and error type (`GitStagingError`).
 
-### 4. Confirmation
+- **Stage a file, with `git add` semantics.** Under the lock: the index entry equals the plan read's (or is absent), and the work tree is what the plan read saw. Then, on the locked copy (`GIT_INDEX_FILE`), `git add --` of the path: the clean filter runs, the executable bit follows `core.fileMode` (an existing entry keeps its mode when the setting is off), a symlink becomes a 120000 entry, and a path that is gone from the work tree becomes `update-index --force-remove`. After the add, the staged entry is read from the locked copy and compared with the one the plan read predicted; any difference is `worktree-changed` and the copy is dropped, so a file edited while the script ran is never staged unseen. Covers binary, new and untracked files, deletions and mode-only changes. An intent-to-add entry is replaced by the content (its mark is lost, as D3 documents). Refusals: unmerged entries, gitlinks, a work-tree path that is neither a regular file, a symlink nor absent. A clean filter that fails is reported with its message and leaves the index as it was (only the copy was touched).
+- **Unstage a file.** Under the lock: the index entry equals the plan read's. Then restore the HEAD entry (`update-index --cacheinfo <mode>,<blob>,<path>`), or remove the entry when HEAD has none (a new file, or an unborn HEAD). A renamed file (the listing's `originalPath`) is both paths in the same lock: the new path's entry is removed and the old path's HEAD entry is restored, all or nothing. Refusals: unmerged entries and gitlinks in either side.
+- **Discard a tracked file.** The index content goes to the work tree **through smudge**, with the core's discard write: a temporary file next to the target, the target's mode (a new file takes the index entry's mode), `git cat-file --filters --path=<path> <indexblob>`, the raw-hash check immediately before `mv`. An index entry that is a symlink recreates the symlink. It covers a deleted file (recreated) and a staged-added file (`A.`, `AM`: the work tree returns to what is staged; the Trash is never used for it). Refusals: unmerged entries, gitlinks, a read-only target, an index entry that changed since the plan read.
+- **Discard an untracked file** goes to the Trash with `WorkspaceFiles.trash`, after the raw-hash check; it is never unlinked.
+- **Discard an intent-to-add file** does two things as one action: under the lock it removes the i-t-a entry (checked to still be i-t-a and the work tree to still be what was read), then moves the file to the Trash; if the move fails the entry is put back (`git add -N` on the locked copy) so the person is left with what they had. Removing the entry first, and only then the file, means no phantom deletion can be left.
+
+### 5. Undo records states, not recipes
+
+`ReviewUndo` holds an `UndoManager` created by the session, with 50 levels. An entry is one action. It stores, per path, the state before and after:
+
+- **Index change** (stage, unstage, i-t-a): the index entry before and after, each one of *absent*, *entry (mode, blob)* or *intent-to-add*. **Restore index entry** writes the "before" state only if the current entry equals "after", under the lock of design 7. Writing *intent-to-add* uses `git add -N` on the locked copy: `--cacheinfo` with the empty blob would make a staged empty file, which is a different state. Redo is the same with the two swapped.
+- **Work-tree content** (hunk, line and file discard of content): the raw bytes and mode before, the raw hash after (read right after the action, from the same plan read when the core's script allows, and otherwise by a read immediately after it; the window between the action and that read is the same non-atomic window D3 documents). **Restore bytes** writes raw bytes with **no filters** (not the core's discard script, which smudges): a temporary file next to the target, the target's mode, or when the target is absent the mode recorded in the entry; and the raw hash of the target must equal "after" immediately before `mv`. **Redo** re-checks that the raw hash equals the "before" hash (the bytes the undo wrote) and writes the "after" bytes, so an entry keeps both byte strings and both count towards the cap.
+- **Trash** (untracked file; i-t-a file): the `WorkspaceTrashedItem` that `WorkspaceFiles.trash` returned. Undo moves it back with the explorer's inverse (`WorkspaceFileEdit`), and refuses if the path is occupied again. For an i-t-a file the entry also holds the i-t-a index state: undo first checks both guards (the path is free, and the path has no index entry), then brings the file back and then writes the i-t-a entry with `git add -N` under the lock; if the second step is refused after the file came back, the file is moved to the Trash again and the whole undo is refused. Redo removes the entry and trashes the file again, under the same checks.
+
+A refused undo changes nothing, says why in a transient message ("Not undone: the file changed after the discard") and the entry is dropped so the stack does not stay stuck. Entries survive a refresh of the diff (they speak of files) and are dropped when the session closes. The kept bytes stay in memory and are never written to disk by wooloo.
+
+**The cap.** 1 MB per file and 4 MB per entry, counting both byte strings of a work-tree entry (a 1 MB file costs 2 MB). A discard that would exceed it asks ("This cannot be undone"), keeps nothing and registers no entry. Index entries have no cap.
+
+**Registering.** The blocking work returns the entry; the **main actor** then registers it with the undo manager, inside one undo group (`beginUndoGrouping`/`endUndoGrouping`, with `groupsByEvent` off), so one action, even a multi-file one, is one ⌘Z. The registration runs after the work returned and never inside the blocking closure.
+
+**Focus.** Undo and Redo reach the manager through the responder chain only while the review has focus: the table overrides `undoManager`; header and toolbar buttons never become first responder (`refusesFirstResponder`), and after an action the session returns focus to the table. As a second line, the window delegate's `windowWillReturnUndoManager` returns the review's manager while a review tab is selected and no editor has focus. The editors and the explorer keep their own managers, so one ⌘Z never acts in two places.
+
+### 6. Confirmation and editor tabs
 
 | What is discarded | Asks? |
 |---|---|
 | One hunk, or a line selection inside one file | No (undoable) |
 | A whole file, or anything in two or more files | Yes: names the file count and "You can undo this" |
 | Anything whose previous content is over the cap | Yes, always: "This cannot be undone" |
-| A whole untracked or new file | Yes as a file; goes to the Trash |
+| A whole untracked file, or an intent-to-add file | Yes as a file; goes to the Trash (and says so) |
 
-Confirmation is an `NSAlert` sheet on the window (the repository's pattern), with Discard as the destructive default-off button. Stage and unstage never ask.
+Confirmation is an `NSAlert` sheet on the window with Discard as the destructive, non-default button. Stage and unstage never ask.
 
-### 5. Editor tabs
+**Editor tabs.** *Discard* is refused while a tab of that path in that worktree has unsaved changes (design 1); *stage* and *unstage* are allowed, because they act on the disk content the person reviewed, not on the tab. A **clean** tab is reloaded after a discard and after its undo. The reload is guarded: the tab's saved text must still equal the disk content from the plan read (its raw bytes or hash), so a tab that someone changed in between is left alone.
 
-Before a discard (and before staging a hunk of a file whose tab has unsaved edits, which would stage something other than what the tab holds) the session asks `WorkspaceDocumentStore` for tabs of that path in that worktree. A dirty tab refuses the action (point 1). A clean tab is reloaded from disk after a discard (the store already reloads a clean document when its file changes; this change asks for it explicitly so the tab is current before the next action) and after an undo of it.
+### 7. One lock protocol, shared, not copied
 
-### 6. Stage all viewed
+The index lock lives in #389's `writeIndex` and is not duplicated. In this change's PR, `writeIndex` and the discard's write pieces become `internal`, or the lock skeleton is extracted into one small shared function that both files call (access level or extraction only; no change to what #389's scripts do, and its tests stay as they are; #391's 3.4 touches the same file, so the edit stays small). The restore operations and the file-level operations in `WorkspaceFiles+GitRestore.swift` call it, passing the checks and the `update-index` step, so every index write follows the 5a0e6d7/aa55b3a discipline:
 
-A command, in the review toolbar and the palette, enabled in Unstaged when at least one file is both viewed and has unstaged changes. It stages those files at file level (`git add`-equivalent through the core, including new files) as one action: one undo entry, one confirmation-free step. Viewed marks are keyed by content (D8), so a file stays viewed after it is staged; the action is idempotent.
+1. create `index.lock` with `O_EXCL` (`set -C`); if it is held, the core's retry-and-wait policy applies (`stagingRetryDelays`), then `busy`: "Git is busy (another git process, maybe an agent)";
+2. check **under the lock** that the entry is what the caller expects (and, where the caller asked, the work tree);
+3. `cp -p` the index **into `index.lock` itself** (never a separate temporary file), apply `update-index` (or `add`, or `add -N`) with `GIT_INDEX_FILE="$lock"`, and `mv -f` the lock over the index, keeping the index's modification time so racily-clean entries are not hidden;
+4. release the lock **before** printing any verdict, and `trap` HUP, INT, TERM and PIPE so a dropped SSH connection cannot leave `index.lock` behind.
 
-### 7. Where the code sits
+Writing bytes to the work tree (restore bytes, discard) is not under the index lock; it follows the core's discard script except that restore bytes does not smudge (design 5).
 
-- `ReviewActions` is a `@MainActor`-free value type holding closures/protocols for the core (`ReviewStaging`: stage, unstage, discard, restore-index, write-bytes, trash), the scope, the listing and the viewed state, so tests substitute a fake core and need no Git.
-- `ReviewUndo` is the `UndoManager` wrapper and the three entry kinds; Foundation plus `UndoManager`, testable on Linux except `NSAlert`-free parts.
-- The session performs: `await actions.perform` off the main actor through `WorkspaceFiles.blocking(at:)`, then invalidates `SharedLoads`, refreshes the affected files through the existing request gate (so a refresh after an action is one coalesced read), and registers the undo entry.
-- The table draws the hunk header buttons and context menu from `availability`, so an unavailable action is hidden when it has no reason and shown dimmed with a tooltip when it has one.
+### 8. "Stage all viewed" and partial failure
+
+A command in the review toolbar and the palette, enabled in Unstaged when at least one file is both viewed and has unstaged changes. It runs the file-level stage (design 4) on each such file in the order of the list, **one at a time**, and **stops at the first refusal**. It registers **one** undo entry for the files already staged, which restores exactly those files (their index entries) in one lock, all or nothing; a mismatch in any of them refuses the whole undo and names the first file that changed. When it stops early it says "Staged 3 of 5: <file> changed" (or the refusal's reason). Viewed marks are keyed by content (D8), so staged files stay viewed.
+
+### 9. Where the code sits
+
+- `ReviewActions` holds protocols for the core (`ReviewStaging`: the core's three calls, the plan read, the file-level operations and the restores), the scope, the listing and the viewed state, so model tests substitute a fake core and need no Git.
+- `ReviewUndo` is the `UndoManager` wrapper and the entry kinds; Foundation plus `UndoManager`.
+- The session performs: the plan read and the action through `WorkspaceFiles.blocking(at:)`, then invalidates `SharedLoads`, refreshes the affected files through the existing request gate, and registers the entry on the main actor (design 5).
+- The table draws header buttons and context menu items from `availability`: hidden when there is no reason, dimmed with a tooltip when there is one.
 
 ## Alternatives considered
 
-- **Undo by re-running the inverse action** (unstage the same hunk). Rejected: after a refresh the hunk may have different bounds, and for discard there is no inverse without the old bytes. A state swap with a guard is exact or refuses.
-- **One app-wide UndoManager.** Rejected by D4: ⌘Z in the review must not undo a rename in the explorer or typing in an editor.
-- **Writing the discarded bytes to a recovery file.** Rejected: it leaves possibly private content on disk outside the repository; memory with a cap is enough for the in-session undo the issue asks for.
-- **Asking before every discard.** Rejected: the review flow is many small decisions; a hunk is undoable, so it should not interrupt.
+- **Undo by re-running the inverse action.** Rejected: after a refresh the hunk may have other bounds, and for discard there is no inverse without the old bytes. A guarded state swap is exact or refuses.
+- **One app-wide UndoManager.** Rejected by D4.
+- **Writing discarded bytes to a recovery file.** Rejected: it leaves possibly private content on disk outside the repository.
+- **A second copy of the lock protocol in the new file.** Rejected by the lead: two copies would drift; the one in #389 is made reachable.
+- **Using the listing's viewed-key hashes as the race token.** Rejected: they are raw hashes against the HEAD blob and carry no index blob.
 
 ## Risks
 
-- Undo depends on restore primitives: they are written in this change's own `WorkspaceFiles+GitRestore.swift` on top of #389's internals (point 3b). If an internal is not reachable from another file, the lead is asked before #389's file changes.
-- Reloading a clean tab after a discard races with the store's own file watching; the order is guarded by checking the tab's saved text equals the pre-discard disk content.
-- Over SSH each action is one or two round trips (the core's scripts); the table shows the busy state per file until the refresh lands.
+- The "after" hash of a discard is read right after it; if an agent writes in that window, undo would be guarded on the agent's content. The window is the one D3 documents; the entry also keeps the clean blob id the core returned, and undo refuses when the after hash disagrees with what the core's `newBlob` implies for a file with no filters or conversions.
+- Reloading a clean tab races with the store's own file watching; the guard in design 6 decides.
+- Over SSH each action is one plan read and one or two script calls; the table shows the busy state per file until the refresh lands.
+- Extracting the lock skeleton from #389's file touches code with its own tests; the extraction changes no script text for its callers.
