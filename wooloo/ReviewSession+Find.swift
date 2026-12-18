@@ -71,7 +71,7 @@ struct ReviewFindBar: View {
                 .textFieldStyle(.plain)
                 .font(.system(size: typography.secondary))
                 .focused($focused)
-                .onSubmit { session.stepFind(NSEvent.current?.modifierFlags.contains(.shift) == true ? -1 : 1) }
+                .onSubmit { session.stepFind(NSApp.currentEvent?.modifierFlags.contains(.shift) == true ? -1 : 1) }
                 .onChange(of: query) { _, value in if value != session.find.query { session.setFindQuery(value) } }
                 .accessibilityLabel("Find in changes")
                 .accessibilityIdentifier("review-find-field")

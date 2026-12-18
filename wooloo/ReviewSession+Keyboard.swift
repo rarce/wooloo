@@ -177,7 +177,7 @@ extension ReviewSession {
     /// file that is not viewed; at the last such file it only marks.
     private func markViewedAndSelectNextFile() {
         let path = selectedPath ?? state.activeFiles.map(\.path).first { visiblePaths.contains($0) }
-        if let path, let key = state.entry(path)?.viewedKey(root: root) { viewed.mark(key); saveViewed(); refreshDecorations() }
+        if let path { markViewed(path) }
         guard let next = state.file(after: path, matching: { !isViewed($0) }) else { return }
         let hunk = diff.files.first { $0.path == next }?.hunks.first { DiffNavigation.changedRange(of: $0) != nil }
         if let hunk, controller.select(hunk: hunk.id, byPerson: true) { return }

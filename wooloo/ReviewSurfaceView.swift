@@ -512,6 +512,14 @@ final class ReviewSession: ObservableObject {
         state.entry(path)?.viewedKey(root: root).map(viewed.isViewed) ?? false
     }
 
+    /// Marks the file viewed (never unmarks it), for the commands that go on to the next file.
+    func markViewed(_ path: String) {
+        guard let key = state.entry(path)?.viewedKey(root: root) else { return }
+        viewed.mark(key)
+        saveViewed()
+        refreshDecorations()
+    }
+
     func toggleViewed(_ path: String) {
         guard let key = state.entry(path)?.viewedKey(root: root) else { return }
         _ = viewed.toggle(key)
