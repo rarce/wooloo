@@ -17,11 +17,11 @@
 
 - [ ] 3.1 `GitStagingTests.swift` with `WorkspaceGitSandbox` and the same stage/unstage/discard expectations compared with `git diff --cached` / the work tree:
   - plain file; a CRLF file; `core.autocrlf=true`; `.gitattributes` `* text eol=crlf`; `ident`; a fake clean/smudge filter script in the repository;
-  - executable file keeps its mode; a file new in the index only (unstage back to nothing removes the entry); a deleted file staged whole (`--force-remove`); an intent-to-add entry is detected, then loses its mark when lines are staged;
+  - executable file keeps its mode; a file new in the index only (unstage back to nothing removes the entry); a deleted file staged whole (`--force-remove`); an intent-to-add entry (empty base, `-0,0` hunk, `index 0000…..<blob>`) is detected, then loses its mark when one line is staged, and one line of it can be discarded;
   - **untracked files:** an untracked CRLF file with `autocrlf=true` and an untracked Latin-1 file: a line or hunk stage is refused with "Stage the whole file first", and the existing whole-file `stage` works on both;
   - **path space:** the whole set of stage, unstage and discard with the Space root at `<repo>/sub` and the file in `sub/` and in a sibling folder of the repository;
   - refusals: unmerged entry, symlink, gitlink (with a nested repository), skip-worktree (`update-index --skip-worktree`), sparse checkout, a file with `filter=lfs` in `.gitattributes`, binary file, non-UTF-8 file, truncated patch, mode-only change, a patch of the wrong scope (Staged patch to stage) and a patch made before the file changed (the `index` line);
-  - **`index.lock`:** held for the whole call gives "Git is busy" after 3 retries; released after the first retry (renamed over by another process with the same entry) succeeds; **held, then the entry changed and released → `index-changed` and nothing of ours written**;
+  - **`index.lock`:** held for the whole call gives "Git is busy" after 3 retries; released after the first retry (by writing a prepared index into `index.lock` and `mv index.lock index`, as Git does) succeeds; **held, then the entry changed and released the same way → `index-changed` and nothing of ours written**;
   - a stale base (index changed, work tree changed) refuses and writes nothing;
   - discard: restores a deleted file with the index mode and also when its folder is gone (`mkdir -p`); keeps the destination's mode; leaves no temporary file behind, including after a refusal; file content that looks like the marker or a verdict line does not change the result;
   - `SharedLoads` result is invalidated after each write.

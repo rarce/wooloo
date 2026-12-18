@@ -61,7 +61,7 @@ One round trip (`ls-files -s -z`, `ls-files -t` for the `S` skip-worktree tag, `
 
 **The patch is checked against the base by its `index` line (M4).** #386's pin helper adds `--full-index` to every repository diff (a one-word change made in this PR after merging the epic, with the #386 tests that assert header bytes adjusted), so the header reads `index <old 40 hex>..<new 40 hex> [mode]`. `HunkSelection.indexLine` reads it from `DiffFile.headerRaw`. Then:
 
-- **stage and discard** (Unstaged patch): `old` must equal `base.entry.blob`, and `new` must equal `base.workTreeHash` unless it is all zeros (Git prints zeros for a work tree file it did not hash);
+- **stage and discard** (Unstaged patch): `old` must equal `base.entry.blob`, or be all zeros when `base.entry.intentToAdd` (for an intent-to-add entry `git diff --full-index` prints `index 0000…..<blob>` while `ls-files -s` shows the empty blob `e69de29…`; its base content is empty and its hunk is `-0,0`). `new` must equal `base.workTreeHash`, or be all zeros only when the work tree file is absent (a deleted file); `--full-index` hashes the work tree side even for a file that is only stat-dirty;
 - **unstage** (Staged patch): `new` must equal `base.entry.blob`.
 
 A mismatch, or a header with no `index` line, throws `baseDiffers`. This catches a patch of the wrong scope, and a patch made before the file changed even when the lines happen to match, before the byte comparison of 1 runs.
@@ -144,6 +144,7 @@ Out of this core, by design: refusing when an editor tab has unsaved changes in 
 | Not UTF-8 | `DiffFile.isLossless == false` | refused | the model's own note |
 | Patch cut at the output limit | the caller says it was truncated | refused | "The diff is too large to change by hand" |
 | Mode-only change | patch with no hunks | refused | "Only the whole file can change mode" |
+| Lines of a change that also changes the mode | the patch has `old mode`/`new mode` and hunks | allowed; the entry keeps its **old mode** and the mode change stays unstaged, so the review UI (#392) can say so | none |
 | Empty result on discard | `apply` | refused | "Discard the whole file instead" |
 | Patch of another scope, or made from other bytes | the `index` line against `base` | refused (`baseDiffers`) | "The file changed on disk: refresh the diff" |
 | Index or work tree changed since the diff | `ls-files -s` and the hashes | refused | "The file changed on disk: refresh the diff" |
@@ -164,7 +165,7 @@ All refusals are values or thrown `GitStagingError`s with those texts; none is a
 ## Risks and open points
 
 - **The non-atomic windows** of 3 and 4 are inherent: Git has no compare-and-swap for the index and the work tree. They are documented in 3. A test cannot make the single-attempt gap deterministic, so the tests cover what can be made deterministic: a file that changed after `stagingBase` (the token or `index` line fails), and the lock-retry case, where an entry changed while the script waits is reported as `index-changed`. The Mac check repeats both with a real agent writing during a stage.
-- **Lock-retry test timing.** The test holds the lock by creating `index.lock`, and releases it the way another Git process does, by renaming a prepared index over `index`. It sets `stagingRetryDelays` to 0.3 s each and acts after 0.1 s, so a loaded runner has margin.
+- **Lock-retry test timing.** The test holds the lock by creating `index.lock`, and releases it the way Git does: it writes the prepared index (a copy with the entry changed, made with `GIT_INDEX_FILE`) into `index.lock` and runs `mv index.lock index`. It sets `stagingRetryDelays` to 0.3 s each and acts after 0.1 s, so a loaded runner has margin.
 - **`cat-file --filters --path`** needs Git 2.11 and applies `.gitattributes` from the work tree and the index: for a repository with an unusual `core.attributesFile` the result is what Git would check out, which is the right answer.
 - **Filters with side effects.** A configured `filter.<name>.smudge` is executed by `cat-file --filters`. That is what `git checkout` does with the same configuration, so it adds no new trust, but it is why the sandbox tests use a fake filter script inside the repository.
 - **`--full-index` in the pin helper** touches #386's `WorkspaceFiles+Diff.swift` and any test that asserts header bytes; it is one word, made after #386 is merged into this branch, and the diff of that commit is separate so the reviewer sees it alone.

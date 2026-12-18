@@ -48,6 +48,14 @@
 - **WHEN** another process changed the index entry after the base was read
 - **THEN** nothing is written and the error says to refresh the diff.
 
+#### Scenario: An intent-to-add entry
+- **WHEN** one line of an intent-to-add file (`git add -N`) is staged or discarded
+- **THEN** the patch's `old` hash may be all zeros while the entry is the empty blob, the action works from an empty base, and a stage leaves a normal entry without the mark.
+
+#### Scenario: A change that also changes the mode
+- **WHEN** lines of a patch that also changes the file's mode are staged
+- **THEN** the entry keeps its old mode and the mode change stays unstaged.
+
 #### Scenario: The patch is not from this base
 - **WHEN** the `index` line of the patch does not name the base's index blob (stage, discard) or the new blob is not the base's (unstage), or the patch has none
 - **THEN** `apply` is not run and nothing is written.
