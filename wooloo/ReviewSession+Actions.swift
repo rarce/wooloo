@@ -37,7 +37,8 @@ extension ReviewSession {
         context.isBusy = isActing
         context.isLocal = location.isLocal
         context.ignoresWhitespace = options.ignoresWhitespace
-        let result = ReviewActions(context: context)
+        var result = ReviewActions(context: context)
+        result.notes = noteActions
         actionsCache = (key, result)
         return result
     }
@@ -53,6 +54,11 @@ extension ReviewSession {
 
     /// A click on a button or menu item. Does nothing while an action runs.
     func perform(_ action: DiffAction, on target: DiffTarget) {
+        // A note only reads the diff on screen, so it does not wait for an action to end.
+        if action == .addNote {
+            if case .unavailable(let reason?) = canAddNote(for: target) { actionMessage = reason } else { beginNote(for: target) }
+            return
+        }
         guard !isActing else { return }
         if case .unavailable(let reason) = actions.availability(of: action, for: target) {
             if let reason { actionMessage = reason }

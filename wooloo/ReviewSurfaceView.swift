@@ -1,4 +1,5 @@
 import AppKit
+import Combine
 import SwiftUI
 
 /// The Review Changes surface of one worktree (epic #385, issue #390): what it reads, how it refreshes and what
@@ -35,6 +36,27 @@ final class ReviewSession: ObservableObject {
     @Published private(set) var options = DiffOptions()
     /// What `-w` hides in the files of this scope; empty while whitespace is not ignored.
     @Published private(set) var whitespace = WhitespaceOnlyChanges()
+
+    // Notes to the agent (issue #393): the worktree's inbox, shared by every window's session of it, and what the
+    // views and `ReviewNoteTray.swift` do with them.
+    let notes: ReviewNoteInbox
+    /// A note being written, or nil; and why the last attempt to add it was refused.
+    @Published var composer: ReviewNoteDraft?
+    @Published var composerError: String?
+    @Published var notesShown = false
+    /// What the diff shown says about each note of this scope; empty while whitespace is ignored.
+    @Published var noteResolutions: [UUID: ReviewNoteResolution] = [:]
+    @Published var noteTarget: ReviewNoteTargets.Choice?
+    @Published var noteCandidates: [ReviewNoteTargets.Choice] = []
+    /// The agent the person picked for the next send; the rules choose again when it is nil.
+    @Published var chosenPane: String?
+    /// What the last send or copy said, until the next one.
+    @Published var noteStatus: String?
+    /// What the window gives the notes: set by the review tab.
+    var noteContext: ReviewNoteSendContext? { didSet { cachedNoteInputs = nil } }
+    /// The inputs of the last full look at the window, which cheap refreshes update in place.
+    var cachedNoteInputs: ReviewNoteTargets.Inputs?
+    private var noteSubscription: AnyCancellable?
 
     let controller = DiffTableController()
     // The actions (issue #392); see ReviewSession+Actions.swift.
@@ -87,13 +109,17 @@ final class ReviewSession: ObservableObject {
     }
 
     init(location: WorkspaceFileLocation, spaceRoot: String? = nil, crewBase: String? = nil,
-         viewedFile: ReviewViewedFile = .standard) {
+         viewedFile: ReviewViewedFile = .standard, notesFile: ReviewNotesFile = .standard,
+         inboxes: ReviewNoteInboxes = .shared) {
         self.location = location
         self.spaceRoot = spaceRoot
         self.crewBase = crewBase
         self.viewedFile = viewedFile
         live = ReviewLiveUpdates(location: location)
         viewed = viewedFile.load()
+        notes = inboxes.inbox(context: location.machine?.contextID(session: location.session),
+                              root: ReviewWorktrees.normalized(location.root), file: notesFile)
+        noteSubscription = notes.$list.sink { [weak self] list in self?.refreshNoteResolutions(list.notes) }
         live.onChange = { [weak self] paths in self?.submit(Request(paths: paths)) }
         live.onPoll = { [weak self] in await self?.pollOnce() ?? false }
         configureUndo()
@@ -169,13 +195,13 @@ final class ReviewSession: ObservableObject {
 
     // MARK: Reads
 
-    private struct Read: Sendable {
+    struct Read: Sendable {
         var head: String
         var revision: String
         var listing: WorkspaceFiles.ReviewListing
     }
 
-    private func read(scope: ReviewScope, cache: ReviewHashCache) async -> Result<Read, Error> {
+    func read(scope: ReviewScope, cache: ReviewHashCache) async -> Result<Read, Error> {
         let (location, spaceRoot, crewBase) = (location, spaceRoot, crewBase)
         return await WorkspaceFiles.blocking(at: location, priority: .userInitiated) {
             Result { () throws -> Read in
@@ -353,6 +379,7 @@ final class ReviewSession: ObservableObject {
             diffRevision &+= 1
         }
         refreshDecorations()
+        refreshNoteResolutions()
         DispatchQueue.main.async { [weak self] in self?.applyPendingReveal() }
     }
 
@@ -537,6 +564,7 @@ struct ReviewSurfaceView: View {
     var onOpenFile: (String) -> Void = { _ in }
     var isFocused = true
     var commandTarget: ReviewCommandTarget?
+    var noteContext: ReviewNoteSendContext?
     /// Paths of this worktree with an editor tab that has unsaved changes.
     var unsavedPaths: Set<String> = []
     @AppStorage(DiffDisplayMode.storageKey) private var mode = DiffDisplayMode.unified
@@ -565,7 +593,14 @@ struct ReviewSurfaceView: View {
             }
         }
         .background(theme.contentBackground)
+        .sheet(item: $session.composer) { draft in
+            ReviewNoteComposer(draft: draft, place: ReviewNoteFormat.place(of: draft.note, start: (draft.note.start.side, draft.note.start.line),
+                                                                           end: (draft.note.end.side, draft.note.end.line)),
+                               error: session.composerError, onAdd: { session.addNote(draft, text: $0) },
+                               onCancel: { session.composer = nil; session.composerError = nil })
+        }
         .onAppear {
+            session.noteContext = noteContext
             session.open()
             session.live.isVisible = true
             session.live.windowIsActive = controlActive != .inactive
@@ -576,6 +611,8 @@ struct ReviewSurfaceView: View {
             commandTarget?.unregister(commandToken)
         }
         .onChange(of: controlActive) { _, state in session.live.windowIsActive = state != .inactive }
+        // The window's connection or Space changed: the notes must reach the new one.
+        .onChange(of: noteContext?.identity) { _, _ in session.noteContext = noteContext }
         .onChange(of: session.state) { _, _ in register() }
         .accessibilityIdentifier("review-surface")
         .onAppear { session.setUnsavedPaths(unsavedPaths) }
@@ -617,6 +654,7 @@ struct ReviewSurfaceView: View {
             if session.options.ignoresWhitespace, let hidden = session.whitespace.summary {
                 Text(hidden).foregroundStyle(.secondary).accessibilityIdentifier("review-whitespace-summary")
             }
+            ReviewNoteButton(session: session, notes: session.notes)
             Toggle(isOn: Binding(get: { session.options.ignoresWhitespace }, set: { _ in session.toggleIgnoreWhitespace() })) {
                 Image(systemName: "text.alignleft")
             }
@@ -679,6 +717,9 @@ struct ReviewSurfaceView: View {
         switch command {
         case .scopeUnstaged, .scopeStaged, .scopeAll, .scopeBranch, .refresh, .toggleSplit, .toggleWrap, .ignoreWhitespace: true
         case .nextFile, .previousFile, .nextChange, .previousChange, .markViewedAndNextFile: !session.state.files.isEmpty
+        case .addNote: session.canAddNote(for: session.selectedNoteTarget).isAvailable
+        case .showNotes: !session.notes.notes.isEmpty || session.noteStatus != nil
+        case .sendNotes: !session.notes.notes.isEmpty && !session.notes.isSending
         case .stageAllViewed: session.canStageAllViewed
         default: false
         }
@@ -701,6 +742,9 @@ struct ReviewSurfaceView: View {
             case .nextChange: session.controller.nextHunk()
             case .previousChange: session.controller.previousHunk()
             case .markViewedAndNextFile: session.markViewedAndGoToNext(from: session.selectedPath)
+            case .addNote: session.beginNote(for: session.selectedNoteTarget)
+            // Sending is always an explicit press in the tray: the command only opens it.
+            case .showNotes, .sendNotes: session.notesShown = true
             case .stageAllViewed: session.stageAllViewed()
             default: break
             }
@@ -715,6 +759,7 @@ struct ReviewTab: View {
     let panes: [ReviewWorktrees.Pane]
     var focused = true
     var commandTarget: ReviewCommandTarget?
+    var noteContext: ReviewNoteSendContext?
     var unsavedPaths: Set<String> = []
     /// Files an action wrote, so the window can reload the clean editor tabs of them.
     var onFilesChanged: ([ReviewChangedFile]) -> Void = { _ in }
@@ -724,7 +769,8 @@ struct ReviewTab: View {
 
     var body: some View {
         ReviewSurfaceView(session: session, worktrees: worktrees, onSwitchWorktree: onOpenWorktree, onOpenFile: onOpenFile,
-                          isFocused: focused, commandTarget: commandTarget, unsavedPaths: unsavedPaths)
+                          isFocused: focused, commandTarget: commandTarget, noteContext: noteContext,
+                          unsavedPaths: unsavedPaths)
             .onAppear { session.didChangeFiles = onFilesChanged }
             .task(id: space?.identity) {
                 guard let space else { return }

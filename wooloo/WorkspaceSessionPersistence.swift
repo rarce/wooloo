@@ -449,8 +449,9 @@ final class WoolooAppDelegate: NSObject, NSApplicationDelegate {
     func applicationWillTerminate(_ notification: Notification) {
         RemoteAccessModel.shared.stop()
         PortForwards.shared.stopAll()
-        // A viewed mark toggled just before quitting is still waiting on its queue.
+        // A viewed mark or a review note changed just before quitting is still waiting on its queue.
         ReviewViewedFile.flush()
+        ReviewNotesFile.flush()
     }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {

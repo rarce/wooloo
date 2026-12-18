@@ -711,7 +711,7 @@ final class DiffTableView: NSScrollView, NSTableViewDataSource, NSTableViewDeleg
     /// The buttons a target gets: the actions the view does not offer at all (no reason) are left out; the others
     /// are shown, off with their reason when they cannot run.
     private func actionItems(for target: DiffTarget, subject: String) -> [DiffActionBar.Item] {
-        [DiffAction.stage, .unstage, .discard].compactMap { action in
+        [DiffAction.stage, .unstage, .discard, .addNote].compactMap { action in
             switch actions.availability(of: action, for: target) {
             case .available: DiffActionBar.Item(action: action, enabled: true, reason: nil, subject: subject)
             case .unavailable(let reason?): DiffActionBar.Item(action: action, enabled: false, reason: reason, subject: subject)
@@ -730,10 +730,11 @@ final class DiffTableView: NSScrollView, NSTableViewDataSource, NSTableViewDeleg
     /// The actions on the selected lines, for assistive technology (the table's custom actions).
     fileprivate func selectionAccessibilityActions() -> [NSAccessibilityCustomAction] {
         let target = DiffTarget.lines(selection.selectedLines(in: lineIndex))
-        return [DiffAction.stage, .unstage, .discard].compactMap { action in
+        return [DiffAction.stage, .unstage, .discard, .addNote].compactMap { action in
             guard actions.availability(of: action, for: target).isAvailable else { return nil }
             let lines = selection.selectedLines(in: lineIndex).count
-            let name = "\(DiffActionBar.title(action)) \(lines == 1 ? "line" : "\(lines) lines")"
+            let name = action == .addNote ? "Add Note on \(lines == 1 ? "line" : "\(lines) lines")"
+                : "\(DiffActionBar.title(action)) \(lines == 1 ? "line" : "\(lines) lines")"
             return NSAccessibilityCustomAction(name: name) { [weak self] in
                 self?.onAction(action, target)
                 return true
@@ -773,8 +774,9 @@ final class DiffTableView: NSScrollView, NSTableViewDataSource, NSTableViewDeleg
         }
         let target = DiffTarget.lines(lines)
         var acting: [NSMenuItem] = []
-        for action in [DiffAction.stage, .unstage, .discard] {
-            let title = lines.count == 1 ? "\(DiffActionBar.title(action)) Line" : "\(DiffActionBar.title(action)) Lines"
+        for action in [DiffAction.stage, .unstage, .discard, .addNote] {
+            let title = action == .addNote ? "Add Note…"
+                : lines.count == 1 ? "\(DiffActionBar.title(action)) Line" : "\(DiffActionBar.title(action)) Lines"
             let item = NSMenuItem(title: title, action: #selector(runMenuAction(_:)), keyEquivalent: "")
             item.target = self
             item.representedObject = action.rawValue
