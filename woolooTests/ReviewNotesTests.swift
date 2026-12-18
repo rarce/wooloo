@@ -1042,7 +1042,8 @@ final class ReviewNoteSessionTests: XCTestCase {
         await waitUntil("unstaged shown") { session.scope == .unstaged && !session.isLoading }
         let resolutions = await session.resolveForSend([note])
         guard case .located(let start, _)? = resolutions[note.id] else { return XCTFail("\(String(describing: resolutions[note.id]))") }
-        XCTAssertEqual([start.side, start.line], [.new, 5])
+        XCTAssertEqual(start.side, .new)
+        XCTAssertEqual(start.line, 5)
         let message = ReviewNoteFormat.message(for: [note], worktree: "repo", resolutions: resolutions)
         XCTAssertTrue(message.contains("a.txt, line 5 of the staged version"), message)
         session.close()
