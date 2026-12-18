@@ -20,6 +20,9 @@ struct ReviewNoteSendContext {
     /// Shows the terminal, then pastes (`ReviewNoteDelivery`); the clipboard has the text when it is not pasted.
     var deliver: @MainActor (_ message: String, _ paneID: String?) async -> ReviewNoteDelivery.Outcome
     var copy: @MainActor (String) -> Void
+    /// The inputs with the parts the store holds (its snapshot and focus history) read again, with no I/O: what the
+    /// open tray uses between full reads, which run git, the manifest and `terminal.list`.
+    var refreshLive: @MainActor (ReviewNoteTargets.Inputs) -> ReviewNoteTargets.Inputs = { $0 }
     /// Fires (debounced) when the window's Herdr state changes, for the tray's target line while it is open.
     var changes: AnyPublisher<Void, Never> = Empty().eraseToAnyPublisher()
 }
@@ -162,11 +165,20 @@ extension ReviewSession {
     /// The window's Herdr changes, for the tray's target line while it is open.
     var noteChanges: AnyPublisher<Void, Never> { noteContext?.changes ?? Empty().eraseToAnyPublisher() }
 
-    /// Looks at the window again for who a send would go to; the tray shows it.
-    func refreshNoteTarget() async {
+    /// Looks at the window again for who a send would go to; the tray shows it. A full look reads the window's
+    /// worktrees, the crew and its terminals (it runs on open and on Send); the others only re-read the store's
+    /// snapshot and focus history into the inputs the last full one had.
+    func refreshNoteTarget(full: Bool = true) async {
         guard let noteContext else { noteTarget = nil; noteCandidates = []; return }
-        let reading = await noteContext.read()
-        guard let inputs = reading.inputs else { noteTarget = nil; noteCandidates = []; return }
+        let found: ReviewNoteTargets.Inputs?
+        if full || cachedNoteInputs == nil {
+            found = await noteContext.read().inputs
+            cachedNoteInputs = found
+        } else {
+            found = cachedNoteInputs.map(noteContext.refreshLive)
+            cachedNoteInputs = found
+        }
+        guard let inputs = found else { noteTarget = nil; noteCandidates = []; return }
         noteCandidates = ReviewNoteTargets.candidates(inputs)
         if let chosenPane, let picked = noteCandidates.first(where: { $0.paneID == chosenPane }) {
             noteTarget = picked
@@ -301,8 +313,8 @@ struct ReviewNoteTray: View {
             notes.retryLoad()
             await session.refreshNoteTarget()
         }
-        .onChange(of: notes.notes.count) { _, _ in Task { await session.refreshNoteTarget() } }
-        .onReceive(session.noteChanges) { Task { await session.refreshNoteTarget() } }
+        .onChange(of: notes.notes.count) { _, _ in Task { await session.refreshNoteTarget(full: false) } }
+        .onReceive(session.noteChanges) { Task { await session.refreshNoteTarget(full: false) } }
         .confirmationDialog("Delete all notes?", isPresented: $confirmsDeleteAll) {
             Button("Delete All", role: .destructive) { session.deleteAllNotes(); selection = [] }
         }
@@ -333,11 +345,11 @@ struct ReviewNoteTray: View {
         HStack(spacing: 6) {
             Text(targetText).foregroundStyle(.secondary).lineLimit(1)
             Menu {
-                Button("Default") { session.chosenPane = nil; Task { await session.refreshNoteTarget() } }
+                Button("Default") { session.chosenPane = nil; Task { await session.refreshNoteTarget(full: false) } }
                 ForEach(session.noteCandidates, id: \.paneID) { candidate in
                     Button(candidate.name + (candidate.isBlocked ? " (waiting for an answer)" : "")) {
                         session.chosenPane = candidate.paneID
-                        Task { await session.refreshNoteTarget() }
+                        Task { await session.refreshNoteTarget(full: false) }
                     }
                 }
             } label: { Image(systemName: "person.crop.circle.badge.questionmark") }

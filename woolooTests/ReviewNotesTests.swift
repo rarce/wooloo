@@ -910,6 +910,21 @@ final class ReviewNoteInboxTests: XCTestCase {
         XCTAssertEqual(file.load(key: key).notes.map(\.text), ["on disk", "in memory", "later"])
     }
 
+    func testAnUnreadableFileThatBecomesANewerOneChangesTheProblemTheTraySays() throws {
+        let key = ReviewNotesFile.key(context: nil, root: "/r")
+        file.save(key: key, notes: [NoteFixture.note("a")])
+        XCTAssertEqual(chmod(file.url.path, 0o000), 0)
+        let inbox = ReviewNoteInboxes().inbox(context: nil, root: "/r", file: file)
+        XCTAssertEqual(inbox.savingProblem, ReviewNotesFile.unreadableMessage)
+        XCTAssertEqual(chmod(file.url.path, 0o600), 0)
+        try Data(#"{"version": 2, "worktrees": {}}"#.utf8).write(to: file.url)
+        inbox.retryLoad()
+        XCTAssertEqual(inbox.savingProblem, ReviewNotesFile.newerMessage)
+        try inbox.add(NoteFixture.note("kept in memory"))
+        ReviewNotesFile.flush()
+        XCTAssertEqual(try String(contentsOf: file.url, encoding: .utf8), #"{"version": 2, "worktrees": {}}"#)
+    }
+
     func testARefusedChangePublishesNothing() throws {
         let inbox = ReviewNoteInboxes().inbox(context: nil, root: "/r", file: file)
         var changes = 0
@@ -1155,6 +1170,33 @@ final class ReviewNoteSessionTests: XCTestCase {
         await session.sendNotes()
         XCTAssertEqual(recorder.panes, ["p2"], "the second press sends to what is shown")
         XCTAssertTrue(session.notes.notes.isEmpty)
+        session.close()
+    }
+
+    func testTheOpenTraysCheapRefreshReadsNoGitManifestOrTerminalsAndFollowsTheStore() async throws {
+        try edit([5: "X5"])
+        let session = try await openSession()
+        let snapshot = try NoteFixture.snapshot(panes: [("p1", "/elsewhere"), ("p2", "/elsewhere")])
+        var reads = 0
+        var live = ["p1"]
+        session.noteContext = ReviewNoteSendContext(
+            read: {
+                reads += 1
+                var inputs = ReviewNoteTargets.Inputs(snapshot: snapshot, workspaceID: "w1", worktree: "/not-a-pane-dir")
+                inputs.focusHistory = live
+                return .init(inputs: inputs, label: "repo")
+            },
+            deliver: { _, _ in .pasted(agent: "claude") }, copy: { _ in },
+            refreshLive: { inputs in var next = inputs; next.focusHistory = live; return next })
+        await session.refreshNoteTarget()
+        XCTAssertEqual(reads, 1)
+        XCTAssertEqual(session.noteTarget?.paneID, "p1")
+        live = ["p2"]
+        await session.refreshNoteTarget(full: false)
+        XCTAssertEqual(reads, 1, "no full read between opens and sends")
+        XCTAssertEqual(session.noteTarget?.paneID, "p2")
+        await session.refreshNoteTarget()
+        XCTAssertEqual(reads, 2)
         session.close()
     }
 

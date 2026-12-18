@@ -705,6 +705,12 @@ struct ContentCommands {
                 return await ReviewNoteDelivery.deliver(message, to: paneID, in: herdr, copy: { effects.copy($0) })
             },
             copy: { effects.copy($0) },
+            refreshLive: { inputs in
+                var next = inputs
+                next.snapshot = herdr.snapshot
+                next.focusHistory = herdr.paneFocusHistory[location.workspaceID] ?? []
+                return next
+            },
             changes: herdr.objectWillChange.debounce(for: .milliseconds(500), scheduler: RunLoop.main)
                 .map { _ in () }.eraseToAnyPublisher())
     }

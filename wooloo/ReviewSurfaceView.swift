@@ -53,7 +53,9 @@ final class ReviewSession: ObservableObject {
     /// What the last send or copy said, until the next one.
     @Published var noteStatus: String?
     /// What the window gives the notes: set by the review tab.
-    var noteContext: ReviewNoteSendContext?
+    var noteContext: ReviewNoteSendContext? { didSet { cachedNoteInputs = nil } }
+    /// The inputs of the last full look at the window, which cheap refreshes update in place.
+    var cachedNoteInputs: ReviewNoteTargets.Inputs?
     private var noteSubscription: AnyCancellable?
 
     let controller = DiffTableController()

@@ -459,7 +459,12 @@ final class ReviewNoteInbox: ObservableObject {
     func retryLoad() {
         guard problemIsTransient else { return }
         let loaded = file.load(key: key)
-        guard !loaded.savingDisabled else { return }
+        guard !loaded.savingDisabled else {
+            // Still not saving, perhaps for another reason now (the file was replaced by a newer wooloo's).
+            savingProblem = loaded.problem
+            problemIsTransient = loaded.isTransient
+            return
+        }
         savingProblem = nil
         problemIsTransient = false
         var next = list
