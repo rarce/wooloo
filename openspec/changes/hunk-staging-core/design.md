@@ -20,6 +20,8 @@ enum HunkSelection {
 
 `base` is the side of the patch that exists on disk, and `hunks` are the hunks of one file's patch, in order. Rows of `chosen` that are context, or belong to no hunk of `hunks`, are ignored.
 
+**Scopes (stated in the API of 3 and 4).** `stage` and `discard` take the **Unstaged** patch of the file (index → work tree); `unstage` takes the **Staged** one (HEAD → index). The All and Branch scopes have no action here. A caller that passes a patch of another scope is caught by the `index` line check of 2.
+
 | Action | `base` | Patch | `direction` | Result is |
 |---|---|---|---|---|
 | stage | index blob (old side) | index → work tree | forward | new index blob |
@@ -37,14 +39,16 @@ Every base line the walk consumes (context, and the line a `-` or reverse `+` na
 
 **Nothing chosen** throws `nothingSelected` so a caller never writes an unchanged blob as if it had acted.
 
+`HunkSelection.indexLine(of headerRaw: Data) -> (old: String, new: String)?` (pure, tested) reads `index <old>..<new>` from a file's `headerRaw`; it is Foundation-only so it lives here and the checks that use it are in 2.
+
 Vectors (each a test, in unified and reverse form): a `+` not chosen is omitted; a `-` not chosen stays as context; a chosen `-` and `+` pair; a hunk with `-0,0` and with `+0,0`; CRLF files; a BOM; a file with no final newline, with the pair chosen and with only the `+` (refused); two hunks of which one is chosen; a base that differs by one byte in context (refused); chosen ids of another hunk and of context lines (ignored); identical result for "all chosen forward on index→work tree" and the work tree; and for every vector `apply(forward)` followed by the reverse of the same patch on its result returns the base (round trip).
 
 ### 2. What a patch was made from: `StagingBase` (D3)
 
 ```swift
 struct StagingBase: Equatable, Sendable {
-    var path: String
-    var entry: IndexEntry?          // mode, blob id, stage, skip-worktree; nil when the path is not in the index
+    var path: String                // repository-relative, as in the patch
+    var entry: IndexEntry?          // mode, blob id, stage, skip-worktree, intent-to-add; nil when the path is not in the index
     var indexContent: Data?         // the blob's bytes; nil when there is no entry
     var workTreeHash: String?       // the clean hash of the work tree file (`hash-object -- <path>`); nil when it is absent
     var workTreeMode: WorkTreeMode  // regular, executable, symlink, gitlink, absent
@@ -53,46 +57,72 @@ struct StagingBase: Equatable, Sendable {
 static func stagingBase(for path: String, at location: WorkspaceFileLocation) throws -> StagingBase
 ```
 
-One round trip (`ls-files -s -z`, `ls-files -t`/`--sparse` info, `cat-file blob`, `hash-object`, a `test -L/-x` for the work tree). #390's review model asks for it **before** it runs the diff and keeps it with the patch, so a file that changes between the two makes the check below fail and never the other way round. The content is limited to 8 MB (the patch limit of #386 is smaller): a bigger file is refused as "too large for line actions".
+One round trip (`ls-files -s -z`, `ls-files -t` for the `S` skip-worktree tag, `status --porcelain=v2` for intent-to-add, `check-attr filter`, `cat-file blob`, `hash-object`, and `test -L` for the work tree). #390's review model asks for it **before** it runs the diff and keeps it with the patch. The content is limited to 8 MB: a bigger file is refused as "too large for line actions".
+
+**The patch is checked against the base by its `index` line (M4).** #386's pin helper adds `--full-index` to every repository diff (a one-word change made in this PR after merging the epic, with the #386 tests that assert header bytes adjusted), so the header reads `index <old 40 hex>..<new 40 hex> [mode]`. `HunkSelection.indexLine` reads it from `DiffFile.headerRaw`. Then:
+
+- **stage and discard** (Unstaged patch): `old` must equal `base.entry.blob`, and `new` must equal `base.workTreeHash` unless it is all zeros (Git prints zeros for a work tree file it did not hash);
+- **unstage** (Staged patch): `new` must equal `base.entry.blob`.
+
+A mismatch, or a header with no `index` line, throws `baseDiffers`. This catches a patch of the wrong scope, and a patch made before the file changed even when the lines happen to match, before the byte comparison of 1 runs.
+
+**Path space (M2).** A Space root can be a subdirectory of its repository, and a patch names files relative to the repository top. Every staging script therefore starts with `top=$(git rev-parse --show-toplevel) && cd "$top"`, so every Git command and every file operation uses the repository-relative path as the patch has it. Pathspecs are `:(top,literal)<path>`. `stagingBase` works the same way, so `base.path` is always the patch's path.
 
 ### 3. Stage and unstage in the index's space (D3)
 
 ```swift
-static func stage(_ selection: LineSelection, base: StagingBase, at: WorkspaceFileLocation) throws -> StagingResult
-static func unstage(_ selection: LineSelection, base: StagingBase, at: WorkspaceFileLocation) throws -> StagingResult
+static func stage(_ selection: LineSelection, base: StagingBase, at: WorkspaceFileLocation) throws -> StagingResult    // Unstaged patch
+static func unstage(_ selection: LineSelection, base: StagingBase, at: WorkspaceFileLocation) throws -> StagingResult  // Staged patch
 ```
 
-`LineSelection` is `{ file: DiffFile, chosen: Set<DiffLineID> }`. The function checks the refusals of 5 against `base`, runs `HunkSelection.apply` in the app (so a refused or stale patch costs no round trip), then runs **one script** with the new bytes on stdin:
+`LineSelection` is `{ file: DiffFile, chosen: Set<DiffLineID> }`. The function checks the refusals of 5 and the `index` line of 2 against `base`, runs `HunkSelection.apply` in the app (so a refused or stale patch costs no round trip), then runs **one script** with the new bytes on stdin. The script is a loop of at most 4 attempts (the first and three retries):
 
-1. `git ls-files -s -z -- ":(literal)./<path>"`: the entry must still be the one `base` read (same blob id, mode and stage); if not, print `index-changed` and stop.
-2. For stage only: the work tree file's clean hash must be `base.workTreeHash`; else `worktree-changed`. (A stage that wrote bytes the person has since edited away would silently lose their edit from the index; unstage does not read the work tree.)
-3. `git hash-object -w --stdin --no-filters` with the new content on stdin. `--no-filters` because the patch and `base` are already in the clean form: a second clean filter or an `autocrlf` conversion here would change CRLF content.
-4. `git update-index --cacheinfo <mode>,<sha>,<path>`, with `--add` when `base.entry` is nil (an untracked file or a new one) and `--force-remove -- <path>` instead when the result is an absent entry.
+1. **Check the entry.** `git ls-files -s -z -- ":(top,literal)<path>"` must still show the entry `base` read (same blob id, mode and stage); if not, print `index-changed` and stop.
+2. **Check the work tree (stage only).** The clean hash of the work tree file must be `base.workTreeHash`; else print `worktree-changed` and stop. (A stage that wrote bytes the person has since edited away would silently lose that edit from the index; unstage does not read the work tree.)
+3. **Write the blob.** `git hash-object -w --stdin --no-filters` with the new content on stdin, once (the first attempt; later attempts reuse its id). `--no-filters` because the patch and `base` are already in the clean form: a second clean filter or an `autocrlf` conversion here would change CRLF content.
+4. **Set the entry.** `git update-index --cacheinfo <mode>,<sha>,<path>` with the entry's own mode, or `git update-index --force-remove -- <path>` when the result is an absent entry.
+5. **`index.lock`.** If `update-index` fails because the lock is held (exit status 128 and `index.lock` in its error), the script waits 0.2 s, 0.5 s and 1 s between attempts and goes back to **1**, so every retry repeats the entry check and the work tree check. A retry after another process released the lock with its own write therefore finds a different entry and prints `index-changed`; it never overwrites what that process just staged. After the third retry it prints `busy`. The delays are `WorkspaceFiles.stagingRetryDelays`, so tests can use a wider spacing.
 
-   - **Mode.** An existing entry keeps its mode. A new entry gets 100755 only when the work tree file is executable and `core.fileMode` is not false; otherwise 100644.
+   - **Mode.** The entry keeps its mode; stage and unstage never create a mode.
    - **Absent entry.** Stage: the patch deletes the file (`newPath == nil`) and every line is chosen, so the result is empty. Unstage: the patch adds the file (`oldPath == nil`) and the result is empty. Otherwise an empty result is a legitimate empty file and is written as such.
-   - **intent-to-add.** An entry added with `git add -N` has the empty blob and the intent flag. Staging lines replaces it with a normal entry, so it loses the mark; this is documented and tested, as the epic says. Unstaging back to empty re-adds nothing.
-5. `index.lock`: if `update-index` fails because the lock is held (exit status 128 and `index.lock` in its error), the script waits and retries up to 3 times, 0.2 s, 0.5 s and 1 s, inside the same SSH session; if it is still held it prints `busy`. The app then throws "Git is busy (another git process, maybe an agent). Try again in a moment."
+   - **Untracked files (M3).** A path with no index entry has no base content, so a hunk or line stage of it is refused with "Stage the whole file first". Staging the whole untracked file stays the existing file-level `stage` (`git add`), which applies the filters itself. No clean-content round trip is needed for this case. The same refusal covers a hunk or line discard of an untracked file: discarding it whole is the file-level discard and the Trash (#392).
+   - **intent-to-add.** An entry added with `git add -N` has the empty blob and the intent flag; it is detected by `git status --porcelain=v2 -z --untracked-files=no -- :(top,literal)<path>` reporting `XY` as `.A` (`git ls-files -s` shows the same empty blob as a genuinely empty file, so it cannot tell them apart; porcelain v2 needs Git 2.11). Staging lines replaces it with a normal entry, so it loses the mark; this is documented and tested, as the epic says.
 
-The script prints one verdict (`ok <new blob id>`, `index-changed`, `worktree-changed`, `busy`) and exits 0; any other failure exits non-zero and reaches the app as Git's own message. The check in step 1 and the write in step 4 are not atomic: another process can still write the index between them, and `update-index` has no compare-and-swap. This window is documented, short (one process start), and bounded by the lock: the other writer must be holding `index.lock` to write, and `update-index` then waits and retries or reports `busy`.
+The script prints one verdict (`ok <new blob id>`, `index-changed`, `worktree-changed`, `busy`) and exits 0; any other failure exits non-zero and reaches the app as Git's own message. **What is and is not guaranteed.** Within one attempt the check (1, 2) and the write (4) are two processes apart, and `update-index --cacheinfo` has no compare-and-swap, so another writer that takes and releases `index.lock` in that gap is not detected and its change to this entry is overwritten. The window is one process start long (a few milliseconds) and is not bounded by the lock; it is documented and covered only by the retry rule above, which closes the much longer window of waiting for a lock. The Mac check repeats it with a real agent.
 
 `StagingResult` carries what #392's undo needs: the previous entry (`mode`, `blob id` or absent) for index actions, and the previous content (up to 1 MB) for discard. The core does not undo.
 
 ### 4. Discard: clean → selected → smudge (D4)
 
-Two scripts and two round trips, because the selection runs in the app.
+```swift
+static func discard(_ selection: LineSelection, base: StagingBase, at: WorkspaceFileLocation) throws -> StagingResult  // Unstaged patch
+```
 
-**Script 1** (`discardBase`): refuses when the path is unmerged, a symlink, a gitlink or skip-worktree (5); prints the work tree file's clean content (`git hash-object -w -- <path>` for its blob id, then `git cat-file blob <id>`), its **raw** hash (`git hash-object --no-filters -- <path>`), whether it exists, and its permission bits as an octal number read with a portable `ls -ld` parse, no GNU-only `stat`. The clean content is the base of `apply(.reverse)`. The returned raw hash is the version token.
+Two scripts and two round trips, because the selection runs in the app. Both begin with the same `top` step as 3.
 
-The app checks that the clean hash equals `base.workTreeHash` (the patch was made from this content), runs `apply(base: clean, hunks, chosen, .reverse)`, and refuses with `useFileAction` if the result is empty (that is a whole-file discard: the Trash and its undo are #392's, through the existing `discard` and `trash`).
+**Script 1** (`discardBase`): refuses when the path is unmerged, a symlink, a gitlink or skip-worktree (5); otherwise prints, in this fixed order and then stops being a text stream:
 
-**Script 2** gets the new clean content on stdin and the token as an argument:
+```
+raw-hash <hex or none>        # git hash-object --no-filters -- <path>; none when the file is absent
+clean-hash <hex or none>      # git hash-object -w -- <path>
+length <n>                    # byte count of the clean content (0 when absent)
+<exactly n bytes of clean content>
+--wooloo-end-<random 128-bit hex chosen by the app for this call>
+<verdict lines>
+```
+
+The app reads the three fixed lines, takes exactly `n` bytes, and only then looks for the marker (which it generated and put in the script) and the verdict that follows, so file content can never be mistaken for a verdict, and a marker inside the content is ignored. The clean content is `git cat-file blob <clean-hash>`. No permission bits are read: script 2 gets the destination's mode with `cp -p`, and the index mode covers a restored file.
+
+The app checks that `clean-hash` equals `base.workTreeHash` (the patch was made from this content) and the `index` line of 2, runs `apply(base: clean, hunks, chosen, .reverse)`, and refuses with `useFileAction` if the result is empty (that is a whole-file discard: the Trash and its undo are #392's, through the existing `discard` and `trash`).
+
+**Script 2** gets the new clean content on stdin and `raw-hash` as an argument:
 
 1. `git hash-object -w --stdin --no-filters` gives the new blob (the object is kept so the undo can use it).
-2. `git cat-file --filters --path=<path> <blob>` writes the **work tree form** (smudge, `eol`, `ident`, `autocrlf`) into a temporary file made with `mktemp` in the destination's directory.
-3. If the destination exists, `cp -p` first gives the temporary file its owner and mode, then the content is written over it, so the permissions are the destination's. If it does not exist (a deleted file being restored) the mode comes from the index entry.
-4. **The token check**: `git hash-object --no-filters -- <path>` must equal the token, else the temporary file is removed and the script prints `worktree-changed`. It is the last step before the move.
-5. `mv` the temporary file over the destination. Same directory, so the rename is atomic.
+2. **A restored file's directory.** If the destination does not exist (a deleted file being restored), `mkdir -p` its parent first: the directory may have gone with the file.
+3. `git cat-file --filters --path=<path> <blob>` writes the **work tree form** (smudge, `eol`, `ident`, `autocrlf`) into a temporary file made with `mktemp` in the destination's directory.
+4. If the destination exists, `cp -p` first gives the temporary file its owner and mode, then the content is written over it, so the permissions are the destination's. If it does not exist the mode comes from the index entry (`chmod 755` for 100755, else `chmod 644`).
+5. **The token check**: `git hash-object --no-filters -- <path>` must equal the token (or the file must still be absent when the token was `none`), else the temporary file is removed and the script prints `worktree-changed`. It is the last step before the move.
+6. `mv` the temporary file over the destination. Same directory, so the rename is atomic.
 
 The check and the `mv` are not one atomic step: a write between them is lost. This is the same window the epic accepts, and it is much shorter than the one between the diff and the click. Both scripts are `sh`-portable (macOS `sh` and Linux) and quote every path with `WorkspaceFiles.quote`.
 
@@ -107,31 +137,35 @@ Out of this core, by design: refusing when an editor tab has unsaved changes in 
 | Unmerged (index stage > 0) | `ls-files -s` | refused | "Resolve the conflict first" |
 | Symlink (120000) in the index or the work tree | mode or `test -L` | refused | "Symlinks change as a whole" |
 | Gitlink (160000) | mode | refused | "Submodules change as a whole" |
-| `skip-worktree` or outside the sparse checkout | `ls-files -t` / `--sparse` | refused | "Not checked out here (sparse checkout)" |
+| Skip-worktree (includes sparse checkout) | the `S` tag of `ls-files -t`; no `--sparse` and no Git version probe | refused | "Not checked out here (sparse checkout)" |
+| Stored with Git LFS | `git check-attr filter -- <path>` is `lfs`, read in the `stagingBase` trip | refused | "Stored with Git LFS" |
+| Untracked path (no index entry) | `entry == nil` | refused for stage and for discard; whole-file stage stays the file action | "Stage the whole file first" |
 | Binary file | the patch (`Binary files …`) | refused | "Binary file" |
 | Not UTF-8 | `DiffFile.isLossless == false` | refused | the model's own note |
 | Patch cut at the output limit | the caller says it was truncated | refused | "The diff is too large to change by hand" |
 | Mode-only change | patch with no hunks | refused | "Only the whole file can change mode" |
 | Empty result on discard | `apply` | refused | "Discard the whole file instead" |
-| Index or work tree changed since the diff | tokens | refused | "The file changed on disk: refresh the diff" |
+| Patch of another scope, or made from other bytes | the `index` line against `base` | refused (`baseDiffers`) | "The file changed on disk: refresh the diff" |
+| Index or work tree changed since the diff | `ls-files -s` and the hashes | refused | "The file changed on disk: refresh the diff" |
 | `index.lock` held after 3 retries | `update-index` | refused | "Git is busy (another git process, maybe an agent)" |
 | Whitespace-ignoring or other lossy diff options | `DiffOptions.allowsHunkActions` | refused by the caller | the options' own reason |
 | Rename | `originalPath != nil` | allowed for content hunks of the new path; the rename itself stays at file level | none |
-| intent-to-add entry | index flag | allowed; the mark is dropped | none |
+| intent-to-add entry | porcelain v2 `.A` | allowed; the mark is dropped | none |
 
 All refusals are values or thrown `GitStagingError`s with those texts; none is a silent no-op.
 
 ### 6. Transport and caches
 
-- Everything runs through `WorkspaceFiles.blocking(at:)`, off the main thread, local or SSH (`WorkspaceFiles.shell` runs the same text both ways). `WorkspaceFiles.shell` gets an additive `input: Data? = nil` parameter, passed to `run` and to `ssh`, which already take it; no other caller changes.
+- Everything runs through `WorkspaceFiles.blocking(at:)`, off the main thread, local or SSH (`WorkspaceFiles.shell` runs the same text both ways). `WorkspaceFiles.shell` gets an additive `input: Data? = nil` parameter, passed to `run` and to `ssh`, which already take it; with the default every current caller behaves as before.
 - Round trips over SSH: `stagingBase` one, `stage` one, `unstage` one, `discard` two.
 - `SharedLoads` and the recent-results cache are invalidated (`forgetRecentResults(at:)`) after every call that wrote, including a refused one that had already started writing, and not by `stagingBase`.
 - The scripts use `GIT_OPTIONAL_LOCKS=0` for their reads, as every read of #386 does; the writes obviously take the lock.
 
 ## Risks and open points
 
-- **The non-atomic windows** of 3 and 4 are inherent: Git has no compare-and-swap for the index and the work tree. They are documented. A test cannot make the window between the check and the write deterministic, so the tests cover the stale case that matters (the file changed after `stagingBase`, so the token fails) and the Mac check repeats it with a real agent writing during a stage.
-- **`ls -ld` parsing for permissions** is the one non-Git portability risk; a test runs it against a file with mode 0755 and 0644 and one with an ACL marker (`+`) in the listing.
-- **`cat-file --filters --path`** applies `.gitattributes` from the work tree and the index: for a repository with an unusual `core.attributesFile` the result is what Git would check out, which is the right answer.
+- **The non-atomic windows** of 3 and 4 are inherent: Git has no compare-and-swap for the index and the work tree. They are documented in 3. A test cannot make the single-attempt gap deterministic, so the tests cover what can be made deterministic: a file that changed after `stagingBase` (the token or `index` line fails), and the lock-retry case, where an entry changed while the script waits is reported as `index-changed`. The Mac check repeats both with a real agent writing during a stage.
+- **Lock-retry test timing.** The test holds the lock by creating `index.lock`, and releases it the way another Git process does, by renaming a prepared index over `index`. It sets `stagingRetryDelays` to 0.3 s each and acts after 0.1 s, so a loaded runner has margin.
+- **`cat-file --filters --path`** needs Git 2.11 and applies `.gitattributes` from the work tree and the index: for a repository with an unusual `core.attributesFile` the result is what Git would check out, which is the right answer.
 - **Filters with side effects.** A configured `filter.<name>.smudge` is executed by `cat-file --filters`. That is what `git checkout` does with the same configuration, so it adds no new trust, but it is why the sandbox tests use a fake filter script inside the repository.
+- **`--full-index` in the pin helper** touches #386's `WorkspaceFiles+Diff.swift` and any test that asserts header bytes; it is one word, made after #386 is merged into this branch, and the diff of that commit is separate so the reviewer sees it alone.
 - **Very large files** are refused rather than streamed (8 MB), keeping the base in memory in both the app and the script's output.

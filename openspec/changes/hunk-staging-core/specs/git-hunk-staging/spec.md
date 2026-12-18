@@ -30,15 +30,15 @@
 
 ### Requirement: Stage and unstage write the index, not the work tree
 
-`stage` and `unstage` SHALL compute the new blob in the app, write it with `hash-object -w --stdin --no-filters` and set the entry with `update-index --cacheinfo`, in one round trip, and SHALL check first that the index entry (and, for stage, the work tree file's clean hash) is the one the patch was made from.
+`stage` (Unstaged patch) and `unstage` (Staged patch) SHALL compute the new blob in the app, write it with `hash-object -w --stdin --no-filters` and set the entry with `update-index --cacheinfo`, in one round trip, and SHALL check, before every attempt to write, that the index entry (and, for stage, the work tree file's clean hash) is the one the patch was made from, and that the patch's `index` line names it.
 
 #### Scenario: A line of a CRLF file is staged
 - **WHEN** one changed line of a CRLF file is staged
 - **THEN** `git diff --cached` shows exactly that line and the work tree file is not modified.
 
-#### Scenario: A file added only to the index
-- **WHEN** lines of an untracked file are staged
-- **THEN** the entry is added with the work tree's mode (executable only if the file is executable and `core.fileMode` is on).
+#### Scenario: An untracked file is not staged by lines
+- **WHEN** lines or a hunk of a file with no index entry are staged
+- **THEN** the action is refused with "Stage the whole file first", nothing is written, and staging the whole file still works as a file action, also with `autocrlf` or a Latin-1 file.
 
 #### Scenario: A whole deletion is staged
 - **WHEN** every line of a deleted file is chosen for stage
@@ -48,9 +48,21 @@
 - **WHEN** another process changed the index entry after the base was read
 - **THEN** nothing is written and the error says to refresh the diff.
 
+#### Scenario: The patch is not from this base
+- **WHEN** the `index` line of the patch does not name the base's index blob (stage, discard) or the new blob is not the base's (unstage), or the patch has none
+- **THEN** `apply` is not run and nothing is written.
+
 #### Scenario: Git is busy
 - **WHEN** `index.lock` is held and still held after three retries with growing waits
 - **THEN** nothing is written and the error says Git is busy, perhaps another git process or an agent.
+
+#### Scenario: The entry changes while waiting for the lock
+- **WHEN** `index.lock` is held, the entry is changed by the process holding it, and the lock is released while the call waits
+- **THEN** the retry repeats the entry check, finds a different entry and reports that the index changed; it does not overwrite what the other process staged.
+
+#### Scenario: The Space root is a subfolder of the repository
+- **WHEN** the Space root is `<repo>/sub` and a patch names `sub/a.txt` or `other/b.txt`
+- **THEN** stage, unstage and discard change those files, because every script works from the repository top with `:(top,literal)` pathspecs.
 
 ### Requirement: Discard replaces the work tree file through Git's filters
 
@@ -64,13 +76,21 @@
 - **WHEN** the work tree file differs from the token at the final check
 - **THEN** the destination is left as it was, the temporary file is removed and the error says the file changed.
 
+#### Scenario: A deleted file and its folder are gone
+- **WHEN** the lines of a deleted file in a folder that no longer exists are discarded
+- **THEN** the folder is created and the file restored with the index entry's mode.
+
 #### Scenario: Discarding everything
 - **WHEN** the result would be empty
 - **THEN** the action is refused and the file-level discard is offered instead.
 
 ### Requirement: Unsafe files get a reason, not a partial action
 
-Hunk and line actions SHALL be refused, with a reason, for unmerged entries, symlinks, gitlinks, `skip-worktree` or sparse paths, binary files, files that are not UTF-8, patches cut by the output limit and mode-only changes.
+Hunk and line actions SHALL be refused, with a reason, for unmerged entries, symlinks, gitlinks, `skip-worktree` or sparse paths, files stored with Git LFS, untracked paths, binary files, files that are not UTF-8, patches cut by the output limit and mode-only changes.
+
+#### Scenario: A file stored with Git LFS
+- **WHEN** `git check-attr filter` for the path is `lfs`
+- **THEN** the reason is that it is stored with Git LFS.
 
 #### Scenario: A submodule
 - **WHEN** the path is a gitlink
