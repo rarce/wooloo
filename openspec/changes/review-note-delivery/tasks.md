@@ -6,7 +6,7 @@
 
 - [ ] 2.1 `ReviewNoteSanitizer.sanitize` in `ReviewNoteSanitizer.swift` (Foundation only): CR, CRLF and NEL become `\n`; C0, DEL and C1 controls but `\n` and `\t` are dropped; U+202A–202E and U+2066–2069 become visible `\u{…}` text
 - [ ] 2.2 `ReviewNoteDelivery.liveAgent`, `isMultiline` and the multi-line rule (core: mode 2004 known on; classic: agent in `claude`, `codex`, `pi`)
-- [ ] 2.3 `TerminalSurfaceConnection.pasteNow(_:to:)` for the classic stream and for the core presentation: sends only when it can be written in that call (core: pane attached, not observing, initial modes known, window focused, panel visible, wanted tab, no held input; classic: stream ready), returns `sent`, `notReady` or `notBracketed`, queues nothing
+- [ ] 2.3 `TerminalSurfaceConnection.pasteNow(_:to:)` for the classic stream and for the core presentation: sends only when it can be written in that call, returns `sent`, `notReady` or `notBracketed`, queues nothing. Core uses `InputGate`, the same value `sendInput` consults to hold typed input (one list of conditions, not two)
 - [ ] 2.4 `HerdrStore: ReviewNoteDestination` (additive, in `HerdrConnection.swift`): snapshot, `select(workspaceID:tabID:paneID:)`, "a live surface shows the pane", `pasteNow`; classic refuses while `pendingInput` is not empty or `inputTask` runs; never uses the JSON queue
 - [ ] 2.5 `ReviewNoteDelivery.deliver`: wait (50 ms steps, 3 s), check again against the newest snapshot, cap at 64 KiB, paste or return the reason; copy only when it does not paste
 - [ ] 2.6 No new `project.pbxproj` lines: after #386 is on `epic/diff-review`, merge it (not rebase) and use the reserved ids (`ReviewNoteSanitizer.swift` D12D/D1AD, `ReviewNoteDelivery.swift` D125/D1A5)
@@ -18,6 +18,7 @@
 - [ ] 3.3 Multi-line rule table: single line on both backends; multi-line on core with mode 2004 on and off; multi-line on classic with `claude`, `codex`, `pi`, `aider`, no agent name
 - [ ] 3.4 Order and wait with a fake destination: select, wait, then one `pasteNow`; time out without a paste; no key, text or Enter ever
 - [ ] 3.5 Fake destination: busy (typed input waiting) gives the clipboard; the pane stops being a live agent, becomes blocked, or is no longer the one shown after the wait gives the clipboard; the presentation turns inactive after the wait gives the clipboard and no paste
+- [ ] 3.6a `InputGate`: every condition false in turn stops a paste; the three conditions outside the typed-input test do too
 - [ ] 3.6 `FakeCoreServer`: the data frame is exactly `ESC[200~` + the sanitised note + `ESC[201~`, with no ESC or CR inside; a terminal without status receives no data frame; with the window unfocused or the panel hidden `pasteNow` is false and no data frame is ever sent, also after the window becomes active; a multi-line note with mode 2004 off sends no frame
 - [ ] 3.7 `FakeHerdrServer` (classic backend, no client endpoint): an agent pane gets no `pane.send_input`, a shell pane gets none, both fall back to the clipboard; with `pendingInput` not empty the paste is refused
 
@@ -41,3 +42,4 @@ Delivery matrix. Every cell with a real Claude Code that has a half-written draf
 - [ ] 4.7 A multi-line note to a pane whose program has not enabled bracketed paste (a `cat` in a pane marked as an agent with `pane.report_agent`): on core it goes to the clipboard with "Multi-line notes need bracketed paste"; on classic record what the allowlist does for a `claude`-marked pane running `cat`, the case the allowlist cannot see
 - [ ] 4.8 A note just over the 64 KiB cap goes to the clipboard with its reason; one just under pastes.
 - [ ] 4.9 Typed keys still waiting in classic (type fast, press Deliver): the note goes to the clipboard, the keys arrive, and nothing is reordered
+- [ ] 4.10 `scripts/terminal-e2e.sh` once on this branch and on the epic tip, typing-latency probe compared with the baseline: `sendInput` now asks `InputGate`

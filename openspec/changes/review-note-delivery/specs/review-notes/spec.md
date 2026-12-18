@@ -84,3 +84,12 @@ Wooloo SHALL write to the clipboard only when it does not paste a note, and SHAL
 #### Scenario: A note was not pasted
 - **WHEN** the note is not delivered for any reason above
 - **THEN** the clipboard holds the sanitised note and the caller is told the reason.
+
+### Requirement: The result is worded as a paste, not a delivery
+Wooloo SHALL tell the person that a note was pasted, not that it was delivered, because it knows the connection took the paste and not that the program drew it.
+#### Scenario: A note was pasted
+- **WHEN** the paste was accepted
+- **THEN** the message reads "Pasted into <agent>'s input; check it before sending", with the agent's name, and says nothing about delivery or sending.
+#### Scenario: A note was not pasted
+- **WHEN** the note went to the clipboard
+- **THEN** the message gives the reason and says the note was copied to the clipboard.
