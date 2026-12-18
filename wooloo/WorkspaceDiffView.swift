@@ -164,7 +164,7 @@ struct WorkspaceDiffView: View {
                 Text(status).foregroundStyle(.secondary).lineLimit(1)
             }
             Spacer(minLength: 8)
-            if file.hunks.isEmpty, let note = file.notes.last {
+            if let note = file.note ?? (file.hunks.isEmpty ? file.notes.last : nil) {
                 Text(note).foregroundStyle(.secondary).lineLimit(1)
             }
             Text("+\(file.additions)").foregroundStyle(theme.diffAdded)

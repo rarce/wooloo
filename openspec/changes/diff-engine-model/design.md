@@ -160,7 +160,7 @@ Moved out of `WorkspaceFiles+Git.swift` unchanged in behavior (the move commits 
 
 ## Risks / Trade-offs
 
-- `DiffSyntaxSpan.capture` becomes the capture's `Int8` code (`CaptureName`'s raw value) so the model needs no editor import; the editor-facing files convert with `DiffSyntaxSpan(range:capture:)` taking a `CaptureName` and `captureName`, and `DiffHighlighterTests` compare the codes from both sides.
+- `DiffSyntaxSpan` stores the capture as `captureCode`, an `Int8` (`CaptureName`'s raw value), so the model needs no editor import; `ParsedDiff+Syntax.swift` gives it back as `capture: CaptureName` and an `init(range:capture:)`, so the highlighter, the view and the existing tests do not change.
 - Moving code and changing it in one PR is hard to review: the moves are separate commits, with `git diff --color-moved` expected to show no other change in them.
 - Stubs add compile units that do nothing until their issue. The cost is small and later issues no longer conflict in the pbxproj.
 - A stable hunk id derived from content can collide when two hunks of a file start with the same change; the occurrence number keeps them distinct, in file order. It is not stable if the hunk above is changed into one with the same text: then the ids swap, which only moves a selection or a note's anchor, and anchors resolve by text.

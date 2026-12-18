@@ -1,0 +1,119 @@
+import Foundation
+
+/// The commands of the review surface (epic #385). Every one is declared here, in the Review menu and
+/// in the command palette, and unavailable until a review view registers and says which apply; the
+/// issues that implement them add no menu entries. The keys come with #394, after they are checked
+/// against the menu, Herdr's keys, the terminals and the Spanish layout.
+enum ReviewCommand: String, CaseIterable, Sendable {
+    // Opening
+    case openReviewChanges = "review_open"
+    case reviewWorktree = "review_worktree"
+    // Scope
+    case scopeUnstaged = "review_scope_unstaged"
+    case scopeStaged = "review_scope_staged"
+    case scopeAll = "review_scope_all"
+    case scopeBranch = "review_scope_branch"
+    // Moving
+    case nextChange = "review_next_change"
+    case previousChange = "review_previous_change"
+    case nextFile = "review_next_file"
+    case previousFile = "review_previous_file"
+    // Hunks and lines
+    case stageAndNext = "review_stage_next"
+    case unstageAndNext = "review_unstage_next"
+    case discard = "review_discard"
+    // Files
+    case stageFile = "review_stage_file"
+    case unstageFile = "review_unstage_file"
+    case discardFile = "review_discard_file"
+    case stageAllViewed = "review_stage_all_viewed"
+    case markViewedAndNextFile = "review_mark_viewed_next"
+    // Notes
+    case addNote = "review_add_note"
+    case sendNotes = "review_send_notes"
+    case showNotes = "review_show_notes"
+    // Reading
+    case expandContext = "review_expand_context"
+    case collapseContext = "review_collapse_context"
+    case expandAllFiles = "review_expand_all_files"
+    case collapseAllFiles = "review_collapse_all_files"
+    case toggleSplit = "review_toggle_split"
+    case toggleWrap = "review_toggle_wrap"
+    case ignoreWhitespace = "review_ignore_whitespace"
+    case openAtLine = "review_open_at_line"
+    // Copying
+    case copyLines = "review_copy_lines"
+    case copyOldSide = "review_copy_old_side"
+    case copyNewSide = "review_copy_new_side"
+    case copyPatch = "review_copy_patch"
+    // Everything else
+    case find = "review_find"
+    case refresh = "review_refresh"
+    case commit = "review_commit"
+
+    /// The menu group the command is in; a divider separates groups.
+    enum Group: Int, CaseIterable, Sendable {
+        case opening, scope, moving, hunks, files, notes, reading, copying, other
+    }
+
+    var group: Group {
+        switch self {
+        case .openReviewChanges, .reviewWorktree: .opening
+        case .scopeUnstaged, .scopeStaged, .scopeAll, .scopeBranch: .scope
+        case .nextChange, .previousChange, .nextFile, .previousFile: .moving
+        case .stageAndNext, .unstageAndNext, .discard: .hunks
+        case .stageFile, .unstageFile, .discardFile, .stageAllViewed, .markViewedAndNextFile: .files
+        case .addNote, .sendNotes, .showNotes: .notes
+        case .expandContext, .collapseContext, .expandAllFiles, .collapseAllFiles, .toggleSplit, .toggleWrap,
+             .ignoreWhitespace, .openAtLine: .reading
+        case .copyLines, .copyOldSide, .copyNewSide, .copyPatch: .copying
+        case .find, .refresh, .commit: .other
+        }
+    }
+
+    var title: String {
+        switch self {
+        case .openReviewChanges: "Open Review Changes"
+        case .reviewWorktree: "Review Worktree…"
+        case .scopeUnstaged: "Unstaged Changes"
+        case .scopeStaged: "Staged Changes"
+        case .scopeAll: "All Changes"
+        case .scopeBranch: "Changes Since Branch Point"
+        case .nextChange: "Next Change"
+        case .previousChange: "Previous Change"
+        case .nextFile: "Next File"
+        case .previousFile: "Previous File"
+        case .stageAndNext: "Stage and Go to Next"
+        case .unstageAndNext: "Unstage and Go to Next"
+        case .discard: "Discard Change"
+        case .stageFile: "Stage File"
+        case .unstageFile: "Unstage File"
+        case .discardFile: "Discard File Changes"
+        case .stageAllViewed: "Stage All Viewed Files"
+        case .markViewedAndNextFile: "Mark Viewed and Go to Next File"
+        case .addNote: "Add Note…"
+        case .sendNotes: "Send Notes to Agent…"
+        case .showNotes: "Show Notes"
+        case .expandContext: "Expand Context"
+        case .collapseContext: "Collapse Context"
+        case .expandAllFiles: "Expand All Files"
+        case .collapseAllFiles: "Collapse All Files"
+        case .toggleSplit: "Toggle Unified and Split"
+        case .toggleWrap: "Wrap Lines in Review"
+        case .ignoreWhitespace: "Ignore Whitespace"
+        case .openAtLine: "Open File at Line"
+        case .copyLines: "Copy Lines"
+        case .copyOldSide: "Copy Old Side"
+        case .copyNewSide: "Copy New Side"
+        case .copyPatch: "Copy Patch"
+        case .find: "Find in Review…"
+        case .refresh: "Refresh Review"
+        case .commit: "Commit…"
+        }
+    }
+
+    /// The commands of a group, in menu order.
+    static func commands(in group: Group) -> [Self] { allCases.filter { $0.group == group } }
+
+    init?(action: String) { self.init(rawValue: action) }
+}

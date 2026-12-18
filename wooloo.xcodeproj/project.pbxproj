@@ -153,6 +153,14 @@
 		A10000000000000000000026 /* WorkspaceFiles.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000000000000000000027 /* WorkspaceFiles.swift */; };
 		AFE100000000000000000004 /* WorkspaceFiles+Listing.swift in Sources */ = {isa = PBXBuildFile; fileRef = AFE100000000000000000005 /* WorkspaceFiles+Listing.swift */; };
 		AFE100000000000000000002 /* WorkspaceFiles+Git.swift in Sources */ = {isa = PBXBuildFile; fileRef = AFE100000000000000000003 /* WorkspaceFiles+Git.swift */; };
+		C9000000000000000000D1AB /* DiffRowDecorations.swift in Sources */ = {isa = PBXBuildFile; fileRef = C9000000000000000000D12B /* DiffRowDecorations.swift */; };
+		C9000000000000000000D189 /* ReviewCommand.swift in Sources */ = {isa = PBXBuildFile; fileRef = C9000000000000000000D109 /* ReviewCommand.swift */; };
+		C9000000000000000000D188 /* DiffSelection.swift in Sources */ = {isa = PBXBuildFile; fileRef = C9000000000000000000D108 /* DiffSelection.swift */; };
+		C9000000000000000000D187 /* DiffActions.swift in Sources */ = {isa = PBXBuildFile; fileRef = C9000000000000000000D107 /* DiffActions.swift */; };
+		C9000000000000000000D186 /* DiffHunkHeader.swift in Sources */ = {isa = PBXBuildFile; fileRef = C9000000000000000000D106 /* DiffHunkHeader.swift */; };
+		C9000000000000000000D185 /* DiffOptions.swift in Sources */ = {isa = PBXBuildFile; fileRef = C9000000000000000000D105 /* DiffOptions.swift */; };
+		C9000000000000000000D184 /* DiffExpansion.swift in Sources */ = {isa = PBXBuildFile; fileRef = C9000000000000000000D104 /* DiffExpansion.swift */; };
+		C9000000000000000000D182 /* DiffAnchors.swift in Sources */ = {isa = PBXBuildFile; fileRef = C9000000000000000000D102 /* DiffAnchors.swift */; };
 		C9000000000000000000D183 /* DiffRows.swift in Sources */ = {isa = PBXBuildFile; fileRef = C9000000000000000000D103 /* DiffRows.swift */; };
 		C9000000000000000000D181 /* DiffModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = C9000000000000000000D101 /* DiffModel.swift */; };
 		C9000000000000000000D18B /* DiffHighlighter.swift in Sources */ = {isa = PBXBuildFile; fileRef = C9000000000000000000D10B /* DiffHighlighter.swift */; };
@@ -245,6 +253,10 @@
 		C30000000000000000000012 /* HerdrConfigDocumentTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C30000000000000000000013 /* HerdrConfigDocumentTests.swift */; };
 		C30000000000000000000014 /* HerdrShortcutsTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C30000000000000000000015 /* HerdrShortcutsTests.swift */; };
 		C30000000000000000000016 /* ParsedDiffTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C30000000000000000000017 /* ParsedDiffTests.swift */; };
+		C9000000000000000000D1D3 /* ReviewCommandTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C9000000000000000000D153 /* ReviewCommandTests.swift */; };
+		C9000000000000000000D1D2 /* DiffSelectionTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C9000000000000000000D152 /* DiffSelectionTests.swift */; };
+		C9000000000000000000D1D1 /* DiffRowsTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C9000000000000000000D151 /* DiffRowsTests.swift */; };
+		C9000000000000000000D1D0 /* DiffModelTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C9000000000000000000D150 /* DiffModelTests.swift */; };
 		C30000000000000000000018 /* WorkspaceSearchTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C30000000000000000000019 /* WorkspaceSearchTests.swift */; };
 		C3000000000000000000001A /* HerdrSnapshotTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C3000000000000000000001B /* HerdrSnapshotTests.swift */; };
 		C30000000000000000000020 /* WorkspaceGitSandbox.swift in Sources */ = {isa = PBXBuildFile; fileRef = C30000000000000000000021 /* WorkspaceGitSandbox.swift */; };
@@ -485,6 +497,14 @@
 		A10000000000000000000027 /* WorkspaceFiles.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WorkspaceFiles.swift; sourceTree = "<group>"; };
 		AFE100000000000000000005 /* WorkspaceFiles+Listing.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "WorkspaceFiles+Listing.swift"; sourceTree = "<group>"; };
 		AFE100000000000000000003 /* WorkspaceFiles+Git.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "WorkspaceFiles+Git.swift"; sourceTree = "<group>"; };
+		C9000000000000000000D12B /* DiffRowDecorations.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DiffRowDecorations.swift; sourceTree = "<group>"; };
+		C9000000000000000000D109 /* ReviewCommand.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReviewCommand.swift; sourceTree = "<group>"; };
+		C9000000000000000000D108 /* DiffSelection.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DiffSelection.swift; sourceTree = "<group>"; };
+		C9000000000000000000D107 /* DiffActions.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DiffActions.swift; sourceTree = "<group>"; };
+		C9000000000000000000D106 /* DiffHunkHeader.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DiffHunkHeader.swift; sourceTree = "<group>"; };
+		C9000000000000000000D105 /* DiffOptions.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DiffOptions.swift; sourceTree = "<group>"; };
+		C9000000000000000000D104 /* DiffExpansion.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DiffExpansion.swift; sourceTree = "<group>"; };
+		C9000000000000000000D102 /* DiffAnchors.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DiffAnchors.swift; sourceTree = "<group>"; };
 		C9000000000000000000D103 /* DiffRows.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DiffRows.swift; sourceTree = "<group>"; };
 		C9000000000000000000D101 /* DiffModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DiffModel.swift; sourceTree = "<group>"; };
 		C9000000000000000000D10B /* DiffHighlighter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DiffHighlighter.swift; sourceTree = "<group>"; };
@@ -574,6 +594,10 @@
 		C30000000000000000000013 /* HerdrConfigDocumentTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HerdrConfigDocumentTests.swift; sourceTree = "<group>"; };
 		C30000000000000000000015 /* HerdrShortcutsTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HerdrShortcutsTests.swift; sourceTree = "<group>"; };
 		C30000000000000000000017 /* ParsedDiffTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ParsedDiffTests.swift; sourceTree = "<group>"; };
+		C9000000000000000000D153 /* ReviewCommandTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReviewCommandTests.swift; sourceTree = "<group>"; };
+		C9000000000000000000D152 /* DiffSelectionTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DiffSelectionTests.swift; sourceTree = "<group>"; };
+		C9000000000000000000D151 /* DiffRowsTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DiffRowsTests.swift; sourceTree = "<group>"; };
+		C9000000000000000000D150 /* DiffModelTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DiffModelTests.swift; sourceTree = "<group>"; };
 		C30000000000000000000019 /* WorkspaceSearchTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WorkspaceSearchTests.swift; sourceTree = "<group>"; };
 		C3000000000000000000001B /* HerdrSnapshotTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HerdrSnapshotTests.swift; sourceTree = "<group>"; };
 		C30000000000000000000021 /* WorkspaceGitSandbox.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WorkspaceGitSandbox.swift; sourceTree = "<group>"; };
@@ -742,6 +766,14 @@
 				A10000000000000000000027 /* WorkspaceFiles.swift */,
 				AFE100000000000000000005 /* WorkspaceFiles+Listing.swift */,
 				AFE100000000000000000003 /* WorkspaceFiles+Git.swift */,
+				C9000000000000000000D12B /* DiffRowDecorations.swift */,
+				C9000000000000000000D109 /* ReviewCommand.swift */,
+				C9000000000000000000D108 /* DiffSelection.swift */,
+				C9000000000000000000D107 /* DiffActions.swift */,
+				C9000000000000000000D106 /* DiffHunkHeader.swift */,
+				C9000000000000000000D105 /* DiffOptions.swift */,
+				C9000000000000000000D104 /* DiffExpansion.swift */,
+				C9000000000000000000D102 /* DiffAnchors.swift */,
 				C9000000000000000000D103 /* DiffRows.swift */,
 				C9000000000000000000D101 /* DiffModel.swift */,
 				C9000000000000000000D10B /* DiffHighlighter.swift */,
@@ -844,6 +876,10 @@
 				C30000000000000000000013 /* HerdrConfigDocumentTests.swift */,
 				C30000000000000000000015 /* HerdrShortcutsTests.swift */,
 				C30000000000000000000017 /* ParsedDiffTests.swift */,
+				C9000000000000000000D153 /* ReviewCommandTests.swift */,
+				C9000000000000000000D152 /* DiffSelectionTests.swift */,
+				C9000000000000000000D151 /* DiffRowsTests.swift */,
+				C9000000000000000000D150 /* DiffModelTests.swift */,
 				C30000000000000000000019 /* WorkspaceSearchTests.swift */,
 				C3000000000000000000001B /* HerdrSnapshotTests.swift */,
 				C30000000000000000000021 /* WorkspaceGitSandbox.swift */,
@@ -1224,6 +1260,14 @@
 				A10000000000000000000026 /* WorkspaceFiles.swift in Sources */,
 				AFE100000000000000000004 /* WorkspaceFiles+Listing.swift in Sources */,
 				AFE100000000000000000002 /* WorkspaceFiles+Git.swift in Sources */,
+				C9000000000000000000D1AB /* DiffRowDecorations.swift in Sources */,
+				C9000000000000000000D189 /* ReviewCommand.swift in Sources */,
+				C9000000000000000000D188 /* DiffSelection.swift in Sources */,
+				C9000000000000000000D187 /* DiffActions.swift in Sources */,
+				C9000000000000000000D186 /* DiffHunkHeader.swift in Sources */,
+				C9000000000000000000D185 /* DiffOptions.swift in Sources */,
+				C9000000000000000000D184 /* DiffExpansion.swift in Sources */,
+				C9000000000000000000D182 /* DiffAnchors.swift in Sources */,
 				C9000000000000000000D183 /* DiffRows.swift in Sources */,
 				C9000000000000000000D181 /* DiffModel.swift in Sources */,
 				C9000000000000000000D18B /* DiffHighlighter.swift in Sources */,
@@ -1314,6 +1358,10 @@
 				C30000000000000000000012 /* HerdrConfigDocumentTests.swift in Sources */,
 				C30000000000000000000014 /* HerdrShortcutsTests.swift in Sources */,
 				C30000000000000000000016 /* ParsedDiffTests.swift in Sources */,
+				C9000000000000000000D1D3 /* ReviewCommandTests.swift in Sources */,
+				C9000000000000000000D1D2 /* DiffSelectionTests.swift in Sources */,
+				C9000000000000000000D1D1 /* DiffRowsTests.swift in Sources */,
+				C9000000000000000000D1D0 /* DiffModelTests.swift in Sources */,
 				C30000000000000000000018 /* WorkspaceSearchTests.swift in Sources */,
 				C3000000000000000000001A /* HerdrSnapshotTests.swift in Sources */,
 				C30000000000000000000020 /* WorkspaceGitSandbox.swift in Sources */,

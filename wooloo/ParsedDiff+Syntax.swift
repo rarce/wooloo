@@ -3,7 +3,19 @@ import CodeEditLanguages
 import CodeEditSourceEditor
 import SwiftTreeSitter
 
+extension DiffSyntaxSpan {
+    init(range: Range<Int>, capture: CaptureName) {
+        self.init(range: range, captureCode: capture.rawValue)
+    }
+
+    var capture: CaptureName { CaptureName(rawValue: captureCode) ?? .variable }
+}
+
 extension ParsedDiff {
+    init(_ patch: String, old: String?, new: String?) {
+        self = ParsedDiff(patch).withSides(old: old, new: new)
+    }
+
     /// This diff with syntax colors from the whole files, without parsing the patch again.
     func withSides(old: String?, new: String?, syntaxOverride: String? = nil,
                    associations: [SyntaxAssociation] = []) -> ParsedDiff {
