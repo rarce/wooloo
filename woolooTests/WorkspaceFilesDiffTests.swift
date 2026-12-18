@@ -110,27 +110,31 @@ final class WorkspaceFilesDiffTests: XCTestCase {
     }
 
     func testQuotedPathsIncludingANonUTF8NameParseToTheirExactBytes() throws {
+        // APFS refuses a file name that is not valid UTF-8, so the names exist only in git's objects: two commits
+        // built with plumbing, each tree holding a Latin-1 name and a UTF-8 one with a tab.
         let repo = try sandbox.repository("repo", files: ["plain.txt": "x\n"])
         let utf8Name = "caf\u{00E9} tab\there.txt"
-        try sandbox.sh("""
-            printf 'one\\n' > "$(printf 'caf\\351.txt')"
-            printf 'one\\n' > "$(printf 'caf\\303\\251 tab\\there.txt')"
-            git add -A && git commit -q -m names
-            printf 'two\\n' > "$(printf 'caf\\351.txt')"
-            printf 'two\\n' > "$(printf 'caf\\303\\251 tab\\there.txt')"
-            """, in: "repo")
-        // A name that is valid UTF-8 goes through `diff` as a String.
-        let file = try XCTUnwrap(ParsedDiff(try XCTUnwrap(WorkspaceFiles.diff(utf8Name, at: repo)[.all])).files.first)
-        XCTAssertEqual(file.path, utf8Name)
-        XCTAssertTrue(file.isLossless)
-        // A Latin-1 name can't be a String path, but the pinned command still writes it in escapes, which
-        // parse back to its bytes without making the file lossy.
-        let pinned = WorkspaceFiles.pinnedDiff("diff", ["--", ":(literal)./" + "caf\u{FFFD}.txt"])
-        XCTAssertTrue(pinned.contains("core.quotePath=true"))
-        let raw = try sandbox.sh("git -c core.quotePath=true diff --no-color", in: "repo")
-        let diff = ParsedDiff(raw)
+        // A person's own setting must not change what wooloo reads: the pinned command overrides it.
+        let hashes = try sandbox.sh("""
+            git config core.quotePath false
+            one=$(printf 'one\\n' | git hash-object -w --stdin)
+            two=$(printf 'two\\n' | git hash-object -w --stdin)
+            first=$(printf '100644 blob %s\\tcaf\\351.txt\\000100644 blob %s\\tcaf\\303\\251 tab\\there.txt\\000' "$one" "$one" | git mktree -z)
+            second=$(printf '100644 blob %s\\tcaf\\351.txt\\000100644 blob %s\\tcaf\\303\\251 tab\\there.txt\\000' "$two" "$two" | git mktree -z)
+            a=$(git -c user.name=t -c user.email=t@t commit-tree "$first" -m a)
+            b=$(git -c user.name=t -c user.email=t@t commit-tree "$second" -p "$a" -m b)
+            echo "$a $b"
+            """, in: "repo").split(whereSeparator: \.isWhitespace).map(String.init)
+        let (first, second) = (hashes[0], hashes[1])
+        // A name that is valid UTF-8 goes through wooloo's own `commitDiff` and parses back to the String.
+        let text = try WorkspaceFiles.commitDiff(second, path: utf8Name, originalPath: nil, at: repo)
+        let utf8File = try XCTUnwrap(ParsedDiff(text).files.first { $0.path == utf8Name }, text)
+        XCTAssertTrue(utf8File.isLossless)
+        // A Latin-1 name can't be a String path, so it is a parser-only check: git writes it in escapes, which
+        // parse back to its exact bytes without making the file lossy.
+        let raw = try sandbox.sh("git -c core.quotePath=true diff-tree -p -r --no-color \(first) \(second)", in: "repo")
         let latin1 = Data([0x63, 0x61, 0x66, 0xE9, 0x2E, 0x74, 0x78, 0x74])
-        XCTAssertTrue(diff.files.contains { $0.newPathBytes == latin1 && $0.isLossless })
+        XCTAssertTrue(ParsedDiff(raw).files.contains { $0.newPathBytes == latin1 && $0.isLossless }, raw)
     }
 
     func testAFileThatIsNotUTF8IsShownLossilyWithItsNote() throws {
@@ -200,7 +204,8 @@ final class WorkspaceFilesDiffTests: XCTestCase {
         let text = try XCTUnwrap(WorkspaceFiles.diff("a.txt", at: remote)[.all])
         XCTAssertTrue(text.contains("+two"), text)
         let log = try String(contentsOfFile: sandbox.path("commands.log"), encoding: .utf8)
-        let diffCommands = log.split(separator: "\n").filter { $0.contains(" diff ") }
+        // Each argument is single-quoted, so the command is the word 'diff', not " diff ".
+        let diffCommands = log.split(separator: "\n").filter { $0.contains("'diff'") }
         XCTAssertFalse(diffCommands.isEmpty, log)
         for command in diffCommands {
             XCTAssertTrue(command.contains("GIT_OPTIONAL_LOCKS=0"), String(command))

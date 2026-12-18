@@ -613,13 +613,7 @@ final class WorkspaceSessionPersistenceTests: XCTestCase {
         let restored = try await WorkspaceSessionPersistence(root: root).restore(space)
         XCTAssertEqual(restored.session.documents.map(\.text), ["edited during disk wait"])
     }
-}
 
-private extension WorkspaceSessionPersistence {
-    func holdForTest(entered: DispatchSemaphore, release: DispatchSemaphore) {
-        entered.signal()
-        _ = release.wait(timeout: .now() + 5)
-    }
     // MARK: Documents of a kind this version does not know
 
     private func document(_ path: String) -> WorkspaceDocument {
@@ -678,6 +672,13 @@ private extension WorkspaceSessionPersistence {
         let data = try JSONEncoder().encode(WorkspaceDocumentSnapshot(review))
         XCTAssertEqual(try JSONDecoder().decode(WorkspaceDocumentSnapshot.self, from: data).kind, .review)
         XCTAssertEqual(WorkspaceDocumentKind.review.icon, "checklist")
+    }
+}
+
+private extension WorkspaceSessionPersistence {
+    func holdForTest(entered: DispatchSemaphore, release: DispatchSemaphore) {
+        entered.signal()
+        _ = release.wait(timeout: .now() + 5)
     }
 }
 
