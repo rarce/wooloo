@@ -27,6 +27,10 @@ struct DiffTableHost: NSViewRepresentable {
     /// Bumped by an owner when the parts of `inputs` that cannot be compared (header formatting, decorations)
     /// change, so the table refreshes; the rest of `inputs` is compared.
     var inputsRevision = 0
+    /// Bumped by an owner that has a newer version of the same diff (`identity` unchanged): files whose bytes are
+    /// the same keep their loaded sides, and revealed gaps stay where their hunk still exists. `identity` changes
+    /// only for another diff.
+    var diffRevision = 0
     let controller: DiffTableController
     var sideProvider: DiffSideProvider? = nil
     var syntaxOverride: String? = nil
@@ -71,6 +75,10 @@ struct DiffTableHost: NSViewRepresentable {
             coordinator.collapsed = inputs.collapsedFiles
             coordinator.sections.reset()
             coordinator.visible = diff.files.count == 1 ? Set(diff.files.map(\.key)) : []
+            coordinator.acceptedRevision = diffRevision
+        } else if coordinator.acceptedRevision != diffRevision {
+            coordinator.acceptedRevision = diffRevision
+            coordinator.accept(diff)
         }
         // SwiftUI calls this on every pass of the owner, and the closures here are never equal: refresh only
         // when something the rows or their drawing depend on has changed.
@@ -94,6 +102,18 @@ struct DiffTableHost: NSViewRepresentable {
         /// Bumped when a file's sides are merged into `diff`.
         var diffRevision = 0
         var shown: RefreshKey?
+        /// The owner's `diffRevision` this coordinator has taken.
+        var acceptedRevision = 0
+
+        /// Takes a newer version of the diff, keeping what it can of the old one's loaded state.
+        func accept(_ incoming: ParsedDiff) {
+            let merged = DiffRefresh.merge(current: diff, incoming: incoming, expansion: expansion, sections: sections)
+            diff = merged.diff
+            expansion = merged.expansion
+            sections = merged.sections
+            collapsed = collapsed.intersection(Set(diff.files.map(\.key)))
+            diffRevision += 1
+        }
 
         struct RefreshKey: Equatable {
             var identity: Int?

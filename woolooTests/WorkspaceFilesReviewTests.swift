@@ -248,4 +248,14 @@ final class WorkspaceFilesReviewTests: XCTestCase {
         XCTAssertEqual(paths(result), ["f.txt", "w.txt"])
         XCTAssertTrue(result.entries.allSatisfy { !$0.headBlob.isEmpty && !$0.contentHash.isEmpty }, "No -z, so the lookups worked")
     }
+
+    func testQuietFoldersAreTheIgnoredOnesAndTheNestedRepositories() throws {
+        let repo = try sandbox.repository("repo", files: ["a.txt": "1\n", ".gitignore": "build/\nnode_modules/\n"])
+        try sandbox.sh("""
+            mkdir -p build node_modules/x .worktrees/agent src && printf o > build/x.o && printf j > node_modules/x/y.js
+            git -C .worktrees/agent init -q && printf n > .worktrees/agent/n.txt && printf s > src/new.swift
+            """, in: "repo")
+        let quiet = WorkspaceFiles.reviewQuietFolders(at: repo)
+        XCTAssertEqual(quiet, ["build", "node_modules", ".worktrees/agent"], "src holds an untracked file, which is a change to review")
+    }
 }

@@ -7,18 +7,23 @@ import XCTest
 final class ReviewSurfaceTests: XCTestCase {
     private var sandbox: WorkspaceGitSandbox!
     private var repo: WorkspaceFileLocation!
-    private var defaults: UserDefaults!
+    private var viewedFile: ReviewViewedFile!
+    private var viewedDirectory: URL!
 
     override func setUpWithError() throws {
         sandbox = try WorkspaceGitSandbox()
         repo = try sandbox.repository("repo", files: ["a.txt": "one\n", "b.txt": "two\n"])
         try sandbox.write(["a.txt": "uno\n", "new.txt": "n\n"], in: "repo")
+        viewedDirectory = FileManager.default.temporaryDirectory.appendingPathComponent("review-viewed-\(UUID().uuidString)")
+        viewedFile = ReviewViewedFile(url: viewedDirectory.appendingPathComponent("review-viewed.json"))
     }
 
     override func tearDown() {
-        UserDefaults.standard.removeObject(forKey: ReviewSession.viewedStorageKey)
+        try? FileManager.default.removeItem(at: viewedDirectory)
         sandbox.tearDown()
     }
+
+    private func session() -> ReviewSession { ReviewSession(location: repo, viewedFile: viewedFile) }
 
     private func waitUntil(_ description: String, _ condition: () -> Bool) async {
         for _ in 0..<200 where !condition() { try? await Task.sleep(for: .milliseconds(50)) }
@@ -26,7 +31,7 @@ final class ReviewSurfaceTests: XCTestCase {
     }
 
     func testASessionOpensOnTheFirstScopeWithChangesAndListsThem() async {
-        let session = ReviewSession(location: repo)
+        let session = session()
         session.open()
         await waitUntil("listing") { !session.isLoading }
         XCTAssertEqual(session.scope, .unstaged)
@@ -35,7 +40,7 @@ final class ReviewSurfaceTests: XCTestCase {
     }
 
     func testAScopeWithNothingStaysEmptyAndAChangeOfScopeReloads() async throws {
-        let session = ReviewSession(location: repo)
+        let session = session()
         session.open()
         await waitUntil("listing") { !session.isLoading }
         session.select(.staged)
@@ -46,7 +51,7 @@ final class ReviewSurfaceTests: XCTestCase {
     }
 
     func testViewedMarksSurviveANewSessionAndStopWhenTheFileChanges() async throws {
-        let first = ReviewSession(location: repo)
+        let first = session()
         first.open()
         await waitUntil("listing") { !first.isLoading && !first.state.files.isEmpty }
         first.toggleViewed("a.txt")
@@ -54,7 +59,7 @@ final class ReviewSurfaceTests: XCTestCase {
         XCTAssertEqual(first.summary.viewed, 1)
         first.close()
 
-        let second = ReviewSession(location: repo)
+        let second = session()
         second.open()
         await waitUntil("listing") { !second.isLoading && !second.state.files.isEmpty }
         XCTAssertTrue(second.isViewed("a.txt"), "The mark is kept")
@@ -73,6 +78,44 @@ final class ReviewSurfaceTests: XCTestCase {
         session.open()
         await waitUntil("error shown") { !session.isLoading }
         XCTAssertNotNil(session.error)
+        session.close()
+    }
+
+    /// A change of scope, and back, forgets nothing that was reviewed.
+    func testSwitchingScopeKeepsTheViewedMarks() async {
+        let session = session()
+        session.open()
+        await waitUntil("listing") { !session.isLoading && !session.state.files.isEmpty }
+        session.toggleViewed("a.txt")
+        session.select(.staged)
+        await waitUntil("staged is empty") { session.scope == .staged && !session.isLoading && session.state.files.isEmpty }
+        session.select(.unstaged)
+        await waitUntil("unstaged lists again") { session.state.files.count == 2 }
+        XCTAssertTrue(session.isViewed("a.txt"))
+        XCTAssertTrue(viewedFile.load().marks[session.root] != nil, "The marks are saved beside the session files")
+        session.close()
+    }
+
+    /// A viewed toggle redraws marks only: the table keeps its revealed gaps and sides.
+    func testAViewedToggleChangesTheInputsAndNotTheDiff() async {
+        let session = session()
+        session.open()
+        await waitUntil("listing") { !session.isLoading && !session.state.files.isEmpty }
+        let (identity, revision, inputs) = (session.diffIdentity, session.diffRevision, session.inputsRevision)
+        session.toggleViewed("a.txt")
+        XCTAssertEqual(session.diffIdentity, identity)
+        XCTAssertEqual(session.diffRevision, revision)
+        XCTAssertEqual(session.inputsRevision, inputs + 1)
+        session.close()
+    }
+
+    /// Two requests that arrive together make two reads in sequence, not two at once, and neither is lost.
+    func testARefreshDuringARefreshIsQueuedNotStartedTwice() async {
+        let session = session()
+        session.open()
+        session.refresh(manual: true)
+        session.refresh(manual: true, paths: ["a.txt"])
+        await waitUntil("listing") { !session.isLoading && session.state.files.count == 2 }
         session.close()
     }
 }

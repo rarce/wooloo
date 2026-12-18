@@ -35,9 +35,10 @@ enum ReviewScope: String, CaseIterable, Identifiable, Sendable {
     /// merge base.
     var needsRevision: Bool { self != .unstaged }
 
-    /// The scope a tab opens on: the first that has changes, else Unstaged with its empty state.
+    /// The scope a tab opens on: the first of Unstaged, Staged and Branch that has changes, else Unstaged with its
+    /// empty state. All is never first: it holds the first two, and Branch is what is left when they are empty.
     static func initial(counts: [ReviewScope: Int]) -> ReviewScope {
-        allCases.first { (counts[$0] ?? 0) > 0 } ?? .unstaged
+        [ReviewScope.unstaged, .staged, .branch].first { (counts[$0] ?? 0) > 0 } ?? .unstaged
     }
 }
 

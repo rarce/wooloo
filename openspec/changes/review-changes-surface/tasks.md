@@ -27,6 +27,11 @@
 - [x] 4.1 `CLAUDE.md`: the paragraph under UI (design 12)
 - [ ] 4.2 `docs/perf/README.md`: the poll cost on a large worktree, measured on the Mac
 
+## 4b. Follow-up after review (done in this change except the last)
+
+- [x] Viewed marks pruned per path; viewed file instead of UserDefaults; table keeps its state across refreshes (`diffRevision`); quiet folders; reads serialised; initial scope order; the picker's panes, realpath and crew base
+- [ ] Whichever of #390 and #391 merges second: `ReviewPatchRead.text` switches to `patchText(_:options:)` (it asserts today that whitespace is not ignored), the Ignore Whitespace command and header toggle are enabled for the review, and the "-w carries the mark" test of every reader is turned on
+
 ## 5. Archive
 
 - [ ] 5.1 Last commit, when CI is green and the review approved: move this change to `openspec/changes/archive/<that day>-review-changes-surface/` and add its delta to `openspec/specs/change-review/spec.md`

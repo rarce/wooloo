@@ -10,6 +10,11 @@ final class ReviewLiveUpdates {
     /// One poll; returns whether it found a change (and has refreshed the review).
     var onPoll: () async -> Bool = { false }
 
+    /// Folders, relative to the worktree, whose churn is not a change to review: ignored folders (`node_modules`,
+    /// `build`) and nested repositories such as other worktrees. An event on the folder itself, or on a nested
+    /// repository's `.git`, still counts, as in the explorer.
+    var quietFolders: Set<String> = []
+
     var isVisible = false { didSet { if isVisible, !oldValue { becameShown() } } }
     var windowIsActive = true { didSet { if windowIsActive, !oldValue { becameShown() } } }
 
@@ -72,15 +77,25 @@ final class ReviewLiveUpdates {
             let root = WorkspaceFileWatcher.canonicalPath(location.root)
             let next = WorkspaceFileWatcher(paths: [location.root] + gitPaths) { [weak self] events in
                 guard let self, self.token == token else { return }
-                let mapped = events.map { WorkspaceEventFilter.Event(path: $0.path, requiresRescan: $0.requiresRescan) }
-                guard WorkspaceEventFilter.affects(mapped, root: root, gitPaths: gitPaths, isQuiet: { _ in false }) else { return }
-                self.note(events: mapped, root: root, gitPaths: gitPaths)
+                self.handle(events.map { WorkspaceEventFilter.Event(path: $0.path, requiresRescan: $0.requiresRescan) },
+                            root: root, gitPaths: gitPaths)
             }
             self.watcher?.stop()
             self.watcher = next
             // Edits made while the stream was being installed.
             if next != nil { self.note(events: [.init(path: root, requiresRescan: true)], root: root, gitPaths: gitPaths) }
         }
+    }
+
+    /// Notes the events that are worth a refresh; the rest are ignored.
+    func handle(_ events: [WorkspaceEventFilter.Event], root: String, gitPaths: [String]) {
+        let quiet = quietFolders
+        let relevant = events.filter { event in
+            WorkspaceEventFilter.affects([event], root: root, gitPaths: gitPaths) { relative in
+                quiet.contains { folder in relative.hasPrefix(folder + "/") && relative != folder + "/.git" }
+            }
+        }
+        if !relevant.isEmpty { note(events: relevant, root: root, gitPaths: gitPaths) }
     }
 
     private func note(events: [WorkspaceEventFilter.Event], root: String, gitPaths: [String]) {

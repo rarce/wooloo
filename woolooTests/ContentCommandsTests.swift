@@ -862,6 +862,7 @@ final class ContentCommandsTests: XCTestCase {
         XCTAssertTrue(commands.availability.canOpenReview)
         XCTAssertFalse(window.review.isAvailable(.openReviewChanges), "No view is registered")
         commands.perform(ReviewCommand.openReviewChanges.rawValue)
+        await waitUntil("the review opens") { documents.documents.contains { $0.kind == .review } }
         let review = try XCTUnwrap(documents.documents.first { $0.kind == .review })
         XCTAssertEqual(review.location.root, ReviewWorktrees.normalized(repo.root))
         XCTAssertEqual(review.path, ".")
@@ -879,6 +880,8 @@ final class ContentCommandsTests: XCTestCase {
         await connect()
         commands.perform(ReviewCommand.openReviewChanges.rawValue)
         commands.perform(ReviewCommand.openReviewChanges.rawValue)
+        await waitUntil("the review opens") { documents.documents.contains { $0.kind == .review } }
+        try? await Task.sleep(for: .milliseconds(300))
         XCTAssertEqual(documents.documents.filter { $0.kind == .review }.count, 1)
     }
 }

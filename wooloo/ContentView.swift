@@ -1114,9 +1114,8 @@ private struct DestinationContentView: View {
 
     private func reviewView(_ document: WorkspaceDocument, focused: Bool) -> some View {
         let space = explorerLocation
-        let panes = (herdr.session?.panes ?? []).filter { $0.spaceID == herdr.selectedWorkspaceID }
-            .map { ReviewWorktrees.Pane(cwd: $0.cwd, agent: nil, agentStatus: $0.state.map { "\($0)" }) }
-        return ReviewTab(session: window.reviews.session(for: document.location), space: space, panes: panes,
+        return ReviewTab(session: window.reviews.session(for: document.location, spaceRoot: space?.isLocal == true ? space?.root : nil),
+                         space: space, panes: commands.reviewPanes,
                          focused: focused, commandTarget: window.review,
                          onOpenWorktree: { commands.openReview(root: $0) },
                          onOpenFile: { commands.openReviewFile($0, in: document.location) })

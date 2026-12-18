@@ -7,6 +7,8 @@ extension WorkspaceFiles {
     /// What a read of a scope found.
     struct ReviewListing: Sendable {
         var entries: [ReviewFileEntry]
+        /// Every path `status` named, in any scope: what is still changed somewhere, for pruning viewed marks.
+        var statusPaths: Set<String> = []
         /// The hashes known now, for the next read.
         var cache: ReviewHashCache
     }
@@ -29,7 +31,13 @@ extension WorkspaceFiles {
             self.arguments = WorkspaceFiles.pinnedDiff(command, arguments, options: options)
         }
 
-        func text(_ data: Data) -> String { WorkspaceFiles.patchText(data) }
+        /// Decodes without the whitespace mark until #391's `patchText(_:options:)` lands (the one that merges
+        /// second switches this to it and turns on the "-w carries the mark" test), so a patch read with
+        /// whitespace ignored must not get here.
+        func text(_ data: Data) -> String {
+            precondition(!options.ignoresWhitespace, "patchText(_:options:) is needed to mark a whitespace-ignoring patch")
+            return WorkspaceFiles.patchText(data)
+        }
     }
 
     private static func text(_ result: Result<Data, Error>?) -> String? {
@@ -174,7 +182,7 @@ extension WorkspaceFiles {
             if entry.headBlob.isEmpty { entry.headBlob = blobs[entry.path] ?? "" }
             return entry
         }
-        return ReviewListing(entries: entries, cache: cache)
+        return ReviewListing(entries: entries, statusPaths: Set(status.map(\.path)), cache: cache)
     }
 
     /// Numstat of untracked files against /dev/null; each path comes back as `./path`.
@@ -203,6 +211,8 @@ extension WorkspaceFiles {
                 case $p in *'
             '*) continue ;; esac
                 if [ -L "$p" ]; then
+                    # The key of a symlink is the hash of readlink's output, trailing newline included: stable,
+                    # and not the blob git stores for it. Only equality with an earlier key matters.
                     h=$(readlink "$p" | git hash-object --stdin) && printf '%s\t%s\n' "$h" "$p"
                 elif [ -f "$p" ]; then
                     printf '%s\n' "$p" >> "$tmp/list"
@@ -274,6 +284,25 @@ extension WorkspaceFiles {
         let command = (["git"] + pinnedDiff("diff", ["--no-index", "--no-ext-diff", "--no-textconv", "--text", "--", "/dev/null", path], options: options))
             .map(quote).joined(separator: " ")
         return GitSection([], limit: maximumDiffBytes, script: "\(command); status=$?; [ \"$status\" -eq 0 ] || [ \"$status\" -eq 1 ]", usesGit: true)
+    }
+
+    // MARK: Quiet folders
+
+    /// The folders whose churn the review ignores: those Git ignores (listed whole, not their files) and the
+    /// untracked folders that hold another repository, such as a crew's worktrees, which Git lists as `folder/`.
+    @available(*, noasync, message: "Blocks its thread: call it inside WorkspaceFiles.blocking")
+    static func reviewQuietFolders(at location: WorkspaceFileLocation) -> Set<String> {
+        let reads = try? gitBatch(location, [
+            GitSection(["ls-files", "--others", "--ignored", "--exclude-standard", "--directory", "-z", "--", "."], limit: maximumListingBytes),
+            GitSection(["ls-files", "--others", "--exclude-standard", "-z", "--", "."], limit: maximumListingBytes),
+        ])
+        func entries(_ index: Int) -> [String] {
+            guard let data = try? reads?[index].get() else { return [] }
+            return data.split(separator: 0).map { String(decoding: $0, as: UTF8.self) }
+        }
+        let ignored = entries(0).filter { $0.hasSuffix("/") }
+        let nested = entries(1).filter { $0.hasSuffix("/") }
+        return Set((ignored + nested).map { String($0.dropLast()) }.filter { !$0.isEmpty })
     }
 
     // MARK: The SSH poll

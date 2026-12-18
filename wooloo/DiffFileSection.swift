@@ -22,4 +22,28 @@ struct DiffFileSections {
     mutating func finish(_ key: DiffFileKey) { sides[key] = .loaded }
 
     mutating func reset() { sides = [:] }
+
+    /// Forgets every file but `keys`: those that changed load their sides again.
+    mutating func retain(_ keys: Set<DiffFileKey>) { sides = sides.filter { keys.contains($0.key) } }
+}
+
+/// What a diff keeps when its owner hands it a newer version of the same diff, as the review does on every
+/// refresh and every lazy load (epic #385, #390): the files whose bytes did not change keep their loaded sides
+/// and their place in `sections`, and the revealed gaps stay where their file and hunk still exist.
+enum DiffRefresh {
+    static func merge(current: ParsedDiff, incoming: ParsedDiff, expansion: DiffExpansion, sections: DiffFileSections)
+        -> (diff: ParsedDiff, expansion: DiffExpansion, sections: DiffFileSections) {
+        let old = Dictionary(current.files.map { ($0.key, $0) }, uniquingKeysWith: { first, _ in first })
+        var merged = incoming
+        var unchanged: Set<DiffFileKey> = []
+        for (index, file) in incoming.files.enumerated() {
+            guard let before = old[file.key], before.headerRaw == file.headerRaw, before.hunks.map(\.raw) == file.hunks.map(\.raw)
+            else { continue }
+            merged.files[index] = before
+            unchanged.insert(file.key)
+        }
+        var kept = sections
+        kept.retain(unchanged)
+        return (merged, expansion.pruned(to: merged), kept)
+    }
 }

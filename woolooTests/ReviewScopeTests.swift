@@ -20,6 +20,7 @@ final class ReviewScopeTests: XCTestCase {
         XCTAssertEqual(ReviewScope.initial(counts: [.unstaged: 2, .staged: 1]), .unstaged)
         XCTAssertEqual(ReviewScope.initial(counts: [.staged: 1, .all: 1]), .staged)
         XCTAssertEqual(ReviewScope.initial(counts: [.branch: 4]), .branch)
+        XCTAssertEqual(ReviewScope.initial(counts: [.all: 3, .branch: 4]), .branch, "All is never the opening scope")
         XCTAssertEqual(ReviewScope.initial(counts: [:]), .unstaged, "Nothing to review opens on Unstaged with its empty state")
     }
 
