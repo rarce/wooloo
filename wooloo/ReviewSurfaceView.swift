@@ -7,7 +7,7 @@ import SwiftUI
 @MainActor
 final class ReviewSession: ObservableObject {
     /// How many patches one read asks for.
-    private static let patchBatch = 20
+    static let patchBatch = 20
 
     /// The worktree root, with `path` `.` in the document.
     let location: WorkspaceFileLocation
@@ -23,6 +23,8 @@ final class ReviewSession: ObservableObject {
     @Published private(set) var isLoading = true
     @Published private(set) var error: String?
     @Published private(set) var viewed: ReviewViewedStore
+    /// The viewed file could not be read (anything but "not there"): marks are not saved until it can.
+    var viewedLoadFailed = false
     @Published private(set) var diff = ParsedDiff("")
     /// Changes only for another diff: a scope change. A refresh or a lazy load changes `diffRevision`, and a viewed
     /// mark `inputsRevision`, so the table keeps its revealed gaps and sides (design 5).
@@ -59,12 +61,21 @@ final class ReviewSession: ObservableObject {
     private var noteSubscription: AnyCancellable?
 
     let controller = DiffTableController()
+    /// Find in Review (#394); see ReviewSession+Find.swift.
+    @Published var find = ReviewFindState()
+    /// Raised by ⌘F, so the bar takes the cursor again.
+    @Published var findFocusRequest = 0
+    /// Changes when Find opens or closes, so a batch it queued knows it was cancelled.
+    var findGeneration = 0
     // The actions (issue #392); see ReviewSession+Actions.swift.
     /// An action is running: every action is unavailable meanwhile.
     @Published var isActing = false { didSet { if isActing != oldValue { actionsChanged() } } }
     /// The last refusal or result worth saying, shown under the header until the next action.
     @Published var actionMessage: String?
-    @Published var discardPrompt: ReviewDiscardPrompt?
+    @Published var discardPrompt: ReviewDiscardPrompt? {
+        // Cancelled, or confirmed (which has taken its target already): nothing waits to go on.
+        didSet { if discardPrompt == nil { pendingNextCandidate = nil } }
+    }
     /// The review's own undo stack, answered to the Edit menu while the table has focus.
     let undoManager = ReviewUndoManager()
     /// Editor tabs with unsaved changes in this worktree (a discard of those files is refused).
@@ -77,13 +88,31 @@ final class ReviewSession: ObservableObject {
     private var readingStale = ReviewStaleness()
     func isStale(_ path: String) -> Bool { pendingStale.contains(path) || readingStale.contains(path) }
     var actionsCache: (key: ReviewActionsKey, actions: ReviewActions)?
+    // The keyboard (issue #394); see ReviewSession+Keyboard.swift.
+    /// The diff table is the first responder of its key window.
+    var tableHasKeyboard = false
+    /// The keyed commands that apply now, recomputed when the keyboard, the selection or the diff changes.
+    var keyedCommands: Set<ReviewCommand> = []
+    /// Stage File, Unstage File and Discard File Changes: no key, so they apply while the review is focused, on the
+    /// file of the selection's head.
+    var fileCommands: Set<ReviewCommand> = []
+    var onKeyedCommandsChanged: () -> Void = {}
+    /// Where "and Go to Next" goes once the touched file's patch has loaded.
+    /// The target of an "and Go to Next" that has not started writing yet (a discard that asks first); `beginPendingNext`
+    /// makes it the pending one when the write starts, so a cancelled sheet moves nothing.
+    var pendingNextCandidate: ReviewPendingNext?
+    var pendingNext: (next: ReviewPendingNext, scope: ReviewScope, deadline: ContinuousClock.Instant)?
+    var clock: () -> ContinuousClock.Instant = { .now }
+    /// What the last action did, for VoiceOver.
+    var pendingAnnouncement: String?
+    var openFileAtLine: (String, Int) -> Void = { _, _ in }
     private var patches: [String: String] = [:]
     private var stagedPatches: [String: String] = [:]
     private var composedText = ""
     private var cache = ReviewHashCache()
     private var revision = "HEAD"
     private var head = "HEAD"
-    private var visiblePaths: Set<String> = []
+    private(set) var visiblePaths: Set<String> = []
     private var generation = 0
     /// A read is running or about to: set before its task is created, so two requests never start two reads.
     private var reading = false
@@ -116,17 +145,28 @@ final class ReviewSession: ObservableObject {
         self.crewBase = crewBase
         self.viewedFile = viewedFile
         live = ReviewLiveUpdates(location: location)
-        viewed = viewedFile.load()
+        switch viewedFile.loadResult() {
+        case .store(let found): viewed = found
+        case .missing: viewed = ReviewViewedStore()
+        case .unreadable:
+            // Not "no marks": marks made now are kept in memory and saved once the file can be read (m2 of #394).
+            viewed = ReviewViewedStore()
+            viewedLoadFailed = true
+        }
         notes = inboxes.inbox(context: location.machine?.contextID(session: location.session),
                               root: ReviewWorktrees.normalized(location.root), file: notesFile)
         noteSubscription = notes.$list.sink { [weak self] list in self?.refreshNoteResolutions(list.notes) }
         live.onChange = { [weak self] paths in self?.submit(Request(paths: paths)) }
         live.onPoll = { [weak self] in await self?.pollOnce() ?? false }
         configureUndo()
+        configureKeyboard()
     }
 
     /// Something the table's buttons depend on changed: the rows are configured again.
-    func actionsChanged() { inputsRevision &+= 1 }
+    func actionsChanged() {
+        inputsRevision &+= 1
+        keyedCommandsMayHaveChanged()
+    }
 
     var root: String { location.root }
     var summary: (viewed: Int, total: Int) { state.viewedSummary(viewed, root: root) }
@@ -139,7 +179,15 @@ final class ReviewSession: ObservableObject {
     func open() {
         guard !hasOpened else { return }
         hasOpened = true
-        viewed.adopt(root: root, from: viewedFile.load())
+        if viewedLoadFailed {
+            if viewedFile.recover(root: root, into: &viewed) { viewedLoadFailed = false }
+        } else {
+            switch viewedFile.loadResult() {
+            case .store(let found): viewed.adopt(root: root, from: found)
+            case .missing: viewed.adopt(root: root, from: ReviewViewedStore())
+            case .unreadable: viewedLoadFailed = true
+            }
+        }
         live.start()
         submit(Request(initial: true, manual: true))
     }
@@ -226,7 +274,12 @@ final class ReviewSession: ObservableObject {
         pendingStale = ReviewStaleness()
         defer {
             readingStale = ReviewStaleness()
-            if request.releasesBusy { isActing = false }
+            if request.releasesBusy {
+                isActing = false
+                // The read that released the busy flag ran its own call while it was still set; and if the touched
+                // file has left the list, nothing later would complete the target.
+                resolvePendingNext()
+            }
             actionsChanged()
         }
         let token = generation
@@ -262,6 +315,7 @@ final class ReviewSession: ObservableObject {
             pruneViewed(read.listing)
             rebuild()
             loadPatches()
+            resolvePendingNext()
             refreshWhitespace()
             if request.paths == nil { refreshQuietFolders() }
         }
@@ -307,20 +361,34 @@ final class ReviewSession: ObservableObject {
         updateVisible(Set(keys.compactMap { key in (key.new ?? key.old).map { String(decoding: $0, as: UTF8.self) } }))
     }
 
-    private func updateVisible(_ paths: Set<String>) {
+    func updateVisible(_ paths: Set<String>) {
         guard paths != visiblePaths else { return }
         visiblePaths = paths
         loadPatches()
     }
 
-    private func loadPatches() {
-        let paths = Array(state.needingPatch(visible: visiblePaths).prefix(Self.patchBatch))
+    func loadPatches() {
+        // What is on screen first, as before. Find's own reading of the rest goes one batch at a time (m3 of #394): the
+        // completion of each batch asks for the next, so a long scope never holds more than one batch of the machine's
+        // slots (over SSH they are shared with everything else).
+        var paths = Array(state.needingPatch(visible: visiblePaths).prefix(Self.patchBatch))
+        var forFind = false
+        if paths.isEmpty, find.isOpen, !state.isReading {
+            paths = Array(state.needingPatch(visible: Set(state.files.map(\.path))).prefix(Self.patchBatch))
+            forFind = true
+        }
         guard !paths.isEmpty else { return }
+        let findToken = findGeneration
         state.begin(paths)
         let files = paths.compactMap(state.entry)
         let (location, scope, revision, options) = (location, scope, revision, options)
         let token = generation
         Task {
+            // Find closed while this batch waited, and nothing in it is on screen: do not read it.
+            if forFind, findToken != findGeneration || !find.isOpen, paths.allSatisfy({ !visiblePaths.contains($0) }) {
+                state.cancel(paths)
+                return
+            }
             let staged = scope == .all ? files.filter { $0.indexStatus != " " && $0.indexStatus != "?" } : []
             let results = (try? await WorkspaceFiles.blocking(at: location, priority: .userInitiated) {
                 (try? WorkspaceFiles.reviewPatches(files, scope: scope, revision: revision, options: options, at: location),
@@ -350,6 +418,7 @@ final class ReviewSession: ObservableObject {
             }
             rebuild()
             loadPatches()
+            resolvePendingNext()
         }
     }
 
@@ -379,12 +448,13 @@ final class ReviewSession: ObservableObject {
             diffRevision &+= 1
         }
         refreshDecorations()
+        refreshFind()
         refreshNoteResolutions()
         DispatchQueue.main.async { [weak self] in self?.applyPendingReveal() }
     }
 
     /// The decorations of the diff shown, from what is viewed, struck out, unreadable or also staged.
-    private func refreshDecorations() {
+    func refreshDecorations() {
         var next = whitespace.decorations(for: diff)
         let entries = Dictionary(state.files.map { ($0.path, $0) }, uniquingKeysWith: { first, _ in first })
         for file in diff.files {
@@ -418,7 +488,12 @@ final class ReviewSession: ObservableObject {
         return text
     }
 
-    func setCollapsed(_ keys: Set<DiffFileKey>) { collapsed = keys }
+    func setCollapsed(_ keys: Set<DiffFileKey>) {
+        collapsed = keys
+        refreshFind()
+        // A file that was folded is searched once it is open: read it.
+        if find.isOpen { loadPatches() }
+    }
 
     /// Ignore Whitespace on or off: every loaded patch is dropped and read again with the new options. The file
     /// list does not depend on them, so the placeholders show until the visible patches arrive.
@@ -453,10 +528,26 @@ final class ReviewSession: ObservableObject {
 
     // MARK: Viewed
 
-    private func saveViewed() { viewedFile.saveLater(root: root, from: viewed) }
+    /// Saves this worktree's marks. After a load that failed it first tries the file again; while it cannot be read,
+    /// nothing is written, so no other worktree's marks are lost, and the marks stay in memory.
+    func saveViewed() {
+        if viewedLoadFailed {
+            guard viewedFile.recover(root: root, into: &viewed) else { return }
+            viewedLoadFailed = false
+        }
+        viewedFile.saveLater(root: root, from: viewed)
+    }
 
     func isViewed(_ path: String) -> Bool {
         state.entry(path)?.viewedKey(root: root).map(viewed.isViewed) ?? false
+    }
+
+    /// Marks the file viewed (never unmarks it), for the commands that go on to the next file.
+    func markViewed(_ path: String) {
+        guard let key = state.entry(path)?.viewedKey(root: root) else { return }
+        viewed.mark(key)
+        saveViewed()
+        refreshDecorations()
     }
 
     func toggleViewed(_ path: String) {
@@ -464,11 +555,6 @@ final class ReviewSession: ObservableObject {
         _ = viewed.toggle(key)
         saveViewed()
         refreshDecorations()
-    }
-
-    func markViewedAndGoToNext(from path: String?) {
-        if let path, let key = state.entry(path)?.viewedKey(root: root) { viewed.mark(key); saveViewed(); refreshDecorations() }
-        if let next = state.file(after: path) { reveal(next) }
     }
 
     /// The file of the selected line, else the one the list selected last.
@@ -580,6 +666,10 @@ struct ReviewSurfaceView: View {
         VStack(spacing: 0) {
             header
             Divider()
+            if session.find.isOpen {
+                ReviewFindBar(session: session)
+                Divider()
+            }
             if let message = session.actionMessage {
                 Text(message).font(.system(size: typography.secondary)).foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 10).padding(.vertical, 4)
@@ -614,6 +704,7 @@ struct ReviewSurfaceView: View {
         // The window's connection or Space changed: the notes must reach the new one.
         .onChange(of: noteContext?.identity) { _, _ in session.noteContext = noteContext }
         .onChange(of: session.state) { _, _ in register() }
+        .onChange(of: isFocused) { _, _ in register() }
         .accessibilityIdentifier("review-surface")
         .onAppear { session.setUnsavedPaths(unsavedPaths) }
         .onChange(of: unsavedPaths) { _, paths in session.setUnsavedPaths(paths) }
@@ -716,17 +807,28 @@ struct ReviewSurfaceView: View {
     private func isAvailable(_ command: ReviewCommand) -> Bool {
         switch command {
         case .scopeUnstaged, .scopeStaged, .scopeAll, .scopeBranch, .refresh, .toggleSplit, .toggleWrap, .ignoreWhitespace: true
-        case .nextFile, .previousFile, .nextChange, .previousChange, .markViewedAndNextFile: !session.state.files.isEmpty
-        case .addNote: session.canAddNote(for: session.selectedNoteTarget).isAvailable
         case .showNotes: !session.notes.notes.isEmpty || session.noteStatus != nil
         case .sendNotes: !session.notes.notes.isEmpty && !session.notes.isSending
         case .stageAllViewed: session.canStageAllViewed
+        // ⌘F: the review has the keyboard (the table or its bar), so neither the editor nor a terminal does.
+        case .find: !session.diff.files.isEmpty || session.find.isOpen
+        // The keyed ones apply only while the diff table has the keyboard, so the key falls to a text field, the
+        // editor or a terminal anywhere else (design 2 of #394).
+        case .nextFile, .previousFile, .nextChange, .previousChange, .markViewedAndNextFile, .stageAndNext, .unstageAndNext,
+             .discard, .expandContext, .collapseContext, .openAtLine, .addNote:
+            session.isKeyedCommandAvailable(command)
+        case .stageFile, .unstageFile, .discardFile: session.fileCommands.contains(command)
         default: false
         }
     }
 
     private func register() {
-        guard isFocused else { return }
+        guard isFocused else {
+            commandTarget?.unregister(commandToken)
+            return
+        }
+        session.onKeyedCommandsChanged = { [weak commandTarget] in commandTarget?.invalidate() }
+        commandTarget?.restoreFocus = { [weak session] in session?.controller.focus() }
         commandTarget?.register(commandToken, available: { isAvailable($0) }) { command in
             switch command {
             case .scopeUnstaged: session.select(.unstaged)
@@ -737,15 +839,15 @@ struct ReviewSurfaceView: View {
             case .toggleSplit: mode = mode == .split ? .unified : .split
             case .toggleWrap: wraps.toggle()
             case .ignoreWhitespace: session.toggleIgnoreWhitespace()
-            case .nextFile: session.controller.nextFile()
-            case .previousFile: session.controller.previousFile()
-            case .nextChange: session.controller.nextHunk()
-            case .previousChange: session.controller.previousHunk()
-            case .markViewedAndNextFile: session.markViewedAndGoToNext(from: session.selectedPath)
-            case .addNote: session.beginNote(for: session.selectedNoteTarget)
             // Sending is always an explicit press in the tray: the command only opens it.
             case .showNotes, .sendNotes: session.notesShown = true
             case .stageAllViewed: session.stageAllViewed()
+            case .openAtLine: _ = session.controller.openAtSelection()
+            case .stageFile, .unstageFile, .discardFile: session.performFileCommand(command)
+            case .find: session.openFind()
+            case .nextFile, .previousFile, .nextChange, .previousChange, .markViewedAndNextFile, .stageAndNext, .unstageAndNext,
+                 .discard, .expandContext, .collapseContext, .addNote:
+                session.performKeyed(command)
             default: break
             }
         }
@@ -765,13 +867,18 @@ struct ReviewTab: View {
     var onFilesChanged: ([ReviewChangedFile]) -> Void = { _ in }
     var onOpenWorktree: (String) -> Void = { _ in }
     var onOpenFile: (String) -> Void = { _ in }
+    /// Return in the diff table: the file at the selected line.
+    var onOpenFileAtLine: (String, Int) -> Void = { _, _ in }
     @State private var worktrees: [ReviewWorktreeEntry] = []
 
     var body: some View {
         ReviewSurfaceView(session: session, worktrees: worktrees, onSwitchWorktree: onOpenWorktree, onOpenFile: onOpenFile,
                           isFocused: focused, commandTarget: commandTarget, noteContext: noteContext,
                           unsavedPaths: unsavedPaths)
-            .onAppear { session.didChangeFiles = onFilesChanged }
+            .onAppear {
+                session.didChangeFiles = onFilesChanged
+                session.openFileAtLine = onOpenFileAtLine
+            }
             .task(id: space?.identity) {
                 guard let space else { return }
                 worktrees = await ContentCommands.reviewWorktreeEntries(at: space, panes: panes, focusedDirectory: nil).entries

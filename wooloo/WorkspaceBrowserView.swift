@@ -1045,8 +1045,8 @@ struct WorkspaceBrowserView: View {
     /// while the Files tree of this window has focus. Returns whether the key was used.
     private func handleFileShortcut(_ event: NSEvent) -> Bool {
         guard explorerTab == "files" || explorerTab == "changes" else { return false }
-        guard treeFocused, event.window != nil, event.window === windowBox.window,
-              let command = ExplorerFileCommand.allCases.first(where: { $0.matches(event) }) else { return false }
+        guard event.window != nil, event.window === windowBox.window,
+              let command = ExplorerFileCommand.matching(event, treeFocused: treeFocused) else { return false }
         // Holding Return would rename again right after the name is committed.
         if command == .rename && event.isARepeat { return true }
         return performFileCommand(command)
@@ -1363,6 +1363,12 @@ enum ExplorerFileCommand: CaseIterable {
         [.copyPath, .copyRelativePath, .findInFolder, .undo, .redo, .selectNext, .selectPrevious, .extendNext, .extendPrevious,
          .collapse, .expand,
          .collapseAll, .open, .openPreview, .deselect].contains(self)
+    }
+
+    /// The command a key press is for, only while the tree has the keyboard: with anything else focused (the review's
+    /// table, an editor, a text field) the monitor lets every key through.
+    static func matching(_ event: NSEvent, treeFocused: Bool) -> Self? {
+        treeFocused ? allCases.first { $0.matches(event) } : nil
     }
 
     func matches(_ event: NSEvent) -> Bool {

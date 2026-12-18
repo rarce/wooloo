@@ -44,6 +44,7 @@ wooloo is an independent project, not affiliated with or endorsed by Herdr, Anth
 
 ### Files and editor
 
+- A keyboard for reviewing changes: next and previous change or file, stage, unstage and discard from the keys, find in the changes. See [docs/review-shortcuts.md](docs/review-shortcuts.md).
 - An explorer for the selected Space, local or on an SSH machine saved in Herdr. It works like Zed's project panel: compact folder chains, Git status colors, ignored files, keyboard navigation, multi-selection, drag and drop, in-place create and rename, trash, and undo and redo of file operations. Folders with more than 200,000 files are listed only up to that count, and Go to File says so.
 - Go to File (⌘P) with fuzzy matching and `:line:column`, Go to Symbol in File (⇧⌘O, or `@` in Go to File) over the outline's symbols, and a command palette (⇧⌘P) for app, editor and explorer actions.
 - Editor tabs built on [CodeEditSourceEditor](https://github.com/CodeEditApp/CodeEditSourceEditor): syntax highlighting, find and replace, Go to Line (⌘L), Git change bars beside line numbers, conflict-checked atomic saves, and Zed-style multiple cursors (⌥-click, ⌥-drag column selection, ⌘D, ⌃⌘G or ⌃⌘D, ⇧⌘L, ⌥⌘↑/↓, ⌘U and ⇧⌘U to undo and redo selection changes), and optional line wrapping (View > Wrap Lines).

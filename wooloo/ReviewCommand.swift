@@ -2,7 +2,7 @@ import Foundation
 
 /// The commands of the review surface (epic #385). Every one is declared here, in the Review menu and
 /// in the command palette, and unavailable until a review view registers and says which apply; the
-/// issues that implement them add no menu entries. The keys come with #394, after they are checked
+/// issues that implement them add no menu entries. The keys are `shortcut`, the table of #394, checked
 /// against the menu, Herdr's keys, the terminals and the Spanish layout.
 enum ReviewCommand: String, CaseIterable, Sendable {
     // Opening
@@ -130,4 +130,54 @@ enum ReviewCommand: String, CaseIterable, Sendable {
     }
 
     init?(action: String) { self.init(rawValue: action) }
+
+    /// The key of the command, or nil when it has none. The table is the one in the design of #394: arrows and
+    /// letters only, so it reads the same on every keyboard layout, and none of it is a key of the app's other
+    /// menus, of the editor, of Herdr's defaults or of VoiceOver (⌃⌥).
+    var shortcut: ReviewKey? {
+        switch self {
+        case .nextChange: ReviewKey(.down, [.control, .command])
+        case .previousChange: ReviewKey(.up, [.control, .command])
+        case .nextFile: ReviewKey(.down, [.control, .command, .shift])
+        case .previousFile: ReviewKey(.up, [.control, .command, .shift])
+        case .stageAndNext: ReviewKey(.character("y"), [.command])
+        case .unstageAndNext: ReviewKey(.character("y"), [.command, .shift])
+        case .discard: ReviewKey(.delete, [.command])
+        case .markViewedAndNextFile: ReviewKey(.character("v"), [.option, .command])
+        case .addNote: ReviewKey(.character("n"), [.option, .command])
+        case .expandContext: ReviewKey(.right, [.control, .command])
+        case .collapseContext: ReviewKey(.left, [.control, .command])
+        case .find: ReviewKey(.character("f"), [.command])
+        default: nil
+        }
+    }
+
+    /// Whether the key fires only while the diff table has the keyboard. Find needs only the review to be the
+    /// focused document: it moves the keyboard into its bar.
+    var needsTableKeyboard: Bool { shortcut != nil && self != .find }
+}
+
+/// A key as the review's table lists it, with no UI framework in it: `ReviewCommand` stays Foundation-only
+/// and the palette turns it into a `KeyboardShortcut`.
+struct ReviewKey: Equatable, Hashable, Sendable {
+    enum Key: Equatable, Hashable, Sendable {
+        case character(Character)
+        case up, down, left, right, delete
+    }
+
+    struct Modifiers: OptionSet, Hashable, Sendable {
+        let rawValue: Int
+        static let command = Modifiers(rawValue: 1)
+        static let option = Modifiers(rawValue: 2)
+        static let control = Modifiers(rawValue: 4)
+        static let shift = Modifiers(rawValue: 8)
+    }
+
+    let key: Key
+    let modifiers: Modifiers
+
+    init(_ key: Key, _ modifiers: Modifiers) {
+        self.key = key
+        self.modifiers = modifiers
+    }
 }

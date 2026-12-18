@@ -1123,7 +1123,8 @@ private struct DestinationContentView: View {
                                                             resolve: document.location.isLocal ? ReviewTabPaths.localResolver : ReviewTabPaths.standardized),
                          onFilesChanged: { documentStore.reloadAfterDiscard($0, in: document.location) },
                          onOpenWorktree: { commands.openReview(root: $0) },
-                         onOpenFile: { commands.openReviewFile($0, in: document.location) })
+                         onOpenFile: { commands.openReviewFile($0, in: document.location) },
+                         onOpenFileAtLine: { commands.openReviewFile($0, line: $1, in: document.location) })
             .id(document.id)
     }
 

@@ -24,6 +24,31 @@ final class ReviewModelTests: XCTestCase {
         XCTAssertEqual(state.load("b"), .notLoaded)
     }
 
+    func testABatchThatWasNotReadGoesBackToBeingWanted() {
+        var state = ReviewState()
+        state.apply([file("a"), file("b"), file("c")], manual: false)
+        XCTAssertFalse(state.isReading)
+        state.begin(["a", "b"])
+        state.finish("a", error: nil)
+        XCTAssertTrue(state.isReading, "b is still being read")
+        XCTAssertEqual(state.needingPatch(visible: ["a", "b", "c"]), ["c"])
+        state.cancel(["a", "b"])
+        XCTAssertEqual(state.load("a"), .loaded, "a finished: cancelling does not unread it")
+        XCTAssertEqual(state.load("b"), .notLoaded)
+        XCTAssertFalse(state.isReading)
+        XCTAssertEqual(state.needingPatch(visible: ["a", "b", "c"]), ["b", "c"])
+    }
+
+    func testTheNextFileCanSkipTheOnesThatAreViewed() {
+        var state = ReviewState()
+        state.apply([file("a"), file("b"), file("c"), file("d")], manual: false)
+        let viewed: Set<String> = ["b", "c"]
+        XCTAssertEqual(state.file(after: "a", matching: { !viewed.contains($0) }), "d")
+        XCTAssertNil(state.file(after: "d", matching: { !viewed.contains($0) }), "at the last file there is nothing to go to")
+        XCTAssertEqual(state.file(after: nil, matching: { !viewed.contains($0) }), "a")
+        XCTAssertNil(state.file(after: "a", matching: { _ in false }))
+    }
+
     func testAnEditThatKeepsTheCountsStillInvalidatesThePatch() {
         var state = ReviewState()
         state.apply([file("a", content: "c1")], manual: false)
@@ -61,6 +86,19 @@ final class ReviewModelTests: XCTestCase {
         XCTAssertEqual(state.struckOut, ["a"])
         state.apply([file("a", add: 3)], manual: false)
         XCTAssertTrue(state.struckOut.isEmpty)
+    }
+
+    func testAStruckFileThatComesBackUnchangedIsReadAgain() {
+        var state = ReviewState()
+        state.apply([file("a")], manual: false)
+        state.begin(["a"]); state.finish("a", error: nil)
+        state.apply([], manual: false)
+        let refresh = state.apply([file("a")], manual: false)
+        XCTAssertEqual(refresh.invalidated, ["a"], "its patch was dropped when it left")
+        XCTAssertEqual(state.needingPatch(visible: ["a"]), ["a"])
+        state.begin(["a"]); state.finish("a", error: nil)
+        XCTAssertEqual(state.apply([file("a")], manual: false).invalidated, [], "once read, the same entry is not invalidated again")
+        XCTAssertTrue(state.needingPatch(visible: ["a"]).isEmpty)
     }
 
     func testFoldsSurviveARefresh() {

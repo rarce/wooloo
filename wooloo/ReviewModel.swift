@@ -103,7 +103,10 @@ struct ReviewState: Equatable, Sendable {
                 if known.token == Self.token(entry) { entry.kind = known.kind } else { kinds[entry.path] = nil }
             }
             if let old = before[entry.path] {
-                if old.signature != entry.signature || old.contentHash != entry.contentHash || old.kind != entry.kind {
+                // A struck-out file that comes back (an undo of its staging, say) lost its patch when it left, whatever
+                // its entry says now: it is read again.
+                if struckOut.contains(entry.path) || old.signature != entry.signature || old.contentHash != entry.contentHash
+                    || old.kind != entry.kind {
                     loads[entry.path] = nil
                     refresh.invalidated.append(entry.path)
                 }
@@ -155,6 +158,14 @@ struct ReviewState: Equatable, Sendable {
 
     mutating func begin(_ paths: [String]) { paths.forEach { loads[$0] = .loading } }
 
+    /// Puts back the paths of a batch that was begun and then not read: they are asked for again when wanted.
+    mutating func cancel(_ paths: [String]) {
+        for path in paths where loads[path] == .loading { loads[path] = nil }
+    }
+
+    /// Whether a batch is being read.
+    var isReading: Bool { loads.values.contains(.loading) }
+
     mutating func finish(_ path: String, error: String?) {
         guard files.contains(where: { $0.path == path }) else { return }
         loads[path] = error.map(Load.failed) ?? .loaded
@@ -166,6 +177,16 @@ struct ReviewState: Equatable, Sendable {
         guard let path, let index = active.firstIndex(of: path) else { return forward ? active.first : active.last }
         let next = forward ? index + 1 : index - 1
         return active.indices.contains(next) ? active[next] : nil
+    }
+
+    /// The next active file after `path` for which `include` holds, or nil at the end.
+    func file(after path: String?, matching include: (String) -> Bool) -> String? {
+        var current = path
+        while let next = file(after: current) {
+            if include(next) { return next }
+            current = next
+        }
+        return nil
     }
 
     func viewedKeys(root: String) -> [ReviewViewedKey] { activeFiles.compactMap { $0.viewedKey(root: root) } }

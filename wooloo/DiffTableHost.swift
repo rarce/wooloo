@@ -70,6 +70,11 @@ struct DiffTableHost: NSViewRepresentable {
     func wire(_ table: DiffTableView, to coordinator: Coordinator) {
         coordinator.table = table
         table.bind(controller)
+        controller.expansion = DiffExpansionControl(
+            canExpandAfter: { [weak coordinator] in coordinator?.gapAfter($0) != nil },
+            expandAfter: { [weak coordinator] in coordinator?.expandAfter($0) ?? false },
+            canCollapse: { [weak coordinator] in coordinator?.hasReveals(in: $0) ?? false },
+            collapse: { [weak coordinator] in coordinator?.collapseReveals(in: $0) ?? false })
         table.onReveal = { [weak coordinator] gap in coordinator?.reveal(gap) }
         table.onToggleFile = { [weak coordinator] key in coordinator?.toggle(key) }
         table.onVisibleFiles = { [weak coordinator] keys in coordinator?.visibleFilesChanged(keys) }
@@ -203,6 +208,25 @@ struct DiffTableHost: NSViewRepresentable {
             refresh()
         }
 
+        /// The gap after `hunk`, when it has lines still hidden: the one before the next hunk, or the file's last.
+        func gapAfter(_ hunk: DiffHunkID) -> (gap: DiffGapInfo, file: DiffFile)? { expansion.gapAfter(hunk, in: diff) }
+
+        /// Reveals one more step below `hunk`.
+        func expandAfter(_ hunk: DiffHunkID) -> Bool {
+            guard expansion.expandAfter(hunk, in: diff) else { return false }
+            refresh()
+            return true
+        }
+
+        func hasReveals(in file: DiffFileKey) -> Bool { expansion.hasReveals(in: file) }
+
+        /// Folds every reveal of the file.
+        func collapseReveals(in file: DiffFileKey) -> Bool {
+            guard expansion.collapseReveals(in: file) else { return false }
+            refresh()
+            return true
+        }
+
         func toggle(_ key: DiffFileKey) {
             if collapsed.contains(key) { collapsed.remove(key) } else { collapsed.insert(key) }
             host?.onCollapsedFiles(collapsed)
@@ -251,6 +275,15 @@ struct DiffTableHost: NSViewRepresentable {
             }
         }
     }
+}
+
+/// What the review's keyboard asks of the host's expansion state (design 6 of #394): one step below a hunk, and
+/// folding a file. Closures, so the controller's API says nothing about the host.
+struct DiffExpansionControl {
+    var canExpandAfter: (DiffHunkID) -> Bool
+    var expandAfter: (DiffHunkID) -> Bool
+    var canCollapse: (DiffFileKey) -> Bool
+    var collapse: (DiffFileKey) -> Bool
 }
 
 /// "Narrow: shown as Unified": next to a display picker while a Split preference reads as Unified because the

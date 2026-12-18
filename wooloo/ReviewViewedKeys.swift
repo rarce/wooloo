@@ -57,6 +57,13 @@ struct ReviewViewedStore: Equatable, Codable, Sendable {
     /// worktree does not erase what another window saved for another.
     mutating func adopt(root: String, from other: ReviewViewedStore) { marks[root] = other.marks[root] }
 
+    /// Adds the marks `other` holds for `root` to this store's: a window whose first read of the file failed, and
+    /// that has marked files since, keeps both what it marked and what the file held.
+    mutating func merge(root: String, from other: ReviewViewedStore) {
+        let union = (marks[root] ?? []).union(other.marks[root] ?? [])
+        marks[root] = union.isEmpty ? nil : union
+    }
+
     static func path(of token: String) -> String { String(token.split(separator: "\u{0}", maxSplits: 1, omittingEmptySubsequences: false)[0]) }
 
     func viewedCount(in keys: [ReviewViewedKey]) -> Int { keys.filter(isViewed).count }
@@ -107,8 +114,58 @@ struct ReviewViewedFile: Sendable {
         return read()
     }
 
+    /// What reading the file found. Only a file that is not there is "missing": any other failure is not a reason
+    /// to write an empty file over the marks of every other worktree.
+    enum ReadResult {
+        case store(ReviewViewedStore)
+        case missing
+        case unreadable(String)
+    }
+
+    /// Where a read or write that was skipped is said, so a person can find out why marks did not save.
+    nonisolated(unsafe) static var report: @Sendable (String) -> Void = { NSLog("%@", $0) }
+
+    func readResult() -> ReadResult {
+        let data: Data
+        do {
+            data = try Data(contentsOf: url)
+        } catch {
+            let nsError = error as NSError
+            let missing = (nsError.domain == NSCocoaErrorDomain && nsError.code == CocoaError.fileReadNoSuchFile.rawValue)
+                || (nsError.domain == NSPOSIXErrorDomain && nsError.code == Int(ENOENT))
+            return missing ? .missing : .unreadable(error.localizedDescription)
+        }
+        guard let store = try? JSONDecoder().decode(ReviewViewedStore.self, from: data) else {
+            return .unreadable("the file is not a review-viewed file")
+        }
+        return .store(store)
+    }
+
+    /// `load()` with what the read found, so a window can tell a file that is not there from one it could not read.
+    func loadResult() -> ReadResult {
+        dispatchPrecondition(condition: .notOnQueue(Self.writes.queue))
+        Self.flush()
+        return readResult()
+    }
+
+    /// A window whose load failed saves nothing until the file reads again; then its marks join the file's entry
+    /// for `root`, and saving resumes. False while the file still cannot be read.
+    func recover(root: String, into store: inout ReviewViewedStore) -> Bool {
+        switch loadResult() {
+        case .unreadable(let reason):
+            Self.report("review-viewed.json was not read, marks are kept in memory: \(reason)")
+            return false
+        case .store(let found):
+            store.merge(root: root, from: found)
+            return true
+        case .missing:
+            return true
+        }
+    }
+
     private func read() -> ReviewViewedStore {
-        (try? Data(contentsOf: url)).flatMap { try? JSONDecoder().decode(ReviewViewedStore.self, from: $0) } ?? ReviewViewedStore()
+        if case .store(let store) = readResult() { return store }
+        return ReviewViewedStore()
     }
 
     /// One serial queue for every writer in the process, with the writes waiting for it coalesced by file and
@@ -146,10 +203,35 @@ struct ReviewViewedFile: Sendable {
     /// Waits until every `saveLater` made so far is written (tests, and a quit).
     static func flush() { writes.queue.sync {} }
 
+    /// A readable file that does not decode is moved to `review-viewed.json.unreadable`, so nothing in it is lost.
+    private static func setAsideIfNotOurs(_ url: URL) -> Bool {
+        guard let data = try? Data(contentsOf: url), (try? JSONDecoder().decode(ReviewViewedStore.self, from: data)) == nil else {
+            return false
+        }
+        let aside = url.appendingPathExtension("unreadable")
+        try? FileManager.default.removeItem(at: aside)
+        guard (try? FileManager.default.moveItem(at: url, to: aside)) != nil else { return false }
+        report("review-viewed.json did not decode: kept as \(aside.lastPathComponent)")
+        return true
+    }
+
     /// Saves `root`'s marks into the file, as it is now, atomically and readable by the user only. Call it on
     /// the queue (`saveLater`), or where blocking is fine.
     func save(root: String, from store: ReviewViewedStore) {
-        var saved = read()
+        var saved: ReviewViewedStore
+        switch readResult() {
+        case .store(let found): saved = found
+        case .missing: saved = ReviewViewedStore()
+        case .unreadable(let reason):
+            // Writing now would replace every other worktree's marks with this one's. A file that cannot be read
+            // is kept as it is; one that is not ours is set aside once, and then marks save again.
+            if FileManager.default.fileExists(atPath: url.path), Self.setAsideIfNotOurs(url) {
+                saved = ReviewViewedStore()
+            } else {
+                Self.report("review-viewed.json was not saved: \(reason)")
+                return
+            }
+        }
         saved.adopt(root: root, from: store)
         guard let data = try? JSONEncoder().encode(saved) else { return }
         let directory = url.deletingLastPathComponent()
