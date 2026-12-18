@@ -220,7 +220,11 @@ extension WorkspaceFiles {
     /// process), the hash of the link text for a symlink, `-` for a missing path. A path with a newline gets no
     /// line. `--stdin-paths` stops at the first path that does not exist, which is why only regular files reach it.
     static func hashSection(_ paths: [String]) -> GitSection {
-        let script = "set -- " + paths.map(quote).joined(separator: " ") + "\n" + workTreeHashFunction + "\n" + #"""
+        GitSection([], limit: 4_000_000, script: hashScript(paths), usesGit: true)
+    }
+
+    static func hashScript(_ paths: [String]) -> String {
+        "set -- " + paths.map(quote).joined(separator: " ") + "\n" + workTreeHashFunction + "\n" + #"""
             tmp=$(mktemp -d "${TMPDIR:-/tmp}/wooloo-review.XXXXXX") || exit 1
             trap 'rm -rf "$tmp"' EXIT
             : > "$tmp/list"
@@ -240,7 +244,6 @@ extension WorkspaceFiles {
             fi
             exit 0
             """#
-        return GitSection([], limit: 4_000_000, script: script, usesGit: true)
     }
 
     /// One line per path that has no newline, in order: `<oid> blob <size>` or `HEAD:<path> missing`. Lines are

@@ -94,7 +94,14 @@ extension WorkspaceFiles {
     @available(*, noasync, message: "Blocks its thread: call it inside WorkspaceFiles.blocking")
     static func stagingBase(for path: String, at location: WorkspaceFileLocation) throws -> StagingBase {
         try validateRelativePath(path)
-        let script = """
+        let output = try gitScript(stagingBaseScript(for: path), at: location, label: "git staging base", limit: stagingByteLimit + 8_192)
+        return try parseStagingBase(output, path: path)
+    }
+
+    /// The shell text of `stagingBase`, for callers that read more in the same round trip. It sets `p`, `f` and
+    /// `spec`, and ends with the entry's content after a `length` line.
+    static func stagingBaseScript(for path: String) -> String {
+        """
         p=\(quote(path)); f="./$p"; spec=":(top,literal)$p"
         export GIT_OPTIONAL_LOCKS=0
         if [ -L "$f" ]; then kind=symlink
@@ -129,8 +136,6 @@ extension WorkspaceFiles {
         printf 'length %s\\n' "$len"
         if [ "$len" -gt 0 ]; then git cat-file blob "$sha"; fi
         """
-        let output = try gitScript(script, at: location, label: "git staging base", limit: stagingByteLimit + 8_192)
-        return try parseStagingBase(output, path: path)
     }
 
     /// The reply of the script of `stagingBase`: header lines up to `length`, then that many bytes.
