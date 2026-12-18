@@ -11,6 +11,9 @@ The app SHALL show a Space's changes in a Review Changes tab for one worktree ro
 #### Scenario: Restoring
 - **WHEN** the app is restarted with a review tab open
 - **THEN** the tab returns for the same worktree, on the first scope that has changes, with its viewed marks.
+#### Scenario: Nothing to review
+- **WHEN** a restored tab's worktree has no changes in any scope
+- **THEN** it opens on Unstaged with the empty state.
 
 ### Requirement: The picker lists the worktrees of the Space
 The picker SHALL offer the Space's own checkout and the listed worktrees that are a crew role's worktree or that contain the cwd of a pane of the Space, each with its role, agent or branch and its state, and no other worktree.
@@ -35,6 +38,12 @@ The surface SHALL offer Unstaged (index to working tree, with untracked files), 
 #### Scenario: New file
 - **WHEN** an agent created a file and has not added it
 - **THEN** it is listed in Unstaged and All as an addition.
+#### Scenario: A new directory with files
+- **WHEN** an agent created a directory with files and has not added it
+- **THEN** each file is listed, not the directory.
+#### Scenario: Awkward names
+- **WHEN** a changed path contains `[`, `*` or `:` or is read from a subdirectory of the worktree
+- **THEN** its patch and counts are those of exactly that file.
 #### Scenario: Unborn HEAD
 - **WHEN** the repository has no commit
 - **THEN** Staged and All compare with the empty tree.
@@ -47,6 +56,15 @@ Every read of the review SHALL leave the index and its lock as it found them, lo
 #### Scenario: Stale stat data
 - **WHEN** a file has been touched without a change in content
 - **THEN** the refresh does not rewrite the index and the file is not listed.
+#### Scenario: Mode only and empty files
+- **WHEN** a file's only change is its mode, or it is a new empty file
+- **THEN** it stays listed with 0 additions and 0 deletions.
+
+### Requirement: A patch is read with the options it is decoded with
+Every patch the review reads SHALL be requested and decoded with the same diff options, so a patch made with whitespace ignored always carries the mark that stops staging.
+#### Scenario: Whitespace ignored
+- **WHEN** a review patch is read with whitespace ignored
+- **THEN** its command has `-w` and its text carries the `ignores-whitespace` mark, for every scope.
 
 ### Requirement: A list of files and one continuous scroll
 The surface SHALL list every changed file with its additions and deletions, status, staged state and viewed mark, and SHALL show all their diffs in one scroll, each file foldable.
@@ -71,6 +89,12 @@ The surface SHALL refresh while its tab is visible in an active window, from fil
 #### Scenario: A steady writer
 - **WHEN** files change continuously
 - **THEN** a refresh happens at least every 2 seconds and never while another is running.
+#### Scenario: An edit that keeps the counts
+- **WHEN** over SSH a line is changed from `a` to `b` and, after a poll, from `b` to `c`
+- **THEN** the second poll sees the change and the row shows `c`.
+#### Scenario: A slow read
+- **WHEN** a read takes 2 seconds
+- **THEN** the next poll waits at least 6 seconds.
 #### Scenario: Hidden or inactive
 - **WHEN** the tab is hidden or the window is not active
 - **THEN** no read runs, and one refresh runs when it is shown again.
@@ -88,7 +112,7 @@ The surface SHALL refresh while its tab is visible in an active window, from fil
 - **THEN** it stays in the list struck out until Refresh Review runs.
 
 ### Requirement: Viewed marks follow the content
-A file's viewed mark SHALL be keyed by worktree, path, the path's blob in HEAD (or the empty blob) and the clean hash of the working-tree file, independently of the scope.
+A file's viewed mark SHALL be keyed by worktree, path, the path's blob in HEAD (or the repository's empty blob) and the hash of the working-tree file's bytes, independently of the scope, and computing it SHALL not run a clean filter.
 #### Scenario: Staging
 - **WHEN** a viewed file's hunk is staged
 - **THEN** the file stays viewed.
@@ -98,6 +122,9 @@ A file's viewed mark SHALL be keyed by worktree, path, the path's blob in HEAD (
 #### Scenario: A commit
 - **WHEN** HEAD moves to a commit that changes the file
 - **THEN** the mark is dropped.
+#### Scenario: A filtered file
+- **WHEN** a file uses a clean filter that writes objects
+- **THEN** refreshing the review writes no object and starts no filter.
 #### Scenario: Counter
 - **WHEN** 3 of 12 changed files are viewed
 - **THEN** the header reads "3 of 12 viewed".
