@@ -190,14 +190,20 @@ Wooloo SHALL NOT draw a file header row in the diff of Compare with Disk: the sh
 - **WHEN** a file tab, a commit or the review shows a diff
 - **THEN** each file still has its header row.
 
-### Requirement: Word emphasis does not hide the syntax colours
-Wooloo SHALL draw the emphasis behind the edited words of a line at a strength chosen per theme so that the text colour and every syntax colour have at least 3:1 contrast on it, and at least 4.5:1 where they have 4.5:1 on the line's own background.
+### Requirement: Word emphasis does not hide the text or the syntax colours
+Wooloo SHALL draw the emphasis behind the edited words of a line at the highest strength, chosen per theme and kind from 0.35 down to 0.06 in steps of 0.01, at which the plain text colour keeps `max(0.8 × its contrast on the line, the highest of 4.5 and 3.0 it already had there)`, every syntax colour keeps 0.8 of its contrast on the line, and the emphasis is visible against the line (contrast ratio at least 1.1 or OKLab ΔE at least 0.02).
 #### Scenario: Every included theme
 - **WHEN** each included theme draws an added and a removed line with emphasis
-- **THEN** the text colour and each of the keyword, comment, number, string, type and attribute colours meet that contrast on the emphasised cells.
-#### Scenario: A colour that already reads
-- **WHEN** a syntax colour has 4.5:1 on the plain line background
-- **THEN** it still has 4.5:1 on the emphasised cell.
+- **THEN** the text colour and each of the keyword, comment, number, string, type and attribute colours meet that rule on the emphasised cells, and the emphasis is visible.
+#### Scenario: Plain text that already reads
+- **WHEN** the text colour has 4.6:1 on the plain line background
+- **THEN** it still has 4.5:1 on the emphasised cell; one at 3.2:1 keeps 3.0:1.
+#### Scenario: Syntax colours have no threshold
+- **WHEN** a syntax colour has 4.6:1 on the plain line background
+- **THEN** it keeps at least 0.8 of that on the emphasised cell, which may be under 4.5:1.
+#### Scenario: No strength meets the rule
+- **WHEN** no strength in the range meets the rule for a theme
+- **THEN** the test fails naming the theme, the kind and the colour, and the code does not lower the bar.
 
 ### Requirement: A file that has no text diff shows a placeholder in a file tab
 Wooloo SHALL show, for a single-file diff of a binary file, a Git LFS pointer, a submodule or a file whose diff is too large, the same placeholder text as the review ("Binary file", "Git LFS pointer", "Submodule changed (old → new)", "Too large to show (N MB)") in file tabs, commits, Compare with Disk and the Settings preview, with no raw git text for it.

@@ -13,7 +13,7 @@ Epic #385 (decisions F6, F14, F15, D13 in the issue) gives the diff table its re
 - **One wrap option.** View > Wrap Lines (`EditorWrapLines`) decides wrapping in Unified and Split, in every host of the table. Split unwrapped scrolls sideways as one: both sides move together.
 - **Unified below a width.** A Split preference is shown as Unified while the table is narrower than 900 pt, and as Split again when it is wider. The stored preference never changes. A hint says so.
 - **Compare with Disk** draws no file header row: the sheet's heading already says what is compared.
-- **Emphasis contrast.** The word-emphasis fill is chosen per theme so every syntax colour and the text colour stay readable on it (a test over the included themes).
+- **Emphasis contrast.** The word-emphasis fill is chosen per theme: the plain text keeps its contrast (and the WCAG threshold it had) and every syntax colour keeps 0.8 of its contrast on the line, while the fill stays visible (a test over the included themes).
 - **Placeholders in a file tab.** A single-file diff of a binary, LFS-pointer, submodule or too-large file shows the review's banner text and no hunks, in file tabs, commits, Compare with Disk and the Settings preview.
 
 ## Impact

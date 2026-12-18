@@ -416,37 +416,82 @@ final class OutputTooLargeTests: XCTestCase {
     }
 }
 
-/// Word emphasis against the syntax colours, in every included theme (issue #395, design 4).
+/// Word emphasis against the text and syntax colours, in every included theme (issue #395, design 4).
 final class DiffEmphasisTests: XCTestCase {
-    func testEveryThemeKeepsTheTextAndSyntaxColoursReadableOnTheEmphasisAndTheEmphasisVisible() {
-        var report: [String] = []
+    private func f(_ value: Double, _ digits: Int = 2) -> String { String(format: "%.\(digits)f", value) }
+
+    func testPlainTextKeepsItsContrastOnTheEmphasisInEveryTheme() {
         for theme in WoolooTheme.all {
             for kind in [DiffEmphasis.Kind.added, .removed] {
                 let emphasis = theme.diffEmphasis(kind)
-                report.append("\(theme.id) \(kind) alpha \(emphasis.alpha) visibility \(String(format: "%.2f", emphasis.visibility)) worst "
-                              + (emphasis.foregrounds.map(\.onFill).min().map { String(format: "%.2f", $0) } ?? "-"))
-                XCTAssertGreaterThanOrEqual(emphasis.alpha, 0.15, "\(theme.id) \(kind)")
-                let failing = emphasis.failing.map { "\($0.name) \(String(format: "%.2f", $0.onFill)) (line \(String(format: "%.2f", $0.onLine)))" }
-                XCTAssertTrue(failing.isEmpty, "\(theme.id) \(kind): \(failing.joined(separator: ", ")) unreadable on the emphasis at \(emphasis.alpha)")
-                XCTAssertTrue(emphasis.isVisible, "\(theme.id) \(kind): the emphasis is \(emphasis.visibility):1 against its line, below \(DiffEmphasis.visibilityFloor)")
+                guard let text = emphasis.text else { return XCTFail("\(theme.id) \(kind): no text colour checked") }
+                XCTAssertGreaterThanOrEqual(text.onFill, DiffEmphasis.required(onLine: text.onLine, isText: true) - DiffEmphasis.tolerance,
+                                            "\(theme.id) \(kind): the text colour has \(f(text.onLine)):1 on the line and \(f(text.onFill)):1 on the emphasis at alpha \(emphasis.alpha), below max(0.8 of its line contrast, its WCAG threshold) = \(f(text.required))")
             }
         }
-        print("diff emphasis per theme:\n" + report.joined(separator: "\n"))
     }
 
-    func testTheRuleItself() {
-        let reads = DiffEmphasis.Foreground(name: "a", onLine: 6, onFill: 4.6)
-        XCTAssertTrue(reads.reads)
-        XCTAssertFalse(DiffEmphasis.Foreground(name: "b", onLine: 6, onFill: 4.0).reads, "4.5 on the line must stay 4.5")
-        XCTAssertTrue(DiffEmphasis.Foreground(name: "c", onLine: 3.4, onFill: 3.0).reads, "a dim colour only needs 3")
-        XCTAssertFalse(DiffEmphasis.Foreground(name: "d", onLine: 3.4, onFill: 2.9).reads)
+    func testEverySyntaxColourKeepsEightyPercentOfItsContrastAndTheEmphasisIsVisible() {
+        var report: [String] = []
+        var crossings: [String] = []
+        for theme in WoolooTheme.all {
+            for kind in [DiffEmphasis.Kind.added, .removed] {
+                let emphasis = theme.diffEmphasis(kind)
+                let worst = emphasis.worstSyntax
+                report.append("\(theme.id) \(kind): alpha \(f(emphasis.alpha)) ratio \(f(emphasis.visibility)) deltaE \(f(emphasis.deltaE, 3)) "
+                              + "worst syntax \(worst?.name ?? "-") \(f(worst?.onLine ?? 0)) -> \(f(worst?.onFill ?? 0)) "
+                              + "(\(f((worst?.onFill ?? 0) / max(worst?.onLine ?? 1, 0.001)))) text \(f(emphasis.text?.onLine ?? 0)) -> \(f(emphasis.text?.onFill ?? 0))")
+                for foreground in emphasis.syntax where foreground.crossesThreshold {
+                    crossings.append("\(theme.id) \(kind): \(foreground.name) \(f(foreground.onLine)):1 on the line, \(f(foreground.onFill)):1 on the emphasis at alpha \(f(emphasis.alpha))")
+                }
+                for foreground in emphasis.failing {
+                    XCTFail("\(theme.id) \(kind): \(foreground.name) has \(f(foreground.onLine)):1 on the line and \(f(foreground.onFill)):1 on the emphasis at alpha \(emphasis.alpha), below the required \(f(foreground.required))")
+                }
+                XCTAssertTrue(emphasis.isVisible, "\(theme.id) \(kind): at alpha \(emphasis.alpha) the emphasis is \(f(emphasis.visibility)):1 and deltaE \(f(emphasis.deltaE, 3)) from its line, below \(DiffEmphasis.minimumRatio):1 and \(DiffEmphasis.minimumDeltaE)")
+                XCTAssertGreaterThanOrEqual(emphasis.alpha, 0.06, "\(theme.id) \(kind)")
+            }
+        }
+        print("diff emphasis per theme and kind:\n" + report.joined(separator: "\n"))
+        print("syntax colours that cross a WCAG threshold on the emphasis (reported, not failed):\n" + crossings.joined(separator: "\n"))
     }
 
-    func testAMoreVisibleTintNeverMakesAColourLessReadable() throws {
-        let theme = try XCTUnwrap(WoolooTheme.named(WoolooTheme.fallbackID))
-        let emphasis = theme.diffEmphasis(.added)
-        XCTAssertTrue(DiffEmphasis.alphas.contains(emphasis.alpha))
-        XCTAssertEqual(emphasis.foregrounds.map(\.name), ["text", "keywords", "comments", "numbers", "strings", "types", "attributes"])
+    func testTheThresholdsByHand() {
+        // Plain text at 4.6:1 on the line must stay at 4.5 or more; 0.8 of 4.6 is only 3.68.
+        XCTAssertEqual(DiffEmphasis.required(onLine: 4.6, isText: true), 4.5)
+        // At 3.2 it must stay at 3.0 (0.8 of it is 2.56); under 3.0 only the 0.8 bound applies.
+        XCTAssertEqual(DiffEmphasis.required(onLine: 3.2, isText: true), 3.0)
+        XCTAssertEqual(DiffEmphasis.required(onLine: 2.5, isText: true), 2.0, accuracy: 1e-12)
+        // A high contrast keeps 0.8 of itself, which is above both thresholds.
+        XCTAssertEqual(DiffEmphasis.required(onLine: 15, isText: true), 12, accuracy: 1e-12)
+        // A syntax colour has no threshold: 4.6 may fall to 3.68.
+        XCTAssertEqual(DiffEmphasis.required(onLine: 4.6, isText: false), 3.68, accuracy: 1e-12)
+        XCTAssertEqual(DiffEmphasis.required(onLine: 3.2, isText: false), 2.56, accuracy: 1e-12)
+        XCTAssertTrue(DiffEmphasis.Foreground(name: "text", isText: true, onLine: 4.6, onFill: 4.5).reads)
+        XCTAssertFalse(DiffEmphasis.Foreground(name: "text", isText: true, onLine: 4.6, onFill: 4.4).reads)
+        XCTAssertTrue(DiffEmphasis.Foreground(name: "types", isText: false, onLine: 4.6, onFill: 3.7).reads)
+        XCTAssertFalse(DiffEmphasis.Foreground(name: "types", isText: false, onLine: 4.6, onFill: 3.6).reads)
+        XCTAssertTrue(DiffEmphasis.Foreground(name: "types", isText: false, onLine: 4.6, onFill: 3.7).crossesThreshold)
+        XCTAssertFalse(DiffEmphasis.Foreground(name: "types", isText: false, onLine: 2.9, onFill: 2.4).crossesThreshold, "it had no threshold to lose")
+    }
+
+    func testTheAlphasAreSearchedFromTheStrongestToTheWeakestEveryStep() {
+        XCTAssertEqual(DiffEmphasis.alphas.count, 30)
+        XCTAssertEqual(DiffEmphasis.alphas.first, 0.35)
+        XCTAssertEqual(DiffEmphasis.alphas.last, 0.06)
+        XCTAssertEqual(DiffEmphasis.alphas, DiffEmphasis.alphas.sorted(by: >))
+    }
+
+    func testOKLabDistance() {
+        let white = NSColor(srgbRed: 1, green: 1, blue: 1, alpha: 1), black = NSColor(srgbRed: 0, green: 0, blue: 0, alpha: 1)
+        XCTAssertEqual(DiffEmphasis.deltaE(white, white), 0, accuracy: 1e-9)
+        XCTAssertEqual(DiffEmphasis.deltaE(white, black), 1, accuracy: 0.001)
+    }
+
+    func testVisibilityNeedsTheRatioOrTheDistance() {
+        let hidden = DiffEmphasis(alpha: 0.06, visibility: 1.05, deltaE: 0.015, foregrounds: [])
+        XCTAssertFalse(hidden.isVisible)
+        XCTAssertTrue(DiffEmphasis(alpha: 0.06, visibility: 1.05, deltaE: 0.02, foregrounds: []).isVisible, "hue alone can make it visible")
+        XCTAssertTrue(DiffEmphasis(alpha: 0.06, visibility: 1.1, deltaE: 0.0, foregrounds: []).isVisible)
     }
 }
 #endif

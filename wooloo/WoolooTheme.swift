@@ -407,44 +407,86 @@ private enum EditorContrast {
 
 // MARK: - Word emphasis in a diff
 
-/// How strongly the edited words of a diff line are tinted in a theme, chosen so the syntax colours stay readable on
-/// the tint (epic #385, issue #395, design 4).
+/// How strongly the edited words of a diff line are tinted in a theme (epic #385, issue #395, design 4).
+///
+/// The tint is the highest `alpha` at which, on the emphasised cell,
+/// - the plain text colour keeps `max(0.8 × its contrast on the line, the highest of 4.5 and 3.0 it already had there)`,
+/// - every syntax colour keeps 0.8 of its contrast on the line (a theme's author chose them, and many sit below
+///   WCAG's thresholds on the plain line, so no absolute floor applies to them), and
+/// - the cell is visible against the line: contrast ratio ≥ 1.1 or OKLab ΔE ≥ 0.02.
 struct DiffEmphasis: Equatable {
     enum Kind: Equatable { case added, removed }
 
-    /// The foregrounds that are checked: the text colour and the six syntax colours of the diff palette.
+    /// The text colour and the six syntax colours of the diff palette, as they read on the line and on the cell.
     struct Foreground: Equatable {
         var name: String
+        var isText: Bool
         /// Contrast on the line's own background, and on the emphasised cell.
         var onLine: Double
         var onFill: Double
 
-        /// 3:1 on the fill, and 4.5:1 where the colour already had 4.5:1 on the plain line.
-        var reads: Bool {
-            onFill >= DiffEmphasis.readableFloor && (onLine < WoolooTheme.minimumTextContrast || onFill >= WoolooTheme.minimumTextContrast)
-        }
+        var required: Double { DiffEmphasis.required(onLine: onLine, isText: isText) }
+        var reads: Bool { onFill >= required - DiffEmphasis.tolerance }
+        /// A syntax colour that had a WCAG threshold on the line and is under it on the cell. Reported, never failed.
+        var crossesThreshold: Bool { DiffEmphasis.threshold(onLine: onLine) > 0 && onFill < DiffEmphasis.threshold(onLine: onLine) }
     }
 
-    static let alphas = [0.35, 0.30, 0.25, 0.20, 0.15]
-    static let readableFloor = 3.0
-    /// The fill must stay distinguishable from its line.
-    static let visibilityFloor = 1.1
+    /// Highest first: the search takes the first alpha that meets every rule and never assumes the contrast is
+    /// monotonic in alpha.
+    static let alphas = (6...35).reversed().map { Double($0) / 100 }
+    /// A foreground keeps this fraction of its contrast on the line.
+    static let keptFraction = 0.8
+    static let minimumRatio = 1.1
+    static let minimumDeltaE = 0.02
     /// The line's own tint, as `DiffPalette.background(for:)` draws it.
     static let lineAlpha = 0.12
+    static let tolerance = 1e-9
+
+    /// The highest of 4.5 and 3.0 that `onLine` already meets, or 0.
+    static func threshold(onLine: Double) -> Double {
+        onLine >= 4.5 ? 4.5 : onLine >= 3.0 ? 3.0 : 0
+    }
+
+    /// The contrast a foreground must keep on the emphasised cell: plain text also keeps the WCAG threshold it had
+    /// on the line, syntax colours only a fraction of their contrast.
+    static func required(onLine: Double, isText: Bool) -> Double {
+        isText ? max(keptFraction * onLine, threshold(onLine: onLine)) : keptFraction * onLine
+    }
 
     var alpha: Double
-    /// Contrast of the emphasised cell against the line.
+    /// Contrast ratio and OKLab distance between the emphasised cell and the line.
     var visibility: Double
+    var deltaE: Double
     var foregrounds: [Foreground]
 
     var failing: [Foreground] { foregrounds.filter { !$0.reads } }
-    var isVisible: Bool { visibility >= Self.visibilityFloor }
+    var isVisible: Bool { visibility >= Self.minimumRatio - Self.tolerance || deltaE >= Self.minimumDeltaE - Self.tolerance }
     var isAcceptable: Bool { failing.isEmpty && isVisible }
+    var text: Foreground? { foregrounds.first { $0.isText } }
+    var syntax: [Foreground] { foregrounds.filter { !$0.isText } }
+    /// The syntax colour that kept the smallest fraction of its contrast.
+    var worstSyntax: Foreground? { syntax.min { $0.onFill / $0.onLine < $1.onFill / $1.onLine } }
+
+    /// OKLab distance between two sRGB colours.
+    static func deltaE(_ first: NSColor, _ second: NSColor) -> Double {
+        func lab(_ color: NSColor) -> (Double, Double, Double) {
+            func linear(_ value: Double) -> Double { value <= 0.04045 ? value / 12.92 : pow((value + 0.055) / 1.055, 2.4) }
+            let r = linear(color.redComponent), g = linear(color.greenComponent), b = linear(color.blueComponent)
+            let l = cbrt(0.4122214708 * r + 0.5363325363 * g + 0.0514459929 * b)
+            let m = cbrt(0.2119034982 * r + 0.6806995451 * g + 0.1073969566 * b)
+            let s = cbrt(0.0883024619 * r + 0.2817188376 * g + 0.6299787005 * b)
+            return (0.2104542553 * l + 0.7936177850 * m - 0.0040720468 * s,
+                    1.9779984951 * l - 2.4285922050 * m + 0.4505937099 * s,
+                    0.0259040371 * l + 0.7827717662 * m - 0.8086757660 * s)
+        }
+        let a = lab(first), b = lab(second)
+        return ((a.0 - b.0) * (a.0 - b.0) + (a.1 - b.1) * (a.1 - b.1) + (a.2 - b.2) * (a.2 - b.2)).squareRoot()
+    }
 }
 
 extension WoolooTheme {
-    /// The emphasis of `kind` in this theme: the highest alpha at which every foreground reads, or the lowest alpha
-    /// with what fails when none does (the theme test names it; the code does not lower the bar).
+    /// The emphasis of `kind` in this theme: the highest alpha at which every rule holds, or, when none does, the
+    /// lowest alpha with what fails (the theme test names it; the code does not lower the bar).
     func diffEmphasis(_ kind: DiffEmphasis.Kind) -> DiffEmphasis {
         func srgb(_ color: NSColor) -> NSColor { color.usingColorSpace(.sRGB) ?? color }
         let tint = srgb(NSColor(kind == .added ? diffAdded : diffRemoved))
@@ -460,12 +502,13 @@ extension WoolooTheme {
         var last: DiffEmphasis?
         for alpha in DiffEmphasis.alphas {
             let fill = EditorContrast.mix(line, tint, amount: alpha)
-            let result = DiffEmphasis(alpha: alpha, visibility: Self.contrastRatio(fill, line),
+            let result = DiffEmphasis(alpha: alpha, visibility: Self.contrastRatio(fill, line), deltaE: DiffEmphasis.deltaE(fill, line),
                                       foregrounds: colors.map { name, color in
-                                          .init(name: name, onLine: Self.contrastRatio(color, line), onFill: Self.contrastRatio(color, fill))
+                                          .init(name: name, isText: name == "text", onLine: Self.contrastRatio(color, line),
+                                                onFill: Self.contrastRatio(color, fill))
                                       })
             last = result
-            if result.failing.isEmpty { return result }
+            if result.isAcceptable { return result }
         }
         return last!
     }

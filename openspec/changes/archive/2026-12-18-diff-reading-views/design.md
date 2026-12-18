@@ -42,16 +42,58 @@ The file header row also carries the collapse control, the viewed mark and the a
 
 `DiffRowView` fills the emphasised cells with `kindColor` at 0.35 over a line whose background is `kindColor` at 0.12 over the content background, then draws glyphs in the syntax colour. `DiffPalette` takes the syntax colours from the editor theme, which `EditorContrast` keeps readable on the plain background but not on a green or red fill, and the fill's strength does not depend on the theme.
 
-Rule, per theme and per kind (added, removed): let `line` be the line background (`kindColor` at 0.12 over `contentBackground`) and `fill(α)` the emphasised cell (`kindColor` at α over `line`, as drawn). For each foreground `f` in {the text colour, keywords, comments, numbers, strings, types, attributes}:
+Rule, per theme and per kind (added, removed): let `line` be the line background (`kindColor` at 0.12 over `contentBackground`) and `fill(α)` the emphasised cell (`kindColor` at α over `line`, as drawn). `WoolooTheme.diffEmphasis(kind)` is the **highest α in 0.35, 0.34, … 0.06** (every step is checked, highest first, with no bisection: contrast is not monotonic in α) at which all three hold:
 
-- `contrast(f, fill(α)) ≥ 3.0`, and
-- `contrast(f, fill(α)) ≥ 4.5` whenever `contrast(f, line) ≥ 4.5`.
+1. **Plain text** (`.labelColor`, resolved under the theme's appearance): `contrast(text, fill) ≥ max(0.8 × contrast(text, line), t)`, where `t` is the highest of {4.5, 3.0} that `contrast(text, line)` already meets, or 0. No WCAG threshold the text met on the line is lost.
+2. **Syntax colours** (keywords, comments, numbers, strings, types, attributes): `contrast(f, fill) ≥ 0.8 × contrast(f, line)`. That is the only rule for them.
+3. **Visible**: `contrast(fill, line) ≥ 1.1` **or** the OKLab ΔE between `fill` and `line` is ≥ 0.02 (hue alone can make it visible).
 
-`WoolooTheme.diffEmphasisAlpha(kind)` is the highest α in {0.35, 0.30, 0.25, 0.20, 0.15} that satisfies the rule for the theme, and 0.15 when none does (the test then fails, naming the theme and colour, instead of the code lowering the bar). The rule cannot be checked on Linux (the colours are the editor theme's), so the numbers are produced by the test and recorded in the PR; task 4.3 looks at them.
+When no α meets all three the function returns the lowest α with what fails, and the theme test names the theme, kind and colour; the code does not lower the bar and there is no underline fallback.
 
-3:1 is WCAG's floor for non-body text; syntax colours such as comments are deliberately dimmer than body text and are not held to 4.5 where they never reach it. The second line keeps a colour that reads on the line from being pushed under 4.5 by the emphasis. The text colour is `.labelColor` (the system's, not the theme's): the test resolves it under the theme's appearance (`NSAppearance.performAsCurrentDrawingAppearance`, dark or light by `isDark`), so a dark theme is not tested with the light label colour.
+**Why r = 0.8 and no thresholds for syntax colours.** The first rule tried (3.0 absolute, and 4.5 where the line had 4.5) failed in every theme: Nord's comments are 1.34:1 on the line and Catppuccin Latte's types 2.05:1, so no emphasis can give them 3:1. A proportional bound then needs r. Computed offline (the same WCAG luminance and sRGB compositing as the code; checked against the CI values catppuccin added comments 1.75 on the fill / 2.52 on the line and nord added comments 1.02 / 1.34 at α 0.15): r = 0.9 fails 17 of 36 theme × kind cells, r = 0.8 and 0.75 pass all 36 when only the proportional rule applies. Adding the "keep a threshold you had" rule to syntax colours as well makes 12 of 36 cells fail at r = 0.8 (and at 0.75) and 0 of 36 without it: colours sitting at 3.03 or 4.61 on the line cannot stay above 3.0 or 4.5 under any visible tint. The theme author chose those colours and many already sit below the thresholds, so the 0.8 bound caps the loss at 20 % everywhere and is the whole rule. Plain text keeps the thresholds; it meets them in every theme. The nine themes whose syntax colours cross a threshold are looked at on screen (Mac check 4.3): gruvbox, kanagawa, nord, rose-pine, rose-pine-dawn, one-dark, solarized, tokyo-night-day and gruvbox-light.
 
-The emphasis must also stay **visible** (m1): the contrast between the emphasis fill and the plain line background must be at least 1.1:1 in each theme (the contrast of a faint tint, not of text; WCAG gives no number for this, so 1.1 is a floor that keeps the fill distinguishable from its line; the test prints each theme's value so the floor can be judged against real numbers, and it is raised or lowered only with a note on the issue). A theme that cannot meet both the readability rule and the visibility floor fails the test by name; the code does not trade one for the other. The values per theme are reported in the PR.
+The result per theme and kind at r = 0.8 (ratio and ΔE are the fill against its line; the last column is the syntax colour that kept the least of its contrast, with the fraction kept), computed offline; `DiffEmphasisTests` prints the same per run:
+
+| theme | kind | α | ratio | ΔE | worst syntax colour (kept) |
+|---|---|---|---|---|---|
+| catppuccin | added | 0.09 | 1.24 | 0.055 | comments 0.80 |
+| catppuccin | removed | 0.12 | 1.24 | 0.060 | attributes 0.81 |
+| catppuccin-latte | added | 0.24 | 1.24 | 0.084 | keywords 0.80 |
+| catppuccin-latte | removed | 0.14 | 1.24 | 0.069 | attributes 0.81 |
+| terminal | added | 0.12 | 1.23 | 0.061 | comments 0.81 |
+| terminal | removed | 0.17 | 1.24 | 0.080 | attributes 0.81 |
+| tokyo-night | added | 0.10 | 1.24 | 0.057 | attributes 0.81 |
+| tokyo-night | removed | 0.13 | 1.24 | 0.064 | types 0.81 |
+| tokyo-night-day | added | 0.20 | 1.24 | 0.069 | types 0.81 |
+| tokyo-night-day | removed | 0.19 | 1.25 | 0.074 | attributes 0.80 |
+| dracula | added | 0.09 | 1.24 | 0.054 | keywords 0.81 |
+| dracula | removed | 0.17 | 1.24 | 0.069 | attributes 0.81 |
+| nord | added | 0.12 | 1.24 | 0.051 | attributes 0.81 |
+| nord | removed | 0.23 | 1.25 | 0.064 | attributes 0.80 |
+| gruvbox | added | 0.11 | 1.23 | 0.055 | attributes 0.81 |
+| gruvbox | removed | 0.18 | 1.24 | 0.072 | attributes 0.81 |
+| gruvbox-light | added | 0.20 | 1.25 | 0.072 | types 0.80 |
+| gruvbox-light | removed | 0.12 | 1.24 | 0.066 | attributes 0.81 |
+| one-dark | added | 0.11 | 1.24 | 0.055 | attributes 0.81 |
+| one-dark | removed | 0.16 | 1.25 | 0.064 | attributes 0.80 |
+| one-light | added | 0.24 | 1.24 | 0.079 | attributes 0.80 |
+| one-light | removed | 0.20 | 1.24 | 0.072 | keywords 0.81 |
+| solarized | added | 0.16 | 1.24 | 0.064 | comments 0.81 |
+| solarized | removed | 0.30 | 1.25 | 0.107 | attributes 0.80 |
+| solarized-light | added | 0.25 | 1.25 | 0.083 | attributes 0.80 |
+| solarized-light | removed | 0.17 | 1.25 | 0.073 | attributes 0.80 |
+| kanagawa | added | 0.16 | 1.25 | 0.060 | attributes 0.80 |
+| kanagawa | removed | 0.24 | 1.25 | 0.078 | keywords 0.80 |
+| kanagawa-lotus | added | 0.24 | 1.25 | 0.071 | comments 0.80 |
+| kanagawa-lotus | removed | 0.18 | 1.24 | 0.069 | comments 0.81 |
+| rose-pine | added | 0.22 | 1.24 | 0.066 | comments 0.80 |
+| rose-pine | removed | 0.14 | 1.24 | 0.067 | attributes 0.81 |
+| rose-pine-dawn | added | 0.17 | 1.25 | 0.072 | strings 0.80 |
+| rose-pine-dawn | removed | 0.20 | 1.24 | 0.067 | attributes 0.81 |
+| vesper | added | 0.07 | 1.22 | 0.053 | attributes 0.82 |
+| vesper | removed | 0.12 | 1.23 | 0.069 | strings 0.81 |
+
+The text colour is `.labelColor`, not the theme's: the test resolves it under the theme's appearance (`NSAppearance.performAsCurrentDrawingAppearance`, dark or light by `isDark`), so a dark theme is not tested with the light label colour.
 
 ### 5. Placeholders in a file tab (D13)
 
