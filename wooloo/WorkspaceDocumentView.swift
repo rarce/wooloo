@@ -203,6 +203,7 @@ struct WorkspaceDocument: Identifiable {
     var displayPath: String { isUntitled ? title : path }
     var title: String {
         if let untitledNumber { return "Untitled-\(untitledNumber)" }
+        if kind == .review { return "Review: " + ((location.root as NSString).lastPathComponent) }
         let name = (path as NSString).lastPathComponent
         return commit.map { "\(name) @ \($0.prefix(7))" } ?? name
     }
@@ -263,6 +264,8 @@ struct WorkspaceDocumentView: View {
     /// Whether this document's panel has focus. With split panels several documents show at
     /// once; only the focused one takes the editor commands and ⌘S, ⌘F and ⌘G.
     var isFocused = true
+    /// Opens the review of this file's worktree at a line, when a review can open here.
+    var onReviewChange: ((Int) -> Void)?
     @State private var commandToken = UUID()
     private var cursorPositions: [CursorPosition] {
         get { document.cursorPositions }
@@ -1061,7 +1064,7 @@ struct WorkspaceDocumentView: View {
     private var editor: some View {
         HStack(spacing: 0) {
             sourceEditor
-            EditorGitOverview(coordinator: lineChangeCoordinator)
+            EditorGitOverview(coordinator: lineChangeCoordinator, onReview: onReviewChange)
                 .frame(width: 10)
         }
     }

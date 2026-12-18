@@ -28,4 +28,16 @@ struct DiffExpansion: Equatable, Sendable {
     func reveal(of gap: DiffGapKey) -> DiffGapReveal { revealed[gap] ?? DiffGapReveal() }
 
     mutating func revealAll(_ gap: DiffGapKey) { revealed[gap] = .all }
+
+    /// Keeps the reveals whose file is in `diff` and whose hunk, when it names one, is still in that file.
+    func pruned(to diff: ParsedDiff) -> DiffExpansion {
+        var hunks: [DiffFileKey: Set<DiffHunkID>] = [:]
+        for file in diff.files { hunks[file.key] = Set(file.hunks.map(\.id)) }
+        var result = self
+        result.revealed = revealed.filter { gap, _ in
+            guard let present = hunks[gap.file] else { return false }
+            return gap.before.map(present.contains) ?? true
+        }
+        return result
+    }
 }

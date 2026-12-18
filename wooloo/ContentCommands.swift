@@ -145,6 +145,10 @@ final class ContentWindowModel: ObservableObject {
     let explorer = ExplorerCommandTarget()
     /// The review view shown, for the Review menu and the palette.
     let review = ReviewCommandTarget()
+    /// The review tabs' sessions.
+    let reviews = ReviewSessions()
+    /// Worktrees to choose from for Review Worktree…, while the choice is asked.
+    @Published var reviewChoices: [ReviewWorktreeEntry]?
     /// A tab dragged in the tab bar; only the tabs observe it, so hovering redraws only them.
     let tabDrag = TabDragModel()
     let spaceDrag = SpaceDragModel()
@@ -225,7 +229,7 @@ struct ContentCommands {
         let showsSource = document.map {
             $0.isEditable && (!$0.supportsPreview || $0.markdownMode != .preview)
         } ?? false
-        return WoolooCommandAvailability(isConnected: herdr.isConnected, hasSpace: herdr.selectedWorkspace != nil,
+        var availability = WoolooCommandAvailability(isConnected: herdr.isConnected, hasSpace: herdr.selectedWorkspace != nil,
                                          tabCount: herdr.selectedTabs.count, hasPane: herdr.selectedPaneID != nil && herdr.surfaceLayout?.popupTerminalID == nil,
                                          hasFiles: explorerLocation != nil && acceptsFileAction(at: explorerLocation), hasFileDocument: hasFileDocument,
                                          hasReadOnlyDocument: document?.isReadOnly ?? false,
@@ -242,6 +246,9 @@ struct ContentCommands {
                                          layoutLocked: herdr.layoutLocked,
                                          hasFocusedDocument: focusedDocumentID != nil,
                                          hasCrew: hasCrew)
+        // Somewhere to open a review: the selected Space's files, which are a Git worktree or say why not.
+        availability.canOpenReview = explorerLocation != nil && acceptsFileAction(at: explorerLocation)
+        return availability
     }
 
     /// Every agent of this connection, whatever the sidebar's filters show: a request elsewhere
@@ -418,7 +425,12 @@ struct ContentCommands {
         // Offered only while a review view is shown and says the command applies.
         case .review(let command):
             guard WoolooCommandItem.named(command.rawValue)?.isAvailable(availability) == true else { return }
-            window.review.perform(command)
+            // These two open a review, so they work with none shown.
+            switch command {
+            case .openReviewChanges: openReviewChanges()
+            case .reviewWorktree: chooseReviewWorktree()
+            default: window.review.perform(command)
+            }
         case .commandPalette:
             if window.commandPalette.isPresented {
                 window.commandPalette.move(1)
@@ -634,7 +646,98 @@ struct ContentCommands {
 
     /// Closes a document, or asks first when it has unsaved edits.
     func closeDocument(_ id: String, force: Bool = false) {
-        if !documents.close(id, force: force) { window.pendingCloseDocumentID = id }
+        let review = documents.document(id).flatMap { $0.kind == .review ? $0.location : nil }
+        if !documents.close(id, force: force) { window.pendingCloseDocumentID = id } else if let review { window.reviews.close(review) }
+    }
+
+    // MARK: Review
+
+    /// The panes of the selected Space, with their agents, for the worktree picker's labels and states.
+    var reviewPanes: [ReviewWorktrees.Pane] {
+        (herdr.session?.panes ?? []).filter { $0.spaceID == herdr.selectedWorkspaceID }.map { pane in
+            let agent = herdr.session?.agents.first { $0.paneID == pane.id }
+            return ReviewWorktrees.Pane(cwd: pane.cwd, agent: agent?.name, agentStatus: agent?.statusLabel ?? pane.state.map { "\($0)" })
+        }
+    }
+
+    /// The focused pane's directory, whose worktree a plain Open Review Changes opens.
+    private var focusedPaneDirectory: String? {
+        herdr.selectedPaneID.flatMap { id in herdr.session?.panes.first { $0.id == id }?.cwd }
+    }
+
+    /// Opens, or shows, the review of the worktree of the focused pane when it is one of the Space's, else of the
+    /// Space's own checkout.
+    func openReviewChanges() {
+        guard let space = explorerLocation, acceptsFileAction(at: space) else { return }
+        let (panes, focused) = (reviewPanes, focusedPaneDirectory)
+        Task { @MainActor in
+            let found = await Self.reviewWorktreeEntries(at: space, panes: panes, focusedDirectory: focused)
+            openReview(root: found.focused ?? space.root)
+        }
+    }
+
+    /// Opens, or shows, the review of the worktree at `root`, a tab per worktree.
+    func openReview(root: String, revealing target: (path: String, line: Int)? = nil) {
+        guard let space = explorerLocation, acceptsFileAction(at: space) else { return }
+        let location = WorkspaceFileLocation(machine: space.machine, session: space.session, workspaceID: space.workspaceID,
+                                             workspaceLabel: space.workspaceLabel, root: ReviewWorktrees.normalized(root),
+                                             backend: space.backend)
+        documents.open(.review, path: ".", at: location, focus: true)
+        if let target { window.reviews.session(for: location, spaceRoot: space.root).requestReveal(path: target.path, line: target.line) }
+    }
+
+    /// Opens a file of a reviewed worktree in an editor tab.
+    func openReviewFile(_ path: String, in worktree: WorkspaceFileLocation) {
+        guard let space = explorerLocation, acceptsFileAction(at: space) else { return }
+        documents.open(.file, path: path, at: worktree, focus: true)
+    }
+
+    /// Lists the Space's worktrees (its checkout, a crew role's, one a pane is in) and opens the one chosen; the
+    /// only one opens at once.
+    func chooseReviewWorktree() {
+        guard let space = explorerLocation, acceptsFileAction(at: space) else { return }
+        let panes = reviewPanes
+        Task { @MainActor in
+            let entries = await Self.reviewWorktreeEntries(at: space, panes: panes, focusedDirectory: nil).entries
+            if entries.count <= 1 { openReview(root: entries.first?.path ?? space.root) } else { window.reviewChoices = entries }
+        }
+    }
+
+    /// The worktrees the review offers, and which of them holds `focusedDirectory`. Local paths are compared after
+    /// `realpath`, so `/tmp` and `/private/tmp` are one place; each entry keeps the spelling the Space gave it.
+    static func reviewWorktreeEntries(at space: WorkspaceFileLocation, panes: [ReviewWorktrees.Pane], focusedDirectory: String?)
+        async -> (entries: [ReviewWorktreeEntry], focused: String?) {
+        (try? await WorkspaceFiles.blocking(at: space, priority: .userInitiated) {
+            let canonical: (String) -> String = { path in
+                ReviewWorktrees.normalized(space.isLocal ? WorkspaceFileWatcher.canonicalPath(path) : path)
+            }
+            var spelling: [String: String] = [:]
+            func register(_ path: String) -> String {
+                let key = canonical(path)
+                if spelling[key] == nil { spelling[key] = ReviewWorktrees.normalized(path) }
+                return key
+            }
+            var inputs = ReviewWorktrees.Inputs(checkout: register(space.root))
+            inputs.panes = panes.map { ReviewWorktrees.Pane(cwd: $0.cwd.map(canonical), agent: $0.agent, agentStatus: $0.agentStatus) }
+            inputs.listed = ((try? WorkspaceFiles.repository(at: space))?.worktrees ?? []).map {
+                .init(path: register($0.path), branch: $0.branch, isBare: $0.isBare, isPrunable: $0.isPrunable)
+            }
+            if space.isLocal, case .success(let manifest)? = try? CrewManifest.readBlocking(root: space.root) {
+                for role in manifest.roles {
+                    if let path = manifest.worktreePath(role.name) { inputs.roles.append((role.name, register(path))) }
+                }
+            }
+            let entries = ReviewWorktrees.entries(inputs)
+            let focus = focusedDirectory.map(canonical)
+            let focused = focus.flatMap { directory in
+                entries.filter { ReviewWorktrees.contains($0.path, directory) }.max { $0.path.count < $1.path.count }
+            }
+            let named = entries.map {
+                ReviewWorktreeEntry(path: spelling[$0.path] ?? $0.path, label: $0.label, branch: $0.branch,
+                                    agentStatus: $0.agentStatus, isCheckout: $0.isCheckout)
+            }
+            return (named, focused.map { spelling[$0.path] ?? $0.path })
+        }) ?? ([], nil)
     }
 
     /// Applies the Rename alert's text. An empty name resets an agent to its detected name, and a
