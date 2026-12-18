@@ -114,11 +114,16 @@ runs it against the right base:
   writes `cat-file --filters` output (smudge, `eol`, `ident`) into a temporary file next to the
   destination with the destination's permissions, then checks the file's raw hash again right before
   the `mv`. A whole-file discard is not a line action (Trash and undo belong to the review view).
-- **Windows that remain.** Git has no compare-and-swap for the index or the work tree: between a
-  script's check and its write another process can still write the entry, and a write between the
-  final hash check and the `mv` is lost. Both windows are a process start long. Waiting for
-  `index.lock` is not one of them: every retry repeats the entry check, so an entry another process
-  staged while this one waited stops the action.
+- **The index is written under its own lock.** `update-index` has no compare-and-swap, so stage and
+  unstage take `index.lock` themselves (exclusive create), check the entry and the work tree file, copy
+  the index into the lock, let `update-index` change the copy through `GIT_INDEX_FILE` and rename it
+  over the index: no other Git writer can change the entry between the check and the write, and a
+  lock held by someone else is retried with every check repeated, so an entry another process staged
+  while this one waited stops the action. A first version checked and then let `update-index` take the
+  lock, and a loaded CI machine showed the gap of one process start in which another writer's entry
+  was overwritten. A script killed without a chance to clean up leaves `index.lock`, like any killed Git.
+- **The work tree has no lock.** A discard's write between its final hash check and the `mv` is
+  lost; that window is one process start long.
 - **Not offered by line**: unmerged, symlink, gitlink, skip-worktree and sparse paths, Git LFS files,
   untracked paths (stage the whole file first), binary and non-UTF-8 files, patches cut by the output
   limit and mode-only changes. Lines of a change that also changes the mode keep the entry's old mode.

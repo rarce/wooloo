@@ -69,6 +69,9 @@ enum GitStagingError: LocalizedError, Equatable {
 extension WorkspaceFiles {
     /// Waits between the attempts to write the index when `index.lock` is taken. Tests widen them.
     static var stagingRetryDelays: [TimeInterval] = [0.2, 0.5, 1]
+    /// How long a stage or unstage holds the index lock between its checks and its write. Always 0 in the app; a
+    /// test sets it to look at the lock while it is held.
+    static var stagingWriteHold: TimeInterval = 0
 
     /// The largest file line actions work on, in bytes.
     static let stagingByteLimit = 8_000_000
@@ -270,9 +273,12 @@ extension WorkspaceFiles {
 
     // MARK: Index writes
 
-    /// Writes the new blob (or removes the entry) in one script. The entry and, for stage, the work tree
-    /// file are checked before every attempt, so a retry after `index.lock` was released by someone
-    /// else's write finds their entry and stops.
+    /// Writes the new blob (or removes the entry) in one script, holding the index lock the way Git does: the
+    /// script creates `index.lock` itself, checks the entry (and, for stage, the work tree file) while it
+    /// holds it, copies the index into the lock, lets `update-index` change that copy, and renames it over
+    /// the index. Nobody else can write the index between the check and the rename, so an entry another
+    /// process changed is never overwritten; a lock held by someone else is retried, and every retry repeats
+    /// the checks.
     private static func writeIndex(_ content: Data, removes: Bool, entry: GitIndexEntry, base: StagingBase,
                                    checksWorkTree: Bool, at location: WorkspaceFileLocation) throws -> StagingResult {
         defer { forgetRecentResults(at: location) }
@@ -281,24 +287,39 @@ extension WorkspaceFiles {
         let script = """
         p=\(quote(base.path)); f="./$p"; spec=":(top,literal)$p"
         expect=\(quote("\(entry.mode) \(entry.blob) 0")); mode=\(quote(entry.mode)); work=\(quote(work)); remove=\(removes ? 1 : 0)
+        hold=\(String(format: "%.3f", stagingWriteHold))
         new=
         if [ "$remove" = 0 ]; then new=$(git hash-object -w --stdin --no-filters) || exit 4; fi
+        idx=$(git rev-parse --git-path index) || exit 3
+        lock="$idx.lock"; held=0
+        release() { if [ "$held" = 1 ]; then held=0; rm -f "$lock"; fi; }
+        trap release EXIT
+        trap 'release; exit 1' HUP INT TERM
         attempt=0
         while :; do
-          now=$(git ls-files -s -- "$spec" | cut -f1)
-          if [ "$now" != "$expect" ]; then echo index-changed; exit 0; fi
-          if [ -n "$work" ]; then
-            if [ "$work" = none ]; then
-              if [ -e "$f" ] || [ -L "$f" ]; then echo worktree-changed; exit 0; fi
-            else
-              cur=$(git hash-object -- "$f" 2>/dev/null)
-              if [ "$cur" != "$work" ]; then echo worktree-changed; exit 0; fi
+          if ( set -C; : > "$lock" ) 2>/dev/null; then
+            held=1
+            now=$(git ls-files -s -- "$spec" | cut -f1)
+            if [ "$now" != "$expect" ]; then echo index-changed; exit 0; fi
+            if [ -n "$work" ]; then
+              if [ "$work" = none ]; then
+                if [ -e "$f" ] || [ -L "$f" ]; then echo worktree-changed; exit 0; fi
+              else
+                cur=$(git hash-object -- "$f" 2>/dev/null)
+                if [ "$cur" != "$work" ]; then echo worktree-changed; exit 0; fi
+              fi
             fi
+            [ -f "$idx" ] || { echo index-changed; exit 0; }
+            cp "$idx" "$lock" || exit 5
+            if [ "$hold" != 0.000 ]; then sleep "$hold"; fi
+            if [ "$remove" = 1 ]; then err=$(export GIT_INDEX_FILE="$lock"; git update-index --force-remove -- "$p" 2>&1); else err=$(export GIT_INDEX_FILE="$lock"; git update-index --cacheinfo "$mode" "$new" "$p" 2>&1); fi
+            rc=$?
+            if [ "$rc" -ne 0 ]; then printf '%s\\n' "$err" >&2; exit "$rc"; fi
+            mv -f "$lock" "$idx" || exit 5
+            held=0
+            echo "ok $new"; exit 0
           fi
-          if [ "$remove" = 1 ]; then err=$(git update-index --force-remove -- "$p" 2>&1); else err=$(git update-index --cacheinfo "$mode" "$new" "$p" 2>&1); fi
-          rc=$?
-          if [ "$rc" -eq 0 ]; then echo "ok $new"; exit 0; fi
-          case "$err" in *index.lock*) ;; *) printf '%s\\n' "$err" >&2; exit "$rc";; esac
+          if [ ! -e "$lock" ]; then echo "Cannot create $lock" >&2; exit 5; fi
           attempt=$((attempt + 1))
           case "$attempt" in 1) pause=\(delays[0]);; 2) pause=\(delays[1]);; 3) pause=\(delays[2]);; *) echo busy; exit 0;; esac
           sleep "$pause"

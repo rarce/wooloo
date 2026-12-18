@@ -533,6 +533,48 @@ final class GitStagingTests: XCTestCase {
         XCTAssertEqual(try unstaged(), "")
     }
 
+    /// The check and the write are not two steps with a gap between them: the script holds `index.lock` from
+    /// the moment it checks the entry until the new index is renamed into place, so no other writer can
+    /// change the entry in between (a slow `update-index` on a loaded machine once let one through).
+    func testTheIndexStaysLockedFromTheCheckToTheWrite() throws {
+        WorkspaceFiles.stagingWriteHold = 1.0
+        defer { WorkspaceFiles.stagingWriteHold = 0 }
+        let location = try editedRepository(files: ["other.txt": "x\n"])
+        try sandbox.write(["other.txt": "y\n"], in: "repo")
+        let base = try WorkspaceFiles.stagingBase(for: "a.txt", at: location)
+        let file = try patch()
+        let lockPath = sandbox.path("repo/.git/index.lock")
+        let probe = expectation(description: "another writer tried while the script held the lock")
+        final class Seen: @unchecked Sendable { var lockWasThere = false, otherWriterGotIn = true }
+        let seen = Seen()
+        DispatchQueue.global().async {
+            let deadline = Date().addingTimeInterval(10)
+            while !FileManager.default.fileExists(atPath: lockPath), Date() < deadline { usleep(5_000) }
+            seen.lockWasThere = FileManager.default.fileExists(atPath: lockPath)
+            seen.otherWriterGotIn = (try? self.sandbox.sh("git add other.txt", in: "repo")) != nil
+            probe.fulfill()
+        }
+        let result = try WorkspaceFiles.stage(pick(file, ["-two", "+TWO"]), base: base, at: location)
+        wait(for: [probe], timeout: 10)
+        XCTAssertTrue(seen.lockWasThere, "the script took the lock itself")
+        XCTAssertFalse(seen.otherWriterGotIn, "no one else could write the index while the entry was checked and written")
+        XCTAssertNotNil(result.newBlob)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: lockPath), "and it let go")
+        XCTAssertTrue(try git("diff --cached").contains("+TWO"))
+        XCTAssertFalse(try git("diff --cached --name-only").contains("other.txt"))
+    }
+
+    func testAScriptThatStopsWhileHoldingTheLockLeavesNoLockBehind() throws {
+        let location = try editedRepository()
+        let base = try WorkspaceFiles.stagingBase(for: "a.txt", at: location)
+        let file = try patch()
+        // The work tree file changed after the base: the script has the lock when it finds out.
+        try sandbox.write(["a.txt": text(edited) + "late\n"], in: "repo")
+        XCTAssertEqual(error { try WorkspaceFiles.stage(pick(file, ["-two", "+TWO"]), base: base, at: location) }, .changed)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: sandbox.path("repo/.git/index.lock")))
+        XCTAssertEqual(try git("diff --cached"), "")
+    }
+
     // MARK: Discard in detail
 
     func testDiscardRestoresADeletedFileAndItsFolderWithTheIndexMode() throws {

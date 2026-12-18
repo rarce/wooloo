@@ -68,6 +68,14 @@
 - **WHEN** `index.lock` is held, the entry is changed by the process holding it, and the lock is released while the call waits
 - **THEN** the retry repeats the entry check, finds a different entry and reports that the index changed; it does not overwrite what the other process staged.
 
+#### Scenario: Nobody writes the index between the check and the write
+- **WHEN** a stage or unstage has checked the entry and has not yet renamed the new index into place
+- **THEN** `index.lock` exists, owned by the script, so another Git process that tries to write the index fails with the lock error; and when another writer changed the entry before the script took the lock, the script reports that the index changed, whatever the timing.
+
+#### Scenario: The lock is always let go
+- **WHEN** a stage or unstage stops after taking the lock (the entry or the work tree changed, an error, a signal)
+- **THEN** `index.lock` is removed, and no lock is left behind by a refusal.
+
 #### Scenario: The Space root is a subfolder of the repository
 - **WHEN** the Space root is `<repo>/sub` and a patch names `sub/a.txt` or `other/b.txt`
 - **THEN** stage, unstage and discard change those files, because every script works from the repository top with `:(top,literal)` pathspecs.
