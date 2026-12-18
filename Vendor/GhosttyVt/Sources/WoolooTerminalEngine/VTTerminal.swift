@@ -711,6 +711,9 @@ public final class VTTerminal {
                              foreground: TerminalRGB(colors.foreground), background: TerminalRGB(colors.background))
     }
 
+    /// U+10EEEE, the cell kitty graphics' Unicode placeholders are made of.
+    static let kittyPlaceholder: UInt32 = 0x10EEEE
+
     private func readRow() -> [TerminalCell] {
         guard ghostty_render_state_row_get(rowIterator, GHOSTTY_RENDER_STATE_ROW_DATA_CELLS, &rowCells) == GHOSTTY_SUCCESS
         else { return [] }
@@ -755,6 +758,14 @@ public final class VTTerminal {
             }
             if ghostty_render_state_row_cells_get(rowCells, GHOSTTY_RENDER_STATE_ROW_CELLS_DATA_BG_COLOR, &color) == GHOSTTY_SUCCESS {
                 cell.background = TerminalRGB(color)
+            }
+            // A kitty Unicode placeholder only marks where its image goes, which the render
+            // state's image list already reports. Its foreground and underline colours encode the
+            // image and placement ids, so like Ghostty only its background is drawn.
+            if cell.text.unicodeScalars.first?.value == Self.kittyPlaceholder {
+                cell.text = ""
+                cell.foreground = nil
+                cell.style = []
             }
             cells.append(cell)
         }
