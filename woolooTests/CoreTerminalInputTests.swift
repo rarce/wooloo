@@ -534,6 +534,34 @@ final class CoreTerminalInputTests: XCTestCase {
         XCTAssertNil(try shown(bitmap.representation(using: .bmp, properties: [:])), "BMP")
     }
 
+    func testKittyUnicodePlaceholdersShowTheImageWithoutTheirGlyphs() throws {
+        // As Claude Code sends an image: a virtual placement (U=1), then placeholder cells whose
+        // foreground is the image id and whose diacritics give the image's row and column.
+        let bitmap = try XCTUnwrap(NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 32, pixelsHigh: 32, bitsPerSample: 8,
+                                                    samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
+                                                    colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0))
+        let png = try XCTUnwrap(bitmap.representation(using: .png, properties: [:]))
+        let terminal = try terminal("hi\r\n")
+        terminal.write(Data("\u{1b}_Ga=T,U=1,q=2,f=100,i=42,c=4,r=2;\(png.base64EncodedString())\u{1b}\\".utf8))
+        let diacritics = ["\u{0305}", "\u{030D}", "\u{030E}", "\u{0310}"]
+        for row in 0..<2 {
+            let cells = (0..<4).map { "\u{10EEEE}" + diacritics[row] + diacritics[$0] }.joined()
+            terminal.write(Data("\u{1b}[48;5;236;38;5;42m\(cells)\u{1b}[0m\r\n".utf8))
+        }
+        let frame = try XCTUnwrap(terminal.frame())
+        for row in 1...2 {
+            let cells = try XCTUnwrap(frame.rows[row]).prefix(4)
+            XCTAssertEqual(cells.map(\.text), ["", "", "", ""], "No placeholder glyph on row \(row)")
+            XCTAssertEqual(cells.map(\.foreground), [nil, nil, nil, nil], "The image id's colour is not text")
+            XCTAssertTrue(cells.allSatisfy { $0.width == .narrow && $0.background != nil }, "Width and background stay")
+        }
+        let images = try XCTUnwrap(terminal.imagesIfChanged())
+        XCTAssertEqual(images.map { [$0.column, $0.row, $0.cols, $0.rows] }, [[0, 1, 4, 1], [0, 2, 4, 1]],
+                       "One strip per placeholder row, at its cells")
+        XCTAssertEqual(images.map(\.sourceY), [0, 16])
+        XCTAssertTrue(images.allSatisfy(\.belowText))
+    }
+
     // MARK: Find
 
     func testFindWalksMatchesFromTheNewestThroughTheScrollback() throws {
