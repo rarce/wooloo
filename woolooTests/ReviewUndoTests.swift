@@ -369,6 +369,19 @@ final class ReviewUndoWindowTests: XCTestCase {
         checkResponderAnswers(asksEarly: false)
     }
 
+    /// An unfocused review does not claim Undo and Redo: they reach whatever is next in the chain.
+    func testAnUnfocusedReviewDoesNotRespondToUndoAndRedo() {
+        let manager = ReviewUndoManager()
+        let table = DiffTableView(frame: NSRect(x: 0, y: 0, width: 200, height: 100))
+        table.reviewUndoManager = manager
+        XCTAssertFalse(table.table.responds(to: #selector(DiffNSTable.undo(_:))))
+        XCTAssertFalse(table.table.responds(to: #selector(DiffNSTable.redo(_:))))
+        table.undoIsFocused = true
+        XCTAssertTrue(table.table.responds(to: #selector(DiffNSTable.undo(_:))))
+        XCTAssertTrue(table.table.responds(to: #selector(DiffNSTable.redo(_:))))
+        XCTAssertTrue(table.table.responds(to: #selector(NSTableView.reloadData)), "everything else as before")
+    }
+
     /// A text field of the review (the find bar) is another first responder: its own undo is never the review's.
     func testATextFieldKeepsItsOwnUndo() {
         let window = window(), manager = ReviewUndoManager()

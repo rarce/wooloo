@@ -1050,6 +1050,13 @@ final class DiffNSTable: NSTableView {
     @objc func undo(_ sender: Any?) { reviewManager?.undo() }
     @objc func redo(_ sender: Any?) { reviewManager?.redo() }
 
+    /// A review that is not the focused document does not claim Undo and Redo, so they reach whatever is next in the
+    /// responder chain.
+    override func responds(to selector: Selector!) -> Bool {
+        if selector == #selector(undo(_:)) || selector == #selector(redo(_:)) { return reviewManager != nil }
+        return super.responds(to: selector)
+    }
+
     override func mouseDown(with event: NSEvent) {
         window?.makeFirstResponder(self)
         // The first click of a double click selects; the second opens (below). ⌘-click acts as a plain click.
