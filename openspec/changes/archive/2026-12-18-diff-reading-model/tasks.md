@@ -34,4 +34,4 @@
 ## 6. Docs and archive
 
 - [x] 6.1 Note the reading model in `docs/git-and-files-research.md` (the numstat comparison and why additions are enough; why a `-w` patch is marked).
-- [ ] 6.2 Archive this change and merge the delta into `openspec/specs/diff-reading/spec.md`.
+- [x] 6.2 Archive this change and merge the delta into `openspec/specs/diff-reading/spec.md`.
