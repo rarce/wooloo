@@ -1,4 +1,5 @@
 import AppKit
+import Combine
 import SwiftUI
 
 /// What the Rename alert renames.
@@ -690,6 +691,61 @@ struct ContentCommands {
     func openReviewFile(_ path: String, in worktree: WorkspaceFileLocation) {
         guard let space = explorerLocation, acceptsFileAction(at: space) else { return }
         documents.open(.file, path: path, at: worktree, focus: true)
+    }
+
+    /// What a review's notes need from this window: who the send would go to, and the paste that shows the terminal
+    /// first, because a note is pasted only into a pane that is shown (`ReviewNoteDelivery`).
+    func reviewNoteContext(for location: WorkspaceFileLocation) -> ReviewNoteSendContext {
+        let (space, panes, herdr) = (explorerLocation, reviewPanes, herdr)
+        return ReviewNoteSendContext(
+            identity: "\(ObjectIdentifier(herdr).hashValue)|\(herdr.contextID)|\(location.workspaceID)",
+            read: { await Self.reviewNoteReading(of: location, space: space, panes: panes, herdr: herdr) },
+            deliver: { message, paneID in
+                showTerminal()
+                return await ReviewNoteDelivery.deliver(message, to: paneID, in: herdr, copy: { effects.copy($0) })
+            },
+            copy: { effects.copy($0) },
+            refreshLive: { inputs in
+                var next = inputs
+                next.snapshot = herdr.snapshot
+                next.focusHistory = herdr.paneFocusHistory[location.workspaceID] ?? []
+                return next
+            },
+            changes: herdr.objectWillChange.debounce(for: .milliseconds(500), scheduler: RunLoop.main)
+                .map { _ in () }.eraseToAnyPublisher())
+    }
+
+    /// The worktree's label and the inputs of the target rules, read now: the snapshot, the Space's other
+    /// worktrees, and on a local herdr-core session the crew's roles and its own list of live role terminals.
+    private static func reviewNoteReading(of location: WorkspaceFileLocation, space: WorkspaceFileLocation?,
+                                          panes: [ReviewWorktrees.Pane], herdr: HerdrStore) async -> ReviewNoteSendContext.Reading {
+        let worktree = ReviewWorktrees.normalized(location.root)
+        var entries: [ReviewWorktreeEntry] = []
+        if let space { entries = await reviewWorktreeEntries(at: space, panes: panes, focusedDirectory: nil).entries }
+        let entry = entries.first { ReviewWorktrees.normalized($0.path) == worktree }
+        let label = [entry?.label ?? (worktree as NSString).lastPathComponent, entry?.branch]
+            .compactMap { $0 }.joined(separator: " · ")
+        guard let snapshot = herdr.snapshot else { return .init(inputs: nil, label: label) }
+        var inputs = ReviewNoteTargets.Inputs(snapshot: snapshot, workspaceID: location.workspaceID, worktree: worktree)
+        inputs.otherRoots = entries.map { ReviewWorktrees.normalized($0.path) }.filter { $0 != worktree }
+        inputs.focusHistory = herdr.paneFocusHistory[location.workspaceID] ?? []
+        if let space, space.isLocal, herdr.machine == nil, herdr.backendKind == .core, let backend = herdr.backend as? CoreSessionBackend {
+            inputs.roles = (try? await WorkspaceFiles.blocking(at: space, priority: .userInitiated) { () -> [(name: String, path: String)] in
+                guard case .success(let manifest)? = try? CrewManifest.readBlocking(root: space.root) else { return [] }
+                return manifest.roles.compactMap { role in manifest.worktreePath(role.name).map { (name: role.name, path: $0) } }
+            }) ?? []
+            // The crew's own record of where each role runs: a role's terminal carries `crew.tab`, and its address
+            // is the pane. A name Herdr shows for an agent is not that record.
+            if !inputs.roles.isEmpty {
+                inputs.terminals = ((try? await BlockingWork.run {
+                    try backend.connectedCrewSession().call("terminal.list", [:], as: CoreListResult.self).terminals
+                }) ?? []).compactMap { terminal in
+                    guard terminal.state == "live", !terminal.address.contains("/"), let role = terminal.labels["crew.tab"] else { return nil }
+                    return ReviewNoteTargets.Terminal(address: terminal.address, role: role)
+                }
+            }
+        }
+        return .init(inputs: inputs, label: label)
     }
 
     /// Lists the Space's worktrees (its checkout, a crew role's, one a pane is in) and opens the one chosen; the
