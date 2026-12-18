@@ -116,32 +116,13 @@ final class DiffTableView: NSScrollView, NSTableViewDataSource, NSTableViewDeleg
     /// The owner bumps its inputs revision when availability changes, so the rows are configured again.
     var actions: any DiffActions = NoDiffActions()
     var onAction: (DiffAction, DiffTarget) -> Void = { _, _ in }
-    /// The undo manager the Edit menu reaches while the table has focus (the review's own).
-    var reviewUndoManager: UndoManager? {
-        didSet { if reviewUndoManager !== oldValue { registerUndoManager(old: oldValue) } }
-    }
-    /// The review is the focused document of its window. The window answers undo with the review's manager only
-    /// then, so a notebook or editor on screen keeps its own.
-    var undoIsFocused = false {
-        didSet { if undoIsFocused != oldValue { registerUndoManager(old: reviewUndoManager) } }
-    }
-    private weak var registeredWindow: NSWindow?
+    /// The review's own undo manager. The table answers the Edit menu with it (see `DiffNSTable`): the window's
+    /// `undoManager` is not a way in, because a window that was asked once keeps the manager it made.
+    var reviewUndoManager: UndoManager?
+    /// The review is the focused document of its window. Only then does the table use `reviewUndoManager`, so a
+    /// review that is on screen but not focused leaves undo to the notebook or editor that is.
+    var undoIsFocused = false
     var effects = DiffTableEffects()
-
-    /// Tells the window which undo manager to answer with when no responder has one (see `ReviewUndoFocus`).
-    private func registerUndoManager(old: UndoManager? = nil) {
-        if let old, let registeredWindow { ReviewUndoFocus.unregister(old, in: registeredWindow) }
-        registeredWindow = nil
-        guard let manager = reviewUndoManager, undoIsFocused, let window else { return }
-        ReviewUndoFocus.register(manager, in: window)
-        registeredWindow = window
-    }
-
-    override func viewDidMoveToWindow() {
-        super.viewDidMoveToWindow()
-        if let manager = reviewUndoManager, let old = registeredWindow, old !== window { ReviewUndoFocus.unregister(manager, in: old) }
-        registerUndoManager()
-    }
 
     func focusTable() { window?.makeFirstResponder(table) }
     /// Runs a pass over all the rows' heights off the main thread. Tests replace it to hold a pass back.
@@ -884,7 +865,15 @@ final class DiffNSTable: NSTableView {
 
     override var acceptsFirstResponder: Bool { true }
     override var isFlipped: Bool { true }
-    override var undoManager: UndoManager? { owner?.reviewUndoManager ?? super.undoManager }
+    /// The review's manager while the review is the focused document and this table has the keyboard.
+    private var reviewManager: UndoManager? { owner.flatMap { $0.undoIsFocused ? $0.reviewUndoManager : nil } }
+    override var undoManager: UndoManager? { reviewManager ?? super.undoManager }
+
+    // Edit > Undo and Redo reach the first responder before the window, so the review's own steps ("Undo Stage Hunk")
+    // are found whenever the table has the keyboard, whatever the window has already answered. A text field of the
+    // review (the find bar) is another first responder with its own field editor, so its text keeps its own undo.
+    @objc func undo(_ sender: Any?) { reviewManager?.undo() }
+    @objc func redo(_ sender: Any?) { reviewManager?.redo() }
 
     override func mouseDown(with event: NSEvent) {
         window?.makeFirstResponder(self)
@@ -914,6 +903,14 @@ final class DiffNSTable: NSTableView {
     @objc func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
         switch menuItem.action {
         case #selector(copy(_:)): owner?.availability(of: .lines).isAvailable ?? false
+        case #selector(undo(_:)):
+            guard let manager = reviewManager else { return false }
+            menuItem.title = manager.undoMenuItemTitle
+            return manager.canUndo
+        case #selector(redo(_:)):
+            guard let manager = reviewManager else { return false }
+            menuItem.title = manager.redoMenuItemTitle
+            return manager.canRedo
         default: true
         }
     }

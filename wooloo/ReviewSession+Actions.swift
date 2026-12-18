@@ -217,65 +217,6 @@ extension ReviewSession {
     }
 }
 
-/// The review's undo manager for a window, for ⌘Z when the keyboard is not in the table (a click on a SwiftUI
-/// header button, say): the window delegate answers `windowWillReturnUndoManager` with it. A table registers when it
-/// is in a window and leaves when it goes, so only a visible review answers, and any responder that has an undo
-/// manager of its own (an editor) is asked first by the responder chain.
-@MainActor
-enum ReviewUndoFocus {
-    private final class Entry { weak var manager: UndoManager?; init(_ manager: UndoManager) { self.manager = manager } }
-    private static var entries: [ObjectIdentifier: Entry] = [:]
-
-    static func register(_ manager: UndoManager, in window: NSWindow) {
-        entries[ObjectIdentifier(window)] = Entry(manager)
-        ReviewUndoWindowDelegate.install(on: window)
-    }
-
-    static func unregister(_ manager: UndoManager, in window: NSWindow) {
-        if entries[ObjectIdentifier(window)]?.manager === manager { entries[ObjectIdentifier(window)] = nil }
-    }
-
-    static func manager(for window: NSWindow) -> UndoManager? { entries[ObjectIdentifier(window)]?.manager }
-}
-
-/// Answers `windowWillReturnUndoManager` for a window that shows a review, whatever else the window has for a
-/// delegate: it forwards every other message to the delegate that was there. `WorkspaceSessionWindowDelegate` (which
-/// only exists when session backup is on) answers the same way itself, so it is left alone when present.
-@MainActor
-final class ReviewUndoWindowDelegate: NSObject, NSWindowDelegate {
-    /// NSObject may query forwarding outside the main actor: the weak delegate is read under a lock.
-    private final class Forwarding: @unchecked Sendable {
-        private let lock = NSLock()
-        private weak var value: NSWindowDelegate?
-        var delegate: NSWindowDelegate? {
-            get { lock.withLock { value } }
-            set { lock.withLock { value = newValue } }
-        }
-    }
-    private let forwarding = Forwarding()
-    private static var retainKey: UInt8 = 0
-
-    static func install(on window: NSWindow) {
-        if window.delegate is ReviewUndoWindowDelegate || window.delegate is WorkspaceSessionWindowDelegate { return }
-        let proxy = ReviewUndoWindowDelegate()
-        proxy.forwarding.delegate = window.delegate
-        // `NSWindow.delegate` does not retain: the window keeps the proxy.
-        objc_setAssociatedObject(window, &retainKey, proxy, .OBJC_ASSOCIATION_RETAIN)
-        window.delegate = proxy
-    }
-
-    override func responds(to selector: Selector!) -> Bool {
-        if super.responds(to: selector) { return true }
-        return forwarding.delegate?.responds(to: selector) ?? false
-    }
-
-    override func forwardingTarget(for selector: Selector!) -> Any? { forwarding.delegate }
-
-    func windowWillReturnUndoManager(_ window: NSWindow) -> UndoManager? {
-        ReviewUndoFocus.manager(for: window) ?? forwarding.delegate?.windowWillReturnUndoManager?(window)
-    }
-}
-
 struct ReviewActionsKey: Equatable {
     var diff: Int
     var inputs: Int
