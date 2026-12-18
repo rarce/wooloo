@@ -61,4 +61,4 @@
 
 ## 7. Close
 
-- [ ] 7.1 Archive the change and merge the delta into `openspec/specs/change-review/spec.md`.
+- [x] 7.1 Archive the change and merge the delta into `openspec/specs/change-review/spec.md`.

@@ -11,6 +11,9 @@ Wooloo SHALL offer stage and discard on the Unstaged scope and unstage on the St
 #### Scenario: A file the core refuses at hunk level
 - **WHEN** a hunk belongs to a binary file, a symlink or an untracked file
 - **THEN** the hunk actions are unavailable with the core's reason and the file-level action stays available when it is allowed.
+#### Scenario: Whitespace is ignored
+- **WHEN** Ignore Whitespace is on and the person looks at a hunk or selects lines
+- **THEN** the hunk and line actions are unavailable with "Hunk and line actions are off while whitespace is ignored", and the file-level actions stay available.
 
 ### Requirement: File-level actions behave like Git
 Wooloo SHALL stage a whole file as `git add` does (clean filters, executable bit, symlinks, deletion as removal), SHALL unstage a whole file by restoring its HEAD entry or removing the entry when HEAD has none (a renamed file restores both paths together), and SHALL discard a tracked file by writing its index content to the work tree through the smudge filters, and each of them SHALL check the index entry, and the work tree where it matters, while holding `index.lock`.
