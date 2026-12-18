@@ -273,6 +273,8 @@ extension ReviewUndoTests {
 }
 
 #if canImport(AppKit)
+import AppKit
+
 @MainActor
 final class ReviewUndoManagerTests: XCTestCase {
     func testTheManagerIsOffWhileBlockedAndRunsAStepOnlyWhenNothingElseDoes() async throws {
@@ -298,6 +300,41 @@ final class ReviewUndoManagerTests: XCTestCase {
         try await Task.sleep(for: .milliseconds(50))
         XCTAssertEqual(ran, 1); XCTAssertEqual(finished, 1)
         XCTAssertEqual(manager.stacks.redoName, "Stage File")
+    }
+}
+
+/// The window answers undo with the review's manager whatever delegate it has, and the session-backup delegate
+/// (`backsUpSessions`) is not installed in these tests: the fallback does not depend on it.
+@MainActor
+final class ReviewUndoWindowTests: XCTestCase {
+    private final class Plain: NSObject, NSWindowDelegate {
+        var closeAsked = 0
+        func windowShouldClose(_ sender: NSWindow) -> Bool { closeAsked += 1; return false }
+    }
+
+    private func window() -> NSWindow {
+        NSWindow(contentRect: NSRect(x: 0, y: 0, width: 200, height: 100), styleMask: [.titled], backing: .buffered, defer: true)
+    }
+
+    func testAWindowWithoutADelegateAnswersWithTheRegisteredManager() {
+        let window = window(), manager = ReviewUndoManager()
+        ReviewUndoFocus.register(manager, in: window)
+        XCTAssertTrue(window.undoManager === manager)
+        ReviewUndoFocus.unregister(manager, in: window)
+        XCTAssertFalse(window.undoManager === manager, "gone with the review")
+    }
+
+    func testAnExistingDelegateKeepsAnsweringEverythingElse() {
+        let window = window(), plain = Plain(), manager = ReviewUndoManager()
+        window.delegate = plain
+        ReviewUndoFocus.register(manager, in: window)
+        XCTAssertTrue(window.undoManager === manager)
+        XCTAssertEqual(window.delegate?.windowShouldClose?(window), false)
+        XCTAssertEqual(plain.closeAsked, 1, "forwarded to the delegate that was there")
+        // Registering again does not stack proxies.
+        let proxy = window.delegate
+        ReviewUndoFocus.register(manager, in: window)
+        XCTAssertTrue(window.delegate === proxy)
     }
 }
 #endif

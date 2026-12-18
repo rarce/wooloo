@@ -75,6 +75,35 @@ final class GitRestoreTests: XCTestCase {
         XCTAssertFalse(lockExists)
     }
 
+    func testStagingABinaryFileAndASymlinkKeepsTheirBytesAndTypes() throws {
+        let location = try repository()
+        try sandbox.sh("printf '\\0\\1\\2\\377' > bin.dat && ln -s a.txt link", in: "repo")
+        for path in ["bin.dat", "link"] { try WorkspaceFiles.reviewStageFile(plan(location, path), at: location) }
+        XCTAssertEqual(try git("ls-files -s bin.dat").prefix(6), "100644")
+        XCTAssertEqual(try git("cat-file -s :bin.dat").trimmingCharacters(in: .whitespacesAndNewlines), "4", "the bytes are kept as they are")
+        XCTAssertEqual(try git("ls-files -s link").prefix(6), "120000")
+        XCTAssertEqual(try git("cat-file blob :link"), "a.txt", "the link text, not the file it points to")
+        XCTAssertFalse(lockExists)
+    }
+
+    func testStagingThroughACrlfAttributeStoresTheCleanedForm() throws {
+        let location = try repository()
+        try sandbox.sh("printf '* text eol=crlf\\n' > .gitattributes && git add .gitattributes && git commit -qm attrs && printf 'one\\r\\ntwo\\r\\nthree\\r\\n' > c.txt", in: "repo")
+        try WorkspaceFiles.reviewStageFile(plan(location, "c.txt"), at: location)
+        XCTAssertEqual(try git("cat-file blob :c.txt"), "one\ntwo\nthree\n", "the index holds LF, as git add would store it")
+        XCTAssertEqual(try sandbox.read("c.txt", in: "repo"), "one\r\ntwo\r\nthree\r\n", "the work tree is untouched")
+    }
+
+    func testAFailingRequiredCleanFilterLeavesTheIndexAndNoLockBehind() throws {
+        let location = try repository()
+        try sandbox.sh("git config filter.bad.clean false && git config filter.bad.required true && printf 'x.txt filter=bad\\n' > .gitattributes && printf 'x\\n' > x.txt", in: "repo")
+        let before = try git("ls-files -s")
+        let read = try plan(location, "x.txt")
+        XCTAssertThrowsError(try WorkspaceFiles.reviewStageFile(read, at: location))
+        XCTAssertEqual(try git("ls-files -s"), before, "the index is untouched")
+        XCTAssertFalse(lockExists)
+    }
+
     func testStagingAFileThatChangedSinceTheReadWritesNothing() throws {
         let location = try repository()
         try sandbox.write(["a.txt": "one\nTWO\n"], in: "repo")
