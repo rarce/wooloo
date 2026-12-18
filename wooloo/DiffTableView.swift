@@ -93,54 +93,6 @@ final class DiffTableController {
     func previousHunk() { table?.jump(toKind: .hunkHeader, forward: false) }
     func nextFile() { table?.jump(toKind: .fileHeader, forward: true) }
     func previousFile() { table?.jump(toKind: .fileHeader, forward: false) }
-    // MARK: Changes and files by keyboard (#394)
-
-    var selectedLines: [DiffLineID] { selection.selectedLines(in: lineIndex) }
-
-    /// The hunk to go on from when nothing is selected: the last hunk header at or above the top row going
-    /// forward, the first at or below it going back, so the first press lands on the next one the way `jump` did.
-    private func originHunk(forward: Bool) -> DiffHunkID? {
-        let top = captureAnchor()?.index ?? 0
-        let headers = items.indices.filter { items[$0].id.kind == .hunkHeader }
-        let row = forward ? headers.last(where: { $0 <= top }) : headers.first(where: { $0 >= top })
-        return row.flatMap { items[$0].id.hunk }
-    }
-
-    @discardableResult
-    func selectChange(forward: Bool) -> Bool {
-        guard let diff = content?.diff else { return false }
-        let origin = selection.head?.hunk ?? originHunk(forward: forward)
-        guard let target = DiffNavigation.change(from: origin, forward: forward, in: diff) else { return false }
-        return select(hunk: target, byPerson: true)
-    }
-
-    @discardableResult
-    func selectFile(forward: Bool) -> Bool {
-        guard let diff = content?.diff else { return false }
-        let origin = selection.head?.file ?? originHunk(forward: forward)?.file
-        guard let target = DiffNavigation.file(from: origin, forward: forward, in: diff) else { return false }
-        return select(hunk: target, byPerson: true)
-    }
-
-    @discardableResult
-    func select(hunk: DiffHunkID, byPerson: Bool) -> Bool {
-        guard let diff = content?.diff, let range = DiffNavigation.selection(of: hunk, in: diff) else { return false }
-        selectsProgrammatically = !byPerson
-        defer { selectsProgrammatically = false }
-        selection.click(range.anchor)
-        selection.extend(to: range.head)
-        selectionChanged()
-        scroll(to: DiffRowID(file: hunk.file, kind: .hunkHeader, hunk: hunk), align: .top)
-        return true
-    }
-
-    /// The file and line the selection's head is on, for Open File at Line.
-    func openAtSelection() -> Bool {
-        guard let head = selection.head, let line = content?.diff.line(head) else { return false }
-        boundController?.onOpenAtLine(head.file, line.newNumber ?? line.oldNumber ?? 1)
-        return true
-    }
-
     func rowFrame(of id: DiffRowID) -> CGRect? { table?.rowFrame(of: id) }
     /// Gives the keyboard back to the table, after a button acted.
     func focus() { table?.focusTable() }
@@ -645,6 +597,54 @@ final class DiffTableView: NSScrollView, NSTableViewDataSource, NSTableViewDeleg
             if rect.minY < visible.minY { scrollToY(rect.minY) } else if rect.maxY > visible.maxY { scrollToY(rect.maxY - visible.height) }
         }
         userDidScroll()
+    }
+
+    // MARK: Changes and files by keyboard (#394)
+
+    var selectedLines: [DiffLineID] { selection.selectedLines(in: lineIndex) }
+
+    /// The hunk to go on from when nothing is selected: the last hunk header at or above the top row going
+    /// forward, the first at or below it going back, so the first press lands on the next one the way `jump` did.
+    private func originHunk(forward: Bool) -> DiffHunkID? {
+        let top = captureAnchor()?.index ?? 0
+        let headers = items.indices.filter { items[$0].id.kind == .hunkHeader }
+        let row = forward ? headers.last(where: { $0 <= top }) : headers.first(where: { $0 >= top })
+        return row.flatMap { items[$0].id.hunk }
+    }
+
+    @discardableResult
+    func selectChange(forward: Bool) -> Bool {
+        guard let diff = content?.diff else { return false }
+        let origin = selection.head?.hunk ?? originHunk(forward: forward)
+        guard let target = DiffNavigation.change(from: origin, forward: forward, in: diff) else { return false }
+        return select(hunk: target, byPerson: true)
+    }
+
+    @discardableResult
+    func selectFile(forward: Bool) -> Bool {
+        guard let diff = content?.diff else { return false }
+        let origin = selection.head?.file ?? originHunk(forward: forward)?.file
+        guard let target = DiffNavigation.file(from: origin, forward: forward, in: diff) else { return false }
+        return select(hunk: target, byPerson: true)
+    }
+
+    @discardableResult
+    func select(hunk: DiffHunkID, byPerson: Bool) -> Bool {
+        guard let diff = content?.diff, let range = DiffNavigation.selection(of: hunk, in: diff) else { return false }
+        selectsProgrammatically = !byPerson
+        defer { selectsProgrammatically = false }
+        selection.click(range.anchor)
+        selection.extend(to: range.head)
+        selectionChanged()
+        scroll(to: DiffRowID(file: hunk.file, kind: .hunkHeader, hunk: hunk), align: .top)
+        return true
+    }
+
+    /// The file and line the selection's head is on, for Open File at Line.
+    func openAtSelection() -> Bool {
+        guard let head = selection.head, let line = content?.diff.line(head) else { return false }
+        boundController?.onOpenAtLine(head.file, line.newNumber ?? line.oldNumber ?? 1)
+        return true
     }
 
     func jump(toKind kind: DiffRowID.Kind, forward: Bool) {
