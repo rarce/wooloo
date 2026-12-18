@@ -286,6 +286,10 @@
 		C30000000000000000000012 /* HerdrConfigDocumentTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C30000000000000000000013 /* HerdrConfigDocumentTests.swift */; };
 		C30000000000000000000014 /* HerdrShortcutsTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C30000000000000000000015 /* HerdrShortcutsTests.swift */; };
 		C30000000000000000000016 /* ParsedDiffTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C30000000000000000000017 /* ParsedDiffTests.swift */; };
+		C90000000000003900042000 /* ReviewUpdatesTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C90000000000003900041000 /* ReviewUpdatesTests.swift */; };
+		C90000000000003900032000 /* ReviewViewedKeysTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C90000000000003900031000 /* ReviewViewedKeysTests.swift */; };
+		C90000000000003900022000 /* ReviewScopeTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C90000000000003900021000 /* ReviewScopeTests.swift */; };
+		C90000000000003900012000 /* ReviewWorktreesTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C90000000000003900011000 /* ReviewWorktreesTests.swift */; };
 		C9000000000000000000D1E5 /* DiffTableViewTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C9000000000000000000D165 /* DiffTableViewTests.swift */; };
 		C9000000000000000000D1E4 /* DiffRowLabelsTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C9000000000000000000D164 /* DiffRowLabelsTests.swift */; };
 		C9000000000000000000D1E3 /* DiffWrapTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C9000000000000000000D163 /* DiffWrapTests.swift */; };
@@ -678,6 +682,10 @@
 		C30000000000000000000013 /* HerdrConfigDocumentTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HerdrConfigDocumentTests.swift; sourceTree = "<group>"; };
 		C30000000000000000000015 /* HerdrShortcutsTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HerdrShortcutsTests.swift; sourceTree = "<group>"; };
 		C30000000000000000000017 /* ParsedDiffTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ParsedDiffTests.swift; sourceTree = "<group>"; };
+		C90000000000003900041000 /* ReviewUpdatesTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReviewUpdatesTests.swift; sourceTree = "<group>"; };
+		C90000000000003900031000 /* ReviewViewedKeysTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReviewViewedKeysTests.swift; sourceTree = "<group>"; };
+		C90000000000003900021000 /* ReviewScopeTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReviewScopeTests.swift; sourceTree = "<group>"; };
+		C90000000000003900011000 /* ReviewWorktreesTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReviewWorktreesTests.swift; sourceTree = "<group>"; };
 		C9000000000000000000D165 /* DiffTableViewTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DiffTableViewTests.swift; sourceTree = "<group>"; };
 		C9000000000000000000D164 /* DiffRowLabelsTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DiffRowLabelsTests.swift; sourceTree = "<group>"; };
 		C9000000000000000000D163 /* DiffWrapTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DiffWrapTests.swift; sourceTree = "<group>"; };
@@ -1011,6 +1019,10 @@
 				C30000000000000000000013 /* HerdrConfigDocumentTests.swift */,
 				C30000000000000000000015 /* HerdrShortcutsTests.swift */,
 				C30000000000000000000017 /* ParsedDiffTests.swift */,
+				C90000000000003900041000 /* ReviewUpdatesTests.swift */,
+				C90000000000003900031000 /* ReviewViewedKeysTests.swift */,
+				C90000000000003900021000 /* ReviewScopeTests.swift */,
+				C90000000000003900011000 /* ReviewWorktreesTests.swift */,
 				C9000000000000000000D165 /* DiffTableViewTests.swift */,
 				C9000000000000000000D164 /* DiffRowLabelsTests.swift */,
 				C9000000000000000000D163 /* DiffWrapTests.swift */,
@@ -1544,6 +1556,10 @@
 				C30000000000000000000012 /* HerdrConfigDocumentTests.swift in Sources */,
 				C30000000000000000000014 /* HerdrShortcutsTests.swift in Sources */,
 				C30000000000000000000016 /* ParsedDiffTests.swift in Sources */,
+				C90000000000003900042000 /* ReviewUpdatesTests.swift in Sources */,
+				C90000000000003900032000 /* ReviewViewedKeysTests.swift in Sources */,
+				C90000000000003900022000 /* ReviewScopeTests.swift in Sources */,
+				C90000000000003900012000 /* ReviewWorktreesTests.swift in Sources */,
 				C9000000000000000000D1E5 /* DiffTableViewTests.swift in Sources */,
 				C9000000000000000000D1E4 /* DiffRowLabelsTests.swift in Sources */,
 				C9000000000000000000D1E3 /* DiffWrapTests.swift in Sources */,
