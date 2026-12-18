@@ -143,6 +143,8 @@ final class ContentWindowModel: ObservableObject {
     let symbols = EditorSymbolTarget()
     /// The explorer's Files and Changes trees, for their file commands from the palette.
     let explorer = ExplorerCommandTarget()
+    /// The review view shown, for the Review menu and the palette.
+    let review = ReviewCommandTarget()
     /// A tab dragged in the tab bar; only the tabs observe it, so hovering redraws only them.
     let tabDrag = TabDragModel()
     let spaceDrag = SpaceDragModel()
@@ -230,6 +232,7 @@ struct ContentCommands {
                                          showsSource: showsSource,
                                          explorerActions: Set(ExplorerFileCommand.paletteCommands
                                              .filter(window.explorer.isAvailable).map(\.paletteAction)),
+                                         reviewActions: Set(ReviewCommand.allCases.filter(window.review.isAvailable).map(\.rawValue)),
                                          canCheckForUpdates: effects.canCheckForUpdates(),
                                          findsInTerminal: herdr.findsInTerminal && focusedDocumentID == nil,
                                          hasWaitingAgent: !waitingAgents.needsYou.isEmpty,
@@ -412,6 +415,10 @@ struct ContentCommands {
         // Listed only while the tree had focus; the explorer checks its selection again.
         case .explorer(let command):
             window.explorer.perform(command)
+        // Offered only while a review view is shown and says the command applies.
+        case .review(let command):
+            guard WoolooCommandItem.named(command.rawValue)?.isAvailable(availability) == true else { return }
+            window.review.perform(command)
         case .commandPalette:
             if window.commandPalette.isPresented {
                 window.commandPalette.move(1)
