@@ -130,4 +130,31 @@ final class DiffRowsTests: XCTestCase {
         let edited = ParsedDiff("diff --git a/a b/a\n--- a/a\n+++ b/a\n@@ -1,3 +1,3 @@\n one\n-two\n+2\n three\n")
         XCTAssertNil(anchor.resolve(in: edited))
     }
+
+    func testACollapsedFileKeepsOnlyItsHeader() {
+        let two = ParsedDiff(patch + "diff --git a/b.txt b/b.txt\n--- a/b.txt\n+++ b/b.txt\n@@ -1 +1 @@\n-a\n+b\n")
+        let first = two.files[0].key
+        for mode in DiffDisplayMode.allCases {
+            let rows = DiffRows.build(two, mode: mode, inputs: DiffRowInputs(collapsedFiles: [first]))
+            XCTAssertEqual(rows.first.map { $0.id.kind }, .fileHeader)
+            XCTAssertEqual(rows.filter { $0.id.file == first }.count, 1, "Only the header of the collapsed file")
+            XCTAssertGreaterThan(rows.filter { $0.id.file == two.files[1].key }.count, 1, "The other file is whole")
+            let all = DiffRows.build(two, mode: mode)
+            XCTAssertEqual(all.filter { $0.id.file == two.files[1].key }.map(\.id), rows.filter { $0.id.file == two.files[1].key }.map(\.id),
+                           "Collapsing one file does not change the other's row identities")
+        }
+    }
+
+    func testSidesLoadOnceForVisibleExpandedFilesOnly() {
+        let two = ParsedDiff(patch + "diff --git a/b.txt b/b.txt\n--- a/b.txt\n+++ b/b.txt\n@@ -1 +1 @@\n-a\n+b\n")
+        let (first, second) = (two.files[0].key, two.files[1].key)
+        var sections = DiffFileSections()
+        XCTAssertEqual(sections.needing(visible: [first, second], collapsed: [second]), [first], "A collapsed file loads nothing")
+        XCTAssertEqual(sections.needing(visible: [first], collapsed: []), [], "A file already loading is not asked twice")
+        XCTAssertEqual(sections.needing(visible: [second], collapsed: []), [second], "Expanding it later asks for it")
+        sections.finish(second)
+        XCTAssertEqual(sections.needing(visible: [first, second], collapsed: []), [])
+        sections.reset()
+        XCTAssertEqual(sections.needing(visible: [first], collapsed: []), [first])
+    }
 }
