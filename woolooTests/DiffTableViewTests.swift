@@ -1,0 +1,287 @@
+import AppKit
+import XCTest
+@testable import wooloo
+
+/// The diff table in an offscreen window (#388): heights and the pass behind them, the scroll anchor, the line
+/// selection and copy, accessibility on the row view, and where each glyph is drawn.
+@MainActor
+final class DiffTableViewTests: XCTestCase {
+    private var windows: [NSWindow] = []
+
+    override func tearDown() {
+        MainActor.assumeIsolated {
+            windows.forEach { $0.close() }
+            windows = []
+        }
+        super.tearDown()
+    }
+
+    private func patch(_ lines: [String], path: String = "a.txt") -> String {
+        "diff --git a/\(path) b/\(path)\nnew file mode 100644\n--- /dev/null\n+++ b/\(path)\n@@ -0,0 +1,\(lines.count) @@\n"
+            + lines.map { "+\($0)" }.joined(separator: "\n") + "\n"
+    }
+
+    private func content(_ text: String, mode: DiffDisplayMode = .split, wraps: Bool = true,
+                         collapsed: Set<DiffFileKey> = []) throws -> DiffTableContent {
+        let diff = ParsedDiff(text)
+        let theme = try XCTUnwrap(WoolooTheme.named(WoolooTheme.fallbackID))
+        var inputs = DiffRowInputs()
+        inputs.collapsedFiles = collapsed
+        return DiffTableContent(diff: diff, items: DiffRows.build(diff, mode: mode, inputs: inputs), mode: mode, wraps: wraps,
+                                typography: WoolooTypography(), palette: DiffPalette(theme: theme), collapsedFiles: collapsed)
+    }
+
+    private func makeTable(_ content: DiffTableContent, width: CGFloat = 800, height: CGFloat = 400) -> DiffTableView {
+        let table = DiffTableView(frame: NSRect(x: 0, y: 0, width: width, height: height))
+        let window = NSWindow(contentRect: table.frame, styleMask: .borderless, backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false  // ARC owns the window; closing must not release it again
+        window.contentView = table
+        windows.append(window)
+        table.apply(content)
+        table.layoutSubtreeIfNeeded()
+        table.waitForPass()
+        return table
+    }
+
+    private func resize(_ table: DiffTableView, to width: CGFloat) {
+        table.setFrameSize(NSSize(width: width, height: table.frame.height))
+        table.layoutSubtreeIfNeeded()
+    }
+
+    private func varied(_ count: Int) -> [String] {
+        (0..<count).map { String(repeating: "word\($0 % 7) ", count: 1 + ($0 * 5) % 40) }
+    }
+
+    // MARK: Heights
+
+    func testWrappedRowsAreTallerAndTheDocumentIsTheSumOfTheHeights() throws {
+        let table = try makeTable(content(patch(varied(60))))
+        XCTAssertEqual(table.rowCount, table.heightList.count)
+        XCTAssertGreaterThan(table.heightList.max() ?? 0, table.heightList.min() ?? 0)
+        XCTAssertEqual(Double(table.table.frame.height), table.heightList.reduce(0, +), accuracy: 1)
+    }
+
+    func testNarrowingTheTableRaisesTheHeights() throws {
+        let table = try makeTable(content(patch(varied(60))), width: 900)
+        let wide = table.heightList.reduce(0, +)
+        resize(table, to: 400)
+        table.waitForPass()
+        XCTAssertGreaterThan(table.heightList.reduce(0, +), wide)
+        XCTAssertEqual(Double(table.table.frame.height), table.heightList.reduce(0, +), accuracy: 1)
+    }
+
+    func testAWidthThatArrivesBeforeTheLastPassFinishedWins() throws {
+        let table = try makeTable(content(patch(varied(200))), width: 900)
+        var held: [@Sendable () -> Void] = []
+        table.passExecutor = { work in held.append(work) }
+        let middle = try XCTUnwrap(table.content?.items[80].id)
+        table.scroll(to: middle, align: .top)
+        let top = try XCTUnwrap(table.captureAnchor())
+        XCTAssertEqual(top.id, middle)
+        resize(table, to: 500)
+        resize(table, to: 300)
+        XCTAssertGreaterThanOrEqual(held.count, 2, "Each width starts a pass")
+        for work in held { work() }  // the first pass finishes after the second began: its width is gone
+        table.waitForPass()
+        XCTAssertFalse(table.passPending)
+        var fresh = DiffRowHeights(rows: try content(patch(varied(200))).items, mode: .split)
+        let metrics = DiffRowMetrics(fonts: DiffFonts(WoolooTypography().codeFont), typography: WoolooTypography(), wraps: true)
+        XCTAssertEqual(table.heightList, fresh.heights(metrics: metrics, width: Double(table.table.tableColumns[0].width)),
+                       "Only the second width's pass was applied")
+        XCTAssertEqual(table.captureAnchor()?.id, top.id, "The row that was at the top before the first change still is")
+    }
+
+    func testScrollingWhileAPassIsPendingKeepsTheNewPlace() throws {
+        let table = try makeTable(content(patch(varied(200))), width: 900)
+        var held: [@Sendable () -> Void] = []
+        table.passExecutor = { work in held.append(work) }
+        resize(table, to: 500)
+        let target = try XCTUnwrap(table.rowFrame(of: table.captureAnchor()!.id)).minY + 1500
+        table.contentView.scroll(to: NSPoint(x: 0, y: target))
+        table.reflectScrolledClipView(table.contentView)
+        table.userDidScroll()
+        let scrolled = try XCTUnwrap(table.captureAnchor())
+        held[0]()
+        table.waitForPass()
+        XCTAssertEqual(table.captureAnchor()?.id, scrolled.id, "The apply restores the place the user scrolled to")
+    }
+
+    func testAnAnchorIsNotKeptByAnApplyThatMovedNothing() throws {
+        let table = try makeTable(content(patch(varied(200))), width: 900)
+        table.apply(try content(patch(varied(200))))  // the same rows again, as after the sides load
+        let middle = try XCTUnwrap(table.content?.items[80].id)
+        table.scroll(to: middle, align: .top)
+        resize(table, to: 500)  // a sidebar toggle or a divider drag, not a live resize
+        table.waitForPass()
+        XCTAssertEqual(table.captureAnchor()?.id, middle, "The place the user scrolled to is kept, not the one before")
+    }
+
+    func testACollapsedFileKeepsOnlyItsHeaderRow() throws {
+        let text = patch(["one", "two"], path: "a.txt") + patch(["three"], path: "b.txt")
+        let collapsed = ParsedDiff(text).files[0].key
+        let table = try makeTable(content(text, mode: .unified, wraps: false, collapsed: [collapsed]))
+        XCTAssertEqual(table.rowCount, 1 + 3, "The header of a, then b's header, hunk and line")
+    }
+
+    func testApplyingTheSameRowsAgainKeepsTheHeightsAndReloadsNothing() throws {
+        let first = try content(patch(varied(60)))
+        let table = makeTable(first)
+        let heights = table.heightList
+        let reloads = table.reloadCount
+        table.apply(try content(patch(varied(60))))
+        XCTAssertEqual(table.reloadCount, reloads, "The same rows are not reloaded")
+        XCTAssertEqual(table.heightList, heights)
+        XCTAssertFalse(table.passPending)
+        table.apply(try content(patch(varied(61))))
+        XCTAssertEqual(table.reloadCount, reloads + 1, "New rows are")
+    }
+
+    // MARK: Selection and copy
+
+    private func copying(_ table: DiffTableView) -> () -> String? {
+        var copied: String?
+        table.effects = DiffTableEffects(copyToPasteboard: { copied = $0 })
+        return { copied }
+    }
+
+    private func point(of row: Int, in table: DiffTableView, x: CGFloat = 200) -> CGPoint {
+        let rect = table.table.rect(ofRow: row)
+        return CGPoint(x: x, y: rect.midY)
+    }
+
+    func testClickShiftClickAndCopyLines() throws {
+        let table = try makeTable(content(patch(["a", "b", "c", "d"]), mode: .unified, wraps: false))
+        let copied = copying(table)
+        // Rows: file header, hunk header, then the four lines.
+        table.mouseDown(at: point(of: 2, in: table), extending: false)
+        XCTAssertFalse(table.selection.isEmpty)
+        table.mouseDown(at: point(of: 4, in: table), extending: true)
+        table.performCopy(.lines)
+        XCTAssertEqual(copied(), "a\nb\nc")
+        table.mouseDown(at: point(of: 0, in: table), extending: false)
+        XCTAssertTrue(table.selection.isEmpty, "A click on a header clears the selection")
+    }
+
+    func testAShiftClickInAnotherFileChangesNothing() throws {
+        let text = patch(["a", "b"], path: "a.txt") + patch(["c", "d"], path: "b.txt")
+        let table = try makeTable(content(text, mode: .unified, wraps: false))
+        // Rows: header a, hunk, a, b, header b, hunk, c, d.
+        table.mouseDown(at: point(of: 2, in: table), extending: false)
+        let before = table.selection
+        table.mouseDown(at: point(of: 7, in: table), extending: true)
+        XCTAssertEqual(table.selection, before, "The selection stays in its file and is not replaced")
+    }
+
+    func testRightClickOutsideTheSelectionSelectsThatLineFirst() throws {
+        let table = try makeTable(content(patch(["a", "b", "c"]), mode: .unified, wraps: false))
+        table.mouseDown(at: point(of: 2, in: table), extending: false)
+        let menu = try XCTUnwrap(table.menu(at: point(of: 4, in: table)))
+        XCTAssertEqual(table.selection.selectedLines(in: DiffLineIndex(table.content!.diff)).count, 1)
+        XCTAssertEqual(menu.items.map(\.title), ["Copy Lines", "Copy Old Side", "Copy New Side", "Copy Hunk Patch"])
+        XCTAssertFalse(menu.items[1].isEnabled, "An added line has no old side")
+    }
+
+    func testKeysMoveAndExtendTheSelection() throws {
+        let table = try makeTable(content(patch(["a", "b", "c"]), mode: .unified, wraps: false))
+        let copied = copying(table)
+        XCTAssertTrue(table.move(by: 1, extending: false))
+        XCTAssertTrue(table.move(by: 1, extending: true))
+        table.performCopy(.lines)
+        XCTAssertEqual(copied(), "a\nb")
+        table.selectAllInFile()
+        table.performCopy(.lines)
+        XCTAssertEqual(copied(), "a\nb\nc")
+        table.clearSelection()
+        XCTAssertTrue(table.selection.isEmpty)
+    }
+
+    func testAPatchOfAFileThatIsNotUTF8IsUnavailable() throws {
+        let bytes = Data(patch(["x"]).utf8.dropLast()) + Data([0xE9, 0x0A])
+        let text = ParsedDiff(bytes)
+        XCTAssertFalse(text.files[0].isLossless)
+        let theme = try XCTUnwrap(WoolooTheme.named(WoolooTheme.fallbackID))
+        let table = makeTable(DiffTableContent(diff: text, items: DiffRows.build(text, mode: .unified), mode: .unified, wraps: false,
+                                           typography: WoolooTypography(), palette: DiffPalette(theme: theme)))
+        table.selectAllInFile()
+        XCTAssertEqual(table.availability(of: .patch), .unavailable(reason: DiffCopy.notUTF8Reason))
+        XCTAssertTrue(table.availability(of: .lines).isAvailable)
+    }
+
+    // MARK: Accessibility
+
+    func testTheRowViewCarriesTheLabelAndTheSelectedState() throws {
+        let table = try makeTable(content(patch(["hello"]), mode: .unified, wraps: false))
+        table.mouseDown(at: point(of: 2, in: table), extending: false)
+        let row = try XCTUnwrap(table.table.rowView(atRow: 2, makeIfNecessary: true) as? DiffTableRowView)
+        XCTAssertEqual(row.accessibilityLabel(), "Line 1 added: hello")
+        XCTAssertTrue(row.isAccessibilitySelected())
+        XCTAssertEqual(row.accessibilityRole(), .row)
+        let line = try XCTUnwrap(table.table.view(atColumn: 0, row: 2, makeIfNecessary: true))
+        XCTAssertFalse(line.isAccessibilityElement(), "The content view is not a second element")
+        XCTAssertEqual(table.selectedRowViews().count, 1)
+    }
+
+    func testAssistiveTechnologySelectsRows() throws {
+        let table = try makeTable(content(patch(["a", "b", "c"]), mode: .unified, wraps: false))
+        let first = try XCTUnwrap(table.table.rowView(atRow: 2, makeIfNecessary: true) as? DiffTableRowView)
+        let last = try XCTUnwrap(table.table.rowView(atRow: 4, makeIfNecessary: true) as? DiffTableRowView)
+        table.selectRows([first, last])
+        XCTAssertEqual(table.selection.selectedLines(in: DiffLineIndex(table.content!.diff)).count, 3)
+    }
+
+    // MARK: Drawing
+
+    /// Which cell columns have ink, from a bitmap of a line row.
+    private func inkColumns(_ text: String, columns: Int = 24) throws -> Set<Int> {
+        let table = try makeTable(content(patch([text]), mode: .unified, wraps: false), width: 900, height: 200)
+        let view = try XCTUnwrap(table.table.view(atColumn: 0, row: 2, makeIfNecessary: true) as? DiffLineView)
+        view.frame = NSRect(x: 0, y: 0, width: 900, height: 20)
+        let bitmap = try XCTUnwrap(view.bitmapImageRepForCachingDisplay(in: view.bounds))
+        view.cacheDisplay(in: view.bounds, to: bitmap)
+        let fonts = DiffFonts(WoolooTypography().codeFont)
+        let metrics = DiffRowMetrics(fonts: fonts, typography: WoolooTypography(), wraps: false)
+        let textX = metrics.unifiedTextX(digits: 3)
+        var result: Set<Int> = []
+        for column in 0..<columns {
+            let x0 = Int(textX + Double(column) * metrics.cellWidth), x1 = Int(textX + Double(column + 1) * metrics.cellWidth)
+            inks: for x in x0..<x1 {
+                for y in 0..<bitmap.pixelsHigh where (bitmap.colorAt(x: x, y: y)?.alphaComponent ?? 0) > 0.3 {
+                    result.insert(column)
+                    break inks
+                }
+            }
+        }
+        return result
+    }
+
+    func testGlyphsSitAtTheirCellsEvenAfterATabAtColumnOne() throws {
+        // i, a tab of four cells, i: the second i is at column 5, nothing between.
+        let columns = try inkColumns("i\ti")
+        XCTAssertTrue(columns.contains(0))
+        XCTAssertTrue(columns.contains(5))
+        XCTAssertTrue(columns.isDisjoint(with: [1, 2, 3, 4]), "\(columns.sorted())")
+        XCTAssertFalse(columns.contains(6))
+    }
+
+    func testOperatorsKeepOneGlyphPerCell() throws {
+        // "->" "!=" "===" are plain glyphs at their cells, not ligatures that merge them.
+        let columns = try inkColumns("-> != ===")
+        for column in [0, 1, 3, 4, 6, 7, 8] { XCTAssertTrue(columns.contains(column), "column \(column) in \(columns.sorted())") }
+        XCTAssertFalse(columns.contains(10), "Nothing is drawn past the last cell: \(columns.sorted())")
+    }
+
+    func testARightToLeftOverrideIsDrawnAsItsEscapeAndNeverReorders() throws {
+        // a, U+202E (drawn as \u{202E}: 8 cells, columns 1...8), b at column 9.
+        let columns = try inkColumns("a\u{202E}b")
+        XCTAssertTrue(columns.contains(0))
+        XCTAssertTrue(columns.contains(9), "b is after the escape, in logical order: \(columns.sorted())")
+        XCTAssertFalse(columns.contains(11))
+        for column in 1...8 { XCTAssertTrue(columns.contains(column), "The escape has ink in cell \(column)") }
+    }
+
+    func testAControlCharacterIsDrawnAsAOneCellSymbol() throws {
+        let columns = try inkColumns("a\u{1B}b")
+        XCTAssertTrue([0, 1, 2].allSatisfy(columns.contains), "\(columns.sorted())")
+        XCTAssertFalse(columns.contains(4))
+    }
+}

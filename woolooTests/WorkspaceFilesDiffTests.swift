@@ -145,6 +145,16 @@ final class WorkspaceFilesDiffTests: XCTestCase {
         XCTAssertTrue(inSub.contains("--- a/sub/a.txt"), inSub)
     }
 
+    func testTheIndexLineNamesFullObjectsWhateverTheConfigSays() throws {
+        let repo = try sandbox.repository("repo", files: ["a.txt": "one\n"])
+        try sandbox.sh("git config core.abbrev 4", in: "repo")
+        try sandbox.write(["a.txt": "two\n"], in: "repo")
+        let file = try XCTUnwrap(ParsedDiff(try patch(repo)).files.first)
+        let line = try XCTUnwrap(HunkSelection.indexLine(of: file.headerRaw))
+        XCTAssertEqual(line.old.count, 40, "the old object is named in full")
+        XCTAssertEqual(line.new.count, 40, "and so is the work tree's")
+    }
+
     func testContextLinesComeFromTheOptions() throws {
         let repo = try sandbox.repository("repo", files: ["a.txt": (1...20).map(String.init).joined(separator: "\n") + "\n"])
         try sandbox.write(["a.txt": (1...20).map { $0 == 10 ? "ten" : String($0) }.joined(separator: "\n") + "\n"], in: "repo")

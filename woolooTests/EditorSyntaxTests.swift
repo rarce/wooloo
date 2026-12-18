@@ -77,6 +77,17 @@ final class EditorSyntaxTests: XCTestCase {
         XCTAssertEqual(spans.map(\.capture), expected.compactMap(\.capture))
     }
 
+    func testSidesOfOneFileOfManyColourOnlyThatFile() {
+        let header = { (name: String) in "diff --git a/\(name) b/\(name)\n--- a/\(name)\n+++ b/\(name)\n" }
+        let patch = header("a.conf") + "@@ -1,3 +1,3 @@\n [server]\n-port=80\n+port=8080\n" + header("b.conf") + "@@ -1,3 +1,3 @@\n [server]\n-port=80\n+port=8080\n"
+        let diff = ParsedDiff(patch).withSides(file: 1, old: "[server]\nport=80\n", new: "[server]\nport=8080\n")
+        XCTAssertTrue(diff.files[0].hunks[0].lines.allSatisfy { $0.syntax.isEmpty }, "File 0 is untouched")
+        XCTAssertTrue(diff.files[1].hunks[0].lines.contains { $0.kind == .added && $0.syntax.contains { $0.capture == .number } })
+        XCTAssertNotNil(diff.files[1].newLines)
+        XCTAssertNil(diff.files[0].newLines)
+        XCTAssertEqual(ParsedDiff(patch).withSides(file: 5, old: "", new: "").files.count, 2, "An index out of range changes nothing")
+    }
+
     func testConfigurationDiffLineNumbersFollowGitForCRLFAndUnicodeSeparators() {
         let text = "value=one\u{2028}two\r\nport=80\r\n"
         let lines = DiffHighlighter.highlight(text, syntax: .ini)

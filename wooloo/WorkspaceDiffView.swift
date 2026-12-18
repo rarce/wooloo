@@ -22,7 +22,8 @@ struct DiffSource: Equatable {
 }
 
 /// Renders a unified diff as a GitHub-style unified or side-by-side view with line numbers,
-/// syntax colors, word-level emphasis on edited lines, and expandable unchanged lines.
+/// syntax colors, word-level emphasis on edited lines, and expandable unchanged lines. The rows are drawn
+/// by the diff table (`DiffTableHost`); this view loads and parses the patch and supplies the whole files.
 struct WorkspaceDiffView: View {
     private struct LoadKey: Equatable {
         let text: String
@@ -32,7 +33,6 @@ struct WorkspaceDiffView: View {
     }
 
     @Environment(\.woolooTypography) private var typography
-    @Environment(\.woolooTheme) private var theme
     let text: String
     let source: DiffSource
     let mode: DiffDisplayMode
@@ -44,47 +44,57 @@ struct WorkspaceDiffView: View {
     var actions: any DiffActions = NoDiffActions()
     @State private var parsed: ParsedDiff?
     @State private var parsedKey: LoadKey?
-    @State private var expanded: Set<DiffGap> = []
+    @State private var loadSerial = 0
+    @State private var shownAt: UInt64 = 0
+    @State private var controller = DiffTableController()
+
+    private var key: LoadKey { LoadKey(text: text, source: source, syntaxOverride: syntaxOverride, associations: associations) }
 
     var body: some View {
         Group {
-            if let parsed, parsedKey == LoadKey(text: text, source: source, syntaxOverride: syntaxOverride, associations: associations) {
+            if let parsed, parsedKey == key {
                 if parsed.files.isEmpty {
                     Text(text.trimmingCharacters(in: .whitespacesAndNewlines))
                         .font(.system(size: typography.emphasis))
                         .foregroundStyle(.secondary)
                         .padding(16)
                         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-                } else if mode == .split {
-                    ScrollView(.vertical) {
-                        rows(parsed.rows(.split, expanded: expanded))
-                    }
                 } else {
-                    GeometryReader { viewport in
-                        ScrollView([.vertical, .horizontal]) {
-                            rows(parsed.rows(.unified, expanded: expanded))
-                                .frame(minWidth: viewport.size.width, minHeight: viewport.size.height, alignment: .topLeading)
-                        }
-                    }
+                    DiffTableHost(identity: loadSerial, diff: parsed, mode: mode, wraps: mode == .split, controller: controller,
+                                  sideProvider: parsed.files.count == 1 ? sideProvider(for: key) : nil,
+                                  syntaxOverride: syntaxOverride, associations: associations,
+                                  onSidesLoaded: { detected in
+                                      if let detected { onDetectedSyntax(detected) }
+                                      TerminalPipelineMetrics.spanShown("diff-highlighted", start: shownAt,
+                                                                        detail: source.location.isLocal ? "local" : "ssh")
+                                  },
+                                  pathOverride: source.snapshots == nil ? nil : source.path,
+                                  showsFileStatus: source.snapshots == nil)
                 }
             } else {
                 ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
-        .task(id: LoadKey(text: text, source: source, syntaxOverride: syntaxOverride, associations: associations)) {
-            let key = LoadKey(text: text, source: source, syntaxOverride: syntaxOverride, associations: associations)
+        .task(id: key) {
+            let key = key
             let start = TerminalPipelineMetrics.now()
             let detail = key.source.location.isLocal ? "local" : "ssh"
-            // Show the patch first, then again with syntax colors once the whole files arrive.
             let plain = await Task.detached(priority: .userInitiated) { ParsedDiff(key.text) }.value
             guard !Task.isCancelled else { return }
-            expanded = []
+            shownAt = start
+            loadSerial += 1
             parsed = plain
             parsedKey = key
             TerminalPipelineMetrics.spanShown("diff-patch", start: start, detail: detail)
-            guard !plain.files.isEmpty else { return }
-            guard let loaded = try? await WorkspaceFiles.blocking(at: key.source.location, priority: .utility, { () -> (ParsedDiff, EditorSyntax) in
-                let source = key.source
+        }
+    }
+
+    /// Reads the whole files around the patch and finds their syntax, off the main thread; the table asks for
+    /// them when the file's rows first show, so the patch is on screen before the colours arrive.
+    private func sideProvider(for key: LoadKey) -> DiffSideProvider {
+        let (source, associations) = (key.source, key.associations)
+        return { _ in
+            try? await WorkspaceFiles.blocking(at: source.location, priority: .utility, { () -> DiffFileSides in
                 let sides: (old: String?, new: String?)
                 if let snapshots = source.snapshots {
                     sides = (snapshots.old, snapshots.new)
@@ -92,181 +102,9 @@ struct WorkspaceDiffView: View {
                     sides = WorkspaceFiles.diffSides(source.path, originalPath: source.originalPath, commit: source.commit,
                                                     scope: source.scope, at: source.location)
                 }
-                let detected = EditorSyntax.resolve(path: source.path, text: sides.new ?? sides.old ?? "",
-                                                    associations: key.associations)
-                return (plain.withSides(old: sides.old, new: sides.new, syntaxOverride: key.syntaxOverride,
-                                        associations: key.associations), detected)
-            }) else { return }
-            guard !Task.isCancelled else { return }
-            parsed = loaded.0
-            onDetectedSyntax(loaded.1)
-            TerminalPipelineMetrics.spanShown("diff-highlighted", start: start, detail: detail)
-        }
-    }
-
-    private func rows(_ rows: [DiffRow]) -> some View {
-        let palette = SyntaxPalette(theme.editorTheme)
-        return LazyVStack(alignment: .leading, spacing: 0) {
-            ForEach(rows.indices, id: \.self) { index in
-                row(rows[index], palette: palette)
-            }
-        }
-        .font(typography.swiftUICodeFont)
-        .textSelection(.enabled)
-    }
-
-    @ViewBuilder
-    private func row(_ row: DiffRow, palette: SyntaxPalette) -> some View {
-        switch row {
-        case .file(let file):
-            fileHeader(file)
-        case .hunk(let header):
-            Text(header)
-                .foregroundStyle(theme.diffHunk)
-                .lineLimit(1)
-                .padding(.horizontal, 10)
-                .padding(.vertical, 3)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .background(theme.diffHunk.opacity(0.1))
-        case .gap(let gap, let count):
-            Button {
-                expanded.insert(gap)
-            } label: {
-                Label(count == 1 ? "Show 1 unchanged line" : "Show \(count) unchanged lines",
-                      systemImage: "arrow.up.and.down")
-                    .font(.system(size: typography.secondary))
-                    .foregroundStyle(theme.diffHunk)
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 3)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(theme.diffHunk.opacity(0.05))
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-        case .line(let line, let digits):
-            HStack(alignment: .firstTextBaseline, spacing: 0) {
-                number(line.oldNumber, digits: digits, kind: line.kind)
-                number(line.newNumber, digits: digits, kind: line.kind)
-                content(line, wraps: false, palette: palette)
-            }
-            .background(background(line.kind))
-        case .pair(let old, let new, let digits):
-            HStack(spacing: 0) {
-                side(old, number: old?.oldNumber, digits: digits, palette: palette)
-                Rectangle().fill(theme.muted.opacity(0.35)).frame(width: 1)
-                side(new, number: new?.newNumber, digits: digits, palette: palette)
-            }
-            .fixedSize(horizontal: false, vertical: true)
-        }
-    }
-
-    private func fileHeader(_ file: DiffFile) -> some View {
-        HStack(spacing: 8) {
-            Text(source.snapshots == nil ? file.path : source.path).fontWeight(.semibold).lineLimit(1).truncationMode(.middle)
-            if source.snapshots == nil, let status = file.status {
-                Text(status).foregroundStyle(.secondary).lineLimit(1)
-            }
-            Spacer(minLength: 8)
-            if let note = file.note ?? (file.hunks.isEmpty ? file.notes.last : nil) {
-                Text(note).foregroundStyle(.secondary).lineLimit(1)
-            }
-            Text("+\(file.additions)").foregroundStyle(theme.diffAdded)
-            Text("−\(file.deletions)").foregroundStyle(theme.diffRemoved)
-        }
-        .font(.system(size: typography.body))
-        .padding(.horizontal, 10)
-        .padding(.vertical, 6)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(theme.muted.opacity(0.12))
-        .overlay(alignment: .bottom) { Rectangle().fill(theme.muted.opacity(0.3)).frame(height: 1) }
-    }
-
-    @ViewBuilder
-    private func side(_ line: DiffLine?, number value: Int?, digits: Int, palette: SyntaxPalette) -> some View {
-        if let line {
-            HStack(alignment: .firstTextBaseline, spacing: 0) {
-                number(value, digits: digits, kind: line.kind)
-                content(line, wraps: true, palette: palette)
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-            .background(background(line.kind))
-        } else {
-            Rectangle()
-                .fill(theme.muted.opacity(0.08))
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-        }
-    }
-
-    private func number(_ value: Int?, digits: Int, kind: DiffLine.Kind) -> some View {
-        Text(value.map(String.init) ?? "")
-            .foregroundStyle(kind == .context ? theme.muted : color(kind).opacity(0.8))
-            .frame(width: CGFloat(digits) * characterWidth + 12, alignment: .trailing)
-            .padding(.trailing, 4)
-            .textSelection(.disabled)
-    }
-
-    private func content(_ line: DiffLine, wraps: Bool, palette: SyntaxPalette) -> some View {
-        HStack(alignment: .firstTextBaseline, spacing: 0) {
-            Text(line.kind == .added ? "+" : line.kind == .removed ? "−" : " ")
-                .foregroundStyle(color(line.kind))
-                .frame(width: characterWidth + 8)
-            Text(attributed(line, palette: palette))
-                .fixedSize(horizontal: !wraps, vertical: true)
-                .frame(maxWidth: wraps ? .infinity : nil, alignment: .leading)
-        }
-        .padding(.trailing, 10)
-        .padding(.vertical, 1)
-    }
-
-    /// Splits the line at every syntax and emphasis boundary and styles each run.
-    private func attributed(_ line: DiffLine, palette: SyntaxPalette) -> AttributedString {
-        let text = line.text
-        let length = text.utf16.count
-        var bounds: Set<Int> = [0, length]
-        for range in line.emphasis { bounds.insert(range.lowerBound); bounds.insert(range.upperBound) }
-        for span in line.syntax { bounds.insert(span.range.lowerBound); bounds.insert(span.range.upperBound) }
-        let offsets = bounds.filter { $0 <= length }.sorted()
-
-        var result = AttributedString()
-        for (lower, upper) in zip(offsets, offsets.dropFirst()) where upper > lower {
-            let start = String.Index(utf16Offset: lower, in: text), end = String.Index(utf16Offset: upper, in: text)
-            var run = AttributedString(text[start..<end].replacingOccurrences(of: "\t", with: "    "))
-            if let span = line.syntax.last(where: { $0.range.contains(lower) }), let color = palette.color(span.capture) {
-                run.foregroundColor = color
-                if span.capture == .textTitle || span.capture == .textStrong || span.capture == .textStrongEmphasis { run.inlinePresentationIntent = .stronglyEmphasized }
-                if span.capture == .textEmphasis { run.inlinePresentationIntent = .emphasized }
-                if span.capture == .textStrongEmphasis { run.inlinePresentationIntent = [.stronglyEmphasized, .emphasized] }
-            }
-            if line.emphasis.contains(where: { $0.contains(lower) }) {
-                run.backgroundColor = color(line.kind).opacity(0.35)
-            }
-            result += run
-        }
-        if line.missingNewline {
-            var marker = AttributedString("  ⊘ no newline at end of file")
-            marker.foregroundColor = theme.muted
-            result += marker
-        }
-        return result.characters.isEmpty ? AttributedString(" ") : result
-    }
-
-    private var characterWidth: CGFloat {
-        ("0" as NSString).size(withAttributes: [.font: typography.codeFont]).width
-    }
-
-    private func color(_ kind: DiffLine.Kind) -> Color {
-        switch kind {
-        case .added: theme.diffAdded
-        case .removed: theme.diffRemoved
-        case .context: .primary
-        }
-    }
-
-    private func background(_ kind: DiffLine.Kind) -> Color {
-        switch kind {
-        case .added: theme.diffAdded.opacity(0.12)
-        case .removed: theme.diffRemoved.opacity(0.12)
-        case .context: .clear
+                let detected = EditorSyntax.resolve(path: source.path, text: sides.new ?? sides.old ?? "", associations: associations)
+                return DiffFileSides(old: sides.old, new: sides.new, detected: detected)
+            })
         }
     }
 }

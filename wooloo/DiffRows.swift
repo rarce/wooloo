@@ -43,6 +43,8 @@ struct DiffRowInputs {
     var options = DiffOptions()
     var headers: any DiffHunkHeaderFormatting = RawDiffHunkHeader()
     var decorations = DiffRowDecorations.none
+    /// Files shown by their header row only: no hunks, gaps or lines, so a file nobody opened costs nothing.
+    var collapsedFiles: Set<DiffFileKey> = []
 }
 
 enum DiffRows {
@@ -53,6 +55,7 @@ enum DiffRows {
             let digits = file.lineNumberDigits
             rows.append(DiffRowItem(id: DiffRowID(file: key, kind: .fileHeader, hunk: nil), row: .file(file),
                                     decoration: inputs.decorations.files[key].map { .file($0) }))
+            if inputs.collapsedFiles.contains(key) { continue }
 
             func lineRow(_ line: DiffLine, id: DiffLineID, hunk: DiffHunkID?) -> DiffRowItem {
                 let decoration = inputs.decorations.lines[id]
