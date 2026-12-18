@@ -73,12 +73,15 @@ final class ReviewSession: ObservableObject {
     private struct Request {
         var initial = false
         var manual = false
+        /// The read answers the session's own action or undo step: its end clears `isActing`, and it is not "stale".
+        var releasesBusy = false
         /// The paths the events named; nil means every path may have changed.
         var paths: [String]?
 
         mutating func merge(_ other: Request) {
             initial = initial || other.initial
             manual = manual || other.manual
+            releasesBusy = releasesBusy || other.releasesBusy
             if let mine = paths, let theirs = other.paths { paths = Array(Set(mine).union(theirs)) } else { paths = nil }
         }
     }
@@ -143,9 +146,12 @@ final class ReviewSession: ObservableObject {
 
     func refresh(manual: Bool, paths: [String]? = nil) { submit(Request(manual: manual, paths: paths)) }
 
+    /// A read after an action or an undo step of this session: it ends `isActing` when it has landed.
+    func refreshReleasingBusy(paths: [String]?) { submit(Request(releasesBusy: true, paths: paths)) }
+
     /// The one way into a read. The flag is set here, synchronously, so a second request finds the first.
     private func submit(_ request: Request) {
-        if pendingStale.add(request.paths) { actionsChanged() }
+        if !request.releasesBusy, pendingStale.add(request.paths) { actionsChanged() }
         guard !reading else {
             if var pending = queued { pending.merge(request); queued = pending } else { queued = request }
             return
@@ -194,6 +200,7 @@ final class ReviewSession: ObservableObject {
         pendingStale = ReviewStaleness()
         defer {
             readingStale = ReviewStaleness()
+            if request.releasesBusy { isActing = false }
             actionsChanged()
         }
         let token = generation
@@ -644,7 +651,7 @@ struct ReviewSurfaceView: View {
                           onVisibleFiles: { session.visibleFilesChanged($0) },
                           onCollapsedFiles: { session.setCollapsed($0) },
                           actions: session.actions, onAction: { session.perform($0, on: $1) },
-                          reviewUndoManager: session.undoManager)
+                          reviewUndoManager: session.undoManager, undoIsFocused: isFocused)
         }
     }
 

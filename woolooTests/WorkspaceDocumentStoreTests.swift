@@ -1621,4 +1621,19 @@ extension WorkspaceDocumentStoreTests {
         store.reloadAfterDiscard([ReviewChangedFile(path: "a.txt", replaced: Data("one\n".utf8))], in: repo)
         await wait("The tab opened through the link reloads") { store.documents.first?.text == "after discard\n" }
     }
+
+    /// The undo of a discard (and its redo) reloads clean tabs the same way: it names the bytes it replaced.
+    func testACleanTabReloadsAfterAnUndoOfADiscardToo() async throws {
+        _ = await open("a.txt")
+        func state(_ text: String) -> ReviewFileState { ReviewFileState(kind: .file, hash: text, bytes: Data(text.utf8), mode: "100644") }
+        // The discard had written "one"; its undo writes the edited text back.
+        let entry = ReviewUndoEntry(name: "Discard File", changes: [.worktree(path: "a.txt", before: state("edited\n"), after: state("one\n"))])
+        try sandbox.write(["a.txt": "edited\n"], in: "repo")
+        store.reloadAfterDiscard(entry.changedFiles(undoing: true), in: repo)
+        await wait("The tab shows the undone text") { store.documents.first?.text == "edited\n" }
+        // A redo replaces "edited" with "one" again.
+        try sandbox.write(["a.txt": "one\n"], in: "repo")
+        store.reloadAfterDiscard(entry.changedFiles(undoing: false), in: repo)
+        await wait("The tab shows the redone text") { store.documents.first?.text == "one\n" }
+    }
 }

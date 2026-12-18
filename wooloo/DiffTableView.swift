@@ -120,6 +120,11 @@ final class DiffTableView: NSScrollView, NSTableViewDataSource, NSTableViewDeleg
     var reviewUndoManager: UndoManager? {
         didSet { if reviewUndoManager !== oldValue { registerUndoManager(old: oldValue) } }
     }
+    /// The review is the focused document of its window. The window answers undo with the review's manager only
+    /// then, so a notebook or editor on screen keeps its own.
+    var undoIsFocused = false {
+        didSet { if undoIsFocused != oldValue { registerUndoManager(old: reviewUndoManager) } }
+    }
     private weak var registeredWindow: NSWindow?
     var effects = DiffTableEffects()
 
@@ -127,7 +132,7 @@ final class DiffTableView: NSScrollView, NSTableViewDataSource, NSTableViewDeleg
     private func registerUndoManager(old: UndoManager? = nil) {
         if let old, let registeredWindow { ReviewUndoFocus.unregister(old, in: registeredWindow) }
         registeredWindow = nil
-        guard let manager = reviewUndoManager, let window else { return }
+        guard let manager = reviewUndoManager, undoIsFocused, let window else { return }
         ReviewUndoFocus.register(manager, in: window)
         registeredWindow = window
     }

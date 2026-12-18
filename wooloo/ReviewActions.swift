@@ -26,7 +26,7 @@ struct ReviewActionContext: Sendable {
     var scope: ReviewScope
     /// While whitespace is ignored the patch is not the bytes on disk, so hunk and line targets are not offered.
     var ignoresWhitespace = false
-    var whitespaceReason = "Turn off Ignore Whitespace to stage, unstage or discard hunks or lines"
+    var whitespaceReason = DiffOptions.hunkActionsOffReason
     var isBusy = false
     /// The Trash is this Mac's only.
     var isLocal = true

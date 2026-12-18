@@ -70,6 +70,15 @@ struct ReviewUndoEntry: Equatable, Sendable {
         return copy
     }
 
+    /// The files an application of this entry wrote that an editor tab may show, with what each replaced: the "after"
+    /// bytes when undoing and the "before" bytes when redoing. A file the Trash took or returned has no tab to reload.
+    func changedFiles(undoing: Bool) -> [ReviewChangedFile] {
+        changes.compactMap { change in
+            guard case .worktree(let path, let before, let after) = change else { return nil }
+            return ReviewChangedFile(path: path, replaced: (undoing ? after : before).bytes)
+        }
+    }
+
     /// How many files the entry covers (an index change counts all its paths).
     var pathCount: Int { changes.reduce(0) { $0 + $1.pathCount } }
 
@@ -282,6 +291,17 @@ final class ReviewUndoManager: UndoManager {
     }
 
     func record(_ entry: ReviewUndoEntry) { stacks.record(entry) }
+
+    // Nothing but the review's own entries goes on these stacks. A view that registers here (a notebook asked for the
+    // window's undo manager, say) would have its step offered by the review's menu item: it shows up in debug.
+    override func registerUndo(withTarget target: Any, selector: Selector, object anObject: Any?) {
+        assertionFailure("Only ReviewUndoEntry values are recorded in the review's undo manager")
+    }
+
+    override func prepare(withInvocationTarget target: Any) -> Any {
+        assertionFailure("Only ReviewUndoEntry values are recorded in the review's undo manager")
+        return super.prepare(withInvocationTarget: target)
+    }
 
     override var canUndo: Bool { !isWorking && !isBlocked() && stacks.undoName != nil }
     override var canRedo: Bool { !isWorking && !isBlocked() && stacks.redoName != nil }

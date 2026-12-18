@@ -34,7 +34,7 @@
 - [x] 4.3 `undoManager` on the table; `windowWillReturnUndoManager` fallback; Edit menu titles ("Undo Stage Hunk"); transient message for a refused undo.
 - [x] 4.4 Discard confirmation sheet; Trash for untracked and i-t-a files; clean tab reload with its guard.
 - [x] 4.5 "Stage all viewed" in the toolbar and the palette (`ContentCommands`, `WoolooCommandAvailability`, `WoolooApp` menu).
-- [ ] 4.7 Ignore Whitespace (carry-forward from #391): while `session.options.ignoresWhitespace` is on, hunk and line targets are unavailable with `DiffOptions.hunkActionsOffReason`; file-level actions stay. `ReviewActionContext.whitespaceReason` holds a placeholder until #391 is in the epic; after the epic merge switch it to `DiffOptions.hunkActionsOffReason`.
+- [x] 4.7 Ignore Whitespace (carry-forward from #391): while `session.options.ignoresWhitespace` is on, hunk and line targets are unavailable with `DiffOptions.hunkActionsOffReason`; file-level actions stay. `ReviewActionContext.whitespaceReason` is `DiffOptions.hunkActionsOffReason`. _Tests: ReviewActionsTests.testIgnoringWhitespaceSaysWhyWithTheOptionsOwnReason, testIgnoringWhitespaceTurnsOffHunkAndLineTargetsButNotFileOnes._
 - [x] 4.6 Accessibility labels and VoiceOver actions ("Stage hunk 2 of 5").
 
 ## 5. Tests (CI, macOS)

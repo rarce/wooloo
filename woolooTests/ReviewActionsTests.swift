@@ -163,6 +163,16 @@ final class ReviewActionsTests: XCTestCase {
         XCTAssertEqual(reason(stale.availability(of: .stage, for: .file(key("a.txt")))), "The file changed; review the update first")
     }
 
+    func testIgnoringWhitespaceSaysWhyWithTheOptionsOwnReason() {
+        let actions = actions(.unstaged) { $0.ignoresWhitespace = true }
+        XCTAssertEqual(reason(actions.availability(of: .stage, for: .hunk(hunkID("a.txt")))), DiffOptions.hunkActionsOffReason)
+        XCTAssertEqual(reason(actions.availability(of: .discard, for: .lines([line()]))), "Hunk and line actions are off while whitespace is ignored")
+        for action in [DiffAction.stage, .discard] { XCTAssertTrue(actions.availability(of: action, for: .file(key("a.txt"))).isAvailable) }
+        let staged = self.actions(.staged) { $0.ignoresWhitespace = true }
+        XCTAssertEqual(reason(staged.availability(of: .unstage, for: .lines([line()]))), DiffOptions.hunkActionsOffReason)
+        XCTAssertTrue(staged.availability(of: .unstage, for: .file(key("a.txt"))).isAvailable)
+    }
+
     func testIgnoringWhitespaceTurnsOffHunkAndLineTargetsButNotFileOnes() {
         let actions = actions(.unstaged) { $0.ignoresWhitespace = true; $0.whitespaceReason = "why" }
         XCTAssertEqual(reason(actions.availability(of: .stage, for: .hunk(hunkID("a.txt")))), "why")

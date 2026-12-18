@@ -142,10 +142,11 @@ extension ReviewSession {
     }
 
     private func finish(message: String?, touched: [String] = [], replaced: [String: Data] = [:]) {
-        isActing = false
         if let message { actionMessage = message }
         if !touched.isEmpty { didChangeFiles(touched.map { ReviewChangedFile(path: $0, replaced: replaced[$0]) }) }
-        refresh(manual: false, paths: touched.isEmpty ? nil : touched)
+        // Busy until the read of what the action changed has landed: the hunks on screen are the old ones until then,
+        // and a file's own refresh is not "stale" (that is for changes someone else made).
+        refreshReleasingBusy(paths: touched.isEmpty ? nil : touched)
         controller.focus()
     }
 
@@ -193,15 +194,25 @@ extension ReviewSession {
     /// Connects the undo manager to this worktree's repository. Called once, from `init`.
     func configureUndo() {
         let io = ReviewRepositoryIO(location: location)
-        undoManager.perform = { entry, undoing in try await entry.apply(undoing: undoing, io: io) }
+        // An undo or redo that wrote files tells the window, as the action itself did: clean tabs of them reload.
+        undoManager.perform = { [weak self] entry, undoing in
+            do {
+                let applied = try await entry.apply(undoing: undoing, io: io)
+                self?.didChangeFiles(applied.changedFiles(undoing: undoing))
+                return applied
+            } catch let partial as ReviewUndoPartial {
+                self?.didChangeFiles(partial.applied.changedFiles(undoing: partial.undoing))
+                throw partial
+            }
+        }
         // One busy state for actions and undo steps: neither starts while the other runs (design 1).
         undoManager.isBlocked = { [weak self] in self?.isActing ?? false }
         undoManager.onStepStarted = { [weak self] in self?.isActing = true }
         undoManager.onMessage = { [weak self] message in self?.actionMessage = message }
+        // The step stays busy until the read that follows it has landed: nothing acts on the hunks it changed.
         undoManager.onStepFinished = { [weak self] in
             guard let self else { return }
-            self.isActing = false
-            self.refresh(manual: false)
+            self.refreshReleasingBusy(paths: nil)
         }
     }
 }

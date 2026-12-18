@@ -272,6 +272,20 @@ extension ReviewUndoTests {
     }
 }
 
+extension ReviewUndoTests {
+    func testAnEntryNamesTheFilesItWroteWithWhatEachReplacedForUndoAndRedo() {
+        func state(_ text: String) -> ReviewFileState { ReviewFileState(kind: .file, hash: text, bytes: Data(text.utf8), mode: "100644") }
+        let entry = ReviewUndoEntry(name: "Discard 2 Files", changes: [
+            .worktree(path: "a", before: state("before"), after: state("after")),
+            .index([ReviewIndexChange(path: "i", before: nil, after: nil)]),
+            .trashed(path: "t", item: WorkspaceTrashedItem(path: "t", trashPath: "/Trash/t"), rawHash: "r", entry: nil)])
+        XCTAssertEqual(entry.changedFiles(undoing: true), [ReviewChangedFile(path: "a", replaced: Data("after".utf8))],
+                       "an undo replaces the bytes the discard wrote")
+        XCTAssertEqual(entry.changedFiles(undoing: false), [ReviewChangedFile(path: "a", replaced: Data("before".utf8))],
+                       "a redo replaces the bytes the undo wrote")
+    }
+}
+
 #if canImport(AppKit)
 import AppKit
 
@@ -335,6 +349,23 @@ final class ReviewUndoWindowTests: XCTestCase {
         let proxy = window.delegate
         ReviewUndoFocus.register(manager, in: window)
         XCTAssertTrue(window.delegate === proxy)
+    }
+
+    /// Only the review that is the focused document answers undo for its window: with a notebook or an editor focused
+    /// the review's manager is not the window's, so nothing of theirs can land in it (D4).
+    func testAReviewRegistersWithItsWindowOnlyWhileItIsTheFocusedDocument() {
+        let window = window(), manager = ReviewUndoManager()
+        let table = DiffTableView(frame: NSRect(x: 0, y: 0, width: 200, height: 100))
+        window.contentView?.addSubview(table)
+        table.reviewUndoManager = manager
+        XCTAssertFalse(window.undoManager === manager, "in the window but not focused")
+        table.undoIsFocused = true
+        XCTAssertTrue(window.undoManager === manager, "focused")
+        table.undoIsFocused = false
+        XCTAssertFalse(window.undoManager === manager, "focus moved to another document")
+        table.undoIsFocused = true
+        table.removeFromSuperview()
+        XCTAssertFalse(window.undoManager === manager, "gone with the table")
     }
 }
 #endif
