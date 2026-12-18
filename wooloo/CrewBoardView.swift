@@ -583,3 +583,324 @@ struct CrewBoardTime<Content: View>: View {
         }
     }
 }
+
+/// Compact crew board embedded in the AGENTS sidebar tab, sized for 160–206 pt width.
+struct CrewBoardPanel: View {
+    let space: CrewSpace?
+    let unavailable: String
+    @ObservedObject var boardModel: CrewBoardModel
+    var terminals: [CoreTerminal] = []
+    let focus: (String) -> Bool
+    let openFullBoard: () -> Void
+    let manageCrew: (Bool) -> Void
+    var activePaneID: String? = nil
+
+    @State private var terminalGone = false
+    @Environment(\.woolooTheme) private var theme
+    @Environment(\.woolooTypography) private var typography
+
+    var body: some View {
+        let current = space != nil && boardModel.identity == space?.identity
+        VStack(alignment: .leading, spacing: 6) {
+            if let space {
+                header(space)
+                if current {
+                    if let message = boardModel.message {
+                        errorBanner(message)
+                    }
+                    if terminalGone {
+                        Label("That terminal is no longer available.", systemImage: "info.circle")
+                            .font(.system(size: typography.caption))
+                            .foregroundStyle(theme.subtext)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .padding(.horizontal, 8)
+                    }
+                    if let board = boardModel.board {
+                        switch board.state {
+                        case .ready:
+                            if let content = board.content {
+                                readyContent(board: board, content: content)
+                            }
+                        case .missing, .noManifest, .wiki:
+                            if let text = CrewBoardWords.emptyBoard(board.state, writer: board.writer) {
+                                VStack(alignment: .leading, spacing: 4) {
+                                    note(text)
+                                    Button(board.state == .noManifest ? "Set Up Crew…" : "Start Crew…") {
+                                        manageCrew(board.state != .noManifest)
+                                    }
+                                    .buttonStyle(.link)
+                                    .font(.system(size: typography.secondary))
+                                    .padding(.horizontal, 8)
+                                }
+                            }
+                        case .invalid:
+                            EmptyView()
+                        }
+                    } else if boardModel.message == nil {
+                        loadingRow
+                    }
+                } else {
+                    loadingRow
+                }
+            } else {
+                note(unavailable)
+            }
+        }
+        .font(.system(size: typography.body))
+    }
+
+    private func header(_ space: CrewSpace) -> some View {
+        HStack(spacing: 4) {
+            Text(space.label)
+                .font(.system(size: typography.secondary, weight: .semibold))
+                .foregroundStyle(theme.subtext)
+                .lineLimit(1)
+            Spacer(minLength: 2)
+            if boardModel.isRefreshing {
+                ProgressView().controlSize(.small)
+            }
+            Button { boardModel.refresh() } label: {
+                Image(systemName: "arrow.clockwise")
+                    .font(.system(size: typography.secondary, weight: .semibold))
+                    .foregroundStyle(theme.subtext)
+                    .frame(width: typography.metric(19), height: typography.metric(20))
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .disabled(boardModel.isRefreshing)
+            .help("Refresh board")
+            .accessibilityLabel("Refresh board")
+
+            Button(action: openFullBoard) {
+                Image(systemName: "arrow.up.left.and.arrow.down.right")
+                    .font(.system(size: typography.caption, weight: .semibold))
+                    .foregroundStyle(theme.subtext)
+                    .frame(width: typography.metric(19), height: typography.metric(20))
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .help("Open full Crew Board")
+            .accessibilityLabel("Open full Crew Board")
+        }
+        .padding(.leading, 8)
+    }
+
+    private var loadingRow: some View {
+        HStack(spacing: 6) {
+            ProgressView().controlSize(.small)
+            Text("Reading board…")
+                .font(.system(size: typography.secondary))
+                .dimForeground()
+        }
+        .padding(.horizontal, 8)
+    }
+
+    private func errorBanner(_ message: String) -> some View {
+        VStack(alignment: .leading, spacing: 3) {
+            Label(message, systemImage: "exclamationmark.triangle")
+                .font(.system(size: typography.secondary))
+                .foregroundStyle(theme.warningText)
+                .fixedSize(horizontal: false, vertical: true)
+            if let date = boardModel.lastRead {
+                Text(CrewBoardNotice.lastReadLine(date))
+                    .font(.system(size: typography.caption))
+                    .dimForeground()
+            }
+            if boardModel.board == nil {
+                if let path = boardModel.invalidPath {
+                    Text(path)
+                        .font(.system(size: typography.caption, design: .monospaced))
+                        .dimForeground()
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                        .help(path)
+                }
+                Button("Retry") { boardModel.refresh() }
+                    .buttonStyle(.link)
+                    .font(.system(size: typography.secondary))
+            }
+        }
+        .padding(.horizontal, 8)
+    }
+
+    @ViewBuilder
+    private func readyContent(board: CrewBoard, content: CrewBoard.Content) -> some View {
+        let answer = CrewRoster.writerAddress(writer: board.writer, terminals: terminals)
+        let owner = content.owner
+
+        if !owner.urgent.isEmpty {
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(spacing: 7) {
+                    AgentStatusDot(state: .blocked).accessibilityHidden(true)
+                    Text(owner.urgent.count == 1 ? "Needs you · 1 decision" : "Needs you · \(owner.urgent.count) decisions")
+                        .font(.system(size: typography.secondary, weight: .semibold))
+                }
+                .padding(.horizontal, 8)
+                .accessibilityAddTraits(.isHeader)
+                ForEach(Array(owner.urgent.enumerated()), id: \.offset) { _, decision in
+                    decisionButton(decision, answer: answer, writer: board.writer)
+                }
+            }
+        } else if owner.beforeMain.isEmpty && owner.optional.isEmpty {
+            Text("No pending decisions.")
+                .font(.system(size: typography.caption))
+                .dimForeground()
+                .padding(.horizontal, 8)
+        }
+
+        if !owner.beforeMain.isEmpty {
+            DisclosureGroup("Before main (\(owner.beforeMain.count))") {
+                VStack(alignment: .leading, spacing: 2) {
+                    ForEach(Array(owner.beforeMain.enumerated()), id: \.offset) { _, decision in
+                        decisionButton(decision, answer: answer, writer: board.writer)
+                    }
+                }
+                .padding(.top, 2)
+            }
+            .font(.system(size: typography.secondary))
+            .padding(.horizontal, 8)
+        }
+
+        if !owner.optional.isEmpty {
+            DisclosureGroup("Optional (\(owner.optional.count))") {
+                VStack(alignment: .leading, spacing: 2) {
+                    ForEach(Array(owner.optional.enumerated()), id: \.offset) { _, decision in
+                        decisionButton(decision, answer: answer, writer: board.writer)
+                    }
+                }
+                .padding(.top, 2)
+            }
+            .font(.system(size: typography.secondary))
+            .padding(.horizontal, 8)
+        }
+
+        ForEach(content.sessions, id: \.role) { role in
+            roleSection(role, address: CrewRoster.address(of: role.role, terminals: terminals))
+        }
+
+        if !content.recent.isEmpty {
+            DisclosureGroup("Recent activity (\(content.recent.count))") {
+                VStack(alignment: .leading, spacing: 4) {
+                    ForEach(Array(content.recent.enumerated()), id: \.offset) { _, entry in
+                        CrewBoardTime(raw: entry.at) { time in
+                            Text("\(time.text) · \(entry.text)")
+                                .font(.system(size: typography.caption))
+                                .dimForeground()
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                    }
+                }
+                .padding(.top, 2)
+            }
+            .font(.system(size: typography.secondary))
+            .padding(.horizontal, 8)
+        }
+
+        VStack(alignment: .leading, spacing: 4) {
+            CrewBoardTime(raw: content.updatedAt) {
+                Text(CrewBoardWords.updatedLine(writer: board.writer, at: $0))
+            }
+            .font(.system(size: typography.caption))
+            .dimForeground()
+            Button("Open Full Board…", action: openFullBoard)
+                .buttonStyle(.link)
+                .font(.system(size: typography.secondary))
+        }
+        .padding(.horizontal, 8)
+        .padding(.top, 2)
+    }
+
+    private func decisionButton(_ decision: String, answer: String?, writer: String?) -> some View {
+        Button {
+            if let answer { open(answer) } else { openFullBoard() }
+        } label: {
+            Text(decision)
+                .font(.system(size: typography.body))
+                .lineLimit(3)
+                .multilineTextAlignment(.leading)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .sidebarRow(selected: false)
+        .help(answer == nil ? "Open full Crew Board" : "Open \(writer ?? "the board writer")’s terminal to answer")
+    }
+
+    @ViewBuilder
+    private func roleSection(_ role: CrewBoard.Session, address: String?) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            let header = HStack(alignment: .firstTextBaseline, spacing: 7) {
+                AgentStatusDot(state: CrewRoster.declaredState(role.state)).accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 1) {
+                    HStack(spacing: 6) {
+                        Text(role.role).lineLimit(1).layoutPriority(1)
+                        Text(role.state.lowercased())
+                            .font(.system(size: typography.caption))
+                            .foregroundStyle(theme.subtext)
+                            .lineLimit(1)
+                    }
+                    Text(role.now)
+                        .font(.system(size: typography.caption))
+                        .dimForeground()
+                        .lineLimit(3)
+                        .multilineTextAlignment(.leading)
+                }
+                Spacer(minLength: 0)
+            }
+            if let address {
+                Button { open(address) } label: { header.contentShape(Rectangle()) }
+                    .buttonStyle(.plain)
+                    .font(.system(size: typography.body))
+                    .sidebarRow(selected: activePaneID == address)
+                    .help("Open the terminal for \(role.role)")
+            } else {
+                header
+                    .font(.system(size: typography.body))
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 3)
+            }
+            if !role.next.isEmpty || role.note != nil || role.updatedAt != nil {
+                DisclosureGroup("Details") {
+                    VStack(alignment: .leading, spacing: 3) {
+                        ForEach(Array(role.next.enumerated()), id: \.offset) { _, step in
+                            Text("• " + step)
+                                .font(.system(size: typography.caption))
+                                .foregroundStyle(theme.text)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                        if let note = role.note {
+                            Text("Note · " + note)
+                                .font(.system(size: typography.caption))
+                                .italic()
+                                .foregroundStyle(theme.subtext)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                        if let date = role.updatedAt {
+                            CrewBoardTime(raw: date) { Text($0.text) }
+                                .font(.system(size: typography.caption))
+                                .dimForeground()
+                        }
+                    }
+                    .padding(.top, 2)
+                }
+                .font(.system(size: typography.caption))
+                .foregroundStyle(theme.subtext)
+                .padding(.horizontal, 8)
+            }
+        }
+    }
+
+    private func note(_ text: String) -> some View {
+        Text(text)
+            .font(.system(size: typography.secondary))
+            .dimForeground()
+            .fixedSize(horizontal: false, vertical: true)
+            .padding(.horizontal, 8)
+    }
+
+    private func open(_ address: String) {
+        if !focus(address) {
+            terminalGone = true
+        }
+    }
+}

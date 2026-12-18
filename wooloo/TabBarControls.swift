@@ -444,10 +444,20 @@ struct PanelTab: Identifiable, Equatable {
         PanelTab(id: "issues", title: "Issues", icon: "circle.dotted"),
         PanelTab(id: "prs", title: "Pull Requests", icon: "arrow.triangle.pull")
     ]
-    /// The crew's pending decisions are counted on its tab, so they show while the list is Agents.
-    static func agents(crewDecisions: Int) -> [PanelTab] {
-        [PanelTab(id: "agents", title: "Agents", icon: "terminal"),
-         PanelTab(id: "crew", title: "Crew", icon: "person.3", count: crewDecisions > 0 ? crewDecisions : nil)]
+    /// Pending crew decisions count on Board when that tab is visible, else on Crew.
+    static func agents(crewDecisions: Int, showBoard: Bool = false) -> [PanelTab] {
+        let badge = crewDecisions > 0 ? crewDecisions : nil
+        if showBoard {
+            return [
+                PanelTab(id: "agents", title: "Agents", icon: "terminal"),
+                PanelTab(id: "crew", title: "Crew", icon: "person.3"),
+                PanelTab(id: "board", title: "Board", icon: "list.clipboard", count: badge)
+            ]
+        }
+        return [
+            PanelTab(id: "agents", title: "Agents", icon: "terminal"),
+            PanelTab(id: "crew", title: "Crew", icon: "person.3", count: badge)
+        ]
     }
 }
 

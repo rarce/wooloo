@@ -940,4 +940,50 @@ final class ContentPanelsTests: XCTestCase {
         XCTAssertEqual(PanelTab.agents(crewDecisions: 2)[1].displayTitle, "Crew (2)")
         XCTAssertNil(PanelTab.agents(crewDecisions: 2)[0].count)
     }
+
+    func testAgentsTabsMoveDecisionBadgeToBoardAndFitTitlesAtDefaultSidebarWidth() {
+        let tabs = PanelTab.agents(crewDecisions: 2, showBoard: true)
+        XCTAssertEqual(tabs.map(\.id), ["agents", "crew", "board"])
+        XCTAssertNil(tabs[0].count)
+        XCTAssertNil(tabs[1].count)
+        XCTAssertEqual(tabs[2].displayTitle, "Board (2)")
+
+        let strip = PanelTabStrip(tabs: tabs, selection: .constant("board"), prefersTitles: true)
+        XCTAssertNotNil(strip.titlePadding(in: 190))
+        XCTAssertEqual(strip.visibleTabs(in: 190), tabs)
+    }
+
+    func testCrewBoardTabPolicyHandlesActiveStatesAndSpaceSwitchLoading() {
+        XCTAssertFalse(CrewBoardTabPolicy.isActive(hasLiveTerminals: false, isStarting: false,
+                                                   boardState: .noManifest, hasBoardError: false))
+        XCTAssertFalse(CrewBoardTabPolicy.isActive(hasLiveTerminals: false, isStarting: false,
+                                                   boardState: .missing, hasBoardError: false))
+        XCTAssertTrue(CrewBoardTabPolicy.isActive(hasLiveTerminals: true, isStarting: false,
+                                                  boardState: .missing, hasBoardError: false))
+        XCTAssertTrue(CrewBoardTabPolicy.isActive(hasLiveTerminals: false, isStarting: true,
+                                                  boardState: .missing, hasBoardError: false))
+        XCTAssertTrue(CrewBoardTabPolicy.isActive(hasLiveTerminals: false, isStarting: false,
+                                                  boardState: .ready, hasBoardError: false))
+        XCTAssertTrue(CrewBoardTabPolicy.isActive(hasLiveTerminals: false, isStarting: false,
+                                                  boardState: .wiki, hasBoardError: false))
+        XCTAssertTrue(CrewBoardTabPolicy.isActive(hasLiveTerminals: false, isStarting: false,
+                                                  boardState: .invalid, hasBoardError: true))
+
+        // Keeps Board tab visible and selected during Space switch while loading.
+        XCTAssertTrue(CrewBoardTabPolicy.showsBoardTab(selected: .board, boardAvailable: false, isLoadingBoard: true))
+        XCTAssertEqual(CrewBoardTabPolicy.effectiveTab(selected: .board, crewApplies: true,
+                                                       boardAvailable: false, isLoadingBoard: true), .board)
+
+        // Falls back once loading finishes without an active crew.
+        XCTAssertEqual(CrewBoardTabPolicy.effectiveTab(selected: .board, crewApplies: true,
+                                                       boardAvailable: false, isLoadingBoard: false), .crew)
+        XCTAssertEqual(CrewBoardTabPolicy.effectiveTab(selected: .board, crewApplies: false,
+                                                       boardAvailable: true, isLoadingBoard: false), .agents)
+        XCTAssertEqual(CrewBoardTabPolicy.fallbackAfterLoad(selected: .board, boardAvailable: false,
+                                                            hasManifest: true), .crew)
+        XCTAssertEqual(CrewBoardTabPolicy.fallbackAfterLoad(selected: .board, boardAvailable: false,
+                                                            hasManifest: false), .agents)
+        XCTAssertEqual(CrewBoardTabPolicy.fallbackAfterLoad(selected: .board, boardAvailable: true,
+                                                            hasManifest: true), .board)
+    }
 }

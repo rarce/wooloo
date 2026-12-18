@@ -900,8 +900,10 @@ struct CrewRosterPanel: View {
     @ObservedObject var start: CrewStartModel
     let manage: (Bool, String?) -> Void
     let focus: (String) -> Bool
-    /// Opens the full crew board.
+    /// Opens the crew board (switches to inline Board tab when active, or opens the sheet).
     var board: () -> Void = {}
+    /// Always opens the full Crew Board sheet (used by the `⋯` menu).
+    var fullBoard: (() -> Void)? = nil
     /// Agent states by terminal address, which follow Herdr's events; a pane id is the address on Core.
     var agentStates: [String: AgentState] = [:]
     var activePaneID: String? = nil
@@ -1094,7 +1096,7 @@ struct CrewRosterPanel: View {
         Menu {
             ForEach(CrewRosterAction.actions(exists: manifest.exists, supported: manifest.supported), id: \.self) { action in
                 Button(action.title) {
-                    if action == .board { board() } else { manage(action == .preview, nil) }
+                    if action == .board { (fullBoard ?? board)() } else { manage(action == .preview, nil) }
                 }
             }
         } label: {

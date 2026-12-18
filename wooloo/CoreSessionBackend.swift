@@ -35,6 +35,7 @@ final class CoreSessionBackend: SessionBackend, @unchecked Sendable {
     private var shared: CoreConnection?
     // A newly opened Space can be connected solely through its metadata watcher.
     private weak var observed: CoreConnection?
+    private var latestTerminals: [CoreTerminal] = []
     /// Terminals this client is opening or closing in the shared layout: not placed meanwhile.
     private var inFlight: [String: Int] = [:]
     /// Terminals the core refused to keep, with why and when: not adopted for a while.
@@ -91,8 +92,19 @@ final class CoreSessionBackend: SessionBackend, @unchecked Sendable {
     }
 
     func disconnect() {
-        let current = lock.withLock { () -> CoreConnection? in defer { shared = nil; observed = nil }; return shared }
+        let current = lock.withLock { () -> CoreConnection? in
+            defer { shared = nil; observed = nil; latestTerminals = [] }
+            return shared
+        }
         current?.close()
+    }
+
+    /// Live crew terminals from the most recent Core snapshot/event without issuing an extra RPC.
+    func cachedLiveCrewTerminals(crew: String) -> [CoreTerminal] {
+        lock.withLock { latestTerminals }.filter { terminal in
+            terminal.crewID == crew
+                && !terminal.address.contains("/") && terminal.state == "live" && terminal.labels["crew.tab"] != nil
+        }
     }
 
     // MARK: - State
@@ -501,6 +513,7 @@ final class CoreSessionBackend: SessionBackend, @unchecked Sendable {
                   focus: (space: String, tab: String, pane: String)? = nil) throws -> HerdrSnapshot {
         let current = try arrangement(on: connection)
         let zoom = lock.withLock { () -> [String: String] in
+            latestTerminals = current.terminals
             // A zoomed pane that left its tab ends the zoom.
             zoomed = zoomed.filter { tab, pane in
                 current.structure.tab(tab).map { current.structure.spaces[$0.space].tabs[$0.tab].root.terminals.contains(pane) } == true
