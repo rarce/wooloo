@@ -39,17 +39,20 @@ The widths used for row heights and the positions used for drawing SHALL come fr
 #### Scenario: Control characters
 - **WHEN** a line has a C0 control other than tab, DEL, or a C1 control
 - **THEN** it is drawn as a one-cell symbol (U+2400 plus the code for C0, `␡` for DEL, `⍰` for C1), and copying the line copies the original characters.
-#### Scenario: Bidi and invisible characters
-- **WHEN** a line has a bidi control (such as U+202E or U+2066) or an invisible format character (such as a zero-width space, a word joiner, a soft hyphen, or a byte order mark inside the line)
-- **THEN** it is drawn as its escape text (`\u{202E}`) in the warning colour, 8 cells wide, and the text around it stays in logical order.
+#### Scenario: Format characters
+- **WHEN** a line has a General_Category Cf scalar that is not part of an emoji cluster, U+2028 or U+2029 (a bidi control such as U+202E or U+2066, a zero-width space, a word joiner, a soft hyphen, a byte order mark anywhere in the line including the start of line 1, or a Unicode tag character U+E0000–E007F that is not part of a flag sequence)
+- **THEN** it is drawn as its escape text (`\u{202E}`, `\u{AD}`, `\u{E0041}`) in the warning colour, as many cells wide as the escape text is long (U+202E is 8, U+00AD is 6), and the text around it stays in logical order.
+#### Scenario: Variation selectors
+- **WHEN** a variation selector (U+FE00–FE0F or U+E0100–E01EF) is not part of an emoji or ideographic-variation cluster
+- **THEN** it is drawn as its escape text; after an ideograph or a pictograph it is kept.
 #### Scenario: An emoji sequence
-- **WHEN** a zero-width joiner is inside an emoji cluster
-- **THEN** it is part of the cluster and is not marked.
+- **WHEN** a zero-width joiner joins two pictographs, a variation selector follows a pictograph, or the tag characters follow a black flag (a flag sequence)
+- **THEN** they are part of the cluster and are not marked; a ZWJ after a letter or at the end of a line is.
 #### Scenario: Fixed advances
 - **WHEN** a line has bold and italic runs, or the text `->`, `!=` and `===`
 - **THEN** each glyph is at `column × cellWidth`, as is a glyph after a wide cluster or a tab.
 
-Checks. CI: `DiffRowHeightsTests` (Docker: the cell list and widths for each case above) and `DiffTableViewTests` (a drawn line's glyph positions, and a right-to-left override drawn as its escape). Mac: a file with a U+202E in a string literal and one with a stray control character.
+Checks. CI: `DiffRowHeightsTests` (Docker: the cell list and widths for each case above) and `DiffTableViewTests` (a drawn line's glyph positions, and a right-to-left override drawn as its escape). Mac: a file with a U+202E in a string literal, one with tag characters hidden in a comment, and one with a stray control character.
 
 ### Requirement: The place in the diff survives a resize and a refresh
 When the width changes the table SHALL compute the rows around the viewport at once and the rest off the main thread, a newer width cancelling an older pass; it SHALL restore the row that was at the top before a live resize began, at the same offset, after every apply of that resize, and SHALL capture a new anchor when the user scrolls or the rows are replaced. When the anchor row no longer exists it SHALL use the nearest row after it.
