@@ -65,6 +65,9 @@ struct DiffFile {
     /// False when the file's bytes are not valid UTF-8, so its text has replacement characters.
     var isLossless = true
     var note: String? { isLossless ? nil : Self.notUTF8Note }
+    /// The patch was made with `-w`: its context lines may come from the new side, so it is not a patch to
+    /// stage, unstage or discard from. Read from the mark `WorkspaceFiles.patchText` writes, not from the content.
+    var ignoresWhitespace = false
 
     var key: DiffFileKey { DiffFileKey(old: oldPathBytes, new: newPathBytes) }
 
@@ -91,6 +94,8 @@ struct DiffFile {
 struct ParsedDiff {
     /// The line `WorkspaceFiles.patchText` puts in the header of a file that was not valid UTF-8.
     static let notUTF8Mark = "wooloo-note: not-utf8"
+    /// The line `WorkspaceFiles.patchText` puts in the header of every file of a patch made with `-w`.
+    static let ignoresWhitespaceMark = "wooloo-note: ignores-whitespace"
 
     var files: [DiffFile] = []
     /// Every file's text is exactly what its bytes say.
@@ -153,6 +158,7 @@ struct ParsedDiff {
         /// Between `diff --git` and `---`, `+++`, `Binary files` or the first `@@`.
         var headerOpen = false
         var marked = false
+        var whitespaceMarked = false
         var header: [UInt8] = []
         var diffLine: [UInt8] = []
         var hunk: DiffHunk?
@@ -177,13 +183,14 @@ struct ParsedDiff {
             current.headerRaw = Data(header)
             let valid = String(data: Data(bytes[fileStart..<end]), encoding: .utf8) != nil
             current.isLossless = valid && !marked
+            current.ignoresWhitespace = whitespaceMarked
             files.append(current)
-            file = nil; headerOpen = false; marked = false; header = []; diffLine = []
+            file = nil; headerOpen = false; marked = false; whitespaceMarked = false; header = []; diffLine = []
         }
         func startFile(at start: Int) {
             file = DiffFile()
             fileStart = start
-            header = []; diffLine = []; marked = false
+            header = []; diffLine = []; marked = false; whitespaceMarked = false
         }
 
         var start = 0
@@ -245,6 +252,8 @@ struct ParsedDiff {
             } else if headerOpen, file != nil, hunk == nil, text == notUTF8Mark {
                 // Written by `WorkspaceFiles.patchText`: only here, and not part of the file's bytes.
                 marked = true
+            } else if headerOpen, file != nil, hunk == nil, text == ignoresWhitespaceMark {
+                whitespaceMarked = true
             } else if !text.isEmpty, file != nil, hunk == nil {
                 if text.hasPrefix("Binary files") { headerOpen = false }
                 file?.notes.append(text)

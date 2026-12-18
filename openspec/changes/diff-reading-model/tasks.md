@@ -1,25 +1,25 @@
 ## 1. Expansion steps
 
-- [ ] 1.1 `DiffExpansion+Steps.swift`: `stepSize`, `Direction`, `expand(_:direction:size:)`, `expandFile`, `collapse(gap)`, `collapse(file)`, `collapseAll`, `gaps(of:)` (key, size, position), `directions(of:in:)`, `isFullyExpanded`, `expansionUnavailable(for:)`, `pruned(from:to:)` (design 1).
+- [x] 1.1 `DiffExpansion+Steps.swift`: `stepSize`, `Direction`, `expand(_:direction:size:)`, `expandFile`, `collapse(gap)`, `collapse(file)`, `collapseAll`, `gaps(of:)` (key, size, position), `directions(of:in:)`, `isFullyExpanded`, `expansionUnavailable(for:)`, `pruned(from:to:)` (design 1).
 
 ## 2. Hunk header
 
-- [ ] 2.1 `HunkHeaderFormatter.swift`: `HunkHeaderFormatter: DiffHunkHeaderFormatting`, `tooltip(for:)`, the title table, the context clean-up (controls to a space, format characters as `\u{…}`, 60 Characters) and the raw-header fallback for counts that cannot be right (design 2).
+- [x] 2.1 `HunkHeaderFormatter.swift`: `HunkHeaderFormatter: DiffHunkHeaderFormatting`, `tooltip(for:)`, the title table, the context clean-up (controls to a space, format characters as `\u{…}`, 60 Characters) and the raw-header fallback for counts that cannot be right (design 2).
 
 ## 3. Whitespace
 
-- [ ] 3.1 `WorkspaceFiles+Diff.swift`: `pinnedNumstat(_:ignoresWhitespace:)` and `changeLineCounts(at:changes:ignoresWhitespace:)`, both defaulting to `false`; no other caller changes.
-- [ ] 3.2 `DiffOptions.swift`: `WhitespaceOnlyChanges` (compare two numstat maps, `summary`, `banner(for:)`, `onlyWhitespace(_:)`, `decorations(for:)`), `DiffOptions.hunkActionsOffReason` and `hunkActionsNote`.
-- [ ] 3.3 The mark: `DiffModel.swift` reads `wooloo-note: ignores-whitespace` with the rules of the not-UTF-8 mark and exposes `DiffFile.ignoresWhitespace`; `WorkspaceFiles+Diff.swift` `patchText(_:ignoresWhitespace:)` (default `false`) writes it after the `diff --git` line of every file, and `diff` passes `options.ignoresWhitespace`; `commitDiff` and `comparisonPatch` do not.
+- [x] 3.1 `WorkspaceFiles+Diff.swift`: `pinnedNumstat(_:ignoresWhitespace:)` and `changeLineCounts(at:changes:ignoresWhitespace:)`, both defaulting to `false`; no other caller changes.
+- [x] 3.2 `DiffOptions.swift`: `WhitespaceOnlyChanges` (compare two numstat maps, `summary`, `banner(for:)`, `onlyWhitespace(_:)`, `decorations(for:)`), `DiffOptions.hunkActionsOffReason` and `hunkActionsNote`.
+- [x] 3.3 The mark: `DiffModel.swift` reads `wooloo-note: ignores-whitespace` with the rules of the not-UTF-8 mark and exposes `DiffFile.ignoresWhitespace`; `WorkspaceFiles+Diff.swift` `patchText(_:options:)` (default `DiffOptions()`) writes it after the `diff --git` line of every file when `options.ignoresWhitespace`, and `diff` passes the `DiffOptions` that built the command, so the mark cannot drift from the arguments; `commitDiff` and `comparisonPatch` do not.
 - [ ] 3.4 The guard, after #389 (PR #402) is in the epic and the epic is merged here: `stage`, `unstage` and `discard` in `WorkspaceFiles+GitStaging.swift` refuse a selection whose file has `ignoresWhitespace` with `GitStagingError.refused(DiffOptions.hunkActionsOffReason)`, before any process starts.
 
 ## 4. Tests (CI, macOS; the pure ones also on Linux)
 
-- [ ] 4.1 `DiffReadingTests.swift`, expansion: 50-line gap up and down in steps; both ends meeting and one more step changing nothing; a 25-line gap; directions of the first, middle and last gap; whole file equals the new file's lines in order; folding back equals the default rows, in unified and in split; no lines or no hunks; pruning after a refresh in which a hunk disappears and a gap shrinks, and the gap after the last hunk kept with the same last hunk and dropped with another; `gaps(of:)` agrees with the gap rows of `DiffRows.build` for one hunk, several, one at the start and one at the end.
-- [ ] 4.2 `DiffReadingTests.swift`, headers: each row of the title table; the context clean-up (tabs, runs of spaces, C0, DEL and C1 controls, exactly 60 and 61 Characters, an emoji and a combining accent at the cut, U+202E and a zero-width character); each of the counts that cannot be right, and a hunk with no lines, giving the raw header; the tooltip; a row built with the formatter against the default.
-- [ ] 4.3 `DiffReadingTests.swift`, whitespace: the counting scenarios (positive, only-whitespace file, never negative, a path only in `-w`, a CRLF-to-LF file), the summary wording, banners in the file header row in unified and split, `hunkActionsNote`.
+- [x] 4.1 `DiffReadingTests.swift`, expansion: 50-line gap up and down in steps; both ends meeting and one more step changing nothing; a 25-line gap; directions of the first, middle and last gap; whole file equals the new file's lines in order; folding back equals the default rows, in unified and in split; no lines or no hunks; pruning after a refresh in which a hunk disappears and a gap shrinks, and the gap after the last hunk kept with the same last hunk and dropped with another; `gaps(of:)` agrees with the gap rows of `DiffRows.build` for one hunk, several, one at the start and one at the end.
+- [x] 4.2 `DiffReadingTests.swift`, headers: each row of the title table; the context clean-up (tabs, runs of spaces, C0, DEL and C1 controls, exactly 60 and 61 Characters, an emoji and a combining accent at the cut, U+202E and a zero-width character); each of the counts that cannot be right, and a hunk with no lines, giving the raw header; the tooltip; a row built with the formatter against the default.
+- [x] 4.3 `DiffReadingTests.swift`, whitespace: the counting scenarios (positive, only-whitespace file, never negative, a path only in `-w`, a CRLF-to-LF file), the summary wording, banners in the file header row in unified and split, `hunkActionsNote`.
 - [ ] 4.4 `WorkspaceFilesDiffTests.swift`: argument lists of `pinnedDiff` and `pinnedNumstat` with and without `-w`; a sandbox repository with one indentation-only and one real change: `changeLineCounts` with and without the flag gives one hidden change, and the patch with `-w` has only the real one; a file converted from CRLF to LF is hidden entirely; the untracked file's counts do not change with the flag; `diff` with `-w` marks each file and without it none; `commitDiff` never marks.
-- [ ] 4.5 `DiffModelTests.swift`: the mark's rules (where it is read, a content line that looks like it, both marks, not in `headerRaw` or `raw`).
+- [x] 4.5 `DiffModelTests.swift`: the mark's rules (where it is read, a content line that looks like it, both marks, not in `headerRaw` or `raw`).
 - [ ] 4.6 `GitStagingTests.swift`, after 3.4: `stage`, `unstage` and `discard` of a `-w` patch of `  b`→`b` plus `d`→`D` are refused with the reason, and the index, the work tree and the directory are unchanged; the same changes read without `-w` work.
 - [ ] 4.7 The existing `DiffRowsTests`, `WorkspaceFilesDiffTests` and `GitStagingTests` pass unchanged.
 
