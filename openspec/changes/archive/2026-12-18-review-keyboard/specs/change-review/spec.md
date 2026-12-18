@@ -19,7 +19,10 @@ Wooloo SHALL give the review's movement, action, note, context and find commands
 - **THEN** a new folder is started and no note is added.
 
 ### Requirement: Keyboard movement selects
-Wooloo SHALL make Next and Previous Change select the changed lines of the next or previous hunk, across files, and Next and Previous File select the first changed line of a file, and SHALL scroll the target to the top; at the ends of the list the selection SHALL stay and the person SHALL be told by a beep.
+Wooloo SHALL make Next and Previous Change select the changed lines of the next or previous hunk, across files, and Next File selects the first changed line of the next file and Previous File, from a change that is not its file's first, that file's own first change, else the previous file's, and SHALL scroll the target to the top; at the ends of the list the selection SHALL stay and the person SHALL be told by a beep.
+#### Scenario: Previous File inside a file
+- **WHEN** the selection is in the second hunk of a file and the person goes to the previous file
+- **THEN** the first change of the same file is selected; pressed again, the first change of the file before.
 #### Scenario: Across files
 - **WHEN** the selection is in the last hunk of a file and the person goes to the next change
 - **THEN** the first hunk of the next file is selected and its header is at the top.
@@ -44,3 +47,12 @@ Wooloo SHALL offer Find in Review (⌘F) only while a review is the focused docu
 #### Scenario: Three places, one find
 - **WHEN** a review, an editor and a terminal are in turn the focused place and the person presses ⌘F
 - **THEN** exactly that place's find opens.
+
+### Requirement: Add Note has a key and says why not
+Wooloo SHALL open the note composer on the selected lines with ⌥⌘N while the review's diff table has the keyboard, SHALL leave the key to the explorer, the editor and the terminal anywhere else, and SHALL refuse it, saying why, with nothing selected, while whitespace is ignored and for lines revealed from between hunks or of two files.
+#### Scenario: Lines selected
+- **WHEN** a changed line is selected and the person presses ⌥⌘N
+- **THEN** the composer opens on those lines, quoted as the diff shows them.
+#### Scenario: Whitespace ignored
+- **WHEN** whitespace is ignored and the person presses ⌥⌘N
+- **THEN** no composer opens and the reason of the note action is shown.

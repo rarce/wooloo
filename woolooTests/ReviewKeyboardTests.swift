@@ -375,6 +375,113 @@ final class ReviewNextFlowTests: XCTestCase {
     }
 }
 
+/// Add Note on ⌥⌘N (task 3.7 of #394): the key's availability is the note's own, and it opens the composer.
+@MainActor
+final class ReviewNoteCommandTests: XCTestCase {
+    private var sandbox: WorkspaceGitSandbox!
+    private var repo: WorkspaceFileLocation!
+    private var directory: URL!
+    private var window: NSWindow?
+    private var table: DiffTableView?
+
+    override func setUpWithError() throws {
+        sandbox = try WorkspaceGitSandbox()
+        repo = try sandbox.repository("repo", files: ["a.txt": "one\ntwo\nthree\n"])
+        try sandbox.write(["a.txt": "uno\ntwo\nthree\n"], in: "repo")
+        directory = FileManager.default.temporaryDirectory.appendingPathComponent("review-note-command-\(UUID().uuidString)")
+    }
+
+    override func tearDown() {
+        window?.close()
+        try? FileManager.default.removeItem(at: directory)
+        sandbox.tearDown()
+    }
+
+    private func waitUntil(_ description: String, _ condition: () -> Bool) async {
+        for _ in 0..<300 where !condition() { try? await Task.sleep(for: .milliseconds(50)) }
+        XCTAssertTrue(condition(), description)
+    }
+
+    /// A session with its patch read, a table showing it, and the keyboard in the table.
+    private func session() async throws -> ReviewSession {
+        let session = ReviewSession(location: repo, viewedFile: ReviewViewedFile(url: directory.appendingPathComponent("review-viewed.json")),
+                                    notesFile: ReviewNotesFile(url: directory.appendingPathComponent("review-notes.json")))
+        session.open()
+        await waitUntil("listing") { !session.isLoading && session.state.files.count == 1 }
+        session.updateVisible(["a.txt"])
+        await waitUntil("patch") { session.diff.files.count == 1 && session.diff.files.allSatisfy { !$0.hunks.isEmpty } }
+        let theme = try XCTUnwrap(WoolooTheme.named(WoolooTheme.fallbackID))
+        let diff = session.diff
+        let content = DiffTableContent(diff: diff, items: DiffRows.build(diff, mode: .unified), mode: .unified, wraps: false,
+                                       typography: WoolooTypography(), palette: DiffPalette(theme: theme))
+        let table = DiffTableView(frame: NSRect(x: 0, y: 0, width: 800, height: 400))
+        let window = NSWindow(contentRect: table.frame, styleMask: .borderless, backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = table
+        self.window = window
+        self.table = table
+        table.bind(session.controller)
+        table.apply(content)
+        table.layoutSubtreeIfNeeded()
+        table.waitForPass()
+        session.tableHasKeyboard = true
+        return session
+    }
+
+    private func changedLine(_ session: ReviewSession) throws -> DiffLineID {
+        let hunk = try XCTUnwrap(session.diff.files.first?.hunks.first)
+        let ordinal = try XCTUnwrap(hunk.lines.indices.first { hunk.lines[$0].kind == .added })
+        return .hunkLine(hunk.id, ordinal: ordinal)
+    }
+
+    func testAddNoteIsAvailableWithALineSelectionAndNotWithoutOne() async throws {
+        let session = try await session()
+        session.keyedCommandsMayHaveChanged()
+        XCTAssertFalse(session.isKeyedCommandAvailable(.addNote), "nothing selected")
+        session.controller.select(try changedLine(session))
+        XCTAssertTrue(session.isKeyedCommandAvailable(.addNote))
+        session.tableHasKeyboard = false
+        session.keyedCommandsMayHaveChanged()
+        XCTAssertFalse(session.isKeyedCommandAvailable(.addNote), "the key is the table's only while it has the keyboard")
+        session.close()
+    }
+
+    func testTheKeyOpensTheComposerOnTheSelectedLines() async throws {
+        let session = try await session()
+        session.controller.select(try changedLine(session))
+        XCTAssertNil(session.composer)
+        session.performKeyed(.addNote)
+        let draft = try XCTUnwrap(session.composer)
+        XCTAssertEqual(draft.note.path, "a.txt")
+        session.close()
+    }
+
+    func testAddNoteIsRefusedWhileWhitespaceIsIgnored() async throws {
+        let session = try await session()
+        session.controller.select(try changedLine(session))
+        XCTAssertTrue(session.canAddNote(for: session.selectedNoteTarget).isAvailable)
+        session.toggleIgnoreWhitespace()
+        await waitUntil("the patch is read again") { !session.diff.files.isEmpty && session.diff.files.allSatisfy { !$0.hunks.isEmpty } }
+        let refused = session.canAddNote(for: .lines([try changedLine(session)]))
+        XCTAssertFalse(refused.isAvailable)
+        XCTAssertNotNil(DiffOptions(ignoresWhitespace: true).hunkActionsNote, "the reason is the whitespace one")
+        session.beginNote(for: .lines([try changedLine(session)]))
+        XCTAssertNil(session.composer, "the composer does not open")
+        session.close()
+    }
+
+    func testAddNoteIsRefusedForLinesRevealedFromAGap() async throws {
+        let session = try await session()
+        let file = try XCTUnwrap(session.diff.files.first)
+        let revealed = DiffLineID.revealed(file.key, old: 2, new: 2)
+        XCTAssertFalse(session.canAddNote(for: .lines([revealed])).isAvailable)
+        XCTAssertFalse(session.canAddNote(for: .lines([try changedLine(session), revealed])).isAvailable, "a mix is refused too")
+        session.beginNote(for: .lines([revealed]))
+        XCTAssertNil(session.composer)
+        session.close()
+    }
+}
+
 /// Find's reading of the files whose patch is not loaded (m3 of #394): one batch at a time.
 @MainActor
 final class ReviewFindLoadingTests: XCTestCase {

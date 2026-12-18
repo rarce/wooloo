@@ -7,13 +7,13 @@ fails when they drift apart.
 | Key | Command |
 | --- | --- |
 | ⌃⌘↓ / ⌃⌘↑ | Next / Previous Change (selects the changed lines of the hunk, across files) |
-| ⌃⌘⇧↓ / ⌃⌘⇧↑ | Next / Previous File |
+| ⌃⌘⇧↓ / ⌃⌘⇧↑ | Next / Previous File (Previous File inside a file goes to that file's first change first) |
 | ⌘Y | Stage the selection and go to the next change |
 | ⇧⌘Y | Unstage the selection and go to the next change |
 | ⌘⌫ | Discard the selection (asks first when it cannot be undone, or for a whole file) |
 | ⌥⌘V | Mark the file Viewed and go to the next file |
 | ⌃⌘→ / ⌃⌘← | Expand / Collapse Context around the selected hunk |
-| ⌥⌘N | Add Note… (needs the notes of #393) |
+| ⌥⌘N | Add Note… on the selected lines (off with nothing selected, while whitespace is ignored and over revealed context; with the key unhandled it says why) |
 | ⏎ or double click | Open the file at the selected line |
 | ⌥↑ / ⌥↓ | Move the selection by hunk |
 | ⌘F | Find in the changes (⌘G / ⇧⌘G for the next and previous match, ⎋ closes) |

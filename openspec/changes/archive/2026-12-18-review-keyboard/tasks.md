@@ -25,7 +25,7 @@
 - [x] 3.4 Stage File, Unstage File and Discard File Changes act on the file of the selection's head (no key). _Tests: ReviewNextFlowTests.testStageFileActsOnTheFileOfTheSelectionAndNeedsOne._
 - [x] 3.5 Mark Viewed and Go to Next File marks the selection's file (or the first visible file) and selects the next unviewed file; at the last file it only marks. _Tests: ReviewModelTests.testTheNextFileCanSkipTheOnesThatAreViewed, ReviewNextFlowTests.testMarkViewedMarksTheSelectedFileAndSelectsTheNextUnviewedOne._
 - [x] 3.6 Expand Context (⌃⌘→) expands the gap after the selected hunk by one `DiffExpansion` step (the trailing gap for the last hunk); Collapse Context (⌃⌘←) folds every reveal of the selected file. Unavailable with no selection, and Expand when nothing is hidden there. _Tests: ReviewExpansionCommandTests._
-- [ ] 3.7 Add Note… (⌥⌘N) calls `session.canAddNote(for: .lines(selection))` for its availability and `session.beginNote(for:)` to run, both from #393 (design §7); until #393 is in the epic the command is declared, keyed and unavailable. _Tests: ReviewCommandTests.testAddNoteIsDeclaredWithItsKeyInTheNotesGroup now (declared, keyed); ReviewNoteCommandTests, enabled with #393's merge: available with a line selection, unavailable with none, with whitespace ignored (its reason), and over revealed context._
+- [x] 3.7 Add Note… (⌥⌘N) calls `session.canAddNote(for: .lines(selection))` for its availability and `session.beginNote(for:)` to run, both from #393 (design §7); it is keyed and available only while the table has the keyboard (`computeKeyedCommands`), and a key the menu left unhandled says why (`explainActionKey(.addNote)`). _Tests: ReviewCommandTests.testAddNoteIsDeclaredWithItsKeyInTheNotesGroup; ReviewNoteCommandTests: available with a line selection and not without one or without the keyboard, opens the composer, refused while whitespace is ignored, refused over revealed context._
 
 ## 4. Find in Review
 
@@ -50,4 +50,4 @@
 
 ## 7. Close
 
-- [ ] 7.1 Archive the change and merge the delta into `openspec/specs/change-review/spec.md`.
+- [x] 7.1 Archive the change and merge the delta into `openspec/specs/change-review/spec.md`.
