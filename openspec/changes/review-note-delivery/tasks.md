@@ -2,21 +2,24 @@
 
 - [ ] 1.1 Keep the evidence table of `design.md` current while implementing (code references checked against the merged tree)
 
-## 2. Delivery function
+## 2. Implementation
 
-- [ ] 2.1 `ReviewNoteDelivery.sanitize`: drop C0, DEL and C1 controls but `\n` and `\t`; CR and CRLF become `\n`
-- [ ] 2.2 `ReviewNoteDelivery.liveAgent`: a pane with an agent entry, not blocked, in a tab of the snapshot
-- [ ] 2.3 `ReviewNoteDelivery.deliver`: select the Space, tab and pane, wait for a live surface that shows the pane, paste, report the outcome; copy only when it does not paste
-- [ ] 2.4 `HerdrStore.pasteThroughEndpoint(_:to:)` and the destination adapter; no use of the JSON queue
-- [ ] 2.5 Add `ReviewNoteDelivery.swift` and its tests to the Xcode project with the id #386 reserved (after #386 is on `epic/diff-review`: merge, do not rebase)
+- [ ] 2.1 `ReviewNoteSanitizer.sanitize` in `ReviewNoteSanitizer.swift` (Foundation only): CR, CRLF and NEL become `\n`; C0, DEL and C1 controls but `\n` and `\t` are dropped; U+202A–202E and U+2066–2069 become visible `\u{…}` text
+- [ ] 2.2 `ReviewNoteDelivery.liveAgent`, `isMultiline` and the multi-line rule (core: mode 2004 known on; classic: agent in `claude`, `codex`, `pi`)
+- [ ] 2.3 `TerminalSurfaceConnection.pasteNow(_:to:)` for the classic stream and for the core presentation: sends only when it can be written in that call (core: pane attached, not observing, initial modes known, window focused, panel visible, wanted tab, no held input; classic: stream ready), returns `sent`, `notReady` or `notBracketed`, queues nothing
+- [ ] 2.4 `HerdrStore: ReviewNoteDestination` (additive, in `HerdrConnection.swift`): snapshot, `select(workspaceID:tabID:paneID:)`, "a live surface shows the pane", `pasteNow`; classic refuses while `pendingInput` is not empty or `inputTask` runs; never uses the JSON queue
+- [ ] 2.5 `ReviewNoteDelivery.deliver`: wait (50 ms steps, 3 s), check again against the newest snapshot, cap at 64 KiB, paste or return the reason; copy only when it does not paste
+- [ ] 2.6 No new `project.pbxproj` lines: after #386 is on `epic/diff-review`, merge it (not rebase) and use the reserved ids (`ReviewNoteSanitizer.swift` D12D/D1AD, `ReviewNoteDelivery.swift` D125/D1A5)
 
 ## 3. Tests
 
-- [ ] 3.1 Sanitiser table: `ESC[201~`, a split `ESC[2` + `ESC[201~` + `01~`, 8-bit CSI as U+009B, NUL, BEL, DEL, CR, CRLF, tab and newline kept, emoji and combining marks kept
-- [ ] 3.2 Eligibility table: live agent, shell pane, blocked agent, pane gone, pane in another Space, no target, empty note
-- [ ] 3.3 Order and wait with a fake destination: select, then wait, then one paste; time out without a paste; no keys and no Enter ever
-- [ ] 3.4 `FakeCoreServer`: the data frame is exactly `ESC[200~` + the sanitised note + `ESC[201~`, with no ESC or CR inside; a terminal without status receives no data frame
-- [ ] 3.5 `FakeHerdrServer` (classic backend, no client endpoint): an agent pane gets no `pane.send_input`, a shell pane gets none, both fall back to the clipboard
+- [ ] 3.1 Sanitiser table: `ESC[201~`, the split `ESC[2` + `ESC[201~` + `01~`, U+009B, NUL, BEL, DEL, CR, CRLF, NEL, tab and newline kept, bidi controls shown as `\u{202E}` etc., emoji and combining marks kept
+- [ ] 3.2 Eligibility table: live agent, shell pane, blocked agent, pane gone, pane in another Space, no target, empty note, over the cap (exactly at and one byte over)
+- [ ] 3.3 Multi-line rule table: single line on both backends; multi-line on core with mode 2004 on and off; multi-line on classic with `claude`, `codex`, `pi`, `aider`, no agent name
+- [ ] 3.4 Order and wait with a fake destination: select, wait, then one `pasteNow`; time out without a paste; no key, text or Enter ever
+- [ ] 3.5 Fake destination: busy (typed input waiting) gives the clipboard; the pane stops being a live agent, becomes blocked, or is no longer the one shown after the wait gives the clipboard; the presentation turns inactive after the wait gives the clipboard and no paste
+- [ ] 3.6 `FakeCoreServer`: the data frame is exactly `ESC[200~` + the sanitised note + `ESC[201~`, with no ESC or CR inside; a terminal without status receives no data frame; with the window unfocused or the panel hidden `pasteNow` is false and no data frame is ever sent, also after the window becomes active; a multi-line note with mode 2004 off sends no frame
+- [ ] 3.7 `FakeHerdrServer` (classic backend, no client endpoint): an agent pane gets no `pane.send_input`, a shell pane gets none, both fall back to the clipboard; with `pendingInput` not empty the paste is refused
 
 ## 4. Mac checks (recorded on the epic's list; cannot run on Linux or in CI)
 
@@ -33,6 +36,8 @@ Delivery matrix. Every cell with a real Claude Code that has a half-written draf
 - [ ] 4.2 A pane in another Space: wooloo switches to it, then pastes
 - [ ] 4.3 A shell pane and an agent waiting for an answer: nothing is sent, the note is on the clipboard and the person is told why
 - [ ] 4.4 The client endpoint down (kill the SSH bridge, or stop the surface stream) with an agent pane: nothing is typed, clipboard only
-- [ ] 4.5 The window in the background: no paste arrives when it becomes active again
+- [ ] 4.5 The window in the background, or losing focus right after Deliver: no paste arrives when it becomes active again
 - [ ] 4.6 The quote with `ESC[201~` shows as literal text and the line after it is not run as keys
-- [ ] 4.7 A program that did not enable bracketed paste (a plain `cat` in a pane the test marks as an agent): record whether a multi-line note submits lines; see Risks in `design.md`
+- [ ] 4.7 A multi-line note to a pane whose program has not enabled bracketed paste (a `cat` in a pane marked as an agent with `pane.report_agent`): on core it goes to the clipboard with "Multi-line notes need bracketed paste"; on classic record what the allowlist does for a `claude`-marked pane running `cat`, the case the allowlist cannot see
+- [ ] 4.8 A note just over the 64 KiB cap goes to the clipboard with its reason; one just under pastes.
+- [ ] 4.9 Typed keys still waiting in classic (type fast, press Deliver): the note goes to the clipboard, the keys arrive, and nothing is reordered
