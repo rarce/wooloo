@@ -241,7 +241,7 @@ final class ReviewNextFlowTests: XCTestCase {
         XCTAssertTrue(session.controller.select(hunk: hunk.id, byPerson: true))
         session.performKeyed(.stageAndNext)
         await waitUntil("staged") { !session.isActing && ((try? self.staged()) ?? []) == ["a.txt"] }
-        await waitUntil("the next change is selected") { session.pendingNext == nil && session.controller.selectedHunk?.file != hunk.file }
+        await waitUntil("the next change is selected") { session.pendingNext == nil && session.controller.selectedHunk?.file != hunk.id.file }
         XCTAssertEqual(session.controller.selectedHunk?.file, session.diff.files.first { $0.path == "b.txt" }?.key)
         session.close()
     }
