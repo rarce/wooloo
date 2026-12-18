@@ -584,7 +584,7 @@ struct CrewSpaceView: View {
                         Text("Instructions").tag(RolePage.instructions)
                         Text("Options").tag(RolePage.options)
                     }
-                    .pickerStyle(.segmented).labelsHidden().frame(maxWidth: 260)
+                    .pickerStyle(.segmented).labelsHidden().frame(maxWidth: 260, alignment: .leading)
                 }
                 if editable && draft.editsFields && rolePage == .options {
                     siblingNotice
@@ -596,6 +596,9 @@ struct CrewSpaceView: View {
                 } else {
                     fieldTitle("Instructions")
                     if editable {
+                        Text("Variables: {{NAME}}, {{REPO}}, {{STATUS}}, {{SCHEMA}}")
+                            .font(.system(size: typography.caption))
+                            .foregroundStyle(theme.subtext)
                         TextEditor(text: field(\.prompt, id: role.id))
                             .font(.system(size: typography.body))
                             .scrollContentBackground(.hidden)
@@ -654,6 +657,10 @@ struct CrewSpaceView: View {
         }
         if claude.needsConfirmation {
             Toggle("I reviewed these options and allow this crew to start with them", isOn: $confirmedOptions)
+                .padding(10)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(theme.warningText.opacity(0.08), in: RoundedRectangle(cornerRadius: 6))
+                .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(theme.warningText.opacity(0.3)))
         } else if claude.hasSensitive {
             Text("You confirmed these options on this Mac.").foregroundStyle(theme.subtext)
         }
@@ -896,6 +903,7 @@ struct CrewRosterPanel: View {
     let space: CrewSpace?
     let unavailable: String
     let editing: Bool
+    var showsBoardTab = false
     @ObservedObject var boardModel: CrewBoardModel
     @ObservedObject var start: CrewStartModel
     let manage: (Bool, String?) -> Void
@@ -949,7 +957,13 @@ struct CrewRosterPanel: View {
                             lastRead: boardModel.lastRead, hasContent: content != nil) {
                             boardNotice(notice)
                         }
-                        if !decisions.isEmpty { urgentDecisions(decisions, manifest: manifest) }
+                        if !decisions.isEmpty {
+                            if showsBoardTab {
+                                urgentDecisionsSummary(count: decisions.count)
+                            } else {
+                                urgentDecisions(decisions, manifest: manifest)
+                            }
+                        }
                         ForEach(CrewRoster.rows(roles: manifest.roles.map(\.name), writer: manifest.writer,
                                                 terminals: terminals, states: agentStates, board: content)) { row in
                             roleRow(row)
@@ -985,10 +999,14 @@ struct CrewRosterPanel: View {
                 }
                 if let problem {
                     note(problem)
-                    Button("Retry") { retry += 1 }
-                        .buttonStyle(.link)
-                        .font(.system(size: typography.secondary))
-                        .padding(.horizontal, 8)
+                    HStack(spacing: 6) {
+                        Button("Retry") { retry += 1 }
+                        Text("·").foregroundStyle(theme.subtext).accessibilityHidden(true)
+                        Button(CrewRosterAction.manage.title) { manage(false, nil) }
+                    }
+                    .buttonStyle(.link)
+                    .font(.system(size: typography.secondary))
+                    .padding(.horizontal, 8)
                 }
             } else { note(unavailable) }
         }
@@ -1142,11 +1160,43 @@ struct CrewRosterPanel: View {
         .accessibilityElement(children: .contain)
     }
 
+    /// Compact summary link to the inline Board tab when `Board` is visible in `AGENTS`,
+    /// avoiding duplicating the full multi-line decision list across both tabs.
+    private func urgentDecisionsSummary(count: Int) -> some View {
+        Button(action: board) {
+            HStack(spacing: 6) {
+                AgentStatusDot(state: .blocked)
+                    .accessibilityHidden(true)
+                Text("Needs you · \(count)")
+                    .font(.system(size: typography.secondary, weight: .semibold))
+                    .lineLimit(1)
+                Spacer(minLength: 4)
+                Text("Board")
+                    .font(.system(size: typography.caption))
+                    .foregroundStyle(theme.accent)
+                Image(systemName: "chevron.right")
+                    .font(.system(size: typography.tiny, weight: .semibold))
+                    .foregroundStyle(theme.accent)
+                    .accessibilityHidden(true)
+            }
+            .padding(.horizontal, 8)
+            .padding(.vertical, 6)
+            .background(theme.errorText.opacity(0.08), in: RoundedRectangle(cornerRadius: 5))
+            .overlay(RoundedRectangle(cornerRadius: 5).strokeBorder(theme.errorText.opacity(0.22)))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .padding(.horizontal, 8)
+        .padding(.bottom, 4)
+        .help("Open Crew Board tab")
+        .accessibilityLabel(count == 1 ? "Needs you, 1 decision, open Board tab" : "Needs you, \(count) decisions, open Board tab")
+    }
+
     /// What the crew waits on its owner for, above the roles as "Needs you" is above the agents.
     /// A decision opens the board writer's terminal, where the answer goes.
     private func urgentDecisions(_ decisions: [String], manifest: CrewReply) -> some View {
         let writer = CrewRoster.writerAddress(writer: manifest.writer, terminals: terminals)
-        return VStack(alignment: .leading, spacing: 2) {
+        return VStack(alignment: .leading, spacing: 5) {
             HStack(spacing: 7) {
                 AgentStatusDot(state: .blocked)
                     .accessibilityHidden(true)
@@ -1156,19 +1206,14 @@ struct CrewRosterPanel: View {
             .padding(.horizontal, 8)
             .accessibilityAddTraits(.isHeader)
             ForEach(Array(decisions.prefix(3).enumerated()), id: \.offset) { _, decision in
-                Button {
-                    if let writer { open(writer, for: manifest.writer ?? "the board writer") } else { board() }
-                } label: {
-                    Text(decision)
-                        .font(.system(size: typography.body))
-                        .lineLimit(3)
-                        .multilineTextAlignment(.leading)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .sidebarRow(selected: false)
-                .help(writer == nil ? "Open the crew board" : "Open the board writer’s terminal to answer")
+                    CrewDecisionCardButton(
+                        text: decision,
+                        urgent: true,
+                        horizontalInset: 8,
+                        help: writer == nil ? "Open the crew board" : "Open the board writer’s terminal to answer"
+                    ) {
+                        if let writer { open(writer, for: manifest.writer ?? "the board writer") } else { board() }
+                    }
             }
             if decisions.count > 3 {
                 Button("All \(decisions.count) Decisions…", action: board)

@@ -313,7 +313,18 @@ struct CrewBoardView: View {
                                     }
                                     // An answer goes to the board writer, where its terminal is live.
                                     let answer = CrewRoster.writerAddress(writer: board.writer, terminals: terminals)
-                                    items("Urgent", owner.urgent, color: theme.errorText, answer: answer, writer: board.writer)
+                                    if !owner.urgent.isEmpty {
+                                        VStack(alignment: .leading, spacing: 6) {
+                                            Label("Urgent", systemImage: "exclamationmark.circle.fill")
+                                                .font(.system(size: typography.emphasis, weight: .semibold))
+                                                .foregroundStyle(theme.errorText)
+                                            items(nil, owner.urgent, answer: answer, writer: board.writer)
+                                        }
+                                        .padding(10)
+                                        .frame(maxWidth: .infinity, alignment: .leading)
+                                        .background(theme.errorText.opacity(0.08), in: RoundedRectangle(cornerRadius: 8))
+                                        .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(theme.errorText.opacity(0.28)))
+                                    }
                                     if detailed {
                                         items("Before main", owner.beforeMain, answer: answer, writer: board.writer)
                                         items("Optional", owner.optional, answer: answer, writer: board.writer)
@@ -324,14 +335,17 @@ struct CrewBoardView: View {
                                     }
                                 }
                                 ForEach(content.sessions, id: \.role) { role in
-                                    Divider()
                                     VStack(alignment: .leading, spacing: 5) {
                                         HStack {
                                             roleHeading(role, address: CrewRoster.address(of: role.role, terminals: terminals))
                                             Spacer()
+                                            let tint = theme.agentStateColor(CrewRoster.declaredState(role.state))
                                             Text(role.state.lowercased())
-                                                .font(.system(size: typography.secondary))
-                                                .foregroundStyle(theme.subtext)
+                                                .font(.system(size: typography.secondary, weight: .medium))
+                                                .foregroundStyle(tint)
+                                                .padding(.horizontal, 7)
+                                                .padding(.vertical, 2)
+                                                .background(tint.opacity(0.14), in: Capsule())
                                                 .accessibilityLabel("Declared state: " + role.state)
                                         }
                                         Text("Now · " + role.now).textSelection(.enabled)
@@ -346,6 +360,10 @@ struct CrewBoardView: View {
                                             }
                                         }
                                     }
+                                    .padding(10)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                    .background(theme.text.opacity(0.03), in: RoundedRectangle(cornerRadius: 8))
+                                    .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(theme.text.opacity(0.08)))
                                 }
                                 if detailed && !content.recent.isEmpty {
                                     Divider()
@@ -502,10 +520,12 @@ struct CrewBoardView: View {
     }
 
     /// Decisions or tasks under a title. With an `answer` terminal, each decision opens it.
-    @ViewBuilder private func items(_ title: String, _ values: [String], color: Color? = nil,
+    @ViewBuilder private func items(_ title: String?, _ values: [String], color: Color? = nil,
                                     answer: String? = nil, writer: String? = nil) -> some View {
         if !values.isEmpty {
-            Text(title).font(.system(size: typography.emphasis, weight: .semibold)).foregroundStyle(color ?? theme.text)
+            if let title {
+                Text(title).font(.system(size: typography.emphasis, weight: .semibold)).foregroundStyle(color ?? theme.text)
+            }
             ForEach(Array(values.enumerated()), id: \.offset) { _, value in
                 if let answer {
                     CrewBoardActionRow(
@@ -683,6 +703,7 @@ struct CrewBoardPanel: View {
             .accessibilityLabel("Open full Crew Board")
         }
         .padding(.leading, 8)
+        .padding(.trailing, 4)
     }
 
     private var loadingRow: some View {
@@ -729,7 +750,7 @@ struct CrewBoardPanel: View {
         let owner = content.owner
 
         if !owner.urgent.isEmpty {
-            VStack(alignment: .leading, spacing: 2) {
+            VStack(alignment: .leading, spacing: 5) {
                 HStack(spacing: 7) {
                     AgentStatusDot(state: .blocked).accessibilityHidden(true)
                     Text(owner.urgent.count == 1 ? "Needs you · 1 decision" : "Needs you · \(owner.urgent.count) decisions")
@@ -738,7 +759,7 @@ struct CrewBoardPanel: View {
                 .padding(.horizontal, 8)
                 .accessibilityAddTraits(.isHeader)
                 ForEach(Array(owner.urgent.enumerated()), id: \.offset) { _, decision in
-                    decisionButton(decision, answer: answer, writer: board.writer)
+                    decisionButton(decision, answer: answer, writer: board.writer, urgent: true)
                 }
             }
         } else if owner.beforeMain.isEmpty && owner.optional.isEmpty {
@@ -750,12 +771,12 @@ struct CrewBoardPanel: View {
 
         if !owner.beforeMain.isEmpty {
             DisclosureGroup("Before main (\(owner.beforeMain.count))") {
-                VStack(alignment: .leading, spacing: 2) {
+                VStack(alignment: .leading, spacing: 4) {
                     ForEach(Array(owner.beforeMain.enumerated()), id: \.offset) { _, decision in
-                        decisionButton(decision, answer: answer, writer: board.writer)
+                        decisionButton(decision, answer: answer, writer: board.writer, urgent: false)
                     }
                 }
-                .padding(.top, 2)
+                .padding(.top, 3)
             }
             .font(.system(size: typography.secondary))
             .padding(.horizontal, 8)
@@ -763,15 +784,21 @@ struct CrewBoardPanel: View {
 
         if !owner.optional.isEmpty {
             DisclosureGroup("Optional (\(owner.optional.count))") {
-                VStack(alignment: .leading, spacing: 2) {
+                VStack(alignment: .leading, spacing: 4) {
                     ForEach(Array(owner.optional.enumerated()), id: \.offset) { _, decision in
-                        decisionButton(decision, answer: answer, writer: board.writer)
+                        decisionButton(decision, answer: answer, writer: board.writer, urgent: false)
                     }
                 }
-                .padding(.top, 2)
+                .padding(.top, 3)
             }
             .font(.system(size: typography.secondary))
             .padding(.horizontal, 8)
+        }
+
+        if !owner.urgent.isEmpty || !owner.beforeMain.isEmpty || !owner.optional.isEmpty {
+            Divider()
+                .padding(.horizontal, 8)
+                .padding(.vertical, 2)
         }
 
         ForEach(content.sessions, id: \.role) { role in
@@ -810,20 +837,15 @@ struct CrewBoardPanel: View {
         .padding(.top, 2)
     }
 
-    private func decisionButton(_ decision: String, answer: String?, writer: String?) -> some View {
-        Button {
+    private func decisionButton(_ decision: String, answer: String?, writer: String?, urgent: Bool = true) -> some View {
+        CrewDecisionCardButton(
+            text: decision,
+            urgent: urgent,
+            horizontalInset: urgent ? 8 : 0,
+            help: answer == nil ? "Open full Crew Board" : "Open \(writer ?? "the board writer")’s terminal to answer"
+        ) {
             if let answer { open(answer) } else { openFullBoard() }
-        } label: {
-            Text(decision)
-                .font(.system(size: typography.body))
-                .lineLimit(3)
-                .multilineTextAlignment(.leading)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
-        .sidebarRow(selected: false)
-        .help(answer == nil ? "Open full Crew Board" : "Open \(writer ?? "the board writer")’s terminal to answer")
     }
 
     @ViewBuilder
@@ -902,5 +924,50 @@ struct CrewBoardPanel: View {
         if !focus(address) {
             terminalGone = true
         }
+    }
+}
+
+/// Interactive sidebar decision card shared between `CrewBoardPanel` and `CrewRosterPanel`.
+struct CrewDecisionCardButton: View {
+    let text: String
+    let urgent: Bool
+    var horizontalInset: CGFloat = 8
+    let help: String
+    let action: () -> Void
+
+    @Environment(\.woolooTheme) private var theme
+    @Environment(\.woolooTypography) private var typography
+
+    var body: some View {
+        Button(action: action) {
+            HStack(alignment: .top, spacing: 6) {
+                Text(text)
+                    .font(.system(size: typography.body))
+                    .lineLimit(3)
+                    .multilineTextAlignment(.leading)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                Image(systemName: "chevron.right")
+                    .font(.system(size: typography.tiny, weight: .semibold))
+                    .dimForeground()
+                    .padding(.top, 3)
+                    .accessibilityHidden(true)
+            }
+            .padding(.leading, 11)
+            .padding(.trailing, 6)
+            .padding(.vertical, 5)
+            .background(urgent ? theme.errorText.opacity(0.08) : theme.text.opacity(0.04),
+                        in: RoundedRectangle(cornerRadius: 5))
+            .overlay(alignment: .leading) {
+                RoundedRectangle(cornerRadius: 1)
+                    .fill(urgent ? theme.errorText : theme.subtext.opacity(0.45))
+                    .frame(width: 2)
+                    .padding(.vertical, 4)
+                    .padding(.leading, 4)
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .padding(.horizontal, horizontalInset)
+        .help(help)
     }
 }
