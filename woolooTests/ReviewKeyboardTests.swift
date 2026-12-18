@@ -114,6 +114,30 @@ final class ReviewKeyboardTests: XCTestCase {
         XCTAssertEqual(kinds, [false, true])
     }
 
+    private func arrow(_ code: UInt16, _ flags: NSEvent.ModifierFlags = []) -> NSEvent {
+        let character = String(UnicodeScalar(code == 125 ? NSDownArrowFunctionKey : NSUpArrowFunctionKey)!)
+        return NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: flags, timestamp: 0, windowNumber: 0, context: nil,
+                                characters: character, charactersIgnoringModifiers: character, isARepeat: false, keyCode: code)!
+    }
+
+    /// 2.3: ⌥↓ and ⌥↑ go by hunk; ↓ and ↑ stay by line.
+    func testOptionArrowsMoveByHunkAndPlainArrowsByLine() throws {
+        let controller = DiffTableController()
+        let (table, _) = try makeTable(controller)
+        let diff = try XCTUnwrap(table.content?.diff)
+        table.table.keyDown(with: arrow(125, .option))
+        XCTAssertEqual(controller.selectedHunk, diff.files[0].hunks[0].id)
+        table.table.keyDown(with: arrow(125, .option))
+        XCTAssertEqual(controller.selectedHunk, diff.files[0].hunks[1].id)
+        table.table.keyDown(with: arrow(126, .option))
+        XCTAssertEqual(controller.selectedHunk, diff.files[0].hunks[0].id)
+
+        let before = controller.selection.head
+        table.table.keyDown(with: arrow(125))
+        XCTAssertNotEqual(controller.selection.head, before, "one line further")
+        XCTAssertEqual(controller.selection.head?.hunk, diff.files[0].hunks[0].id)
+    }
+
     func testReturnOpensTheFileAtTheSelectedLine() throws {
         let controller = DiffTableController()
         var opened: [(DiffFileKey, Int)] = []
@@ -135,6 +159,7 @@ final class ReviewNextFlowTests: XCTestCase {
     private var repo: WorkspaceFileLocation!
     private var directory: URL!
     private var windows: [NSWindow] = []
+    private var tables: [DiffTableView] = []
 
     override func setUpWithError() throws {
         sandbox = try WorkspaceGitSandbox()
@@ -169,6 +194,7 @@ final class ReviewNextFlowTests: XCTestCase {
         window.isReleasedWhenClosed = false
         window.contentView = table
         windows.append(window)
+        tables.append(table)
         table.bind(session.controller)
         table.apply(content)
         table.layoutSubtreeIfNeeded()
@@ -178,6 +204,123 @@ final class ReviewNextFlowTests: XCTestCase {
 
     private func pending(_ path: String, _ index: Int, in session: ReviewSession) -> (next: ReviewPendingNext, scope: ReviewScope, deadline: ContinuousClock.Instant) {
         (ReviewPendingNext(path: path, fileIndex: index, hunkIndex: 0), session.scope, .now.advanced(by: .seconds(60)))
+    }
+
+    private func staged() throws -> [String] {
+        try sandbox.sh("git diff --cached --name-only", in: "repo").split(separator: "\n").map(String.init).sorted()
+    }
+
+    private func lineOf(_ path: String, ordinal: Int, in session: ReviewSession) throws -> DiffLineID {
+        let hunk = try XCTUnwrap(session.diff.files.first { $0.path == path }?.hunks.first)
+        return .hunkLine(hunk.id, ordinal: ordinal)
+    }
+
+    // MARK: 3.1 The target of a key is the line selection
+
+    func testWithNothingSelectedTheActionKeysAreOffAndSayWhatToSelect() async throws {
+        let session = try await session()
+        session.tableHasKeyboard = true
+        session.keyedCommandsMayHaveChanged()
+        for command in [ReviewCommand.stageAndNext, .unstageAndNext, .discard, .openAtLine] {
+            XCTAssertFalse(session.isKeyedCommandAvailable(command), "\(command)")
+        }
+        session.explainActionKey(.stage)
+        XCTAssertEqual(session.actionMessage, "Select lines or go to a change first")
+
+        session.controller.select(try lineOf("a.txt", ordinal: 1, in: session))
+        XCTAssertTrue(session.isKeyedCommandAvailable(.stageAndNext))
+        XCTAssertTrue(session.isKeyedCommandAvailable(.discard))
+        XCTAssertFalse(session.isKeyedCommandAvailable(.unstageAndNext), "nothing of it is staged")
+        session.close()
+    }
+
+    func testStageAndNextStagesTheSelectedLinesAndMovesToTheNextFile() async throws {
+        let session = try await session()
+        session.tableHasKeyboard = true
+        let hunk = try XCTUnwrap(session.diff.files.first { $0.path == "a.txt" }?.hunks.first)
+        XCTAssertTrue(session.controller.select(hunk: hunk.id, byPerson: true))
+        session.performKeyed(.stageAndNext)
+        await waitUntil("staged") { !session.isActing && ((try? self.staged()) ?? []) == ["a.txt"] }
+        await waitUntil("the next change is selected") { session.pendingNext == nil && session.controller.selectedHunk?.file != hunk.file }
+        XCTAssertEqual(session.controller.selectedHunk?.file, session.diff.files.first { $0.path == "b.txt" }?.key)
+        session.close()
+    }
+
+    // MARK: 3.2 All the changed lines of a hunk are the hunk
+
+    func testSelectingAllTheChangedLinesOfAHunkStagesTheSamePatchAsTheHunk() async throws {
+        let session = try await session()
+        let hunk = try XCTUnwrap(session.diff.files.first { $0.path == "a.txt" }?.hunks.first)
+        session.perform(.stage, on: .hunk(hunk.id))
+        await waitUntil("the hunk is staged") { !session.isActing && ((try? self.staged()) ?? []) == ["a.txt"] }
+        let byHunk = try sandbox.sh("git diff --cached", in: "repo")
+        session.undoManager.undo()
+        await waitUntil("undone") { !session.isActing && ((try? self.staged()) ?? ["x"]).isEmpty }
+        let changed = hunk.lines.indices.filter { hunk.lines[$0].kind != .context }.map { DiffLineID.hunkLine(hunk.id, ordinal: $0) }
+        XCTAssertEqual(changed.count, 2)
+        session.perform(.stage, on: .lines(changed))
+        await waitUntil("the lines are staged") { !session.isActing && ((try? self.staged()) ?? []) == ["a.txt"] }
+        XCTAssertEqual(try sandbox.sh("git diff --cached", in: "repo"), byHunk, "the same patch, not a line-by-line one")
+        session.close()
+    }
+
+    // MARK: 3.4 File commands act on the file of the selection's head
+
+    func testStageFileActsOnTheFileOfTheSelectionAndNeedsOne() async throws {
+        let session = try await session()
+        XCTAssertTrue(session.fileCommands.isEmpty, "nothing selected")
+        session.controller.select(try lineOf("b.txt", ordinal: 1, in: session))
+        XCTAssertEqual(session.fileCommands, [.stageFile, .discardFile], "unstaged: nothing to unstage")
+        session.performFileCommand(.stageFile)
+        await waitUntil("b.txt is staged") { !session.isActing && ((try? self.staged()) ?? []) == ["b.txt"] }
+        XCTAssertEqual(try staged(), ["b.txt"], "and only the file of the selection")
+        session.close()
+    }
+
+    // MARK: 3.5 Mark Viewed and Go to Next File
+
+    func testMarkViewedMarksTheSelectedFileAndSelectsTheNextUnviewedOne() async throws {
+        let session = try await session()
+        session.tableHasKeyboard = true
+        session.controller.select(try lineOf("a.txt", ordinal: 1, in: session))
+        session.performKeyed(.markViewedAndNextFile)
+        XCTAssertTrue(session.isViewed("a.txt"))
+        XCTAssertEqual(session.controller.selectedHunk?.file, session.diff.files.first { $0.path == "b.txt" }?.key)
+        // The last file: it only marks.
+        session.performKeyed(.markViewedAndNextFile)
+        XCTAssertTrue(session.isViewed("b.txt"))
+        XCTAssertEqual(session.controller.selectedHunk?.file, session.diff.files.first { $0.path == "b.txt" }?.key, "nothing left to go to")
+        session.close()
+    }
+
+    // MARK: 4.1 The find bar
+
+    func testFindSelectsMatchesAndEscapeReturnsTheKeyboardToTheTable() async throws {
+        let session = try await session()
+        XCTAssertFalse(session.find.isOpen)
+        let request = session.findFocusRequest
+        session.openFind()
+        XCTAssertTrue(session.find.isOpen)
+        XCTAssertGreaterThan(session.findFocusRequest, request, "the field takes the cursor")
+        session.setFindQuery("uno")
+        XCTAssertEqual(session.find.status, "1 of 1")
+        XCTAssertEqual(session.controller.selectedLines, [try lineOf("a.txt", ordinal: 1, in: session)], "the match is the selection")
+        session.setFindQuery("o")
+        XCTAssertEqual(session.find.result.matches.count, 4)
+        XCTAssertEqual(session.find.status, "1 of 4")
+        session.stepFind(-1)
+        XCTAssertEqual(session.find.status, "4 of 4", "back from the first wraps to the last")
+        session.stepFind(1)
+        XCTAssertEqual(session.find.status, "1 of 4")
+        session.setFindQuery("zzz")
+        XCTAssertEqual(session.find.status, "No results")
+
+        session.closeFind()
+        XCTAssertFalse(session.find.isOpen)
+        XCTAssertEqual(session.find.query, "")
+        let window = try XCTUnwrap(windows.first)
+        XCTAssertTrue(window.firstResponder === tables.first?.table, "the table has the keyboard back")
+        session.close()
     }
 
     /// R1: while the action is still running, the patch on screen is the old one: the target waits, and moves on

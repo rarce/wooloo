@@ -173,29 +173,20 @@ struct DiffTableHost: NSViewRepresentable {
         }
 
         /// The gap after `hunk`, when it has lines still hidden: the one before the next hunk, or the file's last.
-        func gapAfter(_ hunk: DiffHunkID) -> (gap: DiffGapInfo, file: DiffFile)? {
-            guard let file = diff.files.first(where: { $0.key == hunk.file }),
-                  let index = file.hunks.firstIndex(where: { $0.id == hunk }) else { return nil }
-            let before = index + 1 < file.hunks.count ? file.hunks[index + 1].id : nil
-            guard let gap = DiffExpansion.gaps(of: file).first(where: { $0.key.before == before }),
-                  expansion.hidden(in: gap) > 0 else { return nil }
-            return (gap, file)
-        }
+        func gapAfter(_ hunk: DiffHunkID) -> (gap: DiffGapInfo, file: DiffFile)? { expansion.gapAfter(hunk, in: diff) }
 
         /// Reveals one more step below `hunk`.
         func expandAfter(_ hunk: DiffHunkID) -> Bool {
-            guard let (gap, _) = gapAfter(hunk) else { return false }
-            expansion.expand(gap.key, .down, size: gap.size)
+            guard expansion.expandAfter(hunk, in: diff) else { return false }
             refresh()
             return true
         }
 
-        func hasReveals(in file: DiffFileKey) -> Bool { expansion.revealed.keys.contains { $0.file == file } }
+        func hasReveals(in file: DiffFileKey) -> Bool { expansion.hasReveals(in: file) }
 
         /// Folds every reveal of the file.
         func collapseReveals(in file: DiffFileKey) -> Bool {
-            guard hasReveals(in: file) else { return false }
-            expansion.collapse(file: file)
+            guard expansion.collapseReveals(in: file) else { return false }
             refresh()
             return true
         }

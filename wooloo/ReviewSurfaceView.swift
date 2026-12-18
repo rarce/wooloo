@@ -71,6 +71,9 @@ final class ReviewSession: ObservableObject {
     var tableHasKeyboard = false
     /// The keyed commands that apply now, recomputed when the keyboard, the selection or the diff changes.
     var keyedCommands: Set<ReviewCommand> = []
+    /// Stage File, Unstage File and Discard File Changes: no key, so they apply while the review is focused, on the
+    /// file of the selection's head.
+    var fileCommands: Set<ReviewCommand> = []
     var onKeyedCommandsChanged: () -> Void = {}
     /// Where "and Go to Next" goes once the touched file's patch has loaded.
     /// The target of an "and Go to Next" that has not started writing yet (a discard that asks first); `beginPendingNext`
@@ -759,6 +762,7 @@ struct ReviewSurfaceView: View {
         case .nextFile, .previousFile, .nextChange, .previousChange, .markViewedAndNextFile, .stageAndNext, .unstageAndNext,
              .discard, .expandContext, .collapseContext, .openAtLine:
             session.isKeyedCommandAvailable(command)
+        case .stageFile, .unstageFile, .discardFile: session.fileCommands.contains(command)
         default: false
         }
     }
@@ -782,6 +786,7 @@ struct ReviewSurfaceView: View {
             case .ignoreWhitespace: session.toggleIgnoreWhitespace()
             case .stageAllViewed: session.stageAllViewed()
             case .openAtLine: _ = session.controller.openAtSelection()
+            case .stageFile, .unstageFile, .discardFile: session.performFileCommand(command)
             case .find: session.openFind()
             case .nextFile, .previousFile, .nextChange, .previousChange, .markViewedAndNextFile, .stageAndNext, .unstageAndNext,
                  .discard, .expandContext, .collapseContext:

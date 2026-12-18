@@ -176,6 +176,16 @@ struct ReviewState: Equatable, Sendable {
         return active.indices.contains(next) ? active[next] : nil
     }
 
+    /// The next active file after `path` for which `include` holds, or nil at the end.
+    func file(after path: String?, matching include: (String) -> Bool) -> String? {
+        var current = path
+        while let next = file(after: current) {
+            if include(next) { return next }
+            current = next
+        }
+        return nil
+    }
+
     func viewedKeys(root: String) -> [ReviewViewedKey] { activeFiles.compactMap { $0.viewedKey(root: root) } }
 
     /// "N of M viewed".

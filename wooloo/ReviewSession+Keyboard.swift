@@ -35,9 +35,29 @@ extension ReviewSession {
     /// are rebuilt; the check is on events (keyboard, selection, diff), not on every pass of the window.
     func keyedCommandsMayHaveChanged() {
         let now = computeKeyedCommands()
-        guard now != keyedCommands else { return }
+        let files = computeFileCommands()
+        guard now != keyedCommands || files != fileCommands else { return }
         keyedCommands = now
+        fileCommands = files
         onKeyedCommandsChanged()
+    }
+
+    // MARK: File commands (no key)
+
+    private static let fileActions: [ReviewCommand: DiffAction] = [.stageFile: .stage, .unstageFile: .unstage, .discardFile: .discard]
+
+    /// The file Stage File and its siblings act on: the selection's head.
+    var selectedFileKey: DiffFileKey? { controller.selection.head?.file }
+
+    private func computeFileCommands() -> Set<ReviewCommand> {
+        guard let key = selectedFileKey else { return [] }
+        let current = actions
+        return Set(Self.fileActions.filter { current.availability(of: $0.value, for: .file(key)).isAvailable }.keys)
+    }
+
+    func performFileCommand(_ command: ReviewCommand) {
+        guard let action = Self.fileActions[command], let key = selectedFileKey else { return }
+        perform(action, on: .file(key))
     }
 
     private func computeKeyedCommands() -> Set<ReviewCommand> {
@@ -153,12 +173,16 @@ extension ReviewSession {
         }
     }
 
+    /// Marks the file of the selection (the first visible one with none) viewed and selects the first change of the next
+    /// file that is not viewed; at the last such file it only marks.
     private func markViewedAndSelectNextFile() {
-        let path = selectedPath
+        let path = selectedPath ?? state.activeFiles.map(\.path).first { visiblePaths.contains($0) }
         if let path, let key = state.entry(path)?.viewedKey(root: root) { viewed.mark(key); saveViewed(); refreshDecorations() }
-        let origin = controller.selection.head?.file
-        if let hunk = DiffNavigation.file(from: origin, forward: true, in: diff), controller.select(hunk: hunk) { return }
-        if let next = state.file(after: path) { reveal(next) } else { NSSound.beep() }
+        guard let next = state.file(after: path, matching: { !isViewed($0) }) else { return }
+        let hunk = diff.files.first { $0.path == next }?.hunks.first { DiffNavigation.changedRange(of: $0) != nil }
+        if let hunk, controller.select(hunk: hunk.id, byPerson: true) { return }
+        // Its patch is not read yet: show its header.
+        reveal(next)
     }
 
     // MARK: Announcements

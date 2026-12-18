@@ -39,6 +39,16 @@ final class ReviewModelTests: XCTestCase {
         XCTAssertEqual(state.needingPatch(visible: ["a", "b", "c"]), ["b", "c"])
     }
 
+    func testTheNextFileCanSkipTheOnesThatAreViewed() {
+        var state = ReviewState()
+        state.apply([file("a"), file("b"), file("c"), file("d")], manual: false)
+        let viewed: Set<String> = ["b", "c"]
+        XCTAssertEqual(state.file(after: "a", matching: { !viewed.contains($0) }), "d")
+        XCTAssertNil(state.file(after: "d", matching: { !viewed.contains($0) }), "at the last file there is nothing to go to")
+        XCTAssertEqual(state.file(after: nil, matching: { !viewed.contains($0) }), "a")
+        XCTAssertNil(state.file(after: "a", matching: { _ in false }))
+    }
+
     func testAnEditThatKeepsTheCountsStillInvalidatesThePatch() {
         var state = ReviewState()
         state.apply([file("a", content: "c1")], manual: false)

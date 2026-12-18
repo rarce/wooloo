@@ -54,4 +54,14 @@ extension ReviewCommandTests {
         XCTAssertEqual(ReviewCommand.allCases.filter { $0.shortcut != nil && !$0.needsTableKeyboard }, [.find])
         XCTAssertFalse(ReviewCommand.scopeStaged.needsTableKeyboard)
     }
+
+    /// 3.7 of #394: Add Note is declared and keyed now, and stays off until the notes of #393 are in the review
+    /// (`ReviewNoteCommandTests` turns it on with that merge).
+    func testAddNoteIsDeclaredWithItsKeyInTheNotesGroup() {
+        XCTAssertEqual(ReviewCommand.addNote.shortcut, ReviewKey(.character("n"), [.option, .command]))
+        XCTAssertEqual(ReviewCommand.addNote.group, .notes)
+        XCTAssertTrue(ReviewCommand.addNote.needsTableKeyboard)
+        XCTAssertEqual(ReviewCommand.addNote.title, "Add Note…")
+    }
 }
+
