@@ -64,12 +64,16 @@ enum NoteFixture {
 
     static func lines(_ prefix: String, _ range: ClosedRange<Int>) -> [String] { range.map { "\(prefix)\($0)" } }
 
+    nonisolated(unsafe) private static var nextCreated: TimeInterval = 1_000
+
     static func note(_ text: String = "Why?", path: String = "a.swift", scope: ReviewScope = .unstaged,
                      kind: ReviewNote.Kind = .line, start: (ReviewNoteAnchor.Side, Int) = (.new, 12),
                      end: (ReviewNoteAnchor.Side, Int)? = nil, quote: [(String, String)] = [("+", "let x = 1")],
-                     id: UUID = UUID(), created: TimeInterval = 1_000) -> ReviewNote {
+                     id: UUID = UUID(), created: TimeInterval? = nil) -> ReviewNote {
         let last = end ?? start
-        return ReviewNote(id: id, created: Date(timeIntervalSince1970: created), text: text, path: path, scope: scope, kind: kind,
+        // Notes written one after another have distinct times unless a test says otherwise, so no order hangs on a tie.
+        nextCreated += 1
+        return ReviewNote(id: id, created: Date(timeIntervalSince1970: created ?? nextCreated), text: text, path: path, scope: scope, kind: kind,
                           start: ReviewNoteAnchor(side: start.0, line: start.1, text: "t", before: []),
                           end: ReviewNoteAnchor(side: last.0, line: last.1, text: "t", before: []),
                           quote: quote.map { ReviewNoteQuotedLine(mark: $0.0, text: $0.1) }, omittedQuoteLines: 0)
@@ -970,6 +974,9 @@ final class ReviewNoteSessionTests: XCTestCase {
     private func openSession() async throws -> ReviewSession {
         let session = ReviewSession(location: repo, viewedFile: viewedFile, notesFile: notesFile, inboxes: ReviewNoteInboxes())
         session.open()
+        await waitUntil("listing") { !session.isLoading && !session.state.files.isEmpty }
+        // Patches are read only for the files the table shows: no table is hosted here, so say they are visible.
+        session.visibleFilesChanged(Set(session.diff.files.map(\.key)))
         await waitUntil("patch read") { session.diff.files.first?.hunks.isEmpty == false }
         return session
     }
