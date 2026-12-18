@@ -1,0 +1,47 @@
+## 1. Pure models (Foundation-only, Docker-checked)
+
+- [ ] 1.1 `ReviewWorktrees.swift`: entries from the checkout, `git worktree list`, the crew's worktree paths and the panes' cwds; labels and state; nested worktrees; `ReviewWorktreesTests`
+- [ ] 1.2 `ReviewScope.swift`: the four scopes, the command arguments each reads, `branchBase` order and its reasons (crew base, `origin/HEAD`, `init.defaultBranch`, `main`, `master`, detached HEAD, no remote), the default scope on open; `ReviewScopeTests`
+- [ ] 1.3 `ReviewViewedKeys.swift`: key, the saved set and its pruning; `ReviewViewedKeysTests` (survives staging, resets on an edit and on a HEAD move)
+- [ ] 1.4 `ReviewUpdates.swift`: `ReviewClock`, `ReviewThrottle` (300 ms, 2 s maximum), `ReviewPoll` (2 s, 10 s after 60 s, not hidden, not inactive, not in flight); `ReviewUpdatesTests` with a fake clock
+- [ ] 1.5 `ReviewModel.swift`: `ReviewState` (order, load states, what a refresh keeps, struck-out files, counters, the Staged-hunk matching for All); `ReviewModelTests`
+- [ ] 1.6 `WorkspaceEventFilter` extracted from the explorer's `eventsAffectListing` with its tests moved or kept; the explorer calls it, behaviour unchanged
+
+## 2. Reads
+
+- [ ] 2.1 `WorkspaceFiles+Review.swift`: the first-load batch, per-scope numstat, patches for paths, untracked, HEAD blobs and clean hashes in one script; local and SSH through `gitBatch`; every call `optionalLocks: false`
+- [ ] 2.2 `WorkspaceFilesReviewTests` in sandboxes: each scope, rename, untracked, unborn HEAD, detached HEAD, `core.splitIndex`, CRLF and a clean filter for the key, a held `index.lock`, the index bytes and mtime unchanged, the fake `ssh` command shape and a one-batch poll
+
+## 3. The surface
+
+- [ ] 3.1 `ReviewSurfaceView.swift` and `ReviewFileList.swift`: header (picker, scope control, counter, Commit…), the list (flat or tree), `DiffTableHost` with the review's decorations; registers its `ReviewCommandTarget` and says which commands apply
+- [ ] 3.2 `ReviewLiveUpdates.swift`: watcher or poll driver, timer from `ReviewThrottle`/`ReviewPoll`, visibility and window activity, manual refresh
+- [ ] 3.3 `WorkspaceDocumentStore`, `ContentView`: open or focus a `.review` tab, title, persistence of its location, restore on launch; `ReviewSurfaceTests`
+- [ ] 3.4 `ContentCommands`: `openReviewChanges` and `reviewWorktree` without a registered view, `canOpenReview`; a test performs both with none
+- [ ] 3.5 `DiffFileHeaderView` draws `DiffRowDecorations.banner`; placeholders for binary, LFS, submodule and too large; Open File and Copy Path
+- [ ] 3.6 `EditorLineChanges`: ⌥-click and a menu item open the review at the hunk
+- [ ] 3.7 pbxproj (the files are already in it; add the test files, ids with the `C9` prefix)
+
+## 4. Docs
+
+- [ ] 4.1 `CLAUDE.md`: the paragraph under UI (design 12)
+- [ ] 4.2 `docs/perf/README.md`: the poll cost on a large worktree, measured on the Mac
+
+## 5. Archive
+
+- [ ] 5.1 Last commit, when CI is green and the review approved: move this change to `openspec/changes/archive/<that day>-review-changes-surface/` and add its delta to `openspec/specs/change-review/spec.md`
+
+## Mac checks (the reviewer's list for the delivery)
+
+Run isolated: `WOOLOO_SESSION_STORAGE_ROOT=/private/tmp/wooloo-review-check`, `WOOLOO_APP_BUNDLE_IDENTIFIER=dev.wooloo.reviewcheck`, its own `-derivedDataPath`, Herdr session `wooloo-ui-test` (design 11). Never open that root with an installed older wooloo, except on a copy to check the downgrade.
+
+1. Capture the surface in each scope, with and without untracked files, and the empty state.
+2. A real agent editing for several minutes: the list and rows update, the reader's row does not jump, `git status` and `git commit` in the same worktree keep working, and `ls .git/index.lock` never shows a lock the review took (loop it in a terminal).
+3. While a build writes into `node_modules`/`build`, no refresh runs (the metrics file shows no review reads).
+4. An SSH worktree: the poll is one batch per tick, stops when the tab is hidden or the window is inactive, and slows to 10 s when idle.
+5. A crew with role worktrees: the picker shows each role; choosing one opens or focuses its tab.
+6. Stat-dirty storm: `find . -type f -exec touch {} +` in a large repository; the review stays responsive and its read time goes in the PR.
+7. Mark a file viewed, stage a hunk with the Changes list, edit the file with an agent, then commit: viewed, still viewed, not viewed, not viewed.
+8. Binary, LFS pointer, submodule and a 10 MB file show their placeholders.
+9. ⌥-click a marker in the editor; a plain click still reveals it.
+10. The downgrade: a copy of the isolated root opened by the last release without #386 (expect the session moved aside) and by one with #386 (expect the review tab skipped).
