@@ -153,6 +153,8 @@
 		A10000000000000000000026 /* WorkspaceFiles.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000000000000000000027 /* WorkspaceFiles.swift */; };
 		AFE100000000000000000004 /* WorkspaceFiles+Listing.swift in Sources */ = {isa = PBXBuildFile; fileRef = AFE100000000000000000005 /* WorkspaceFiles+Listing.swift */; };
 		AFE100000000000000000002 /* WorkspaceFiles+Git.swift in Sources */ = {isa = PBXBuildFile; fileRef = AFE100000000000000000003 /* WorkspaceFiles+Git.swift */; };
+		C9000000000000000000D183 /* DiffRows.swift in Sources */ = {isa = PBXBuildFile; fileRef = C9000000000000000000D103 /* DiffRows.swift */; };
+		C9000000000000000000D181 /* DiffModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = C9000000000000000000D101 /* DiffModel.swift */; };
 		C9000000000000000000D18B /* DiffHighlighter.swift in Sources */ = {isa = PBXBuildFile; fileRef = C9000000000000000000D10B /* DiffHighlighter.swift */; };
 		C9000000000000000000D18A /* ParsedDiff+Syntax.swift in Sources */ = {isa = PBXBuildFile; fileRef = C9000000000000000000D10A /* ParsedDiff+Syntax.swift */; };
 		C9000000000000000000D18C /* WorkspaceFiles+Diff.swift in Sources */ = {isa = PBXBuildFile; fileRef = C9000000000000000000D10C /* WorkspaceFiles+Diff.swift */; };
@@ -483,6 +485,8 @@
 		A10000000000000000000027 /* WorkspaceFiles.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WorkspaceFiles.swift; sourceTree = "<group>"; };
 		AFE100000000000000000005 /* WorkspaceFiles+Listing.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "WorkspaceFiles+Listing.swift"; sourceTree = "<group>"; };
 		AFE100000000000000000003 /* WorkspaceFiles+Git.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "WorkspaceFiles+Git.swift"; sourceTree = "<group>"; };
+		C9000000000000000000D103 /* DiffRows.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DiffRows.swift; sourceTree = "<group>"; };
+		C9000000000000000000D101 /* DiffModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DiffModel.swift; sourceTree = "<group>"; };
 		C9000000000000000000D10B /* DiffHighlighter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DiffHighlighter.swift; sourceTree = "<group>"; };
 		C9000000000000000000D10A /* ParsedDiff+Syntax.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "ParsedDiff+Syntax.swift"; sourceTree = "<group>"; };
 		C9000000000000000000D10C /* WorkspaceFiles+Diff.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "WorkspaceFiles+Diff.swift"; sourceTree = "<group>"; };
@@ -738,6 +742,8 @@
 				A10000000000000000000027 /* WorkspaceFiles.swift */,
 				AFE100000000000000000005 /* WorkspaceFiles+Listing.swift */,
 				AFE100000000000000000003 /* WorkspaceFiles+Git.swift */,
+				C9000000000000000000D103 /* DiffRows.swift */,
+				C9000000000000000000D101 /* DiffModel.swift */,
 				C9000000000000000000D10B /* DiffHighlighter.swift */,
 				C9000000000000000000D10A /* ParsedDiff+Syntax.swift */,
 				C9000000000000000000D10C /* WorkspaceFiles+Diff.swift */,
@@ -1218,6 +1224,8 @@
 				A10000000000000000000026 /* WorkspaceFiles.swift in Sources */,
 				AFE100000000000000000004 /* WorkspaceFiles+Listing.swift in Sources */,
 				AFE100000000000000000002 /* WorkspaceFiles+Git.swift in Sources */,
+				C9000000000000000000D183 /* DiffRows.swift in Sources */,
+				C9000000000000000000D181 /* DiffModel.swift in Sources */,
 				C9000000000000000000D18B /* DiffHighlighter.swift in Sources */,
 				C9000000000000000000D18A /* ParsedDiff+Syntax.swift in Sources */,
 				C9000000000000000000D18C /* WorkspaceFiles+Diff.swift in Sources */,
