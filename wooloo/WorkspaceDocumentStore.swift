@@ -598,6 +598,12 @@ final class WorkspaceDocumentStore: ObservableObject {
     @discardableResult
     func load(_ id: String) -> (request: UUID, task: Task<Void, Never>)? {
         guard let initialIndex = documents.firstIndex(where: { $0.id == id }) else { return nil }
+        // A review reads its worktree itself (`ReviewSession`); there is no file to open.
+        if documents[initialIndex].kind == .review {
+            documents[initialIndex].isLoading = false
+            documents[initialIndex].version = ""
+            return nil
+        }
         guard permitsBackgroundAccess(documents[initialIndex].location) else {
             if documents[initialIndex].version == nil && !documents[initialIndex].isUntitled {
                 deferredInitialLoads.insert(documents[initialIndex].backupID)
