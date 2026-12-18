@@ -78,7 +78,14 @@ extension WorkspaceFiles {
         elif [ -f "$f" ]; then
           rkind=file; wsize=$(wc -c < "$f" | tr -d ' ')
           if [ "$wsize" -le \(cap) ]; then
-            cpy=$(mktemp "${TMPDIR:-/tmp}/wooloo-plan.XXXXXX") && cp "$f" "$cpy" || cpy=
+            # The copy holds file contents, which are never left on disk: it goes on every way out of the script,
+            # signals included (EXIT alone does not run when a signal kills the shell). The base script sets no trap.
+            cpy=$(mktemp "${TMPDIR:-/tmp}/wooloo-plan.XXXXXX") || cpy=
+            if [ -n "$cpy" ]; then
+              trap 'rm -f "$cpy"' EXIT
+              trap 'rm -f "$cpy"; exit 1' HUP INT TERM PIPE
+              cp "$f" "$cpy" || { rm -f "$cpy"; cpy=; }
+            fi
           fi
           if [ -n "$cpy" ]; then
             wsize=$(wc -c < "$cpy" | tr -d ' '); rhash=$(git hash-object --no-filters -- "$cpy")

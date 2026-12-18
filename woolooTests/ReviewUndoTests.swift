@@ -1,0 +1,236 @@
+import XCTest
+@testable import wooloo
+
+/// Applying undo entries against a fake repository: every write is guarded by the state the action left.
+final class ReviewUndoTests: XCTestCase {
+    /// A repository in memory: work-tree files by hash and bytes, index entries, the Trash.
+    private final class Fake: ReviewUndoIO, @unchecked Sendable {
+        private let lock = NSLock()
+        var files: [String: ReviewFileState] = [:]
+        var index: [String: GitIndexEntry] = [:]
+        var trashed: [String: WorkspaceTrashedItem] = [:]
+        var writes: [String] = []
+        var failIndexWrites = false
+
+        private func locked<T>(_ work: () throws -> T) rethrows -> T { lock.lock(); defer { lock.unlock() }; return try work() }
+
+        func writeIndex(_ changes: [GitIndexChange]) async throws {
+            try locked {
+                if failIndexWrites { throw GitStagingError.busy }
+                for change in changes {
+                    guard index[change.path] == change.expect else { throw GitStagingError.changed }
+                    if let token = change.workTreeToken, (files[change.path]?.hash ?? "-") != token { throw GitStagingError.changed }
+                }
+                for change in changes {
+                    switch change.write {
+                    case .entry(let mode, let blob): index[change.path] = GitIndexEntry(mode: mode, blob: blob)
+                    case .remove: index[change.path] = nil
+                    case .intentToAdd: index[change.path] = GitIndexEntry(mode: "100644", blob: "empty", intentToAdd: true)
+                    case .add: index[change.path] = GitIndexEntry(mode: "100644", blob: "added")
+                    }
+                }
+                writes.append("index \(changes.map(\.path))")
+            }
+        }
+
+        func indexEntry(_ path: String) async throws -> GitIndexEntry? { locked { index[path] } }
+        func hash(_ path: String) async throws -> String { locked { files[path]?.hash ?? "-" } }
+
+        func writeFile(_ state: ReviewFileState, path: String, expecting hash: String) async throws {
+            try locked {
+                guard (files[path]?.hash ?? "-") == hash else { throw GitStagingError.changed }
+                files[path] = state
+                writes.append("write \(path)")
+            }
+        }
+
+        func removeFile(path: String, expecting hash: String) async throws {
+            try locked {
+                guard (files[path]?.hash ?? "-") == hash else { throw GitStagingError.changed }
+                files[path] = nil
+                writes.append("remove \(path)")
+            }
+        }
+
+        func trash(path: String, expecting hash: String) async throws -> WorkspaceTrashedItem {
+            try locked {
+                guard (files[path]?.hash ?? "-") == hash else { throw GitStagingError.changed }
+                let item = WorkspaceTrashedItem(path: path, trashPath: "/Trash/\(path)-\(trashed.count)")
+                trashed[item.trashPath] = item
+                files[path] = nil
+                writes.append("trash \(path)")
+                return item
+            }
+        }
+
+        func untrash(_ item: WorkspaceTrashedItem) async throws {
+            try locked {
+                guard files[item.path] == nil else { throw ReviewUndoError.refused("occupied") }
+                trashed[item.trashPath] = nil
+                files[item.path] = ReviewFileState(kind: .file, hash: "trashed-\(item.path)", bytes: Data(), mode: "100644")
+                writes.append("untrash \(item.path)")
+            }
+        }
+
+        func isOccupied(_ path: String) async -> Bool { locked { files[path] != nil } }
+    }
+
+    private func file(_ hash: String, _ text: String? = nil) -> ReviewFileState {
+        ReviewFileState(kind: .file, hash: hash, bytes: text.map { Data($0.utf8) } ?? Data(), mode: "100644")
+    }
+
+    // MARK: Work tree
+
+    func testUndoAndRedoOfADiscardWriteTheOtherStateOnlyWhileTheFileIsAsTheActionLeftIt() async throws {
+        let io = Fake()
+        io.files["a"] = file("after", "after")
+        let entry = ReviewUndoEntry(name: "Discard Hunk", changes: [.worktree(path: "a", before: file("before", "before"), after: file("after", "after"))])
+        let redo = try await entry.apply(undoing: true, io: io)
+        XCTAssertEqual(io.files["a"]?.hash, "before")
+        let again = try await redo.apply(undoing: false, io: io)
+        XCTAssertEqual(io.files["a"]?.hash, "after")
+        XCTAssertEqual(again, entry)
+    }
+
+    func testAFileChangedAfterTheActionRefusesTheUndoAndWritesNothing() async throws {
+        let io = Fake()
+        io.files["a"] = file("agent", "agent")
+        let entry = ReviewUndoEntry(name: "Discard Hunk", changes: [.worktree(path: "a", before: file("before", "before"), after: file("after", "after"))])
+        do { _ = try await entry.apply(undoing: true, io: io); XCTFail("refused") } catch { XCTAssertEqual(error as? GitStagingError, .changed) }
+        XCTAssertEqual(io.files["a"]?.hash, "agent")
+        XCTAssertEqual(io.writes, [])
+    }
+
+    func testTheSecondFileOfAnEntryIsCheckedBeforeTheFirstIsWritten() async throws {
+        let io = Fake()
+        io.files["a"] = file("a-after"); io.files["b"] = file("changed")
+        let entry = ReviewUndoEntry(name: "Discard 2 Files", changes: [
+            .worktree(path: "a", before: file("a-before", "x"), after: file("a-after")),
+            .worktree(path: "b", before: file("b-before", "y"), after: file("b-after"))])
+        do { _ = try await entry.apply(undoing: true, io: io); XCTFail("refused") } catch { XCTAssertEqual(error as? GitStagingError, .changed) }
+        XCTAssertEqual(io.writes, [], "nothing written for the first file")
+    }
+
+    func testAFileRecreatedByADiscardIsRemovedByUndoWithoutTheTrashAndRecreatedByRedo() async throws {
+        let io = Fake()
+        io.files["gone"] = file("recreated", "content")
+        let entry = ReviewUndoEntry(name: "Discard File", changes: [.worktree(path: "gone", before: .absent, after: file("recreated", "content"))])
+        let redo = try await entry.apply(undoing: true, io: io)
+        XCTAssertNil(io.files["gone"]); XCTAssertTrue(io.trashed.isEmpty, "rm, not the Trash")
+        _ = try await redo.apply(undoing: false, io: io)
+        XCTAssertEqual(io.files["gone"]?.hash, "recreated")
+        // Changed since: not removed.
+        io.files["gone"] = file("agent")
+        do { _ = try await entry.apply(undoing: true, io: io); XCTFail("refused") } catch { XCTAssertEqual(error as? GitStagingError, .changed) }
+        XCTAssertEqual(io.files["gone"]?.hash, "agent")
+    }
+
+    func testContentThatWasNotKeptCannotBeRedoneOrUndone() async throws {
+        let io = Fake()
+        io.files["a"] = file("after")
+        let entry = ReviewUndoEntry(name: "Discard", changes: [.worktree(path: "a", before: ReviewFileState(kind: .file, hash: "before", bytes: nil, mode: "100644"), after: file("after"))])
+        do { _ = try await entry.apply(undoing: true, io: io); XCTFail("refused") } catch { XCTAssertTrue(error is ReviewUndoError) }
+        XCTAssertEqual(io.files["a"]?.hash, "after")
+    }
+
+    // MARK: Index
+
+    func testStageUndoRestoresTheEntryOnlyIfItIsStillWhatTheActionWrote() async throws {
+        let io = Fake()
+        let before = GitIndexEntry(mode: "100644", blob: "b1"), after = GitIndexEntry(mode: "100644", blob: "b2")
+        io.index["a"] = after
+        let entry = ReviewUndoEntry(name: "Stage", changes: [.index([ReviewIndexChange(path: "a", before: before, after: after)])])
+        let redo = try await entry.apply(undoing: true, io: io)
+        XCTAssertEqual(io.index["a"], before)
+        _ = try await redo.apply(undoing: false, io: io)
+        XCTAssertEqual(io.index["a"], after)
+        io.index["a"] = GitIndexEntry(mode: "100644", blob: "someone else")
+        do { _ = try await entry.apply(undoing: true, io: io); XCTFail("refused") } catch { XCTAssertEqual(error as? GitStagingError, .changed) }
+        XCTAssertEqual(io.index["a"]?.blob, "someone else")
+    }
+
+    func testUndoOfAStageOfAnIntentToAddFileWritesIntentToAddNotAnEmptyEntry() async throws {
+        let io = Fake()
+        let ita = GitIndexEntry(mode: "100644", blob: "empty", intentToAdd: true)
+        io.index["n"] = GitIndexEntry(mode: "100644", blob: "content")
+        let entry = ReviewUndoEntry(name: "Stage", changes: [.index([ReviewIndexChange(path: "n", before: ita, after: GitIndexEntry(mode: "100644", blob: "content"))])])
+        _ = try await entry.apply(undoing: true, io: io)
+        XCTAssertEqual(io.index["n"]?.intentToAdd, true)
+    }
+
+    func testSeveralPathsAreOneWriteAndAMismatchWritesNone() async throws {
+        let io = Fake()
+        io.index["a"] = GitIndexEntry(mode: "100644", blob: "a2"); io.index["b"] = GitIndexEntry(mode: "100644", blob: "other")
+        let entry = ReviewUndoEntry(name: "Stage All Viewed", changes: [.index([
+            ReviewIndexChange(path: "a", before: GitIndexEntry(mode: "100644", blob: "a1"), after: GitIndexEntry(mode: "100644", blob: "a2")),
+            ReviewIndexChange(path: "b", before: GitIndexEntry(mode: "100644", blob: "b1"), after: GitIndexEntry(mode: "100644", blob: "b2"))])])
+        do { _ = try await entry.apply(undoing: true, io: io); XCTFail("refused") } catch { XCTAssertEqual(error as? GitStagingError, .changed) }
+        XCTAssertEqual(io.index["a"]?.blob, "a2", "the first path was not written either")
+    }
+
+    // MARK: Trash
+
+    func testAnIntentToAddDiscardIsUndoneAsOneStepOrNotAtAll() async throws {
+        let io = Fake()
+        let ita = GitIndexEntry(mode: "100644", blob: "empty", intentToAdd: true)
+        let item = WorkspaceTrashedItem(path: "n.txt", trashPath: "/Trash/n.txt")
+        io.trashed[item.trashPath] = item
+        let entry = ReviewUndoEntry(name: "Discard File", changes: [.trashed(path: "n.txt", item: item, rawHash: "raw", entry: ita)])
+        // The path is occupied again: nothing happens.
+        io.files["n.txt"] = file("other")
+        do { _ = try await entry.apply(undoing: true, io: io); XCTFail("refused") } catch { XCTAssertTrue(error is ReviewUndoError) }
+        XCTAssertEqual(io.writes, [])
+        // An entry exists again: nothing happens.
+        io.files["n.txt"] = nil; io.index["n.txt"] = GitIndexEntry(mode: "100644", blob: "x")
+        do { _ = try await entry.apply(undoing: true, io: io); XCTFail("refused") } catch { XCTAssertTrue(error is ReviewUndoError) }
+        XCTAssertEqual(io.writes, [])
+        // Both free: the file comes back and the entry is intent-to-add again.
+        io.index["n.txt"] = nil
+        let redo = try await entry.apply(undoing: true, io: io)
+        XCTAssertNotNil(io.files["n.txt"]); XCTAssertEqual(io.index["n.txt"]?.intentToAdd, true)
+        _ = redo
+    }
+
+    func testAnIntentToAddUndoThatCannotWriteTheEntryPutsTheFileBackInTheTrash() async throws {
+        let io = Fake()
+        let item = WorkspaceTrashedItem(path: "n.txt", trashPath: "/Trash/n.txt")
+        io.trashed[item.trashPath] = item
+        io.files["n.txt"] = nil
+        // The restored file is not in `files` with the hash the Trash move expects, so make the fake agree.
+        let entry = ReviewUndoEntry(name: "Discard File", changes: [.trashed(path: "n.txt", item: item, rawHash: "trashed-n.txt", entry: GitIndexEntry(mode: "100644", blob: "empty", intentToAdd: true))])
+        io.failIndexWrites = true
+        do { _ = try await entry.apply(undoing: true, io: io); XCTFail("refused") } catch { XCTAssertEqual(error as? GitStagingError, .busy) }
+        XCTAssertNil(io.files["n.txt"], "back in the Trash")
+        XCTAssertEqual(io.writes.last, "trash n.txt")
+    }
+
+    func testRedoOfATrashedFileMovesItAgainAndKeepsTheNewItem() async throws {
+        let io = Fake()
+        let item = WorkspaceTrashedItem(path: "u.txt", trashPath: "/Trash/u.txt")
+        io.files["u.txt"] = file("raw")
+        let entry = ReviewUndoEntry(name: "Discard File", changes: [.trashed(path: "u.txt", item: item, rawHash: "raw", entry: nil)])
+        let moved = try await entry.apply(undoing: false, io: io)
+        XCTAssertNil(io.files["u.txt"])
+        guard case .trashed(_, let newItem, _, _)? = moved.changes.first else { return XCTFail("a trashed change") }
+        XCTAssertNotEqual(newItem.trashPath, item.trashPath)
+    }
+
+    // MARK: Stacks and size
+
+    func testANewActionClearsRedoAndTheStackKeepsFiftyLevels() throws {
+        var stacks = ReviewUndoStacks()
+        let entry = ReviewUndoEntry(name: "Stage", changes: [])
+        for _ in 0..<60 { stacks.record(entry) }
+        XCTAssertEqual(stacks.undo.count, ReviewUndoLimits.levels)
+        let popped = stacks.popUndo()
+        stacks.pushRedo(try XCTUnwrap(popped))
+        XCTAssertEqual(stacks.redoName, "Stage")
+        stacks.record(entry)
+        XCTAssertNil(stacks.redoName)
+    }
+
+    func testAnEntryCountsBothStringsOfEveryFile() {
+        let entry = ReviewUndoEntry(name: "x", changes: [.worktree(path: "a", before: file("b", String(repeating: "x", count: 10)), after: file("a", String(repeating: "y", count: 7)))])
+        XCTAssertEqual(entry.keptBytes, 17)
+    }
+}
