@@ -28,7 +28,7 @@ final class DiffRowLabelsTests: XCTestCase {
 
     func testFileHunkAndLinesInUnifiedMode() {
         XCTAssertEqual(labels(), [
-            "File src/a.swift, modified, 2 added, 1 removed",
+            "File src/a.swift, expanded, modified, 2 added, 1 removed",
             "Hunk, old lines 5 to 7, new lines 5 to 8",
             "Line 5: keep",
             "Line 6 removed: old",
@@ -54,9 +54,9 @@ final class DiffRowLabelsTests: XCTestCase {
 
     func testFileLabelsSaySpecialStatesAndNotes() {
         let added = "diff --git a/n b/n\nnew file mode 100644\n--- /dev/null\n+++ b/n\n@@ -0,0 +1 @@\n+x\n"
-        XCTAssertEqual(labels(text: added)[0], "File n, added, 1 added, 0 removed")
+        XCTAssertEqual(labels(text: added)[0], "File n, expanded, added, 1 added, 0 removed")
         let renamed = "diff --git a/old b/new\nrename from old\nrename to new\n--- a/old\n+++ b/new\n@@ -1 +1 @@\n-a\n+b\n"
-        XCTAssertEqual(labels(text: renamed)[0], "File new, renamed from old, 1 added, 1 removed")
+        XCTAssertEqual(labels(text: renamed)[0], "File new, expanded, renamed from old, 1 added, 1 removed")
         let lossy = "diff --git a/a b/a\n\(ParsedDiff.notUTF8Mark)\n--- a/a\n+++ b/a\n@@ -1 +1 @@\n-a\n+b\n"
         XCTAssertTrue(labels(text: lossy)[0].hasSuffix(DiffFile.notUTF8Note))
     }
@@ -81,5 +81,13 @@ final class DiffRowLabelsTests: XCTestCase {
         let exact = String(repeating: "y", count: DiffRowLabels.textLimit)
         let fits = "diff --git a/a b/a\n--- a/a\n+++ b/a\n@@ -0,0 +1 @@\n+\(exact)\n"
         XCTAssertFalse(labels(text: fits)[2].hasSuffix("…"))
+    }
+
+    func testACollapsedFileSaysSoAndHiddenCharactersAreSpokenAsTheirEscapes() {
+        let (diff, items) = rows()
+        XCTAssertEqual(DiffRowLabels.label(for: items[0], in: diff, collapsed: [diff.files[0].key]),
+                       "File src/a.swift, collapsed, modified, 2 added, 1 removed")
+        let hidden = "diff --git a/a b/a\n--- a/a\n+++ b/a\n@@ -0,0 +1 @@\n+a\u{202E}b\u{AD}\t\u{1B}\n"
+        XCTAssertEqual(labels(text: hidden)[2], "Line 1 added: a\\u{202E}b\\u{AD}\t\u{241B}")
     }
 }

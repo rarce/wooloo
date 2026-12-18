@@ -6,9 +6,10 @@ enum DiffRowLabels {
     /// A line's text is cut here so a minified line does not become a minute of speech.
     static let textLimit = 200
 
-    static func label(for item: DiffRowItem, in diff: ParsedDiff) -> String {
+    /// `collapsed` names the files shown by their header alone, so the header says what pressing it does.
+    static func label(for item: DiffRowItem, in diff: ParsedDiff, collapsed: Set<DiffFileKey> = []) -> String {
         switch item.row {
-        case .file(let file): return fileLabel(file)
+        case .file(let file): return fileLabel(file, collapsed: collapsed.contains(file.key))
         case .hunk(let title): return hunkLabel(item, in: diff) ?? "Hunk, \(title)"
         case .gap(_, let count): return gapLabel(count: count)
         case .line(let line, _): return lineLabel(line)
@@ -20,8 +21,8 @@ enum DiffRowLabels {
         "Show \(count) unchanged \(count == 1 ? "line" : "lines")"
     }
 
-    static func fileLabel(_ file: DiffFile) -> String {
-        var parts = ["File \(file.path)"]
+    static func fileLabel(_ file: DiffFile, collapsed: Bool = false) -> String {
+        var parts = ["File \(file.path)", collapsed ? "collapsed" : "expanded"]
         if let status = file.status { parts.append(status.lowercasedFirst) } else { parts.append("modified") }
         parts.append("\(file.additions) added")
         parts.append("\(file.deletions) removed")
@@ -63,10 +64,20 @@ enum DiffRowLabels {
         }
     }
 
+    /// The line's text with hidden characters as the escapes the table draws (`\u{202E}`), so what is read is
+    /// what is seen; cut at `textLimit`.
     private static func spoken(_ text: String) -> String {
         if text.isEmpty { return "empty line" }
-        guard text.count > textLimit else { return text }
-        return String(text.prefix(textLimit)) + "…"
+        var result = text
+        if !DiffCellRule.isPrintableASCII(text) {
+            let units = Array(text.utf16)
+            result = DiffCellRule.cells(of: text).map { cell in
+                cell.kind == .escape || cell.kind == .symbol ? cell.display
+                    : String(decoding: units[cell.source], as: UTF16.self)
+            }.joined()
+        }
+        guard result.count > textLimit else { return result }
+        return String(result.prefix(textLimit)) + "…"
     }
 }
 

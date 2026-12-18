@@ -23,6 +23,9 @@ struct DiffTableHost: NSViewRepresentable {
     let mode: DiffDisplayMode
     let wraps: Bool
     var inputs = DiffRowInputs()
+    /// Bumped by an owner when the parts of `inputs` that cannot be compared (header formatting, decorations)
+    /// change, so the table refreshes; the rest of `inputs` is compared.
+    var inputsRevision = 0
     let controller: DiffTableController
     var sideProvider: DiffSideProvider? = nil
     var syntaxOverride: String? = nil
@@ -40,7 +43,7 @@ struct DiffTableHost: NSViewRepresentable {
     func makeNSView(context: Context) -> DiffTableView {
         let table = DiffTableView(frame: .zero)
         context.coordinator.table = table
-        controller.attach(table)
+        table.bind(controller)
         table.onReveal = { [weak coordinator = context.coordinator] gap in coordinator?.reveal(gap) }
         table.onToggleFile = { [weak coordinator = context.coordinator] key in coordinator?.toggle(key) }
         table.onVisibleFiles = { [weak coordinator = context.coordinator] keys in coordinator?.visibleFilesChanged(keys) }
@@ -63,7 +66,9 @@ struct DiffTableHost: NSViewRepresentable {
             coordinator.sections.reset()
             coordinator.visible = diff.files.count == 1 ? Set(diff.files.map(\.key)) : []
         }
-        coordinator.refresh()
+        // SwiftUI calls this on every pass of the owner, and the closures here are never equal: refresh only
+        // when something the rows or their drawing depend on has changed.
+        if coordinator.key() != coordinator.shown { coordinator.refresh() }
         coordinator.requestSides()
     }
 
@@ -80,9 +85,36 @@ struct DiffTableHost: NSViewRepresentable {
         var collapsed: Set<DiffFileKey> = []
         var sections = DiffFileSections()
         var visible: Set<DiffFileKey> = []
+        /// Bumped when a file's sides are merged into `diff`.
+        var diffRevision = 0
+        var shown: RefreshKey?
+
+        struct RefreshKey: Equatable {
+            var identity: Int?
+            var diffRevision: Int
+            var mode: DiffDisplayMode
+            var wraps: Bool
+            var options: DiffOptions
+            var inputsRevision: Int
+            var expansion: DiffExpansion
+            var collapsed: Set<DiffFileKey>
+            var theme: WoolooTheme?
+            var typography: WoolooTypography
+            var pathOverride: String?
+            var showsFileStatus: Bool
+        }
+
+        func key() -> RefreshKey? {
+            guard let host else { return nil }
+            return RefreshKey(identity: identity, diffRevision: diffRevision, mode: host.mode, wraps: host.wraps,
+                              options: host.inputs.options, inputsRevision: host.inputsRevision, expansion: expansion,
+                              collapsed: collapsed, theme: theme, typography: typography, pathOverride: host.pathOverride,
+                              showsFileStatus: host.showsFileStatus)
+        }
 
         func refresh() {
             guard let table, let host, let theme else { return }
+            shown = key()
             var rowInputs = host.inputs
             rowInputs.expansion = expansion
             rowInputs.collapsedFiles = collapsed
@@ -137,6 +169,7 @@ struct DiffTableHost: NSViewRepresentable {
                 // A file whose sides never matched its patch stays as it was, as before.
                 if self.diff.files.indices.contains(index), self.diff.files[index].key == key, merged.files.indices.contains(index) {
                     self.diff.files[index] = merged.files[index]
+                    diffRevision += 1
                 }
                 sections.finish(key)
                 host.onSidesLoaded(sides.detected)

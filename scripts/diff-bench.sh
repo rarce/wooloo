@@ -4,7 +4,7 @@
 # A final check on a Mac, not a gate. WOOLOO_BENCH_REPEAT sets repetitions (5). No private files are read.
 set -euo pipefail
 root=${0:A:h:h}
-derived=${WOOLOO_DERIVED_DATA:-$root/build/DerivedData}
+derived=${WOOLOO_DERIVED_DATA:-$root/build/DerivedData-diffbench}
 baseline=$root/docs/perf/diff-baseline.jsonl
 save_baseline=0
 while (( $# )); do
@@ -28,7 +28,8 @@ export TEST_RUNNER_WOOLOO_BENCH_DIFF=1 TEST_RUNNER_WOOLOO_BENCH_OUT=$results
 export TEST_RUNNER_WOOLOO_BENCH_REPEAT=${WOOLOO_BENCH_REPEAT:-5}
 echo "Diff engine benchmarks (Release) — log: $log"
 if ! xcodebuild test -disableAutomaticPackageResolution -skipPackageUpdates -project $root/wooloo.xcodeproj -scheme wooloo -configuration Release \
-        -destination 'platform=macOS,arch=arm64' -derivedDataPath $derived ONLY_ACTIVE_ARCH=YES \
+        -destination 'platform=macOS' -derivedDataPath $derived ONLY_ACTIVE_ARCH=YES \
+        WOOLOO_APP_BUNDLE_IDENTIFIER=dev.wooloo.diffbench \
         -only-testing:woolooTests/DiffEngineBenchmarks/testDiffEnginePerformance \
         CODE_SIGN_IDENTITY=- CODE_SIGN_STYLE=Manual DEVELOPMENT_TEAM= ENABLE_TESTABILITY=YES > $log 2>&1; then
     grep -E 'error:|failed' $log | head -20

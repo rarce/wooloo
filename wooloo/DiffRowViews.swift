@@ -289,14 +289,15 @@ final class DiffLineView: NSView {
         context.saveGState()
         context.setShouldSubpixelPositionFonts(true)
         context.setAllowsFontSubpixelPositioning(true)
+        let coverage = Self.spanCoverage(of: line)
         for row in 0..<layout.rowCount {
-            drawGlyphs(of: layout, row: row, line: line, originX: x, baselineY: top + CGFloat(row) * fonts.cellHeight + fonts.baseline,
+            drawGlyphs(of: layout, row: row, line: line, coverage: coverage, originX: x, baselineY: top + CGFloat(row) * fonts.cellHeight + fonts.baseline,
                        fonts: fonts, palette: palette, cellWidth: cellWidth, context: context)
         }
         context.restoreGState()
     }
 
-    private func drawGlyphs(of layout: DiffTextLayout, row: Int, line: DiffLine, originX: CGFloat, baselineY: CGFloat, fonts: DiffFonts,
+    private func drawGlyphs(of layout: DiffTextLayout, row: Int, line: DiffLine, coverage: [Int32], originX: CGFloat, baselineY: CGFloat, fonts: DiffFonts,
                             palette: DiffPalette, cellWidth: CGFloat, context: CGContext) {
         // Core Text draws upside down in a flipped view: flip once per row, then place glyphs at (dx, 0).
         context.saveGState()
@@ -310,7 +311,7 @@ final class DiffLineView: NSView {
             let x = CGFloat(column) * cellWidth
             switch cell.kind {
             case .text:
-                let style = style(of: cell, in: line, palette: palette, fonts: fonts)
+                let style = style(of: cell, in: line, coverage: coverage, palette: palette, fonts: fonts)
                 if cell.display.allSatisfy({ $0 == " " }) {
                     break  // A space or a tab draws nothing.
                 } else if cell.cells == 1, let glyph = DiffGlyphs.asciiGlyph(for: cell.display, in: style.font) {
@@ -342,9 +343,23 @@ final class DiffLineView: NSView {
         context.restoreGState()
     }
 
-    private func style(of cell: DiffCell, in line: DiffLine, palette: DiffPalette, fonts: DiffFonts) -> (font: NSFont, color: NSColor) {
-        guard let span = line.syntax.last(where: { $0.range.contains(cell.source.lowerBound) }) else { return (fonts.regular, palette.text) }
-        let capture = span.capture
+    /// For each UTF-16 offset of the line, the index of the last syntax span that covers it (-1 for none),
+    /// built once per line so each cell looks its span up instead of searching the spans.
+    private static func spanCoverage(of line: DiffLine) -> [Int32] {
+        guard !line.syntax.isEmpty else { return [] }
+        var coverage = [Int32](repeating: -1, count: line.text.utf16.count)
+        for (index, span) in line.syntax.enumerated() {
+            let range = span.range.clamped(to: 0..<coverage.count)
+            for offset in range { coverage[offset] = Int32(index) }
+        }
+        return coverage
+    }
+
+    private func style(of cell: DiffCell, in line: DiffLine, coverage: [Int32], palette: DiffPalette,
+                       fonts: DiffFonts) -> (font: NSFont, color: NSColor) {
+        let offset = cell.source.lowerBound
+        guard coverage.indices.contains(offset), coverage[offset] >= 0 else { return (fonts.regular, palette.text) }
+        let capture = line.syntax[Int(coverage[offset])].capture
         let strong = capture == .textTitle || capture == .textStrong || capture == .textStrongEmphasis
         let emphasized = capture == .textEmphasis || capture == .textStrongEmphasis
         return (fonts.face(strong: strong, emphasized: emphasized), palette.color(for: capture) ?? palette.text)
@@ -577,6 +592,8 @@ final class DiffTableRowView: NSTableRowView {
     var rowLabel = ""
     var isLineSelected = false
     var rowIdentity: DiffRowID?
+    /// What pressing the row does for assistive technology: a file's header collapses or expands it.
+    var onPress: (() -> Void)?
 
     override var isFlipped: Bool { true }
     override var isOpaque: Bool { false }
@@ -587,7 +604,9 @@ final class DiffTableRowView: NSTableRowView {
     override func accessibilityRole() -> NSAccessibility.Role? { .row }
     override func accessibilityLabel() -> String? { rowLabel }
     override func isAccessibilitySelected() -> Bool { isLineSelected }
+    override func accessibilityPerformPress() -> Bool {
+        guard let onPress else { return false }
+        onPress()
+        return true
+    }
 }
-
-/// The row element the accessibility tree sees; it is a row of the table in the accessibility sense.
-extension DiffTableRowView: NSAccessibilityRow {}

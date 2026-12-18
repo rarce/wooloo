@@ -110,6 +110,19 @@ final class DiffTableViewTests: XCTestCase {
         XCTAssertEqual(table.rowCount, 1 + 3, "The header of a, then b's header, hunk and line")
     }
 
+    func testApplyingTheSameRowsAgainKeepsTheHeightsAndReloadsNothing() throws {
+        let first = try content(patch(varied(60)))
+        let table = makeTable(first)
+        let heights = table.heightList
+        let reloads = table.reloadCount
+        table.apply(try content(patch(varied(60))))
+        XCTAssertEqual(table.reloadCount, reloads, "The same rows are not reloaded")
+        XCTAssertEqual(table.heightList, heights)
+        XCTAssertFalse(table.passPending)
+        table.apply(try content(patch(varied(61))))
+        XCTAssertEqual(table.reloadCount, reloads + 1, "New rows are")
+    }
+
     // MARK: Selection and copy
 
     private func copying(_ table: DiffTableView) -> () -> String? {
@@ -134,6 +147,16 @@ final class DiffTableViewTests: XCTestCase {
         XCTAssertEqual(copied(), "a\nb\nc")
         table.mouseDown(at: point(of: 0, in: table), extending: false)
         XCTAssertTrue(table.selection.isEmpty, "A click on a header clears the selection")
+    }
+
+    func testAShiftClickInAnotherFileChangesNothing() throws {
+        let text = patch(["a", "b"], path: "a.txt") + patch(["c", "d"], path: "b.txt")
+        let table = try makeTable(content(text, mode: .unified, wraps: false))
+        // Rows: header a, hunk, a, b, header b, hunk, c, d.
+        table.mouseDown(at: point(of: 2, in: table), extending: false)
+        let before = table.selection
+        table.mouseDown(at: point(of: 7, in: table), extending: true)
+        XCTAssertEqual(table.selection, before, "The selection stays in its file and is not replaced")
     }
 
     func testRightClickOutsideTheSelectionSelectsThatLineFirst() throws {

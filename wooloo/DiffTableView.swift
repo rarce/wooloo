@@ -74,8 +74,6 @@ private final class WeakTable: @unchecked Sendable {
 final class DiffTableController {
     fileprivate weak var table: DiffTableView?
 
-    func attach(_ table: DiffTableView) { self.table = table }
-
     var selection: DiffSelection { table?.selection ?? DiffSelection() }
     var rowCount: Int { table?.rowCount ?? 0 }
 
@@ -96,6 +94,11 @@ final class DiffTableController {
     func rowFrame(of id: DiffRowID) -> CGRect? { table?.rowFrame(of: id) }
     var topRowAnchor: DiffTopRowAnchor? { table?.captureAnchor() }
     func restore(_ anchor: DiffTopRowAnchor) { table?.restore(anchor) }
+}
+
+extension DiffTableView {
+    /// Hands the controller this table. It lives here so the controller's own API says nothing about AppKit.
+    func bind(_ controller: DiffTableController) { controller.table = self }
 }
 
 // MARK: - The table
@@ -131,6 +134,7 @@ final class DiffTableView: NSScrollView, NSTableViewDataSource, NSTableViewDeleg
     private(set) var passPending = false
     private var pendingAnchor: DiffTopRowAnchor?
     private var isRestoring = false
+    private var isChangingHeights = false
 
     var rowCount: Int { items.count }
 
@@ -185,7 +189,19 @@ final class DiffTableView: NSScrollView, NSTableViewDataSource, NSTableViewDeleg
         if previous == nil || previous?.typography != content.typography {
             fonts = DiffFonts(content.typography.codeFont)
         }
+        // Only the theme, palette or colours changed: the same rows with the same text keep their heights and
+        // the table reloads just the rows on screen.
+        let reusable = previous.map { Self.sameLayout(old: items, new: content.items, previous: $0, content: content) } ?? false
         self.content = content
+        if reusable {
+            items = content.items
+            lineIndex = DiffLineIndex(content.diff)
+            if let previous { selection = selection.remapped(from: previous.diff, to: content.diff) }
+            selectionBookkeeping()
+            reloadVisibleRows()
+            reportVisibleFiles()
+            return
+        }
         metrics = DiffRowMetrics(fonts: fonts, typography: content.typography, wraps: content.wraps)
         items = content.items
         heights = DiffRowHeights(rows: items, mode: content.mode)
@@ -221,10 +237,61 @@ final class DiffTableView: NSScrollView, NSTableViewDataSource, NSTableViewDeleg
             case .line, .pair: estimate
             }
         }
+        reloadCount += 1
+        isChangingHeights = true
         table.reloadData()
         applyColumnWidth()
+        isChangingHeights = false
         relayoutHeights()
         reportVisibleFiles()
+    }
+
+    /// How many times the table reloaded every row, which a refresh with the same rows must not do.
+    private(set) var reloadCount = 0
+
+    private static func sameLayout(old: [DiffRowItem], new: [DiffRowItem], previous: DiffTableContent, content: DiffTableContent) -> Bool {
+        guard previous.mode == content.mode, previous.wraps == content.wraps, previous.typography == content.typography,
+              old.count == new.count else { return false }
+        for (a, b) in zip(old, new) {
+            guard a.id == b.id else { return false }
+            switch (a.row, b.row) {
+            case (.file, .file), (.hunk, .hunk): continue
+            case (.gap(_, let x), .gap(_, let y)): if x != y { return false }
+            case (.line(let x, let d), .line(let y, let e)):
+                if x.text != y.text || x.missingNewline != y.missingNewline || d != e { return false }
+            case (.pair(let xo, let xn, let d), .pair(let yo, let yn, let e)):
+                if xo?.text != yo?.text || xn?.text != yn?.text || xo?.missingNewline != yo?.missingNewline
+                    || xn?.missingNewline != yn?.missingNewline || d != e { return false }
+            default: return false
+            }
+        }
+        return true
+    }
+
+    private func reloadVisibleRows() {
+        let visible = table.rows(in: contentView.bounds)
+        guard visible.length > 0 else { return }
+        let rows = IndexSet(integersIn: visible.location..<min(items.count, visible.location + visible.length))
+        table.reloadData(forRowIndexes: rows, columnIndexes: IndexSet(integer: 0))
+        for row in rows {
+            if let rowView = table.rowView(atRow: row, makeIfNecessary: false) as? DiffTableRowView { configure(rowView, row: row) }
+        }
+    }
+
+    private func configure(_ rowView: DiffTableRowView, row: Int) {
+        let item = items[row]
+        rowView.rowIdentity = item.id
+        if let diff = content?.diff {
+            rowView.rowLabel = DiffRowLabels.label(for: item, in: diff, collapsed: content?.collapsedFiles ?? [])
+        }
+        let state = rowSelection(item)
+        rowView.isLineSelected = state.old || state.new
+        if case .file(let file) = item.row {
+            let key = file.key
+            rowView.onPress = { [weak self] in self?.onToggleFile(key) }
+        } else {
+            rowView.onPress = nil
+        }
     }
 
     // MARK: Width and heights
@@ -277,7 +344,9 @@ final class DiffTableView: NSScrollView, NSTableViewDataSource, NSTableViewDeleg
         notifyHeightsChanged()
         restoreAnchor()
         guard metrics.wraps else {
-            // Unwrapped rows are one line each: nothing is left to compute.
+            // Unwrapped rows are one line each: nothing is left to compute, and a pass started while wrapping
+            // is stale.
+            passPending = false
             finishAnchor()
             return
         }
@@ -315,6 +384,8 @@ final class DiffTableView: NSScrollView, NSTableViewDataSource, NSTableViewDeleg
     }
 
     private func notifyHeightsChanged() {
+        isChangingHeights = true
+        defer { isChangingHeights = false }
         NSAnimationContext.beginGrouping()
         NSAnimationContext.current.duration = 0
         NSAnimationContext.current.allowsImplicitAnimation = false
@@ -378,6 +449,8 @@ final class DiffTableView: NSScrollView, NSTableViewDataSource, NSTableViewDeleg
 
     @objc private func clipBoundsChanged(_ notification: Notification) {
         guard !isRestoring else { return }
+        // A change that is neither ours nor a height change is the user's scroll (a scroller drag, the keys).
+        if !isChangingHeights { userDidScroll() }
         reportVisibleFiles()
     }
 
@@ -471,7 +544,10 @@ final class DiffTableView: NSScrollView, NSTableViewDataSource, NSTableViewDeleg
         let moved = selection.move(by: offset, extending: extending, in: lineIndex)
         guard moved else { return false }
         selectionChanged()
-        if let head = selection.head, let row = lineRow[head] { table.scrollRowToVisible(row) }
+        if let head = selection.head, let row = lineRow[head] {
+            table.scrollRowToVisible(row)
+            userDidScroll()
+        }
         return true
     }
 
@@ -502,12 +578,13 @@ final class DiffTableView: NSScrollView, NSTableViewDataSource, NSTableViewDeleg
             clearSelection()
             return
         }
-        if extending, !selection.isEmpty, selection.extend(to: line) {
-            selectionChanged()
-        } else {
-            selection.click(line)
-            selectionChanged()
+        if extending, !selection.isEmpty {
+            // A shift-click in another file does nothing: a selection stays in one file.
+            if selection.extend(to: line) { selectionChanged() }
+            return
         }
+        selection.click(line)
+        selectionChanged()
     }
 
     func mouseDragged(to point: CGPoint) {
@@ -624,6 +701,8 @@ final class DiffTableView: NSScrollView, NSTableViewDataSource, NSTableViewDeleg
 
     func numberOfRows(in tableView: NSTableView) -> Int { items.count }
 
+    func tableView(_ tableView: NSTableView, shouldSelectRow row: Int) -> Bool { false }
+
     func tableView(_ tableView: NSTableView, heightOfRow row: Int) -> CGFloat {
         row < heightList.count ? CGFloat(heightList[row]) : 20
     }
@@ -635,11 +714,7 @@ final class DiffTableView: NSScrollView, NSTableViewDataSource, NSTableViewDeleg
             view.identifier = identifier
             return view
         }()
-        let item = items[row]
-        rowView.rowIdentity = item.id
-        if let diff = content?.diff { rowView.rowLabel = DiffRowLabels.label(for: item, in: diff) }
-        let state = rowSelection(item)
-        rowView.isLineSelected = state.old || state.new
+        configure(rowView, row: row)
         return rowView
     }
 
@@ -719,6 +794,17 @@ final class DiffNSTable: NSTableView {
     }
 
     @objc func copy(_ sender: Any?) { owner?.performCopy(.lines) }
+
+    override func selectAll(_ sender: Any?) { owner?.selectAllInFile() }
+
+    /// The Edit menu's Copy and Select All act on the line selection.
+    @objc func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
+        switch menuItem.action {
+        case #selector(copy(_:)): owner?.availability(of: .lines).isAvailable ?? false
+        case #selector(selectAll(_:)): true
+        default: false
+        }
+    }
 
     // The selected rows follow the line selection and can be set by assistive technology. These two
     // overrides are the part to check first if the accessibility types differ on a newer SDK.

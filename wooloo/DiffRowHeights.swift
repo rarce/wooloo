@@ -287,10 +287,10 @@ struct DiffRowHeights: Sendable {
         case .pair(let old, let new, let digits):
             guard metrics.wraps else { return metrics.lineHeight(rows: 1) }
             let columns = metrics.sideColumns(width: width, digits: digits)
-            let oldRows = old.map { rowsOfLine($0, columns: columns) } ?? 1
-            let newRows = new.map { rowsOfLine($0, columns: columns) } ?? 1
             if columnsUsed[index] != Int32(columns) {
                 columnsUsed[index] = Int32(columns)
+                let oldRows = old.map { rowsOfLine($0, columns: columns) } ?? 1
+                let newRows = new.map { rowsOfLine($0, columns: columns) } ?? 1
                 counts[index] = Int32(max(oldRows, newRows))
             }
             return metrics.lineHeight(rows: Int(counts[index]))

@@ -72,12 +72,12 @@ extension ParsedDiff {
                 : (document?.syntax(lines: removed) ?? [])
         }
         for hunk in files[index].hunks.indices {
-            for index in files[index].hunks[hunk].lines.indices {
-                let line = files[index].hunks[hunk].lines[index]
+            for ordinal in files[index].hunks[hunk].lines.indices {
+                let line = files[index].hunks[hunk].lines[ordinal]
                 if line.kind == .removed, let number = line.oldNumber, number <= oldSyntax.count {
-                    files[index].hunks[hunk].lines[index].syntax = oldSyntax[number - 1]
+                    files[index].hunks[hunk].lines[ordinal].syntax = oldSyntax[number - 1]
                 } else if line.kind != .removed, let number = line.newNumber, number <= newSyntax.count {
-                    files[index].hunks[hunk].lines[index].syntax = newSyntax[number - 1]
+                    files[index].hunks[hunk].lines[ordinal].syntax = newSyntax[number - 1]
                 }
             }
         }
