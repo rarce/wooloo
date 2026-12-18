@@ -38,7 +38,8 @@ if ! xcodebuild test -disableAutomaticPackageResolution -skipPackageUpdates -pro
 fi
 python3 - "$results" <<'PY'
 import json, sys
-budgets = {"model": 30, "first-paint": 100, "scroll-worst-frame": 16, "resize": 50}
+budgets = {"model": 30, "first-paint": 100, "scroll-worst-frame": 16, "resize": 50,
+           "split-unwrapped-first-paint": 100, "split-unwrapped-hscroll-worst-frame": 16}
 for line in open(sys.argv[1]):
     record = json.loads(line)
     name = record.get("name")

@@ -38,6 +38,39 @@ final class DiffEngineBenchmarks: XCTestCase {
         return Data(text.utf8)
     }
 
+    /// An unwrapped Split (issue #395): the gutters and the separator are drawn at the visible rect, so a sideways scroll
+    /// redraws every visible row. A 10,000-cell line sets the scroll range; the budgets are the wrapped table's.
+    private func unwrappedSplit(data: Data, theme: WoolooTheme, typography: WoolooTypography,
+                                record: (String, Double) -> Void) throws {
+        let long = String(repeating: "x", count: 10_000)
+        let extra = "diff --git a/long.txt b/long.txt\nnew file mode 100644\n--- /dev/null\n+++ b/long.txt\n@@ -0,0 +1,1 @@\n+\(long)\n"
+        let diff = ParsedDiff(data + Data(extra.utf8))
+        let items = DiffRows.build(diff, mode: .split)
+        let table = DiffTableView(frame: NSRect(x: 0, y: 0, width: 1200, height: 800))
+        let window = NSWindow(contentRect: table.frame, styleMask: .borderless, backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = table
+        defer { window.close() }
+        var start = DispatchTime.now().uptimeNanoseconds
+        table.apply(DiffTableContent(diff: diff, items: items, mode: .split, wraps: false, typography: typography,
+                                     palette: DiffPalette(theme: theme)))
+        table.layoutSubtreeIfNeeded()
+        table.displayIfNeeded()
+        record("split-unwrapped-first-paint", Double(DispatchTime.now().uptimeNanoseconds - start) / 1_000_000)
+        table.waitForPass(timeout: 30)
+        XCTAssertGreaterThan(table.splitRange, 0)
+        var worst = 0.0
+        for step in 0..<120 {
+            let target = CGFloat(step) / 119 * CGFloat(table.splitRange)
+            start = DispatchTime.now().uptimeNanoseconds
+            table.contentView.scroll(to: NSPoint(x: target, y: table.contentView.bounds.minY))
+            table.reflectScrolledClipView(table.contentView)
+            table.displayIfNeeded()
+            worst = max(worst, Double(DispatchTime.now().uptimeNanoseconds - start) / 1_000_000)
+        }
+        record("split-unwrapped-hscroll-worst-frame", worst)
+    }
+
     func testDiffEnginePerformance() throws {
         let environment = ProcessInfo.processInfo.environment
         guard environment["WOOLOO_BENCH_DIFF"] == "1" else { throw XCTSkip("Run scripts/diff-bench.sh") }
@@ -101,6 +134,9 @@ final class DiffEngineBenchmarks: XCTestCase {
             XCTAssertEqual(table.rowCount, items.count)
             XCTAssertEqual(Double(table.table.frame.height), table.heightList.reduce(0, +), accuracy: 1)
             window.close()
+            try unwrappedSplit(data: data, theme: theme, typography: typography, record: { name, value in
+                samples[name, default: []].append(value)
+            })
         }
         for (name, values) in samples.sorted(by: { $0.key < $1.key }) {
             let sorted = values.sorted()

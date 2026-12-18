@@ -67,6 +67,7 @@ extension ReviewSession {
         guard let requests = requests(for: target, action: action) else { return }
         let name = Self.entryName(action, target)
         actionMessage = nil
+        pendingAnnouncement = ReviewAnnouncement.success(action, target: target, in: diff)
         isActing = true
         Task {
             await run(action, name: name, requests: requests, total: requests.count)
@@ -80,6 +81,7 @@ extension ReviewSession {
         guard !files.isEmpty else { actionMessage = "No viewed files to stage"; return }
         let requests = files.map { ReviewActionFileRequest(path: $0.path, originalPath: $0.originalPath, isUntracked: $0.isUntracked, selection: nil) }
         actionMessage = nil
+        pendingAnnouncement = "Staged \(requests.count) viewed \(requests.count == 1 ? "file" : "files"); ⌘Z to undo"
         isActing = true
         Task { await run(.stage, name: "Stage All Viewed", requests: requests, total: requests.count) }
     }
@@ -121,6 +123,7 @@ extension ReviewSession {
                 discardPrompt = ReviewDiscardPrompt(plan: plan) { [weak self] in
                     guard let self, !self.isActing else { return }
                     self.isActing = true
+                    self.beginPendingNext()
                     Task { await self.write(action, name: name, requests: requests, plans: plans, total: total) }
                 }
                 return
@@ -132,6 +135,7 @@ extension ReviewSession {
     private func write(_ action: DiffAction, name: String, requests: [ReviewActionFileRequest], plans: [String: ReviewPlanRead],
                        total: Int) async {
         let location = location
+        beginPendingNext()
         let outcome = (try? await WorkspaceFiles.blocking(at: location, priority: .userInitiated) {
             ReviewActionRunner.run(action, name: name, files: requests, plans: plans, at: location)
         }) ?? ReviewActionOutcome()
@@ -149,6 +153,12 @@ extension ReviewSession {
 
     private func finish(message: String?, touched: [String] = [], replaced: [String: Data] = [:]) {
         if let message { actionMessage = message }
+        pendingNextCandidate = nil
+        // Nothing was written: there is nothing to go on from.
+        if touched.isEmpty { pendingNext = nil }
+        // A key says nothing by itself: tell VoiceOver what it did, or why it did not.
+        if let spoken = message ?? (touched.isEmpty ? nil : pendingAnnouncement), !spoken.isEmpty { announce(spoken) }
+        pendingAnnouncement = nil
         if !touched.isEmpty { didChangeFiles(touched.map { ReviewChangedFile(path: $0, replaced: replaced[$0]) }) }
         // Busy until the read of what the action changed has landed: the hunks on screen are the old ones until then,
         // and a file's own refresh is not "stale" (that is for changes someone else made).
@@ -205,6 +215,7 @@ extension ReviewSession {
             do {
                 let applied = try await entry.apply(undoing: undoing, io: io)
                 self?.didChangeFiles(applied.changedFiles(undoing: undoing))
+                self?.announce("\(undoing ? "Undid" : "Redid") \(entry.name.lowercased())")
                 return applied
             } catch let partial as ReviewUndoPartial {
                 self?.didChangeFiles(partial.applied.changedFiles(undoing: partial.undoing))

@@ -1845,7 +1845,10 @@ final class WorkspaceFilesRemoteTests: XCTestCase {
         XCTAssertThrowsError(try results[1].get()) {
             XCTAssertTrue($0.localizedDescription.contains("not a git command"), $0.localizedDescription)
         }
-        XCTAssertThrowsError(try results[2].get()) { XCTAssertEqual($0.localizedDescription, "Output is too large") }
+        XCTAssertThrowsError(try results[2].get()) {
+            XCTAssertEqual($0.localizedDescription, "Output is too large")
+            XCTAssertEqual($0 as? WorkspaceFileError, .outputTooLarge)
+        }
         XCTAssertEqual(String(decoding: try results[3].get(), as: UTF8.self).trimmingCharacters(in: .newlines),
                        sandbox.path("repo"))
 

@@ -144,7 +144,7 @@ private struct WoolooCommands: Commands {
         }
 
         // Every command of the review surface is listed from the start and stays unavailable until a review
-        // view is shown and says it applies; no command has a key yet.
+        // view is shown and says it applies; the keyed ones only while its diff table has the keyboard.
         CommandMenu("Review") {
             ForEach(ReviewCommand.Group.allCases, id: \.self) { group in
                 if group != .opening { Divider() }

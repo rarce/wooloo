@@ -125,3 +125,32 @@ extension DiffExpansion {
         return result
     }
 }
+
+/// What Expand Context and Collapse Context do around the selected hunk (design 6 of #394). Foundation-only, so the
+/// commands are tested without a table.
+extension DiffExpansion {
+    /// The gap after `hunk`, when it has lines still hidden: the one before the next hunk, or the file's last.
+    func gapAfter(_ hunk: DiffHunkID, in diff: ParsedDiff) -> (gap: DiffGapInfo, file: DiffFile)? {
+        guard let file = diff.files.first(where: { $0.key == hunk.file }),
+              let index = file.hunks.firstIndex(where: { $0.id == hunk }) else { return nil }
+        let before = index + 1 < file.hunks.count ? file.hunks[index + 1].id : nil
+        guard let gap = Self.gaps(of: file).first(where: { $0.key.before == before }), hidden(in: gap) > 0 else { return nil }
+        return (gap, file)
+    }
+
+    /// Reveals one more step below `hunk`; false when nothing is hidden there.
+    mutating func expandAfter(_ hunk: DiffHunkID, in diff: ParsedDiff) -> Bool {
+        guard let (gap, _) = gapAfter(hunk, in: diff) else { return false }
+        expand(gap.key, .down, size: gap.size)
+        return true
+    }
+
+    func hasReveals(in file: DiffFileKey) -> Bool { revealed.keys.contains { $0.file == file } }
+
+    /// Folds every reveal of the file; false when it had none.
+    mutating func collapseReveals(in file: DiffFileKey) -> Bool {
+        guard hasReveals(in: file) else { return false }
+        collapse(file: file)
+        return true
+    }
+}

@@ -12,7 +12,7 @@ struct DiffTableContent {
     var diff: ParsedDiff
     var items: [DiffRowItem]
     var mode: DiffDisplayMode
-    /// Whether long lines wrap (split: yes, unified: no, as before) or scroll sideways.
+    /// Whether long lines wrap or scroll sideways: one option for both modes (issue #395).
     var wraps: Bool
     var typography: WoolooTypography
     var palette: DiffPalette
@@ -82,6 +82,8 @@ final class DiffTableController {
     func selectAll() { table?.selectAllInFile() }
     func clearSelection() { table?.clearSelection() }
     func select(_ id: DiffLineID) { table?.select(id) }
+    /// Selects the line and scrolls to it (a find match).
+    func reveal(_ id: DiffLineID) { table?.reveal(id) }
     func availability(of kind: DiffCopyKind) -> DiffCopyAvailability {
         table?.availability(of: kind) ?? .unavailable(reason: DiffCopy.nothingSelectedReason)
     }
@@ -94,13 +96,63 @@ final class DiffTableController {
     func rowFrame(of id: DiffRowID) -> CGRect? { table?.rowFrame(of: id) }
     /// Gives the keyboard back to the table, after a button acted.
     func focus() { table?.focusTable() }
+
+    // The review's keyboard (#394).
+
+    /// The diff table is the first responder of its key window. Reported to `onKeyboardChange`.
+    private(set) var hasKeyboard = false
+    var onKeyboardChange: (Bool) -> Void = { _ in }
+    /// The table took a new diff (its rows and line index are the new ones).
+    var onContentChanged: () -> Void = {}
+    /// The lines of the selection, in patch order.
+    var selectedLines: [DiffLineID] { table?.selectedLines ?? [] }
+    /// The selection changed: `byPerson` is false for the review's own selection of a change (`select(hunk:)`).
+    var onSelectionChanged: (_ byPerson: Bool) -> Void = { _ in }
+    /// Return in the table: the file and line of the selection's head.
+    var onOpenAtLine: (DiffFileKey, Int) -> Void = { _, _ in }
+    @discardableResult
+    func openAtSelection() -> Bool { table?.openAtSelection() ?? false }
+    /// A key of stage, unstage or discard reached the table because its menu item was off: the review says why.
+    var onActionKey: ((DiffAction) -> Void)?
+    /// Set by the host, which owns the expansion state.
+    var expansion: DiffExpansionControl?
+
+    fileprivate func setKeyboard(_ has: Bool) {
+        guard has != hasKeyboard else { return }
+        hasKeyboard = has
+        onKeyboardChange(has)
+    }
+
+    /// Selects the changed lines of the next or previous hunk, across files. False at the ends.
+    @discardableResult
+    func selectChange(forward: Bool) -> Bool { table?.selectChange(forward: forward) ?? false }
+    /// Selects the first change of the next or previous file.
+    @discardableResult
+    func selectFile(forward: Bool) -> Bool { table?.selectFile(forward: forward) ?? false }
+    /// Selects the changed lines of a hunk and scrolls its header to the top; `byPerson` false for the review's own.
+    @discardableResult
+    func select(hunk: DiffHunkID, byPerson: Bool = true) -> Bool { table?.select(hunk: hunk, byPerson: byPerson) ?? false }
+    func selectFileHeader(_ key: DiffFileKey) { table?.scroll(to: DiffRowID(file: key, kind: .fileHeader, hunk: nil), align: .top) }
+    /// The hunk of the selection's head, if any.
+    var selectedHunk: DiffHunkID? { selection.head?.hunk }
+    var canExpandContext: Bool { selectedHunk.map { expansion?.canExpandAfter($0) ?? false } ?? false }
+    var canCollapseContext: Bool { selection.head.map { expansion?.canCollapse($0.file) ?? false } ?? false }
+    /// One step below the selected hunk.
+    @discardableResult
+    func expandContext() -> Bool { selectedHunk.map { expansion?.expandAfter($0) ?? false } ?? false }
+    /// Folds every reveal of the selected file.
+    @discardableResult
+    func collapseContext() -> Bool { selection.head.map { expansion?.collapse($0.file) ?? false } ?? false }
     var topRowAnchor: DiffTopRowAnchor? { table?.captureAnchor() }
     func restore(_ anchor: DiffTopRowAnchor) { table?.restore(anchor) }
 }
 
 extension DiffTableView {
     /// Hands the controller this table. It lives here so the controller's own API says nothing about AppKit.
-    func bind(_ controller: DiffTableController) { controller.table = self }
+    func bind(_ controller: DiffTableController) {
+        controller.table = self
+        boundController = controller
+    }
 }
 
 // MARK: - The table
@@ -122,7 +174,38 @@ final class DiffTableView: NSScrollView, NSTableViewDataSource, NSTableViewDeleg
     /// The review is the focused document of its window. Only then does the table use `reviewUndoManager`, so a
     /// review that is on screen but not focused leaves undo to the notebook or editor that is.
     var undoIsFocused = false
+    fileprivate weak var boundController: DiffTableController?
+    private var keyObservers: [NSObjectProtocol] = []
+    /// True while the review itself selects (a change reached by a command), as opposed to the person.
+    private var selectsProgrammatically = false
     var effects = DiffTableEffects()
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        keyObservers.forEach { NotificationCenter.default.removeObserver($0) }
+        keyObservers = []
+        if let window {
+            // The keyboard is the table's only while its window is the key window: a window that resigns key
+            // leaves a first responder that no key reaches.
+            for name in [NSWindow.didBecomeKeyNotification, NSWindow.didResignKeyNotification] {
+                keyObservers.append(NotificationCenter.default.addObserver(forName: name, object: window, queue: nil) { [weak self] _ in
+                    MainActor.assumeIsolated { self?.reportKeyboard() }
+                })
+            }
+        }
+        reportKeyboard()
+    }
+
+    override func removeFromSuperview() {
+        super.removeFromSuperview()
+        boundController?.setKeyboard(false)
+    }
+
+    /// Tells the controller whether the table has the keyboard now.
+    fileprivate func reportKeyboard(resigning: Bool = false) {
+        let has = !resigning && window?.isKeyWindow == true && window?.firstResponder === table
+        boundController?.setKeyboard(has)
+    }
 
     func focusTable() { window?.makeFirstResponder(table) }
     /// Runs a pass over all the rows' heights off the main thread. Tests replace it to hold a pass back.
@@ -140,6 +223,13 @@ final class DiffTableView: NSScrollView, NSTableViewDataSource, NSTableViewDeleg
     private var lineIndex = DiffLineIndex(ParsedDiff(""))
     private var maxDigits = 3
     private var widestCells = 0
+    /// How far an unwrapped Split scrolls sideways; 0 in every other layout (design 1).
+    private(set) var splitRange = 0.0
+    /// The table's own width, which decides the effective display mode (design 2). It is the scroll view's frame:
+    /// no scroller and no content changes it. The owner may answer by changing the rows, so it is called after the
+    /// layout pass that measured it, never inside it.
+    var onWidth: (Double) -> Void = { _ in }
+    private var lastReportedWidth: CGFloat = -1
     private(set) var selection = DiffSelection()
     private var selectedSet: Set<DiffLineID> = []
     private var lastWidth: CGFloat = 0
@@ -214,6 +304,7 @@ final class DiffTableView: NSScrollView, NSTableViewDataSource, NSTableViewDeleg
             selectionBookkeeping()
             reloadVisibleRows()
             reportVisibleFiles()
+            boundController?.onContentChanged()
             return
         }
         // The row at the top is put back after the new rows are laid out; the reusable path above moves nothing.
@@ -244,6 +335,7 @@ final class DiffTableView: NSScrollView, NSTableViewDataSource, NSTableViewDeleg
         lineIndex = DiffLineIndex(content.diff)
         if let previous { selection = selection.remapped(from: previous.diff, to: content.diff) }
         selectionBookkeeping()
+        defer { boundController?.onContentChanged() }
         let estimate = metrics?.lineHeight(rows: 1) ?? 17
         heightList = items.map { item in
             switch item.row {
@@ -324,15 +416,35 @@ final class DiffTableView: NSScrollView, NSTableViewDataSource, NSTableViewDeleg
             }
         }
         if !items.isEmpty { reportVisibleFiles() }
+        if frame.width != lastReportedWidth {
+            lastReportedWidth = frame.width
+            let measured = Double(frame.width)
+            Task { @MainActor [weak self] in self?.onWidth(measured) }
+        }
     }
 
     private func applyColumnWidth() {
         guard let metrics, let column = table.tableColumns.first else { return }
         let viewport = contentView.bounds.width
         var width = viewport
-        if let content, !content.wraps, content.mode == .unified {
-            let text = metrics.unifiedTextX(digits: maxDigits) + Double(widestCells) * metrics.cellWidth + DiffRowMetrics.trailingPadding
-            width = max(viewport, CGFloat(text))
+        var range = 0.0
+        if let content, !content.wraps {
+            if content.mode == .unified {
+                let text = metrics.unifiedTextX(digits: maxDigits) + Double(widestCells) * metrics.cellWidth + DiffRowMetrics.trailingPadding
+                width = max(viewport, CGFloat(text))
+            } else {
+                // Split: the separator stays in the middle of the viewport and the sides share one offset, so the
+                // column is only as much wider as the widest line overflows one side.
+                range = DiffSplitLayout.scrollRange(widestCells: widestCells, maxDigits: maxDigits, viewport: Double(viewport), metrics: metrics)
+                width = viewport + CGFloat(range)
+            }
+        }
+        // The clip view blits on scroll, which would drag the gutters and the separator along until the rows
+        // redraw: an unwrapped Split redraws instead (design 1).
+        contentView.copiesOnScroll = range == 0
+        if range != splitRange {
+            splitRange = range
+            reloadVisibleRows()
         }
         if column.width != width {
             column.width = width
@@ -435,9 +547,21 @@ final class DiffTableView: NSScrollView, NSTableViewDataSource, NSTableViewDeleg
         return DiffTopRowAnchor(id: items[row].id, offset: top - table.rect(ofRow: row).minY, index: row)
     }
 
+    /// The row an anchor's row is now: the same row, or, after a change of mode (a line row and a split pair
+    /// have different ids), the row that holds the same line.
+    private func rowHolding(_ id: DiffRowID) -> Int? {
+        if let row = rowIndex[id] { return row }
+        switch id.kind {
+        case .line(let line): return lineRow[line]
+        case .pair(let old, let new): return new.flatMap { lineRow[$0] } ?? old.flatMap { lineRow[$0] }
+        default: return nil
+        }
+    }
+
     func restore(_ anchor: DiffTopRowAnchor) {
         guard !items.isEmpty else { return }
-        let row = rowIndex[anchor.id] ?? min(anchor.index, items.count - 1)
+        let found = rowHolding(anchor.id)
+        let row = found ?? min(anchor.index, items.count - 1)
         let offset = rowIndex[anchor.id] == nil ? 0 : anchor.offset
         scrollToY(table.rect(ofRow: row).minY + offset)
     }
@@ -471,6 +595,13 @@ final class DiffTableView: NSScrollView, NSTableViewDataSource, NSTableViewDeleg
         let origin = contentView.bounds.origin
         defer { lastClipOrigin = origin }
         if !isChangingHeights, origin != lastClipOrigin { userDidScroll() }
+        if origin.x != lastClipOrigin.x, content?.mode == .split, content?.wraps == false {
+            // The halves follow the visible rect: every visible row draws its whole self again.
+            table.enumerateAvailableRowViews { rowView, _ in
+                for case let line as DiffLineView in rowView.subviews { line.needsDisplay = true }
+                rowView.needsDisplay = true
+            }
+        }
         reportVisibleFiles()
     }
 
@@ -499,6 +630,54 @@ final class DiffTableView: NSScrollView, NSTableViewDataSource, NSTableViewDeleg
         userDidScroll()
     }
 
+    // MARK: Changes and files by keyboard (#394)
+
+    var selectedLines: [DiffLineID] { selection.selectedLines(in: lineIndex) }
+
+    /// The hunk to go on from when nothing is selected: the last hunk header at or above the top row going
+    /// forward, the first at or below it going back, so the first press lands on the next one the way `jump` did.
+    private func originHunk(forward: Bool) -> DiffHunkID? {
+        let top = captureAnchor()?.index ?? 0
+        let headers = items.indices.filter { items[$0].id.kind == .hunkHeader }
+        let row = forward ? headers.last(where: { $0 <= top }) : headers.first(where: { $0 >= top })
+        return row.flatMap { items[$0].id.hunk }
+    }
+
+    @discardableResult
+    func selectChange(forward: Bool) -> Bool {
+        guard let diff = content?.diff else { return false }
+        let origin = selection.head?.hunk ?? originHunk(forward: forward)
+        guard let target = DiffNavigation.change(from: origin, forward: forward, in: diff) else { return false }
+        return select(hunk: target, byPerson: true)
+    }
+
+    @discardableResult
+    func selectFile(forward: Bool) -> Bool {
+        guard let diff = content?.diff else { return false }
+        let origin = selection.head?.file ?? originHunk(forward: forward)?.file
+        guard let target = DiffNavigation.file(from: origin, forward: forward, in: diff, selected: selection.head?.hunk) else { return false }
+        return select(hunk: target, byPerson: true)
+    }
+
+    @discardableResult
+    func select(hunk: DiffHunkID, byPerson: Bool) -> Bool {
+        guard let diff = content?.diff, let range = DiffNavigation.selection(of: hunk, in: diff) else { return false }
+        selectsProgrammatically = !byPerson
+        defer { selectsProgrammatically = false }
+        selection.click(range.anchor)
+        selection.extend(to: range.head)
+        selectionChanged()
+        scroll(to: DiffRowID(file: hunk.file, kind: .hunkHeader, hunk: hunk), align: .top)
+        return true
+    }
+
+    /// The file and line the selection's head is on, for Open File at Line.
+    func openAtSelection() -> Bool {
+        guard let head = selection.head, let line = content?.diff.line(head) else { return false }
+        boundController?.onOpenAtLine(head.file, line.newNumber ?? line.oldNumber ?? 1)
+        return true
+    }
+
     func jump(toKind kind: DiffRowID.Kind, forward: Bool) {
         guard !items.isEmpty else { return }
         let top = captureAnchor()?.index ?? 0
@@ -518,6 +697,7 @@ final class DiffTableView: NSScrollView, NSTableViewDataSource, NSTableViewDeleg
     }
 
     private func selectionChanged() {
+        boundController?.onSelectionChanged(!selectsProgrammatically)
         selectionBookkeeping()
         let visible = table.rows(in: contentView.bounds)
         if visible.length > 0 {
@@ -557,6 +737,14 @@ final class DiffTableView: NSScrollView, NSTableViewDataSource, NSTableViewDeleg
     func select(_ id: DiffLineID) {
         selection.click(id)
         selectionChanged()
+    }
+
+    func reveal(_ id: DiffLineID) {
+        select(id)
+        if let row = lineRow[id] {
+            table.scrollRowToVisible(row)
+            userDidScroll()
+        }
     }
 
     @discardableResult
@@ -617,14 +805,40 @@ final class DiffTableView: NSScrollView, NSTableViewDataSource, NSTableViewDeleg
         let flags = event.modifierFlags.intersection([.command, .option, .control, .shift])
         switch event.keyCode {
         case 125, 126:
+            // ⌥↑ and ⌥↓ go by hunk, as the commands do; the others by line.
+            if flags == .option {
+                if !selectChange(forward: event.keyCode == 125) { NSSound.beep() }
+                return true
+            }
             guard flags.subtracting(.shift).isEmpty else { return false }
             move(by: event.keyCode == 125 ? 1 : -1, extending: flags.contains(.shift))
+            return true
+        case 36, 76:
+            // Return opens the file at the selected line; with nothing selected it is not ours.
+            guard flags.isEmpty, !event.isARepeat else { return false }
+            return openAtSelection()
+        case 51:
+            // ⌘⌫ that the menu left unhandled (nothing to discard here): the review says why.
+            guard flags == .command, let handler = boundController?.onActionKey else { return false }
+            handler(.discard)
             return true
         case 53:
             guard flags.isEmpty, !selection.isEmpty else { return false }
             clearSelection()
             return true
         default:
+            // ⌘Y and ⇧⌘Y the menu left unhandled: the review says why, or what to select.
+            if (flags == .command || flags == [.command, .shift]), event.charactersIgnoringModifiers?.lowercased() == "y",
+               let handler = boundController?.onActionKey {
+                handler(flags == .command ? .stage : .unstage)
+                return true
+            }
+            // ⌥⌘N the menu left unhandled (nothing selected, or whitespace ignored): the review says why.
+            if flags == [.option, .command], event.charactersIgnoringModifiers?.lowercased() == "n",
+               let handler = boundController?.onActionKey {
+                handler(.addNote)
+                return true
+            }
             if flags == .command, event.charactersIgnoringModifiers == "a" {
                 selectAllInFile()
                 return true
@@ -844,7 +1058,7 @@ final class DiffTableView: NSScrollView, NSTableViewDataSource, NSTableViewDeleg
         case .line, .pair:
             let view = reuse("line") { DiffLineView(frame: .zero) }
             view.configure(item: item, metrics: metrics, fonts: fonts, palette: palette, wraps: content.wraps,
-                           selected: rowSelection(item))
+                           splitRange: splitRange, selected: rowSelection(item))
             return view
         }
     }
@@ -867,6 +1081,19 @@ final class DiffNSTable: NSTableView {
 
     override var acceptsFirstResponder: Bool { true }
     override var isFlipped: Bool { true }
+
+    override func becomeFirstResponder() -> Bool {
+        let became = super.becomeFirstResponder()
+        if became { owner?.reportKeyboard() }
+        return became
+    }
+
+    override func resignFirstResponder() -> Bool {
+        let resigned = super.resignFirstResponder()
+        if resigned { owner?.reportKeyboard(resigning: true) }
+        return resigned
+    }
+
     /// The review's manager while the review is the focused document and this table has the keyboard.
     private var reviewManager: UndoManager? { owner.flatMap { $0.undoIsFocused ? $0.reviewUndoManager : nil } }
     override var undoManager: UndoManager? { reviewManager ?? super.undoManager }
@@ -877,10 +1104,19 @@ final class DiffNSTable: NSTableView {
     @objc func undo(_ sender: Any?) { reviewManager?.undo() }
     @objc func redo(_ sender: Any?) { reviewManager?.redo() }
 
+    /// A review that is not the focused document does not claim Undo and Redo, so they reach whatever is next in the
+    /// responder chain.
+    override func responds(to selector: Selector!) -> Bool {
+        if selector == #selector(undo(_:)) || selector == #selector(redo(_:)) { return reviewManager != nil }
+        return super.responds(to: selector)
+    }
+
     override func mouseDown(with event: NSEvent) {
         window?.makeFirstResponder(self)
-        // Double and triple clicks and ⌘-click act as a plain click.
+        // The first click of a double click selects; the second opens (below). ⌘-click acts as a plain click.
         owner?.mouseDown(at: convert(event.locationInWindow, from: nil), extending: event.modifierFlags.contains(.shift))
+        // A double click opens the file at the line it selected, as Return does.
+        if event.clickCount == 2, !event.modifierFlags.contains(.shift) { _ = owner?.openAtSelection() }
     }
 
     override func mouseDragged(with event: NSEvent) {
