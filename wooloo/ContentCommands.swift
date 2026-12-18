@@ -1,4 +1,5 @@
 import AppKit
+import Combine
 import SwiftUI
 
 /// What the Rename alert renames.
@@ -697,12 +698,15 @@ struct ContentCommands {
     func reviewNoteContext(for location: WorkspaceFileLocation) -> ReviewNoteSendContext {
         let (space, panes, herdr) = (explorerLocation, reviewPanes, herdr)
         return ReviewNoteSendContext(
+            identity: "\(ObjectIdentifier(herdr).hashValue)|\(herdr.contextID)|\(location.workspaceID)",
             read: { await Self.reviewNoteReading(of: location, space: space, panes: panes, herdr: herdr) },
             deliver: { message, paneID in
                 showTerminal()
                 return await ReviewNoteDelivery.deliver(message, to: paneID, in: herdr, copy: { effects.copy($0) })
             },
-            copy: { effects.copy($0) })
+            copy: { effects.copy($0) },
+            changes: herdr.objectWillChange.debounce(for: .milliseconds(500), scheduler: RunLoop.main)
+                .map { _ in () }.eraseToAnyPublisher())
     }
 
     /// The worktree's label and the inputs of the target rules, read now: the snapshot, the Space's other

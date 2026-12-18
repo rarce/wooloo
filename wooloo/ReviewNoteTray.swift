@@ -1,4 +1,5 @@
 import AppKit
+import Combine
 import SwiftUI
 
 // Review notes in the review tab (epic #385, issue #393): what the session does with them (start a note, find its
@@ -13,10 +14,14 @@ struct ReviewNoteSendContext {
         var label: String
     }
 
+    /// Changes when the window's connection or Space does, so a session keeps the right one.
+    var identity = ""
     var read: @MainActor () async -> Reading
     /// Shows the terminal, then pastes (`ReviewNoteDelivery`); the clipboard has the text when it is not pasted.
     var deliver: @MainActor (_ message: String, _ paneID: String?) async -> ReviewNoteDelivery.Outcome
     var copy: @MainActor (String) -> Void
+    /// Fires (debounced) when the window's Herdr state changes, for the tray's target line while it is open.
+    var changes: AnyPublisher<Void, Never> = Empty().eraseToAnyPublisher()
 }
 
 /// A note being written: its lines are quoted already, and the text is what the person types.
@@ -56,6 +61,7 @@ extension ReviewSession {
         case .file: made = nil
         }
         guard let made else { return }
+        composerError = nil
         composer = ReviewNoteDraft(note: made)
     }
 
@@ -67,8 +73,15 @@ extension ReviewSession {
     func addNote(_ draft: ReviewNoteDraft, text: String) {
         var note = draft.note
         note.text = text
-        do { try notes.add(note); noteStatus = nil } catch { noteStatus = (error as? ReviewNoteList.Refusal)?.message }
-        composer = nil
+        // Refused (the inbox is full, say): the composer stays open with its text, and says why.
+        do {
+            try notes.add(note)
+            noteStatus = nil
+            composerError = nil
+            composer = nil
+        } catch {
+            composerError = (error as? ReviewNoteList.Refusal)?.message ?? error.localizedDescription
+        }
     }
 
     // MARK: The notes in the diff shown
@@ -146,6 +159,9 @@ extension ReviewSession {
 
     // MARK: Sending
 
+    /// The window's Herdr changes, for the tray's target line while it is open.
+    var noteChanges: AnyPublisher<Void, Never> { noteContext?.changes ?? Empty().eraseToAnyPublisher() }
+
     /// Looks at the window again for who a send would go to; the tray shows it.
     func refreshNoteTarget() async {
         guard let noteContext else { noteTarget = nil; noteCandidates = []; return }
@@ -164,12 +180,25 @@ extension ReviewSession {
     /// agent's input after showing the terminal. One at a time: nothing else changes the notes meanwhile, and exactly
     /// the notes of the message leave the inbox when it is pasted.
     func sendNotes(ids: Set<UUID>? = nil) async {
-        guard let noteContext, let batch = notes.beginSend(ids: ids) else { return }
+        guard let noteContext, !notes.isSending else { return }
+        // The button names who it sends to: look again first, and when that changed, say so and send nothing, so
+        // the notes never go to an agent the person did not see named.
+        let shown = noteTarget?.paneID
+        await refreshNoteTarget()
+        guard noteTarget?.paneID == shown else {
+            noteStatus = noteTarget.map { "The target changed to \($0.name); press Send again" }
+                ?? "The agent is gone: there is no one to send to. Use Copy."
+            return
+        }
+        guard let paneID = noteTarget?.paneID else {
+            noteStatus = "There is no agent here: use Copy."
+            return
+        }
+        guard let batch = notes.beginSend(ids: ids) else { return }
         noteStatus = nil
         let resolutions = await resolveForSend(batch)
         let reading = await noteContext.read()
         let message = ReviewNoteFormat.message(for: batch, worktree: reading.label, resolutions: resolutions)
-        let paneID = chosenPane ?? reading.inputs.flatMap(ReviewNoteTargets.choose)?.paneID
         let outcome = await noteContext.deliver(message, paneID)
         if case .pasted = outcome {
             notes.finishSend(pasted: true)
@@ -259,16 +288,21 @@ struct ReviewNoteTray: View {
                 Text(status).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                     .accessibilityIdentifier("review-notes-status")
             }
-            if notes.savingDisabled {
-                Text("Notes are not being saved: the notes file is from a newer wooloo.").font(.callout).foregroundStyle(.secondary)
+            if let problem = notes.savingProblem {
+                Text(problem).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("review-notes-saving-problem")
             }
             buttons
         }
         .font(.system(size: typography.body))
         .padding(12)
         .frame(width: 440)
-        .task { await session.refreshNoteTarget() }
+        .task {
+            notes.retryLoad()
+            await session.refreshNoteTarget()
+        }
         .onChange(of: notes.notes.count) { _, _ in Task { await session.refreshNoteTarget() } }
+        .onReceive(session.noteChanges) { Task { await session.refreshNoteTarget() } }
         .confirmationDialog("Delete all notes?", isPresented: $confirmsDeleteAll) {
             Button("Delete All", role: .destructive) { session.deleteAllNotes(); selection = [] }
         }
@@ -314,7 +348,7 @@ struct ReviewNoteTray: View {
     }
 
     private var targetText: String {
-        guard let target = session.noteTarget else { return "No agent here: Send copies the notes to the clipboard" }
+        guard let target = session.noteTarget else { return "No agent here: use Copy" }
         let why: String
         switch target.why {
         case .crewRole(let role): why = "crew role \(role)"
@@ -346,6 +380,7 @@ struct ReviewNoteTray: View {
 struct ReviewNoteComposer: View {
     let draft: ReviewNoteDraft
     let place: String
+    var error: String?
     var onAdd: (String) -> Void
     var onCancel: () -> Void
     @State private var text = ""
@@ -384,6 +419,9 @@ struct ReviewNoteComposer: View {
                     while capped.utf8.count > ReviewNote.maximumTextBytes { capped.removeLast() }
                     if capped != value { text = capped }
                 }
+            if let error {
+                Text(error).foregroundStyle(.red).font(.callout).accessibilityIdentifier("review-note-error")
+            }
             HStack {
                 Spacer()
                 Button("Cancel", action: onCancel).keyboardShortcut(.cancelAction)

@@ -75,6 +75,18 @@ enum NoteFixture {
                           quote: quote.map { ReviewNoteQuotedLine(mark: $0.0, text: $0.1) }, omittedQuoteLines: 0)
     }
 
+    /// A snapshot of one Space `w1` whose panes, each with an agent, are at the given directories.
+    static func snapshot(panes: [(id: String, cwd: String)]) throws -> HerdrSnapshot {
+        let object: [String: Any] = [
+            "workspaces": [["workspace_id": "w1", "label": "one"]],
+            "tabs": [["tab_id": "t1", "workspace_id": "w1", "label": "t"]],
+            "panes": panes.map { ["pane_id": $0.id, "workspace_id": "w1", "tab_id": "t1", "cwd": $0.cwd, "agent_status": "idle"] },
+            "agents": panes.map { ["pane_id": $0.id, "workspace_id": "w1", "agent": "claude", "name": "agent-\($0.id)", "agent_status": "idle"] },
+            "layouts": [], "focused_workspace_id": "w1", "focused_tab_id": "t1", "focused_pane_id": panes.first?.id ?? "",
+        ]
+        return try JSONDecoder().decode(HerdrSnapshot.self, from: JSONSerialization.data(withJSONObject: object))
+    }
+
     static func temporaryDirectory() -> URL {
         let url = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("wooloo-notes-\(UUID().uuidString)")
         try? FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
@@ -458,6 +470,13 @@ final class ReviewNoteListTests: XCTestCase {
         XCTAssertTrue(list.lastSent.isEmpty)
     }
 
+    func testMergeAddsOnlyTheNotesNotHereInTheOrderTheyWereWritten() {
+        var list = ReviewNoteList(notes: [NoteFixture.note("b", created: 2_000)])
+        let shared = list.notes[0]
+        list.merge([NoteFixture.note("a", created: 1_000), shared, NoteFixture.note("c", created: 3_000)])
+        XCTAssertEqual(list.notes.map(\.text), ["a", "b", "c"])
+    }
+
     func testALaterPastedSendReplacesTheLastSentBatch() throws {
         var list = ReviewNoteList(notes: notes(3))
         _ = list.beginSend(ids: [list.notes[0].id])
@@ -519,6 +538,18 @@ final class ReviewNotesFileTests: XCTestCase {
         file.saveLater(key: key, notes: [NoteFixture.note("one")])
         file.saveLater(key: key, notes: [])
         XCTAssertEqual(file.load(key: key).notes, [])
+    }
+
+    func testAFileThatCannotBeReadDisablesSavingAsAProblemThatMayPass() throws {
+        let key = ReviewNotesFile.key(context: nil, root: "/r")
+        file.save(key: key, notes: [NoteFixture.note("a")])
+        XCTAssertEqual(chmod(file.url.path, 0o000), 0)
+        let failing = file.load(key: key)
+        XCTAssertTrue(failing.savingDisabled)
+        XCTAssertTrue(failing.isTransient)
+        XCTAssertEqual(failing.problem, ReviewNotesFile.unreadableMessage)
+        XCTAssertEqual(chmod(file.url.path, 0o600), 0)
+        XCTAssertFalse(file.load(key: key).savingDisabled)
     }
 
     func testAMissingFileIsEmpty() {
@@ -858,6 +889,27 @@ final class ReviewNoteInboxTests: XCTestCase {
         XCTAssertEqual(try String(contentsOf: file.url, encoding: .utf8), newer)
     }
 
+    func testNotesThatCouldNotBeReadAreMergedAndSavingResumesOnceTheFileCanBeRead() throws {
+        let key = ReviewNotesFile.key(context: nil, root: "/r")
+        file.save(key: key, notes: [NoteFixture.note("on disk", created: 1_000)])
+        XCTAssertEqual(chmod(file.url.path, 0o000), 0)
+        let inbox = ReviewNoteInboxes().inbox(context: nil, root: "/r", file: file)
+        XCTAssertEqual(inbox.savingProblem, ReviewNotesFile.unreadableMessage)
+        XCTAssertTrue(inbox.notes.isEmpty)
+        // Still unreadable: the note stays in memory and nothing is written.
+        try inbox.add(NoteFixture.note("in memory", created: 2_000))
+        ReviewNotesFile.flush()
+        XCTAssertTrue(inbox.savingDisabled)
+        XCTAssertEqual(chmod(file.url.path, 0o600), 0)
+        XCTAssertEqual(file.load(key: key).notes.map(\.text), ["on disk"])
+        // Readable again: the next add reads it, merges and saves both.
+        try inbox.add(NoteFixture.note("later", created: 3_000))
+        ReviewNotesFile.flush()
+        XCTAssertFalse(inbox.savingDisabled)
+        XCTAssertEqual(inbox.notes.map(\.text), ["on disk", "in memory", "later"])
+        XCTAssertEqual(file.load(key: key).notes.map(\.text), ["on disk", "in memory", "later"])
+    }
+
     func testARefusedChangePublishesNothing() throws {
         let inbox = ReviewNoteInboxes().inbox(context: nil, root: "/r", file: file)
         var changes = 0
@@ -999,8 +1051,13 @@ final class ReviewNoteSessionTests: XCTestCase {
         var gate: CheckedContinuation<Void, Never>?
     }
 
-    private func context(_ recorder: Recorder, outcome: ReviewNoteDelivery.Outcome, suspend: Bool = false) -> ReviewNoteSendContext {
-        ReviewNoteSendContext(read: { .init(inputs: nil, label: "repo") },
+    private func context(_ recorder: Recorder, outcome: ReviewNoteDelivery.Outcome, suspend: Bool = false) throws -> ReviewNoteSendContext {
+        // One agent whose pane had focus: the target of every send here.
+        var inputs = ReviewNoteTargets.Inputs(snapshot: try NoteFixture.snapshot(panes: [("p1", "/elsewhere")]), workspaceID: "w1",
+                                              worktree: "/not-a-pane-dir")
+        inputs.focusHistory = ["p1"]
+        let known = inputs
+        return ReviewNoteSendContext(read: { .init(inputs: known, label: "repo") },
                               deliver: { message, pane in
             recorder.messages.append(message)
             recorder.panes.append(pane)
@@ -1014,11 +1071,13 @@ final class ReviewNoteSessionTests: XCTestCase {
         let session = try await openSession()
         try addNote(session, on: "X5", text: "first")
         let recorder = Recorder()
-        session.noteContext = context(recorder, outcome: .clipboard(.agentBlocked))
+        session.noteContext = try context(recorder, outcome: .clipboard(.agentBlocked))
+        await session.refreshNoteTarget()
         await session.sendNotes()
         XCTAssertEqual(session.notes.notes.count, 1)
         XCTAssertEqual(session.noteStatus, ReviewNoteDelivery.Reason.agentBlocked.message)
-        session.noteContext = context(recorder, outcome: .pasted(agent: "claude"))
+        session.noteContext = try context(recorder, outcome: .pasted(agent: "claude"))
+        await session.refreshNoteTarget()
         await session.sendNotes()
         XCTAssertTrue(session.notes.notes.isEmpty)
         XCTAssertEqual(session.notes.lastSent.count, 1)
@@ -1034,7 +1093,8 @@ final class ReviewNoteSessionTests: XCTestCase {
         let session = try await openSession()
         try addNote(session, on: "X5")
         let recorder = Recorder()
-        session.noteContext = context(recorder, outcome: .pasted(agent: "claude"), suspend: true)
+        session.noteContext = try context(recorder, outcome: .pasted(agent: "claude"), suspend: true)
+        await session.refreshNoteTarget()
         let first = Task { await session.sendNotes() }
         await waitUntil("send under way") { recorder.gate != nil }
         XCTAssertTrue(session.notes.isSending)
@@ -1053,12 +1113,61 @@ final class ReviewNoteSessionTests: XCTestCase {
         let session = try await openSession()
         try addNote(session, on: "X5")
         let recorder = Recorder()
-        session.noteContext = context(recorder, outcome: .pasted(agent: "claude"))
+        session.noteContext = try context(recorder, outcome: .pasted(agent: "claude"))
+        await session.refreshNoteTarget()
         await session.copyNotes()
         XCTAssertEqual(recorder.copied.count, 1)
         XCTAssertTrue(recorder.messages.isEmpty)
         XCTAssertEqual(session.notes.notes.count, 1)
         XCTAssertFalse(session.notes.isSending)
+        session.close()
+    }
+
+    /// A context whose `read` gives the focus history the closure says, so the agent the rules choose changes.
+    private func focusContext(_ recorder: Recorder, history: @escaping () -> [String]) throws -> ReviewNoteSendContext {
+        let snapshot = try NoteFixture.snapshot(panes: [("p1", "/elsewhere"), ("p2", "/elsewhere")])
+        return ReviewNoteSendContext(
+            read: {
+                var inputs = ReviewNoteTargets.Inputs(snapshot: snapshot, workspaceID: "w1", worktree: "/not-a-pane-dir")
+                inputs.focusHistory = history()
+                return .init(inputs: inputs, label: "repo")
+            },
+            deliver: { message, pane in recorder.messages.append(message); recorder.panes.append(pane); return .pasted(agent: "claude") },
+            copy: { recorder.copied.append($0) })
+    }
+
+    func testSendNeverPastesIntoAnAgentOtherThanTheOneTheButtonNames() async throws {
+        try edit([5: "X5"])
+        let session = try await openSession()
+        try addNote(session, on: "X5")
+        let recorder = Recorder()
+        var history = ["p1"]
+        session.noteContext = try focusContext(recorder) { history }
+        await session.refreshNoteTarget()
+        XCTAssertEqual(session.noteTarget?.paneID, "p1", "the button names p1")
+        // Focus moves to another agent before Send is pressed.
+        history = ["p2", "p1"]
+        await session.sendNotes()
+        XCTAssertTrue(recorder.panes.isEmpty, "nothing is delivered on the press that finds the target changed")
+        XCTAssertEqual(session.notes.notes.count, 1)
+        XCTAssertEqual(session.noteTarget?.paneID, "p2", "the label now names the new target")
+        XCTAssertTrue(session.noteStatus?.hasPrefix("The target changed to agent-p2") == true, session.noteStatus ?? "")
+        await session.sendNotes()
+        XCTAssertEqual(recorder.panes, ["p2"], "the second press sends to what is shown")
+        XCTAssertTrue(session.notes.notes.isEmpty)
+        session.close()
+    }
+
+    func testAnAddRefusedByTheInboxKeepsTheComposerOpenWithTheReason() async throws {
+        try edit([5: "X5"])
+        let session = try await openSession()
+        for index in 0..<ReviewNoteList.maximumNotes { try session.notes.add(NoteFixture.note("n\(index)")) }
+        session.beginNote(for: .lines([NoteFixture.id("X5", .added, in: session.diff)]))
+        let draft = try XCTUnwrap(session.composer)
+        session.addNote(draft, text: "one too many")
+        XCTAssertNotNil(session.composer, "the composer stays open")
+        XCTAssertEqual(session.composerError, ReviewNoteList.Refusal.full.message)
+        XCTAssertEqual(session.notes.notes.count, ReviewNoteList.maximumNotes)
         session.close()
     }
 

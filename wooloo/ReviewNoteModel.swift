@@ -87,6 +87,18 @@ struct ReviewNoteList: Equatable, Sendable {
         lastSent = sent
     }
 
+    /// Adds notes that are not here yet (ones read from the file after it could not be read), by the time they were
+    /// written, up to the cap.
+    mutating func merge(_ others: [ReviewNote]) {
+        let present = Set(notes.map(\.id))
+        let room = max(Self.maximumNotes - notes.count, 0)
+        let fresh = others.filter { !present.contains($0.id) }.prefix(room)
+        guard !fresh.isEmpty else { return }
+        notes = (notes + fresh).enumerated().sorted {
+            $0.element.created == $1.element.created ? $0.offset < $1.offset : $0.element.created < $1.element.created
+        }.map(\.element)
+    }
+
     /// Puts the last sent batch back, with the notes in the order they were written, and forgets the batch.
     mutating func restoreLastSent() throws {
         guard !isSending else { throw Refusal.busy }
@@ -174,14 +186,28 @@ struct ReviewNotesFile: Sendable {
         return .readable(contents)
     }
 
+    /// What a load found: the notes, and why saving is off when it is (design 3).
+    struct Loaded: Equatable {
+        var notes: [ReviewNote]
+        var problem: String?
+        /// The problem may pass (a read error); a newer file's does not.
+        var isTransient = false
+        var savingDisabled: Bool { problem != nil }
+    }
+
+    static let newerMessage = "Notes are not being saved: the notes file is from a newer wooloo."
+    static let unreadableMessage = "The notes file couldn't be read; changes aren't saved."
+
     /// What is saved for `key`, including every `saveLater` made before: a read waits for the writes ahead of it.
-    /// `savingDisabled` is set when the file is from a newer wooloo, which this one will not write over.
-    func load(key: String) -> (notes: [ReviewNote], savingDisabled: Bool) {
+    /// Saving is off for a file from a newer wooloo, which this one will not write over, and for one that could not
+    /// be read now; the second is tried again.
+    func load(key: String) -> Loaded {
         Self.flush()
         switch read() {
-        case .readable(let contents): return (contents.worktrees[key] ?? [], false)
-        case .newer: return ([], true)
-        case .missing, .unreadable, .failed: return ([], false)
+        case .readable(let contents): return Loaded(notes: contents.worktrees[key] ?? [])
+        case .newer: return Loaded(notes: [], problem: Self.newerMessage)
+        case .failed: return Loaded(notes: [], problem: Self.unreadableMessage, isTransient: true)
+        case .missing, .unreadable: return Loaded(notes: [])
         }
     }
 
@@ -412,8 +438,11 @@ final class ReviewNoteInbox: ObservableObject {
     let key: String
     private let file: ReviewNotesFile
     @Published private(set) var list: ReviewNoteList
-    /// The file is from a newer wooloo: notes work in memory and are not saved.
-    let savingDisabled: Bool
+    /// Why notes are not being saved (a file from a newer wooloo, or one that could not be read): they work in
+    /// memory meanwhile.
+    @Published private(set) var savingProblem: String?
+    private var problemIsTransient = false
+    var savingDisabled: Bool { savingProblem != nil }
 
     init(key: String, file: ReviewNotesFile) {
         self.key = key
@@ -421,7 +450,22 @@ final class ReviewNoteInbox: ObservableObject {
         // Read on the main thread: a worktree's notes are few and small.
         let loaded = file.load(key: key)
         list = ReviewNoteList(notes: loaded.notes)
-        savingDisabled = loaded.savingDisabled
+        savingProblem = loaded.problem
+        problemIsTransient = loaded.isTransient
+    }
+
+    /// Reads the file again when it could not be read: once it can be, its notes join the ones written meanwhile and
+    /// saving is back on. Called when the tray opens and before a note is added.
+    func retryLoad() {
+        guard problemIsTransient else { return }
+        let loaded = file.load(key: key)
+        guard !loaded.savingDisabled else { return }
+        savingProblem = nil
+        problemIsTransient = false
+        var next = list
+        next.merge(loaded.notes)
+        list = next
+        file.saveLater(key: key, notes: next.notes)
     }
 
     var notes: [ReviewNote] { list.notes }
@@ -437,7 +481,10 @@ final class ReviewNoteInbox: ObservableObject {
         if notesChanged, !savingDisabled { file.saveLater(key: key, notes: next.notes) }
     }
 
-    func add(_ note: ReviewNote) throws { try change { try $0.add(note) } }
+    func add(_ note: ReviewNote) throws {
+        retryLoad()
+        try change { try $0.add(note) }
+    }
     func setText(_ text: String, of id: UUID) throws { try change { try $0.setText(text, of: id) } }
     func remove(_ id: UUID) throws { try change { try $0.remove(id) } }
     func removeAll() throws { try change { try $0.removeAll() } }

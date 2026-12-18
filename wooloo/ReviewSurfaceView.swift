@@ -40,8 +40,9 @@ final class ReviewSession: ObservableObject {
     // Notes to the agent (issue #393): the worktree's inbox, shared by every window's session of it, and what the
     // views and `ReviewNoteTray.swift` do with them.
     let notes: ReviewNoteInbox
-    /// A note being written, or nil.
+    /// A note being written, or nil; and why the last attempt to add it was refused.
     @Published var composer: ReviewNoteDraft?
+    @Published var composerError: String?
     @Published var notesShown = false
     /// What the diff shown says about each note of this scope; empty while whitespace is ignored.
     @Published var noteResolutions: [UUID: ReviewNoteResolution] = [:]
@@ -541,7 +542,8 @@ struct ReviewSurfaceView: View {
         .sheet(item: $session.composer) { draft in
             ReviewNoteComposer(draft: draft, place: ReviewNoteFormat.place(of: draft.note, start: (draft.note.start.side, draft.note.start.line),
                                                                            end: (draft.note.end.side, draft.note.end.line)),
-                               onAdd: { session.addNote(draft, text: $0) }, onCancel: { session.composer = nil })
+                               error: session.composerError, onAdd: { session.addNote(draft, text: $0) },
+                               onCancel: { session.composer = nil; session.composerError = nil })
         }
         .onAppear {
             session.noteContext = noteContext
@@ -555,6 +557,8 @@ struct ReviewSurfaceView: View {
             commandTarget?.unregister(commandToken)
         }
         .onChange(of: controlActive) { _, state in session.live.windowIsActive = state != .inactive }
+        // The window's connection or Space changed: the notes must reach the new one.
+        .onChange(of: noteContext?.identity) { _, _ in session.noteContext = noteContext }
         .onChange(of: session.state) { _, _ in register() }
         .accessibilityIdentifier("review-surface")
     }
