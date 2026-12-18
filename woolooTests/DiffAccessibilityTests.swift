@@ -193,20 +193,29 @@ final class DiffAccessibilityTests: XCTestCase {
 
     // MARK: Header row actions
 
-    func testAFileHeaderOffersFileActionsAndMarkViewedWhereTheHostHasIt() {
+    func testAFileHeaderOffersFileActionsAndAViewedActionWhereTheHostHasViewedState() {
         let (diff, items) = build()
         let header = items.first { $0.id.kind == .fileHeader }!
         let key = diff.files[0].key
-        let specs = DiffRowActionSpecs.specs(for: header, hasViewed: true)
-        XCTAssertEqual(specs.map(\.name), ["Stage File", "Unstage File", "Discard File", "Mark Viewed"], "no Add Note: a note refuses a file")
+        let specs = DiffRowActionSpecs.specs(for: header, viewed: false)
+        XCTAssertEqual(specs.map(\.name), ["Stage File", "Unstage File", "Discard File", "Mark as viewed"], "no Add Note: a note refuses a file")
         XCTAssertEqual(specs.map(\.kind), [.action(.stage, .file(key)), .action(.unstage, .file(key)), .action(.discard, .file(key)), .markViewed(key)])
-        XCTAssertEqual(DiffRowActionSpecs.specs(for: header, hasViewed: false).map(\.name), ["Stage File", "Unstage File", "Discard File"])
+        XCTAssertEqual(DiffRowActionSpecs.specs(for: header, viewed: nil).map(\.name), ["Stage File", "Unstage File", "Discard File"],
+                       "no viewed state in the host: no viewed action")
+    }
+
+    /// The reviewer's required fix: the action says what the toggle will do.
+    func testTheViewedActionIsNamedForWhatItWillDo() {
+        let (_, items) = build()
+        let header = items.first { $0.id.kind == .fileHeader }!
+        XCTAssertEqual(DiffRowActionSpecs.specs(for: header, viewed: true).last?.name, "Mark as not viewed")
+        XCTAssertEqual(DiffRowActionSpecs.specs(for: header, viewed: false).last?.name, "Mark as viewed")
     }
 
     func testAHunkHeaderOffersHunkActionsWithAddNote() {
         let (diff, items) = build()
         let header = items.first { $0.id.kind == .hunkHeader }!
-        let specs = DiffRowActionSpecs.specs(for: header, hasViewed: true)
+        let specs = DiffRowActionSpecs.specs(for: header, viewed: false)
         XCTAssertEqual(specs.map(\.name), ["Stage Hunk", "Unstage Hunk", "Discard Hunk", "Add Note"], "Mark Viewed is for files only")
         let target = DiffTarget.hunk(diff.files[0].hunks[0].id)
         XCTAssertEqual(specs.map(\.kind), [.action(.stage, target), .action(.unstage, target), .action(.discard, target), .action(.addNote, target)])
@@ -215,7 +224,7 @@ final class DiffAccessibilityTests: XCTestCase {
     func testLinesAndGapsOfferNone() {
         let (_, items) = build()
         for item in items where item.id.kind != .fileHeader && item.id.kind != .hunkHeader {
-            XCTAssertTrue(DiffRowActionSpecs.specs(for: item, hasViewed: true).isEmpty)
+            XCTAssertTrue(DiffRowActionSpecs.specs(for: item, viewed: false).isEmpty)
         }
     }
 
@@ -276,6 +285,7 @@ final class DiffAccessibilityTests: XCTestCase {
         XCTAssertEqual(split("a/b/c"), ["a/b", "c"])
         XCTAssertEqual(split("a/b/"), ["a", "b"], "a trailing slash is stripped first")
         XCTAssertEqual(split("a/b//"), ["a", "b"])
+        XCTAssertEqual(split("a//b"), ["a/", "b"], "git never produces it; the split is at the last slash")
         XCTAssertEqual(split("/b"), ["/", "b"], "a root-level name has the directory /")
         XCTAssertEqual(split("x"), ["", "x"], "a single character")
         XCTAssertEqual(split("/"), ["", "/"])

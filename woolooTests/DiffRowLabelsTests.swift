@@ -68,6 +68,11 @@ final class DiffRowLabelsTests: XCTestCase {
         XCTAssertEqual(labels(text: one)[1], "Hunk 1 of 1, old line 4, new line 4, 1 added, 1 removed")
     }
 
+    func testAContextOnlyHunkReadsWithZeroCounts() {
+        let text = "diff --git a/a b/a\n--- a/a\n+++ b/a\n@@ -1,2 +1,2 @@\n a\n b\n"
+        XCTAssertEqual(labels(text: text)[1], "Hunk 1 of 1, old lines 1 to 2, new lines 1 to 2, 0 added, 0 removed")
+    }
+
     func testGapsReadAsAButton() {
         XCTAssertEqual(DiffRowLabels.gapLabel(count: 12), "Show 12 unchanged lines")
         XCTAssertEqual(DiffRowLabels.gapLabel(count: 1), "Show 1 unchanged line")

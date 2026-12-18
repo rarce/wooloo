@@ -125,25 +125,28 @@ enum DiffAccessibilityModel {
 struct DiffRowActionSpec: Equatable {
     enum Kind: Equatable {
         case action(DiffAction, DiffTarget)
-        /// The review's viewed mark: not a Git action, so not a `DiffAction` (no availability, no undo).
+        /// The review's viewed mark, toggled: not a Git action, so not a `DiffAction` (no availability, no undo).
         case markViewed(DiffFileKey)
     }
 
     let kind: Kind
-    /// What VoiceOver lists: "Stage Hunk", "Unstage File", "Add Note", "Mark Viewed".
+    /// What VoiceOver lists: "Stage Hunk", "Unstage File", "Add Note", "Mark as viewed" / "Mark as not viewed".
     let name: String
 }
 
 enum DiffRowActionSpecs {
     /// The actions of a file header row and a hunk header row, the ones their buttons have; none for any other row. A file has
-    /// no Add Note (a note refuses a whole file) and Mark Viewed only where the host has a viewed mark. The table drops the
-    /// `.action` ones the diff's actions refuse when VoiceOver asks.
-    static func specs(for item: DiffRowItem, hasViewed: Bool) -> [DiffRowActionSpec] {
+    /// no Add Note (a note refuses a whole file). `viewed` is the file's mark where the host has one (nil: no viewed state, so no
+    /// such action); the action is named for what it will do, as the file list's is. The table drops the `.action` ones the
+    /// diff's actions refuse when VoiceOver asks.
+    static func specs(for item: DiffRowItem, viewed: Bool?) -> [DiffRowActionSpec] {
         switch item.id.kind {
         case .fileHeader:
             let target = DiffTarget.file(item.id.file)
             var result = [action(.stage, target, "Stage File"), action(.unstage, target, "Unstage File"), action(.discard, target, "Discard File")]
-            if hasViewed { result.append(DiffRowActionSpec(kind: .markViewed(item.id.file), name: "Mark Viewed")) }
+            if let viewed {
+                result.append(DiffRowActionSpec(kind: .markViewed(item.id.file), name: ReviewFileRowLabel.viewedActionName(viewed: viewed)))
+            }
             return result
         case .hunkHeader:
             guard let hunk = item.id.hunk else { return [] }
