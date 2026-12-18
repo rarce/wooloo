@@ -65,9 +65,9 @@ final class ReviewLiveUpdates {
     private func startWatching(token: UUID) {
         let location = location
         Task { [weak self] in
-            let gitPaths = await WorkspaceFiles.blocking(at: location, priority: .utility) {
+            let gitPaths = (try? await WorkspaceFiles.blocking(at: location, priority: .utility) {
                 WorkspaceFiles.localGitWatchPaths(at: location).map(WorkspaceFileWatcher.canonicalPath)
-            }
+            }) ?? []
             guard let self, self.token == token, !Task.isCancelled else { return }
             let root = WorkspaceFileWatcher.canonicalPath(location.root)
             let next = WorkspaceFileWatcher(paths: [location.root] + gitPaths) { [weak self] events in

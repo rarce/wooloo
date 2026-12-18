@@ -176,9 +176,9 @@ final class ReviewSession: ObservableObject {
 
     private func pollOnce() async -> Bool {
         let (location, scope, revision) = (location, scope, revision)
-        let signature = await WorkspaceFiles.blocking(at: location, priority: .utility) {
+        let signature = (try? await WorkspaceFiles.blocking(at: location, priority: .utility) {
             try? WorkspaceFiles.reviewSignature(scope: scope, revision: revision, at: location)
-        }
+        }) ?? nil
         guard let signature, !signature.isEmpty else { return false }
         let changed = lastSignature.map { $0 != signature } ?? false
         lastSignature = signature
@@ -189,7 +189,10 @@ final class ReviewSession: ObservableObject {
     // MARK: Patches
 
     func visibleFilesChanged(_ keys: Set<DiffFileKey>) {
-        let paths = Set(keys.compactMap { key in (key.new ?? key.old).map { String(decoding: $0, as: UTF8.self) } })
+        updateVisible(Set(keys.compactMap { key in (key.new ?? key.old).map { String(decoding: $0, as: UTF8.self) } }))
+    }
+
+    private func updateVisible(_ paths: Set<String>) {
         guard paths != visiblePaths else { return }
         visiblePaths = paths
         loadPatches()
@@ -204,11 +207,11 @@ final class ReviewSession: ObservableObject {
         let token = generation
         Task {
             let staged = scope == .all ? files.filter { $0.indexStatus != " " && $0.indexStatus != "?" } : []
-            let results = await WorkspaceFiles.blocking(at: location, priority: .userInitiated) {
+            let results = (try? await WorkspaceFiles.blocking(at: location, priority: .userInitiated) {
                 (try? WorkspaceFiles.reviewPatches(files, scope: scope, revision: revision, options: options, at: location),
                  staged.isEmpty ? [:] : ((try? WorkspaceFiles.reviewPatches(staged, scope: .staged, revision: "HEAD", options: options,
                                                                               at: location)) ?? [:]))
-            }
+            }) ?? (nil, [:])
             guard token == generation else { return }
             let (read, stagedRead) = results
             for path in paths {
@@ -321,7 +324,7 @@ final class ReviewSession: ObservableObject {
 
     private func applyPendingReveal() {
         guard let (path, line) = pendingReveal, let file = diff.files.first(where: { $0.path == path }) else { return }
-        visibleFilesChanged(visiblePaths.union([path]))
+        updateVisible(visiblePaths.union([path]))
         guard let hunk = file.hunks.first(where: { $0.newFirst <= line && line < max($0.newNext, $0.newFirst + 1) }) else {
             // Loaded and without that line, or not loaded yet: the header stands in until the patch arrives.
             if state.load(path) == .loaded { pendingReveal = nil }
@@ -345,7 +348,7 @@ final class ReviewSession: ObservableObject {
         let (location, scope, revision, state) = (location, scope, revision, state)
         return { file in
             guard let entry = state.entry(file.path) else { return nil }
-            return await WorkspaceFiles.blocking(at: location, priority: .utility) { () -> DiffFileSides in
+            return try? await WorkspaceFiles.blocking(at: location, priority: .utility) { () -> DiffFileSides in
                 let sides: (old: String?, new: String?)
                 switch scope {
                 case .branch:

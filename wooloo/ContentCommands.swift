@@ -688,7 +688,7 @@ struct ContentCommands {
     }
 
     static func reviewWorktreeEntries(at space: WorkspaceFileLocation, panes: [ReviewWorktrees.Pane]) async -> ([ReviewWorktreeEntry], [String: String]) {
-        await WorkspaceFiles.blocking(at: space, priority: .userInitiated) {
+        (try? await WorkspaceFiles.blocking(at: space, priority: .userInitiated) {
             var inputs = ReviewWorktrees.Inputs(checkout: space.root, panes: panes)
             inputs.listed = ((try? WorkspaceFiles.repository(at: space))?.worktrees ?? []).map {
                 .init(path: $0.path, branch: $0.branch, isBare: $0.isBare, isPrunable: $0.isPrunable)
@@ -702,7 +702,7 @@ struct ContentCommands {
                 }
             }
             return (ReviewWorktrees.entries(inputs), bases)
-        }
+        }) ?? ([], [:])
     }
 
     /// Applies the Rename alert's text. An empty name resets an agent to its detected name, and a
