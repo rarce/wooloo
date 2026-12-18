@@ -11,9 +11,10 @@ extension ReviewSession {
             self?.tableHasKeyboard = has
             self?.keyedCommandsMayHaveChanged()
         }
-        controller.onSelectionChanged = { [weak self] byPerson in
-            // The review's own selection of the next change is not the person moving on.
-            if byPerson { self?.pendingNext = nil }
+        controller.onSelectionChanged = { [weak self] origin in
+            // Only a person moving on drops the "and Next" being waited for: the review's own selection of the next change
+            // is not that, and neither is VoiceOver reaching a row through a rotor.
+            if origin.dropsPendingNext { self?.pendingNext = nil }
             self?.keyedCommandsMayHaveChanged()
         }
         controller.onContentChanged = { [weak self] in
@@ -168,7 +169,7 @@ extension ReviewSession {
         case .none: pendingNext = nil
         case .hunk(let id):
             // The table may not have the new diff yet: it asks again when it does.
-            if controller.select(hunk: id, byPerson: false) { pendingNext = nil }
+            if controller.select(hunk: id, origin: .review) { pendingNext = nil }
         case .file(let path):
             // The next file's patch is not read: show its header and wait for it at its first hunk.
             let index = state.activeFiles.firstIndex { $0.path == path } ?? 0
@@ -185,7 +186,7 @@ extension ReviewSession {
         if let path { markViewed(path) }
         guard let next = state.file(after: path, matching: { !isViewed($0) }) else { return }
         let hunk = diff.files.first { $0.path == next }?.hunks.first { DiffNavigation.changedRange(of: $0) != nil }
-        if let hunk, controller.select(hunk: hunk.id, byPerson: true) { return }
+        if let hunk, controller.select(hunk: hunk.id, origin: .person) { return }
         // Its patch is not read yet: show its header.
         reveal(next)
     }

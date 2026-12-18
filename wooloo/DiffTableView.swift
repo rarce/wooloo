@@ -106,8 +106,8 @@ final class DiffTableController {
     var onContentChanged: () -> Void = {}
     /// The lines of the selection, in patch order.
     var selectedLines: [DiffLineID] { table?.selectedLines ?? [] }
-    /// The selection changed: `byPerson` is false for the review's own selection of a change (`select(hunk:)`).
-    var onSelectionChanged: (_ byPerson: Bool) -> Void = { _ in }
+    /// The selection changed: `origin` says who moved it (a person, the review's own selection of a change, or VoiceOver).
+    var onSelectionChanged: (_ origin: DiffSelectionOrigin) -> Void = { _ in }
     /// Return in the table: the file and line of the selection's head.
     var onOpenAtLine: (DiffFileKey, Int) -> Void = { _, _ in }
     @discardableResult
@@ -129,9 +129,9 @@ final class DiffTableController {
     /// Selects the first change of the next or previous file.
     @discardableResult
     func selectFile(forward: Bool) -> Bool { table?.selectFile(forward: forward) ?? false }
-    /// Selects the changed lines of a hunk and scrolls its header to the top; `byPerson` false for the review's own.
+    /// Selects the changed lines of a hunk and scrolls its header to the top; `origin` is `.review` for the review's own.
     @discardableResult
-    func select(hunk: DiffHunkID, byPerson: Bool = true) -> Bool { table?.select(hunk: hunk, byPerson: byPerson) ?? false }
+    func select(hunk: DiffHunkID, origin: DiffSelectionOrigin = .person) -> Bool { table?.select(hunk: hunk, origin: origin) ?? false }
     func selectFileHeader(_ key: DiffFileKey) { table?.scroll(to: DiffRowID(file: key, kind: .fileHeader, hunk: nil), align: .top) }
     /// The hunk of the selection's head, if any.
     var selectedHunk: DiffHunkID? { selection.head?.hunk }
@@ -168,6 +168,17 @@ final class DiffTableView: NSScrollView, NSTableViewDataSource, NSTableViewDeleg
     /// The owner bumps its inputs revision when availability changes, so the rows are configured again.
     var actions: any DiffActions = NoDiffActions()
     var onAction: (DiffAction, DiffTarget) -> Void = { _, _ in }
+    /// The review's viewed toggle, which only the review has: it decides whether a file header offers a viewed action to
+    /// assistive technology (issue #396). A viewed mark is not a `DiffAction`: it has no availability and no undo.
+    var onToggleViewed: ((DiffFileKey) -> Void)?
+    /// The line counts the file listing knows for a file (nil where unknown), for the rotors' stand-ins of files whose
+    /// patch the table does not hold. A collapsed file with its patch loaded counts its own lines.
+    var fileCounts: (DiffFileKey) -> (additions: Int, deletions: Int)? = { _ in nil }
+    /// A file whose changes exist but whose patch is not read yet, so the table shows its header alone. Binary, too large,
+    /// submodule and struck-out files are not that: they have no text changes to find.
+    var isNotLoaded: (DiffFileKey) -> Bool = { _ in false }
+    /// A rotor landed on a file whose patch is not read: asks the owner to read it.
+    var onNeedsPatch: (DiffFileKey) -> Void = { _ in }
     /// The review's own undo manager. The table answers the Edit menu with it (see `DiffNSTable`): the window's
     /// `undoManager` is not a way in, because a window that was asked once keeps the manager it made.
     var reviewUndoManager: UndoManager?
@@ -176,8 +187,11 @@ final class DiffTableView: NSScrollView, NSTableViewDataSource, NSTableViewDeleg
     var undoIsFocused = false
     fileprivate weak var boundController: DiffTableController?
     private var keyObservers: [NSObjectProtocol] = []
-    /// True while the review itself selects (a change reached by a command), as opposed to the person.
-    private var selectsProgrammatically = false
+    /// Who is selecting now: the person, except while the review selects a change or VoiceOver moves through a rotor.
+    private var selectionOrigin = DiffSelectionOrigin.person
+    /// Tells VoiceOver which element has the cursor, and whether VoiceOver is running: replaced by tests.
+    var accessibilityPoster: (_ element: Any) -> Void = { NSAccessibility.post(element: $0, notification: .focusedUIElementChanged) }
+    var isVoiceOverEnabled: () -> Bool = { NSWorkspace.shared.isVoiceOverEnabled }
     var effects = DiffTableEffects()
 
     override func viewDidMoveToWindow() {
@@ -212,13 +226,18 @@ final class DiffTableView: NSScrollView, NSTableViewDataSource, NSTableViewDeleg
     var passExecutor: (@escaping @Sendable () -> Void) -> Void = { work in DispatchQueue.global(qos: .userInitiated).async(execute: work) }
 
     let table = DiffNSTable()
+    /// The three rotors (Files, Changes, Changed Lines), made once: a rotor holds its search delegate weakly.
+    private(set) lazy var rotorSearches: [DiffRotorSearch] = DiffAccessibilityModel.RotorKind.allCases.map { DiffRotorSearch(kind: $0, table: self) }
+    private(set) lazy var rotors: [NSAccessibilityCustomRotor] = rotorSearches.map {
+        NSAccessibilityCustomRotor(label: $0.kind.name, itemSearchDelegate: $0)
+    }
     private(set) var content: DiffTableContent?
     private var fonts = DiffFonts(NSFont.monospacedSystemFont(ofSize: 12, weight: .regular))
     private var metrics: DiffRowMetrics?
-    private var items: [DiffRowItem] = []
+    private(set) var items: [DiffRowItem] = []
     private var heights = DiffRowHeights(rows: [], mode: .unified)
     private(set) var heightList: [Double] = []
-    private var rowIndex: [DiffRowID: Int] = [:]
+    private(set) var rowIndex: [DiffRowID: Int] = [:]
     private var lineRow: [DiffLineID: Int] = [:]
     private var lineIndex = DiffLineIndex(ParsedDiff(""))
     private var maxDigits = 3
@@ -394,6 +413,7 @@ final class DiffTableView: NSScrollView, NSTableViewDataSource, NSTableViewDeleg
         }
         let state = rowSelection(item)
         rowView.isLineSelected = state.old || state.new
+        rowView.customActions = { [weak self] in self?.headerAccessibilityActions(for: item) ?? [] }
         if case .file(let file) = item.row {
             let key = file.key
             rowView.onPress = { [weak self] in self?.onToggleFile(key) }
@@ -648,7 +668,7 @@ final class DiffTableView: NSScrollView, NSTableViewDataSource, NSTableViewDeleg
         guard let diff = content?.diff else { return false }
         let origin = selection.head?.hunk ?? originHunk(forward: forward)
         guard let target = DiffNavigation.change(from: origin, forward: forward, in: diff) else { return false }
-        return select(hunk: target, byPerson: true)
+        return select(hunk: target, origin: .person)
     }
 
     @discardableResult
@@ -656,19 +676,29 @@ final class DiffTableView: NSScrollView, NSTableViewDataSource, NSTableViewDeleg
         guard let diff = content?.diff else { return false }
         let origin = selection.head?.file ?? originHunk(forward: forward)?.file
         guard let target = DiffNavigation.file(from: origin, forward: forward, in: diff, selected: selection.head?.hunk) else { return false }
-        return select(hunk: target, byPerson: true)
+        return select(hunk: target, origin: .person)
     }
 
     @discardableResult
-    func select(hunk: DiffHunkID, byPerson: Bool) -> Bool {
+    func select(hunk: DiffHunkID, origin: DiffSelectionOrigin) -> Bool {
         guard let diff = content?.diff, let range = DiffNavigation.selection(of: hunk, in: diff) else { return false }
-        selectsProgrammatically = !byPerson
-        defer { selectsProgrammatically = false }
+        selectionOrigin = origin
+        defer { selectionOrigin = .person }
         selection.click(range.anchor)
         selection.extend(to: range.head)
         selectionChanged()
-        scroll(to: DiffRowID(file: hunk.file, kind: .hunkHeader, hunk: hunk), align: .top)
+        let header = DiffRowID(file: hunk.file, kind: .hunkHeader, hunk: hunk)
+        scroll(to: header, align: .top)
+        // Only a person's own move tells VoiceOver; the review's and VoiceOver's own would steal or echo the cursor (design 4).
+        if origin.postsFocus(voiceOverEnabled: isVoiceOverEnabled()) { postFocus(onRow: header) }
         return true
+    }
+
+    /// Tells VoiceOver the row has the cursor: the row's view is made first, since a row scrolled into view may not exist yet.
+    private func postFocus(onRow id: DiffRowID) {
+        guard let row = rowIndex[id] else { return }
+        table.layoutSubtreeIfNeeded()
+        if let view = table.rowView(atRow: row, makeIfNecessary: true) { accessibilityPoster(view) }
     }
 
     /// The file and line the selection's head is on, for Open File at Line.
@@ -697,7 +727,7 @@ final class DiffTableView: NSScrollView, NSTableViewDataSource, NSTableViewDeleg
     }
 
     private func selectionChanged() {
-        boundController?.onSelectionChanged(!selectsProgrammatically)
+        boundController?.onSelectionChanged(selectionOrigin)
         selectionBookkeeping()
         let visible = table.rows(in: contentView.bounds)
         if visible.length > 0 {
@@ -734,7 +764,9 @@ final class DiffTableView: NSScrollView, NSTableViewDataSource, NSTableViewDeleg
         selectionChanged()
     }
 
-    func select(_ id: DiffLineID) {
+    func select(_ id: DiffLineID, origin: DiffSelectionOrigin = .person) {
+        selectionOrigin = origin
+        defer { selectionOrigin = .person }
         selection.click(id)
         selectionChanged()
     }
@@ -895,6 +927,30 @@ final class DiffTableView: NSScrollView, NSTableViewDataSource, NSTableViewDeleg
         return "hunk \(index + 1) of \(file.hunks.count) in \(file.path)"
     }
 
+    /// The custom actions of a file or hunk header row: the actions its buttons have that the diff's actions allow right
+    /// now, asked when VoiceOver asks. Each goes through `onAction`, as a click does, so it announces and undoes the same.
+    fileprivate func headerAccessibilityActions(for item: DiffRowItem) -> [NSAccessibilityCustomAction] {
+        var viewed: Bool?
+        if onToggleViewed != nil {
+            if case .file(let decoration)? = item.decoration { viewed = decoration.viewed } else { viewed = false }
+        }
+        return DiffRowActionSpecs.specs(for: item, viewed: viewed).compactMap { spec in
+            switch spec.kind {
+            case .action(let action, let target):
+                guard actions.availability(of: action, for: target).isAvailable else { return nil }
+                return NSAccessibilityCustomAction(name: spec.name) { [weak self] in
+                    self?.onAction(action, target)
+                    return true
+                }
+            case .markViewed(let key):
+                return NSAccessibilityCustomAction(name: spec.name) { [weak self] in
+                    self?.onToggleViewed?(key)
+                    return true
+                }
+            }
+        }
+    }
+
     /// The actions on the selected lines, for assistive technology (the table's custom actions).
     fileprivate func selectionAccessibilityActions() -> [NSAccessibilityCustomAction] {
         let target = DiffTarget.lines(selection.selectedLines(in: lineIndex))
@@ -986,6 +1042,8 @@ final class DiffTableView: NSScrollView, NSTableViewDataSource, NSTableViewDeleg
         func line(_ row: Int, side: DiffAnchor.Side) -> DiffLineID? { DiffSelection.line(in: items[row], side: side) }
         guard let start = line(first, side: .old) ?? line(first, side: .new),
               let end = line(last, side: .new) ?? line(last, side: .old) else { return }
+        selectionOrigin = .assistive
+        defer { selectionOrigin = .person }
         selection.click(start)
         selection.extend(to: end)
         selectionChanged()
@@ -1156,6 +1214,8 @@ final class DiffNSTable: NSTableView {
     }
 
     override func accessibilityCustomActions() -> [NSAccessibilityCustomAction]? { owner?.selectionAccessibilityActions() }
+
+    override func accessibilityCustomRotors() -> [NSAccessibilityCustomRotor]? { owner?.rotors }
 
     // The selected rows follow the line selection and can be set by assistive technology. These two
     // overrides are the part to check first if the accessibility types differ on a newer SDK.

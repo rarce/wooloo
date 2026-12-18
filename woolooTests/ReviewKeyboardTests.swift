@@ -110,13 +110,14 @@ final class ReviewKeyboardTests: XCTestCase {
     /// The review's own selection of the next change (after "and Go to Next") is not the person moving on.
     func testASelectionTheReviewMakesIsNotAPersonMovingTheSelection() throws {
         let controller = DiffTableController()
-        var kinds: [Bool] = []
-        controller.onSelectionChanged = { kinds.append($0) }
+        var origins: [DiffSelectionOrigin] = []
+        controller.onSelectionChanged = { origins.append($0) }
         let (table, _) = try makeTable(controller)
         let diff = try XCTUnwrap(table.content?.diff)
-        XCTAssertTrue(controller.select(hunk: diff.files[0].hunks[0].id, byPerson: false))
-        XCTAssertTrue(controller.select(hunk: diff.files[0].hunks[1].id, byPerson: true))
-        XCTAssertEqual(kinds, [false, true])
+        XCTAssertTrue(controller.select(hunk: diff.files[0].hunks[0].id, origin: .review))
+        XCTAssertTrue(controller.select(hunk: diff.files[0].hunks[1].id, origin: .person))
+        XCTAssertTrue(controller.select(hunk: diff.files[0].hunks[0].id, origin: .assistive))
+        XCTAssertEqual(origins, [.review, .person, .assistive])
     }
 
     private func arrow(_ code: UInt16, _ flags: NSEvent.ModifierFlags = []) -> NSEvent {
@@ -243,7 +244,7 @@ final class ReviewNextFlowTests: XCTestCase {
         let session = try await session()
         session.tableHasKeyboard = true
         let hunk = try XCTUnwrap(session.diff.files.first { $0.path == "a.txt" }?.hunks.first)
-        XCTAssertTrue(session.controller.select(hunk: hunk.id, byPerson: true))
+        XCTAssertTrue(session.controller.select(hunk: hunk.id, origin: .person))
         session.performKeyed(.stageAndNext)
         await waitUntil("staged") { !session.isActing && ((try? self.staged()) ?? []) == ["a.txt"] }
         await waitUntil("the next change is selected") { session.pendingNext == nil && session.controller.selectedHunk?.file != hunk.id.file }
