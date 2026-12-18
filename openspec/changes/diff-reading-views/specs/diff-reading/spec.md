@@ -7,7 +7,10 @@ Wooloo SHALL decide whether a diff's long lines wrap from one setting, View > Wr
 - **THEN** a long line wraps in Unified and in Split at the width of its side.
 #### Scenario: Wrap off in Split
 - **WHEN** Wrap Lines is off and the display mode is Split
-- **THEN** each row is one line, the table is as wide as the widest line of either side needs, and the two sides scroll together.
+- **THEN** each row is one line, the separator stays in the middle of the visible width, each side shows its line from the same horizontal offset, and the line numbers and markers stay where they are.
+#### Scenario: One very long line
+- **WHEN** Wrap Lines is off in Split and one file has a line far wider than the view
+- **THEN** every file still shows both of its sides, and the horizontal scroll range is how far that line overflows one side, not twice it.
 #### Scenario: The same setting everywhere
 - **WHEN** the person turns Wrap Lines off in the review
 - **THEN** a file tab opened afterwards does not wrap either, with no per-view setting.
