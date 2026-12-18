@@ -1,30 +1,30 @@
 ## 1. Pure model (Foundation-only, Docker-checked)
 
-- [ ] 1.1 `DiffRowHeights.swift`: `DiffRowMetrics` and `DiffCellRule` (printable-ASCII fast path, fixed 4-cell tab, `DisplayColumns` widths, visible symbols for controls, bidi and invisible characters), the greedy fill, split-row heights, prefix-sum offsets, the per-columns cache; `DiffRowHeightsTests` (a tab at column 1, wide at the edge, each hidden-character class)
-- [ ] 1.2 `DiffCopy.swift`: lines, old side, new side and patch from a `ParsedDiff` and `[DiffLineID]`, with `DiffCopyAvailability` (Copy Patch unavailable for a lossy file); `DiffCopyTests` (unified and split, CRLF, BOM, no newline, a lossy file)
-- [ ] 1.3 `DiffRowLabels.swift` and `DiffRowLabelsTests.swift` (new files, ids in the design)
-- [ ] 1.4 `DiffRowInputs.collapsedFiles` and the collapsed-file rule in `DiffRows.build`; `DiffRowsTests`
-- [ ] 1.5 `ParsedDiff.attachSides` per file (`withSides(file:old:new:…)`); `ParsedDiffTests`, `DiffHighlighterTests`, `EditorSyntaxTests` unchanged and passing
+- [x] 1.1 `DiffRowHeights.swift`: `DiffRowMetrics` and `DiffCellRule` (printable-ASCII fast path, fixed 4-cell tab, `DisplayColumns` widths, visible symbols for controls, bidi and invisible characters), the greedy fill, split-row heights, prefix-sum offsets, the per-columns cache; `DiffRowHeightsTests` (a tab at column 1, wide at the edge, each hidden-character class)
+- [x] 1.2 `DiffCopy.swift`: lines, old side, new side and patch from a `ParsedDiff` and `[DiffLineID]`, with `DiffCopyAvailability` (Copy Patch unavailable for a lossy file); `DiffCopyTests` (unified and split, CRLF, BOM, no newline, a lossy file)
+- [x] 1.3 `DiffRowLabels.swift` and `DiffRowLabelsTests.swift` (new files, ids in the design)
+- [x] 1.4 `DiffRowInputs.collapsedFiles` and the collapsed-file rule in `DiffRows.build`; `DiffRowsTests`
+- [x] 1.5 `ParsedDiff.attachSides` per file (`withSides(file:old:new:…)`); `ParsedDiffTests`, `DiffHighlighterTests`, `EditorSyntaxTests` unchanged and passing
 
 ## 2. The table
 
-- [ ] 2.1 `DiffTableView.swift`: scroll view and table, row reuse, heights and offsets from 1.1, visible rows synchronous and the rest off main under a generation token, the anchor captured once per live resize and again on a scroll, no native selection
-- [ ] 2.2 `DiffRowViews.swift`: header, gap and line row views; the drawing with full-width backgrounds, every glyph at `column × cellWidth` with ligatures and contextual alternates off; accessibility on the `NSTableRowView`, `accessibilitySelectedRows`, `selectedRowsChanged`
-- [ ] 2.3 Selection: click (double, triple and ⌘ as single), shift-click, drag with auto-scroll, right-click selecting first, split sides, keyboard; ⌘C and the row context menu; `DiffTableEffects` for the pasteboard
-- [ ] 2.4 `DiffFileSection.swift`: collapsed state, lazy side loading through the `DiffSideProvider`
-- [ ] 2.5 `DiffTableHost.swift` and `DiffTableController`: the inputs and the operations #390 binds to, with no `NSTableView` or `NSScrollView` type in its API
-- [ ] 2.6 `DiffTableViewTests` (new file with the project entry; offscreen table, controller, glyph positions, hidden characters, two widths with the second arriving first, a scroll during a pass, labels and selected rows, read-only actions)
+- [x] 2.1 `DiffTableView.swift`: scroll view and table, row reuse, heights and offsets from 1.1, visible rows synchronous and the rest off main under a generation token, the anchor captured once per live resize and again on a scroll, no native selection
+- [x] 2.2 `DiffRowViews.swift`: header, gap and line row views; the drawing with full-width backgrounds, every glyph at `column × cellWidth` with ligatures and contextual alternates off; accessibility on the `NSTableRowView`, `accessibilitySelectedRows`, `selectedRowsChanged`
+- [x] 2.3 Selection: click (double, triple and ⌘ as single), shift-click, drag with auto-scroll, right-click selecting first, split sides, keyboard; ⌘C and the row context menu; `DiffTableEffects` for the pasteboard
+- [x] 2.4 `DiffFileSection.swift`: collapsed state, lazy side loading through the `DiffSideProvider`
+- [x] 2.5 `DiffTableHost.swift` and `DiffTableController`: the inputs and the operations #390 binds to, with no `NSTableView` or `NSScrollView` type in its API
+- [x] 2.6 `DiffTableViewTests` (new file with the project entry; offscreen table, controller, glyph positions, hidden characters, two widths with the second arriving first, a scroll during a pass, labels and selected rows, read-only actions)
 
 ## 3. Hosts
 
-- [ ] 3.1 `WorkspaceDiffView` draws through the host; same initializer, loading, syntax detection and `actions`, and the same message for a patch with no files and progress indicator; the SwiftUI row code is removed
+- [x] 3.1 `WorkspaceDiffView` draws through the host; same initializer, loading, syntax detection and `actions`, and the same message for a patch with no files and progress indicator; the SwiftUI row code is removed
 - [ ] 3.2 Compare with Disk and the Settings comparison need no code change beyond 3.1; check their minimums and the resize grip
 - [ ] 3.3 Snapshots: re-record `diff-*` and `compare-disk-*`, add `settings-compare`; keep the old and new images side by side in the PR description
 
 ## 4. Harness and docs
 
-- [ ] 4.1 `DiffEngineBenchmarks.swift` (resize with wrapping on), `scripts/diff-bench.sh`, `docs/perf/diff-baseline.jsonl`, a section in `docs/perf/README.md`; a final Mac check, not a gate
-- [ ] 4.2 Scratch check in `swift:6.2` Docker of the Foundation-only files and their tests
+- [x] 4.1 `DiffEngineBenchmarks.swift` (resize with wrapping on), `scripts/diff-bench.sh`, `docs/perf/diff-baseline.jsonl`, a section in `docs/perf/README.md`; a final Mac check, not a gate
+- [x] 4.2 Scratch check in `swift:6.2` Docker of the Foundation-only files and their tests
 - [ ] 4.3 CLAUDE.md: one line under UI on the diff engine and its files, only if #390 has not already added the review paragraph; otherwise the design is the record
 
 ## 5. Archive

@@ -487,7 +487,7 @@ final class DiffTableView: NSScrollView, NSTableViewDataSource, NSTableViewDeleg
 
     // MARK: Mouse and keys (called by DiffNSTable)
 
-    fileprivate func lineID(at point: CGPoint) -> (row: Int, line: DiffLineID?)? {
+    func lineID(at point: CGPoint) -> (row: Int, line: DiffLineID?)? {
         let row = table.row(at: point)
         guard row >= 0, row < items.count else { return nil }
         var side = DiffAnchor.Side.new
@@ -497,7 +497,7 @@ final class DiffTableView: NSScrollView, NSTableViewDataSource, NSTableViewDeleg
         return (row, DiffSelection.line(in: items[row], side: side))
     }
 
-    fileprivate func mouseDown(at point: CGPoint, extending: Bool) {
+    func mouseDown(at point: CGPoint, extending: Bool) {
         guard let hit = lineID(at: point), let line = hit.line else {
             clearSelection()
             return
@@ -510,7 +510,7 @@ final class DiffTableView: NSScrollView, NSTableViewDataSource, NSTableViewDeleg
         }
     }
 
-    fileprivate func mouseDragged(to point: CGPoint) {
+    func mouseDragged(to point: CGPoint) {
         guard let hit = lineID(at: point), let line = hit.line, selection.extend(to: line) else { return }
         selectionChanged()
     }
@@ -566,7 +566,7 @@ final class DiffTableView: NSScrollView, NSTableViewDataSource, NSTableViewDeleg
     }
 
     /// A right-click on a line outside the selection selects that line first.
-    fileprivate func menu(at point: CGPoint) -> NSMenu? {
+    func menu(at point: CGPoint) -> NSMenu? {
         guard let hit = lineID(at: point), let line = hit.line else { return nil }
         if !selectedSet.contains(line) {
             selection.click(line)
@@ -595,7 +595,7 @@ final class DiffTableView: NSScrollView, NSTableViewDataSource, NSTableViewDeleg
 
     // MARK: Accessibility
 
-    fileprivate func selectedRowViews() -> [NSAccessibilityRow] {
+    func selectedRowViews() -> [NSAccessibilityRow] {
         var result: [NSAccessibilityRow] = []
         for row in items.indices {
             let state = rowSelection(items[row])
@@ -606,7 +606,7 @@ final class DiffTableView: NSScrollView, NSTableViewDataSource, NSTableViewDeleg
     }
 
     /// Assistive technology selects rows: the first and last given become the anchor and the head.
-    fileprivate func selectRows(_ rows: [NSAccessibilityRow]) {
+    func selectRows(_ rows: [NSAccessibilityRow]) {
         let indexes = rows.compactMap { ($0 as? DiffTableRowView)?.rowIdentity }.compactMap { rowIndex[$0] }.sorted()
         guard let first = indexes.first, let last = indexes.last else {
             clearSelection()
