@@ -92,6 +92,8 @@ final class DiffTableController {
     func nextFile() { table?.jump(toKind: .fileHeader, forward: true) }
     func previousFile() { table?.jump(toKind: .fileHeader, forward: false) }
     func rowFrame(of id: DiffRowID) -> CGRect? { table?.rowFrame(of: id) }
+    /// Gives the keyboard back to the table, after a button acted.
+    func focus() { table?.focusTable() }
     var topRowAnchor: DiffTopRowAnchor? { table?.captureAnchor() }
     func restore(_ anchor: DiffTopRowAnchor) { table?.restore(anchor) }
 }
@@ -110,7 +112,19 @@ final class DiffTableView: NSScrollView, NSTableViewDataSource, NSTableViewDeleg
     var onToggleFile: (DiffFileKey) -> Void = { _ in }
     var onReveal: (DiffGap) -> Void = { _ in }
     var onVisibleFiles: (Set<DiffFileKey>) -> Void = { _ in }
+    /// What acts on the diff (stage, unstage, discard): asked for each header's buttons and the context menu.
+    /// The owner bumps its inputs revision when availability changes, so the rows are configured again.
+    var actions: any DiffActions = NoDiffActions()
+    var onAction: (DiffAction, DiffTarget) -> Void = { _, _ in }
+    /// The review's own undo manager. The table answers the Edit menu with it (see `DiffNSTable`): the window's
+    /// `undoManager` is not a way in, because a window that was asked once keeps the manager it made.
+    var reviewUndoManager: UndoManager?
+    /// The review is the focused document of its window. Only then does the table use `reviewUndoManager`, so a
+    /// review that is on screen but not focused leaves undo to the notebook or editor that is.
+    var undoIsFocused = false
     var effects = DiffTableEffects()
+
+    func focusTable() { window?.makeFirstResponder(table) }
     /// Runs a pass over all the rows' heights off the main thread. Tests replace it to hold a pass back.
     var passExecutor: (@escaping @Sendable () -> Void) -> Void = { work in DispatchQueue.global(qos: .userInitiated).async(execute: work) }
 
@@ -648,6 +662,44 @@ final class DiffTableView: NSScrollView, NSTableViewDataSource, NSTableViewDeleg
         }
     }
 
+    /// The buttons a target gets: the actions the view does not offer at all (no reason) are left out; the others
+    /// are shown, off with their reason when they cannot run.
+    private func actionItems(for target: DiffTarget, subject: String) -> [DiffActionBar.Item] {
+        [DiffAction.stage, .unstage, .discard].compactMap { action in
+            switch actions.availability(of: action, for: target) {
+            case .available: DiffActionBar.Item(action: action, enabled: true, reason: nil, subject: subject)
+            case .unavailable(let reason?): DiffActionBar.Item(action: action, enabled: false, reason: reason, subject: subject)
+            case .unavailable(nil): nil
+            }
+        }
+    }
+
+    /// "hunk 2 of 5 in a.txt": what a button's VoiceOver label ends with.
+    private func hunkSubject(_ id: DiffHunkID) -> String {
+        guard let file = content?.diff.files.first(where: { $0.key == id.file }),
+              let index = file.hunks.firstIndex(where: { $0.id == id }) else { return "hunk" }
+        return "hunk \(index + 1) of \(file.hunks.count) in \(file.path)"
+    }
+
+    /// The actions on the selected lines, for assistive technology (the table's custom actions).
+    fileprivate func selectionAccessibilityActions() -> [NSAccessibilityCustomAction] {
+        let target = DiffTarget.lines(selection.selectedLines(in: lineIndex))
+        return [DiffAction.stage, .unstage, .discard].compactMap { action in
+            guard actions.availability(of: action, for: target).isAvailable else { return nil }
+            let lines = selection.selectedLines(in: lineIndex).count
+            let name = "\(DiffActionBar.title(action)) \(lines == 1 ? "line" : "\(lines) lines")"
+            return NSAccessibilityCustomAction(name: name) { [weak self] in
+                self?.onAction(action, target)
+                return true
+            }
+        }
+    }
+
+    @objc private func runMenuAction(_ sender: NSMenuItem) {
+        guard let action = DiffAction(rawValue: sender.representedObject as? String ?? "") else { return }
+        onAction(action, .lines(selection.selectedLines(in: lineIndex)))
+    }
+
     /// A right-click on a line outside the selection selects that line first.
     func menu(at point: CGPoint) -> NSMenu? {
         guard let hit = lineID(at: point), let line = hit.line else { return nil }
@@ -672,6 +724,26 @@ final class DiffTableView: NSScrollView, NSTableViewDataSource, NSTableViewDeleg
                 item.toolTip = reason
             }
             menu.addItem(item)
+        }
+        let target = DiffTarget.lines(lines)
+        var acting: [NSMenuItem] = []
+        for action in [DiffAction.stage, .unstage, .discard] {
+            let title = lines.count == 1 ? "\(DiffActionBar.title(action)) Line" : "\(DiffActionBar.title(action)) Lines"
+            let item = NSMenuItem(title: title, action: #selector(runMenuAction(_:)), keyEquivalent: "")
+            item.target = self
+            item.representedObject = action.rawValue
+            switch actions.availability(of: action, for: target) {
+            case .available: item.isEnabled = true
+            case .unavailable(let reason?):
+                item.isEnabled = false
+                item.toolTip = reason
+            case .unavailable(nil): continue
+            }
+            acting.append(item)
+        }
+        if !acting.isEmpty {
+            menu.addItem(.separator())
+            acting.forEach(menu.addItem)
         }
         return menu
     }
@@ -745,12 +817,22 @@ final class DiffTableView: NSScrollView, NSTableViewDataSource, NSTableViewDeleg
             view.configure(file: file, path: content.pathOverride ?? file.path, showsStatus: content.showsFileStatus,
                            collapsed: content.collapsedFiles.contains(key), typography: content.typography, palette: palette,
                            decoration: decoration)
+            let target = DiffTarget.file(key)
+            view.configureActions(actionItems(for: target, subject: "file \(file.path)"), font: NSFont.systemFont(ofSize: content.typography.secondary),
+                                  palette: palette) { [weak self] action in self?.onAction(action, target) }
             return view
         case .hunk(let title):
             let view = reuse("hunk") { DiffHunkHeaderView(frame: .zero) }
             var staged = DiffStagedState.none
             if case .hunk(let value)? = item.decoration { staged = value.staged }
             view.configure(title: title, font: fonts.regular, palette: palette, staged: staged)
+            if let hunk = item.id.hunk {
+                let target = DiffTarget.hunk(hunk)
+                view.configureActions(actionItems(for: target, subject: hunkSubject(hunk)), font: NSFont.systemFont(ofSize: content.typography.secondary),
+                                      palette: palette) { [weak self] action in self?.onAction(action, target) }
+            } else {
+                view.configureActions([], font: fonts.regular, palette: palette) { _ in }
+            }
             return view
         case .gap(let gap, let count):
             let view = reuse("gap") { DiffGapView(frame: .zero) }
@@ -783,6 +865,15 @@ final class DiffNSTable: NSTableView {
 
     override var acceptsFirstResponder: Bool { true }
     override var isFlipped: Bool { true }
+    /// The review's manager while the review is the focused document and this table has the keyboard.
+    private var reviewManager: UndoManager? { owner.flatMap { $0.undoIsFocused ? $0.reviewUndoManager : nil } }
+    override var undoManager: UndoManager? { reviewManager ?? super.undoManager }
+
+    // Edit > Undo and Redo reach the first responder before the window, so the review's own steps ("Undo Stage Hunk")
+    // are found whenever the table has the keyboard, whatever the window has already answered. A text field of the
+    // review (the find bar) is another first responder with its own field editor, so its text keeps its own undo.
+    @objc func undo(_ sender: Any?) { reviewManager?.undo() }
+    @objc func redo(_ sender: Any?) { reviewManager?.redo() }
 
     override func mouseDown(with event: NSEvent) {
         window?.makeFirstResponder(self)
@@ -811,10 +902,22 @@ final class DiffNSTable: NSTableView {
     /// The Edit menu's Copy and Select All act on the line selection.
     @objc func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
         switch menuItem.action {
-        case #selector(copy(_:)): owner?.availability(of: .lines).isAvailable ?? false
-        default: true
+        case #selector(copy(_:)):
+            return owner?.availability(of: .lines).isAvailable ?? false
+        case #selector(undo(_:)):
+            guard let manager = reviewManager else { return false }
+            menuItem.title = manager.undoMenuItemTitle
+            return manager.canUndo
+        case #selector(redo(_:)):
+            guard let manager = reviewManager else { return false }
+            menuItem.title = manager.redoMenuItemTitle
+            return manager.canRedo
+        default:
+            return true
         }
     }
+
+    override func accessibilityCustomActions() -> [NSAccessibilityCustomAction]? { owner?.selectionAccessibilityActions() }
 
     // The selected rows follow the line selection and can be set by assistive technology. These two
     // overrides are the part to check first if the accessibility types differ on a newer SDK.

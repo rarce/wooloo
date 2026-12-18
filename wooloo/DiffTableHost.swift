@@ -45,6 +45,12 @@ struct DiffTableHost: NSViewRepresentable {
     var pathOverride: String? = nil
     var showsFileStatus = true
     var effects = DiffTableEffects()
+    /// What acts on the diff, and where its actions go: the review's stage, unstage and discard.
+    var actions: any DiffActions = NoDiffActions()
+    var onAction: (DiffAction, DiffTarget) -> Void = { _, _ in }
+    var reviewUndoManager: UndoManager?
+    /// The review is the focused document: only then does its window answer undo with `reviewUndoManager`.
+    var undoIsFocused = false
     @Environment(\.woolooTheme) private var theme
     @Environment(\.woolooTypography) private var typography
 
@@ -67,6 +73,10 @@ struct DiffTableHost: NSViewRepresentable {
         coordinator.theme = theme
         coordinator.typography = typography
         table.effects = effects
+        table.actions = actions
+        table.onAction = onAction
+        table.reviewUndoManager = reviewUndoManager
+        table.undoIsFocused = undoIsFocused
         if coordinator.identity != identity {
             coordinator.identity = identity
             coordinator.generation += 1

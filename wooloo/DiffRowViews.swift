@@ -439,13 +439,24 @@ final class DiffFileHeaderView: NSView {
     private var palette: DiffPalette?
     private var decoration = DiffFileDecoration()
     private let disclosure = NSButton()
+    private let actionBar = DiffActionBar()
     var onToggle: () -> Void = {}
 
     override var isFlipped: Bool { true }
     override func isAccessibilityElement() -> Bool { false }
 
+    /// The Stage, Unstage and Discard buttons of the file; none when the view offers no action.
+    func configureActions(_ items: [DiffActionBar.Item], font: NSFont, palette: DiffPalette, onPress: @escaping (DiffAction) -> Void) {
+        actionBar.configure(items, font: font, palette: palette)
+        actionBar.onPress = onPress
+        actionBar.isHidden = items.isEmpty
+        needsLayout = true
+        needsDisplay = true
+    }
+
     override init(frame: NSRect) {
         super.init(frame: frame)
+        addSubview(actionBar)
         disclosure.isBordered = false
         disclosure.imagePosition = .imageOnly
         disclosure.target = self
@@ -474,6 +485,8 @@ final class DiffFileHeaderView: NSView {
     override func layout() {
         super.layout()
         disclosure.frame = CGRect(x: 4, y: (bounds.height - 18) / 2, width: 18, height: 18)
+        let width = actionBar.isHidden ? 0 : actionBar.contentWidth
+        actionBar.frame = CGRect(x: bounds.width - 10 - width, y: 0, width: width, height: bounds.height)
     }
 
     @objc private func toggle() { onToggle() }
@@ -486,7 +499,7 @@ final class DiffFileHeaderView: NSView {
         let semibold = NSFont.systemFont(ofSize: typography.body, weight: .semibold)
         func size(_ text: String, _ font: NSFont) -> CGSize { (text as NSString).size(withAttributes: [.font: font]) }
         let y = (bounds.height - size("Ag", body).height) / 2
-        var right = bounds.width - 10
+        var right = bounds.width - 10 - (actionBar.isHidden ? 0 : actionBar.contentWidth + 8)
         if decoration.viewed {
             let mark = "✓"
             let width = size(mark, semibold).width
@@ -529,9 +542,32 @@ final class DiffHunkHeaderView: NSView {
     private var title = ""
     private var font = NSFont.monospacedSystemFont(ofSize: 12, weight: .regular)
     private var palette: DiffPalette?
+    private let actionBar = DiffActionBar()
 
     override var isFlipped: Bool { true }
     override func isAccessibilityElement() -> Bool { false }
+
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        addSubview(actionBar)
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
+
+    /// The Stage, Unstage and Discard buttons of the hunk; none when the view offers no action.
+    func configureActions(_ items: [DiffActionBar.Item], font: NSFont, palette: DiffPalette, onPress: @escaping (DiffAction) -> Void) {
+        actionBar.configure(items, font: font, palette: palette)
+        actionBar.onPress = onPress
+        actionBar.isHidden = items.isEmpty
+        needsLayout = true
+        needsDisplay = true
+    }
+
+    override func layout() {
+        super.layout()
+        let width = actionBar.isHidden ? 0 : actionBar.contentWidth
+        actionBar.frame = CGRect(x: bounds.width - 10 - width, y: 0, width: width, height: bounds.height)
+    }
 
     func configure(title: String, font: NSFont, palette: DiffPalette, staged: DiffStagedState = .none) {
         // The All scope marks the hunks that are also in the index (a drawing aid; see the review's design).
@@ -550,7 +586,8 @@ final class DiffHunkHeaderView: NSView {
         diffFill(bounds, palette.hunk.withAlphaComponent(0.1))
         let style = NSMutableParagraphStyle()
         style.lineBreakMode = .byTruncatingTail
-        (title as NSString).draw(with: CGRect(x: 10, y: 3, width: max(0, bounds.width - 20), height: max(0, bounds.height - 3)),
+        let reserved = actionBar.isHidden ? 0 : actionBar.contentWidth + 8
+        (title as NSString).draw(with: CGRect(x: 10, y: 3, width: max(0, bounds.width - 20 - reserved), height: max(0, bounds.height - 3)),
                                  options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine],
                                  attributes: [.font: font, .foregroundColor: palette.hunk, .paragraphStyle: style])
     }
