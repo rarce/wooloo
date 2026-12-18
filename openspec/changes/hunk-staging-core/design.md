@@ -144,7 +144,10 @@ Out of this core, by design: refusing when an editor tab has unsaved changes in 
 | Binary file | the patch (`Binary files …`) | refused | "Binary file" |
 | Not UTF-8 | `DiffFile.isLossless == false` | refused | the model's own note |
 | Patch cut at the output limit | the caller says it was truncated | refused | "The diff is too large to change by hand" |
-| Mode-only change | patch with no hunks | refused | "Only the whole file can change mode" |
+| Mode-only change | patch with no hunks and `old mode`/`new mode` notes | refused | "Only the whole file can change mode" |
+| Empty file created or deleted | patch with no hunks and no mode notes | refused | "Only the whole file can change" |
+| Clean filter fails | `hash-object` of the work tree file fails (any filter but LFS, which is refused first and never run) | refused | "Git's clean filter failed" |
+| Read-only work tree file | `-w` is false (checked in both discard scripts: a rename would replace it without asking) | refused for discard | "The file is read-only" |
 | Lines of a change that also changes the mode | the patch has `old mode`/`new mode` and hunks | allowed; the entry keeps its **old mode** and the mode change stays unstaged, so the review UI (#392) can say so | none |
 | Empty result on discard | `apply` | refused | "Discard the whole file instead" |
 | Patch of another scope, or made from other bytes | the `index` line against `base` | refused (`baseDiffers`) | "The file changed on disk: refresh the diff" |

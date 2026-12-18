@@ -97,13 +97,18 @@ extension WorkspaceFiles {
         elif [ -e "$f" ]; then kind=other
         else kind=absent; fi
         printf 'kind %s\\n' "$kind"
+        filter=$(git check-attr -z filter -- "$p" | tr '\\0' '\\n' | tail -n 1 | tr -d '\\n')
         work=none
-        case "$kind" in file|executable) work=$(git hash-object -- "$f") || exit 4;; esac
+        # An LFS file is refused without running its filter, which may not be installed here; any other
+        # clean filter that fails is reported as such instead of failing the whole read.
+        if [ "$filter" != lfs ]; then
+          case "$kind" in file|executable) work=$(git hash-object -- "$f" 2>/dev/null) || work=error;; esac
+        fi
         printf 'work-hash %s\\n' "$work"
         git -c core.quotePath=true ls-files -s -- "$spec" | cut -f1 | sed 's/^/entry /'
         if git ls-files -t -- "$spec" | cut -c1 | grep -q S; then echo skip-worktree; fi
         if git status --porcelain=v2 -z --untracked-files=no -- "$spec" | tr '\\0' '\\n' | grep -q '^1 \\.A N'; then echo intent-to-add; fi
-        printf 'filter %s\\n' "$(git check-attr -z filter -- "$p" | tr '\\0' '\\n' | tail -n 1 | tr -d '\\n')"
+        printf 'filter %s\\n' "$filter"
         sha=$(git ls-files -s -- "$spec" | cut -f1 | awk '$3 == 0 { print $2; exit }')
         len=0
         if [ -n "$sha" ]; then
@@ -144,7 +149,7 @@ extension WorkspaceFiles {
 
         let kind = GitWorkTreeKind(rawValue: value("kind") ?? "") ?? .other
         let entries = fields.filter { $0.0 == "entry" }.map { $0.1.split(separator: " ").map(String.init) }.filter { $0.count == 3 }
-        let hash = value("work-hash").flatMap { $0 == "none" || $0.isEmpty ? nil : $0 }
+        let hash = value("work-hash").flatMap { $0 == "none" || $0 == "error" || $0.isEmpty ? nil : $0 }
         var entry = entries.first { $0[2] == "0" }.map { GitIndexEntry(mode: $0[0], blob: $0[1]) }
         if entry != nil, fields.contains(where: { $0.0 == "intent-to-add" }) { entry?.intentToAdd = true }
 
@@ -154,6 +159,7 @@ extension WorkspaceFiles {
         else if entry?.mode == "160000" { refusal = .init(reason: "Submodules change as a whole") }
         else if fields.contains(where: { $0.0 == "skip-worktree" }) { refusal = .init(reason: "Not checked out here (sparse checkout)") }
         else if value("filter") == "lfs" { refusal = .init(reason: "Stored with Git LFS") }
+        else if value("work-hash") == "error" { refusal = .init(reason: "Git's clean filter failed") }
         else if let size = value("size").flatMap(Int.init), size > stagingByteLimit { refusal = .init(reason: "Too large for line actions") }
         else { refusal = nil }
 
@@ -197,6 +203,7 @@ extension WorkspaceFiles {
         raw=none; clean=none; len=0; verdict=ok
         if [ "$now" != \(quote("\(entry.mode) \(entry.blob) 0")) ]; then verdict=index-changed
         elif [ -L "$f" ] || { [ -e "$f" ] && [ ! -f "$f" ]; }; then verdict=special
+        elif [ -e "$f" ] && [ ! -w "$f" ]; then verdict=read-only
         elif [ -f "$f" ]; then
           raw=$(git hash-object --no-filters -- "$f") && clean=$(git hash-object -w -- "$f") && len=$(git cat-file -s "$clean") || exit 4
           if [ "$len" -gt \(stagingByteLimit) ]; then verdict=too-large; len=0; fi
@@ -211,6 +218,7 @@ extension WorkspaceFiles {
         case "ok": break
         case "index-changed": throw GitStagingError.changed
         case "special": throw GitStagingError.refused("Not a regular file")
+        case "read-only": throw GitStagingError.refused("The file is read-only")
         default: throw GitStagingError.refused("Too large for line actions")
         }
         let clean = read.content
@@ -228,6 +236,8 @@ extension WorkspaceFiles {
         new=$(git hash-object -w --stdin --no-filters) || exit 4
         now=$(git ls-files -s -- "$spec" | cut -f1)
         if [ "$now" != \(quote("\(entry.mode) \(entry.blob) 0")) ]; then echo index-changed; exit 0; fi
+        # A rename replaces a read-only file without asking, so the person's protection is checked here.
+        if [ -e "$f" ] && [ ! -w "$f" ]; then echo read-only; exit 0; fi
         fresh=0
         if [ ! -e "$f" ] && [ ! -L "$f" ]; then fresh=1; mkdir -p "$(dirname "$f")" || exit 5; fi
         tmp=$(mktemp "$(dirname "$f")/.wooloo-discard.XXXXXX") || exit 5
@@ -247,7 +257,13 @@ extension WorkspaceFiles {
         """
         let answer = try gitScript(second, at: location, label: "git discard", limit: 4_000, input: result)
         let verdict = lastLine(answer)
-        guard verdict.hasPrefix("ok ") else { throw verdict == "index-changed" || verdict == "worktree-changed" ? GitStagingError.changed : GitStagingError.refused(verdict) }
+        guard verdict.hasPrefix("ok ") else {
+            switch verdict {
+            case "index-changed", "worktree-changed": throw GitStagingError.changed
+            case "read-only": throw GitStagingError.refused("The file is read-only")
+            default: throw GitStagingError.refused(verdict)
+            }
+        }
         return StagingResult(previousEntry: entry, previousContent: clean.count <= 1_000_000 ? clean : nil,
                              newBlob: String(verdict.dropFirst(3)))
     }
@@ -311,7 +327,10 @@ extension WorkspaceFiles {
         if file.notes.contains(where: { $0.hasPrefix("Binary files") || $0.hasPrefix("GIT binary patch") }) {
             throw GitStagingError.refused("Binary file")
         }
-        if file.hunks.isEmpty { throw GitStagingError.refused("Only the whole file can change mode") }
+        if file.hunks.isEmpty {
+            let changesMode = file.notes.contains { $0.hasPrefix("old mode ") || $0.hasPrefix("new mode ") }
+            throw GitStagingError.refused(changesMode ? "Only the whole file can change mode" : "Only the whole file can change")
+        }
         guard let entry = base.entry else { throw GitStagingError.refused(untracked) }
         guard let content = base.indexContent else { throw GitStagingError.refused("Too large for line actions") }
 

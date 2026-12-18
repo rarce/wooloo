@@ -100,6 +100,14 @@ Hunk and line actions SHALL be refused, with a reason, for unmerged entries, sym
 - **WHEN** `git check-attr filter` for the path is `lfs`
 - **THEN** the reason is that it is stored with Git LFS.
 
+#### Scenario: A clean filter that fails
+- **WHEN** the clean filter of the path fails while its hash is read
+- **THEN** the reason is that Git's clean filter failed, instead of the read throwing; a file stored with Git LFS is refused without running its filter, so a machine without git-lfs gets the LFS reason.
+
+#### Scenario: A read-only file
+- **WHEN** lines of a read-only file are discarded
+- **THEN** the action is refused with "The file is read-only" and the file is left as it was.
+
 #### Scenario: A submodule
 - **WHEN** the path is a gitlink
 - **THEN** the reason is that submodules change as a whole and no process writes to the repository.

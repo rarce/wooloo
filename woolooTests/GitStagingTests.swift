@@ -221,6 +221,18 @@ final class GitStagingTests: XCTestCase {
         XCTAssertEqual(try permissions(sandbox.path("repo/a.txt")), 0o600)
     }
 
+    func testDiscardRefusesAReadOnlyFileAndLeavesItAlone() throws {
+        try XCTSkipIf(getuid() == 0, "root can write a read-only file")
+        let location = try editedRepository()
+        try sandbox.sh("chmod 0444 a.txt", in: "repo")
+        let base = try WorkspaceFiles.stagingBase(for: "a.txt", at: location)
+        XCTAssertEqual(error { try WorkspaceFiles.discard(pick(try patch(), ["-two", "+TWO"]), base: base, at: location) },
+                       .refused("The file is read-only"))
+        XCTAssertEqual(try sandbox.read("a.txt", in: "repo"), text(edited))
+        XCTAssertEqual(try permissions(sandbox.path("repo/a.txt")), 0o444)
+        XCTAssertEqual(try sandbox.sh("ls -A", in: "repo").split(separator: "\n").filter { $0.hasPrefix(".wooloo") }, [])
+    }
+
     func testLinesOfAChangeThatAlsoChangesTheModeKeepTheEntrysMode() throws {
         let location = try editedRepository()
         try sandbox.sh("chmod 755 a.txt", in: "repo")
@@ -237,6 +249,16 @@ final class GitStagingTests: XCTestCase {
         let file = try patch()
         XCTAssertEqual(error { try WorkspaceFiles.stage(LineSelection(file: file, chosen: []), base: base, at: location) },
                        .refused("Only the whole file can change mode"))
+    }
+
+    func testAnEmptyFileDeletedHasNoLinesAndSaysSo() throws {
+        let location = try sandbox.repository("repo", files: ["a.txt": "x\n", "empty.txt": ""])
+        try sandbox.sh("rm empty.txt", in: "repo")
+        let base = try WorkspaceFiles.stagingBase(for: "empty.txt", at: location)
+        let file = try patch(path: "empty.txt")
+        XCTAssertTrue(file.hunks.isEmpty)
+        XCTAssertEqual(error { try WorkspaceFiles.stage(LineSelection(file: file, chosen: []), base: base, at: location) },
+                       .refused("Only the whole file can change"))
     }
 
     func testStagingEveryLineOfADeletedFileRemovesTheEntry() throws {
@@ -369,6 +391,25 @@ final class GitStagingTests: XCTestCase {
         // Skip-worktree, as a sparse checkout sets it.
         try git("update-index --skip-worktree a.txt")
         XCTAssertEqual(try refusal("repo", "a.txt", at: location), "Not checked out here (sparse checkout)")
+    }
+
+    func testALargeFileStoredWithLFSIsRefusedEvenWhenGitLFSIsMissing() throws {
+        let location = try sandbox.repository("repo", files: ["big.dat": "data\n"])
+        // `git-lfs` is not installed here, and its required filter would fail if anything ran it.
+        try sandbox.write([".gitattributes": "*.dat filter=lfs\n"], in: "repo")
+        try git("config filter.lfs.required true && git config filter.lfs.clean 'git-lfs clean -- %f'")
+        try sandbox.write(["big.dat": "data2\n"], in: "repo")
+        XCTAssertEqual(try refusal("repo", "big.dat", at: location), "Stored with Git LFS")
+    }
+
+    func testACleanFilterThatFailsIsReportedNotThrown() throws {
+        let location = try sandbox.repository("repo", files: ["a.txt": text(lines)])
+        try sandbox.write([".gitattributes": "*.txt filter=broken\n"], in: "repo")
+        try git("config filter.broken.required true && git config filter.broken.clean false")
+        try sandbox.write(["a.txt": text(edited)], in: "repo")
+        let base = try WorkspaceFiles.stagingBase(for: "a.txt", at: location)
+        XCTAssertEqual(base.refusal?.reason, "Git's clean filter failed")
+        XCTAssertNil(base.workTreeHash)
     }
 
     func testAnUnmergedPathIsRefused() throws {
