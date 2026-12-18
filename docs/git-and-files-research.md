@@ -98,6 +98,33 @@ panel share one SSH batch and its cache. File-version caches, refresh caches, an
 remain private to their implementation files. Only helpers used across those boundaries have
 module visibility; callers continue to use the existing `WorkspaceFiles` methods.
 
+## Staging and discarding lines
+
+`HunkSelection.apply` (Foundation only) is the one function behind stage, unstage and discard of hunks
+and lines: it takes the file's bytes, the patch's hunks and the chosen changed lines, and walks the
+hunks with positions in the base, comparing every line it consumes with the patch's own bytes. A
+difference means the file moved since the patch: nothing is written. `WorkspaceFiles+GitStaging.swift`
+runs it against the right base:
+
+- **Stage and unstage** write the index directly (`hash-object -w --stdin --no-filters`, then
+  `update-index --cacheinfo`), never the work tree, in one script per call. The patch must be the
+  Unstaged one (index to work tree) for stage and the Staged one (HEAD to index) for unstage; its
+  `index <old>..<new>` line (`--full-index` is pinned) must name the blobs `stagingBase` read.
+- **Discard** reads the work tree file's clean form, applies the reverse selection in the app, and
+  writes `cat-file --filters` output (smudge, `eol`, `ident`) into a temporary file next to the
+  destination with the destination's permissions, then checks the file's raw hash again right before
+  the `mv`. A whole-file discard is not a line action (Trash and undo belong to the review view).
+- **Windows that remain.** Git has no compare-and-swap for the index or the work tree: between a
+  script's check and its write another process can still write the entry, and a write between the
+  final hash check and the `mv` is lost. Both windows are a process start long. Waiting for
+  `index.lock` is not one of them: every retry repeats the entry check, so an entry another process
+  staged while this one waited stops the action.
+- **Not offered by line**: unmerged, symlink, gitlink, skip-worktree and sparse paths, Git LFS files,
+  untracked paths (stage the whole file first), binary and non-UTF-8 files, patches cut by the output
+  limit and mode-only changes. Lines of a change that also changes the mode keep the entry's old mode.
+- Every script runs from `git rev-parse --show-toplevel`, because a Space root can be a subfolder and
+  patch paths are repository-relative.
+
 ## Gradual concurrency checking
 
 The app remains in Swift 5 language mode. CI's existing test build sets

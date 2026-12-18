@@ -445,7 +445,7 @@ final class GitStagingTests: XCTestCase {
         let base = try WorkspaceFiles.stagingBase(for: "a.txt", at: location)
         XCTAssertEqual(error { try WorkspaceFiles.stage(pick(before, ["-line 2", "+mine"]), base: base, at: location) }, .changed,
                        "the hunk's lines still match, but its `index` line names the old blob")
-        XCTAssertFalse(try staged().contains("mine"))
+        XCTAssertEqual(try git("show :a.txt"), text(theirs), "the index is as the other process left it")
     }
 
     // MARK: index.lock
@@ -549,3 +549,115 @@ final class GitStagingTests: XCTestCase {
         XCTAssertEqual(parsed.content, Data(content.utf8))
     }
 }
+
+#if os(macOS)
+extension GitStagingTests {
+    /// Every write says the repository changed, so the Git bar and the repository panel read it again.
+    func testAWriteMakesTheSharedRepositoryLoadReadAgain() throws {
+        let location = try editedRepository()
+        _ = try WorkspaceFiles.repository(at: location)
+        // A branch made behind the facade's back is not seen while the load is shared.
+        _ = try WorkspaceFiles.run(try XCTUnwrap(WorkspaceFiles.localGit), ["-C", sandbox.path("repo"), "branch", "late"], limit: 4_000)
+        XCTAssertFalse(try WorkspaceFiles.repository(at: location).branches.contains { $0.name == "late" }, "the load is shared")
+
+        var announced: [String] = []
+        let token = NotificationCenter.default.addObserver(forName: WorkspaceFiles.repositoryDidChange, object: nil, queue: nil) {
+            if let identity = $0.object as? String { announced.append(identity) }
+        }
+        defer { NotificationCenter.default.removeObserver(token) }
+        let base = try WorkspaceFiles.stagingBase(for: "a.txt", at: location)
+        try WorkspaceFiles.stage(pick(try patch(), ["-two", "+TWO"]), base: base, at: location)
+        XCTAssertEqual(announced, [location.identity])
+        XCTAssertTrue(try WorkspaceFiles.repository(at: location).branches.contains { $0.name == "late" }, "the next load reads the repository again")
+    }
+}
+
+/// Over SSH: one round trip for the base, for stage and for unstage, two for discard, with the new
+/// content on stdin and a path with a space, a quote and brackets intact. A fake `ssh` records its
+/// arguments and runs the remote command with the local shell.
+final class GitStagingRemoteTests: XCTestCase {
+    private var sandbox: WorkspaceGitSandbox!
+    private let machine = HerdrMachineProfile(id: "dev", label: "Dev box", target: "ssh://dev@example.test:2222",
+                                              session: "default", enabled: true)
+    private let path = "dir/a quote's [name].txt"
+
+    override func setUpWithError() throws {
+        sandbox = try WorkspaceGitSandbox()
+        WorkspaceFiles.stagingRetryDelays = [0.05, 0.05, 0.05]
+        try sandbox.write(["bin/ssh": """
+            #!/bin/sh
+            printf '%s\\0' "$@" >> '\(sandbox.path("ssh.log"))'
+            printf '\\036' >> '\(sandbox.path("ssh.log"))'
+            for command; do :; done
+            cd '\(sandbox.base)'
+            exec /bin/sh -c "$command"
+            """], in: ".")
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: sandbox.path("bin/ssh"))
+        WorkspaceFiles.sshExecutable = sandbox.path("bin/ssh")
+    }
+
+    override func tearDown() {
+        WorkspaceFiles.sshExecutable = "/usr/bin/ssh"
+        WorkspaceFiles.stagingRetryDelays = [0.2, 0.5, 1]
+        sandbox.tearDown()
+    }
+
+    private func invocations() throws -> [[String]] {
+        let log = (try? String(contentsOfFile: sandbox.path("ssh.log"), encoding: .utf8)) ?? ""
+        return log.split(separator: "\u{1e}").map { $0.split(separator: "\0", omittingEmptySubsequences: false).dropLast().map(String.init) }
+    }
+
+    private func file(staged: Bool = false) throws -> DiffFile {
+        let output = try WorkspaceFiles.run(try XCTUnwrap(WorkspaceFiles.localGit),
+            ["-C", sandbox.path("repo"), "diff", "--full-index", "--no-color"] + (staged ? ["--cached"] : []) + ["--", ":(top,literal)" + path], limit: 1_000_000)
+        return try XCTUnwrap(ParsedDiff(output).files.first)
+    }
+
+    private func choose(_ file: DiffFile, _ texts: [String]) -> LineSelection {
+        var chosen = Set<DiffLineID>()
+        for hunk in file.hunks {
+            for (ordinal, line) in hunk.lines.enumerated() where line.kind != .context && texts.contains((line.kind == .added ? "+" : "-") + line.text) {
+                chosen.insert(.hunkLine(hunk.id, ordinal: ordinal))
+            }
+        }
+        return LineSelection(file: file, chosen: chosen)
+    }
+
+    func testEachActionIsOneRoundTripAndDiscardIsTwo() throws {
+        let lines = ["one", "two", "three", "four", "five", "six", "seven", "eight"]
+        try sandbox.repository("repo", files: [path: lines.map { $0 + "\n" }.joined()])
+        var edited = lines; edited[1] = "TWO"; edited[6] = "SEVEN"
+        try sandbox.write([path: edited.map { $0 + "\n" }.joined()], in: "repo")
+        let location = WorkspaceFileLocation(machine: machine, session: "default", workspaceID: "repo", workspaceLabel: "repo", root: sandbox.path("repo"))
+
+        var count = try invocations().count
+        func trips(_ expected: Int, _ what: String) throws {
+            let now = try invocations().count
+            XCTAssertEqual(now - count, expected, what)
+            count = now
+        }
+        let base = try WorkspaceFiles.stagingBase(for: path, at: location)
+        try trips(1, "the base")
+        XCTAssertNotNil(base.entry)
+        try WorkspaceFiles.stage(choose(try file(), ["-two", "+TWO"]), base: base, at: location)
+        try trips(1, "stage")
+        XCTAssertTrue(try sandbox.sh("git diff --cached", in: "repo").contains("+TWO"), "the new content arrived on stdin")
+
+        let stagedBase = try WorkspaceFiles.stagingBase(for: path, at: location)
+        try trips(1, "the base again")
+        try WorkspaceFiles.unstage(choose(try file(staged: true), ["-two", "+TWO"]), base: stagedBase, at: location)
+        try trips(1, "unstage")
+        XCTAssertEqual(try sandbox.sh("git diff --cached", in: "repo"), "")
+
+        let again = try WorkspaceFiles.stagingBase(for: path, at: location)
+        try trips(1, "the base once more")
+        try WorkspaceFiles.discard(choose(try file(), ["-seven", "+SEVEN"]), base: again, at: location)
+        try trips(2, "discard reads, then writes")
+        XCTAssertFalse(try sandbox.read(path, in: "repo").contains("SEVEN"))
+        XCTAssertTrue(try sandbox.read(path, in: "repo").contains("TWO"))
+        // The command is one `sh -c` argument, whatever the remote login shell is.
+        let last = try XCTUnwrap(try invocations().last?.last)
+        XCTAssertTrue(last.hasPrefix("sh -c "), last)
+    }
+}
+#endif

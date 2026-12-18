@@ -14,7 +14,7 @@
 
 #### Scenario: Reverse undoes the chosen lines
 - **WHEN** the same selection is applied in the reverse direction to the file after the change
-- **THEN** the chosen changes are undone and the unchosen ones stay, and applying the forward result then the reverse of the same selection returns the base.
+- **THEN** the chosen changes are undone and the unchosen ones stay: undoing a set of changes from the new side gives the same bytes as making the other changes from the old side, and choosing every change forward gives the new side and reverse gives the old side.
 
 #### Scenario: Bytes survive
 - **WHEN** the file uses CRLF, starts with a BOM, or has no final newline
