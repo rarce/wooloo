@@ -82,6 +82,8 @@ final class DiffTableController {
     func selectAll() { table?.selectAllInFile() }
     func clearSelection() { table?.clearSelection() }
     func select(_ id: DiffLineID) { table?.select(id) }
+    /// Selects the line and scrolls to it (a find match).
+    func reveal(_ id: DiffLineID) { table?.reveal(id) }
     func availability(of kind: DiffCopyKind) -> DiffCopyAvailability {
         table?.availability(of: kind) ?? .unavailable(reason: DiffCopy.nothingSelectedReason)
     }
@@ -704,6 +706,14 @@ final class DiffTableView: NSScrollView, NSTableViewDataSource, NSTableViewDeleg
     func select(_ id: DiffLineID) {
         selection.click(id)
         selectionChanged()
+    }
+
+    func reveal(_ id: DiffLineID) {
+        select(id)
+        if let row = lineRow[id] {
+            table.scrollRowToVisible(row)
+            userDidScroll()
+        }
     }
 
     @discardableResult

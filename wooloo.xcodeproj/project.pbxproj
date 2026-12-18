@@ -173,6 +173,7 @@
 		C9000000000000000000E50A /* DiffActionBar.swift in Sources */ = {isa = PBXBuildFile; fileRef = C9000000000000000000E509 /* DiffActionBar.swift */; };
 		C9000000000000000000E50C /* ReviewSession+Actions.swift in Sources */ = {isa = PBXBuildFile; fileRef = C9000000000000000000E50B /* ReviewSession+Actions.swift */; };
 		C9000000000000000000E50E /* ReviewTabPaths.swift in Sources */ = {isa = PBXBuildFile; fileRef = C9000000000000000000E50D /* ReviewTabPaths.swift */; };
+		C9000000000000000000E52A /* ReviewSession+Find.swift in Sources */ = {isa = PBXBuildFile; fileRef = C9000000000000000000E529 /* ReviewSession+Find.swift */; };
 		C9000000000000000000E51C /* ReviewSession+Keyboard.swift in Sources */ = {isa = PBXBuildFile; fileRef = C9000000000000000000E51B /* ReviewSession+Keyboard.swift */; };
 		C9000000000000000000E51A /* ReviewAnnouncement.swift in Sources */ = {isa = PBXBuildFile; fileRef = C9000000000000000000E519 /* ReviewAnnouncement.swift */; };
 		C9000000000000000000E514 /* ReviewNextTarget.swift in Sources */ = {isa = PBXBuildFile; fileRef = C9000000000000000000E513 /* ReviewNextTarget.swift */; };
@@ -312,6 +313,7 @@
 		C9000000000000000000D1E2 /* ReviewActionsTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C9000000000000000000D162 /* ReviewActionsTests.swift */; };
 		C9000000000000000000E506 /* ReviewUndoTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C9000000000000000000E505 /* ReviewUndoTests.swift */; };
 		C9000000000000000000E510 /* ReviewActionsFlowTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C9000000000000000000E50F /* ReviewActionsFlowTests.swift */; };
+		C9000000000000000000E528 /* ReviewFindTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C9000000000000000000E527 /* ReviewFindTests.swift */; };
 		C9000000000000000000E524 /* ReviewKeyboardTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C9000000000000000000E523 /* ReviewKeyboardTests.swift */; };
 		C9000000000000000000E522 /* ReviewShortcutsTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C9000000000000000000E521 /* ReviewShortcutsTests.swift */; };
 		C9000000000000000000E520 /* TerminalShortcutRoutingTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C9000000000000000000E51F /* TerminalShortcutRoutingTests.swift */; };
@@ -599,6 +601,7 @@
 		C9000000000000000000E509 /* DiffActionBar.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DiffActionBar.swift; sourceTree = "<group>"; };
 		C9000000000000000000E50B /* ReviewSession+Actions.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "ReviewSession+Actions.swift"; sourceTree = "<group>"; };
 		C9000000000000000000E50D /* ReviewTabPaths.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReviewTabPaths.swift; sourceTree = "<group>"; };
+		C9000000000000000000E529 /* ReviewSession+Find.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "ReviewSession+Find.swift"; sourceTree = "<group>"; };
 		C9000000000000000000E51B /* ReviewSession+Keyboard.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "ReviewSession+Keyboard.swift"; sourceTree = "<group>"; };
 		C9000000000000000000E519 /* ReviewAnnouncement.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReviewAnnouncement.swift; sourceTree = "<group>"; };
 		C9000000000000000000E513 /* ReviewNextTarget.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReviewNextTarget.swift; sourceTree = "<group>"; };
@@ -735,6 +738,7 @@
 		C9000000000000000000D162 /* ReviewActionsTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReviewActionsTests.swift; sourceTree = "<group>"; };
 		C9000000000000000000E505 /* ReviewUndoTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReviewUndoTests.swift; sourceTree = "<group>"; };
 		C9000000000000000000E50F /* ReviewActionsFlowTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReviewActionsFlowTests.swift; sourceTree = "<group>"; };
+		C9000000000000000000E527 /* ReviewFindTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReviewFindTests.swift; sourceTree = "<group>"; };
 		C9000000000000000000E523 /* ReviewKeyboardTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReviewKeyboardTests.swift; sourceTree = "<group>"; };
 		C9000000000000000000E521 /* ReviewShortcutsTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReviewShortcutsTests.swift; sourceTree = "<group>"; };
 		C9000000000000000000E51F /* TerminalShortcutRoutingTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TerminalShortcutRoutingTests.swift; sourceTree = "<group>"; };
@@ -950,6 +954,7 @@
 				C9000000000000000000E509 /* DiffActionBar.swift */,
 				C9000000000000000000E50B /* ReviewSession+Actions.swift */,
 				C9000000000000000000E50D /* ReviewTabPaths.swift */,
+				C9000000000000000000E529 /* ReviewSession+Find.swift */,
 				C9000000000000000000E51B /* ReviewSession+Keyboard.swift */,
 				C9000000000000000000E519 /* ReviewAnnouncement.swift */,
 				C9000000000000000000E513 /* ReviewNextTarget.swift */,
@@ -1099,6 +1104,7 @@
 				C9000000000000000000D162 /* ReviewActionsTests.swift */,
 				C9000000000000000000E505 /* ReviewUndoTests.swift */,
 				C9000000000000000000E50F /* ReviewActionsFlowTests.swift */,
+				C9000000000000000000E527 /* ReviewFindTests.swift */,
 				C9000000000000000000E523 /* ReviewKeyboardTests.swift */,
 				C9000000000000000000E521 /* ReviewShortcutsTests.swift */,
 				C9000000000000000000E51F /* TerminalShortcutRoutingTests.swift */,
@@ -1526,6 +1532,7 @@
 				C9000000000000000000E50A /* DiffActionBar.swift in Sources */,
 				C9000000000000000000E50C /* ReviewSession+Actions.swift in Sources */,
 				C9000000000000000000E50E /* ReviewTabPaths.swift in Sources */,
+				C9000000000000000000E52A /* ReviewSession+Find.swift in Sources */,
 				C9000000000000000000E51C /* ReviewSession+Keyboard.swift in Sources */,
 				C9000000000000000000E51A /* ReviewAnnouncement.swift in Sources */,
 				C9000000000000000000E514 /* ReviewNextTarget.swift in Sources */,
@@ -1663,6 +1670,7 @@
 				C9000000000000000000D1E2 /* ReviewActionsTests.swift in Sources */,
 				C9000000000000000000E506 /* ReviewUndoTests.swift in Sources */,
 				C9000000000000000000E510 /* ReviewActionsFlowTests.swift in Sources */,
+				C9000000000000000000E528 /* ReviewFindTests.swift in Sources */,
 				C9000000000000000000E524 /* ReviewKeyboardTests.swift in Sources */,
 				C9000000000000000000E522 /* ReviewShortcutsTests.swift in Sources */,
 				C9000000000000000000E520 /* TerminalShortcutRoutingTests.swift in Sources */,

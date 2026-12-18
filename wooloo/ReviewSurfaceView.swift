@@ -37,6 +37,10 @@ final class ReviewSession: ObservableObject {
     @Published private(set) var whitespace = WhitespaceOnlyChanges()
 
     let controller = DiffTableController()
+    /// Find in Review (#394); see ReviewSession+Find.swift.
+    @Published var find = ReviewFindState()
+    /// Raised by ⌘F, so the bar takes the cursor again.
+    @Published var findFocusRequest = 0
     // The actions (issue #392); see ReviewSession+Actions.swift.
     /// An action is running: every action is unavailable meanwhile.
     @Published var isActing = false { didSet { if isActing != oldValue { actionsChanged() } } }
@@ -304,8 +308,9 @@ final class ReviewSession: ObservableObject {
         loadPatches()
     }
 
-    private func loadPatches() {
-        let paths = Array(state.needingPatch(visible: visiblePaths).prefix(Self.patchBatch))
+    func loadPatches() {
+        let wanted = find.isOpen ? visiblePaths.union(state.files.map(\.path)) : visiblePaths
+        let paths = Array(state.needingPatch(visible: wanted).prefix(Self.patchBatch))
         guard !paths.isEmpty else { return }
         state.begin(paths)
         let files = paths.compactMap(state.entry)
@@ -368,6 +373,7 @@ final class ReviewSession: ObservableObject {
             diffRevision &+= 1
         }
         refreshDecorations()
+        refreshFind()
         DispatchQueue.main.async { [weak self] in self?.applyPendingReveal() }
     }
 
@@ -406,7 +412,10 @@ final class ReviewSession: ObservableObject {
         return text
     }
 
-    func setCollapsed(_ keys: Set<DiffFileKey>) { collapsed = keys }
+    func setCollapsed(_ keys: Set<DiffFileKey>) {
+        collapsed = keys
+        refreshFind()
+    }
 
     /// Ignore Whitespace on or off: every loaded patch is dropped and read again with the new options. The file
     /// list does not depend on them, so the placeholders show until the visible patches arrive.
@@ -560,6 +569,10 @@ struct ReviewSurfaceView: View {
         VStack(spacing: 0) {
             header
             Divider()
+            if session.find.isOpen {
+                ReviewFindBar(session: session)
+                Divider()
+            }
             if let message = session.actionMessage {
                 Text(message).font(.system(size: typography.secondary)).foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 10).padding(.vertical, 4)
@@ -686,6 +699,8 @@ struct ReviewSurfaceView: View {
         switch command {
         case .scopeUnstaged, .scopeStaged, .scopeAll, .scopeBranch, .refresh, .toggleSplit, .toggleWrap, .ignoreWhitespace: true
         case .stageAllViewed: session.canStageAllViewed
+        // ⌘F: the review has the keyboard (the table or its bar), so neither the editor nor a terminal does.
+        case .find: !session.diff.files.isEmpty || session.find.isOpen
         // The keyed ones apply only while the diff table has the keyboard, so the key falls to a text field, the
         // editor or a terminal anywhere else (design 2 of #394).
         case .nextFile, .previousFile, .nextChange, .previousChange, .markViewedAndNextFile, .stageAndNext, .unstageAndNext,
@@ -714,6 +729,7 @@ struct ReviewSurfaceView: View {
             case .ignoreWhitespace: session.toggleIgnoreWhitespace()
             case .stageAllViewed: session.stageAllViewed()
             case .openAtLine: _ = session.controller.openAtSelection()
+            case .find: session.openFind()
             case .nextFile, .previousFile, .nextChange, .previousChange, .markViewedAndNextFile, .stageAndNext, .unstageAndNext,
                  .discard, .expandContext, .collapseContext:
                 session.performKeyed(command)
