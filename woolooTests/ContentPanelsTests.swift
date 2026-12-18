@@ -321,6 +321,18 @@ final class ContentPanelsTests: XCTestCase {
         XCTAssertEqual(SpaceAttention.blockedAgents(in: []), [:])
     }
 
+    /// #382: the notice names the missing folder and the one used, shortened under home.
+    func testFolderFallbackNoticeNamesBothFolders() {
+        XCTAssertEqual(SidebarSpaceCopy.folderFallback(missing: "/Users/me/x", used: "/Users/me", item: "Space", home: "/Users/me"),
+                       "~/x no longer exists, so the new Space opened in ~.")
+        XCTAssertEqual(SidebarSpaceCopy.folderFallback(missing: "/private/tmp/x", used: "/Users/me/src", item: "tab", home: "/Users/me"),
+                       "/private/tmp/x no longer exists, so the new tab opened in ~/src.")
+        XCTAssertEqual(SidebarSpaceCopy.folderFallback(missing: "/Users/meow", used: nil, item: "tab", home: "/Users/me"),
+                       "/Users/meow no longer exists, so the new tab opened in the home folder.")
+        XCTAssertEqual(SidebarSpaceCopy.folderFallback(missing: "/srv/x", used: "/srv", item: "Space", home: nil),
+                       "/srv/x no longer exists, so the new Space opened in /srv.")
+    }
+
     func testSpaceTooltipSaysWhereTheBranchStands() {
         XCTAssertEqual(SidebarSpaceCopy.gitDivergence(ahead: 3, behind: 1), "3 commits ahead, 1 behind upstream")
         XCTAssertEqual(SidebarSpaceCopy.gitDivergence(ahead: 1, behind: 4), "1 commit ahead, 4 behind upstream")

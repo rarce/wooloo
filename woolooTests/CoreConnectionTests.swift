@@ -341,13 +341,28 @@ final class CoreConnectionTests: XCTestCase {
 
     private func backend(_ core: FakeCore, layoutStore: CoreLayoutStore = .wooloo,
                          now: @escaping @Sendable () -> Date = { Date() },
-                         folders: CoreFolders = .local) -> CoreSessionBackend {
+                         folders: CoreFolders = present) -> CoreSessionBackend {
         CoreSessionBackend(target: .local(hc: "/usr/local/bin/hc", session: "wooloo-ui-test"),
                            layoutStore: { layoutStore },
                            makeTransport: { _ in core.connect() }, now: now, folders: folders)
     }
 
+    /// This Mac's folders, except that the made-up paths the tests use count as there.
+    private static var present: CoreFolders {
+        var folders = CoreFolders.local
+        folders.exists = { _ in true }
+        return folders
+    }
+
     private final class TestClock: @unchecked Sendable { var now = Date(timeIntervalSince1970: 0) }
+
+    /// The folders a test has deleted, read from the backend's threads.
+    private final class GoneFolders: @unchecked Sendable {
+        private let lock = NSLock()
+        private var paths: Set<String> = []
+        func set(_ paths: Set<String>) { lock.withLock { self.paths = paths } }
+        func contains(_ path: String) -> Bool { lock.withLock { paths.contains(path) } }
+    }
 
     /// A shared layout with `t1`, and loose terminals labelled for the Space `X`.
     private func coreWithTerminalsToAdopt(_ addresses: [String]) -> FakeCore {
@@ -438,6 +453,44 @@ final class CoreConnectionTests: XCTestCase {
         _ = try remote.create(.space(sourceSpaceID: source, cwd: nil, label: nil))
         XCTAssertEqual(core.callsTo("terminal.run").last?.params["cwd"] as? String, "/src/gone",
                        "A folder not known to be gone is still used")
+    }
+
+    /// #382: a new tab in a Space whose folder was deleted starts elsewhere too, and both new
+    /// Spaces and new tabs report the folder they skipped.
+    func testNewTabSkipsDefaultFoldersThatAreGoneAndReportsIt() throws {
+        let core = FakeCore()
+        let gone = GoneFolders()
+        let folders = CoreFolders(home: { "/Users/me" }, top: { _ in nil }, exists: { !gone.contains($0) })
+        let backend = backend(core, folders: folders)
+        let space = try backend.open(.space(sourceSpaceID: nil, cwd: "/src/app", label: nil))
+        XCTAssertNil(space.fallback, "A chosen folder is used as given")
+
+        var tab = try backend.open(.tab(spaceID: space.id, cwd: nil))
+        XCTAssertEqual(core.callsTo("terminal.run").last?.params["cwd"] as? String, "/src/app")
+        XCTAssertNil(tab.fallback, "No notice while the first default folder is there")
+
+        gone.set(["/src/app"])
+        tab = try backend.open(.tab(spaceID: space.id, cwd: nil))
+        XCTAssertEqual(core.callsTo("terminal.run").last?.params["cwd"] as? String, "/Users/me",
+                       "With the Space's folder and its shell's gone, the home folder")
+        XCTAssertEqual(tab.fallback, FolderFallback(missing: "/src/app", used: "/Users/me"))
+
+        core.update { $0.terminals[0].foreground = .init(cwd: "/src/app/sub") }
+        gone.set(["/src/app/sub"])
+        tab = try backend.open(.tab(spaceID: space.id, cwd: nil))
+        XCTAssertEqual(core.callsTo("terminal.run").last?.params["cwd"] as? String, "/src/app",
+                       "The Space's folder, when only the shell's is gone")
+        XCTAssertEqual(tab.fallback, FolderFallback(missing: "/src/app/sub", used: "/src/app"))
+
+        tab = try backend.open(.tab(spaceID: space.id, cwd: "/src/app/sub"))
+        XCTAssertEqual(core.callsTo("terminal.run").last?.params["cwd"] as? String, "/src/app/sub",
+                       "A folder chosen for the tab is not second-guessed")
+        XCTAssertNil(tab.fallback)
+
+        gone.set(["/src/app", "/src/app/sub"])
+        let opened = try backend.open(.space(sourceSpaceID: space.id, cwd: nil, label: nil))
+        XCTAssertEqual(opened.fallback, FolderFallback(missing: "/src/app", used: "/Users/me"),
+                       "A new Space beside it reports the skipped folder as well")
     }
 
     func testNewTabFollowsRootTerminalAfterChangingDirectory() throws {
