@@ -1220,7 +1220,7 @@ final class DiffNSTable: NSTableView {
 
     override func accessibilityCustomActions() -> [NSAccessibilityCustomAction]? { owner?.selectionAccessibilityActions() }
 
-    override func accessibilityCustomRotors() -> [NSAccessibilityCustomRotor]? { owner?.rotors }
+    override func accessibilityCustomRotors() -> [NSAccessibilityCustomRotor] { owner?.rotors ?? [] }
 
     // The selected rows follow the line selection and can be set by assistive technology. These two
     // overrides are the part to check first if the accessibility types differ on a newer SDK.

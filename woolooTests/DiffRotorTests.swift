@@ -90,7 +90,7 @@ final class DiffRotorTests: XCTestCase {
 
     func testTheTableHasTheThreeRotorsByName() throws {
         let (table, _) = try makeTable()
-        XCTAssertEqual(table.table.accessibilityCustomRotors()?.map(\.label), ["Files", "Changes", "Changed Lines"])
+        XCTAssertEqual(table.table.accessibilityCustomRotors().map(\.label), ["Files", "Changes", "Changed Lines"])
     }
 
     func testTheChangesRotorStepsThroughHunksAndNamesTheirFile() throws {
