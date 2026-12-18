@@ -574,7 +574,7 @@ private struct DestinationContentView: View {
 
     private func sidebarColumn(height: CGFloat) -> some View {
         let agentRowsHeight = typography.metric(SidebarMeterFit.agentRowsHeight)
-        let showsNotice = agentNavigationNotice != nil || herdr.actionError != nil
+        let showsNotice = agentNavigationNotice != nil || herdr.actionError != nil || herdr.actionNotice != nil
         let collapsesMeters = SidebarMeterFit.collapses(sidebar: height, spaces: spacesHeight,
             agentsHeader: agentsHeaderHeight, agentRows: agentRowsHeight, meters: metersHeight,
             other: typography.metric(29) + (showsNotice ? noticeHeight : 0))
@@ -2871,6 +2871,10 @@ private struct HerdrActionErrorPresenter: ViewModifier {
                 if error == nil { alerts = false }
                 else if sidebarShown { AccessibilityNotification.Announcement(message).post() }
                 else { alerts = true }
+            }
+            // A notice is not a failure: it waits in the sidebar, and VoiceOver hears it now.
+            .onChange(of: store.actionNotice) { _, notice in
+                if let notice { AccessibilityNotification.Announcement(notice).post() }
             }
             .alert("Herdr action failed", isPresented: $alerts) {
                 Button("OK", role: .cancel) { store.clearActionError() }

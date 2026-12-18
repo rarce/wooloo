@@ -486,6 +486,9 @@ final class HerdrStore: ObservableObject {
     @Published private(set) var actionError: String?
     /// What `actionError` could not do, completing "Couldn't …"; nil when the error says it all.
     private(set) var failedAction: String?
+    /// Something a successful action did differently from what was asked, such as starting in
+    /// another folder; it stays until dismissed or replaced.
+    @Published private(set) var actionNotice: String?
     @Published private(set) var sessionSelectionError: String?
     @Published private(set) var workspaceGitStatuses: [String: HerdrGitStatus] = [:]
     @Published private(set) var agentViewState: HerdrAgentViewState?
@@ -894,6 +897,7 @@ final class HerdrStore: ObservableObject {
         isServerStopped = false
         inputError = nil
         actionError = nil
+        actionNotice = nil
         pendingInput = []
         if startImmediately { start() }
     }
@@ -1284,6 +1288,14 @@ final class HerdrStore: ObservableObject {
     }
 
     func clearActionError() { actionError = nil }
+    func clearActionNotice() { actionNotice = nil }
+
+    /// Shows where a new Space or tab started in place of a folder that was gone.
+    private func noteFallback(_ fallback: FolderFallback?, opening item: String) {
+        guard let fallback else { return }
+        actionNotice = SidebarSpaceCopy.folderFallback(missing: fallback.missing, used: fallback.used,
+                                                       item: item, home: machine == nil ? NSHomeDirectory() : nil)
+    }
 
     /// Names the action first, so whoever observes `actionError` reads the pair.
     private func reportFailure(_ action: String?, _ message: String) {
@@ -1295,7 +1307,7 @@ final class HerdrStore: ObservableObject {
                          selectOnOpen: Bool = true, onCreated: @escaping @MainActor (String) -> Void = { _ in }) {
         let source = cwd == nil ? selectedWorkspaceID : nil
         openSpace("create a Space", selectOnOpen: selectOnOpen, onOpened: onCreated) { backend in
-            try backend.create(.space(sourceSpaceID: source, cwd: cwd, label: label))
+            try backend.open(.space(sourceSpaceID: source, cwd: cwd, label: label))
         }
     }
 
@@ -1315,7 +1327,7 @@ final class HerdrStore: ObservableObject {
         guard openingWorktrees.insert(checkout).inserted else { return }
         openSpace("open the worktree", finished: { [weak self] in self?.openingWorktrees.remove(checkout) },
                   onOpened: { _ in onOpened() }) { backend in
-            try backend.create(.worktreeSpace(checkout: checkout, repository: repository))
+            try backend.open(.worktreeSpace(checkout: checkout, repository: repository))
         }
     }
 
@@ -1324,7 +1336,7 @@ final class HerdrStore: ObservableObject {
                            finished: @escaping @MainActor () -> Void = {},
                            selectOnOpen: Bool = true,
                            onOpened: @escaping @MainActor (String) -> Void = { _ in },
-                           _ open: @escaping @Sendable (any SessionBackend) throws -> String) {
+                           _ open: @escaping @Sendable (any SessionBackend) throws -> SessionOpened) {
         guard isConnected else { return finished() }
         let backend = self.backend
         let reaching = BlockingWorkMachine(machine)
@@ -1340,18 +1352,20 @@ final class HerdrStore: ObservableObject {
                 return
             }
             let result = await BlockingWork.run(priority: .userInitiated, reaching: reaching) {
-                Result { () throws -> (String, HerdrSnapshot, UInt64) in
+                Result { () throws -> (SessionOpened, HerdrSnapshot, UInt64) in
                     try requestToken.check()
-                    let id = try open(backend)
+                    let opened = try open(backend)
                     let order = HerdrSnapshotOrder.next()
-                    return (id, try backend.snapshot(), order)
+                    return (opened, try backend.snapshot(), order)
                 }
             }
             guard generation == currentGeneration else { return }
             finished()
             guard actionEpoch == currentEpoch else { return }
             switch result {
-            case .success(let (id, fresh, order)):
+            case .success(let (opened, fresh, order)):
+                let id = opened.id
+                noteFallback(opened.fallback, opening: "Space")
                 let follows = mayFollow()
                 // A newer snapshot already shown stays; the new Space is still selected if it has it.
                 guard order >= snapshotOrder else {
@@ -1388,16 +1402,18 @@ final class HerdrStore: ObservableObject {
         Task {
             guard requestToken.isValid else { return }
             let result = await BlockingWork.run(priority: .userInitiated, reaching: reaching) {
-                Result { () throws -> (String, HerdrSnapshot, UInt64) in
+                Result { () throws -> (SessionOpened, HerdrSnapshot, UInt64) in
                     try requestToken.check()
-                    let id = try backend.create(.tab(spaceID: workspaceID, cwd: cwd))
+                    let opened = try backend.open(.tab(spaceID: workspaceID, cwd: cwd))
                     let order = HerdrSnapshotOrder.next()
-                    return (id, try backend.snapshot(), order)
+                    return (opened, try backend.snapshot(), order)
                 }
             }
             guard generation == currentGeneration, actionEpoch == currentEpoch else { return }
             switch result {
-            case .success(let (id, fresh, order)):
+            case .success(let (opened, fresh, order)):
+                let id = opened.id
+                noteFallback(opened.fallback, opening: "tab")
                 let follows = mayFollow()
                 // A newer snapshot already shown stays; the new tab is still selected if it has it.
                 guard order >= snapshotOrder else {

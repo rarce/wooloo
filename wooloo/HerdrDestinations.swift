@@ -670,6 +670,18 @@ enum SidebarSpaceCopy {
     static func actionFailed(action: String?, connection: String, error: String) -> String {
         action.map { "Couldn’t \($0) on \(connection). \(error)" } ?? "\(connection): \(error)"
     }
+
+    /// "~/x no longer exists, so the new tab opened in ~." `home`, when known, shortens paths
+    /// under it; an unknown folder used is the home folder of the machine.
+    static func folderFallback(missing: String, used: String?, item: String, home: String?) -> String {
+        func short(_ path: String) -> String {
+            guard let home, !home.isEmpty else { return path }
+            if path == home { return "~" }
+            let prefix = home.hasSuffix("/") ? home : home + "/"
+            return path.hasPrefix(prefix) ? "~/" + path.dropFirst(prefix.count) : path
+        }
+        return "\(short(missing)) no longer exists, so the new \(item) opened in \(used.map(short) ?? "the home folder")."
+    }
 }
 
 /// What marks a Space as needing a person: Herdr's unseen alerts, and its agents that are blocked
@@ -708,6 +720,8 @@ struct HerdrActionNotice: View {
                 actionTitle: store.isConnected || !store.destinationEnabled ? nil : "Reconnect",
                 action: { store.stop(); store.start() },
                 dismiss: { store.clearActionError() }, inset: inset)
+        } else if let notice = store.actionNotice {
+            SidebarNoticeView(message: notice, dismiss: { store.clearActionNotice() }, inset: inset)
         }
     }
 }

@@ -705,16 +705,21 @@ final class CoreSessionBackend: SessionBackend, @unchecked Sendable {
     }
 
     /// Where a new Space opened from `space` starts: the Space's folder, else its first terminal's.
-    /// A folder known to be gone (a removed worktree, a cleaned-up temporary folder) is skipped,
-    /// as no shell can start there; with none left, the home folder.
-    private func folder(of space: String) throws -> String? {
+    private func folder(of space: String) throws -> (folder: String?, fallback: FolderFallback?) {
         let current = try arrangement(on: connection())
-        guard let found = current.structure.spaces.first(where: { $0.id == space }) else { return nil }
+        guard let found = current.structure.spaces.first(where: { $0.id == space }) else { return (nil, nil) }
         let first = found.tabs.first?.root.terminals.first
-        let candidates = [found.folder, current.terminals.first { $0.address == first }?.currentDirectory]
-            .compactMap { $0 }.filter { !$0.isEmpty }
-        guard !candidates.isEmpty else { return nil }
-        return candidates.first { folders.exists($0) != false } ?? folders.home()
+        return startingFolder([found.folder, current.terminals.first { $0.address == first }?.currentDirectory])
+    }
+
+    /// The first of `candidates` not known to be gone (a removed worktree, a cleaned-up temporary
+    /// folder), as no shell can start there; with none left, the home folder. Skipping the first
+    /// one is reported, so the user learns the folder changed.
+    private func startingFolder(_ candidates: [String?]) -> (folder: String?, fallback: FolderFallback?) {
+        let known = candidates.compactMap { $0 }.filter { !$0.isEmpty }
+        guard let preferred = known.first else { return (nil, nil) }
+        let chosen = known.first { folders.exists($0) != false } ?? folders.home()
+        return (chosen, chosen == preferred ? nil : FolderFallback(missing: preferred, used: chosen))
     }
 
     /// Removes what `remove` takes out of the arrangement, then ends its terminals. In shared
@@ -820,26 +825,29 @@ final class CoreSessionBackend: SessionBackend, @unchecked Sendable {
         }
     }
 
+    func create(_ item: SessionCreation) throws -> String { try open(item).id }
+
     /// New Spaces and tabs start a shell terminal and record it in the arrangement.
-    func create(_ item: SessionCreation) throws -> String {
+    func open(_ item: SessionCreation) throws -> SessionOpened {
         switch item {
         case let .space(source, cwd, label):
-            let start = try cwd ?? source.flatMap { try self.folder(of: $0) }
-            return try newSpace(folder: start, name: label)
+            var start: (folder: String?, fallback: FolderFallback?) = (cwd, nil)
+            if cwd == nil, let source { start = try folder(of: source) }
+            return SessionOpened(id: try newSpace(folder: start.folder, name: label), fallback: start.fallback)
         case let .worktreeSpace(checkout, _):
             // Each checkout has one Space, as with Herdr's `worktree.open`: the checkout's Space,
             // even one another window opened since this window's last snapshot, or else a
             // Space of wooloo's already open on that folder, which becomes the checkout's.
             let structure = try arrangement(on: connection()).structure
-            if let open = Self.worktreeSpace(of: checkout, in: structure) { return open }
+            if let open = Self.worktreeSpace(of: checkout, in: structure) { return SessionOpened(id: open) }
             if structure.spaces.contains(where: { Self.adoptable($0, checkout: checkout, in: structure) }) {
                 if let existing = try mutate({ structure, _ in Self.claimWorktree(checkout, in: &structure) }) {
-                    return existing
+                    return SessionOpened(id: existing)
                 }
             }
             // In the shared layout it is unnamed, as the app leaves it.
             let name = currentLayoutStore == .shared ? nil : (checkout as NSString).lastPathComponent
-            return try newSpace(folder: checkout, name: name, worktree: true)
+            return SessionOpened(id: try newSpace(folder: checkout, name: name, worktree: true))
         case let .tab(spaceID, cwd):
             let before = try arrangement(on: connection())
             try Self.requireReadableLayout(before)
@@ -848,8 +856,12 @@ final class CoreSessionBackend: SessionBackend, @unchecked Sendable {
                 throw Self.closedTabDestination
             }
             let first = destination.tabs.first?.root.terminals.first
-            let defaultFolder = before.structure.worktrees[spaceID]
-                ?? before.terminals.first { $0.address == first }?.currentDirectory ?? destination.folder
+            // A folder chosen for the tab is used as given; the defaults skip folders that are gone.
+            let start: (folder: String?, fallback: FolderFallback?) = cwd.map { ($0, nil) } ?? startingFolder([
+                before.structure.worktrees[spaceID],
+                before.terminals.first { $0.address == first }?.currentDirectory,
+                destination.folder
+            ])
             // Unfiled has a reusable ID. A loose tab that Core reconciliation made for
             // another window's unplaced shell cannot establish continuity of this Space.
             var originalMembers = Set(destination.tabs.flatMap(\.root.terminals))
@@ -863,7 +875,7 @@ final class CoreSessionBackend: SessionBackend, @unchecked Sendable {
                 guard !originalMembers.isEmpty else { throw Self.closedTabDestination }
             }
             let tabID = mode == .shared ? HerdrAppStructure.newTabID() : CoreStructure.newID()
-            let address = try run(in: spaceID, tab: tabID, cwd: cwd ?? defaultFolder, layoutStore: mode)
+            let address = try run(in: spaceID, tab: tabID, cwd: start.folder, layoutStore: mode)
             try placing(address) { try mutate { structure, _ -> Void in
                 // Recheck the original membership on every document-write retry.
                 guard let index = structure.spaces.firstIndex(where: { $0.id == spaceID }),
@@ -876,7 +888,7 @@ final class CoreSessionBackend: SessionBackend, @unchecked Sendable {
                 structure.remove(address)
                 structure.spaces[index].tabs.append(.init(id: tabID, name: nil, root: .terminal(address)))
             } }
-            return tabID
+            return SessionOpened(id: tabID, fallback: start.fallback)
         }
     }
 
