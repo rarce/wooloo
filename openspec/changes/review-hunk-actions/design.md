@@ -32,6 +32,17 @@ A refused undo does nothing to the file and says why in a transient message ("No
 
 **The cap.** The content a discard replaces is kept up to 1 MB per file, 4 MB per entry. If a discard would exceed it, the action asks (point 4), says "This cannot be undone", and registers no entry. Stage and unstage have no cap: their entries are two index entries.
 
+### 3b. Restore primitives live in a file this change owns
+
+The restore operations (write an index entry back, write bytes back under a hash guard) go in a new `wooloo/WorkspaceFiles+GitRestore.swift`, which this change adds to the Xcode project; nothing in #389's `WorkspaceFiles+GitStaging.swift` is edited, and if something there has to change, the lead decides first. The file reuses #389's internals (its script pieces and helpers), not a second variant of them. Writing an index entry follows #389's final lock discipline, as its scripts do:
+
+1. take `index.lock` with `O_EXCL` (a noclobber create); if it is held, the core's retry-and-wait policy applies, then "Git is busy (another git process, maybe an agent)";
+2. check **under the lock** that the entry is still the "after" state the undo entry recorded, so the check and the write cannot be separated by another writer;
+3. `cp -p` the index to the temporary file, set `GIT_INDEX_FILE` to it, run `update-index --cacheinfo` (or `--force-remove`) there, and `rename` it over `index` while the lock is still held, so the swap keeps the index's permissions and is atomic;
+4. release the lock before reporting any verdict, and `trap` PIPE (and the other exit paths) so a closed stdout cannot leave `index.lock` behind.
+
+Writing bytes back to the working tree follows the core's discard script: temporary file next to the target, the target's mode, the raw-hash check immediately before `mv`. Tests reuse the core's sandbox cases for lock held, race refused and no stale `index.lock` after a failure.
+
 ### 4. Confirmation
 
 | What is discarded | Asks? |
@@ -67,6 +78,6 @@ A command, in the review toolbar and the palette, enabled in Unstaged when at le
 
 ## Risks
 
-- Undo depends on the core exposing the restore primitives (write an index entry, write bytes under a hash guard). If #389 lacks them when this starts, they are requested from #389's owner, not added to its file.
+- Undo depends on restore primitives: they are written in this change's own `WorkspaceFiles+GitRestore.swift` on top of #389's internals (point 3b). If an internal is not reachable from another file, the lead is asked before #389's file changes.
 - Reloading a clean tab after a discard races with the store's own file watching; the order is guarded by checking the tab's saved text equals the pre-discard disk content.
 - Over SSH each action is one or two round trips (the core's scripts); the table shows the busy state per file until the refresh lands.

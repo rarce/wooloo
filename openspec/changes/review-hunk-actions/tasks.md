@@ -1,6 +1,7 @@
 ## 1. Preparation (after #389 and #390 are in the epic)
 
-- [ ] 1.1 Merge `epic/diff-review`; read #389's API and #390's session. List which restore primitives the core offers (index entry write, byte write under a hash guard, trash); request any that are missing from #389's owner.
+- [ ] 1.1 Merge `epic/diff-review`; read #389's API and #390's session. List which internals the core offers for the restore primitives (lock, script pieces, atomic write); ask the lead before changing anything in #389's file. Check the `git-hunk-staging` spec for requirement-name collisions with the ADDED ones.
+- [ ] 1.1b `WorkspaceFiles+GitRestore.swift` (new file, added to the project, ids with the `C9` prefix): restore index entry under `index.lock` as in design 3b, and write bytes under the hash guard.
 - [ ] 1.2 Name the seam `ReviewStaging` (protocol over the core's functions) so the model tests use a fake.
 
 ## 2. Model (Foundation, tested on Linux)
