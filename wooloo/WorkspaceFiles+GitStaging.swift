@@ -393,6 +393,9 @@ extension WorkspaceFiles {
     /// The base's refusals, the patch's own, and the `index` line against the base.
     private static func checkedBase(_ selection: LineSelection, _ base: StagingBase, scope: StagingScope,
                                     untracked: String) throws -> (GitIndexEntry, Data) {
+        // A patch read with `-w` is not a patch of the index (git prints the new side's text as context), so
+        // the `index` line cannot vouch for it: the mark the reader wrote is what refuses it.
+        if selection.file.ignoresWhitespace { throw GitStagingError.refused(DiffOptions.hunkActionsOffReason) }
         if let refusal = base.refusal { throw GitStagingError.refused(refusal.reason) }
         if selection.patchWasCut { throw GitStagingError.refused("The diff is too large to change by hand") }
         let file = selection.file

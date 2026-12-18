@@ -110,6 +110,53 @@ final class ReviewSurfaceTests: XCTestCase {
         session.close()
     }
 
+    /// Ignore Whitespace reads every patch again with `-w`, and every file of such a patch carries the mark that
+    /// turns the hunk and line actions off; turning it off reads them without.
+    func testIgnoringWhitespaceReadsThePatchesAgainMarked() async {
+        let session = session()
+        session.open()
+        await waitUntil("listing") { !session.isLoading && !session.state.files.isEmpty }
+        func loaded(_ path: String) -> DiffFile? { session.diff.files.first { $0.path == path && !$0.hunks.isEmpty } }
+        session.visibleFilesChanged(Set(session.diff.files.map(\.key)))
+        await waitUntil("patches") { loaded("a.txt") != nil && loaded("new.txt") != nil }
+        XCTAssertEqual(session.diff.files.map(\.ignoresWhitespace), [false, false])
+
+        session.toggleIgnoreWhitespace()
+        XCTAssertTrue(session.options.ignoresWhitespace)
+        await waitUntil("patches again, marked") { loaded("a.txt")?.ignoresWhitespace == true && loaded("new.txt")?.ignoresWhitespace == true }
+
+        session.toggleIgnoreWhitespace()
+        await waitUntil("patches again, unmarked") { loaded("a.txt")?.ignoresWhitespace == false && loaded("new.txt") != nil }
+        XCTAssertFalse(session.options.ignoresWhitespace)
+        session.close()
+    }
+
+    /// With Ignore Whitespace on, the notice says what `-w` hides: the summary counts it, the file that changed only
+    /// in indentation is named, and its banner is on its header row; turning it off clears all three.
+    func testIgnoringWhitespaceCountsWhatItHidesAndBannersTheFile() async throws {
+        try sandbox.write(["b.txt": "  two\n"], in: "repo")
+        let session = session()
+        session.open()
+        await waitUntil("listing") { !session.isLoading && session.state.files.map(\.path).contains("b.txt") }
+        XCTAssertNil(session.whitespace.summary, "nothing is counted while whitespace is shown")
+        func banner(_ path: String) -> String? {
+            session.diff.files.first { $0.path == path }.flatMap { session.decorations.files[$0.key]?.banner }
+        }
+        XCTAssertNil(banner("b.txt"))
+
+        session.toggleIgnoreWhitespace()
+        await waitUntil("the count") { session.whitespace.summary == "1 whitespace-only change hidden" }
+        XCTAssertTrue(session.whitespace.onlyWhitespace("b.txt"))
+        XCTAssertFalse(session.whitespace.onlyWhitespace("a.txt"))
+        XCTAssertEqual(banner("b.txt"), "1 whitespace-only change hidden")
+        XCTAssertNil(banner("a.txt"))
+
+        session.toggleIgnoreWhitespace()
+        XCTAssertNil(session.whitespace.summary)
+        await waitUntil("the banner goes") { banner("b.txt") == nil }
+        session.close()
+    }
+
     /// Two requests that arrive together make two reads in sequence, not two at once, and neither is lost.
     func testARefreshDuringARefreshIsQueuedNotStartedTwice() async {
         let session = session()

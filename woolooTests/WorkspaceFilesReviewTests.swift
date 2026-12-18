@@ -118,6 +118,48 @@ final class WorkspaceFilesReviewTests: XCTestCase {
         XCTAssertFalse(WorkspaceFiles.ReviewPatchRead(command: "diff-files", arguments: ["-p", "--"], options: DiffOptions()).arguments.contains("-w"))
     }
 
+    /// The "-w carries the mark" rule for the review's readers: what a read decodes with `-w` is marked in every
+    /// file, and what it decodes without is not.
+    func testAPatchReadWithWhitespaceIgnoredCarriesTheMarkInEveryFile() throws {
+        let patch = Data("diff --git a/a b/a\n--- a/a\n+++ b/a\n@@ -1 +1 @@\n-x\n+y\ndiff --git a/b b/b\n--- a/b\n+++ b/b\n@@ -1 +1 @@\n-x\n+y\n".utf8)
+        let ignoring = WorkspaceFiles.ReviewPatchRead(command: "diff-files", arguments: ["-p", "--"], options: DiffOptions(ignoresWhitespace: true))
+        XCTAssertEqual(ParsedDiff(ignoring.text(patch)).files.map(\.ignoresWhitespace), [true, true])
+        let plain = WorkspaceFiles.ReviewPatchRead(command: "diff-files", arguments: ["-p", "--"], options: DiffOptions())
+        XCTAssertEqual(ParsedDiff(plain.text(patch)).files.map(\.ignoresWhitespace), [false, false])
+    }
+
+    /// The scope's plain and `-w` numstat give what is hidden: one indentation-only change in a file that also has a
+    /// real one, and a file whose only change is indentation; staged and unstaged scopes each count their own side.
+    func testWhitespaceHiddenIsCountedPerScope() throws {
+        let repo = try sandbox.repository("repo", files: ["a.txt": "one\n  two\nthree\n", "b.txt": "x\ny\n"])
+        try sandbox.write(["a.txt": "one\ntwo\nTHREE\n", "b.txt": "  x\ny\n"], in: "repo")
+        let unstaged = try WorkspaceFiles.reviewWhitespaceHidden(scope: .unstaged, revision: "HEAD", at: repo)
+        XCTAssertEqual(unstaged.summary, "2 whitespace-only changes hidden")
+        XCTAssertEqual(unstaged.banner(for: "a.txt"), "1 whitespace-only change hidden")
+        XCTAssertEqual(unstaged.banner(for: "b.txt"), "1 whitespace-only change hidden")
+        XCTAssertTrue(unstaged.onlyWhitespace("b.txt"))
+        XCTAssertFalse(unstaged.onlyWhitespace("a.txt"))
+        XCTAssertNil(try WorkspaceFiles.reviewWhitespaceHidden(scope: .staged, revision: "HEAD", at: repo).summary, "nothing is staged")
+        try sandbox.sh("git add b.txt", in: "repo")
+        XCTAssertEqual(try WorkspaceFiles.reviewWhitespaceHidden(scope: .staged, revision: "HEAD", at: repo).summary, "1 whitespace-only change hidden")
+        XCTAssertEqual(try WorkspaceFiles.reviewWhitespaceHidden(scope: .unstaged, revision: "HEAD", at: repo).summary, "1 whitespace-only change hidden")
+        XCTAssertEqual(try WorkspaceFiles.reviewWhitespaceHidden(scope: .all, revision: "HEAD", at: repo).summary, "2 whitespace-only changes hidden")
+    }
+
+    func testReviewPatchesReadWithWhitespaceIgnoredAreMarkedAndStagingRefusesThem() throws {
+        let repo = try sandbox.repository("repo", files: ["a.txt": "one\n  two\nthree\n"])
+        try sandbox.write(["a.txt": "one\ntwo\nTHREE\n"], in: "repo")
+        let entry = try XCTUnwrap(try listing(repo, .unstaged).entries.first { $0.path == "a.txt" })
+        let text = try XCTUnwrap(try WorkspaceFiles.reviewPatches([entry], scope: .unstaged, revision: "HEAD",
+                                                                   options: DiffOptions(ignoresWhitespace: true), at: repo)["a.txt"]?.get())
+        let file = try XCTUnwrap(ParsedDiff(text).files.first)
+        XCTAssertTrue(file.ignoresWhitespace, text)
+        let base = try WorkspaceFiles.stagingBase(for: "a.txt", at: repo)
+        let selection = LineSelection(file: file, chosen: [], patchWasCut: false)
+        XCTAssertEqual({ () -> GitStagingError? in do { try WorkspaceFiles.stage(selection, base: base, at: repo); return nil } catch { return error as? GitStagingError } }(),
+                       .refused(DiffOptions.hunkActionsOffReason))
+    }
+
     // MARK: The index
 
     func testReadsLeaveTheIndexAloneEvenWhenFilesAreOnlyStatDirty() throws {

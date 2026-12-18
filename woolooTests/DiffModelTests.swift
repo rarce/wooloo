@@ -128,4 +128,49 @@ final class DiffModelTests: XCTestCase {
     func testHunkIdsAreStableAcrossRuns() {
         XCTAssertEqual(ParsedDiff.fnv1a("hello"), 0xa430d84680aabd0b)
     }
+
+    // MARK: The mark of a patch made with -w
+
+    private let whitespaceMark = ParsedDiff.ignoresWhitespaceMark
+
+    func testTheWhitespaceMarkIsReadOnlyInAnOpenExtendedHeader() {
+        let marked = ParsedDiff("diff --git a/a b/a\n\(whitespaceMark)\nindex 1..2 100644\n--- a/a\n+++ b/a\n@@ -1 +1 @@\n-x\n+y\n")
+        XCTAssertTrue(marked.files[0].ignoresWhitespace)
+        XCTAssertTrue(marked.files[0].notes.contains { $0.hasPrefix("index") })
+        XCTAssertFalse(marked.files[0].notes.contains(whitespaceMark))
+        XCTAssertFalse(String(decoding: marked.files[0].headerRaw, as: UTF8.self).contains(whitespaceMark))
+        XCTAssertEqual(marked.files[0].hunks.count, 1)
+
+        let elsewhere = [
+            "after the old path": "diff --git a/a b/a\n--- a/a\n\(whitespaceMark)\n+++ b/a\n@@ -1 +1 @@\n-x\n+y\n",
+            "after the new path": "diff --git a/a b/a\n--- a/a\n+++ b/a\n\(whitespaceMark)\n@@ -1 +1 @@\n-x\n+y\n",
+            "before the first file": "\(whitespaceMark)\ndiff --git a/a b/a\n--- a/a\n+++ b/a\n@@ -1 +1 @@\n-x\n+y\n",
+            "no diff --git line": "\(whitespaceMark)\n--- a/a\n+++ b/a\n@@ -1 +1 @@\n-x\n+y\n",
+            "after a Binary files line": "diff --git a/a b/a\nBinary files a/a and b/a differ\n\(whitespaceMark)\n",
+        ]
+        for (name, patch) in elsewhere {
+            XCTAssertFalse(ParsedDiff(patch).files.contains(where: \.ignoresWhitespace), name)
+        }
+    }
+
+    func testAContentLineThatLooksLikeTheWhitespaceMarkIsAnAddedLine() {
+        let file = ParsedDiff("diff --git a/a b/a\n--- a/a\n+++ b/a\n@@ -1 +1,2 @@\n x\n+\(whitespaceMark)\n").files[0]
+        XCTAssertFalse(file.ignoresWhitespace)
+        XCTAssertEqual(file.hunks[0].lines.map(\.text), ["x", whitespaceMark])
+        XCTAssertEqual(file.hunks[0].lines[1].kind, .added)
+    }
+
+    func testEachFileHasItsOwnWhitespaceMarkAndBothMarksCanBeTogether() {
+        let patch = "diff --git a/a b/a\n\(whitespaceMark)\n--- a/a\n+++ b/a\n@@ -1 +1 @@\n-x\n+y\n"
+            + "diff --git a/b b/b\n--- a/b\n+++ b/b\n@@ -1 +1 @@\n-x\n+y\n"
+            + "diff --git a/c b/c\n\(ParsedDiff.notUTF8Mark)\n\(whitespaceMark)\n--- a/c\n+++ b/c\n@@ -1 +1 @@\n-x\n+y\n"
+            + "diff --git a/d b/d\n\(whitespaceMark)\n\(ParsedDiff.notUTF8Mark)\n--- a/d\n+++ b/d\n@@ -1 +1 @@\n-x\n+y\n"
+        let files = ParsedDiff(patch).files
+        XCTAssertEqual(files.map(\.ignoresWhitespace), [true, false, true, true])
+        XCTAssertEqual(files.map(\.isLossless), [true, true, false, false])
+        for file in files {
+            let header = String(decoding: file.headerRaw, as: UTF8.self)
+            XCTAssertFalse(header.contains("wooloo-note"), header)
+        }
+    }
 }

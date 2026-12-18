@@ -44,6 +44,6 @@ enum DiffRefresh {
         }
         var kept = sections
         kept.retain(unchanged)
-        return (merged, expansion.pruned(to: merged), kept)
+        return (merged, expansion.pruned(from: current, to: merged), kept)
     }
 }

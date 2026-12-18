@@ -30,8 +30,11 @@ final class ReviewSession: ObservableObject {
     @Published private(set) var inputsRevision = 0
     @Published private(set) var decorations = DiffRowDecorations.none
     @Published private(set) var collapsed: Set<DiffFileKey> = []
-    /// Whitespace is not ignored in the review until `ReviewPatchRead` decodes with `patchText(_:options:)`.
-    let options = DiffOptions()
+    /// What the patches are read with. Changing it reads every patch again; a patch read with whitespace ignored
+    /// carries the mark that turns the hunk and line actions off.
+    @Published private(set) var options = DiffOptions()
+    /// What `-w` hides in the files of this scope; empty while whitespace is not ignored.
+    @Published private(set) var whitespace = WhitespaceOnlyChanges()
 
     let controller = DiffTableController()
     // The actions (issue #392); see ReviewSession+Actions.swift.
@@ -134,6 +137,7 @@ final class ReviewSession: ObservableObject {
         stagedPatches = [:]
         collapsed = []
         lastSignature = nil
+        whitespace = WhitespaceOnlyChanges()
         rebuild(newIdentity: true)
     }
 
@@ -225,6 +229,7 @@ final class ReviewSession: ObservableObject {
             pruneViewed(read.listing)
             rebuild()
             loadPatches()
+            refreshWhitespace()
             if request.paths == nil { refreshQuietFolders() }
         }
         live.didRefresh()
@@ -343,11 +348,11 @@ final class ReviewSession: ObservableObject {
 
     /// The decorations of the diff shown, from what is viewed, struck out, unreadable or also staged.
     private func refreshDecorations() {
-        var next = DiffRowDecorations.none
+        var next = whitespace.decorations(for: diff)
         let entries = Dictionary(state.files.map { ($0.path, $0) }, uniquingKeysWith: { first, _ in first })
         for file in diff.files {
             guard let entry = entries[file.path] else { continue }
-            var decoration = DiffFileDecoration()
+            var decoration = next.files[file.key] ?? DiffFileDecoration()
             decoration.struckOut = state.struckOut.contains(entry.path)
             decoration.viewed = entry.viewedKey(root: root).map(viewed.isViewed) ?? false
             if !entry.kind.hasHunks { decoration.banner = entry.kind.banner() }
@@ -377,6 +382,37 @@ final class ReviewSession: ObservableObject {
     }
 
     func setCollapsed(_ keys: Set<DiffFileKey>) { collapsed = keys }
+
+    /// Ignore Whitespace on or off: every loaded patch is dropped and read again with the new options. The file
+    /// list does not depend on them, so the placeholders show until the visible patches arrive.
+    func toggleIgnoreWhitespace() {
+        options.ignoresWhitespace.toggle()
+        generation += 1
+        state.resetLoads()
+        patches = [:]
+        stagedPatches = [:]
+        if !options.ignoresWhitespace { whitespace = WhitespaceOnlyChanges() }
+        rebuild()
+        loadPatches()
+        refreshWhitespace()
+        // A list read the new generation dropped is read again.
+        submit(Request())
+    }
+
+    /// Counts what `-w` hides, from a plain and a `-w` numstat of the scope read together; nothing is read while
+    /// whitespace is shown. The banners and the summary follow the result.
+    private func refreshWhitespace() {
+        guard options.ignoresWhitespace else { return }
+        let (location, scope, revision, token) = (location, scope, revision, generation)
+        Task {
+            let hidden = try? await WorkspaceFiles.blocking(at: location, priority: .utility) {
+                try WorkspaceFiles.reviewWhitespaceHidden(scope: scope, revision: revision, at: location)
+            }
+            guard token == generation, options.ignoresWhitespace, let hidden, hidden != whitespace else { return }
+            whitespace = hidden
+            refreshDecorations()
+        }
+    }
 
     // MARK: Viewed
 
@@ -566,6 +602,16 @@ struct ReviewSurfaceView: View {
                 Text("\(summary.viewed) of \(summary.total) viewed").foregroundStyle(.secondary)
                     .accessibilityIdentifier("review-viewed-counter")
             }
+            if session.options.ignoresWhitespace, let hidden = session.whitespace.summary {
+                Text(hidden).foregroundStyle(.secondary).accessibilityIdentifier("review-whitespace-summary")
+            }
+            Toggle(isOn: Binding(get: { session.options.ignoresWhitespace }, set: { _ in session.toggleIgnoreWhitespace() })) {
+                Image(systemName: "text.alignleft")
+            }
+            .toggleStyle(.button).buttonStyle(.borderless)
+            .help(session.options.ignoresWhitespace ? "Show Whitespace Changes" : "Ignore Whitespace")
+            .accessibilityLabel("Ignore Whitespace")
+            .accessibilityIdentifier("review-ignore-whitespace")
             Picker("Layout", selection: $mode) {
                 ForEach(DiffDisplayMode.allCases) { Image(systemName: $0.icon).tag($0) }
             }
@@ -617,7 +663,7 @@ struct ReviewSurfaceView: View {
 
     private func isAvailable(_ command: ReviewCommand) -> Bool {
         switch command {
-        case .scopeUnstaged, .scopeStaged, .scopeAll, .scopeBranch, .refresh, .toggleSplit, .toggleWrap: true
+        case .scopeUnstaged, .scopeStaged, .scopeAll, .scopeBranch, .refresh, .toggleSplit, .toggleWrap, .ignoreWhitespace: true
         case .nextFile, .previousFile, .nextChange, .previousChange, .markViewedAndNextFile: !session.state.files.isEmpty
         case .stageAllViewed: session.canStageAllViewed
         default: false
@@ -635,6 +681,7 @@ struct ReviewSurfaceView: View {
             case .refresh: session.refresh(manual: true)
             case .toggleSplit: mode = mode == .split ? .unified : .split
             case .toggleWrap: wraps.toggle()
+            case .ignoreWhitespace: session.toggleIgnoreWhitespace()
             case .nextFile: session.controller.nextFile()
             case .previousFile: session.controller.previousFile()
             case .nextChange: session.controller.nextHunk()

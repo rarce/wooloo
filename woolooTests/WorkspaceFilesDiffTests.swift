@@ -49,6 +49,62 @@ final class WorkspaceFilesDiffTests: XCTestCase {
         XCTAssertTrue(text.hasPrefix("diff --git a/b b/b\n\(ParsedDiff.notUTF8Mark)\nindex 1..2"), text)
     }
 
+    // MARK: Ignoring whitespace
+
+    private func counts(_ repo: WorkspaceFileLocation, ignoring: Bool) throws -> [String: WorkspaceLineCounts] {
+        // The changes the app passes: untracked files are counted from them, not from the numstat against HEAD.
+        try WorkspaceFiles.changeLineCounts(at: repo, changes: try WorkspaceFiles.listing(at: repo).changes, ignoresWhitespace: ignoring)
+    }
+
+    func testIgnoringWhitespaceHidesTheIndentationAndKeepsTheRealChange() throws {
+        let repo = try sandbox.repository("repo", files: ["a.txt": "one\n  two\nthree\nfour\n"])
+        try sandbox.write(["a.txt": "one\ntwo\nTHREE\nfour\n"], in: "repo")
+        let plain = try counts(repo, ignoring: false), ignoring = try counts(repo, ignoring: true)
+        XCTAssertEqual(plain["a.txt"], WorkspaceLineCounts(additions: 2, deletions: 2))
+        XCTAssertEqual(ignoring["a.txt"], WorkspaceLineCounts(additions: 1, deletions: 1))
+        let hidden = WhitespaceOnlyChanges(plain: plain, ignoring: ignoring)
+        XCTAssertEqual(hidden.total, 1)
+        XCTAssertEqual(hidden.summary, "1 whitespace-only change hidden")
+
+        let patch = try XCTUnwrap(WorkspaceFiles.diff("a.txt", options: DiffOptions(ignoresWhitespace: true), at: repo)[.all])
+        let file = try XCTUnwrap(ParsedDiff(patch).files.first)
+        XCTAssertEqual(file.hunks.flatMap(\.lines).filter { $0.kind != .context }.map(\.text), ["three", "THREE"])
+        XCTAssertTrue(file.ignoresWhitespace)
+        let normal = try XCTUnwrap(ParsedDiff(try WorkspaceFiles.diff("a.txt", at: repo)[.all] ?? "").files.first)
+        XCTAssertFalse(normal.ignoresWhitespace)
+        XCTAssertEqual(normal.hunks.flatMap(\.lines).filter { $0.kind != .context }.count, 4)
+    }
+
+    func testAFileConvertedFromCRLFToLFChangesOnlyWhitespace() throws {
+        let repo = try sandbox.repository("repo", files: ["a.txt": "x\r\ny\r\nz\r\n"])
+        try sandbox.write(["a.txt": "x\ny\nz\n"], in: "repo")
+        let plain = try counts(repo, ignoring: false), ignoring = try counts(repo, ignoring: true)
+        XCTAssertEqual(plain["a.txt"], WorkspaceLineCounts(additions: 3, deletions: 3))
+        let hidden = WhitespaceOnlyChanges(plain: plain, ignoring: ignoring)
+        XCTAssertEqual(hidden.byPath["a.txt"], 3)
+        XCTAssertTrue(hidden.onlyWhitespace("a.txt"))
+    }
+
+    func testIgnoringWhitespaceDoesNotChangeTheCountsOfAnUntrackedFile() throws {
+        let repo = try sandbox.repository("repo")
+        try sandbox.write(["new.txt": "   \n  x\n\t\n"], in: "repo")
+        let plain = try counts(repo, ignoring: false), ignoring = try counts(repo, ignoring: true)
+        XCTAssertEqual(plain["new.txt"], WorkspaceLineCounts(additions: 3, deletions: 0))
+        XCTAssertEqual(ignoring, plain)
+    }
+
+    func testOnlyAReaderThatIgnoredWhitespaceMarksItsPatch() throws {
+        let repo = try sandbox.repository("repo", files: ["a.txt": "one\n"])
+        try sandbox.write(["a.txt": "two\n"], in: "repo")
+        XCTAssertFalse(try patch(repo).contains("wooloo-note"))
+        let marked = try XCTUnwrap(WorkspaceFiles.diff("a.txt", options: DiffOptions(ignoresWhitespace: true), at: repo)[.all])
+        XCTAssertTrue(marked.contains("\n" + ParsedDiff.ignoresWhitespaceMark + "\n"), marked)
+        // A commit's diff never runs with -w, so it is never marked.
+        let head = try sandbox.sh("git rev-parse HEAD", in: "repo").trimmingCharacters(in: .whitespacesAndNewlines)
+        let commit = try WorkspaceFiles.commitDiff(head, path: "a.txt", originalPath: nil, at: repo)
+        XCTAssertFalse(commit.contains("wooloo-note"))
+    }
+
     // MARK: Pinned format
 
     private func patch(_ repo: WorkspaceFileLocation, _ path: String = "a.txt") throws -> String {
