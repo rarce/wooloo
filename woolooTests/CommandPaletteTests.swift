@@ -202,6 +202,9 @@ final class CommandPaletteTests: XCTestCase {
         var reviewing = everything
         reviewing.reviewActions = [ReviewCommand.nextFile.rawValue]
         XCTAssertEqual(ReviewCommand.allCases.filter { WoolooCommandItem.named($0.rawValue)!.isAvailable(reviewing) }, [.nextFile])
+        reviewing.canOpenReview = true
+        XCTAssertEqual(Set(ReviewCommand.allCases.filter { WoolooCommandItem.named($0.rawValue)!.isAvailable(reviewing) }),
+                       [.nextFile, .openReviewChanges, .reviewWorktree])
     }
 
     func testReviewTargetDispatchesOnlyToTheViewThatRegistered() {

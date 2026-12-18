@@ -115,5 +115,19 @@ enum ReviewCommand: String, CaseIterable, Sendable {
     /// The commands of a group, in menu order.
     static func commands(in group: Group) -> [Self] { allCases.filter { $0.group == group } }
 
+    /// What has to be true for the command to apply, so the issue that implements one changes this file
+    /// and not the palette: a registered review view (`reviewActions`), or, for the two that open a
+    /// review, somewhere to open one (`canOpenReview`).
+    enum Requirement: Sendable {
+        case reviewView, openReview
+    }
+
+    var requirement: Requirement {
+        switch self {
+        case .openReviewChanges, .reviewWorktree: .openReview
+        default: .reviewView
+        }
+    }
+
     init?(action: String) { self.init(rawValue: action) }
 }

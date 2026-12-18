@@ -148,8 +148,8 @@ The diff of a change whose status says it was renamed SHALL name both paths, and
 
 Checks. CI: `WorkspaceFilesDiffTests` with a sandbox repository (rename with and without edits, staged and unstaged edits on top, an unstaged move; the sides for each scope). Mac: rename a file with `git mv`, edit it, and open it from Changes in each scope.
 
-### Requirement: Diff reads take no optional locks
-Every command that reads a diff SHALL run with `GIT_OPTIONAL_LOCKS=0`, locally and on an SSH machine.
+### Requirement: Diff reads set optional locks off
+Every command that reads a diff SHALL run with `GIT_OPTIONAL_LOCKS=0`, locally and on an SSH machine, and a held `index.lock` SHALL NOT make a read fail or wait. This does not promise that the index is never rewritten: `git diff` still refreshes a stale stat cache when it can take `index.lock`, whatever the variable says (checked with git 2.43; `git status` honours it). #390 owns that question (plumbing `diff-files`/`diff-index`, or `GIT_INDEX_FILE` on a copy; the review leans to the copy, since plumbing shows every stat-dirty file as an empty change).
 #### Scenario: Local
 - **WHEN** a diff, its whole-file sides or its line counts are read
 - **THEN** git is started with `GIT_OPTIONAL_LOCKS=0` and a held `index.lock` does not make the read fail or wait.

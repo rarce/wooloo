@@ -55,8 +55,10 @@ final class WorkspaceFilesDiffTests: XCTestCase {
         try XCTUnwrap(WorkspaceFiles.diff(path, at: repo)[.all])
     }
 
+    /// Each setting is aimed at what it changes: a blank context line, paths below a subdirectory root, and a
+    /// non-ASCII name.
     func testRepositoryConfigCannotChangeThePatch() throws {
-        let files = ["a.txt": "1\n2\n3\n4\n5\n6\n7\n8\n9\n10\n11\n12\n"]
+        let files = ["sub/a.txt": "1\n2\n\n4\n5\n6\n7\n8\n", "caf\u{00E9}.txt": "x\n"]
         let plain = try sandbox.repository("plain", files: files)
         let hostile = try sandbox.repository("hostile", files: files)
         try sandbox.sh("""
@@ -70,11 +72,22 @@ final class WorkspaceFilesDiffTests: XCTestCase {
             git config diff.external /usr/bin/false
             """, in: "hostile")
         for name in ["plain", "hostile"] {
-            try sandbox.write(["a.txt": "1\n2\n3\n4\n5\n\n7\n8\n9\n10\n11\n12\n"], in: name)
+            try sandbox.write(["sub/a.txt": "1\n2\n\n4\nFIVE\n6\n7\n8\n", "caf\u{00E9}.txt": "y\n"], in: name)
         }
-        XCTAssertEqual(try patch(hostile), try patch(plain))
-        XCTAssertTrue(try patch(plain).contains("--- a/a.txt"))
-        XCTAssertTrue(try patch(plain).contains("\n-6\n+\n"), "A blank context or added line keeps its marker")
+        // At the repository root: the blank context line keeps its space, and a non-ASCII name is quoted.
+        let root = try XCTUnwrap(WorkspaceFiles.diff("sub/a.txt", at: hostile)[.all])
+        XCTAssertEqual(root, try XCTUnwrap(WorkspaceFiles.diff("sub/a.txt", at: plain)[.all]))
+        XCTAssertTrue(root.contains("\n \n"), "A blank context line is a single space: \(root.debugDescription)")
+        let accented = try XCTUnwrap(WorkspaceFiles.diff("caf\u{00E9}.txt", at: hostile)[.all])
+        XCTAssertEqual(accented, try XCTUnwrap(WorkspaceFiles.diff("caf\u{00E9}.txt", at: plain)[.all]))
+        XCTAssertTrue(accented.contains("\"a/caf\\303\\251.txt\""), accented)
+        // From a subdirectory root: `diff.relative` would drop the `sub/` of the header paths.
+        let nested = { (name: String) in
+            WorkspaceFileLocation(machine: nil, session: "test", workspaceID: name, workspaceLabel: name, root: self.sandbox.path(name + "/sub"))
+        }
+        let inSub = try XCTUnwrap(WorkspaceFiles.diff("a.txt", at: nested("hostile"))[.all])
+        XCTAssertEqual(inSub, try XCTUnwrap(WorkspaceFiles.diff("a.txt", at: nested("plain"))[.all]))
+        XCTAssertTrue(inSub.contains("--- a/sub/a.txt"), inSub)
     }
 
     func testContextLinesComeFromTheOptions() throws {

@@ -10,4 +10,9 @@ final class ReviewCommandTests: XCTestCase {
         for command in all { XCTAssertEqual(ReviewCommand(action: command.rawValue), command) }
         XCTAssertNil(ReviewCommand(action: "nope"))
     }
+
+    func testOnlyTheTwoOpeningCommandsDoNotNeedAReviewView() {
+        XCTAssertEqual(ReviewCommand.allCases.filter { $0.requirement == .openReview }, [.openReviewChanges, .reviewWorktree])
+        XCTAssertTrue(ReviewCommand.allCases.filter { $0.group != .opening }.allSatisfy { $0.requirement == .reviewView })
+    }
 }

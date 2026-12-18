@@ -517,8 +517,8 @@ private struct DestinationContentView: View {
                                                       commit: commit.id, originalPath: file.originalPath)
                                      },
                                      activeFile: activeFile,
-                                     onOpenScopedDiff: { location, path, scope in
-                                         openDocument(.change, path: path, at: location, scope: scope)
+                                     onOpenScopedDiff: { location, path, originalPath, scope in
+                                         openDocument(.change, path: path, at: location, originalPath: originalPath, scope: scope)
                                      },
                                      commandTarget: window.explorer,
                                      spaces: herdr.session?.spaces ?? [])

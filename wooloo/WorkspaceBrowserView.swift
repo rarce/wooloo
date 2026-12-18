@@ -22,7 +22,8 @@ struct WorkspaceBrowserView: View {
     /// The active editor tab's file, selected in the tree when it changes.
     var activeFile: WorkspaceActiveFile?
     /// Opens only a file's staged or unstaged changes.
-    var onOpenScopedDiff: (_ location: WorkspaceFileLocation, _ path: String, _ scope: WorkspaceDiffScope) -> Void = { _, _, _ in }
+    var onOpenScopedDiff: (_ location: WorkspaceFileLocation, _ path: String, _ originalPath: String?,
+                           _ scope: WorkspaceDiffScope) -> Void = { _, _, _, _ in }
     /// Receives the command palette's file commands, listed while a tree has focus.
     var commandTarget: ExplorerCommandTarget?
     /// Used only to mark worktrees that already have a Space; never determines file location.
@@ -952,11 +953,11 @@ struct WorkspaceBrowserView: View {
         if let change, !node.isDirectory {
             Divider()
             Button("Unstaged Changes", systemImage: "pencil.line") {
-                onOpenScopedDiff(location, node.path, .unstaged)
+                onOpenScopedDiff(location, node.path, change.originalPath, .unstaged)
             }
             .disabled(change.worktreeStatus == " ")
             Button("Staged Changes", systemImage: "tray.full") {
-                onOpenScopedDiff(location, node.path, .staged)
+                onOpenScopedDiff(location, node.path, change.originalPath, .staged)
             }
             .disabled(change.indexStatus == " " || change.indexStatus == "?")
         }

@@ -21,6 +21,8 @@ struct WoolooCommandAvailability: Equatable {
     /// The palette actions of the review commands that apply now; empty unless a review view is shown
     /// and registered (none is yet).
     var reviewActions: Set<String> = []
+    /// A review can be opened from here; false until the review surface exists.
+    var canOpenReview = false
     /// Sparkle runs (Release builds) and no check or update is under way.
     var canCheckForUpdates = false
     /// The keyboard is in a terminal whose screen and scrollback wooloo can search (herdr-core).
@@ -227,6 +229,8 @@ struct WoolooCommandItem: Identifiable, Equatable {
         case crew
         /// A review view is shown and says the command applies.
         case review
+        /// A review can be opened from here.
+        case openReview
     }
 
     /// What changes the Space and tab layout, so a locked herdr-core layout turns it off. Closing
@@ -281,6 +285,7 @@ struct WoolooCommandItem: Identifiable, Equatable {
         case .canMoveSpaceDown: return availability.isConnected && availability.canMoveSpaceDown
         case .crew: return availability.isConnected && availability.hasCrew
         case .review: return availability.reviewActions.contains(action)
+        case .openReview: return availability.canOpenReview
         }
     }
 
@@ -311,7 +316,7 @@ struct WoolooCommandItem: Identifiable, Equatable {
     } + ReviewCommand.allCases.map {
         // No shortcut yet: the keys are chosen with the epic's last issue, after checking the menu, Herdr's
         // keys, the terminals and the Spanish layout.
-        Self($0.rawValue, "Review", $0.title, nil, requires: .review)
+        Self($0.rawValue, "Review", $0.title, nil, requires: $0.requirement == .openReview ? .openReview : .review)
     }
 
     private static let appCommands: [Self] = [
