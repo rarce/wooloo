@@ -101,6 +101,8 @@ struct ReviewViewedFile: Sendable {
 
     /// What is saved, including every `saveLater` made before: a read waits for the writes ahead of it.
     func load() -> ReviewViewedStore {
+        // `flush` waits on the queue: called from it, this would hang. Trap instead.
+        dispatchPrecondition(condition: .notOnQueue(Self.writes.queue))
         Self.flush()
         return read()
     }

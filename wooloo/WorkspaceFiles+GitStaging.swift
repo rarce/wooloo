@@ -48,6 +48,9 @@ struct StagingResult: Equatable, Sendable {
     /// The work tree file before a discard, up to 1 MB; nil above that or when the file was absent.
     var previousContent: Data?
     var newBlob: String?
+    /// The raw (`--no-filters`) hash of what a discard wrote, computed on the file just before it replaced the
+    /// target, so nothing written afterwards can become the "after" of an undo. Nil for index writes.
+    var writtenHash: String? = nil
 }
 
 enum GitStagingError: LocalizedError, Equatable {
@@ -91,7 +94,14 @@ extension WorkspaceFiles {
     @available(*, noasync, message: "Blocks its thread: call it inside WorkspaceFiles.blocking")
     static func stagingBase(for path: String, at location: WorkspaceFileLocation) throws -> StagingBase {
         try validateRelativePath(path)
-        let script = """
+        let output = try gitScript(stagingBaseScript(for: path), at: location, label: "git staging base", limit: stagingByteLimit + 8_192)
+        return try parseStagingBase(output, path: path)
+    }
+
+    /// The shell text of `stagingBase`, for callers that read more in the same round trip. It sets `p`, `f` and
+    /// `spec`, and ends with the entry's content after a `length` line.
+    static func stagingBaseScript(for path: String) -> String {
+        """
         p=\(quote(path)); f="./$p"; spec=":(top,literal)$p"
         export GIT_OPTIONAL_LOCKS=0
         if [ -L "$f" ]; then kind=symlink
@@ -126,8 +136,6 @@ extension WorkspaceFiles {
         printf 'length %s\\n' "$len"
         if [ "$len" -gt 0 ]; then git cat-file blob "$sha"; fi
         """
-        let output = try gitScript(script, at: location, label: "git staging base", limit: stagingByteLimit + 8_192)
-        return try parseStagingBase(output, path: path)
     }
 
     /// The reply of the script of `stagingBase`: header lines up to `length`, then that many bytes.
@@ -254,13 +262,17 @@ extension WorkspaceFiles {
           cur=$(git hash-object --no-filters -- "$f" 2>/dev/null)
           if [ "$cur" != "$token" ]; then echo worktree-changed; exit 0; fi
         fi
+        # What the file will hold, measured on the temporary file: an agent that writes after the rename can
+        # never become the "after" an undo checks against.
+        after=$(git hash-object --no-filters -- "$tmp") || exit 5
         mv -f "$tmp" "$f" || exit 7
         trap - EXIT
-        echo "ok $new"
+        echo "ok $new $after"
         """
         let answer = try gitScript(second, at: location, label: "git discard", limit: 4_000, input: result)
         let verdict = lastLine(answer)
-        guard verdict.hasPrefix("ok ") else {
+        let written = verdict.split(separator: " ").map(String.init)
+        guard written.count >= 2, written[0] == "ok" else {
             switch verdict {
             case "index-changed", "worktree-changed": throw GitStagingError.changed
             case "read-only": throw GitStagingError.refused("The file is read-only")
@@ -268,30 +280,30 @@ extension WorkspaceFiles {
             }
         }
         return StagingResult(previousEntry: entry, previousContent: clean.count <= 1_000_000 ? clean : nil,
-                             newBlob: String(verdict.dropFirst(3)))
+                             newBlob: written[1], writtenHash: written.count > 2 ? written[2] : nil)
     }
 
     // MARK: Index writes
 
-    /// Writes the new blob (or removes the entry) in one script, holding the index lock the way Git does: the
-    /// script creates `index.lock` itself, checks the entry (and, for stage, the work tree file) while it
-    /// holds it, copies the index into the lock, lets `update-index` change that copy, and renames it over
-    /// the index. Nobody else can write the index between the check and the rename, so an entry another
-    /// process changed is never overwritten; a lock held by someone else is retried, and every retry repeats
-    /// the checks.
-    private static func writeIndex(_ content: Data, removes: Bool, entry: GitIndexEntry, base: StagingBase,
-                                   checksWorkTree: Bool, at location: WorkspaceFileLocation) throws -> StagingResult {
-        defer { forgetRecentResults(at: location) }
-        // Capped at a second: a timeout sends SIGTERM and then SIGKILL two seconds later, and a shell runs its trap
-        // only when the `sleep` it is waiting for ends.
-        let delays = (stagingRetryDelays + [0, 0, 0]).prefix(3).map { String(format: "%.3f", min(max($0, 0), 1)) }
-        let work = checksWorkTree ? (base.workTreeHash ?? "none") : ""
-        let script = """
-        p=\(quote(base.path)); f="./$p"; spec=":(top,literal)$p"
-        expect=\(quote("\(entry.mode) \(entry.blob) 0")); mode=\(quote(entry.mode)); work=\(quote(work)); remove=\(removes ? 1 : 0)
+    /// The seconds to wait between the attempts to take `index.lock`, as the shell script wants them.
+    /// Capped at a second: a timeout sends SIGTERM and then SIGKILL two seconds later, and a shell runs its trap
+    /// only when the `sleep` it is waiting for ends.
+    static func stagingLockDelays() -> [String] {
+        (stagingRetryDelays + [0, 0, 0]).prefix(3).map { String(format: "%.3f", min(max($0, 0), 1)) }
+    }
+
+    /// The one script that writes the index, shared by every caller so the lock protocol exists once: it
+    /// creates `index.lock` itself (`set -C`, retried with `stagingRetryDelays`, then `busy`), runs `checks`
+    /// while it holds the lock, copies the index **into the lock** (`cp -p`, which keeps the index's time so
+    /// racily clean entries stay visible), runs `update` with `GIT_INDEX_FILE` on that copy, renames the lock
+    /// over the index, and prints its verdict only after the lock is let go. `setup` runs before the lock is
+    /// taken (variables, objects written to the repository); `checks` and `update` use `say VERDICT` and
+    /// `fail MESSAGE CODE`, which release the lock; `result` prints the success line.
+    static func lockedIndexScript(setup: String, checks: String, update: String, result: String) -> String {
+        let delays = stagingLockDelays()
+        return """
+        \(setup)
         hold=\(String(format: "%.3f", stagingWriteHold))
-        new=
-        if [ "$remove" = 0 ]; then new=$(git hash-object -w --stdin --no-filters) || exit 4; fi
         idx=$(git rev-parse --git-path index) || exit 3
         lock="$idx.lock"; held=0; vanished=0
         release() { if [ "$held" = 1 ]; then held=0; rm -f "$lock"; fi; }
@@ -305,28 +317,17 @@ extension WorkspaceFiles {
         while :; do
           if ( set -C; : > "$lock" ) 2>/dev/null; then
             held=1; vanished=0
-            now=$(git ls-files -s -- "$spec" | cut -f1)
-            if [ "$now" != "$expect" ]; then say index-changed; fi
-            if [ -n "$work" ]; then
-              if [ "$work" = none ]; then
-                if [ -e "$f" ] || [ -L "$f" ]; then say worktree-changed; fi
-              else
-                cur=$(git hash-object -- "$f" 2>/dev/null)
-                if [ "$cur" != "$work" ]; then say worktree-changed; fi
-              fi
-            fi
+            \(checks)
             [ -f "$idx" ] || say index-changed
             # -p keeps the index's modification time. Git decides which entries are "racily clean" (modified in the
             # same second the index was written) from the time of the file it reads; a copy stamped now would hide
             # them from status and commit.
             cp -p "$idx" "$lock" || fail "Cannot copy the index" 5
             if [ "$hold" != 0.000 ]; then sleep "$hold"; fi
-            if [ "$remove" = 1 ]; then err=$(export GIT_INDEX_FILE="$lock"; git update-index --force-remove -- "$p" 2>&1); else err=$(export GIT_INDEX_FILE="$lock"; git update-index --cacheinfo "$mode" "$new" "$p" 2>&1); fi
-            rc=$?
-            if [ "$rc" -ne 0 ]; then fail "$err" "$rc"; fi
+            \(update)
             mv -f "$lock" "$idx" || fail "Cannot replace the index" 5
             held=0
-            echo "ok $new"; exit 0
+            \(result)
           fi
           if [ ! -e "$lock" ]; then
             # Creating it failed and it is not there: its holder let go at that moment. Try again at once; two
@@ -341,6 +342,41 @@ extension WorkspaceFiles {
           sleep "$pause"
         done
         """
+    }
+
+    /// Writes the new blob (or removes the entry) in one script, holding the index lock the way Git does: the
+    /// script creates `index.lock` itself, checks the entry (and, for stage, the work tree file) while it
+    /// holds it, copies the index into the lock, lets `update-index` change that copy, and renames it over
+    /// the index. Nobody else can write the index between the check and the rename, so an entry another
+    /// process changed is never overwritten; a lock held by someone else is retried, and every retry repeats
+    /// the checks.
+    private static func writeIndex(_ content: Data, removes: Bool, entry: GitIndexEntry, base: StagingBase,
+                                   checksWorkTree: Bool, at location: WorkspaceFileLocation) throws -> StagingResult {
+        defer { forgetRecentResults(at: location) }
+        let work = checksWorkTree ? (base.workTreeHash ?? "none") : ""
+        let script = lockedIndexScript(setup: """
+        p=\(quote(base.path)); f="./$p"; spec=":(top,literal)$p"
+        expect=\(quote("\(entry.mode) \(entry.blob) 0")); mode=\(quote(entry.mode)); work=\(quote(work)); remove=\(removes ? 1 : 0)
+        new=
+        if [ "$remove" = 0 ]; then new=$(git hash-object -w --stdin --no-filters) || exit 4; fi
+        """, checks: """
+        now=$(git ls-files -s -- "$spec" | cut -f1)
+        if [ "$now" != "$expect" ]; then say index-changed; fi
+        if [ -n "$work" ]; then
+          if [ "$work" = none ]; then
+            if [ -e "$f" ] || [ -L "$f" ]; then say worktree-changed; fi
+          else
+            cur=$(git hash-object -- "$f" 2>/dev/null)
+            if [ "$cur" != "$work" ]; then say worktree-changed; fi
+          fi
+        fi
+        """, update: """
+        if [ "$remove" = 1 ]; then err=$(export GIT_INDEX_FILE="$lock"; git update-index --force-remove -- "$p" 2>&1); else err=$(export GIT_INDEX_FILE="$lock"; git update-index --cacheinfo "$mode" "$new" "$p" 2>&1); fi
+        rc=$?
+        if [ "$rc" -ne 0 ]; then fail "$err" "$rc"; fi
+        """, result: """
+        echo "ok $new"; exit 0
+        """)
         let answer = try gitScript(script, at: location, label: "git stage", limit: 4_000, input: removes ? Data() : content)
         let verdict = lastLine(answer)
         switch verdict {
@@ -404,7 +440,7 @@ extension WorkspaceFiles {
 
     /// Runs a script from the repository top: locally with the resolved Git (not the `/usr/bin/git`
     /// shim) and `/bin/sh`, remotely as one `sh -c` argument so the login shell does not matter.
-    private static func gitScript(_ body: String, at location: WorkspaceFileLocation, label: String, limit: Int,
+    static func gitScript(_ body: String, at location: WorkspaceFileLocation, label: String, limit: Int,
                                   input: Data? = nil) throws -> Data {
         var script = "export GIT_TERMINAL_PROMPT=0\n"
         if location.machine == nil {
@@ -422,7 +458,7 @@ extension WorkspaceFiles {
         return try run("/bin/sh", ["-c", script], input: input, limit: limit, timeout: 30, label: label)
     }
 
-    private static func lastLine(_ output: Data) -> String {
+    static func lastLine(_ output: Data) -> String {
         String(decoding: output, as: UTF8.self).split(separator: "\n").last.map(String.init) ?? ""
     }
 

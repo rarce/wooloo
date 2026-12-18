@@ -169,6 +169,10 @@
 		C9000000000000000000D1A2 /* ReviewNoteModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = C9000000000000000000D122 /* ReviewNoteModel.swift */; };
 		C9000000000000000000D1A1 /* ReviewUndo.swift in Sources */ = {isa = PBXBuildFile; fileRef = C9000000000000000000D121 /* ReviewUndo.swift */; };
 		C9000000000000000000D1A0 /* ReviewActions.swift in Sources */ = {isa = PBXBuildFile; fileRef = C9000000000000000000D120 /* ReviewActions.swift */; };
+		C9000000000000000000E508 /* ReviewActionRunner.swift in Sources */ = {isa = PBXBuildFile; fileRef = C9000000000000000000E507 /* ReviewActionRunner.swift */; };
+		C9000000000000000000E50A /* DiffActionBar.swift in Sources */ = {isa = PBXBuildFile; fileRef = C9000000000000000000E509 /* DiffActionBar.swift */; };
+		C9000000000000000000E50C /* ReviewSession+Actions.swift in Sources */ = {isa = PBXBuildFile; fileRef = C9000000000000000000E50B /* ReviewSession+Actions.swift */; };
+		C9000000000000000000E50E /* ReviewTabPaths.swift in Sources */ = {isa = PBXBuildFile; fileRef = C9000000000000000000E50D /* ReviewTabPaths.swift */; };
 		C9000000000000000000D19F /* ReviewFileList.swift in Sources */ = {isa = PBXBuildFile; fileRef = C9000000000000000000D11F /* ReviewFileList.swift */; };
 		C9000000000000000000D19E /* ReviewSurfaceView.swift in Sources */ = {isa = PBXBuildFile; fileRef = C9000000000000000000D11E /* ReviewSurfaceView.swift */; };
 		C9000000000000000000D19D /* WorkspaceFiles+Review.swift in Sources */ = {isa = PBXBuildFile; fileRef = C9000000000000000000D11D /* WorkspaceFiles+Review.swift */; };
@@ -181,6 +185,7 @@
 		C9000000000000000000D196 /* HunkHeaderFormatter.swift in Sources */ = {isa = PBXBuildFile; fileRef = C9000000000000000000D116 /* HunkHeaderFormatter.swift */; };
 		C9000000000000000000D195 /* DiffExpansion+Steps.swift in Sources */ = {isa = PBXBuildFile; fileRef = C9000000000000000000D115 /* DiffExpansion+Steps.swift */; };
 		C9000000000000000000D194 /* WorkspaceFiles+GitStaging.swift in Sources */ = {isa = PBXBuildFile; fileRef = C9000000000000000000D114 /* WorkspaceFiles+GitStaging.swift */; };
+		C9000000000000000000E502 /* WorkspaceFiles+GitRestore.swift in Sources */ = {isa = PBXBuildFile; fileRef = C9000000000000000000E501 /* WorkspaceFiles+GitRestore.swift */; };
 		C9000000000000000000D193 /* HunkSelection.swift in Sources */ = {isa = PBXBuildFile; fileRef = C9000000000000000000D113 /* HunkSelection.swift */; };
 		C9000000000000000000D192 /* DiffTableHost.swift in Sources */ = {isa = PBXBuildFile; fileRef = C9000000000000000000D112 /* DiffTableHost.swift */; };
 		C9000000000000000000D191 /* DiffFileSection.swift in Sources */ = {isa = PBXBuildFile; fileRef = C9000000000000000000D111 /* DiffFileSection.swift */; };
@@ -301,6 +306,8 @@
 		C9000000000000000000D1E4 /* DiffRowLabelsTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C9000000000000000000D164 /* DiffRowLabelsTests.swift */; };
 		C9000000000000000000D1E3 /* DiffWrapTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C9000000000000000000D163 /* DiffWrapTests.swift */; };
 		C9000000000000000000D1E2 /* ReviewActionsTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C9000000000000000000D162 /* ReviewActionsTests.swift */; };
+		C9000000000000000000E506 /* ReviewUndoTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C9000000000000000000E505 /* ReviewUndoTests.swift */; };
+		C9000000000000000000E510 /* ReviewActionsFlowTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C9000000000000000000E50F /* ReviewActionsFlowTests.swift */; };
 		C9000000000000000000D1E1 /* DiffAccessibilityTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C9000000000000000000D161 /* DiffAccessibilityTests.swift */; };
 		C9000000000000000000D1E0 /* ReviewKeyboardTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C9000000000000000000D160 /* ReviewKeyboardTests.swift */; };
 		C9000000000000000000D1DF /* ReviewNoteDeliveryTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C9000000000000000000D15F /* ReviewNoteDeliveryTests.swift */; };
@@ -312,6 +319,7 @@
 		C9000000000000000000D1DB /* ReviewModelTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C9000000000000000000D15B /* ReviewModelTests.swift */; };
 		C9000000000000000000D1DA /* DiffReadingTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C9000000000000000000D15A /* DiffReadingTests.swift */; };
 		C9000000000000000000D1D9 /* GitStagingTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C9000000000000000000D159 /* GitStagingTests.swift */; };
+		C9000000000000000000E504 /* GitRestoreTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C9000000000000000000E503 /* GitRestoreTests.swift */; };
 		C9000000000000000000D1D8 /* HunkSelectionTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C9000000000000000000D158 /* HunkSelectionTests.swift */; };
 		C9000000000000000000D1D7 /* DiffEngineBenchmarks.swift in Sources */ = {isa = PBXBuildFile; fileRef = C9000000000000000000D157 /* DiffEngineBenchmarks.swift */; };
 		C9000000000000000000D1D6 /* DiffCopyTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C9000000000000000000D156 /* DiffCopyTests.swift */; };
@@ -577,6 +585,10 @@
 		C9000000000000000000D122 /* ReviewNoteModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReviewNoteModel.swift; sourceTree = "<group>"; };
 		C9000000000000000000D121 /* ReviewUndo.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReviewUndo.swift; sourceTree = "<group>"; };
 		C9000000000000000000D120 /* ReviewActions.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReviewActions.swift; sourceTree = "<group>"; };
+		C9000000000000000000E507 /* ReviewActionRunner.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReviewActionRunner.swift; sourceTree = "<group>"; };
+		C9000000000000000000E509 /* DiffActionBar.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DiffActionBar.swift; sourceTree = "<group>"; };
+		C9000000000000000000E50B /* ReviewSession+Actions.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "ReviewSession+Actions.swift"; sourceTree = "<group>"; };
+		C9000000000000000000E50D /* ReviewTabPaths.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReviewTabPaths.swift; sourceTree = "<group>"; };
 		C9000000000000000000D11F /* ReviewFileList.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReviewFileList.swift; sourceTree = "<group>"; };
 		C9000000000000000000D11E /* ReviewSurfaceView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReviewSurfaceView.swift; sourceTree = "<group>"; };
 		C9000000000000000000D11D /* WorkspaceFiles+Review.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "WorkspaceFiles+Review.swift"; sourceTree = "<group>"; };
@@ -589,6 +601,7 @@
 		C9000000000000000000D116 /* HunkHeaderFormatter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HunkHeaderFormatter.swift; sourceTree = "<group>"; };
 		C9000000000000000000D115 /* DiffExpansion+Steps.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "DiffExpansion+Steps.swift"; sourceTree = "<group>"; };
 		C9000000000000000000D114 /* WorkspaceFiles+GitStaging.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "WorkspaceFiles+GitStaging.swift"; sourceTree = "<group>"; };
+		C9000000000000000000E501 /* WorkspaceFiles+GitRestore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "WorkspaceFiles+GitRestore.swift"; sourceTree = "<group>"; };
 		C9000000000000000000D113 /* HunkSelection.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HunkSelection.swift; sourceTree = "<group>"; };
 		C9000000000000000000D112 /* DiffTableHost.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DiffTableHost.swift; sourceTree = "<group>"; };
 		C9000000000000000000D111 /* DiffFileSection.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DiffFileSection.swift; sourceTree = "<group>"; };
@@ -706,6 +719,8 @@
 		C9000000000000000000D164 /* DiffRowLabelsTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DiffRowLabelsTests.swift; sourceTree = "<group>"; };
 		C9000000000000000000D163 /* DiffWrapTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DiffWrapTests.swift; sourceTree = "<group>"; };
 		C9000000000000000000D162 /* ReviewActionsTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReviewActionsTests.swift; sourceTree = "<group>"; };
+		C9000000000000000000E505 /* ReviewUndoTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReviewUndoTests.swift; sourceTree = "<group>"; };
+		C9000000000000000000E50F /* ReviewActionsFlowTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReviewActionsFlowTests.swift; sourceTree = "<group>"; };
 		C9000000000000000000D161 /* DiffAccessibilityTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DiffAccessibilityTests.swift; sourceTree = "<group>"; };
 		C9000000000000000000D160 /* ReviewKeyboardTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReviewKeyboardTests.swift; sourceTree = "<group>"; };
 		C9000000000000000000D15F /* ReviewNoteDeliveryTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReviewNoteDeliveryTests.swift; sourceTree = "<group>"; };
@@ -717,6 +732,7 @@
 		C9000000000000000000D15B /* ReviewModelTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReviewModelTests.swift; sourceTree = "<group>"; };
 		C9000000000000000000D15A /* DiffReadingTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DiffReadingTests.swift; sourceTree = "<group>"; };
 		C9000000000000000000D159 /* GitStagingTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GitStagingTests.swift; sourceTree = "<group>"; };
+		C9000000000000000000E503 /* GitRestoreTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GitRestoreTests.swift; sourceTree = "<group>"; };
 		C9000000000000000000D158 /* HunkSelectionTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HunkSelectionTests.swift; sourceTree = "<group>"; };
 		C9000000000000000000D157 /* DiffEngineBenchmarks.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DiffEngineBenchmarks.swift; sourceTree = "<group>"; };
 		C9000000000000000000D156 /* DiffCopyTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DiffCopyTests.swift; sourceTree = "<group>"; };
@@ -910,6 +926,10 @@
 				C9000000000000000000D122 /* ReviewNoteModel.swift */,
 				C9000000000000000000D121 /* ReviewUndo.swift */,
 				C9000000000000000000D120 /* ReviewActions.swift */,
+				C9000000000000000000E507 /* ReviewActionRunner.swift */,
+				C9000000000000000000E509 /* DiffActionBar.swift */,
+				C9000000000000000000E50B /* ReviewSession+Actions.swift */,
+				C9000000000000000000E50D /* ReviewTabPaths.swift */,
 				C9000000000000000000D11F /* ReviewFileList.swift */,
 				C9000000000000000000D11E /* ReviewSurfaceView.swift */,
 				C9000000000000000000D11D /* WorkspaceFiles+Review.swift */,
@@ -922,6 +942,7 @@
 				C9000000000000000000D116 /* HunkHeaderFormatter.swift */,
 				C9000000000000000000D115 /* DiffExpansion+Steps.swift */,
 				C9000000000000000000D114 /* WorkspaceFiles+GitStaging.swift */,
+				C9000000000000000000E501 /* WorkspaceFiles+GitRestore.swift */,
 				C9000000000000000000D113 /* HunkSelection.swift */,
 				C9000000000000000000D112 /* DiffTableHost.swift */,
 				C9000000000000000000D111 /* DiffFileSection.swift */,
@@ -1052,6 +1073,8 @@
 				C9000000000000000000D164 /* DiffRowLabelsTests.swift */,
 				C9000000000000000000D163 /* DiffWrapTests.swift */,
 				C9000000000000000000D162 /* ReviewActionsTests.swift */,
+				C9000000000000000000E505 /* ReviewUndoTests.swift */,
+				C9000000000000000000E50F /* ReviewActionsFlowTests.swift */,
 				C9000000000000000000D161 /* DiffAccessibilityTests.swift */,
 				C9000000000000000000D160 /* ReviewKeyboardTests.swift */,
 				C9000000000000000000D15F /* ReviewNoteDeliveryTests.swift */,
@@ -1063,6 +1086,7 @@
 				C9000000000000000000D15B /* ReviewModelTests.swift */,
 				C9000000000000000000D15A /* DiffReadingTests.swift */,
 				C9000000000000000000D159 /* GitStagingTests.swift */,
+				C9000000000000000000E503 /* GitRestoreTests.swift */,
 				C9000000000000000000D158 /* HunkSelectionTests.swift */,
 				C9000000000000000000D157 /* DiffEngineBenchmarks.swift */,
 				C9000000000000000000D156 /* DiffCopyTests.swift */,
@@ -1468,6 +1492,10 @@
 				C9000000000000000000D1A2 /* ReviewNoteModel.swift in Sources */,
 				C9000000000000000000D1A1 /* ReviewUndo.swift in Sources */,
 				C9000000000000000000D1A0 /* ReviewActions.swift in Sources */,
+				C9000000000000000000E508 /* ReviewActionRunner.swift in Sources */,
+				C9000000000000000000E50A /* DiffActionBar.swift in Sources */,
+				C9000000000000000000E50C /* ReviewSession+Actions.swift in Sources */,
+				C9000000000000000000E50E /* ReviewTabPaths.swift in Sources */,
 				C9000000000000000000D19F /* ReviewFileList.swift in Sources */,
 				C9000000000000000000D19E /* ReviewSurfaceView.swift in Sources */,
 				C9000000000000000000D19D /* WorkspaceFiles+Review.swift in Sources */,
@@ -1480,6 +1508,7 @@
 				C9000000000000000000D196 /* HunkHeaderFormatter.swift in Sources */,
 				C9000000000000000000D195 /* DiffExpansion+Steps.swift in Sources */,
 				C9000000000000000000D194 /* WorkspaceFiles+GitStaging.swift in Sources */,
+				C9000000000000000000E502 /* WorkspaceFiles+GitRestore.swift in Sources */,
 				C9000000000000000000D193 /* HunkSelection.swift in Sources */,
 				C9000000000000000000D192 /* DiffTableHost.swift in Sources */,
 				C9000000000000000000D191 /* DiffFileSection.swift in Sources */,
@@ -1598,6 +1627,8 @@
 				C9000000000000000000D1E4 /* DiffRowLabelsTests.swift in Sources */,
 				C9000000000000000000D1E3 /* DiffWrapTests.swift in Sources */,
 				C9000000000000000000D1E2 /* ReviewActionsTests.swift in Sources */,
+				C9000000000000000000E506 /* ReviewUndoTests.swift in Sources */,
+				C9000000000000000000E510 /* ReviewActionsFlowTests.swift in Sources */,
 				C9000000000000000000D1E1 /* DiffAccessibilityTests.swift in Sources */,
 				C9000000000000000000D1E0 /* ReviewKeyboardTests.swift in Sources */,
 				C9000000000000000000D1DF /* ReviewNoteDeliveryTests.swift in Sources */,
@@ -1609,6 +1640,7 @@
 				C9000000000000000000D1DB /* ReviewModelTests.swift in Sources */,
 				C9000000000000000000D1DA /* DiffReadingTests.swift in Sources */,
 				C9000000000000000000D1D9 /* GitStagingTests.swift in Sources */,
+				C9000000000000000000E504 /* GitRestoreTests.swift in Sources */,
 				C9000000000000000000D1D8 /* HunkSelectionTests.swift in Sources */,
 				C9000000000000000000D1D7 /* DiffEngineBenchmarks.swift in Sources */,
 				C9000000000000000000D1D6 /* DiffCopyTests.swift in Sources */,

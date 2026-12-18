@@ -1208,6 +1208,28 @@ final class ReviewNoteSessionTests: XCTestCase {
         session.close()
     }
 
+    func testTheReviewsActionsOpenTheComposerForAHunkWithTheHunksQuotation() async throws {
+        try edit([5: "X5"])
+        let session = try await openSession()
+        let hunk = try XCTUnwrap(session.diff.files.first?.hunks.first)
+        XCTAssertTrue(session.actions.availability(of: .addNote, for: .hunk(hunk.id)).isAvailable)
+        // The table's path: a button, menu item or custom action calls `perform`.
+        session.perform(.addNote, on: .hunk(hunk.id))
+        let draft = try XCTUnwrap(session.composer)
+        XCTAssertEqual(draft.note.kind, .hunk)
+        XCTAssertTrue(draft.note.quote.contains { $0.text == "X5" && $0.mark == "+" }, "\(draft.note.quote)")
+        session.composer = nil
+        // A hunk header is not a staging action: it does not start one or wait for one.
+        XCTAssertFalse(session.isActing)
+        session.toggleIgnoreWhitespace()
+        await waitUntil("whitespace on") { session.options.ignoresWhitespace }
+        XCTAssertEqual(session.actions.availability(of: .addNote, for: .hunk(hunk.id)), .unavailable(reason: DiffOptions.hunkActionsOffReason))
+        session.perform(.addNote, on: .hunk(hunk.id))
+        XCTAssertNil(session.composer)
+        XCTAssertEqual(session.actionMessage, DiffOptions.hunkActionsOffReason)
+        session.close()
+    }
+
     func testAnAddRefusedByTheInboxKeepsTheComposerOpenWithTheReason() async throws {
         try edit([5: "X5"])
         let session = try await openSession()
