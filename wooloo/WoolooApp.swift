@@ -140,6 +140,17 @@ private struct WoolooCommands: Commands {
             item("close_tab")
         }
 
+        // Every command of the review surface is listed from the start and stays unavailable until a review
+        // view is shown and says it applies; no command has a key yet.
+        CommandMenu("Review") {
+            ForEach(ReviewCommand.Group.allCases, id: \.self) { group in
+                if group != .opening { Divider() }
+                ForEach(ReviewCommand.commands(in: group), id: \.self) { command in
+                    item(command.rawValue)
+                }
+            }
+        }
+
         CommandMenu("Pane") {
             item("next_waiting_agent")
             item("next_finished_agent")

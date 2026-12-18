@@ -39,6 +39,9 @@ struct WorkspaceDiffView: View {
     var syntaxOverride: String? = nil
     var associations: [SyntaxAssociation] = []
     var onDetectedSyntax: (EditorSyntax) -> Void = { _ in }
+    /// What the person can do with a hunk or a line. This view offers none yet; the review surface's table
+    /// asks it (epic #385).
+    var actions: any DiffActions = NoDiffActions()
     @State private var parsed: ParsedDiff?
     @State private var parsedKey: LoadKey?
     @State private var expanded: Set<DiffGap> = []

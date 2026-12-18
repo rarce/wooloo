@@ -193,6 +193,33 @@ final class CommandPaletteTests: XCTestCase {
         XCTAssertFalse(WoolooCommandItem.named("explorer_trash")!.isAvailable(focused))
     }
 
+    func testReviewCommandsAreListedButUnavailableUntilAReviewViewSaysSo() {
+        let items = ReviewCommand.allCases.map { WoolooCommandItem.named($0.rawValue) }
+        XCTAssertTrue(items.allSatisfy { $0 != nil }, "Every command of the epic is in the palette")
+        XCTAssertTrue(items.compactMap { $0 }.allSatisfy { $0.category == "Review" && $0.shortcut == nil })
+        XCTAssertEqual(HerdrCommand(action: "review_stage_next"), .review(.stageAndNext))
+        for item in items.compactMap({ $0 }) { XCTAssertFalse(item.isAvailable(everything), item.action) }
+        var reviewing = everything
+        reviewing.reviewActions = [ReviewCommand.nextFile.rawValue]
+        XCTAssertEqual(ReviewCommand.allCases.filter { WoolooCommandItem.named($0.rawValue)!.isAvailable(reviewing) }, [.nextFile])
+    }
+
+    func testReviewTargetDispatchesOnlyToTheViewThatRegistered() {
+        let target = ReviewCommandTarget()
+        XCTAssertFalse(target.isAvailable(.refresh))
+        let owner = UUID()
+        var performed: [ReviewCommand] = []
+        target.register(owner, available: { $0 == .refresh }) { performed.append($0) }
+        XCTAssertTrue(target.isAvailable(.refresh))
+        XCTAssertFalse(target.isAvailable(.commit))
+        target.perform(.refresh)
+        target.unregister(UUID())
+        XCTAssertTrue(target.isAvailable(.refresh), "Another owner can't unregister it")
+        target.unregister(owner)
+        XCTAssertFalse(target.isAvailable(.refresh))
+        XCTAssertEqual(performed, [.refresh])
+    }
+
     func testPDFCommandsOfferFindWithoutSaveReplaceOrCursors() {
         var pdf = everything
         pdf.hasFileDocument = true

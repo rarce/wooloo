@@ -18,6 +18,9 @@ struct WoolooCommandAvailability: Equatable {
     /// The palette actions of the explorer commands that apply to its selection; empty unless
     /// the Files or Changes tree has focus.
     var explorerActions: Set<String> = []
+    /// The palette actions of the review commands that apply now; empty unless a review view is shown
+    /// and registered (none is yet).
+    var reviewActions: Set<String> = []
     /// Sparkle runs (Release builds) and no check or update is under way.
     var canCheckForUpdates = false
     /// The keyboard is in a terminal whose screen and scrollback wooloo can search (herdr-core).
@@ -132,6 +135,8 @@ final class PaletteCommandTarget<Command> {
 
 typealias EditorCommandTarget = PaletteCommandTarget<EditorCommand>
 typealias ExplorerCommandTarget = PaletteCommandTarget<ExplorerFileCommand>
+/// The review view shown registers itself here, as the editor and the explorer do.
+typealias ReviewCommandTarget = PaletteCommandTarget<ReviewCommand>
 
 extension ExplorerFileCommand {
     /// The explorer commands the palette lists; moving through rows stays on the keys.
@@ -220,6 +225,8 @@ struct WoolooCommandItem: Identifiable, Equatable {
         case canMoveSpaceUp, canMoveSpaceDown
         /// The selected Space has a crew to manage, show or bring up.
         case crew
+        /// A review view is shown and says the command applies.
+        case review
     }
 
     /// What changes the Space and tab layout, so a locked herdr-core layout turns it off. Closing
@@ -273,6 +280,7 @@ struct WoolooCommandItem: Identifiable, Equatable {
         case .canMoveSpaceUp: return availability.isConnected && availability.canMoveSpaceUp
         case .canMoveSpaceDown: return availability.isConnected && availability.canMoveSpaceDown
         case .crew: return availability.isConnected && availability.hasCrew
+        case .review: return availability.reviewActions.contains(action)
         }
     }
 
@@ -300,6 +308,10 @@ struct WoolooCommandItem: Identifiable, Equatable {
         Self($0.rawValue, "Editor", $0.title, $0.shortcut, requires: $0.needsSource ? .source : .fileDocument)
     } + ExplorerFileCommand.paletteCommands.map {
         Self($0.paletteAction, "Explorer", $0.paletteTitle, $0.shortcut, requires: .explorer)
+    } + ReviewCommand.allCases.map {
+        // No shortcut yet: the keys are chosen with the epic's last issue, after checking the menu, Herdr's
+        // keys, the terminals and the Spanish layout.
+        Self($0.rawValue, "Review", $0.title, nil, requires: .review)
     }
 
     private static let appCommands: [Self] = [

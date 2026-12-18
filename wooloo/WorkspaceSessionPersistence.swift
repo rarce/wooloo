@@ -131,6 +131,44 @@ struct WorkspaceSessionSnapshot: Codable {
     var legacyImportCompleted: Bool? = nil
 }
 
+/// A session file is read document by document so that a document of a kind this version does not know
+/// (one a newer version saved) is left out instead of failing the whole file and moving it aside as
+/// corrupt. Any other fault in a document still fails. `activeDocument` is an id, so leaving a document
+/// out does not shift which one is active; if it was the active one, none is.
+private struct StoredWorkspaceSession: Decodable {
+    var formatVersion: Int
+    var revision: UInt64
+    var space: String?
+    var activeDocument: UUID?
+    var documents: [Slot]
+    var discardedBackups: Set<UUID>
+    var legacyImportCompleted: Bool?
+
+    struct Slot: Decodable {
+        let document: WorkspaceDocumentSnapshot?
+
+        private enum Probe: String, CodingKey { case kind }
+
+        init(from decoder: Decoder) throws {
+            let kind = try decoder.container(keyedBy: Probe.self).decodeIfPresent(String.self, forKey: .kind)
+            if let kind, WorkspaceDocumentKind(rawValue: kind) == nil {
+                document = nil
+            } else {
+                document = try WorkspaceDocumentSnapshot(from: decoder)
+            }
+        }
+    }
+
+    var snapshot: WorkspaceSessionSnapshot {
+        var result = WorkspaceSessionSnapshot(space: space, activeDocument: activeDocument, documents: documents.compactMap(\.document))
+        result.formatVersion = formatVersion
+        result.revision = revision
+        result.discardedBackups = discardedBackups
+        result.legacyImportCompleted = legacyImportCompleted
+        return result
+    }
+}
+
 private enum WorkspaceSessionError: LocalizedError {
     case unsupported(URL)
 
@@ -190,7 +228,7 @@ actor WorkspaceSessionPersistence {
         guard try decoder.decode(Header.self, from: data).formatVersion == 1 else {
             throw WorkspaceSessionError.unsupported(url)
         }
-        let result = try decoder.decode(WorkspaceSessionSnapshot.self, from: data)
+        let result = try decoder.decode(StoredWorkspaceSession.self, from: data).snapshot
         guard result.space == space else { throw WorkspaceSessionError.unsupported(url) }
         return result
     }
