@@ -52,7 +52,7 @@ enum ReviewActionRunner {
         }
         // The index changes of every file are one entry, restored under one lock; others are kept in order.
         if !indexChanges.isEmpty { changes.insert(.index(indexChanges), at: 0) }
-        if !changes.isEmpty { outcome.entry = ReviewUndoEntry(name: name, changes: changes) }
+        if !changes.isEmpty { outcome.entry = ReviewUndoEntry(name: name, changes: changes).fittingTheCap() }
         return outcome
     }
 
@@ -119,6 +119,10 @@ enum ReviewActionRunner {
         return try worktreeChange(plan, written: written, at: location)
     }
 
+    /// The "before" bytes come from the plan read, not from what the core decided against: for a hunk or line
+    /// discard the core works on its own read, and the two may differ in raw line endings. The undo restores what was
+    /// read here, which is what was on disk when the plan was made (the hash guard covers the rest).
+    ///
     /// The undo change of a discard that wrote a file whose raw hash is `written` (printed by the script that wrote
     /// it). The bytes for a redo come from a read right after; they are kept only if they hash to `written`. Nil when
     /// the file before was too large to keep: the discard has no undo.

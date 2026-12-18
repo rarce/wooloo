@@ -219,16 +219,17 @@ extension WorkspaceFiles {
     }
 
     /// Writes raw bytes (from stdin) to a work-tree path with no filter, atomically, only if its `wthash` is
-    /// `token` just before the rename. A target that exists keeps its mode; an absent one gets `mode`. A
+    /// `token` just before the rename. The file gets `mode` (100755 or 100644). A
     /// symlink is recreated from the link text on stdin. Prints `ok <wthash of what it wrote>`.
     static func reviewRestoreBytesScript(path: String, token: String, mode: String, symlink: Bool) -> String {
         let write = symlink ? """
         target=$(cat)
         rm -f "$tmp"; ln -s "$target" "$tmp" || exit 5
         """ : """
-        if [ -f "$f" ] && [ ! -L "$f" ]; then cp -p "$f" "$tmp" || exit 5; fi
         cat > "$tmp" || exit 6
-        if [ ! -f "$f" ] || [ -L "$f" ]; then case "$mode" in 100755) chmod 755 "$tmp";; *) chmod 644 "$tmp";; esac; fi
+        # The recorded mode, whether the target exists or not: the hash does not see the executable bit, so an
+        # undo of a mode-only discard (or of one that changed both) must put it back.
+        case "$mode" in 100755) chmod 755 "$tmp";; *) chmod 644 "$tmp";; esac
         """
         return workTreeHashFunction + "\n" + """
         p=\(quote(path)); f="./$p"; token=\(quote(token)); mode=\(quote(mode))

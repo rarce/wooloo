@@ -1,30 +1,30 @@
 ## 1. Preparation (after #389 and #390 are in the epic)
 
-- [ ] 1.1 Merge `epic/diff-review`. Read #389's `WorkspaceFiles+GitStaging.swift`, #390's session and patch read. Check `openspec/specs/change-review/spec.md` for requirement-name collisions with the ADDED ones.
-- [ ] 1.2 In #389's file, access level or extraction only (confirm with the lead before anything else): `writeIndex` and the discard write pieces `internal` or one shared lock function; `stagingBase`'s script text as an `internal` helper for the plan read. Its tests stay green and unchanged.
-- [ ] 1.2b R4 in #389's discard script: `after=$(git hash-object --no-filters -- "$tmp") || exit 5` just before `mv -f "$tmp" "$f"`, `ok $new $after`, the parser accepts the optional third field; a #389 test that the printed hash equals `hash-object --no-filters` of the result; callers unchanged.
-- [ ] 1.3 Name the seam `ReviewStaging` (protocol over the core, the plan read, the file-level operations and the restores) so model tests use a fake.
-- [ ] 1.4 Add `WorkspaceFiles+GitRestore.swift`, `ReviewActions.swift` (existing reservation) and `ReviewUndo.swift` (existing reservation) to the project where not yet listed (`C9` ids; new files only).
+- [x] 1.1 Merge `epic/diff-review`. Read #389's `WorkspaceFiles+GitStaging.swift`, #390's session and patch read. Check `openspec/specs/change-review/spec.md` for requirement-name collisions with the ADDED ones.
+- [x] 1.2 In #389's file, access level or extraction only (confirm with the lead before anything else): `writeIndex` and the discard write pieces `internal` or one shared lock function; `stagingBase`'s script text as an `internal` helper for the plan read. Its tests stay green and unchanged.
+- [x] 1.2b R4 in #389's discard script: `after=$(git hash-object --no-filters -- "$tmp") || exit 5` just before `mv -f "$tmp" "$f"`, `ok $new $after`, the parser accepts the optional third field; a #389 test that the printed hash equals `hash-object --no-filters` of the result; callers unchanged.
+- [x] 1.3 Name the seam `ReviewStaging` (protocol over the core, the plan read, the file-level operations and the restores) so model tests use a fake.
+- [x] 1.4 Add `WorkspaceFiles+GitRestore.swift`, `ReviewActions.swift` (existing reservation) and `ReviewUndo.swift` (existing reservation) to the project where not yet listed (`C9` ids; new files only).
 
 ## 2. Core additions (`WorkspaceFiles+GitRestore.swift`)
 
-- [ ] 2.1 Plan read: `stagingBase` script plus raw hash, size, mode, raw bytes within the cap, symlink target, HEAD entries (and old path's), in one round trip.
-- [ ] 2.2 Stage a file with `git add` semantics on the locked copy, checked staged entry against the prediction; binary, new, untracked, deleted, mode-only, symlink, intent-to-add replaced; refusals (unmerged, gitlink, special file); failing filter leaves the index untouched.
-- [ ] 2.3 Unstage a file: restore the HEAD entry or remove it (new file, unborn HEAD); a rename is both paths in one lock, all or nothing.
-- [ ] 2.4 Discard a tracked file through smudge: deleted file recreated, staged-added (`A.`, `AM`) restored to its index content, symlink recreated; refusals (unmerged, gitlink, read-only, index changed).
-- [ ] 2.5 Discard of an untracked file (Trash) and of an intent-to-add file (entry removed under the lock, then Trash; entry put back when the Trash move fails).
-- [ ] 2.6 `ReviewViewedFile.load()` starts with `dispatchPrecondition(condition: .notOnQueue(<the writes queue>))` (m11 of #390).
-- [ ] 2.7 Restore index entry: write only if the current entry equals X; absent, entry, and intent-to-add (`git add -N` on the locked copy); multi-path, all or nothing; the shared lock.
-- [ ] 2.9b One shared shell snippet hashes a work-tree path as raw content (n1): a regular file by `hash-object --no-filters`, a symlink by its **link text** (`readlink "$p" | git hash-object --stdin`, keeping readlink's trailing newline, as #390's viewed key does), because `hash-object --no-filters -- <path>` follows the link. The plan read, the printed "after" (on the temporary file or link), and the undo and redo guards all use it, so the convention cannot differ between places; extract it from #390's `hashSection` into one shared constant or function that `hashSection` and the new scripts both call (not a copy; #390's code is ours to change, in this PR).
-- [ ] 2.9 Our discard and restore scripts print the hash they wrote (computed on the temporary file before `mv`), and undo entries take "after" from it, never from a later read.
-- [ ] 2.8 Restore bytes: raw, no filters, atomic, the target's mode or the entry's when absent, only if the raw hash equals X; redo re-checks "before".
+- [x] 2.1 Plan read: `stagingBase` script plus raw hash, size, mode, raw bytes within the cap, symlink target, HEAD entries (and old path's), in one round trip.
+- [x] 2.2 Stage a file with `git add` semantics on the locked copy, checked staged entry against the prediction; binary, new, untracked, deleted, mode-only, symlink, intent-to-add replaced; refusals (unmerged, gitlink, special file); failing filter leaves the index untouched.
+- [x] 2.3 Unstage a file: restore the HEAD entry or remove it (new file, unborn HEAD); a rename is both paths in one lock, all or nothing.
+- [x] 2.4 Discard a tracked file through smudge: deleted file recreated, staged-added (`A.`, `AM`) restored to its index content, symlink recreated; refusals (unmerged, gitlink, read-only, index changed).
+- [x] 2.5 Discard of an untracked file (Trash) and of an intent-to-add file (entry removed under the lock, then Trash; entry put back when the Trash move fails).
+- [x] 2.6 `ReviewViewedFile.load()` starts with `dispatchPrecondition(condition: .notOnQueue(<the writes queue>))` (m11 of #390).
+- [x] 2.7 Restore index entry: write only if the current entry equals X; absent, entry, and intent-to-add (`git add -N` on the locked copy); multi-path, all or nothing; the shared lock.
+- [x] 2.9b One shared shell snippet hashes a work-tree path as raw content (n1): a regular file by `hash-object --no-filters`, a symlink by its **link text** (`readlink "$p" | git hash-object --stdin`, keeping readlink's trailing newline, as #390's viewed key does), because `hash-object --no-filters -- <path>` follows the link. The plan read, the printed "after" (on the temporary file or link), and the undo and redo guards all use it, so the convention cannot differ between places; extract it from #390's `hashSection` into one shared constant or function that `hashSection` and the new scripts both call (not a copy; #390's code is ours to change, in this PR).
+- [x] 2.9 Our discard and restore scripts print the hash they wrote (computed on the temporary file before `mv`), and undo entries take "after" from it, never from a later read.
+- [x] 2.8 Restore bytes: raw, no filters, atomic, the target's mode or the entry's when absent, only if the raw hash equals X; redo re-checks "before".
 
 ## 3. Model (Foundation, tested on Linux where Git-free)
 
-- [ ] 3.1 `ReviewActions.availability`: the scope table, file refusals with the core's reasons, dirty tab for discard only, busy, stale.
+- [x] 3.1 `ReviewActions.availability`: the scope table, file refusals with the core's reasons, dirty tab for discard only, busy, stale.
 - [ ] 3.2 `LineSelection` from the patch on screen; hunk and line ids to chosen lines; one core call per file; `patchWasCut`.
-- [ ] 3.3 `ReviewDiscardPlan`: ask or not, wording, undoable or not, decided from the plan read's size before writing.
-- [ ] 3.4 `ReviewUndo`: entry kinds (index, work-tree content, Trash, Trash plus i-t-a), guarded undo and redo, 50 levels, caps counting both byte strings, refusal messages, registration on the main actor in one undo group.
+- [x] 3.3 `ReviewDiscardPlan`: ask or not, wording, undoable or not, decided from the plan read's size before writing.
+- [x] 3.4 `ReviewUndo`: entry kinds (index, work-tree content, Trash, Trash plus i-t-a), guarded undo and redo, 50 levels, caps counting both byte strings, refusal messages, registration on the main actor in one undo group.
 - [ ] 3.5 Stage all viewed: file order, stop at the first refusal, one entry for the files done, "Staged 3 of 5: <file> changed".
 
 ## 4. Interface
@@ -34,12 +34,13 @@
 - [ ] 4.3 `undoManager` on the table; `windowWillReturnUndoManager` fallback; Edit menu titles ("Undo Stage Hunk"); transient message for a refused undo.
 - [ ] 4.4 Discard confirmation sheet; Trash for untracked and i-t-a files; clean tab reload with its guard.
 - [ ] 4.5 "Stage all viewed" in the toolbar and the palette (`ContentCommands`, `WoolooCommandAvailability`, `WoolooApp` menu).
+- [ ] 4.7 Ignore Whitespace (carry-forward from #391): while `session.options.ignoresWhitespace` is on, hunk and line targets are unavailable with `DiffOptions.hunkActionsOffReason`; file-level actions stay. `ReviewActionContext.whitespaceReason` holds a placeholder until #391 is in the epic; after the epic merge switch it to `DiffOptions.hunkActionsOffReason`.
 - [ ] 4.6 Accessibility labels and VoiceOver actions ("Stage hunk 2 of 5").
 
 ## 5. Tests (CI, macOS)
 
 - [ ] 5.1 A review patch's `index` line has 40-character ids (`--full-index` through `ReviewPatchRead`/`pinnedDiff`); the token is `stagingBase` at action time, never the viewed-key hashes.
-- [ ] 5.2 Availability matrix: every scope × action × target kind, including untracked (file-level only), refusals, busy, stale, dirty tab (stage allowed, discard refused).
+- [ ] 5.2 Availability matrix (including Ignore Whitespace on: hunk and line targets off with the reason, file targets on): every scope × action × target kind, including untracked (file-level only), refusals, busy, stale, dirty tab (stage allowed, discard refused).
 - [ ] 5.3 Sandbox, file-level: stage binary, new, untracked, deleted, mode-only, symlink, executable, filtered (`* text eol=crlf`, a clean filter that fails), intent-to-add; unstage including a rename and an unborn HEAD; discard tracked (deleted, staged-added, symlink), untracked, intent-to-add; `index.lock` held, `index.lock` gone after a failure and after SIGPIPE, race refused.
 - [ ] 5.4 Sandbox, restore: index entry restore for each state including i-t-a (after "stage a hunk of an i-t-a file, undo": `git diff` shows a new file and `git diff --cached` shows nothing); restore refused when the entry changed; bytes restore with no filters, target absent takes the entry's mode, refused when the raw hash differs; redo guard.
 - [ ] 5.5 Undo/redo against a fake core: refusal drops the entry; entries survive a refresh; caps (a 1 MB file costs 2 MB); one action is one ⌘Z, also for several files.

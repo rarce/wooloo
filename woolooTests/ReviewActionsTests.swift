@@ -71,6 +71,12 @@ final class ReviewActionsTests: XCTestCase {
         XCTAssertEqual(reason(actions.availability(of: .discard, for: .lines([line()]))), "Discard the whole file instead")
     }
 
+    func testAnIntentToAddFileNeedsTheTrashToo() {
+        let actions = actions(.unstaged, files: [file { $0.isIntentToAdd = true }]) { $0.isLocal = false }
+        XCTAssertEqual(reason(actions.availability(of: .discard, for: .file(key("a.txt")))), "The Trash is only available on this Mac")
+        XCTAssertTrue(actions.availability(of: .stage, for: .file(key("a.txt"))).isAvailable)
+    }
+
     func testTheTrashIsLocalOnly() {
         let actions = actions(.unstaged, files: [file { $0.isUntracked = true }]) { $0.isLocal = false }
         XCTAssertEqual(reason(actions.availability(of: .discard, for: .file(key("a.txt")))), "The Trash is only available on this Mac")

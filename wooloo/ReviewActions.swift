@@ -18,6 +18,8 @@ struct ReviewActionFile: Equatable, Sendable {
     var hasUnsavedTab: Bool
     /// The file changed after its patch was loaded: an early refusal, never the safety (the core's check is).
     var isStale: Bool
+    /// Intent-to-add (`git add -N`): its whole-file discard goes to the Trash like an untracked file's.
+    var isIntentToAdd = false
 }
 
 struct ReviewActionContext: Sendable {
@@ -85,7 +87,7 @@ struct ReviewActions: DiffActions {
         if case .file = target {
             if action == .discard {
                 if file.hasUnsavedTab { return .unavailable(reason: "Save or close the editor tab first") }
-                if file.isUntracked, !context.isLocal { return .unavailable(reason: "The Trash is only available on this Mac") }
+                if file.isUntracked || file.isIntentToAdd, !context.isLocal { return .unavailable(reason: "The Trash is only available on this Mac") }
             }
             return .available
         }

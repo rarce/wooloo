@@ -232,4 +232,17 @@ final class GitRestoreTests: XCTestCase {
     private func permissions(_ path: String) throws -> Int {
         (try FileManager.default.attributesOfItem(atPath: path)[.posixPermissions] as? Int) ?? -1
     }
+
+    func testUndoAndRedoOfAModeOnlyDiscardRestoreTheExecutableBitAtEveryStep() throws {
+        let location = try repository()
+        try sandbox.sh("chmod +x a.txt", in: "repo")
+        let before = try plan(location, "a.txt")
+        XCTAssertEqual(before.state, .executable)
+        let afterHash = try WorkspaceFiles.reviewDiscardFile(before, at: location)
+        XCTAssertEqual(try permissions(sandbox.path("repo/a.txt")), 0o644, "discarded")
+        _ = try WorkspaceFiles.reviewRestoreBytes(before.bytes ?? Data(), symlink: false, mode: "100755", expecting: afterHash, path: "a.txt", at: location)
+        XCTAssertEqual(try permissions(sandbox.path("repo/a.txt")), 0o755, "undone")
+        _ = try WorkspaceFiles.reviewRestoreBytes(before.bytes ?? Data(), symlink: false, mode: "100644", expecting: before.rawHash, path: "a.txt", at: location)
+        XCTAssertEqual(try permissions(sandbox.path("repo/a.txt")), 0o644, "redone")
+    }
 }

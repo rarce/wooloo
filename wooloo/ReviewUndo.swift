@@ -58,6 +58,18 @@ struct ReviewUndoEntry: Equatable, Sendable {
     var name: String
     var changes: [ReviewUndoChange]
 
+    /// Over the entry's cap, the "after" bytes go: an undo still works and a redo is refused as too large.
+    func fittingTheCap() -> ReviewUndoEntry {
+        guard keptBytes > ReviewUndoLimits.entry else { return self }
+        var copy = self
+        copy.changes = changes.map { change in
+            guard case .worktree(let path, let before, var after) = change else { return change }
+            after.bytes = nil
+            return .worktree(path: path, before: before, after: after)
+        }
+        return copy
+    }
+
     /// The bytes this entry holds in memory: both strings of every work-tree change.
     var keptBytes: Int {
         changes.reduce(0) { total, change in
@@ -94,6 +106,31 @@ protocol ReviewUndoIO: Sendable {
     func isOccupied(_ path: String) async -> Bool
 }
 
+/// An undo or redo that stopped partway: `applied` is the entry of what was done (to push on the other stack).
+struct ReviewUndoPartial: Error, LocalizedError {
+    var applied: ReviewUndoEntry
+    var total: Int
+    var failedPath: String
+    var reason: Error
+    var undoing: Bool
+
+    var errorDescription: String? {
+        let why = (reason as? LocalizedError)?.errorDescription ?? reason.localizedDescription
+        let detail = reason as? GitStagingError == .changed ? "\(failedPath) changed" : why
+        return "\(undoing ? "Undone" : "Redone") in \(applied.changes.count) of \(total) files: \(detail)"
+    }
+}
+
+extension ReviewUndoChange {
+    /// The path an error about this change names.
+    var firstPath: String {
+        switch self {
+        case .index(let paths): paths.first?.path ?? ""
+        case .worktree(let path, _, _), .trashed(let path, _, _, _): path
+        }
+    }
+}
+
 enum ReviewUndoError: Error, Equatable, LocalizedError {
     case refused(String)
 
@@ -118,7 +155,19 @@ extension ReviewUndoEntry {
         }
         var next: [ReviewUndoChange] = []
         for change in changes {
-            switch change {
+            do { try await applyOne(change, undoing: undoing, io: io, into: &next) } catch {
+                // Stopped partway: what was applied stays applied, and its inverse is returned to the caller so the
+                // stacks stay consistent and those files can still be redone. The rest is dropped.
+                if next.isEmpty { throw error }
+                throw ReviewUndoPartial(applied: ReviewUndoEntry(name: name, changes: next), total: changes.count,
+                                        failedPath: change.firstPath, reason: error, undoing: undoing)
+            }
+        }
+        return ReviewUndoEntry(name: name, changes: next)
+    }
+
+    private func applyOne(_ change: ReviewUndoChange, undoing: Bool, io: any ReviewUndoIO, into next: inout [ReviewUndoChange]) async throws {
+        switch change {
             case .index(let paths):
                 let writes = paths.map { path in
                     Self.write(path.path, expect: undoing ? path.after : path.before, to: undoing ? path.before : path.after)
@@ -161,9 +210,7 @@ extension ReviewUndoEntry {
                         throw error
                     }
                 }
-            }
         }
-        return ReviewUndoEntry(name: name, changes: next)
     }
 
     /// The write that takes a path's entry from `expect` to `target`.
@@ -239,6 +286,9 @@ final class ReviewUndoManager: UndoManager {
             do {
                 let inverse = try await perform(entry, undoing)
                 if undoing { stacks.pushRedo(inverse) } else { stacks.pushUndo(inverse) }
+            } catch let partial as ReviewUndoPartial {
+                if undoing { stacks.pushRedo(partial.applied) } else { stacks.pushUndo(partial.applied) }
+                onMessage(partial.errorDescription ?? "Partly done")
             } catch {
                 let reason = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
                 onMessage(reason.hasPrefix("Not ") ? reason : "Not \(undoing ? "undone" : "redone"): \(reason)")
