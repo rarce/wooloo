@@ -20,8 +20,7 @@ extension WorkspaceFiles {
     }
 
     /// A patch read with its diff options: the arguments and the decoding take the same `DiffOptions`, so a
-    /// patch made with whitespace ignored always carries the mark that stops staging (design 3). #391 gives
-    /// `patchText(_:options:)`; until it lands the decoding is the one without options.
+    /// patch made with whitespace ignored always carries the mark that stops staging (design 3).
     struct ReviewPatchRead: Sendable {
         let arguments: [String]
         let options: DiffOptions
@@ -31,13 +30,8 @@ extension WorkspaceFiles {
             self.arguments = WorkspaceFiles.pinnedDiff(command, arguments, options: options)
         }
 
-        /// Decodes without the whitespace mark until #391's `patchText(_:options:)` lands (the one that merges
-        /// second switches this to it and turns on the "-w carries the mark" test), so a patch read with
-        /// whitespace ignored must not get here.
-        func text(_ data: Data) -> String {
-            precondition(!options.ignoresWhitespace, "patchText(_:options:) is needed to mark a whitespace-ignoring patch")
-            return WorkspaceFiles.patchText(data)
-        }
+        /// Decodes with the options that built the arguments: a patch read with `-w` is marked in every file.
+        func text(_ data: Data) -> String { WorkspaceFiles.patchText(data, options: options) }
     }
 
     private static func text(_ result: Result<Data, Error>?) -> String? {
@@ -280,6 +274,21 @@ extension WorkspaceFiles {
             patches[file.path] = results[index].map { read.text($0) }
         }
         return patches
+    }
+
+    /// What `-w` hides in the tracked files of a scope, from its plain and its `-w` numstat read together (one
+    /// extra numstat, made only while whitespace is ignored). Untracked files are not in either: they are read
+    /// against /dev/null, where `-w` hides nothing.
+    @available(*, noasync, message: "Blocks its thread: call it inside WorkspaceFiles.blocking")
+    static func reviewWhitespaceHidden(scope: ReviewScope, revision: String, at location: WorkspaceFileLocation) throws -> WhitespaceOnlyChanges {
+        let command = scope.command
+        func section(ignoring: Bool) -> GitSection {
+            GitSection(reviewPlumbing(command.name, (ignoring ? ["-w"] : []) + command.arguments
+                                      + ["--no-ext-diff", "--no-textconv", "--numstat", "-z"]
+                                      + (scope.needsRevision ? [revision] : []) + ["--"]), limit: 4_000_000)
+        }
+        let results = try gitBatch(location, [section(ignoring: false), section(ignoring: true)])
+        return WhitespaceOnlyChanges(plain: parseNumstat(try results[0].get()), ignoring: parseNumstat(try results[1].get()))
     }
 
     private static func untrackedPatchSection(_ path: String, options: DiffOptions) -> GitSection {

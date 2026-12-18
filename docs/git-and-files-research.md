@@ -185,3 +185,27 @@ listeners, shutting down child sockets, or terminating processes outside the loc
 The listener cancellation handler retains sole ownership of its descriptor close.
 Concurrent `stop()` calls remain idempotent, and calls already on the lifecycle queue
 use the reentrant path instead of synchronously dispatching to the same queue.
+
+## Reading a diff: steps, titles and ignoring whitespace
+
+The review diff reads three ways beyond the plain patch (`diff-reading` spec, `DiffExpansion+Steps.swift`,
+`HunkHeaderFormatter.swift`, `DiffOptions.swift`).
+
+- **Context in steps.** A gap of unchanged lines opens 20 lines at a time from either end (`up` above the
+  next hunk, `down` below the previous one), a file opens whole, and any of it folds back to the default rows.
+  A gap that ends up fully shown is stored as such so it stays open if the gap later grows; the gap after
+  the last hunk, which no hunk names, survives a refresh only while the file's last hunk keeps its id.
+- **Titles.** "Lines 4–10 · func greet" names the new side, the old side for a pure deletion, and what git
+  printed after the closing `@@`, cleaned (controls to a space, format characters shown as `\u{202E}`, cut to
+  60 Characters). A hunk whose numbers cannot be right keeps git's raw header, which is also the tooltip.
+- **Ignoring whitespace (`-w`)** is off by default. What it hides is counted from two numstat runs, plain
+  and with `-w`, as the difference of additions per file: every hidden change is one old line and one new
+  line that git matched while ignoring whitespace, so additions and deletions fall by the same count, and no
+  patch has to be read. A file whose only change is its line endings (CRLF to LF) disappears from the `-w`
+  numstat and counts as whitespace-only.
+- **Why a `-w` patch is marked.** Under `-w` git prints, for a line that differs only in whitespace, the
+  new side's text as context (`  b` becomes `b`: the hunk shows ` b`). The `index` line still names the same
+  blobs, so the staging core's checks pass for stage only when such a line happens to fall in context, and
+  for unstage and discard (which read the new side) they pass always. `WorkspaceFiles.patchText(_:options:)`
+  therefore writes `wooloo-note: ignores-whitespace` into each file's header of a patch made with `-w`
+  (the rules of the not-UTF-8 mark), and the staging actions refuse a file that has it.

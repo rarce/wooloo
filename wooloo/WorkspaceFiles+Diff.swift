@@ -16,16 +16,21 @@ extension WorkspaceFiles {
     }
 
     /// A numstat command with the config pinned. It has no prefixes or `--unified`, which would make git print the
-    /// patch after the counts, and the counts parser reads only the counts.
-    static func pinnedNumstat(_ arguments: [String]) -> [String] {
-        diffPins + ["diff", "--no-color"] + arguments
+    /// patch after the counts, and the counts parser reads only the counts. With `ignoresWhitespace` it counts as
+    /// `pinnedDiff` does with `-w`, so the two can be compared.
+    static func pinnedNumstat(_ arguments: [String], ignoresWhitespace: Bool = false) -> [String] {
+        diffPins + ["diff", "--no-color"] + (ignoresWhitespace ? ["-w"] : []) + arguments
     }
 
     /// A patch as text. Each file is decoded on its own: one that is not valid UTF-8 comes out with
     /// replacement characters, and the line `wooloo-note: not-utf8` is added to its extended header so the
-    /// parser can say so. Bytes before the first `diff --git` line pass through unchanged.
-    static func patchText(_ data: Data) -> String {
-        if let text = String(data: data, encoding: .utf8) { return text }
+    /// parser can say so. When the command ran with `-w` (`options` is the value that built it, so the mark cannot
+    /// drift from the arguments), every file also gets `wooloo-note: ignores-whitespace`: git prints a context line
+    /// from the new side when only whitespace differs, so such a patch is not one to stage from. Bytes before the
+    /// first `diff --git` line pass through unchanged.
+    static func patchText(_ data: Data, options: DiffOptions = DiffOptions()) -> String {
+        let marksWhitespace = options.ignoresWhitespace
+        if !marksWhitespace, let text = String(data: data, encoding: .utf8) { return text }
         let bytes = [UInt8](data)
         let marker = Array("diff --git ".utf8)
         var starts: [Int] = []
@@ -39,14 +44,16 @@ extension WorkspaceFiles {
         for (offset, start) in starts.enumerated() {
             let end = offset + 1 < starts.count ? starts[offset + 1] : bytes.count
             let file = Data(bytes[start..<end])
-            if let text = String(data: file, encoding: .utf8) {
+            let text = String(data: file, encoding: .utf8)
+            if let text, !marksWhitespace {
                 result += text
                 continue
             }
             let lineEnd = bytes[start..<end].firstIndex(of: 10).map { $0 + 1 } ?? end
             result += String(decoding: bytes[start..<lineEnd], as: UTF8.self)
             if bytes[lineEnd - 1] != 10 { result += "\n" }
-            result += ParsedDiff.notUTF8Mark + "\n"
+            if text == nil { result += ParsedDiff.notUTF8Mark + "\n" }
+            if marksWhitespace { result += ParsedDiff.ignoresWhitespaceMark + "\n" }
             result += String(decoding: bytes[lineEnd..<end], as: UTF8.self)
         }
         return result
@@ -55,10 +62,13 @@ extension WorkspaceFiles {
     /// Net changes against HEAD, plus text files that Git lists as untracked. Read only when
     /// Changes is visible so Files and background status refreshes stay lightweight.
     @available(*, noasync, message: "Blocks its thread: call it inside WorkspaceFiles.blocking")
-    static func changeLineCounts(at location: WorkspaceFileLocation,
-                                 changes: [WorkspaceFileChange]) throws -> [String: WorkspaceLineCounts] {
+    static func changeLineCounts(at location: WorkspaceFileLocation, changes: [WorkspaceFileChange],
+                                 ignoresWhitespace: Bool = false) throws -> [String: WorkspaceLineCounts] {
         let limit = 4_000_000
-        let options = pinnedNumstat(["--no-ext-diff", "--no-textconv", "--relative", "--ignore-submodules=all", "-M", "--numstat", "-z"])
+        // Whitespace is ignored for tracked files only: an untracked file is read against /dev/null, where every
+        // line is an addition and `-w` hides none.
+        let options = pinnedNumstat(["--no-ext-diff", "--no-textconv", "--relative", "--ignore-submodules=all", "-M", "--numstat", "-z"],
+                                    ignoresWhitespace: ignoresWhitespace)
         let trackedData: Data
         do {
             trackedData = try git(location, options + ["HEAD", "--"], limit: limit, optionalLocks: false)
@@ -133,7 +143,7 @@ extension WorkspaceFiles {
         func patch(_ args: [String], renames: Bool = false) throws -> String {
             let command = pinnedDiff("diff", args + (renames ? rename : []) + ["--no-ext-diff", "--no-textconv", "--"] + targets,
                                      options: options)
-            return patchText(try git(location, command, limit: maximumDiffBytes, optionalLocks: false))
+            return patchText(try git(location, command, limit: maximumDiffBytes, optionalLocks: false), options: options)
         }
         let staged = try patch(["--cached"], renames: true)
         let unstaged = try patch([])
