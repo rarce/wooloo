@@ -2160,3 +2160,32 @@ private extension SessionCommand {
         }
     }
 }
+
+/// Where a review note is pasted (`ReviewNoteDelivery`): only through the live surface
+/// connection, and only in the call that writes it. This never uses the JSON `pane.send_input`
+/// queue that `sendPaste` falls back to, which types the text and brackets nothing, and it never
+/// holds a paste for later.
+extension HerdrStore: ReviewNoteDestination {
+    var knowsBracketedMode: Bool { backendKind == .core }
+
+    var hasTypedInputWaiting: Bool { !pendingInput.isEmpty || inputTask != nil }
+
+    func show(workspaceID: String, tabID: String, paneID: String) {
+        select(workspaceID: workspaceID, tabID: tabID, paneID: paneID)
+    }
+
+    func surfaceShows(paneID: String) -> Bool {
+        guard presentationActive, presentationEstablished, let surface, surface.paneIDs.contains(paneID),
+              snapshot?.panes.first(where: { $0.paneID == paneID })?.tabID == selectedTabID,
+              let stream = surfaceStream else { return false }
+        return backendKind == .core || stream.isReady
+    }
+
+    func pasteNow(_ text: String, to paneID: String, bracketedOnly: Bool) -> TerminalPasteOutcome {
+        guard presentationActive, isConnected, !popupBlocksPaneInput, let stream = surfaceStream, stream.isReady,
+              !hasTypedInputWaiting else { return .notReady }
+        let outcome = stream.pasteNow(text, to: paneID, bracketedOnly: bracketedOnly)
+        if outcome == .sent, backendKind == .tui { surfaceFeed.expectAnswer() }
+        return outcome
+    }
+}
