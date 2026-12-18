@@ -1086,7 +1086,8 @@ final class DiffNSTable: NSTableView {
     /// The Edit menu's Copy and Select All act on the line selection.
     @objc func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
         switch menuItem.action {
-        case #selector(copy(_:)): owner?.availability(of: .lines).isAvailable ?? false
+        case #selector(copy(_:)):
+            return owner?.availability(of: .lines).isAvailable ?? false
         case #selector(undo(_:)):
             guard let manager = reviewManager else { return false }
             menuItem.title = manager.undoMenuItemTitle
@@ -1095,7 +1096,8 @@ final class DiffNSTable: NSTableView {
             guard let manager = reviewManager else { return false }
             menuItem.title = manager.redoMenuItemTitle
             return manager.canRedo
-        default: true
+        default:
+            return true
         }
     }
 
