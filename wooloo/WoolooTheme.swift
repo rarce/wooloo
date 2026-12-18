@@ -405,6 +405,72 @@ private enum EditorContrast {
     }
 }
 
+// MARK: - Word emphasis in a diff
+
+/// How strongly the edited words of a diff line are tinted in a theme, chosen so the syntax colours stay readable on
+/// the tint (epic #385, issue #395, design 4).
+struct DiffEmphasis: Equatable {
+    enum Kind: Equatable { case added, removed }
+
+    /// The foregrounds that are checked: the text colour and the six syntax colours of the diff palette.
+    struct Foreground: Equatable {
+        var name: String
+        /// Contrast on the line's own background, and on the emphasised cell.
+        var onLine: Double
+        var onFill: Double
+
+        /// 3:1 on the fill, and 4.5:1 where the colour already had 4.5:1 on the plain line.
+        var reads: Bool {
+            onFill >= DiffEmphasis.readableFloor && (onLine < WoolooTheme.minimumTextContrast || onFill >= WoolooTheme.minimumTextContrast)
+        }
+    }
+
+    static let alphas = [0.35, 0.30, 0.25, 0.20, 0.15]
+    static let readableFloor = 3.0
+    /// The fill must stay distinguishable from its line.
+    static let visibilityFloor = 1.1
+    /// The line's own tint, as `DiffPalette.background(for:)` draws it.
+    static let lineAlpha = 0.12
+
+    var alpha: Double
+    /// Contrast of the emphasised cell against the line.
+    var visibility: Double
+    var foregrounds: [Foreground]
+
+    var failing: [Foreground] { foregrounds.filter { !$0.reads } }
+    var isVisible: Bool { visibility >= Self.visibilityFloor }
+    var isAcceptable: Bool { failing.isEmpty && isVisible }
+}
+
+extension WoolooTheme {
+    /// The emphasis of `kind` in this theme: the highest alpha at which every foreground reads, or the lowest alpha
+    /// with what fails when none does (the theme test names it; the code does not lower the bar).
+    func diffEmphasis(_ kind: DiffEmphasis.Kind) -> DiffEmphasis {
+        func srgb(_ color: NSColor) -> NSColor { color.usingColorSpace(.sRGB) ?? color }
+        let tint = srgb(NSColor(kind == .added ? diffAdded : diffRemoved))
+        let ground = Self.nsColor(background)
+        let line = EditorContrast.mix(ground, tint, amount: DiffEmphasis.lineAlpha)
+        // The label colour is the system's: resolve it under this theme's appearance, not the app's.
+        var text = NSColor.labelColor
+        NSAppearance(named: isDark ? .darkAqua : .aqua)?.performAsCurrentDrawingAppearance { text = srgb(NSColor.labelColor) }
+        let syntax = editorTheme
+        let colors: [(String, NSColor)] = [("text", text), ("keywords", syntax.keywords), ("comments", syntax.comments),
+                                           ("numbers", syntax.numbers), ("strings", syntax.strings), ("types", syntax.types),
+                                           ("attributes", syntax.attributes)].map { ($0.0, srgb($0.1)) }
+        var last: DiffEmphasis?
+        for alpha in DiffEmphasis.alphas {
+            let fill = EditorContrast.mix(line, tint, amount: alpha)
+            let result = DiffEmphasis(alpha: alpha, visibility: Self.contrastRatio(fill, line),
+                                      foregrounds: colors.map { name, color in
+                                          .init(name: name, onLine: Self.contrastRatio(color, line), onFill: Self.contrastRatio(color, fill))
+                                      })
+            last = result
+            if result.failing.isEmpty { return result }
+        }
+        return last!
+    }
+}
+
 // MARK: - Store
 
 /// Resolves the active theme from Herdr's config.toml, following `auto_switch` with the

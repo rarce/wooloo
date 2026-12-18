@@ -297,7 +297,7 @@ extension WorkspaceFiles {
         status = process.terminationReason == .exit ? process.terminationStatus : -process.terminationStatus
         if status != 0 { errorText = String(decoding: errorOutput, as: UTF8.self) }
         if let readError { throw readError }
-        guard data.count <= limit else { throw WorkspaceFileError.message("Output is too large") }
+        guard data.count <= limit else { throw WorkspaceFileError.outputTooLarge }
         guard process.terminationStatus == 0 else {
             throw WorkspaceFileError.message(failureMessage(errors: errorOutput, output: data))
         }

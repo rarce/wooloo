@@ -28,8 +28,13 @@ struct DiffPalette {
     var warning: NSColor
     var selection: NSColor
     var keywords, comments, numbers, strings, types, attributes: NSColor
+    /// How strongly the edited words of an added or a removed line are tinted: per theme (`WoolooTheme.diffEmphasis`).
+    var addedEmphasisAlpha = 0.35
+    var removedEmphasisAlpha = 0.35
 
     init(theme: WoolooTheme) {
+        addedEmphasisAlpha = theme.diffEmphasis(.added).alpha
+        removedEmphasisAlpha = theme.diffEmphasis(.removed).alpha
         added = NSColor(theme.diffAdded)
         removed = NSColor(theme.diffRemoved)
         hunk = NSColor(theme.diffHunk)
@@ -52,6 +57,11 @@ struct DiffPalette {
         case .removed: removed
         case .context: text
         }
+    }
+
+    /// The tint behind an edited word of a line of `kind`.
+    func emphasis(for kind: DiffLine.Kind) -> NSColor {
+        color(for: kind).withAlphaComponent(kind == .removed ? removedEmphasisAlpha : addedEmphasisAlpha)
     }
 
     func background(for kind: DiffLine.Kind) -> NSColor? {
@@ -163,6 +173,8 @@ final class DiffLineView: NSView {
     private var fonts: DiffFonts?
     private var palette: DiffPalette?
     private var wraps = false
+    /// How far an unwrapped Split scrolls sideways (design 1); 0 for a wrapped or unified table, which have no offset.
+    private var splitRange = 0.0
     var selected = DiffRowSelection() { didSet { if selected != oldValue { needsDisplay = true } } }
     private var layouts: [DiffTextLayout]?
 
@@ -171,8 +183,9 @@ final class DiffLineView: NSView {
     override func isAccessibilityElement() -> Bool { false }
 
     func configure(item: DiffRowItem, metrics: DiffRowMetrics, fonts: DiffFonts, palette: DiffPalette, wraps: Bool,
-                   selected: DiffRowSelection) {
+                   splitRange: Double = 0, selected: DiffRowSelection) {
         self.item = item
+        self.splitRange = splitRange
         self.metrics = metrics
         self.fonts = fonts
         self.palette = palette
@@ -188,10 +201,15 @@ final class DiffLineView: NSView {
         if widthChanged { layouts = nil; needsDisplay = true }
     }
 
-    /// The side a click at `x` is on in a split row.
-    func side(atX x: CGFloat) -> DiffAnchor.Side {
-        x < (bounds.width - CGFloat(DiffRowMetrics.separatorWidth)) / 2 ? .old : .new
+    /// Where the halves of a split row are now: they follow the visible rect (design 1). Outside a scroll view, or
+    /// with no range, this is a split row of the view's own width.
+    var splitLayout: DiffSplitLayout {
+        let clip = enclosingScrollView?.contentView.bounds
+        return DiffSplitLayout(viewport: Double(clip?.width ?? bounds.width), offset: Double(clip?.minX ?? 0), range: splitRange)
     }
+
+    /// The side a click at `x` is on in a split row.
+    func side(atX x: CGFloat) -> DiffAnchor.Side { splitLayout.side(atX: Double(x)) }
 
     // MARK: Layout
 
@@ -214,19 +232,24 @@ final class DiffLineView: NSView {
                      numbers: [line.oldNumber, line.newNumber], digits: digits, selected: selected.old || selected.new,
                      metrics: metrics, fonts: fonts, palette: palette, cellWidth: cellWidth, context: context)
         case .pair(let old, let new, let digits):
-            let half = (bounds.width - CGFloat(DiffRowMetrics.separatorWidth)) / 2
-            let separator = CGRect(x: half, y: 0, width: CGFloat(DiffRowMetrics.separatorWidth), height: bounds.height)
+            let geometry = splitLayout
+            let half = CGFloat(geometry.half)
+            let separator = CGRect(x: geometry.separator.minX, y: 0, width: CGFloat(DiffRowMetrics.separatorWidth), height: bounds.height)
             for (index, line) in [old, new].enumerated() {
-                let rect = CGRect(x: index == 0 ? 0 : half + separator.width, y: 0, width: half, height: bounds.height)
+                let side: DiffAnchor.Side = index == 0 ? .old : .new
+                let span = geometry.half(of: side)
+                let rect = CGRect(x: span.minX, y: 0, width: span.width, height: bounds.height)
                 guard let line else {
                     diffFill(rect, palette.muted.withAlphaComponent(0.08))
                     continue
                 }
                 let columns = columns(digits: digits, width: half, split: true)
                 let layout = cachedLayout(index, line: line, columns: columns)
+                let clip = geometry.textClip(of: side, textX: metrics.sideTextX(digits: digits))
                 drawLine(line, layout: layout, in: rect, numbers: [index == 0 ? line.oldNumber : line.newNumber], digits: digits,
                          selected: index == 0 ? selected.old : selected.new, metrics: metrics, fonts: fonts, palette: palette,
-                         cellWidth: cellWidth, context: context)
+                         cellWidth: cellWidth, context: context, textShift: CGFloat(geometry.offset),
+                         textClip: CGRect(x: clip.minX, y: 0, width: clip.width, height: bounds.height))
             }
             diffFill(separator, palette.muted.withAlphaComponent(0.35))
         default:
@@ -245,7 +268,8 @@ final class DiffLineView: NSView {
     }
 
     private func drawLine(_ line: DiffLine, layout: DiffTextLayout, in rect: CGRect, numbers: [Int?], digits: Int, selected: Bool,
-                          metrics: DiffRowMetrics, fonts: DiffFonts, palette: DiffPalette, cellWidth: CGFloat, context: CGContext) {
+                          metrics: DiffRowMetrics, fonts: DiffFonts, palette: DiffPalette, cellWidth: CGFloat, context: CGContext,
+                          textShift: CGFloat = 0, textClip: CGRect? = nil) {
         let kindColor = palette.color(for: line.kind)
         if let tint = palette.background(for: line.kind) { diffFill(rect, tint) }
         if selected { diffFill(rect, palette.selection) }
@@ -272,6 +296,12 @@ final class DiffLineView: NSView {
         marker.draw(at: CGPoint(x: x + (markerWidth - markerSize.width) / 2, y: rect.minY + CGFloat(DiffRowMetrics.linePadding)),
                     withAttributes: [.font: fonts.regular, .foregroundColor: kindColor])
         x += markerWidth
+        // An unwrapped Split's text keeps its native place in the row while its half follows the visible rect: shift
+        // it back by the scroll offset and keep it inside the half's text area (design 1).
+        x -= textShift
+        context.saveGState()
+        if let textClip { context.clip(to: textClip) }
+        defer { context.restoreGState() }
         // Text: emphasis tint first, then every glyph at its cell.
         let top = rect.minY + CGFloat(DiffRowMetrics.linePadding)
         for row in 0..<layout.rowCount {
@@ -281,7 +311,7 @@ final class DiffLineView: NSView {
                 let cell = layout.cells[index]
                 if cell.kind == .text, line.emphasis.contains(where: { $0.overlaps(cell.source) }) {
                     diffFill(CGRect(x: x + CGFloat(column) * cellWidth, y: y, width: CGFloat(cell.cells) * cellWidth, height: fonts.cellHeight),
-                             kindColor.withAlphaComponent(0.35))
+                             palette.emphasis(for: line.kind))
                 }
                 column += cell.cells
             }

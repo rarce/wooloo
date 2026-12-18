@@ -311,9 +311,12 @@ final class ReviewSession: ObservableObject {
                     if case .success(let stagedText)? = stagedRead[path] { stagedPatches[path] = stagedText }
                     state.finish(path, error: nil)
                 case .failure(let failure)?:
-                    let message = (failure as? LocalizedError)?.errorDescription ?? failure.localizedDescription
-                    if message.contains("too large") { state.markKind(.tooLarge, of: path); state.finish(path, error: nil) } else {
-                        state.finish(path, error: message)
+                    // The read's own typed outcome, never its message (issue #395, design 5).
+                    if case WorkspaceFileError.outputTooLarge = failure {
+                        state.markKind(.tooLarge, of: path)
+                        state.finish(path, error: nil)
+                    } else {
+                        state.finish(path, error: (failure as? LocalizedError)?.errorDescription ?? failure.localizedDescription)
                     }
                 case nil:
                     state.finish(path, error: "Could not read this file's changes")
@@ -539,6 +542,8 @@ struct ReviewSurfaceView: View {
     @AppStorage(DiffDisplayMode.storageKey) private var mode = DiffDisplayMode.unified
     @AppStorage(EditorLineWrapping.storageKey) private var wraps = false
     @State private var commandToken = UUID()
+    /// The mode the table shows now: Unified while a Split preference is narrower than the threshold.
+    @State private var effectiveMode: DiffDisplayMode?
     @Environment(\.woolooTheme) private var theme
     @Environment(\.woolooTypography) private var typography
     @Environment(\.controlActiveState) private var controlActive
@@ -623,6 +628,7 @@ struct ReviewSurfaceView: View {
                 ForEach(DiffDisplayMode.allCases) { Image(systemName: $0.icon).tag($0) }
             }
             .pickerStyle(.segmented).labelsHidden().fixedSize()
+            DiffNarrowHint(preferred: mode, effective: effectiveMode)
             if session.scope == .unstaged {
                 Button("Stage All Viewed") { session.stageAllViewed() }
                     .disabled(!session.canStageAllViewed).buttonStyle(.borderless)
@@ -644,12 +650,13 @@ struct ReviewSurfaceView: View {
         } else if session.state.files.isEmpty {
             ContentUnavailableView(emptyTitle, systemImage: "checkmark.circle", description: Text(emptyDetail))
         } else {
-            DiffTableHost(identity: session.diffIdentity, diff: session.diff, mode: mode, wraps: wraps || mode == .split,
+            DiffTableHost(identity: session.diffIdentity, diff: session.diff, mode: mode, wraps: DiffWrapping.wraps(option: wraps, mode: mode),
                           inputs: DiffRowInputs(options: session.options, decorations: session.decorations, collapsedFiles: session.collapsed),
                           inputsRevision: session.inputsRevision, diffRevision: session.diffRevision,
                           controller: session.controller, sideProvider: session.sideProvider,
                           onVisibleFiles: { session.visibleFilesChanged($0) },
                           onCollapsedFiles: { session.setCollapsed($0) },
+                          onEffectiveMode: { effectiveMode = $0 },
                           actions: session.actions, onAction: { session.perform($0, on: $1) },
                           reviewUndoManager: session.undoManager, undoIsFocused: isFocused)
         }

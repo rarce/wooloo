@@ -139,6 +139,9 @@ struct WorkspaceDocument: Identifiable {
     var isErrorDismissed = false
     /// Set when the last read found the file over the byte limit.
     var oversizedFile: WorkspaceOversizedFile?
+    /// A `.change` or `.commit` document whose diff was over the read limit: the placeholder it shows in place of
+    /// the diff ("Too large to show (2 MB)"), as the review does.
+    var diffPlaceholder: String?
     var reveal: WorkspaceDocumentReveal? {
         didSet { if reveal != nil, markdownMode == .preview { markdownMode = .source } }
     }
@@ -291,6 +294,7 @@ struct WorkspaceDocumentView: View {
     /// Set by Replace so the next match is selected once the edited text comes back.
     @State private var revealsAfterEdit = false
     @AppStorage(DiffDisplayMode.storageKey) private var diffMode = DiffDisplayMode.unified
+    @State private var diffEffectiveMode: DiffDisplayMode?
     @AppStorage(NotebookDiffMode.storageKey) private var notebookDiffMode = NotebookDiffMode.cells
     @Environment(\.undoManager) private var undoManager
     @State private var notebookEditError: String?
@@ -378,7 +382,7 @@ struct WorkspaceDocumentView: View {
                         }
                     }
                 }
-            } else if showsNotebookCells {
+            } else if showsNotebookCells && document.diffPlaceholder == nil {
                 NotebookDiffView(text: document.patch, source: document.diffSource,
                                  onFallback: { notebookCellsUnavailable = $0 ? document.diffSource : nil }) { jsonDiff }
             } else {
@@ -738,6 +742,7 @@ struct WorkspaceDocumentView: View {
             .labelsHidden()
             .frame(width: compact ? nil : 160)
             .help("Show changes in one column or old and new side by side")
+            DiffNarrowHint(preferred: diffMode, effective: diffEffectiveMode)
         }
         if document.isReadOnly {
             Button("Reload", action: onReload)
@@ -1173,6 +1178,8 @@ struct WorkspaceDocumentView: View {
 
     private var jsonDiff: some View {
         WorkspaceDiffView(text: document.patch, source: document.diffSource, mode: diffMode,
+                          placeholder: document.diffPlaceholder,
+                          onEffectiveMode: { diffEffectiveMode = $0 },
                           syntaxOverride: document.syntaxOverride, associations: syntaxAssociations,
                           onDetectedSyntax: {
                               diffDetectedSyntax = $0

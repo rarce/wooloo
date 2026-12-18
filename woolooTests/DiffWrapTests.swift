@@ -206,3 +206,241 @@ final class DiffPlaceholderTests: XCTestCase {
         XCTAssertEqual(DiffFilePlaceholder.tooLarge(DiffFilePlaceholder.sizeText(bytes: 2_000_000)), "Too large to show (2 MB)")
     }
 }
+
+#if os(macOS)
+import AppKit
+
+/// The host of the diff table: the mode a narrow table shows, and that nothing it does feeds back into its width.
+@MainActor
+final class DiffReadingHostTests: XCTestCase {
+    private var windows: [NSWindow] = []
+
+    override func tearDown() {
+        MainActor.assumeIsolated {
+            windows.forEach { $0.close() }
+            windows = []
+        }
+        super.tearDown()
+    }
+
+    private func patch(_ lines: [String]) -> ParsedDiff {
+        ParsedDiff("diff --git a/a.txt b/a.txt\nnew file mode 100644\n--- /dev/null\n+++ b/a.txt\n@@ -0,0 +1,\(lines.count) @@\n"
+                   + lines.map { "+\($0)" }.joined(separator: "\n") + "\n")
+    }
+
+    private func long(_ count: Int) -> [String] {
+        (0..<count).map { String(repeating: "word\($0 % 7) ", count: 18 + ($0 * 5) % 30) }
+    }
+
+    private struct Hosted {
+        var host: DiffTableHost
+        var coordinator: DiffTableHost.Coordinator
+        var table: DiffTableView
+        var window: NSWindow
+    }
+
+    private func makeHosted(_ diff: ParsedDiff, mode: DiffDisplayMode, wraps: Bool, width: CGFloat, height: CGFloat = 400,
+                        inputs: DiffRowInputs = DiffRowInputs(), legacy: Bool = false) throws -> Hosted {
+        let theme = try XCTUnwrap(WoolooTheme.named(WoolooTheme.fallbackID))
+        let host = DiffTableHost(identity: 1, diff: diff, mode: mode, wraps: wraps, inputs: inputs, controller: DiffTableController())
+        let coordinator = host.makeCoordinator()
+        let table = DiffTableView(frame: NSRect(x: 0, y: 0, width: width, height: height))
+        if legacy { table.scrollerStyle = .legacy }
+        let window = NSWindow(contentRect: table.frame, styleMask: .borderless, backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = table
+        windows.append(window)
+        host.wire(table, to: coordinator)
+        host.update(table, coordinator: coordinator, theme: theme, typography: WoolooTypography())
+        table.layoutSubtreeIfNeeded()
+        table.waitForPass()
+        return Hosted(host: host, coordinator: coordinator, table: table, window: window)
+    }
+
+    /// Lets the width the table reported (a hop to the main queue after its layout) arrive and be acted on.
+    private func settle() async {
+        for _ in 0..<4 { try? await Task.sleep(for: .milliseconds(25)) }
+    }
+
+    private func layout(_ hosted: Hosted, times: Int = 3) async {
+        for _ in 0..<times {
+            hosted.table.needsLayout = true
+            hosted.table.layoutSubtreeIfNeeded()
+            hosted.table.waitForPass()
+            await settle()
+        }
+    }
+
+    private func resize(_ hosted: Hosted, to width: CGFloat) async {
+        hosted.table.setFrameSize(NSSize(width: width, height: hosted.table.frame.height))
+        await layout(hosted)
+    }
+
+    private func isFile(_ item: DiffRowItem) -> Bool {
+        if case .file = item.row { return true }
+        return false
+    }
+
+    func testCrossingNineHundredRebuildsOnceAndKeepsTheSelectionAndThePositionAndTheStoredPreference() async throws {
+        let defaults = UserDefaults.standard
+        let stored = defaults.string(forKey: DiffDisplayMode.storageKey)
+        let hosted = try makeHosted(patch(long(80)), mode: .split, wraps: true, width: 1000)
+        await layout(hosted)
+        XCTAssertEqual(hosted.coordinator.effectiveMode, .split)
+        XCTAssertEqual(hosted.table.content?.mode, .split)
+        let first = hosted.coordinator.refreshes
+        // Select a line and scroll into the middle.
+        let selectedRow = 3
+        let rect = hosted.table.table.rect(ofRow: selectedRow)
+        hosted.table.mouseDown(at: CGPoint(x: rect.maxX - 40, y: rect.midY), extending: false)
+        let selected = hosted.table.selection.selectedLines(in: DiffLineIndex(hosted.table.content!.diff))
+        XCTAssertFalse(selected.isEmpty)
+        hosted.table.scroll(to: try XCTUnwrap(hosted.table.content?.items[40].id), align: .top)
+        let scrolled = hosted.table.contentView.bounds.origin.y
+        XCTAssertGreaterThan(scrolled, 0)
+
+        await resize(hosted, to: 800)
+        XCTAssertEqual(hosted.coordinator.effectiveMode, .unified)
+        XCTAssertEqual(hosted.table.content?.mode, .unified)
+        XCTAssertEqual(hosted.coordinator.refreshes, first + 1, "crossing 900 rebuilds the rows once")
+        XCTAssertEqual(hosted.table.selection.selectedLines(in: DiffLineIndex(hosted.table.content!.diff)), selected, "the selection follows its lines")
+        XCTAssertGreaterThan(hosted.table.contentView.bounds.origin.y, 0, "the position is kept, not reset to the top")
+
+        await resize(hosted, to: 1000)
+        XCTAssertEqual(hosted.coordinator.effectiveMode, .split)
+        XCTAssertEqual(hosted.coordinator.refreshes, first + 2)
+        XCTAssertEqual(defaults.string(forKey: DiffDisplayMode.storageKey), stored, "the stored preference is never written")
+    }
+
+    func testAWidthNotKnownYetShowsThePreferenceAndUnifiedNeverChanges() async throws {
+        let split = try makeHosted(patch(long(10)), mode: .split, wraps: false, width: 500)
+        XCTAssertEqual(split.coordinator.tableWidth, 0, "nothing reported yet")
+        XCTAssertEqual(split.coordinator.effectiveMode, .split)
+        XCTAssertEqual(split.table.content?.mode, .split, "the first rows are built in the preference")
+        let unified = try makeHosted(patch(long(10)), mode: .unified, wraps: true, width: 500)
+        await layout(unified)
+        XCTAssertEqual(unified.coordinator.effectiveMode, .unified)
+        XCTAssertEqual(unified.coordinator.refreshes, 1)
+    }
+
+    /// The reviewer's case: legacy scrollers, an autohiding table at 905 points whose Split overflows vertically and
+    /// whose Unified fits. A mode that depended on the clip view's width would flip back and forth here.
+    func testAScrollerAppearingOrGoingNeverChangesTheModeAndNothingRebuildsInALoop() async throws {
+        let diff = patch(long(12))
+        // A height between the two modes' content heights at 905 points.
+        let heights = try [DiffDisplayMode.split, .unified].map { mode -> Double in
+            try makeHosted(diff, mode: mode, wraps: true, width: 905, legacy: true).table.heightList.reduce(0, +)
+        }
+        guard heights[1] < heights[0] else { return XCTFail("fixture: unified \(heights[1]) must be shorter than split \(heights[0])") }
+        let height = CGFloat((heights[0] + heights[1]) / 2)
+        let hosted = try makeHosted(diff, mode: .split, wraps: true, width: 905, height: height, legacy: true)
+        await layout(hosted, times: 3)
+        XCTAssertEqual(hosted.coordinator.effectiveMode, .split, "905 points is Split whether or not a scroller shows")
+        XCTAssertEqual(hosted.coordinator.refreshes, 1, "no refresh after the first, however many layouts")
+        XCTAssertFalse(hosted.table.verticalScroller?.isHidden ?? true, "the Split content overflows, so the scroller shows")
+        XCTAssertLessThan(hosted.table.contentView.bounds.width, 900, "the clip view is below the threshold: the decision does not read it")
+        // 899 and 901 points are on either side whatever the scroller does.
+        await resize(hosted, to: 899)
+        XCTAssertEqual(hosted.coordinator.effectiveMode, .unified)
+        let atNarrow = hosted.coordinator.refreshes
+        await layout(hosted, times: 3)
+        XCTAssertEqual(hosted.coordinator.refreshes, atNarrow, "settled")
+        await resize(hosted, to: 901)
+        XCTAssertEqual(hosted.coordinator.effectiveMode, .split)
+        XCTAssertEqual(hosted.coordinator.refreshes, atNarrow + 1)
+    }
+
+    func testAHostThatLeavesTheFileHeadersOutHasNoFileRowAndOthersKeepThem() throws {
+        let without = try makeHosted(patch(["a", "b"]), mode: .unified, wraps: true, width: 800, inputs: DiffRowInputs(showsFileHeaders: false))
+        XCTAssertTrue(without.table.content?.items.filter(isFile).isEmpty ?? false)
+        let with = try makeHosted(patch(["a", "b"]), mode: .unified, wraps: true, width: 800)
+        XCTAssertEqual(with.table.content?.items.filter(isFile).count, 1)
+        XCTAssertFalse(WorkspaceDiskComparisonView.showsFileHeaders, "Compare with Disk's host leaves the header out")
+    }
+
+    func testAnUnwrappedSplitScrollsSidewaysWithTheSeparatorInTheMiddleOfTheViewport() async throws {
+        var lines = long(6)
+        lines.append(String(repeating: "x", count: 400))
+        let hosted = try makeHosted(patch(lines), mode: .split, wraps: false, width: 1000)
+        await layout(hosted)
+        let range = hosted.table.splitRange
+        XCTAssertGreaterThan(range, 0)
+        XCTAssertEqual(Double(hosted.table.table.tableColumns[0].width), Double(hosted.table.contentView.bounds.width) + range, accuracy: 1)
+        XCTAssertFalse(hosted.table.contentView.copiesOnScroll, "gutters would smear if the clip view blitted")
+        // Scrolled to the end: the layout of a row puts the separator in the middle of the visible width.
+        hosted.table.contentView.scroll(to: NSPoint(x: range, y: 0))
+        hosted.table.reflectScrolledClipView(hosted.table.contentView)
+        let row = hosted.table.table.view(atColumn: 0, row: 3, makeIfNecessary: true) as? DiffLineView
+        let layout = try XCTUnwrap(row).splitLayout
+        XCTAssertEqual(layout.separator.minX - layout.offset, layout.half, accuracy: 0.5)
+        XCTAssertEqual(layout.offset, hosted.table.contentView.bounds.minX, accuracy: 0.5)
+    }
+}
+
+/// The over-limit outcome is typed, and the review and a file tab read it, not a message.
+final class OutputTooLargeTests: XCTestCase {
+    func testTheDescriptionIsTheMessageEveryoneSees() {
+        XCTAssertEqual(WorkspaceFileError.outputTooLarge.localizedDescription, "Output is too large")
+        XCTAssertNotEqual(WorkspaceFileError.outputTooLarge, WorkspaceFileError.message("Output is too large"))
+    }
+
+    func testAGitReadOverASmallLimitThrowsTheCaseAndAMessageThatSaysTooLargeIsNot() throws {
+        let sandbox = try WorkspaceGitSandbox()
+        defer { sandbox.tearDown() }
+        let repo = try sandbox.repository("repo", files: ["a.txt": "one\n"])
+        XCTAssertThrowsError(try WorkspaceFiles.git(repo, ["log", "--stat"], limit: 5)) {
+            XCTAssertEqual($0 as? WorkspaceFileError, .outputTooLarge)
+        }
+        let batch = try WorkspaceFiles.gitBatch(repo, [GitSection(["log", "--stat"], limit: 5)])
+        guard case .failure(let failure) = batch[0] else { return XCTFail("a section over its limit fails") }
+        XCTAssertEqual(failure as? WorkspaceFileError, .outputTooLarge)
+        XCTAssertNotEqual(WorkspaceFileError.message("File is too large"), .outputTooLarge)
+    }
+
+    func testCrewsAvailabilityReadTreatsTheCaseAsUnavailable() {
+        // `yes` never stops: the read over its limit is the typed outcome, which that check calls unavailable.
+        XCTAssertEqual(CrewClaudeAvailability.run("/usr/bin/yes", [], environment: [:], timeout: 5, limit: 64), .unavailable)
+    }
+
+    func testThePlaceholderStringsAreTheReviewsOwn() {
+        XCTAssertEqual(ReviewFileKind.binary.banner(), DiffFilePlaceholder.binary)
+        XCTAssertEqual(ReviewFileKind.lfsPointer.banner(), DiffFilePlaceholder.lfsPointer)
+        XCTAssertEqual(ReviewFileKind.submodule.banner(detail: "a → b"), DiffFilePlaceholder.submodule("a → b"))
+        XCTAssertEqual(ReviewFileKind.tooLarge.banner(detail: "2 MB"), DiffFilePlaceholder.tooLarge("2 MB"))
+    }
+}
+
+/// Word emphasis against the syntax colours, in every included theme (issue #395, design 4).
+final class DiffEmphasisTests: XCTestCase {
+    func testEveryThemeKeepsTheTextAndSyntaxColoursReadableOnTheEmphasisAndTheEmphasisVisible() {
+        var report: [String] = []
+        for theme in WoolooTheme.all {
+            for kind in [DiffEmphasis.Kind.added, .removed] {
+                let emphasis = theme.diffEmphasis(kind)
+                report.append("\(theme.id) \(kind) alpha \(emphasis.alpha) visibility \(String(format: "%.2f", emphasis.visibility)) worst "
+                              + (emphasis.foregrounds.map(\.onFill).min().map { String(format: "%.2f", $0) } ?? "-"))
+                XCTAssertGreaterThanOrEqual(emphasis.alpha, 0.15, "\(theme.id) \(kind)")
+                let failing = emphasis.failing.map { "\($0.name) \(String(format: "%.2f", $0.onFill)) (line \(String(format: "%.2f", $0.onLine)))" }
+                XCTAssertTrue(failing.isEmpty, "\(theme.id) \(kind): \(failing.joined(separator: ", ")) unreadable on the emphasis at \(emphasis.alpha)")
+                XCTAssertTrue(emphasis.isVisible, "\(theme.id) \(kind): the emphasis is \(emphasis.visibility):1 against its line, below \(DiffEmphasis.visibilityFloor)")
+            }
+        }
+        print("diff emphasis per theme:\n" + report.joined(separator: "\n"))
+    }
+
+    func testTheRuleItself() {
+        let reads = DiffEmphasis.Foreground(name: "a", onLine: 6, onFill: 4.6)
+        XCTAssertTrue(reads.reads)
+        XCTAssertFalse(DiffEmphasis.Foreground(name: "b", onLine: 6, onFill: 4.0).reads, "4.5 on the line must stay 4.5")
+        XCTAssertTrue(DiffEmphasis.Foreground(name: "c", onLine: 3.4, onFill: 3.0).reads, "a dim colour only needs 3")
+        XCTAssertFalse(DiffEmphasis.Foreground(name: "d", onLine: 3.4, onFill: 2.9).reads)
+    }
+
+    func testAMoreVisibleTintNeverMakesAColourLessReadable() throws {
+        let theme = try XCTUnwrap(WoolooTheme.named(WoolooTheme.fallbackID))
+        let emphasis = theme.diffEmphasis(.added)
+        XCTAssertTrue(DiffEmphasis.alphas.contains(emphasis.alpha))
+        XCTAssertEqual(emphasis.foregrounds.map(\.name), ["text", "keywords", "comments", "numbers", "strings", "types", "attributes"])
+    }
+}
+#endif

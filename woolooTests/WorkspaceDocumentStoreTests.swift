@@ -499,6 +499,17 @@ final class WorkspaceDocumentStoreTests: XCTestCase {
         XCTAssertEqual(store.documents[0].reveal, reveal)
     }
 
+    /// A diff over the read limit is the typed outcome, and the tab opens on the review's placeholder, not an error
+    /// banner (issue #395); any other failure keeps the banner.
+    func testAChangeOverTheReadLimitOpensOnThePlaceholderAndNotAnError() async throws {
+        try sandbox.write(["a.txt": String(repeating: "0123456789abcdef\n", count: 130_000)], in: "repo")
+        let opened = await open("a.txt", .change)
+        let change = try XCTUnwrap(opened)
+        XCTAssertEqual(change.diffPlaceholder, "Too large to show (2 MB)")
+        XCTAssertNil(change.error)
+        XCTAssertFalse(change.isLoading)
+    }
+
     func testChangesAndCommitsOpenAsDiffs() async throws {
         try sandbox.write(["a.txt": "two\n"], in: "repo")
         let changeOpened = await open("a.txt", .change)

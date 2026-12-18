@@ -12,7 +12,7 @@ struct DiffTableContent {
     var diff: ParsedDiff
     var items: [DiffRowItem]
     var mode: DiffDisplayMode
-    /// Whether long lines wrap (split: yes, unified: no, as before) or scroll sideways.
+    /// Whether long lines wrap or scroll sideways: one option for both modes (issue #395).
     var wraps: Bool
     var typography: WoolooTypography
     var palette: DiffPalette
@@ -140,6 +140,13 @@ final class DiffTableView: NSScrollView, NSTableViewDataSource, NSTableViewDeleg
     private var lineIndex = DiffLineIndex(ParsedDiff(""))
     private var maxDigits = 3
     private var widestCells = 0
+    /// How far an unwrapped Split scrolls sideways; 0 in every other layout (design 1).
+    private(set) var splitRange = 0.0
+    /// The table's own width, which decides the effective display mode (design 2). It is the scroll view's frame:
+    /// no scroller and no content changes it. The owner may answer by changing the rows, so it is called after the
+    /// layout pass that measured it, never inside it.
+    var onWidth: (Double) -> Void = { _ in }
+    private var lastReportedWidth: CGFloat = -1
     private(set) var selection = DiffSelection()
     private var selectedSet: Set<DiffLineID> = []
     private var lastWidth: CGFloat = 0
@@ -324,15 +331,35 @@ final class DiffTableView: NSScrollView, NSTableViewDataSource, NSTableViewDeleg
             }
         }
         if !items.isEmpty { reportVisibleFiles() }
+        if frame.width != lastReportedWidth {
+            lastReportedWidth = frame.width
+            let measured = Double(frame.width)
+            Task { @MainActor [weak self] in self?.onWidth(measured) }
+        }
     }
 
     private func applyColumnWidth() {
         guard let metrics, let column = table.tableColumns.first else { return }
         let viewport = contentView.bounds.width
         var width = viewport
-        if let content, !content.wraps, content.mode == .unified {
-            let text = metrics.unifiedTextX(digits: maxDigits) + Double(widestCells) * metrics.cellWidth + DiffRowMetrics.trailingPadding
-            width = max(viewport, CGFloat(text))
+        var range = 0.0
+        if let content, !content.wraps {
+            if content.mode == .unified {
+                let text = metrics.unifiedTextX(digits: maxDigits) + Double(widestCells) * metrics.cellWidth + DiffRowMetrics.trailingPadding
+                width = max(viewport, CGFloat(text))
+            } else {
+                // Split: the separator stays in the middle of the viewport and the sides share one offset, so the
+                // column is only as much wider as the widest line overflows one side.
+                range = DiffSplitLayout.scrollRange(widestCells: widestCells, maxDigits: maxDigits, viewport: Double(viewport), metrics: metrics)
+                width = viewport + CGFloat(range)
+            }
+        }
+        // The clip view blits on scroll, which would drag the gutters and the separator along until the rows
+        // redraw: an unwrapped Split redraws instead (design 1).
+        contentView.copiesOnScroll = range == 0
+        if range != splitRange {
+            splitRange = range
+            reloadVisibleRows()
         }
         if column.width != width {
             column.width = width
@@ -435,9 +462,21 @@ final class DiffTableView: NSScrollView, NSTableViewDataSource, NSTableViewDeleg
         return DiffTopRowAnchor(id: items[row].id, offset: top - table.rect(ofRow: row).minY, index: row)
     }
 
+    /// The row an anchor's row is now: the same row, or, after a change of mode (a line row and a split pair
+    /// have different ids), the row that holds the same line.
+    private func rowHolding(_ id: DiffRowID) -> Int? {
+        if let row = rowIndex[id] { return row }
+        switch id.kind {
+        case .line(let line): return lineRow[line]
+        case .pair(let old, let new): return new.flatMap { lineRow[$0] } ?? old.flatMap { lineRow[$0] }
+        default: return nil
+        }
+    }
+
     func restore(_ anchor: DiffTopRowAnchor) {
         guard !items.isEmpty else { return }
-        let row = rowIndex[anchor.id] ?? min(anchor.index, items.count - 1)
+        let found = rowHolding(anchor.id)
+        let row = found ?? min(anchor.index, items.count - 1)
         let offset = rowIndex[anchor.id] == nil ? 0 : anchor.offset
         scrollToY(table.rect(ofRow: row).minY + offset)
     }
@@ -471,6 +510,13 @@ final class DiffTableView: NSScrollView, NSTableViewDataSource, NSTableViewDeleg
         let origin = contentView.bounds.origin
         defer { lastClipOrigin = origin }
         if !isChangingHeights, origin != lastClipOrigin { userDidScroll() }
+        if origin.x != lastClipOrigin.x, content?.mode == .split, content?.wraps == false {
+            // The halves follow the visible rect: every visible row draws its whole self again.
+            table.enumerateAvailableRowViews { rowView, _ in
+                for case let line as DiffLineView in rowView.subviews { line.needsDisplay = true }
+                rowView.needsDisplay = true
+            }
+        }
         reportVisibleFiles()
     }
 
@@ -842,7 +888,7 @@ final class DiffTableView: NSScrollView, NSTableViewDataSource, NSTableViewDeleg
         case .line, .pair:
             let view = reuse("line") { DiffLineView(frame: .zero) }
             view.configure(item: item, metrics: metrics, fonts: fonts, palette: palette, wraps: content.wraps,
-                           selected: rowSelection(item))
+                           splitRange: splitRange, selected: rowSelection(item))
             return view
         }
     }

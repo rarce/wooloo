@@ -668,6 +668,7 @@ final class WorkspaceDocumentStore: ObservableObject {
                 documents[index].overwriteVersion = nil
                 documents[index].isBinary = false
                 documents[index].oversizedFile = nil
+                documents[index].diffPlaceholder = nil
             }
             switch result {
             case .success(.pdf(let content)):
@@ -721,6 +722,14 @@ final class WorkspaceDocumentStore: ObservableObject {
                 documents[index].isBinary = true
                 documents[index].oversizedFile = nil
                 documents[index].report(WorkspaceFileError.binary.localizedDescription, from: .load)
+            case .failure(WorkspaceFileError.outputTooLarge) where kind == .change || kind == .commit:
+                // The diff is over the read limit: the tab opens on the review's placeholder, not an error.
+                documents[index].isBinary = false
+                documents[index].oversizedFile = nil
+                documents[index].diffPlaceholder = DiffFilePlaceholder.tooLarge(
+                    DiffFilePlaceholder.sizeText(bytes: WorkspaceFiles.maximumDiffBytes))
+                documents[index].version = ""
+                documents[index].report(nil, from: .load)
             case .failure(let failure):
                 documents[index].isBinary = false
                 documents[index].oversizedFile = (failure as? WorkspaceFileError) == .fileTooLarge
