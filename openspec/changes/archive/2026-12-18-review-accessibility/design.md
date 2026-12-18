@@ -23,8 +23,8 @@ VS Code's Accessible Diff Viewer is a separate view because a text editor has no
 
 **Stand-ins, so a rotor never ends early.** The table holds the hunks of a file only when the file is expanded and its patch has been read. For a file that is not, Changes and Changed Lines list **one stand-in item** where its changes would be, so a search from the last hunk of file 1 lands on file 2 and not on "no more":
 
-- *Collapsed* (the person folded it): "src/b.txt, collapsed, 3 added, 1 removed". Landing selects its header row and does **not** expand it; the person expands it with the existing action (press, or the key). Expanding on a rotor move would change the layout under VoiceOver.
-- *Not loaded yet* (its patch has not been read): "src/b.txt, changes not loaded yet, 3 added, 1 removed". Landing selects its header row and asks the review to read its patch (the call "reveal" makes); the next search continues into its hunks once they are in the table.
+- *Collapsed* (the person folded it): "src/b.txt, collapsed, 3 added, 1 removed". Landing shows its header row (scrolls to it; the selection stays) and does **not** expand it; the person expands it with the existing action (press, or the key). Expanding on a rotor move would change the layout under VoiceOver.
+- *Not loaded yet* (its patch has not been read): "src/b.txt, changes not loaded yet, 3 added, 1 removed". Landing shows its header row and asks the review to read its patch (the call "reveal" makes); the next search continues into its hunks once they are in the table.
 
 The counts are the listing's numstat counts, not the patch's: a collapsed file's patch is never read, so its hunk count is unknown. They are left out when unknown (a binary file, or before the numstat has arrived). A file with no text hunks at all (binary, LFS pointer, submodule, too large) is not a change and gets no stand-in; the Files rotor lists it.
 

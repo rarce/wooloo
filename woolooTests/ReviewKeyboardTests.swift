@@ -252,6 +252,31 @@ final class ReviewNextFlowTests: XCTestCase {
         session.close()
     }
 
+    // MARK: #396 task 3.5 A VoiceOver action is the button's path
+
+    /// A hunk header's Stage custom action stages through `ReviewSession.perform` and is announced by the same path as a
+    /// click: no second announcement, and the one #394 sets is the one said.
+    func testAHunkHeadersStageCustomActionStagesThroughPerformAndAnnouncesOnce() async throws {
+        let session = try await session()
+        var said: [String] = []
+        session.announcer = { said.append($0) }
+        let table = try XCTUnwrap(tables.last)
+        // What `ReviewSurfaceView` hands the host: the session's actions and its `perform`.
+        table.actions = session.actions
+        table.onAction = { session.perform($0, on: $1) }
+        let hunk = try XCTUnwrap(session.diff.files.first { $0.path == "a.txt" }?.hunks.first)
+        let row = try XCTUnwrap(table.items.indices.first { table.items[$0].id.kind == .hunkHeader && table.items[$0].id.hunk == hunk.id })
+        table.layoutSubtreeIfNeeded()
+        let header = try XCTUnwrap(table.table.rowView(atRow: row, makeIfNecessary: true) as? DiffTableRowView)
+        let stage = try XCTUnwrap(header.accessibilityCustomActions()?.first { $0.name == "Stage Hunk" })
+        XCTAssertTrue(stage.handler?() ?? false)
+        XCTAssertEqual(session.pendingAnnouncement, "Staged hunk 1 of 1 in a.txt; ⌘Z to undo", "perform set #394's announcement")
+        await waitUntil("staged") { !session.isActing && ((try? self.staged()) ?? []) == ["a.txt"] }
+        XCTAssertEqual(said, ["Staged hunk 1 of 1 in a.txt; ⌘Z to undo"], "said once, by the review's own path")
+        XCTAssertEqual(session.undoManager.undoMenuItemTitle, "Undo Stage Hunk")
+        session.close()
+    }
+
     // MARK: 3.2 All the changed lines of a hunk are the hunk
 
     func testSelectingAllTheChangedLinesOfAHunkStagesTheSamePatchAsTheHunk() async throws {

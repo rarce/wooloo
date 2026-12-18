@@ -105,6 +105,8 @@ final class ReviewSession: ObservableObject {
     var clock: () -> ContinuousClock.Instant = { .now }
     /// What the last action did, for VoiceOver.
     var pendingAnnouncement: String?
+    /// Where announcements go; nil posts them to VoiceOver. A test replaces it to hear what a session says.
+    var announcer: ((String) -> Void)?
     var openFileAtLine: (String, Int) -> Void = { _, _ in }
     private var patches: [String: String] = [:]
     private var stagedPatches: [String: String] = [:]

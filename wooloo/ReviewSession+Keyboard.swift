@@ -195,6 +195,7 @@ extension ReviewSession {
 
     /// Tells assistive technology what an action did: VoiceOver otherwise hears nothing from a key.
     func announce(_ text: String) {
+        if let announcer { return announcer(text) }
         guard let app = NSApp else { return }
         NSAccessibility.post(element: app, notification: .announcementRequested,
                              userInfo: [.announcement: text, .priority: NSAccessibilityPriorityLevel.high.rawValue])
