@@ -379,7 +379,7 @@ final class ReviewUndoWindowTests: XCTestCase {
         table.undoIsFocused = true
         XCTAssertTrue(table.table.responds(to: #selector(DiffNSTable.undo(_:))))
         XCTAssertTrue(table.table.responds(to: #selector(DiffNSTable.redo(_:))))
-        XCTAssertTrue(table.table.responds(to: #selector(NSTableView.reloadData)), "everything else as before")
+        XCTAssertTrue(table.table.responds(to: #selector(NSView.layout)), "everything else as before")
     }
 
     /// A text field of the review (the find bar) is another first responder: its own undo is never the review's.
