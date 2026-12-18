@@ -13,6 +13,9 @@ enum ReviewReadParsing {
         var isUntracked: Bool { index == "?" }
         var isUnmerged = false
         var isSubmodule = false
+        /// A plain tracked entry changed only in its letters: the HEAD, index and working-tree modes are the same.
+        /// With no line counts it is a stat-only change (a touched file, a CRLF file under `autocrlf`), not a change.
+        var hasSameModes = false
     }
 
     /// A record of `git diff-files|diff-index --raw -z`.
@@ -51,7 +54,8 @@ enum ReviewReadParsing {
                 guard parts.count == 9, parts[1].count == 2 else { continue }
                 let letters = Array(parts[1])
                 result.append(StatusEntry(path: String(parts[8]), index: dot(letters[0]), worktree: dot(letters[1]),
-                                          isSubmodule: parts[2].hasPrefix("S")))
+                                          isSubmodule: parts[2].hasPrefix("S"),
+                                          hasSameModes: parts[3] == parts[4] && parts[4] == parts[5]))
             case "2":
                 let parts = record.split(separator: " ", maxSplits: 9, omittingEmptySubsequences: false)
                 let original = records.popFirst()
@@ -144,7 +148,14 @@ enum ReviewReadParsing {
         let statusByPath = Dictionary(status.map { ($0.path, $0) }, uniquingKeysWith: { first, _ in first })
         let rawByPath = Dictionary(raws.map { ($0.path, $0) }, uniquingKeysWith: { first, _ in first })
         numstat.forEach { note($0.path) }
-        status.filter(inScope).forEach { note($0.path) }
+        // A status entry with no counts stays only if something other than content changed: a mode, a type, an
+        // addition or deletion (an empty file has no counts either), a rename. Otherwise it is stat-dirty, which
+        // `status` reports because the index is never refreshed (`GIT_OPTIONAL_LOCKS=0`), and it has no change.
+        func isStatOnly(_ entry: StatusEntry) -> Bool {
+            counted[entry.path] == nil && entry.hasSameModes && !entry.isSubmodule
+                && "M ".contains(entry.index) && "M ".contains(entry.worktree)
+        }
+        status.filter { inScope($0) && !isStatOnly($0) }.forEach { note($0.path) }
         var needs: [String] = []
         let entries = order.map { path -> ReviewFileEntry in
             let state = statusByPath[path]

@@ -99,7 +99,13 @@ struct ReviewViewedFile: Sendable {
         return ReviewViewedFile(url: root.appendingPathComponent("review-viewed.json"))
     }
 
+    /// What is saved, including every `saveLater` made before: a read waits for the writes ahead of it.
     func load() -> ReviewViewedStore {
+        Self.flush()
+        return read()
+    }
+
+    private func read() -> ReviewViewedStore {
         (try? Data(contentsOf: url)).flatMap { try? JSONDecoder().decode(ReviewViewedStore.self, from: $0) } ?? ReviewViewedStore()
     }
 
@@ -141,7 +147,7 @@ struct ReviewViewedFile: Sendable {
     /// Saves `root`'s marks into the file, as it is now, atomically and readable by the user only. Call it on
     /// the queue (`saveLater`), or where blocking is fine.
     func save(root: String, from store: ReviewViewedStore) {
-        var saved = load()
+        var saved = read()
         saved.adopt(root: root, from: store)
         guard let data = try? JSONEncoder().encode(saved) else { return }
         let directory = url.deletingLastPathComponent()

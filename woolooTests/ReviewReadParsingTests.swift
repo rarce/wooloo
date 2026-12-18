@@ -27,6 +27,31 @@ final class ReviewReadParsingTests: XCTestCase {
         XCTAssertTrue(entries[3].isUnmerged)
         XCTAssertTrue(entries[4].isSubmodule)
         XCTAssertTrue(entries[5].isUntracked)
+        XCTAssertTrue(entries[0].hasSameModes)
+        XCTAssertFalse(entries[1].hasSameModes, "An added file's HEAD mode is 000000")
+    }
+
+    /// `status` reports a stat-dirty file (touched, or CRLF under autocrlf) as modified: it has no counts and the
+    /// same modes, so it is not a change. A mode change, an empty file added or deleted, and a rename stay.
+    func testAStatOnlyEntryIsNotListedButOtherCountlessChangesAre() {
+        let status = ReviewReadParsing.status(data([
+            "1 .M N... 100644 100644 100644 \(sha1) \(sha1) touched.txt",
+            "1 .M N... 100644 100644 100755 \(sha1) \(sha1) mode.sh",
+            "1 A. N... 000000 100644 100644 \(zero) \(sha1) empty-new.txt",
+            "1 D. N... 100644 000000 000000 \(sha1) \(zero) empty-gone.txt",
+            "1 .M N... 100644 100644 100644 \(sha1) \(sha1) real.txt",
+        ]))
+        let numstat = [ReviewReadParsing.NumstatEntry(path: "real.txt", counts: ReviewLineCounts(additions: 1, deletions: 1))]
+        for scope in [ReviewScope.unstaged, .all, .branch] {
+            let listed = ReviewReadParsing.assemble(scope: scope, status: status, numstat: numstat, untrackedCounts: [:],
+                                                    raws: [], emptyBlob: "e").entries.map(\.path)
+            XCTAssertFalse(listed.contains("touched.txt"), "\(scope)")
+            XCTAssertTrue(listed.contains("mode.sh"), "A mode-only change stays: \(scope)")
+            XCTAssertTrue(listed.contains("real.txt"))
+        }
+        let all = ReviewReadParsing.assemble(scope: .all, status: status, numstat: numstat, untrackedCounts: [:], raws: [], emptyBlob: "e")
+        XCTAssertTrue(all.entries.map(\.path).contains("empty-new.txt"))
+        XCTAssertTrue(all.entries.map(\.path).contains("empty-gone.txt"))
     }
 
     func testRawRecordsIncludingRenames() {
@@ -67,17 +92,20 @@ final class ReviewReadParsingTests: XCTestCase {
 
     func testAModeOnlyChangeAndAnEmptyNewFileStayWithZeroCounts() {
         let result = assemble(.unstaged,
-                              status: ["1 .M N... 100755 100755 100755 \(sha1) \(sha1) run.sh", "? empty.txt"],
+                              status: ["1 .M N... 100755 100755 100644 \(sha1) \(sha1) run.sh", "? empty.txt"],
                               raws: [":100755 100644 \(sha1) \(zero) M", "run.sh"])
         XCTAssertEqual(result.entries.map(\.path), ["run.sh", "empty.txt"])
         XCTAssertEqual(result.entries.map(\.counts), [ReviewLineCounts(additions: 0, deletions: 0), ReviewLineCounts(additions: 0, deletions: 0)])
     }
 
     func testAStatusEntryOfAnotherScopeIsNotListed() {
+        // Each file has line counts in the scopes that list it (a numstat record names it); `status` alone only
+        // says which scope's letters apply.
         let status = ["1 M. N... 100644 100644 100644 \(sha1) \(sha1) staged.txt", "1 .M N... 100644 100644 100644 \(sha1) \(sha1) dirty.txt"]
-        XCTAssertEqual(assemble(.unstaged, status: status).entries.map(\.path), ["dirty.txt"])
-        XCTAssertEqual(assemble(.staged, status: status).entries.map(\.path), ["staged.txt"])
-        XCTAssertEqual(Set(assemble(.all, status: status).entries.map(\.path)), ["staged.txt", "dirty.txt"])
+        XCTAssertEqual(assemble(.unstaged, status: status, numstat: ["1\t1\tdirty.txt"]).entries.map(\.path), ["dirty.txt"])
+        XCTAssertEqual(assemble(.staged, status: status, numstat: ["1\t1\tstaged.txt"]).entries.map(\.path), ["staged.txt"])
+        XCTAssertEqual(Set(assemble(.all, status: status, numstat: ["1\t1\tstaged.txt", "1\t1\tdirty.txt"]).entries.map(\.path)),
+                       ["staged.txt", "dirty.txt"])
     }
 
     func testUntrackedFilesAreAdditionsExceptInStaged() {
