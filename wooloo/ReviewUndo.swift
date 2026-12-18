@@ -71,10 +71,13 @@ struct ReviewUndoEntry: Equatable, Sendable {
     }
 
     /// The files an application of this entry wrote that an editor tab may show, with what each replaced: the "after"
-    /// bytes when undoing and the "before" bytes when redoing. A file the Trash took or returned has no tab to reload.
+    /// bytes when undoing and the "before" bytes when redoing. A file the Trash took or returned, or one the step removed, has no tab to reload.
     func changedFiles(undoing: Bool) -> [ReviewChangedFile] {
         changes.compactMap { change in
             guard case .worktree(let path, let before, let after) = change else { return nil }
+            // The state written is `before` when undoing and `after` when redoing: an absent one means the step
+            // removed the file (the undo of a recreated file), so there is nothing for a tab to load.
+            guard (undoing ? before : after).kind != .absent else { return nil }
             return ReviewChangedFile(path: path, replaced: (undoing ? after : before).bytes)
         }
     }
@@ -290,7 +293,18 @@ final class ReviewUndoManager: UndoManager {
         levelsOfUndo = ReviewUndoLimits.levels
     }
 
-    func record(_ entry: ReviewUndoEntry) { stacks.record(entry) }
+    func record(_ entry: ReviewUndoEntry) {
+        assertNoForeignRegistration()
+        stacks.record(entry)
+    }
+
+    /// The manager's own stacks are never used: a registration through any API (the closure form included) would
+    /// make `UndoManager`'s own `canUndo` or `canRedo` true. It is checked wherever the review touches its stacks,
+    /// so a leak is a failing test. What it cannot see is a notebook that registered here from a stale
+    /// `@Environment(\.undoManager)` between two of those calls.
+    private func assertNoForeignRegistration() {
+        assert(!super.canUndo && !super.canRedo, "A foreign undo registration landed in the review's undo manager")
+    }
 
     // Nothing but the review's own entries goes on these stacks. A view that registers here (a notebook asked for the
     // window's undo manager, say) would have its step offered by the review's menu item: it shows up in debug.
@@ -313,6 +327,7 @@ final class ReviewUndoManager: UndoManager {
     override func redo() { step(undoing: false) }
 
     private func step(undoing: Bool) {
+        assertNoForeignRegistration()
         guard !isWorking, !isBlocked(), let entry = undoing ? stacks.popUndo() : stacks.popRedo() else { return }
         isWorking = true
         onStepStarted()

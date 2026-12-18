@@ -284,6 +284,15 @@ extension ReviewUndoTests {
         XCTAssertEqual(entry.changedFiles(undoing: false), [ReviewChangedFile(path: "a", replaced: Data("before".utf8))],
                        "a redo replaces the bytes the undo wrote")
     }
+
+    func testAStepThatRemovesAFileHasNoTabToReload() {
+        func state(_ text: String) -> ReviewFileState { ReviewFileState(kind: .file, hash: text, bytes: Data(text.utf8), mode: "100644") }
+        // A discard recreated a deleted file: its undo removes it, its redo writes it again.
+        let entry = ReviewUndoEntry(name: "Discard File", changes: [.worktree(path: "gone", before: .absent, after: state("recreated"))])
+        XCTAssertEqual(entry.changedFiles(undoing: true), [], "the undo removes the file: a clean tab would load a missing file")
+        XCTAssertEqual(entry.changedFiles(undoing: false), [ReviewChangedFile(path: "gone", replaced: Data())],
+                       "the redo writes it; the file was absent, so a tab shows the empty text it had")
+    }
 }
 
 #if canImport(AppKit)
