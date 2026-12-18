@@ -96,6 +96,9 @@ final class ReviewModelTests: XCTestCase {
         let refresh = state.apply([file("a")], manual: false)
         XCTAssertEqual(refresh.invalidated, ["a"], "its patch was dropped when it left")
         XCTAssertEqual(state.needingPatch(visible: ["a"]), ["a"])
+        state.begin(["a"]); state.finish("a", error: nil)
+        XCTAssertEqual(state.apply([file("a")], manual: false).invalidated, [], "once read, the same entry is not invalidated again")
+        XCTAssertTrue(state.needingPatch(visible: ["a"]).isEmpty)
     }
 
     func testFoldsSurviveARefresh() {
