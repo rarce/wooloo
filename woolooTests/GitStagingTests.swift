@@ -558,11 +558,18 @@ final class GitStagingTests: XCTestCase {
             let deadline = Date().addingTimeInterval(10)
             while !FileManager.default.fileExists(atPath: lockPath), Date() < deadline { usleep(5_000) }
             seen.lockWasThere = FileManager.default.fileExists(atPath: lockPath)
-            // The copy is made right after the lock is taken; wait for it, then compare the two files' times.
+            // The copy is made right after the lock is taken, and `cp -p` sets the times after it has written the
+            // data: wait for the data, then until the two files' times match (the script holds the lock for a
+            // second, so there is time) and assert on what was seen last.
             while size(lockPath) == 0, Date() < deadline { usleep(5_000) }
-            if let copy = modified(lockPath), let original = modified(indexPath) {
-                seen.copyKeptTheTime = abs(copy.timeIntervalSince(original)) < 0.001
-            }
+            let timesDeadline = Date().addingTimeInterval(0.8)
+            repeat {
+                if let copy = modified(lockPath), let original = modified(indexPath) {
+                    seen.copyKeptTheTime = abs(copy.timeIntervalSince(original)) < 0.001
+                }
+                if seen.copyKeptTheTime { break }
+                usleep(5_000)
+            } while Date() < timesDeadline
             seen.otherWriterGotIn = (try? self.sandbox.sh("git add other.txt", in: "repo")) != nil
             probe.fulfill()
         }

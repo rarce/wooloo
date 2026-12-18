@@ -77,6 +77,10 @@ Stage, unstage and discard single hunks and lines of a Git file without writing 
 - **WHEN** a stage or unstage has checked the entry and has not yet renamed the new index into place
 - **THEN** `index.lock` exists, owned by the script, so another Git process that tries to write the index fails with the lock error; and when another writer changed the entry before the script took the lock, the script reports that the index changed, whatever the timing.
 
+#### Scenario: The new index keeps the old index's modification time
+- **WHEN** a stage or unstage writes the index
+- **THEN** the copy it changes has the modification time of the index it was copied from, so entries Git considered racily clean stay detectable by `status` and `commit`; and a split index (`core.splitIndex`) stays valid, with `git status` and `git fsck` clean.
+
 #### Scenario: The lock is always let go
 - **WHEN** a stage or unstage stops after taking the lock (the entry or the work tree changed, an error, a signal)
 - **THEN** `index.lock` is removed, and no lock is left behind by a refusal.
