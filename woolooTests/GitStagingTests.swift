@@ -613,6 +613,47 @@ final class GitStagingTests: XCTestCase {
         XCTAssertEqual(try git("diff --cached"), "")
     }
 
+    // MARK: A patch read with -w
+
+    /// What the review reads with Ignore Whitespace on: `git diff -w`, through the same `patchText` the app uses.
+    private func patchIgnoringWhitespace(staged: Bool = false) throws -> DiffFile {
+        let output = try WorkspaceFiles.run(try XCTUnwrap(WorkspaceFiles.localGit),
+            ["-C", sandbox.path("repo"), "diff", "--full-index", "--no-color", "-w"] + (staged ? ["--cached"] : []) + ["--", ":(top,literal)a.txt"],
+            limit: 4_000_000)
+        let file = try XCTUnwrap(ParsedDiff(WorkspaceFiles.patchText(output, options: DiffOptions(ignoresWhitespace: true))).files.first)
+        XCTAssertTrue(file.ignoresWhitespace, "the reader marked the patch")
+        return file
+    }
+
+    /// Git prints the new side's text as context under `-w` (`  b` becomes ` b`), so the `index` line and the base cannot
+    /// tell such a patch from a real one: the mark refuses it before any process starts, and the same changes read
+    /// without `-w` work.
+    func testActionsRefuseAPatchReadWithIgnoreWhitespace() throws {
+        let location = try sandbox.repository("repo", files: ["a.txt": "a\n  b\nc\nd\ne\n"])
+        try sandbox.write(["a.txt": "a\nb\nc\nD\ne\n"], in: "repo")
+        let base = try WorkspaceFiles.stagingBase(for: "a.txt", at: location)
+        let marked = try patchIgnoringWhitespace()
+        let everything = Set(marked.hunks.flatMap { hunk in hunk.lines.indices.filter { hunk.lines[$0].kind != .context }.map { DiffLineID.hunkLine(hunk.id, ordinal: $0) } })
+        XCTAssertFalse(everything.isEmpty)
+        let selection = LineSelection(file: marked, chosen: everything, patchWasCut: false)
+        let before = (try staged(), try unstaged(), try sandbox.sh("ls -A . .git | sort | md5sum; cat a.txt", in: "repo"))
+        let reason = DiffOptions.hunkActionsOffReason
+        XCTAssertEqual(error { try WorkspaceFiles.stage(selection, base: base, at: location) }, .refused(reason))
+        XCTAssertEqual(error { try WorkspaceFiles.unstage(selection, base: base, at: location) }, .refused(reason))
+        XCTAssertEqual(error { try WorkspaceFiles.discard(selection, base: base, at: location) }, .refused(reason))
+        XCTAssertEqual(try staged(), before.0)
+        XCTAssertEqual(try unstaged(), before.1)
+        XCTAssertEqual(try sandbox.sh("ls -A . .git | sort | md5sum; cat a.txt", in: "repo"), before.2, "nothing was written")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: sandbox.path("repo/.git/index.lock")))
+        // The same changes read the ordinary way are staged exactly.
+        let plain = try patch()
+        XCTAssertFalse(plain.ignoresWhitespace)
+        let all = Set(plain.hunks.flatMap { hunk in hunk.lines.indices.filter { hunk.lines[$0].kind != .context }.map { DiffLineID.hunkLine(hunk.id, ordinal: $0) } })
+        try WorkspaceFiles.stage(LineSelection(file: plain, chosen: all, patchWasCut: false), base: base, at: location)
+        XCTAssertEqual(try git("show :a.txt"), "a\nb\nc\nD\ne\n")
+        XCTAssertEqual(try unstaged(), "")
+    }
+
     // MARK: Discard in detail
 
     func testDiscardRestoresADeletedFileAndItsFolderWithTheIndexMode() throws {

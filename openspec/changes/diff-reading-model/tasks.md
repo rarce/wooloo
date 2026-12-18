@@ -11,7 +11,8 @@
 - [x] 3.1 `WorkspaceFiles+Diff.swift`: `pinnedNumstat(_:ignoresWhitespace:)` and `changeLineCounts(at:changes:ignoresWhitespace:)`, both defaulting to `false`; no other caller changes.
 - [x] 3.2 `DiffOptions.swift`: `WhitespaceOnlyChanges` (compare two numstat maps, `summary`, `banner(for:)`, `onlyWhitespace(_:)`, `decorations(for:)`), `DiffOptions.hunkActionsOffReason` and `hunkActionsNote`.
 - [x] 3.3 The mark: `DiffModel.swift` reads `wooloo-note: ignores-whitespace` with the rules of the not-UTF-8 mark and exposes `DiffFile.ignoresWhitespace`; `WorkspaceFiles+Diff.swift` `patchText(_:options:)` (default `DiffOptions()`) writes it after the `diff --git` line of every file when `options.ignoresWhitespace`, and `diff` passes the `DiffOptions` that built the command, so the mark cannot drift from the arguments; `commitDiff` and `comparisonPatch` do not.
-- [ ] 3.4 The guard, after #389 (PR #402) is in the epic and the epic is merged here: `stage`, `unstage` and `discard` in `WorkspaceFiles+GitStaging.swift` refuse a selection whose file has `ignoresWhitespace` with `GitStagingError.refused(DiffOptions.hunkActionsOffReason)`, before any process starts.
+- [x] 3.4 The guard (#389 is in the epic, merged here): `stage`, `unstage` and `discard` in `WorkspaceFiles+GitStaging.swift` refuse a selection whose file has `ignoresWhitespace` with `GitStagingError.refused(DiffOptions.hunkActionsOffReason)`, before any process starts. It is the first check of `checkedBase`, which all three call.
+- [ ] 3.5 Carry-over from #390, after #390 is in the epic and the epic is merged here (the reviewer checks it in this change's delta): `ReviewPatchRead.text` uses `patchText(data, options: options)` and its `precondition(!options.ignoresWhitespace)` goes; the review's Ignore Whitespace header toggle and command come back; the "-w carries the mark" test for the review read is enabled; `DiffRefresh.merge` uses `DiffExpansion.pruned(from:to:)` and #390's local `pruned(to:)` goes.
 
 ## 4. Tests (CI, macOS; the pure ones also on Linux)
 
@@ -20,7 +21,7 @@
 - [x] 4.3 `DiffReadingTests.swift`, whitespace: the counting scenarios (positive, only-whitespace file, never negative, a path only in `-w`, a CRLF-to-LF file), the summary wording, banners in the file header row in unified and split, `hunkActionsNote`.
 - [ ] 4.4 `WorkspaceFilesDiffTests.swift`: argument lists of `pinnedDiff` and `pinnedNumstat` with and without `-w`; a sandbox repository with one indentation-only and one real change: `changeLineCounts` with and without the flag gives one hidden change, and the patch with `-w` has only the real one; a file converted from CRLF to LF is hidden entirely; the untracked file's counts do not change with the flag; `diff` with `-w` marks each file and without it none; `commitDiff` never marks.
 - [x] 4.5 `DiffModelTests.swift`: the mark's rules (where it is read, a content line that looks like it, both marks, not in `headerRaw` or `raw`).
-- [ ] 4.6 `GitStagingTests.swift`, after 3.4: `stage`, `unstage` and `discard` of a `-w` patch of `  b`→`b` plus `d`→`D` are refused with the reason, and the index, the work tree and the directory are unchanged; the same changes read without `-w` work.
+- [x] 4.6 `GitStagingTests.swift`, after 3.4 (`testActionsRefuseAPatchReadWithIgnoreWhitespace`; without the guard `discard` changes the work tree and `unstage` reports a changed index): `stage`, `unstage` and `discard` of a `-w` patch of `  b`→`b` plus `d`→`D` are refused with the reason, and the index, the work tree and the directory are unchanged; the same changes read without `-w` work.
 - [ ] 4.7 The existing `DiffRowsTests`, `WorkspaceFilesDiffTests` and `GitStagingTests` pass unchanged.
 
 ## 5. Checks on a Mac (recorded on the epic's list, #397)
