@@ -456,6 +456,77 @@ final class CoreTerminalPresentation: TerminalPresentation, @unchecked Sendable 
         onClipboard?(text)
     }
 
+    /// What decides whether input for a pane is written at once or waits. `sendInput` holds typed
+    /// input back on `typedInputWaits`, and `pasteNow` writes only when `writesImmediately`, which
+    /// is built on it, so neither can write where the other would wait.
+    struct InputGate: Equatable {
+        /// Watching only: core takes no input from an observer.
+        var observing = false
+        var modesReady = true
+        /// Nil until the window reports its focus.
+        var windowFocused: Bool? = true
+        var panelVisible = true
+        var onWantedTab = true
+        /// The attachment is still behind an event the core sent.
+        var barrierBehind = false
+        /// Input for the pane is already waiting, which this must not overtake.
+        var holdsInput = false
+        /// Checked where `sendInput` handles them, outside its typed-input test.
+        var paintAborted = false
+        var draining = false
+        var remotelyClosed = false
+
+        var typedInputWaits: Bool {
+            observing || !modesReady || windowFocused != true || !panelVisible || !onWantedTab || barrierBehind || holdsInput
+        }
+        var writesImmediately: Bool { !typedInputWaits && !paintAborted && !draining && !remotelyClosed }
+    }
+
+    /// Called with `lock` held.
+    private func inputGate(for paneID: String, _ attachment: Attachment) -> InputGate {
+        InputGate(observing: attachment.observing, modesReady: attachment.initialModesReady,
+                  windowFocused: windowFocused, panelVisible: isTerminalPanelVisible,
+                  onWantedTab: tab?.id == wantedTab, barrierBehind: attachment.barrierSeq > lastEventSeq,
+                  holdsInput: pendingInputByPane[paneID]?.isEmpty == false,
+                  paintAborted: attachment.initialPaintAborted, draining: attachment.draining,
+                  remotelyClosed: attachment.remotelyClosed)
+    }
+
+    /// Pastes only if it can be written in this call, as typing would be: nothing is queued, so
+    /// a note cannot arrive later over what the person has typed since. `bracketedOnly` refuses
+    /// a paste the program has not asked to be bracketed.
+    func pasteNow(_ text: String, to paneID: String, bracketedOnly: Bool) -> TerminalPasteOutcome {
+        enum Pick {
+            case refuse(TerminalPasteOutcome)
+            case write(CoreConnection, UInt32, UUID, Data, redraw: Bool)
+        }
+        let pick = lock.withLock { () -> Pick in
+            guard let connection, let attachment = attachments[paneID],
+                  inputGate(for: paneID, attachment).writesImmediately,
+                  let generation = attachment.channelGeneration else { return .refuse(.notReady) }
+            let emulator = attachment.emulator
+            if bracketedOnly && !emulator.mode(2004) { return .refuse(.notBracketed) }
+            // As typing does: back to the live screen.
+            var moved = false
+            if !emulator.isAtBottom { emulator.scrollToBottom(); moved = true }
+            if attachment.highlight != nil { attachments[paneID]?.highlight = nil; moved = true }
+            if moved { dirty = true }
+            let bytes = emulator.encodePaste(text)
+            expectInputReply(from: paneID)
+            return .write(connection, attachment.channel, generation, bytes, redraw: moved)
+        }
+        switch pick {
+        case .refuse(let outcome): return outcome
+        case .write(let connection, let channel, let generation, let bytes, let redraw):
+            if redraw { wake.signal() }
+            do {
+                try connection.send(CoreFrame(channel: channel, kind: .data, payload: bytes), ifActiveGeneration: generation)
+                TerminalPipelineMetrics.shared?.inputSent(bytes: bytes.count)
+                return .sent
+            } catch { return .notReady }
+        }
+    }
+
     func sendInput(_ event: HerdrInputEvent, to paneID: String) -> Bool {
         // `accepted`: the pane is attached and took the event, even when it has nothing to send,
         // such as a drag the program's mouse mode does not report.
@@ -481,9 +552,7 @@ final class CoreTerminalPresentation: TerminalPresentation, @unchecked Sendable 
                attachment.emulator.encodeKey(name)?.isEmpty != false {
                 return (nil, nil, nil, nil, true, false, lockEnd)
             }
-            if event.isTyped && (attachment.observing || !attachment.initialModesReady || windowFocused != true ||
-                !isTerminalPanelVisible || tab?.id != wantedTab || attachment.barrierSeq > lastEventSeq ||
-                pendingInputByPane[paneID]?.isEmpty == false) {
+            if event.isTyped && inputGate(for: paneID, attachment).typedInputWaits {
                 if attachment.observing {
                     TerminalPipelineMetrics.shared?.record("core-promotion")
                     #if WOOLOO_PROBES
