@@ -48,10 +48,10 @@ extension ReviewSession {
         if !state.files.isEmpty { result.insert(.markViewedAndNextFile) }
         let lines = controller.selectedLines
         if !lines.isEmpty {
-            let actions = actions
-            if actions.availability(of: .stage, for: .lines(lines)).isAvailable { result.insert(.stageAndNext) }
-            if actions.availability(of: .unstage, for: .lines(lines)).isAvailable { result.insert(.unstageAndNext) }
-            if actions.availability(of: .discard, for: .lines(lines)).isAvailable { result.insert(.discard) }
+            let current = self.actions
+            if current.availability(of: .stage, for: .lines(lines)).isAvailable { result.insert(.stageAndNext) }
+            if current.availability(of: .unstage, for: .lines(lines)).isAvailable { result.insert(.unstageAndNext) }
+            if current.availability(of: .discard, for: .lines(lines)).isAvailable { result.insert(.discard) }
         }
         if !lines.isEmpty { result.insert(.openAtLine) }
         if controller.canExpandContext { result.insert(.expandContext) }

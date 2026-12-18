@@ -100,7 +100,7 @@ final class DiffTableController {
     private func originHunk(forward: Bool) -> DiffHunkID? {
         let top = captureAnchor()?.index ?? 0
         let headers = items.indices.filter { items[$0].id.kind == .hunkHeader }
-        let row = forward ? headers.last { $0 <= top } : headers.first { $0 >= top }
+        let row = forward ? headers.last(where: { $0 <= top }) : headers.first(where: { $0 >= top })
         return row.flatMap { items[$0].id.hunk }
     }
 
@@ -243,13 +243,13 @@ final class DiffTableView: NSScrollView, NSTableViewDataSource, NSTableViewDeleg
         super.viewDidMoveToWindow()
         if let manager = reviewUndoManager, let old = registeredWindow, old !== window { ReviewUndoFocus.unregister(manager, in: old) }
         registerUndoManager()
-        keyObservers.forEach(NotificationCenter.default.removeObserver)
+        keyObservers.forEach { NotificationCenter.default.removeObserver($0) }
         keyObservers = []
         if let window {
             // The keyboard is the table's only while its window is the key window: a window that resigns key
             // leaves a first responder that no key reaches.
             for name in [NSWindow.didBecomeKeyNotification, NSWindow.didResignKeyNotification] {
-                keyObservers.append(NotificationCenter.default.addObserver(forName: name, object: window, queue: .main) { [weak self] _ in
+                keyObservers.append(NotificationCenter.default.addObserver(forName: name, object: window, queue: nil) { [weak self] _ in
                     MainActor.assumeIsolated { self?.reportKeyboard() }
                 })
             }

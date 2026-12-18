@@ -884,4 +884,86 @@ final class ContentCommandsTests: XCTestCase {
         try? await Task.sleep(for: .milliseconds(300))
         XCTAssertEqual(documents.documents.filter { $0.kind == .review }.count, 1)
     }
+
+    // MARK: Review keyboard (#394)
+
+    /// A keyed review command is offered only while the diff table has the keyboard, and the window builds its
+    /// commands again when that changes.
+    func testAKeyedReviewCommandAppliesOnlyWhileTheTableHasTheKeyboard() async throws {
+        await connect()
+        var hasKeyboard = false
+        let token = UUID()
+        window.review.register(token, available: { $0 == .stageAndNext && hasKeyboard }) { _ in }
+        defer { window.review.unregister(token) }
+        let before = window.reviewRevision
+        XCTAssertFalse(commands.availability.reviewActions.contains(ReviewCommand.stageAndNext.rawValue))
+        hasKeyboard = true
+        window.review.invalidate()
+        XCTAssertGreaterThan(window.reviewRevision, before, "the window is told, so it builds its menu again")
+        XCTAssertTrue(commands.availability.reviewActions.contains(ReviewCommand.stageAndNext.rawValue))
+        let item = try XCTUnwrap(WoolooCommandItem.named(ReviewCommand.stageAndNext.rawValue))
+        XCTAssertTrue(item.isAvailable(commands.availability))
+        hasKeyboard = false
+        XCTAssertFalse(item.isAvailable(commands.availability), "a terminal, an editor or a text field has the key")
+    }
+
+    /// Opening the palette moves the keyboard to its field, but the commands it lists and runs are judged by what
+    /// applied when it opened; opened from a terminal, the keyed ones are neither listed nor run.
+    func testThePaletteRunsAKeyedCommandAgainstWhatAppliedWhenItOpened() async throws {
+        await connect()
+        var hasKeyboard = true
+        var performed: [ReviewCommand] = []
+        var restored = 0
+        let token = UUID()
+        window.review.restoreFocus = { restored += 1 }
+        window.review.register(token, available: { _ in hasKeyboard }) { performed.append($0) }
+        defer { window.review.unregister(token) }
+
+        var opened = commands.availability
+        window.commandPalette.present(WoolooCommandItem.all.filter { $0.isAvailable(opened) }, bindings: [:], availability: opened)
+        hasKeyboard = false
+        window.commandPalette.query = "Stage and Go to Next"
+        XCTAssertEqual(window.commandPalette.selectedMatch?.item.action, ReviewCommand.stageAndNext.rawValue)
+        commands.runCommandPaletteSelection()
+        XCTAssertEqual(performed, [.stageAndNext])
+        XCTAssertEqual(restored, 1, "the table has the keyboard again")
+
+        // Opened from somewhere else: the review's keyboard commands are not offered.
+        opened = commands.availability
+        window.commandPalette.present(WoolooCommandItem.all.filter { $0.isAvailable(opened) }, bindings: [:], availability: opened)
+        window.commandPalette.query = "Stage and Go to Next"
+        XCTAssertNotEqual(window.commandPalette.selectedMatch?.item.action, ReviewCommand.stageAndNext.rawValue)
+        window.commandPalette.dismiss()
+    }
+
+    /// ⌘F belongs to exactly one of the editor, a terminal and the review, whichever has the keyboard.
+    func testFindIsAvailableForExactlyOneOfTheEditorTheTerminalAndTheReview() {
+        func finds(_ availability: WoolooCommandAvailability) -> [String] {
+            ["editor_find", "find_in_terminal", ReviewCommand.find.rawValue].filter {
+                WoolooCommandItem.named($0)?.isAvailable(availability) == true
+            }
+        }
+        var base = WoolooCommandAvailability()
+        base.isConnected = true
+        base.hasSpace = true
+        base.hasPane = true
+        base.hasFiles = true
+
+        var editor = base
+        editor.hasFileDocument = true
+        editor.showsSource = true
+        editor.hasFocusedDocument = true
+        XCTAssertEqual(finds(editor), ["editor_find"])
+
+        var terminal = base
+        terminal.findsInTerminal = true
+        XCTAssertEqual(finds(terminal), ["find_in_terminal"])
+
+        var review = base
+        review.hasFocusedDocument = true
+        review.reviewActions = [ReviewCommand.find.rawValue]
+        XCTAssertEqual(finds(review), [ReviewCommand.find.rawValue])
+
+        XCTAssertEqual(finds(base), [], "nothing has the keyboard")
+    }
 }
