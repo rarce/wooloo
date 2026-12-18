@@ -13,6 +13,12 @@ extension WorkspaceFiles {
         diffPins + [command, "--no-color", "--src-prefix=a/", "--dst-prefix=b/"] + options.gitArguments + arguments
     }
 
+    /// A numstat command with the config pinned. It has no prefixes or `--unified`, which would make git print the
+    /// patch after the counts, and the counts parser reads only the counts.
+    static func pinnedNumstat(_ arguments: [String]) -> [String] {
+        diffPins + ["diff", "--no-color"] + arguments
+    }
+
     /// A patch as text. Each file is decoded on its own: one that is not valid UTF-8 comes out with
     /// replacement characters, and the line `wooloo-note: not-utf8` is added to its extended header so the
     /// parser can say so. Bytes before the first `diff --git` line pass through unchanged.
@@ -50,7 +56,7 @@ extension WorkspaceFiles {
     static func changeLineCounts(at location: WorkspaceFileLocation,
                                  changes: [WorkspaceFileChange]) throws -> [String: WorkspaceLineCounts] {
         let limit = 4_000_000
-        let options = pinnedDiff("diff", ["--no-ext-diff", "--no-textconv", "--relative", "--ignore-submodules=all", "-M", "--numstat", "-z"])
+        let options = pinnedNumstat(["--no-ext-diff", "--no-textconv", "--relative", "--ignore-submodules=all", "-M", "--numstat", "-z"])
         let trackedData: Data
         do {
             trackedData = try git(location, options + ["HEAD", "--"], limit: limit, optionalLocks: false)
@@ -74,7 +80,7 @@ extension WorkspaceFiles {
         // Each no-index diff compares one file with /dev/null. Batch the paths for SSH and
         // keep each command short enough for the shell and the local process argument limit.
         let gitCommand = (location.isLocal ? localGit.map(quote) ?? "git" : "git") + " "
-            + pinnedDiff("diff", ["--no-index", "--no-ext-diff", "--no-textconv", "--numstat", "-z"]).map(quote).joined(separator: " ")
+            + pinnedNumstat(["--no-index", "--no-ext-diff", "--no-textconv", "--numstat", "-z"]).map(quote).joined(separator: " ")
         var batches: [GitSection] = []
         var paths: [String] = []
         var size = 0
