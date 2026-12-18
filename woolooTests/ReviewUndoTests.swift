@@ -326,75 +326,92 @@ final class ReviewUndoManagerTests: XCTestCase {
     }
 }
 
-/// The window answers undo with the review's manager whatever delegate it has, and the session-backup delegate
-/// (`backsUpSessions`) is not installed in these tests: the fallback does not depend on it.
+/// Edit > Undo and Redo while a review is focused: the diff table answers them as the first responder, with the review's
+/// own manager and names. The window's `undoManager` is not a way in (a window that was asked once keeps the manager it
+/// made), so every check here asks the window first, as the Edit menu does while it validates.
 @MainActor
 final class ReviewUndoWindowTests: XCTestCase {
-    private final class Plain: NSObject, NSWindowDelegate {
-        var closeAsked = 0
-        func windowShouldClose(_ sender: NSWindow) -> Bool { closeAsked += 1; return false }
-    }
-
     private func window() -> NSWindow {
-        NSWindow(contentRect: NSRect(x: 0, y: 0, width: 200, height: 100), styleMask: [.titled], backing: .buffered, defer: true)
+        NSWindow(contentRect: NSRect(x: 0, y: 0, width: 400, height: 200), styleMask: [.titled], backing: .buffered, defer: true)
     }
 
-    func testAWindowWithoutADelegateAnswersWithTheRegisteredManager() {
-        let window = window(), manager = ReviewUndoManager()
-        ReviewUndoFocus.register(manager, in: window)
-        XCTAssertTrue(window.undoManager === manager)
-        ReviewUndoFocus.unregister(manager, in: window)
-        XCTAssertFalse(window.undoManager === manager, "gone with the review")
-    }
-
-    func testAnExistingDelegateKeepsAnsweringEverythingElse() {
-        let window = window(), plain = Plain(), manager = ReviewUndoManager()
-        window.delegate = plain
-        ReviewUndoFocus.register(manager, in: window)
-        XCTAssertTrue(window.undoManager === manager)
-        XCTAssertEqual(window.delegate?.windowShouldClose?(window), false)
-        XCTAssertEqual(plain.closeAsked, 1, "forwarded to the delegate that was there")
-        // Registering again does not stack proxies.
-        let proxy = window.delegate
-        ReviewUndoFocus.register(manager, in: window)
-        XCTAssertTrue(window.delegate === proxy)
-    }
-
-    /// What the window, its delegate and the registry say, for the message of a failing check.
+    /// What the first responder, window and review say, for the message of a failing check.
     private func diagnostics(_ window: NSWindow, _ manager: UndoManager) -> String {
-        let delegate = window.delegate.map { String(describing: type(of: $0)) } ?? "nil"
-        let answered = window.undoManager.map { String(describing: ObjectIdentifier($0)) } ?? "nil"
-        return "delegate: \(delegate); proxy installed: \(window.delegate is ReviewUndoWindowDelegate); "
-            + "registered for this window: \(ReviewUndoFocus.manager(for: window) === manager); "
-            + "window.undoManager: \(answered); the review's: \(ObjectIdentifier(manager))"
+        let responder = window.firstResponder.map { String(describing: type(of: $0)) } ?? "nil"
+        let answered = window.firstResponder?.undoManager.map { String(describing: ObjectIdentifier($0)) } ?? "nil"
+        return "first responder: \(responder); its undoManager: \(answered); the review's: \(ObjectIdentifier(manager))"
     }
 
-    /// Only the review that is the focused document answers undo for its window: with a notebook or an editor focused
-    /// the review's manager is not the window's, so nothing of theirs can land in it (D4). `asksEarly` makes the window
-    /// answer `undoManager` once before the review registers, as the Edit menu does while it validates.
-    private func checkRegistration(asksEarly: Bool) {
+    /// Only the review that is the focused document answers undo with its manager: with a notebook or an editor focused
+    /// the review's manager is not the first responder's, so nothing of theirs can land in it (D4). `asksEarly` makes the
+    /// window answer `undoManager` once before the review is focused, as the Edit menu does.
+    private func checkResponderAnswers(asksEarly: Bool) {
         let window = window(), manager = ReviewUndoManager()
         let table = DiffTableView(frame: NSRect(x: 0, y: 0, width: 200, height: 100))
         window.contentView?.addSubview(table)
         table.reviewUndoManager = manager
         if asksEarly { XCTAssertFalse(window.undoManager === manager, "in the window but not focused") }
         table.undoIsFocused = true
-        XCTAssertTrue(window.undoManager === manager, "focused. \(diagnostics(window, manager))")
+        XCTAssertTrue(window.makeFirstResponder(table.table))
+        XCTAssertTrue(window.firstResponder?.undoManager === manager, "focused. \(diagnostics(window, manager))")
         table.undoIsFocused = false
-        XCTAssertFalse(window.undoManager === manager, "focus moved to another document. \(diagnostics(window, manager))")
+        XCTAssertFalse(window.firstResponder?.undoManager === manager, "focus moved to another document. \(diagnostics(window, manager))")
         table.undoIsFocused = true
         table.removeFromSuperview()
-        XCTAssertFalse(window.undoManager === manager, "gone with the table. \(diagnostics(window, manager))")
+        XCTAssertFalse(window.firstResponder?.undoManager === manager, "gone with the table. \(diagnostics(window, manager))")
     }
 
-    func testAReviewRegistersWithItsWindowOnlyWhileItIsTheFocusedDocument() {
-        checkRegistration(asksEarly: true)
+    func testAReviewAnswersUndoOnlyWhileItIsTheFocusedDocument() {
+        checkResponderAnswers(asksEarly: true)
     }
 
-    /// The same without the early question: if only the one above fails, a window that was asked before has made its
-    /// own undo manager and goes on answering with it, which the app's Edit menu would meet too.
-    func testAReviewRegistersWithItsWindowWhenTheWindowWasNotAskedBefore() {
-        checkRegistration(asksEarly: false)
+    func testTheSameWhenTheWindowWasNotAskedBefore() {
+        checkResponderAnswers(asksEarly: false)
+    }
+
+    /// A text field of the review (the find bar) is another first responder: its own undo is never the review's.
+    func testATextFieldKeepsItsOwnUndo() {
+        let window = window(), manager = ReviewUndoManager()
+        let table = DiffTableView(frame: NSRect(x: 0, y: 0, width: 200, height: 100))
+        let field = NSTextField(frame: NSRect(x: 200, y: 0, width: 150, height: 24))
+        window.contentView?.addSubview(table)
+        window.contentView?.addSubview(field)
+        table.reviewUndoManager = manager
+        table.undoIsFocused = true
+        XCTAssertTrue(window.makeFirstResponder(field))
+        XCTAssertFalse(window.firstResponder === table.table)
+        XCTAssertFalse(window.firstResponder?.undoManager === manager, "typing in the field is not undone as a stage")
+    }
+
+    /// The menu items: the review's names while it is focused, off with nothing to undo, and off for a table that is
+    /// not the focused document.
+    func testTheEditMenuItemsCarryTheReviewsNamesAndStepsRunThroughIt() async throws {
+        let window = window(), manager = ReviewUndoManager()
+        let table = DiffTableView(frame: NSRect(x: 0, y: 0, width: 200, height: 100))
+        window.contentView?.addSubview(table)
+        table.reviewUndoManager = manager
+        table.undoIsFocused = true
+        XCTAssertTrue(window.makeFirstResponder(table.table))
+        let undo = NSMenuItem(title: "Undo", action: #selector(DiffNSTable.undo(_:)), keyEquivalent: "z")
+        let redo = NSMenuItem(title: "Redo", action: #selector(DiffNSTable.redo(_:)), keyEquivalent: "z")
+        XCTAssertFalse(table.table.validateMenuItem(undo), "nothing to undo yet")
+
+        var ran: [Bool] = []
+        manager.perform = { entry, undoing in ran.append(undoing); return entry }
+        manager.record(ReviewUndoEntry(name: "Stage Hunk", changes: []))
+        XCTAssertTrue(table.table.validateMenuItem(undo))
+        XCTAssertEqual(undo.title, "Undo Stage Hunk")
+        XCTAssertFalse(table.table.validateMenuItem(redo))
+
+        table.table.undo(nil)
+        for _ in 0..<100 where ran.isEmpty { try await Task.sleep(for: .milliseconds(20)) }
+        XCTAssertEqual(ran, [true], "the step ran through the review's manager")
+        for _ in 0..<100 where !manager.canRedo { try await Task.sleep(for: .milliseconds(20)) }
+        XCTAssertTrue(table.table.validateMenuItem(redo))
+        XCTAssertEqual(redo.title, "Redo Stage Hunk")
+
+        table.undoIsFocused = false
+        XCTAssertFalse(table.table.validateMenuItem(redo), "a review that is not the focused document leaves undo alone")
     }
 }
 #endif

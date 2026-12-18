@@ -31,7 +31,7 @@
 
 - [x] 4.1 Hunk header buttons and context menu items from `availability`; dimmed with a tooltip when there is a reason; buttons never first responder; focus returns to the table after an action.
 - [ ] 4.2 Line selection actions and their keyboard equivalents handed to #391.
-- [x] 4.3 `undoManager` on the table; `windowWillReturnUndoManager` fallback; Edit menu titles ("Undo Stage Hunk"); transient message for a refused undo.
+- [x] 4.3 `undoManager` on the table, with `undo:`/`redo:` and their validation (no window-delegate fallback: a window that was asked once keeps its own manager); Edit menu titles ("Undo Stage Hunk"); transient message for a refused undo.
 - [x] 4.4 Discard confirmation sheet; Trash for untracked and i-t-a files; clean tab reload with its guard.
 - [x] 4.5 "Stage all viewed" in the toolbar and the palette (`ContentCommands`, `WoolooCommandAvailability`, `WoolooApp` menu).
 - [x] 4.7 Ignore Whitespace (carry-forward from #391): while `session.options.ignoresWhitespace` is on, hunk and line targets are unavailable with `DiffOptions.hunkActionsOffReason`; file-level actions stay. `ReviewActionContext.whitespaceReason` is `DiffOptions.hunkActionsOffReason`. _Tests: ReviewActionsTests.testIgnoringWhitespaceSaysWhyWithTheOptionsOwnReason, testIgnoringWhitespaceTurnsOffHunkAndLineTargetsButNotFileOnes._
@@ -55,7 +55,7 @@
 
 - [ ] 6.1 Stage, unstage and discard by hunk, line and file, with undo and redo, in a real repository, local and over SSH.
 - [ ] 6.2 ⌘Z in the review undoes the review's action only; in the editor and the explorer it does not.
-- [ ] 6.2b Click a header button, then ⌘Z: the review's action is undone.
+- [ ] 6.2b Click a header button, then ⌘Z: the review's action is undone (the table keeps the keyboard, so Edit > Undo is the review's, titled "Undo Stage Hunk"); with the find bar focused, Edit > Undo is the field's.
 - [ ] 6.3 A refused undo after the agent edits the file shows the message and leaves the agent's version.
 - [ ] 6.4 A 2 MB file discard asks and cannot be undone; an untracked file goes to the Trash and comes back; an i-t-a file's discard and undo restore both.
 
