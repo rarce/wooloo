@@ -1,2 +1,302 @@
-// Reserved by the diff-review epic (#385) for issue 3: that issue fills this file in.
-// It is listed in the project now so the epic's issues do not collide on project.pbxproj.
+import Foundation
+
+/// The reads behind the Review Changes surface (epic #385, D6 and D7). Every one is a plumbing command, or
+/// `status` with `GIT_OPTIONAL_LOCKS=0`, so none writes or locks the index; see the change's design, section 4.
+/// Every path given to a command is a literal pathspec from the worktree root.
+extension WorkspaceFiles {
+    /// What a read of a scope found.
+    struct ReviewListing: Sendable {
+        var entries: [ReviewFileEntry]
+        /// The hashes known now, for the next read.
+        var cache: ReviewHashCache
+    }
+
+    /// A plumbing read with the config pinned, as `pinnedDiff` does for `diff`, but without prefixes or
+    /// `--unified`, which would make git print the patch after a numstat.
+    static func reviewPlumbing(_ name: String, _ arguments: [String]) -> [String] {
+        diffPins + [name, "--no-color"] + arguments
+    }
+
+    /// A patch read with its diff options: the arguments and the decoding take the same `DiffOptions`, so a
+    /// patch made with whitespace ignored always carries the mark that stops staging (design 3). #391 gives
+    /// `patchText(_:options:)`; until it lands the decoding is the one without options.
+    struct ReviewPatchRead: Sendable {
+        let arguments: [String]
+        let options: DiffOptions
+
+        init(command: String, arguments: [String], options: DiffOptions) {
+            self.options = options
+            self.arguments = WorkspaceFiles.pinnedDiff(command, arguments, options: options)
+        }
+
+        func text(_ data: Data) -> String { WorkspaceFiles.patchText(data) }
+    }
+
+    private static func text(_ result: Result<Data, Error>?) -> String? {
+        guard case .success(let data)? = result else { return nil }
+        let value = String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+        return value.isEmpty ? nil : value
+    }
+
+    // MARK: Revisions
+
+    /// `HEAD`, or the empty tree when the repository has no commit yet.
+    @available(*, noasync, message: "Blocks its thread: call it inside WorkspaceFiles.blocking")
+    static func reviewHead(at location: WorkspaceFileLocation) throws -> String {
+        if (try? git(location, ["rev-parse", "--verify", "--quiet", "HEAD"], limit: 1_000, optionalLocks: false)) != nil { return "HEAD" }
+        return try emptyObject("tree", at: location)
+    }
+
+    /// The id of the empty tree or blob in this repository's hash format (SHA-1 or SHA-256).
+    @available(*, noasync, message: "Blocks its thread: call it inside WorkspaceFiles.blocking")
+    static func emptyObject(_ type: String, at location: WorkspaceFileLocation) throws -> String {
+        let arguments = type == "tree" ? ["hash-object", "-t", "tree", "/dev/null"] : ["hash-object", "--stdin"]
+        let data = try git(location, arguments, input: type == "tree" ? nil : Data(), limit: 1_000, optionalLocks: false)
+        return String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    /// The branch the Branch scope compares with: the crew's base, `origin/HEAD`, `init.defaultBranch`, `main`
+    /// or `master`, whichever exists first (D6).
+    @available(*, noasync, message: "Blocks its thread: call it inside WorkspaceFiles.blocking")
+    static func reviewBranchBase(crewBase: String?, at location: WorkspaceFileLocation) -> ReviewBranchBase {
+        let reads = try? gitBatch(location, [
+            GitSection(["symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD"], limit: 1_000),
+            GitSection(["config", "--get", "init.defaultBranch"], limit: 1_000),
+        ])
+        let origin = text(reads?[0]), configured = text(reads?[1])
+        let candidates = [crewBase, origin, configured, "main", "master"].compactMap { $0 }.filter { !$0.isEmpty && !$0.hasPrefix("-") }
+        let script = "for c do git rev-parse --verify --quiet \"$c^{commit}\" >/dev/null 2>&1 && printf '%s\\n' \"$c\"; done; exit 0"
+        let verify = GitSection([], limit: 8_000, script: "set -- " + candidates.map(quote).joined(separator: " ") + "\n" + script, usesGit: true)
+        let found = (try? gitBatch(location, [verify]).first?.get()).map { String(decoding: $0, as: UTF8.self) }
+            .map { Set($0.split(separator: "\n").map(String.init)) } ?? []
+        return ReviewBranchBase.resolve(crewBase: crewBase, originHead: origin, defaultBranch: configured, exists: found.contains)
+    }
+
+    /// The commit the Branch scope starts from, or why there is none.
+    @available(*, noasync, message: "Blocks its thread: call it inside WorkspaceFiles.blocking")
+    static func reviewMergeBase(of base: String, at location: WorkspaceFileLocation) throws -> String {
+        guard !base.hasPrefix("-") else { throw WorkspaceFileError.message(ReviewBranchBase.noBase) }
+        let data = try git(location, ["merge-base", base, "HEAD"], limit: 1_000, optionalLocks: false)
+        let id = String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !id.isEmpty else { throw WorkspaceFileError.message("\(base) and HEAD have no common ancestor") }
+        return id
+    }
+
+    // MARK: The list
+
+    private static let chunkBytes = 16_000
+
+    /// Splits `paths` into groups whose quoted size stays below the shell and process argument limits.
+    private static func chunks(_ paths: [String]) -> [[String]] {
+        var groups: [[String]] = [], current: [String] = [], size = 0
+        for path in paths {
+            let bytes = quote(path).utf8.count + 1
+            if size + bytes > chunkBytes, !current.isEmpty { groups.append(current); current = []; size = 0 }
+            current.append(path)
+            size += bytes
+        }
+        if !current.isEmpty { groups.append(current) }
+        return groups
+    }
+
+    /// The files of a scope with their counts, HEAD blobs and working-tree hashes. `revision` is `reviewHead`
+    /// for Staged and All and the merge base for Branch; `head` is `reviewHead` always. Two batches: what
+    /// changed, then what is asked of the changed paths.
+    @available(*, noasync, message: "Blocks its thread: call it inside WorkspaceFiles.blocking")
+    static func reviewListing(scope: ReviewScope, revision: String, head: String, cache: ReviewHashCache,
+                              at location: WorkspaceFileLocation) throws -> ReviewListing {
+        let command = scope.command
+        let numstatArguments = ["--no-ext-diff", "--no-textconv"] + command.arguments + ["--numstat", "-z"]
+            + (scope.needsRevision ? [revision] : []) + ["--"]
+        let rawArguments = ["--no-ext-diff", "--no-textconv", "-M", "--raw", "-z"]
+        let limit = 8_000_000
+        let first = try gitBatch(location, [
+            GitSection(["status", "--porcelain=v2", "-z", "--untracked-files=all"], limit: limit),
+            GitSection(reviewPlumbing(command.name, numstatArguments), limit: limit),
+            GitSection(reviewPlumbing("diff-index", rawArguments + [head, "--"]), limit: limit),
+            GitSection(reviewPlumbing("diff-index", rawArguments + ["--cached", head, "--"]), limit: limit),
+        ])
+        let status = ReviewReadParsing.status(try first[0].get())
+        let numstat = ReviewReadParsing.numstat(try first[1].get())
+        // The HEAD side of a path is the left oid of either read; a failure of one (an unborn HEAD) leaves the other.
+        let raws = ReviewReadParsing.raw((try? first[2].get()) ?? Data()) + ReviewReadParsing.raw((try? first[3].get()) ?? Data())
+        let emptyBlob = try emptyObject("blob", at: location)
+        let untracked = scope.includesUntracked ? status.filter(\.isUntracked).map(\.path) : []
+
+        // What the second batch asks: counts of untracked files, then hashes, then HEAD blobs of paths no raw read named.
+        var sections: [GitSection] = []
+        for group in chunks(untracked.filter { (try? validateRelativePath($0)) != nil }) {
+            sections.append(untrackedNumstatSection(group))
+        }
+        let untrackedSections = sections.count
+        var assembly = ReviewReadParsing.assemble(scope: scope, status: status, numstat: numstat, untrackedCounts: [:],
+                                                  raws: raws, emptyBlob: emptyBlob)
+        let signatures = Dictionary(assembly.entries.map { ($0.path, $0.signature) }, uniquingKeysWith: { first, _ in first })
+        let toHash = cache.missing(signatures)
+        let hashGroups = chunks(toHash)
+        sections += hashGroups.map(hashSection)
+        let headGroups = chunks(assembly.needsHeadBlob)
+        sections += headGroups.map(headBlobSection)
+        let second = sections.isEmpty ? [] : try gitBatch(location, sections)
+
+        var counts: [String: ReviewLineCounts] = [:]
+        for result in second.prefix(untrackedSections) {
+            guard case .success(let data) = result else { continue }
+            for entry in ReviewReadParsing.numstat(data) where entry.path.hasPrefix("./") {
+                if let value = entry.counts { counts[String(entry.path.dropFirst(2))] = value }
+            }
+        }
+        var cache = cache
+        var hashed: [String: String] = [:]
+        for result in second.dropFirst(untrackedSections).prefix(hashGroups.count) {
+            guard case .success(let data) = result else { continue }
+            for line in String(decoding: data, as: UTF8.self).split(separator: "\n") {
+                guard let tab = line.firstIndex(of: "\t") else { continue }
+                hashed[String(line[line.index(after: tab)...])] = String(line[..<tab])
+            }
+        }
+        for (path, hash) in hashed { cache.store(hash, for: path, signature: signatures[path] ?? "") }
+        // A failed lookup leaves these paths without a HEAD blob, so no key: they show as not viewed.
+        var blobs: [String: String] = [:]
+        for (group, result) in zip(headGroups, second.suffix(headGroups.count)) {
+            guard case .success(let data) = result else { continue }
+            let lines = String(decoding: data, as: UTF8.self).split(separator: "\n", omittingEmptySubsequences: false)
+            for (path, line) in zip(group.filter { !$0.contains("\n") }, lines) {
+                let fields = line.split(separator: " ")
+                if fields.last == "missing" { blobs[path] = emptyBlob } else if fields.count == 3 { blobs[path] = String(fields[0]) }
+            }
+        }
+        assembly = ReviewReadParsing.assemble(scope: scope, status: status, numstat: numstat, untrackedCounts: counts,
+                                              raws: raws, emptyBlob: emptyBlob)
+        let entries = assembly.entries.map { entry -> ReviewFileEntry in
+            var entry = entry
+            entry.contentHash = cache.hash(for: entry.path, signature: entry.signature) ?? ""
+            if entry.headBlob.isEmpty { entry.headBlob = blobs[entry.path] ?? "" }
+            return entry
+        }
+        return ReviewListing(entries: entries, cache: cache)
+    }
+
+    /// Numstat of untracked files against /dev/null; each path comes back as `./path`.
+    private static func untrackedNumstatSection(_ paths: [String]) -> GitSection {
+        let command = (["git"] + reviewPlumbing("diff", ["--no-index", "--no-ext-diff", "--no-textconv", "--numstat", "-z"])).map(quote).joined(separator: " ")
+        let script = "set -- " + paths.map { quote("./" + $0) }.joined(separator: " ") + "\n" + """
+            for path do
+                if [ -L "$path" ] || [ -f "$path" ]; then
+                    \(command) -- /dev/null "$path" 2>/dev/null
+                fi
+            done
+            exit 0
+            """
+        return GitSection([], limit: 4_000_000, script: script, usesGit: true)
+    }
+
+    /// `hash<TAB>path` for each path: the hash of the file's bytes with no filter run (one `--stdin-paths`
+    /// process), the hash of the link text for a symlink, `-` for a missing path. A path with a newline gets no
+    /// line. `--stdin-paths` stops at the first path that does not exist, which is why only regular files reach it.
+    static func hashSection(_ paths: [String]) -> GitSection {
+        let script = "set -- " + paths.map(quote).joined(separator: " ") + "\n" + #"""
+            tmp=$(mktemp -d "${TMPDIR:-/tmp}/wooloo-review.XXXXXX") || exit 1
+            trap 'rm -rf "$tmp"' EXIT
+            : > "$tmp/list"
+            for p do
+                case $p in *'
+            '*) continue ;; esac
+                if [ -L "$p" ]; then
+                    h=$(readlink "$p" | git hash-object --stdin) && printf '%s\t%s\n' "$h" "$p"
+                elif [ -f "$p" ]; then
+                    printf '%s\n' "$p" >> "$tmp/list"
+                else
+                    printf '%s\t%s\n' - "$p"
+                fi
+            done
+            if [ -s "$tmp/list" ]; then
+                git hash-object --no-filters --stdin-paths < "$tmp/list" > "$tmp/out" && paste "$tmp/out" "$tmp/list"
+            fi
+            exit 0
+            """#
+        return GitSection([], limit: 4_000_000, script: script, usesGit: true)
+    }
+
+    /// One line per path that has no newline, in order: `<oid> blob <size>` or `HEAD:<path> missing`. Lines are
+    /// newline-separated (`-z` needs git 2.38, which older remotes lack). A failure costs only these paths' keys.
+    static func headBlobSection(_ paths: [String]) -> GitSection {
+        let script = "set -- " + paths.map(quote).joined(separator: " ") + "\n" + #"""
+            for p do
+                case $p in *'
+            '*) continue ;; esac
+                printf 'HEAD:%s\n' "$p"
+            done | git cat-file --batch-check
+            exit 0
+            """#
+        return GitSection([], limit: 4_000_000, script: script, usesGit: true)
+    }
+
+    // MARK: Patches
+
+    /// The patches of `files`, each read on its own so one that is too large or fails does not take the rest.
+    /// A file's patch is read with `options`, and decoded with the same ones (design 3).
+    @available(*, noasync, message: "Blocks its thread: call it inside WorkspaceFiles.blocking")
+    static func reviewPatches(_ files: [ReviewFileEntry], scope: ReviewScope, revision: String, options: DiffOptions,
+                              at location: WorkspaceFileLocation) throws -> [String: Result<String, Error>] {
+        var reads: [ReviewPatchRead?] = []
+        var sections: [GitSection] = []
+        for file in files {
+            guard (try? validateRelativePath(file.path)) != nil else { reads.append(nil); sections.append(GitSection([], limit: 0, script: "exit 1")); continue }
+            if file.isUntracked {
+                // Not in the index: a patch against /dev/null, which reads no index either.
+                reads.append(ReviewPatchRead(command: "diff", arguments: [], options: options))
+                sections.append(untrackedPatchSection(file.path, options: options))
+                continue
+            }
+            let command = scope.command
+            var targets = [":(top,literal)" + file.path]
+            if let original = file.originalPath, (try? validateRelativePath(original)) != nil, scope != .unstaged {
+                targets.insert(":(top,literal)" + original, at: 0)
+            }
+            let read = ReviewPatchRead(command: command.name,
+                                       arguments: command.arguments + ["--no-ext-diff", "--no-textconv"] + ["-p"]
+                                           + (scope.needsRevision ? [revision] : []) + ["--"] + targets,
+                                       options: options)
+            reads.append(read)
+            sections.append(GitSection(read.arguments, limit: maximumDiffBytes))
+        }
+        let results = try gitBatch(location, sections)
+        var patches: [String: Result<String, Error>] = [:]
+        for (index, file) in files.enumerated() {
+            guard let read = reads[index] else { patches[file.path] = .failure(WorkspaceFileError.message("Invalid path outside the selected Space")); continue }
+            patches[file.path] = results[index].map { read.text($0) }
+        }
+        return patches
+    }
+
+    private static func untrackedPatchSection(_ path: String, options: DiffOptions) -> GitSection {
+        let command = (["git"] + pinnedDiff("diff", ["--no-index", "--no-ext-diff", "--no-textconv", "--text", "--", "/dev/null", path], options: options))
+            .map(quote).joined(separator: " ")
+        return GitSection([], limit: maximumDiffBytes, script: "\(command); status=$?; [ \"$status\" -eq 0 ] || [ \"$status\" -eq 1 ]", usesGit: true)
+    }
+
+    // MARK: The SSH poll
+
+    /// A digest of everything a refresh would read: status, HEAD, the scope's patch and the contents of untracked
+    /// files, computed where the repository is, so only a line of text crosses the wire (design 6). It sees an edit
+    /// that keeps the line counts, which status and numstat cannot.
+    @available(*, noasync, message: "Blocks its thread: call it inside WorkspaceFiles.blocking")
+    static func reviewSignature(scope: ReviewScope, revision: String, at location: WorkspaceFileLocation) throws -> String {
+        let command = scope.command
+        let diff = (["git"] + pinnedDiff(command.name, command.arguments + ["--no-ext-diff", "--no-textconv", "-p"]
+                                         + (scope.needsRevision ? [revision] : []) + ["--"])).map(quote).joined(separator: " ")
+        var parts = [
+            "git rev-parse --git-dir >/dev/null || exit 1",
+            "{ git status --porcelain=v2 -z --untracked-files=all",
+            "git rev-parse HEAD 2>/dev/null",
+            diff,
+        ]
+        if scope.includesUntracked {
+            parts.append(#"git ls-files -o --exclude-standard -z | xargs -0 sh -c 'for f; do cksum < "$f"; done' sh"#)
+        }
+        let script = "export GIT_OPTIONAL_LOCKS=0\n" + parts[0] + "\n" + parts[1...].joined(separator: "; ") + "; } 2>/dev/null | cksum"
+        let result = try gitBatch(location, [GitSection([], limit: 1_000, script: script, usesGit: true)])
+        return String(decoding: try result[0].get(), as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+}

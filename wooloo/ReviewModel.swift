@@ -45,8 +45,10 @@ struct ReviewFileEntry: Equatable, Identifiable, Sendable {
         "\(indexStatus)\(worktreeStatus)|\(counts.map { "\($0.additions)/\($0.deletions)" } ?? "?")|\(headBlob)|\(originalPath ?? "")"
     }
 
-    func viewedKey(root: String) -> ReviewViewedKey {
-        ReviewViewedKey(root: root, path: path, headBlob: headBlob, contentHash: contentHash)
+    /// Nil while a part of the key is unknown (a path with a newline, a failed lookup): the file shows as not viewed.
+    func viewedKey(root: String) -> ReviewViewedKey? {
+        guard !headBlob.isEmpty, !contentHash.isEmpty else { return nil }
+        return ReviewViewedKey(root: root, path: path, headBlob: headBlob, contentHash: contentHash)
     }
 }
 
@@ -72,6 +74,9 @@ struct ReviewState: Equatable, Sendable {
     private(set) var files: [ReviewFileEntry] = []
     private(set) var struckOut: Set<String> = []
     private(set) var loads: [String: Load] = [:]
+    /// What a patch showed about a file (an LFS pointer, too large), kept while the file's entry is the same.
+    private var kinds: [String: KnownKind] = [:]
+    private struct KnownKind: Equatable, Sendable { let kind: ReviewFileKind; let token: String }
     var collapsed: Set<String> = []
 
     /// Byte order of the path, which is git's.
@@ -93,7 +98,10 @@ struct ReviewState: Equatable, Sendable {
         let before = Dictionary(files.map { ($0.path, $0) }, uniquingKeysWith: { first, _ in first })
         let now = Dictionary(entries.map { ($0.path, $0) }, uniquingKeysWith: { first, _ in first })
         var merged: [ReviewFileEntry] = []
-        for entry in entries {
+        for var entry in entries {
+            if let known = kinds[entry.path] {
+                if known.token == Self.token(entry) { entry.kind = known.kind } else { kinds[entry.path] = nil }
+            }
             if let old = before[entry.path] {
                 if old.signature != entry.signature || old.contentHash != entry.contentHash || old.kind != entry.kind {
                     loads[entry.path] = nil
@@ -125,6 +133,15 @@ struct ReviewState: Equatable, Sendable {
         return refresh
     }
 
+    private static func token(_ entry: ReviewFileEntry) -> String { entry.signature + "|" + entry.contentHash }
+
+    /// A loaded patch showed that the file is not text to review; the kind stays until the file changes.
+    mutating func markKind(_ kind: ReviewFileKind, of path: String) {
+        guard let index = files.firstIndex(where: { $0.path == path }) else { return }
+        files[index].kind = kind
+        kinds[path] = KnownKind(kind: kind, token: Self.token(files[index]))
+    }
+
     /// The files whose patch to fetch now: shown, not folded, with hunks and not loaded or loading.
     func needingPatch(visible: Set<String>) -> [String] {
         files.filter {
@@ -148,12 +165,11 @@ struct ReviewState: Equatable, Sendable {
         return active.indices.contains(next) ? active[next] : nil
     }
 
-    func viewedKeys(root: String) -> [ReviewViewedKey] { activeFiles.map { $0.viewedKey(root: root) } }
+    func viewedKeys(root: String) -> [ReviewViewedKey] { activeFiles.compactMap { $0.viewedKey(root: root) } }
 
     /// "N of M viewed".
     func viewedSummary(_ store: ReviewViewedStore, root: String) -> (viewed: Int, total: Int) {
-        let keys = viewedKeys(root: root)
-        return (store.viewedCount(in: keys), keys.count)
+        (store.viewedCount(in: viewedKeys(root: root)), activeFiles.count)
     }
 }
 

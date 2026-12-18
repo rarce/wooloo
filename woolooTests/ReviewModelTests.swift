@@ -82,6 +82,17 @@ final class ReviewModelTests: XCTestCase {
         XCTAssertEqual(state.needingPatch(visible: ["c"]), [], "A failed file is retried by a refresh, not in a loop")
     }
 
+    func testWhatAPatchShowedAboutAFileSurvivesARefreshUntilTheFileChanges() {
+        var state = ReviewState()
+        state.apply([file("a")], manual: false)
+        state.markKind(.lfsPointer, of: "a")
+        XCTAssertEqual(state.entry("a")?.kind, .lfsPointer)
+        XCTAssertTrue(state.apply([file("a")], manual: false).isEmpty, "The read says text again; the known kind is kept, nothing is invalidated")
+        XCTAssertEqual(state.entry("a")?.kind, .lfsPointer)
+        state.apply([file("a", content: "other")], manual: false)
+        XCTAssertEqual(state.entry("a")?.kind, .text)
+    }
+
     func testAModeOnlyChangeAndAnEmptyNewFileStayWithZeroCounts() {
         var state = ReviewState()
         state.apply([file("run.sh", add: 0, del: 0), file("empty", add: 0, del: 0)], manual: false)
@@ -103,12 +114,26 @@ final class ReviewModelTests: XCTestCase {
         var state = ReviewState()
         state.apply([file("a"), file("b"), file("c")], manual: false)
         var store = ReviewViewedStore()
-        store.mark(state.entry("a")!.viewedKey(root: "/w"))
-        store.mark(state.entry("b")!.viewedKey(root: "/w"))
+        store.mark(state.entry("a")!.viewedKey(root: "/w")!)
+        store.mark(state.entry("b")!.viewedKey(root: "/w")!)
         state.apply([file("a"), file("c")], manual: false)
         let summary = state.viewedSummary(store, root: "/w")
         XCTAssertEqual(summary.viewed, 1)
         XCTAssertEqual(summary.total, 2)
+    }
+
+    func testAFileWithoutAHeadBlobOrAHashHasNoKeyAndIsNeverViewed() {
+        var entry = file("a")
+        XCTAssertNotNil(entry.viewedKey(root: "/w"))
+        entry.contentHash = ""
+        XCTAssertNil(entry.viewedKey(root: "/w"), "A path with a newline gets no hash")
+        entry = file("a", head: "")
+        XCTAssertNil(entry.viewedKey(root: "/w"), "A failed HEAD lookup gets no blob")
+        var state = ReviewState()
+        state.apply([entry], manual: false)
+        let summary = state.viewedSummary(ReviewViewedStore(), root: "/w")
+        XCTAssertEqual(summary.viewed, 0)
+        XCTAssertEqual(summary.total, 1)
     }
 
     func testBannersForFilesWithoutHunks() {
