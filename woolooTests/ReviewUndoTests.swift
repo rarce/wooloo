@@ -367,7 +367,7 @@ final class ReviewUndoWindowTests: XCTestCase {
         let table = DiffTableView(frame: NSRect(x: 0, y: 0, width: 200, height: 100))
         window.contentView?.addSubview(table)
         table.reviewUndoManager = manager
-        XCTAssertFalse(window.undoManager === manager, "in the window but not focused")
+        // Not read before the review registers: a window that was asked for its undo manager has made its own.
         table.undoIsFocused = true
         XCTAssertTrue(window.undoManager === manager, "focused")
         table.undoIsFocused = false
