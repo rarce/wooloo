@@ -891,7 +891,7 @@ final class WorkspaceDocumentStore: ObservableObject {
     /// what the discard replaced (`replaced`, from the plan read), so a tab that already shows something else is not
     /// overwritten by a stale guess. Tabs are matched by canonical path, whichever root they were opened through.
     func reloadAfterDiscard(_ files: [ReviewChangedFile], in worktree: WorkspaceFileLocation,
-                            resolve: (String) -> String = ReviewTabPaths.localResolver) {
+                            resolve: @escaping (String) -> String = ReviewTabPaths.localResolver) {
         for file in files {
             guard let replaced = file.replaced else { continue }
             for document in documents where document.kind == .file && !document.isUntitled && !document.isDirty && document.version != nil {
