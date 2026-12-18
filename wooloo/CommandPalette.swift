@@ -137,6 +137,26 @@ final class PaletteCommandTarget<Command> {
 
 typealias EditorCommandTarget = PaletteCommandTarget<EditorCommand>
 typealias ExplorerCommandTarget = PaletteCommandTarget<ExplorerFileCommand>
+extension KeyboardShortcut {
+    init(_ key: ReviewKey) {
+        let equivalent: KeyEquivalent
+        switch key.key {
+        case .character(let character): equivalent = KeyEquivalent(character)
+        case .up: equivalent = .upArrow
+        case .down: equivalent = .downArrow
+        case .left: equivalent = .leftArrow
+        case .right: equivalent = .rightArrow
+        case .delete: equivalent = .delete
+        }
+        var modifiers: EventModifiers = []
+        if key.modifiers.contains(.command) { modifiers.insert(.command) }
+        if key.modifiers.contains(.option) { modifiers.insert(.option) }
+        if key.modifiers.contains(.control) { modifiers.insert(.control) }
+        if key.modifiers.contains(.shift) { modifiers.insert(.shift) }
+        self.init(equivalent, modifiers: modifiers)
+    }
+}
+
 /// The review view shown registers itself here, as the editor and the explorer do.
 typealias ReviewCommandTarget = PaletteCommandTarget<ReviewCommand>
 
@@ -314,9 +334,7 @@ struct WoolooCommandItem: Identifiable, Equatable {
     } + ExplorerFileCommand.paletteCommands.map {
         Self($0.paletteAction, "Explorer", $0.paletteTitle, $0.shortcut, requires: .explorer)
     } + ReviewCommand.allCases.map {
-        // No shortcut yet: the keys are chosen with the epic's last issue, after checking the menu, Herdr's
-        // keys, the terminals and the Spanish layout.
-        Self($0.rawValue, "Review", $0.title, nil, requires: $0.requirement == .openReview ? .openReview : .review)
+        Self($0.rawValue, "Review", $0.title, $0.shortcut.map { KeyboardShortcut($0) }, requires: $0.requirement == .openReview ? .openReview : .review)
     }
 
     private static let appCommands: [Self] = [
