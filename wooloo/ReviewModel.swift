@@ -150,6 +150,9 @@ struct ReviewState: Equatable, Sendable {
         }.map(\.path)
     }
 
+    /// Every patch must be read again (the diff options changed).
+    mutating func resetLoads() { loads = [:] }
+
     mutating func begin(_ paths: [String]) { paths.forEach { loads[$0] = .loading } }
 
     mutating func finish(_ path: String, error: String?) {

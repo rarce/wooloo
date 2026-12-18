@@ -33,6 +33,11 @@ struct DiffTableHost: NSViewRepresentable {
     var associations: [SyntaxAssociation] = []
     var onSidesLoaded: (EditorSyntax?) -> Void = { _ in }
     var onSelectionChange: (DiffSelection) -> Void = { _ in }
+    /// The files whose rows are near the viewport, so an owner that loads patches lazily knows which to read.
+    var onVisibleFiles: (Set<DiffFileKey>) -> Void = { _ in }
+    /// The files shown by their header alone, after the reader toggled one, so an owner that renews `identity`
+    /// can pass them back in `inputs`.
+    var onCollapsedFiles: (Set<DiffFileKey>) -> Void = { _ in }
     var pathOverride: String? = nil
     var showsFileStatus = true
     var effects = DiffTableEffects()
@@ -134,12 +139,14 @@ struct DiffTableHost: NSViewRepresentable {
 
         func toggle(_ key: DiffFileKey) {
             if collapsed.contains(key) { collapsed.remove(key) } else { collapsed.insert(key) }
+            host?.onCollapsedFiles(collapsed)
             refresh()
             requestSides()
         }
 
         func visibleFilesChanged(_ keys: Set<DiffFileKey>) {
             visible = keys
+            host?.onVisibleFiles(keys)
             requestSides()
         }
 
