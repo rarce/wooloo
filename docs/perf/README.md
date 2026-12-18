@@ -1270,3 +1270,14 @@ heights) ≤ 30 ms; first paint (`apply` to the first completed draw) ≤ 100 ms
 Mac, not a gate; `--save-baseline` writes `docs/perf/diff-baseline.jsonl`, which is recorded on the maintainer's
 Mac. The heights come from cell arithmetic (`DiffCellRule`), never from measuring text, so a width change
 computes the rows near the viewport at once and the rest off the main thread.
+
+## Review Changes (epic #385, #390)
+
+The review reads through plumbing (`diff-files`/`diff-index`, `cat-file --batch-check`, one `hash-object
+--no-filters --stdin-paths`), so a refresh writes nothing and takes no index lock. A first load is two batches:
+the list (status, the scope's numstat, the HEAD-side blobs) and then what is asked of the changed paths
+(untracked counts, the hashes, the blobs for paths that no raw record named). A local worktree refreshes on file
+events, throttled to 300 ms with a 2 s maximum; an SSH worktree polls one remote `cksum` digest every 2 s (10 s
+after a minute without a change, never while hidden, never while the window is inactive, and not sooner than
+three times the last poll's duration). Numbers on a large worktree are measured on the Mac and recorded here with
+the PR (checks 2, 3 and 6 of the change's list); none were taken on the Linux host.

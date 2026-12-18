@@ -1,30 +1,30 @@
 ## 1. Pure models (Foundation-only, Docker-checked)
 
-- [ ] 1.1 `ReviewWorktrees.swift`: entries from the checkout, `git worktree list`, the crew's worktree paths and the panes' cwds; labels and state; nested worktrees; `ReviewWorktreesTests`
-- [ ] 1.2 `ReviewScope.swift`: the four scopes, the command arguments each reads, `branchBase` order and its reasons (crew base, `origin/HEAD`, `init.defaultBranch`, `main`, `master`, detached HEAD, no remote), the default scope on open; `ReviewScopeTests`
-- [ ] 1.3 `ReviewViewedKeys.swift`: key, the saved set and its pruning; `ReviewViewedKeysTests` (raw-bytes key, survives staging, resets on an edit and on a HEAD move, cache keyed by path and entry)
-- [ ] 1.4 `ReviewUpdates.swift`: `ReviewClock`, `ReviewThrottle` (300 ms, 2 s maximum), `ReviewPoll` (2 s, 10 s after 60 s, not hidden, not inactive, not in flight, `max(interval, 3 × lastDuration)`); `ReviewUpdatesTests` with a fake clock, including the slow-read back-off
-- [ ] 1.5 `ReviewModel.swift`: `ReviewState` (order, load states, what a refresh keeps, struck-out files, counters, the Staged-hunk matching for All); `ReviewModelTests`
-- [ ] 1.6 `WorkspaceEventFilter` extracted from the explorer's `eventsAffectListing` with its tests moved or kept; the explorer calls it, behaviour unchanged
+- [x] 1.1 `ReviewWorktrees.swift`: entries from the checkout, `git worktree list`, the crew's worktree paths and the panes' cwds; labels and state; nested worktrees; `ReviewWorktreesTests`
+- [x] 1.2 `ReviewScope.swift`: the four scopes, the command arguments each reads, `branchBase` order and its reasons (crew base, `origin/HEAD`, `init.defaultBranch`, `main`, `master`, detached HEAD, no remote), the default scope on open; `ReviewScopeTests`
+- [x] 1.3 `ReviewViewedKeys.swift`: key, the saved set and its pruning; `ReviewViewedKeysTests` (raw-bytes key, survives staging, resets on an edit and on a HEAD move, cache keyed by path and entry)
+- [x] 1.4 `ReviewUpdates.swift`: `ReviewClock`, `ReviewThrottle` (300 ms, 2 s maximum), `ReviewPoll` (2 s, 10 s after 60 s, not hidden, not inactive, not in flight, `max(interval, 3 × lastDuration)`); `ReviewUpdatesTests` with a fake clock, including the slow-read back-off
+- [x] 1.5 `ReviewModel.swift`: `ReviewState` (order, load states, what a refresh keeps, struck-out files, counters, the Staged-hunk matching for All); `ReviewModelTests`
+- [x] 1.6 `WorkspaceEventFilter` extracted from the explorer's `eventsAffectListing` with its tests moved or kept; the explorer calls it, behaviour unchanged
 
 ## 2. Reads
 
-- [ ] 2.1 `WorkspaceFiles+Review.swift`: the first-load batch, per-scope numstat, patches for paths with `:(top,literal)` pathspecs, untracked files from `status --untracked-files=all`, HEAD blobs from `diff-index --raw -z HEAD`, the repository's empty tree and blob ids, raw-bytes hashes in one script, the SSH signature with its `cksum` fingerprint; the one `ReviewPatchRead` helper through which every patch read takes its `DiffOptions` for both its arguments and `patchText(_:options:)`; local and SSH through `gitBatch`; every call `optionalLocks: false`
-- [ ] 2.2 `WorkspaceFilesReviewTests` in sandboxes: each scope, rename, untracked, unborn HEAD, detached HEAD, `core.splitIndex`, CRLF and a clean filter for the key, a held `index.lock`, the index bytes and mtime unchanged, a new directory with files, a mode-only change and an empty new file that stay listed, a path with `[`, `*` and `:` read from a subdirectory, the key stable across staging and changed by an edit, every patch reader with `ignoresWhitespace = true` passing `-w` and returning the whitespace mark, none without it, viewed → a→b→c edit → not viewed (SSH fingerprint and local event paths), a viewed path equal to HEAD under `autocrlf` still viewed after `touch`, a Branch path found by `cat-file --batch-check` and a new one getting the empty blob, a git-lfs-like clean filter that records every run and is never run by the key script run alone (against a baseline with the key stubbed), an edit that keeps the line counts that changes the fingerprint (`a`→`b`→`c`), the fake `ssh` command shape and a one-batch poll
+- [x] 2.1 `WorkspaceFiles+Review.swift`: the first-load batch, per-scope numstat, patches for paths with `:(top,literal)` pathspecs, untracked files from `status --untracked-files=all`, HEAD blobs from `diff-index --raw -z HEAD`, the repository's empty tree and blob ids, raw-bytes hashes in one script, the SSH signature with its `cksum` fingerprint; the one `ReviewPatchRead` helper through which every patch read takes its `DiffOptions` for both its arguments and `patchText(_:options:)`; local and SSH through `gitBatch`; every call `optionalLocks: false`
+- [x] 2.2 `WorkspaceFilesReviewTests` in sandboxes: each scope, rename, untracked, unborn HEAD, detached HEAD, `core.splitIndex`, CRLF and a clean filter for the key, a held `index.lock`, the index bytes and mtime unchanged, a new directory with files, a mode-only change and an empty new file that stay listed, a path with `[`, `*` and `:` read from a subdirectory, the key stable across staging and changed by an edit, every patch reader with `ignoresWhitespace = true` passing `-w` and returning the whitespace mark, none without it, viewed → a→b→c edit → not viewed (SSH fingerprint and local event paths), a viewed path equal to HEAD under `autocrlf` still viewed after `touch`, a Branch path found by `cat-file --batch-check` and a new one getting the empty blob, a git-lfs-like clean filter that records every run and is never run by the key script run alone (against a baseline with the key stubbed), an edit that keeps the line counts that changes the fingerprint (`a`→`b`→`c`), the fake `ssh` command shape and a one-batch poll
 
 ## 3. The surface
 
-- [ ] 3.1 `ReviewSurfaceView.swift` and `ReviewFileList.swift`: header (picker, scope control, counter, Commit…), the list (flat or tree), `DiffTableHost` with the review's decorations; registers its `ReviewCommandTarget` and says which commands apply
-- [ ] 3.2 `ReviewLiveUpdates.swift`: watcher or poll driver, timer from `ReviewThrottle`/`ReviewPoll`, visibility and window activity, manual refresh
-- [ ] 3.3 `WorkspaceDocumentStore`, `ContentView`: open or focus a `.review` tab, title, persistence of its location, restore on launch; `ReviewSurfaceTests`
-- [ ] 3.4 `ContentCommands`: `openReviewChanges` and `reviewWorktree` without a registered view, `canOpenReview`; a test performs both with none
-- [ ] 3.5 `DiffFileHeaderView` draws `DiffRowDecorations.banner`; placeholders for binary, LFS, submodule and too large; Open File and Copy Path
-- [ ] 3.6 `EditorLineChanges`: ⌥-click and a menu item open the review at the hunk
-- [ ] 3.7 pbxproj (the files are already in it; add the test files, ids with the `C9` prefix)
+- [x] 3.1 `ReviewSurfaceView.swift` and `ReviewFileList.swift`: header (picker, scope control, counter, Commit…), the list (flat or tree), `DiffTableHost` with the review's decorations; registers its `ReviewCommandTarget` and says which commands apply
+- [x] 3.2 `ReviewLiveUpdates.swift`: watcher or poll driver, timer from `ReviewThrottle`/`ReviewPoll`, visibility and window activity, manual refresh
+- [x] 3.3 `WorkspaceDocumentStore`, `ContentView`: open or focus a `.review` tab, title, persistence of its location, restore on launch; `ReviewSurfaceTests`
+- [x] 3.4 `ContentCommands`: `openReviewChanges` and `reviewWorktree` without a registered view, `canOpenReview`; a test performs both with none
+- [x] 3.5 `DiffFileHeaderView` draws `DiffRowDecorations.banner`; placeholders for binary, LFS, submodule and too large; Open File and Copy Path
+- [x] 3.6 `EditorLineChanges`: ⌥-click and a menu item open the review at the hunk
+- [x] 3.7 pbxproj (the files are already in it; add the test files, ids with the `C9` prefix)
 
 ## 4. Docs
 
-- [ ] 4.1 `CLAUDE.md`: the paragraph under UI (design 12)
+- [x] 4.1 `CLAUDE.md`: the paragraph under UI (design 12)
 - [ ] 4.2 `docs/perf/README.md`: the poll cost on a large worktree, measured on the Mac
 
 ## 5. Archive
