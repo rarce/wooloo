@@ -41,7 +41,8 @@ struct WhitespaceOnlyChanges: Equatable, Sendable {
     init(plain: [String: WorkspaceLineCounts], ignoring: [String: WorkspaceLineCounts]) {
         for (path, counts) in plain {
             let kept = ignoring[path]
-            let hidden = max(0, counts.additions - (kept?.additions ?? 0))
+            // Only a positive difference counts: more additions with `-w` than without hides nothing.
+            let hidden = counts.additions - (kept?.additions ?? 0)
             if hidden > 0 { byPath[path] = hidden }
             if counts.additions + counts.deletions > 0, (kept?.additions ?? 0) + (kept?.deletions ?? 0) == 0 {
                 onlyWhitespacePaths.insert(path)
