@@ -583,6 +583,12 @@ final class WorkspaceSessionWindowDelegate: NSObject, NSWindowDelegate {
 
     override func forwardingTarget(for selector: Selector!) -> Any? { forwarding.delegate }
 
+    /// ⌘Z when the keyboard is not in the review's table but a review is showing: its own undo manager.
+    /// Otherwise the window's original delegate answers, or nil for the window's default.
+    func windowWillReturnUndoManager(_ window: NSWindow) -> UndoManager? {
+        ReviewUndoFocus.manager(for: window) ?? original?.windowWillReturnUndoManager?(window)
+    }
+
     func windowShouldClose(_ sender: NSWindow) -> Bool {
         guard !isFlushing, original?.windowShouldClose?(sender) != false else { return false }
         isFlushing = true

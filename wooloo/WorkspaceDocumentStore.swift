@@ -882,6 +882,28 @@ final class WorkspaceDocumentStore: ObservableObject {
         documents[index].overwriteVersion = nil
     }
 
+    /// The tabs with unsaved changes, as machine and absolute path: what the review compares with its files.
+    var unsavedFiles: [(machine: String?, absolute: String)] {
+        documents.filter { $0.kind == .file && $0.isDirty }.map { ($0.location.machine?.id, $0.location.absolutePath($0.path)) }
+    }
+
+    /// After a review's discard wrote files: a clean tab of one reloads at once, but only if its saved text is exactly
+    /// what the discard replaced (`replaced`, from the plan read), so a tab that already shows something else is not
+    /// overwritten by a stale guess. Tabs are matched by canonical path, whichever root they were opened through.
+    func reloadAfterDiscard(_ files: [ReviewChangedFile], in worktree: WorkspaceFileLocation,
+                            resolve: (String) -> String = ReviewTabPaths.localResolver) {
+        for file in files {
+            guard let replaced = file.replaced else { continue }
+            for document in documents where document.kind == .file && !document.isUntitled && !document.isDirty && document.version != nil {
+                let resolver: (String) -> String = document.location.isLocal ? resolve : ReviewTabPaths.standardized
+                guard ReviewTabPaths.isSameFile(tab: (document.location.machine?.id, document.location.absolutePath(document.path)),
+                                                root: worktree.root, machine: worktree.machine?.id, path: file.path, resolve: resolver),
+                      Data(document.savedText.utf8) == replaced else { continue }
+                _ = load(document.id)
+            }
+        }
+    }
+
     /// Reads the file again, discarding unsaved edits. Also Try Again after a failed read.
     func revert(_ id: String) {
         guard let index = documents.firstIndex(where: { $0.id == id }) else { return }

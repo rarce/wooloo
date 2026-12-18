@@ -271,3 +271,51 @@ extension ReviewUndoTests {
         XCTAssertEqual(small.fittingTheCap(), small)
     }
 }
+
+#if canImport(AppKit)
+@MainActor
+final class ReviewUndoManagerTests: XCTestCase {
+    func testTheManagerIsOffWhileBlockedAndRunsAStepOnlyWhenNothingElseDoes() async throws {
+        let manager = ReviewUndoManager()
+        manager.record(ReviewUndoEntry(name: "Stage File", changes: []))
+        var blocked = false
+        var ran = 0
+        manager.isBlocked = { blocked }
+        manager.perform = { entry, _ in ran += 1; return entry }
+        XCTAssertTrue(manager.canUndo)
+        blocked = true
+        XCTAssertFalse(manager.canUndo); XCTAssertFalse(manager.canRedo)
+        manager.undo()
+        try await Task.sleep(for: .milliseconds(50))
+        XCTAssertEqual(ran, 0)
+        XCTAssertEqual(manager.stacks.undoName, "Stage File", "a refused start keeps the entry")
+        blocked = false
+        var started = 0, finished = 0
+        manager.onStepStarted = { started += 1 }
+        manager.onStepFinished = { finished += 1 }
+        manager.undo()
+        XCTAssertEqual(started, 1, "the step marks the owner busy before it runs")
+        try await Task.sleep(for: .milliseconds(50))
+        XCTAssertEqual(ran, 1); XCTAssertEqual(finished, 1)
+        XCTAssertEqual(manager.stacks.redoName, "Stage File")
+    }
+}
+#endif
+
+extension ReviewUndoTests {
+    func testThePartialMessageCountsFilesNotChanges() async throws {
+        let io = FakeIO()
+        io.index["a"] = GitIndexEntry(mode: "100644", blob: "a2"); io.index["b"] = GitIndexEntry(mode: "100644", blob: "b2")
+        io.files["gone"] = FakeIO.file("x")
+        let item = WorkspaceTrashedItem(path: "gone", trashPath: "/Trash/gone")
+        io.trashed[item.trashPath] = item
+        let entry = ReviewUndoEntry(name: "Discard 3 Files", changes: [
+            .index([ReviewIndexChange(path: "a", before: GitIndexEntry(mode: "100644", blob: "a1"), after: GitIndexEntry(mode: "100644", blob: "a2")),
+                    ReviewIndexChange(path: "b", before: GitIndexEntry(mode: "100644", blob: "b1"), after: GitIndexEntry(mode: "100644", blob: "b2"))]),
+            .trashed(path: "gone", item: item, rawHash: "raw", entry: nil)])
+        XCTAssertEqual(entry.pathCount, 3)
+        do { _ = try await entry.apply(undoing: true, io: io); XCTFail("stops at the third") } catch let partial as ReviewUndoPartial {
+            XCTAssertEqual(partial.errorDescription, "Undone in 2 of 3 files: Not undone: gone exists again")
+        }
+    }
+}

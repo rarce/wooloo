@@ -117,8 +117,26 @@ final class DiffTableView: NSScrollView, NSTableViewDataSource, NSTableViewDeleg
     var actions: any DiffActions = NoDiffActions()
     var onAction: (DiffAction, DiffTarget) -> Void = { _, _ in }
     /// The undo manager the Edit menu reaches while the table has focus (the review's own).
-    var reviewUndoManager: UndoManager?
+    var reviewUndoManager: UndoManager? {
+        didSet { if reviewUndoManager !== oldValue { registerUndoManager(old: oldValue) } }
+    }
+    private weak var registeredWindow: NSWindow?
     var effects = DiffTableEffects()
+
+    /// Tells the window which undo manager to answer with when no responder has one (see `ReviewUndoFocus`).
+    private func registerUndoManager(old: UndoManager? = nil) {
+        if let old, let registeredWindow { ReviewUndoFocus.unregister(old, in: registeredWindow) }
+        registeredWindow = nil
+        guard let manager = reviewUndoManager, let window else { return }
+        ReviewUndoFocus.register(manager, in: window)
+        registeredWindow = window
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        if let manager = reviewUndoManager, let old = registeredWindow, old !== window { ReviewUndoFocus.unregister(manager, in: old) }
+        registerUndoManager()
+    }
 
     func focusTable() { window?.makeFirstResponder(table) }
     /// Runs a pass over all the rows' heights off the main thread. Tests replace it to hold a pass back.
@@ -670,6 +688,27 @@ final class DiffTableView: NSScrollView, NSTableViewDataSource, NSTableViewDeleg
         }
     }
 
+    /// "hunk 2 of 5 in a.txt": what a button's VoiceOver label ends with.
+    private func hunkSubject(_ id: DiffHunkID) -> String {
+        guard let file = content?.diff.files.first(where: { $0.key == id.file }),
+              let index = file.hunks.firstIndex(where: { $0.id == id }) else { return "hunk" }
+        return "hunk \(index + 1) of \(file.hunks.count) in \(file.path)"
+    }
+
+    /// The actions on the selected lines, for assistive technology (the table's custom actions).
+    fileprivate func selectionAccessibilityActions() -> [NSAccessibilityCustomAction] {
+        let target = DiffTarget.lines(selection.selectedLines(in: lineIndex))
+        return [DiffAction.stage, .unstage, .discard].compactMap { action in
+            guard actions.availability(of: action, for: target).isAvailable else { return nil }
+            let lines = selection.selectedLines(in: lineIndex).count
+            let name = "\(DiffActionBar.title(action)) \(lines == 1 ? "line" : "\(lines) lines")"
+            return NSAccessibilityCustomAction(name: name) { [weak self] in
+                self?.onAction(action, target)
+                return true
+            }
+        }
+    }
+
     @objc private func runMenuAction(_ sender: NSMenuItem) {
         guard let action = DiffAction(rawValue: sender.representedObject as? String ?? "") else { return }
         onAction(action, .lines(selection.selectedLines(in: lineIndex)))
@@ -803,7 +842,7 @@ final class DiffTableView: NSScrollView, NSTableViewDataSource, NSTableViewDeleg
             view.configure(title: title, font: fonts.regular, palette: palette, staged: staged)
             if let hunk = item.id.hunk {
                 let target = DiffTarget.hunk(hunk)
-                view.configureActions(actionItems(for: target, subject: "hunk \(title)"), font: NSFont.systemFont(ofSize: content.typography.secondary),
+                view.configureActions(actionItems(for: target, subject: hunkSubject(hunk)), font: NSFont.systemFont(ofSize: content.typography.secondary),
                                       palette: palette) { [weak self] action in self?.onAction(action, target) }
             } else {
                 view.configureActions([], font: fonts.regular, palette: palette) { _ in }
@@ -873,6 +912,8 @@ final class DiffNSTable: NSTableView {
         default: true
         }
     }
+
+    override func accessibilityCustomActions() -> [NSAccessibilityCustomAction]? { owner?.selectionAccessibilityActions() }
 
     // The selected rows follow the line selection and can be set by assistive technology. These two
     // overrides are the part to check first if the accessibility types differ on a newer SDK.

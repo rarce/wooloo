@@ -70,6 +70,9 @@ struct ReviewUndoEntry: Equatable, Sendable {
         return copy
     }
 
+    /// How many files the entry covers (an index change counts all its paths).
+    var pathCount: Int { changes.reduce(0) { $0 + $1.pathCount } }
+
     /// The bytes this entry holds in memory: both strings of every work-tree change.
     var keptBytes: Int {
         changes.reduce(0) { total, change in
@@ -117,11 +120,17 @@ struct ReviewUndoPartial: Error, LocalizedError {
     var errorDescription: String? {
         let why = (reason as? LocalizedError)?.errorDescription ?? reason.localizedDescription
         let detail = reason as? GitStagingError == .changed ? "\(failedPath) changed" : why
-        return "\(undoing ? "Undone" : "Redone") in \(applied.changes.count) of \(total) files: \(detail)"
+        return "\(undoing ? "Undone" : "Redone") in \(applied.pathCount) of \(total) files: \(detail)"
     }
 }
 
 extension ReviewUndoChange {
+    /// How many files the change covers: an index change covers all its paths.
+    var pathCount: Int {
+        if case .index(let paths) = self { return paths.count }
+        return 1
+    }
+
     /// The path an error about this change names.
     var firstPath: String {
         switch self {
@@ -159,7 +168,7 @@ extension ReviewUndoEntry {
                 // Stopped partway: what was applied stays applied, and its inverse is returned to the caller so the
                 // stacks stay consistent and those files can still be redone. The rest is dropped.
                 if next.isEmpty { throw error }
-                throw ReviewUndoPartial(applied: ReviewUndoEntry(name: name, changes: next), total: changes.count,
+                throw ReviewUndoPartial(applied: ReviewUndoEntry(name: name, changes: next), total: pathCount,
                                         failedPath: change.firstPath, reason: error, undoing: undoing)
             }
         }
@@ -262,6 +271,10 @@ final class ReviewUndoManager: UndoManager {
     var onMessage: (String) -> Void = { _ in }
     /// Called when a step ended, whether it was applied or refused, so the owner can refresh what it shows.
     var onStepFinished: () -> Void = {}
+    /// Called right after a step began, so the owner can show it as busy (the same state as a running action).
+    var onStepStarted: () -> Void = {}
+    /// True while something else runs: no step starts, and the menu items are off.
+    var isBlocked: () -> Bool = { false }
 
     override init() {
         super.init()
@@ -270,8 +283,8 @@ final class ReviewUndoManager: UndoManager {
 
     func record(_ entry: ReviewUndoEntry) { stacks.record(entry) }
 
-    override var canUndo: Bool { !isWorking && stacks.undoName != nil }
-    override var canRedo: Bool { !isWorking && stacks.redoName != nil }
+    override var canUndo: Bool { !isWorking && !isBlocked() && stacks.undoName != nil }
+    override var canRedo: Bool { !isWorking && !isBlocked() && stacks.redoName != nil }
     override var undoMenuItemTitle: String { stacks.undoName.map { "Undo " + $0 } ?? "Undo" }
     override var redoMenuItemTitle: String { stacks.redoName.map { "Redo " + $0 } ?? "Redo" }
     override func removeAllActions() { stacks.removeAll() }
@@ -280,8 +293,9 @@ final class ReviewUndoManager: UndoManager {
     override func redo() { step(undoing: false) }
 
     private func step(undoing: Bool) {
-        guard !isWorking, let entry = undoing ? stacks.popUndo() : stacks.popRedo() else { return }
+        guard !isWorking, !isBlocked(), let entry = undoing ? stacks.popUndo() : stacks.popRedo() else { return }
         isWorking = true
+        onStepStarted()
         Task { @MainActor in
             do {
                 let inverse = try await perform(entry, undoing)

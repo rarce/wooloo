@@ -27,8 +27,10 @@ extension ReviewSession {
                 || (entry.indexStatus == "A" && entry.worktreeStatus == "A") || (entry.indexStatus == "D" && entry.worktreeStatus == "D")
             table[file.key] = ReviewActionFile(
                 path: file.path, kind: entry.kind, isUntracked: entry.isUntracked, isUnmerged: unmerged, hasHunks: !file.hunks.isEmpty,
+                // `patchWasCut` is false on purpose: a patch over the read limit is `.tooLarge` and never partly
+                // loaded, so a patch on screen is whole. The core refuses a cut one anyway.
                 isLossless: file.isLossless, patchWasCut: false, hasUnsavedTab: unsavedPaths.contains(file.path),
-                isStale: state.struckOut.contains(file.path),
+                isStale: state.struckOut.contains(file.path) || isStale(file.path),
                 isIntentToAdd: !entry.isUntracked && entry.indexStatus == " " && entry.worktreeStatus == "A")
         }
         var context = ReviewActionContext(scope: scope) { table[$0] }
@@ -68,10 +70,7 @@ extension ReviewSession {
     /// "Stage all viewed": the viewed files of the Unstaged list, one at a time, stopping at the first refusal.
     func stageAllViewed() {
         guard !isActing, scope == .unstaged else { return }
-        let files = state.activeFiles.filter { entry in
-            guard let key = diff.files.first(where: { $0.path == entry.path })?.key else { return false }
-            return isViewed(entry.path) && actions.availability(of: .stage, for: .file(key)).isAvailable
-        }
+        let files = viewedFilesToStage
         guard !files.isEmpty else { actionMessage = "No viewed files to stage"; return }
         let requests = files.map { ReviewActionFileRequest(path: $0.path, originalPath: $0.originalPath, isUntracked: $0.isUntracked, selection: nil) }
         actionMessage = nil
@@ -79,11 +78,19 @@ extension ReviewSession {
         Task { await run(.stage, name: "Stage All Viewed", requests: requests, total: requests.count) }
     }
 
-    /// Whether a "Stage all viewed" would have a file to stage.
-    var canStageAllViewed: Bool {
-        guard scope == .unstaged, !isActing else { return false }
-        return state.activeFiles.contains { isViewed($0.path) }
+    /// The viewed files of the Unstaged list whose whole-file stage is available now: what "Stage all viewed" stages.
+    var viewedFilesToStage: [ReviewFileEntry] {
+        guard scope == .unstaged else { return [] }
+        let actions = actions
+        let keys = Dictionary(diff.files.map { ($0.path, $0.key) }, uniquingKeysWith: { first, _ in first })
+        return state.activeFiles.filter { entry in
+            guard let key = keys[entry.path] else { return false }
+            return isViewed(entry.path) && actions.availability(of: .stage, for: .file(key)).isAvailable
+        }
     }
+
+    /// Whether "Stage all viewed" has a file to stage: the same filter as the command itself.
+    var canStageAllViewed: Bool { !isActing && !viewedFilesToStage.isEmpty }
 
     private func run(_ action: DiffAction, name: String, requests: [ReviewActionFileRequest], total: Int) async {
         let location = location
@@ -128,13 +135,16 @@ extension ReviewSession {
             let reason = Self.describe(failure.error, path: failure.path)
             message = total > 1 ? "\(action == .stage ? "Staged" : action == .unstage ? "Unstaged" : "Discarded") \(outcome.done.count) of \(total): \(reason)" : reason
         }
-        finish(message: message, touched: outcome.done)
+        // Only a discard changes files on disk; the tab reload compares with what it replaced.
+        var replaced: [String: Data] = [:]
+        if action == .discard { for path in outcome.done { replaced[path] = plans[path]?.bytes } }
+        finish(message: message, touched: outcome.done, replaced: replaced)
     }
 
-    private func finish(message: String?, touched: [String] = []) {
+    private func finish(message: String?, touched: [String] = [], replaced: [String: Data] = [:]) {
         isActing = false
         if let message { actionMessage = message }
-        if !touched.isEmpty { didChangeFiles(touched) }
+        if !touched.isEmpty { didChangeFiles(touched.map { ReviewChangedFile(path: $0, replaced: replaced[$0]) }) }
         refresh(manual: false, paths: touched.isEmpty ? nil : touched)
         controller.focus()
     }
@@ -184,13 +194,34 @@ extension ReviewSession {
     func configureUndo() {
         let io = ReviewRepositoryIO(location: location)
         undoManager.perform = { entry, undoing in try await entry.apply(undoing: undoing, io: io) }
+        // One busy state for actions and undo steps: neither starts while the other runs (design 1).
+        undoManager.isBlocked = { [weak self] in self?.isActing ?? false }
+        undoManager.onStepStarted = { [weak self] in self?.isActing = true }
         undoManager.onMessage = { [weak self] message in self?.actionMessage = message }
         undoManager.onStepFinished = { [weak self] in
             guard let self else { return }
-            self.actionsChanged()
+            self.isActing = false
             self.refresh(manual: false)
         }
     }
+}
+
+/// The review's undo manager for a window, for ⌘Z when the keyboard is not in the table (a click on a SwiftUI
+/// header button, say): the window delegate answers `windowWillReturnUndoManager` with it. A table registers when it
+/// is in a window and leaves when it goes, so only a visible review answers, and any responder that has an undo
+/// manager of its own (an editor) is asked first by the responder chain.
+@MainActor
+enum ReviewUndoFocus {
+    private final class Entry { weak var manager: UndoManager?; init(_ manager: UndoManager) { self.manager = manager } }
+    private static var entries: [ObjectIdentifier: Entry] = [:]
+
+    static func register(_ manager: UndoManager, in window: NSWindow) { entries[ObjectIdentifier(window)] = Entry(manager) }
+
+    static func unregister(_ manager: UndoManager, in window: NSWindow) {
+        if entries[ObjectIdentifier(window)]?.manager === manager { entries[ObjectIdentifier(window)] = nil }
+    }
+
+    static func manager(for window: NSWindow) -> UndoManager? { entries[ObjectIdentifier(window)]?.manager }
 }
 
 struct ReviewActionsKey: Equatable {

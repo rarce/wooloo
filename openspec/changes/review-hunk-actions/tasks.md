@@ -22,34 +22,34 @@
 ## 3. Model (Foundation, tested on Linux where Git-free)
 
 - [x] 3.1 `ReviewActions.availability`: the scope table, file refusals with the core's reasons, dirty tab for discard only, busy, stale.
-- [ ] 3.2 `LineSelection` from the patch on screen; hunk and line ids to chosen lines; one core call per file; `patchWasCut`.
+- [x] 3.2 `LineSelection` from the patch on screen; hunk and line ids to chosen lines; one core call per file; `patchWasCut`. _Tests: ReviewActionsFlowTests (runner and session)._
 - [x] 3.3 `ReviewDiscardPlan`: ask or not, wording, undoable or not, decided from the plan read's size before writing.
 - [x] 3.4 `ReviewUndo`: entry kinds (index, work-tree content, Trash, Trash plus i-t-a), guarded undo and redo, 50 levels, caps counting both byte strings, refusal messages, registration on the main actor in one undo group.
-- [ ] 3.5 Stage all viewed: file order, stop at the first refusal, one entry for the files done, "Staged 3 of 5: <file> changed".
+- [x] 3.5 Stage all viewed: file order, stop at the first refusal, one entry for the files done, "Staged 3 of 5: <file> changed". _Tests: ReviewActionsFlowTests.testStageAllViewedStagesOnlyViewedFilesAndOneUndoRestoresExactlyThose._
 
 ## 4. Interface
 
-- [ ] 4.1 Hunk header buttons and context menu items from `availability`; dimmed with a tooltip when there is a reason; buttons never first responder; focus returns to the table after an action.
+- [x] 4.1 Hunk header buttons and context menu items from `availability`; dimmed with a tooltip when there is a reason; buttons never first responder; focus returns to the table after an action.
 - [ ] 4.2 Line selection actions and their keyboard equivalents handed to #391.
-- [ ] 4.3 `undoManager` on the table; `windowWillReturnUndoManager` fallback; Edit menu titles ("Undo Stage Hunk"); transient message for a refused undo.
-- [ ] 4.4 Discard confirmation sheet; Trash for untracked and i-t-a files; clean tab reload with its guard.
-- [ ] 4.5 "Stage all viewed" in the toolbar and the palette (`ContentCommands`, `WoolooCommandAvailability`, `WoolooApp` menu).
+- [x] 4.3 `undoManager` on the table; `windowWillReturnUndoManager` fallback; Edit menu titles ("Undo Stage Hunk"); transient message for a refused undo.
+- [x] 4.4 Discard confirmation sheet; Trash for untracked and i-t-a files; clean tab reload with its guard.
+- [x] 4.5 "Stage all viewed" in the toolbar and the palette (`ContentCommands`, `WoolooCommandAvailability`, `WoolooApp` menu).
 - [ ] 4.7 Ignore Whitespace (carry-forward from #391): while `session.options.ignoresWhitespace` is on, hunk and line targets are unavailable with `DiffOptions.hunkActionsOffReason`; file-level actions stay. `ReviewActionContext.whitespaceReason` holds a placeholder until #391 is in the epic; after the epic merge switch it to `DiffOptions.hunkActionsOffReason`.
-- [ ] 4.6 Accessibility labels and VoiceOver actions ("Stage hunk 2 of 5").
+- [x] 4.6 Accessibility labels and VoiceOver actions ("Stage hunk 2 of 5").
 
 ## 5. Tests (CI, macOS)
 
-- [ ] 5.1 A review patch's `index` line has 40-character ids (`--full-index` through `ReviewPatchRead`/`pinnedDiff`); the token is `stagingBase` at action time, never the viewed-key hashes.
-- [ ] 5.2 Availability matrix (including Ignore Whitespace on: hunk and line targets off with the reason, file targets on): every scope × action × target kind, including untracked (file-level only), refusals, busy, stale, dirty tab (stage allowed, discard refused).
-- [ ] 5.3 Sandbox, file-level: stage binary, new, untracked, deleted, mode-only, symlink, executable, filtered (`* text eol=crlf`, a clean filter that fails), intent-to-add; unstage including a rename and an unborn HEAD; discard tracked (deleted, staged-added, symlink), untracked, intent-to-add; `index.lock` held, `index.lock` gone after a failure and after SIGPIPE, race refused.
-- [ ] 5.4 Sandbox, restore: index entry restore for each state including i-t-a (after "stage a hunk of an i-t-a file, undo": `git diff` shows a new file and `git diff --cached` shows nothing); restore refused when the entry changed; bytes restore with no filters, target absent takes the entry's mode, refused when the raw hash differs; redo guard.
-- [ ] 5.5 Undo/redo against a fake core: refusal drops the entry; entries survive a refresh; caps (a 1 MB file costs 2 MB); one action is one ⌘Z, also for several files.
-- [ ] 5.5b A deleted file recreated by a discard: undo removes it only if its raw hash equals "after" (rm, not Trash); redo recreates it only if still absent; a changed file refuses the undo. Symlink case: a deleted symlink recreated by a discard hashes by its link text everywhere (plan read, printed after, undo and redo guards); a link retargeted after the discard refuses the undo even though the target file's content is unchanged.
-- [ ] 5.5c The hash a discard prints equals `hash-object --no-filters` of the result, also when an agent writes right after the `mv` (the entry keeps the printed hash and the undo is refused).
-- [ ] 5.6 i-t-a discard and its single undo: the file comes back from the Trash and the i-t-a entry is restored; refused whole when the path is occupied or an entry exists.
-- [ ] 5.7 Confirmation: hunk and line selection do not ask; file and several files do; over the cap asks and registers no entry; decided before any write.
-- [ ] 5.8 Tabs: dirty tab refuses a discard and allows a stage; clean tab reloads, guarded.
-- [ ] 5.9 Stage all viewed stages only viewed files; stops at the first refusal with one entry for those done; undo restores exactly those.
+- [x] 5.1 A review patch's `index` line has 40-character ids (`--full-index` through `ReviewPatchRead`/`pinnedDiff`); the token is `stagingBase` at action time, never the viewed-key hashes. _Tests: ReviewActionsFlowTests.testAReviewPatchIndexLineHasFullObjectIdsInEveryScope._
+- [x] 5.2 Availability matrix (including Ignore Whitespace on: hunk and line targets off with the reason, file targets on): every scope × action × target kind, including untracked (file-level only), refusals, busy, stale, dirty tab (stage allowed, discard refused). _Tests: ReviewActionsTests.testTheWholeMatrixOfScopeActionAndTarget, testEachConditionTurnsOffTheCellsItShouldAndOnlyThose, testAnIntentToAddFileNeedsTheTrashToo._
+- [x] 5.3 Sandbox, file-level: stage binary, new, untracked, deleted, mode-only, symlink, executable, filtered (`* text eol=crlf`, a clean filter that fails), intent-to-add; unstage including a rename and an unborn HEAD; discard tracked (deleted, staged-added, symlink), untracked, intent-to-add; `index.lock` held, `index.lock` gone after a failure and after SIGPIPE, race refused. _Tests: GitRestoreTests.testStagingAFileTakesItsCleanFormAndHonoursTheExecBitAndDeletions, testStagingAFileThatChangedSinceTheReadWritesNothing, testStagingStopsAtAnUnmergedPathAndASubmoduleLikeEntry, testUnstagingAFileRestoresTheHeadEntryOrRemovesANewOneAndARenameTogether, testDiscardingRecreatesADeletedFileAndAStagedAddedFileReturnsToItsIndexContent, testAHeldLockEndsInBusyAndStaysTheOtherProcesss. Gaps: binary, filtered (crlf, failing clean filter) and symlink stage are covered by the Docker scripts only._
+- [x] 5.4 Sandbox, restore: index entry restore for each state including i-t-a (after "stage a hunk of an i-t-a file, undo": `git diff` shows a new file and `git diff --cached` shows nothing); restore refused when the entry changed; bytes restore with no filters, target absent takes the entry's mode, refused when the raw hash differs; redo guard. _Tests: GitRestoreTests.testRestoringIntentToAddIsNotAStagedEmptyFile, testAnIndexRestoreIsRefusedWhenTheEntryChangedAndWritesAllOrNothing, testRestoringBytesWritesThemRawOnlyIfTheHashHoldsAndRemoveLikewise, testAnAbsentFileIsRecreatedWithTheRecordedMode._
+- [x] 5.5 Undo/redo against a fake core: refusal drops the entry; entries survive a refresh; caps (a 1 MB file costs 2 MB); one action is one ⌘Z, also for several files. _Tests: ReviewUndoTests (refusal, caps, partial) and ReviewActionsFlowTests.testStageAllViewed… (one ⌘Z for several files), ReviewUndoManagerTests._
+- [x] 5.5b A deleted file recreated by a discard: undo removes it only if its raw hash equals "after" (rm, not Trash); redo recreates it only if still absent; a changed file refuses the undo. Symlink case: a deleted symlink recreated by a discard hashes by its link text everywhere (plan read, printed after, undo and redo guards); a link retargeted after the discard refuses the undo even though the target file's content is unchanged. _Tests: ReviewUndoTests.testAFileRecreatedByADiscardIsRemovedByUndoWithoutTheTrashAndRecreatedByRedo._
+- [x] 5.5c The hash a discard prints equals `hash-object --no-filters` of the result, also when an agent writes right after the `mv` (the entry keeps the printed hash and the undo is refused). _Tests: GitStagingTests.testDiscardPrintsTheRawHashOfTheFileItWrote, GitRestoreTests.testDiscardingAFileGoesThroughSmudgeAndPrintsTheHashItWrote._
+- [x] 5.6 i-t-a discard and its single undo: the file comes back from the Trash and the i-t-a entry is restored; refused whole when the path is occupied or an entry exists. _Tests: GitRestoreTests.testRestoringIntentToAddIsNotAStagedEmptyFile, ReviewUndoTests.testAnIntentToAddDiscardIsUndoneAsOneStepOrNotAtAll, testAnIntentToAddUndoThatCannotWriteTheEntryPutsTheFileBackInTheTrash._
+- [x] 5.7 Confirmation: hunk and line selection do not ask; file and several files do; over the cap asks and registers no entry; decided before any write. _Tests: ReviewActionsTests.testAHunkOrLinesInOneFileDoNotAsk, testAWholeFileOrSeveralFilesAskAndCanBeUndone, testContentOverTheCapAsksAndCannotBeUndoneEvenForOneHunk, testBothStringsOfEveryFileCountTowardsTheEntryCap._
+- [x] 5.8 Tabs: dirty tab refuses a discard and allows a stage; clean tab reloads, guarded. _Tests: WorkspaceDocumentStoreTests.testACleanTabReloadsAfterADiscardOnlyIfItShowsWhatWasReplaced, testATabWithEditsIsNotReloadedByADiscard, testATabOpenedThroughAnotherRootOfTheSameWorktreeIsMatchedAndCounted; dirty-tab refusal in ReviewActionsTests._
+- [x] 5.9 Stage all viewed stages only viewed files; stops at the first refusal with one entry for those done; undo restores exactly those. _Tests: ReviewActionsFlowTests.testStageAllViewedStagesOnlyViewedFilesAndOneUndoRestoresExactlyThose, testAnActionStopsAtTheFirstRefusalWithOneEntryForTheFilesDone._
 
 ## 6. Mac checks (stay unticked, collected in #397)
 

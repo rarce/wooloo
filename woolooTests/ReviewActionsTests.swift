@@ -61,6 +61,50 @@ final class ReviewActionsTests: XCTestCase {
         XCTAssertEqual(actions(.unstaged).availability(of: .markViewed, for: .file(key("a.txt"))), .unavailable(reason: nil))
     }
 
+    // MARK: The matrix (5.2)
+
+    /// Every scope x action x target kind on a plain file, then each condition that turns a cell off.
+    func testTheWholeMatrixOfScopeActionAndTarget() {
+        let targets: [(String, DiffTarget)] = [("file", .file(key("a.txt"))), ("hunk", .hunk(hunkID("a.txt"))), ("lines", .lines([line()]))]
+        let on: [ReviewScope: Set<DiffAction>] = [.unstaged: [.stage, .discard], .staged: [.unstage], .all: [], .branch: []]
+        for scope in ReviewScope.allCases {
+            let actions = actions(scope)
+            for action in [DiffAction.stage, .unstage, .discard] {
+                for (name, target) in targets {
+                    XCTAssertEqual(actions.availability(of: action, for: target).isAvailable, on[scope]?.contains(action) == true,
+                                   "\(scope) \(action) \(name)")
+                }
+            }
+        }
+    }
+
+    func testEachConditionTurnsOffTheCellsItShouldAndOnlyThose() {
+        let kinds: [(String, (inout ReviewActionFile) -> Void, Set<String>)] = [
+            ("stale", { $0.isStale = true }, ["file", "hunk", "lines"]),
+            ("dirty tab", { $0.hasUnsavedTab = true }, ["discard"]),
+            ("untracked", { $0.isUntracked = true }, ["hunk", "lines"]),
+            ("binary", { $0.kind = .binary }, ["hunk", "lines"]),
+        ]
+        for (name, edit, off) in kinds {
+            let actions = actions(.unstaged, files: [file(edit: edit)])
+            for (targetName, target) in [("file", DiffTarget.file(key("a.txt"))), ("hunk", .hunk(hunkID("a.txt"))), ("lines", .lines([line()]))] {
+                let stage = actions.availability(of: .stage, for: target).isAvailable
+                let discard = actions.availability(of: .discard, for: target).isAvailable
+                if name == "dirty tab" {
+                    XCTAssertTrue(stage, "stage is not affected by a dirty tab: \(targetName)")
+                    XCTAssertFalse(discard, "discard is refused: \(targetName)")
+                } else {
+                    XCTAssertEqual(stage, !off.contains(targetName), "\(name) stage \(targetName)")
+                    XCTAssertEqual(discard, !off.contains(targetName), "\(name) discard \(targetName)")
+                }
+            }
+        }
+        let busy = actions(.unstaged) { $0.isBusy = true }
+        for action in [DiffAction.stage, .discard] { XCTAssertEqual(reason(busy.availability(of: action, for: .file(key("a.txt")))), ReviewActions.working) }
+    }
+
+    private func file(edit: (inout ReviewActionFile) -> Void) -> ReviewActionFile { file("a.txt", edit) }
+
     // MARK: Files and selections
 
     func testAnUntrackedFileOffersTheWholeFileOnly() {
@@ -165,5 +209,35 @@ final class ReviewActionsTests: XCTestCase {
         let plan = ReviewDiscardPlan(items: [.init(path: "new.txt", wholeFile: true, toTrash: true, size: 50_000_000)])
         XCTAssertTrue(plan.undoable); XCTAssertTrue(plan.asks); XCTAssertTrue(plan.movesToTrash)
         XCTAssertTrue(plan.detail.contains("Trash"))
+    }
+}
+
+/// Which tabs are the review's files, and which paths a read has not caught up with.
+final class ReviewTabPathsTests: XCTestCase {
+    /// `/link` is `/work/tree`: only folders are resolved.
+    private func resolve(_ path: String) -> String { path.hasPrefix("/link") ? "/work/tree" + path.dropFirst(5) : path }
+
+    func testATabOpenedThroughALinkedRootIsTheSameFileAsTheWorktreesOwn() {
+        let tabs: [(machine: String?, absolute: String)] = [("m", "/link/src/a.txt"), (nil, "/link/src/b.txt"), (nil, "/work/tree/src/c.txt"), (nil, "/elsewhere/d.txt")]
+        XCTAssertEqual(ReviewTabPaths.paths(in: "/work/tree", machine: nil, tabs: tabs, resolve: resolve), ["src/b.txt", "src/c.txt"])
+        XCTAssertEqual(ReviewTabPaths.paths(in: "/link", machine: "m", tabs: tabs, resolve: resolve), ["src/a.txt"], "the machine counts, and the root resolves too")
+    }
+
+    func testTheSameFileComparesByCanonicalKey() {
+        XCTAssertTrue(ReviewTabPaths.isSameFile(tab: (nil, "/link/x/a.txt"), root: "/work/tree", machine: nil, path: "x/a.txt", resolve: resolve))
+        XCTAssertFalse(ReviewTabPaths.isSameFile(tab: (nil, "/link/x/a.txt"), root: "/work/tree", machine: nil, path: "x/b.txt", resolve: resolve))
+        XCTAssertFalse(ReviewTabPaths.isSameFile(tab: ("m", "/link/x/a.txt"), root: "/work/tree", machine: nil, path: "x/a.txt", resolve: resolve))
+    }
+
+    func testStalenessNamesPathsUntilARead() {
+        var stale = ReviewStaleness()
+        XCTAssertTrue(stale.isEmpty)
+        XCTAssertTrue(stale.add(["a"])); XCTAssertFalse(stale.add(["a"]))
+        XCTAssertTrue(stale.contains("a")); XCTAssertFalse(stale.contains("b"))
+        XCTAssertTrue(stale.add(nil)); XCTAssertTrue(stale.contains("anything"))
+        XCTAssertFalse(stale.add(["c"]), "all is stale already")
+        var other = ReviewStaleness(); other.add(["z"])
+        var merged = ReviewStaleness(); merged.formUnion(other)
+        XCTAssertTrue(merged.contains("z"))
     }
 }

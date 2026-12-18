@@ -45,7 +45,12 @@ final class ReviewSession: ObservableObject {
     /// Editor tabs with unsaved changes in this worktree (a discard of those files is refused).
     var unsavedPaths: Set<String> = []
     /// Files an action wrote, so the window can reload clean editor tabs of them.
-    var didChangeFiles: ([String]) -> Void = { _ in }
+    var didChangeFiles: ([ReviewChangedFile]) -> Void = { _ in }
+    /// Paths a read has not caught up with: named by an event since a read began, or by the read under way.
+    /// A patch on screen for one of them may be out of date, so its actions wait (design 1).
+    private var pendingStale = ReviewStaleness()
+    private var readingStale = ReviewStaleness()
+    func isStale(_ path: String) -> Bool { pendingStale.contains(path) || readingStale.contains(path) }
     var actionsCache: (key: ReviewActionsKey, actions: ReviewActions)?
     private var patches: [String: String] = [:]
     private var stagedPatches: [String: String] = [:]
@@ -122,6 +127,8 @@ final class ReviewSession: ObservableObject {
 
     private func resetForScope() {
         generation += 1
+        pendingStale = ReviewStaleness()
+        readingStale = ReviewStaleness()
         state = ReviewState()
         patches = [:]
         stagedPatches = [:]
@@ -134,6 +141,7 @@ final class ReviewSession: ObservableObject {
 
     /// The one way into a read. The flag is set here, synchronously, so a second request finds the first.
     private func submit(_ request: Request) {
+        if pendingStale.add(request.paths) { actionsChanged() }
         guard !reading else {
             if var pending = queued { pending.merge(request); queued = pending } else { queued = request }
             return
@@ -177,6 +185,13 @@ final class ReviewSession: ObservableObject {
     }
 
     private func reload(_ request: Request) async {
+        // What was named before this read began is answered by it; what arrives during it waits for the next.
+        readingStale = pendingStale
+        pendingStale = ReviewStaleness()
+        defer {
+            readingStale = ReviewStaleness()
+            actionsChanged()
+        }
         let token = generation
         if let paths = request.paths { cache.invalidate(paths) } else { cache.invalidateAll() }
         var chosen = scope
@@ -555,6 +570,12 @@ struct ReviewSurfaceView: View {
                 ForEach(DiffDisplayMode.allCases) { Image(systemName: $0.icon).tag($0) }
             }
             .pickerStyle(.segmented).labelsHidden().fixedSize()
+            if session.scope == .unstaged {
+                Button("Stage All Viewed") { session.stageAllViewed() }
+                    .disabled(!session.canStageAllViewed).buttonStyle(.borderless)
+                    .help(session.canStageAllViewed ? "Stage the files marked as viewed" : "Mark files as viewed to stage them together")
+                    .accessibilityIdentifier("review-stage-all-viewed")
+            }
             Button { session.refresh(manual: true) } label: { Image(systemName: "arrow.clockwise") }
                 .help("Refresh Review").buttonStyle(.borderless)
         }
@@ -634,6 +655,8 @@ struct ReviewTab: View {
     var focused = true
     var commandTarget: ReviewCommandTarget?
     var unsavedPaths: Set<String> = []
+    /// Files an action wrote, so the window can reload the clean editor tabs of them.
+    var onFilesChanged: ([ReviewChangedFile]) -> Void = { _ in }
     var onOpenWorktree: (String) -> Void = { _ in }
     var onOpenFile: (String) -> Void = { _ in }
     @State private var worktrees: [ReviewWorktreeEntry] = []
@@ -641,6 +664,7 @@ struct ReviewTab: View {
     var body: some View {
         ReviewSurfaceView(session: session, worktrees: worktrees, onSwitchWorktree: onOpenWorktree, onOpenFile: onOpenFile,
                           isFocused: focused, commandTarget: commandTarget, unsavedPaths: unsavedPaths)
+            .onAppear { session.didChangeFiles = onFilesChanged }
             .task(id: space?.identity) {
                 guard let space else { return }
                 worktrees = await ContentCommands.reviewWorktreeEntries(at: space, panes: panes, focusedDirectory: nil).entries
