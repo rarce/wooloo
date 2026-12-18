@@ -360,21 +360,41 @@ final class ReviewUndoWindowTests: XCTestCase {
         XCTAssertTrue(window.delegate === proxy)
     }
 
+    /// What the window, its delegate and the registry say, for the message of a failing check.
+    private func diagnostics(_ window: NSWindow, _ manager: UndoManager) -> String {
+        let delegate = window.delegate.map { String(describing: type(of: $0)) } ?? "nil"
+        let answered = window.undoManager.map { String(describing: ObjectIdentifier($0)) } ?? "nil"
+        return "delegate: \(delegate); proxy installed: \(window.delegate is ReviewUndoWindowDelegate); "
+            + "registered for this window: \(ReviewUndoFocus.manager(for: window) === manager); "
+            + "window.undoManager: \(answered); the review's: \(ObjectIdentifier(manager))"
+    }
+
     /// Only the review that is the focused document answers undo for its window: with a notebook or an editor focused
-    /// the review's manager is not the window's, so nothing of theirs can land in it (D4).
-    func testAReviewRegistersWithItsWindowOnlyWhileItIsTheFocusedDocument() {
+    /// the review's manager is not the window's, so nothing of theirs can land in it (D4). `asksEarly` makes the window
+    /// answer `undoManager` once before the review registers, as the Edit menu does while it validates.
+    private func checkRegistration(asksEarly: Bool) {
         let window = window(), manager = ReviewUndoManager()
         let table = DiffTableView(frame: NSRect(x: 0, y: 0, width: 200, height: 100))
         window.contentView?.addSubview(table)
         table.reviewUndoManager = manager
-        XCTAssertFalse(window.undoManager === manager, "in the window but not focused")
+        if asksEarly { XCTAssertFalse(window.undoManager === manager, "in the window but not focused") }
         table.undoIsFocused = true
-        XCTAssertTrue(window.undoManager === manager, "focused")
+        XCTAssertTrue(window.undoManager === manager, "focused. \(diagnostics(window, manager))")
         table.undoIsFocused = false
-        XCTAssertFalse(window.undoManager === manager, "focus moved to another document")
+        XCTAssertFalse(window.undoManager === manager, "focus moved to another document. \(diagnostics(window, manager))")
         table.undoIsFocused = true
         table.removeFromSuperview()
-        XCTAssertFalse(window.undoManager === manager, "gone with the table")
+        XCTAssertFalse(window.undoManager === manager, "gone with the table. \(diagnostics(window, manager))")
+    }
+
+    func testAReviewRegistersWithItsWindowOnlyWhileItIsTheFocusedDocument() {
+        checkRegistration(asksEarly: true)
+    }
+
+    /// The same without the early question: if only the one above fails, a window that was asked before has made its
+    /// own undo manager and goes on answering with it, which the app's Edit menu would meet too.
+    func testAReviewRegistersWithItsWindowWhenTheWindowWasNotAskedBefore() {
+        checkRegistration(asksEarly: false)
     }
 }
 #endif

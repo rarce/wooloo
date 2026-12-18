@@ -658,8 +658,12 @@ final class GitStagingTests: XCTestCase {
 
     /// The hash a discard prints is the one of the file it wrote, so an undo is guarded by it and not by a later read.
     func testDiscardPrintsTheRawHashOfTheFileItWrote() throws {
-        let location = try editedRepository(eol: "\r\n")
+        // The way a repository with autocrlf looks: LF blobs in the index, set before the files are written as CRLF.
+        // (With CRLF blobs committed first, `git diff` keeps the work tree file as it is while `git hash-object`
+        // normalizes it, so the patch's `index` line and the base's hash disagree and the discard is refused.)
+        let location = try sandbox.repository("repo", files: ["a.txt": text(lines)])
         try sandbox.sh("git config core.autocrlf true", in: "repo")
+        try sandbox.write(["a.txt": text(edited, eol: "\r\n")], in: "repo")
         let base = try WorkspaceFiles.stagingBase(for: "a.txt", at: location)
         let result = try WorkspaceFiles.discard(pick(try patch(), ["-two", "+TWO"]), base: base, at: location)
         let expected = try git("hash-object --no-filters -- a.txt").trimmingCharacters(in: .whitespacesAndNewlines)
