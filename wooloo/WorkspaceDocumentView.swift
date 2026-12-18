@@ -9,12 +9,16 @@ enum WorkspaceDocumentKind: String, Codable {
     case change
     /// A file's diff within a past commit.
     case commit
+    /// A Space's changes reviewed together (epic #385). Nothing opens one yet; the kind is here so an
+    /// older session file's reader can skip it instead of failing, see `WorkspaceSessionSnapshot`.
+    case review
 
     var icon: String {
         switch self {
         case .file: return "doc.text"
         case .change: return "arrow.left.arrow.right"
         case .commit: return "clock.arrow.circlepath"
+        case .review: return "checklist"
         }
     }
 }
@@ -954,7 +958,7 @@ struct WorkspaceDocumentView: View {
     }
 
     private var documentStatus: String {
-        if document.kind != .file { return document.kind == .commit ? "Commit diff" : "Git diff" }
+        if document.kind != .file { return document.kind == .commit ? "Commit diff" : document.kind == .review ? "Review" : "Git diff" }
         if document.failedToOpen { return "Not opened" }
         if document.isImage { return "\(document.image?.contents.format ?? "Image") · Read only" }
         if document.isPDF { return "PDF · Read only" }
