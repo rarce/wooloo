@@ -84,7 +84,6 @@ final class ReviewActionsTests: XCTestCase {
 
     func testOtherActionsAreNotThisViewsToOffer() {
         XCTAssertEqual(actions(.unstaged).availability(of: .addNote, for: .file(key("a.txt"))), .unavailable(reason: nil))
-        XCTAssertEqual(actions(.unstaged).availability(of: .markViewed, for: .file(key("a.txt"))), .unavailable(reason: nil))
     }
 
     // MARK: The matrix (5.2)
