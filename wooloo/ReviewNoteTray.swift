@@ -1,2 +1,400 @@
-// Reserved by the diff-review epic (#385) for issue 5: that issue fills this file in.
-// It is listed in the project now so the epic's issues do not collide on project.pbxproj.
+import AppKit
+import SwiftUI
+
+// Review notes in the review tab (epic #385, issue #393): what the session does with them (start a note, find its
+// lines in the diff shown, resolve them against their own scope, send), and their views: the composer and the tray.
+
+/// What a review's notes need from the window: the target's inputs read now, and the paste that shows the terminal
+/// first. `ContentCommands` builds it, so the session knows nothing of Herdr, the crew or the clipboard.
+struct ReviewNoteSendContext {
+    struct Reading {
+        var inputs: ReviewNoteTargets.Inputs?
+        /// The worktree as the review names it: its role or branch.
+        var label: String
+    }
+
+    var read: @MainActor () async -> Reading
+    /// Shows the terminal, then pastes (`ReviewNoteDelivery`); the clipboard has the text when it is not pasted.
+    var deliver: @MainActor (_ message: String, _ paneID: String?) async -> ReviewNoteDelivery.Outcome
+    var copy: @MainActor (String) -> Void
+}
+
+/// A note being written: its lines are quoted already, and the text is what the person types.
+struct ReviewNoteDraft: Identifiable {
+    let id = UUID()
+    let note: ReviewNote
+}
+
+/// What the tray says of a note.
+struct ReviewNoteDisplay: Equatable {
+    var place: String
+    var state: String?
+    var located: ReviewNotePlace?
+}
+
+extension ReviewSession {
+    // MARK: Starting a note
+
+    /// Whether Add Note applies to `target` now (design 7).
+    func canAddNote(for target: DiffTarget) -> DiffActionAvailability {
+        noteActions.availability(of: .addNote, for: target)
+    }
+
+    /// What #392 composes into the review's `DiffActions`: it depends on the options only, which is the cache key of
+    /// the composition.
+    var noteActions: ReviewNoteActions {
+        ReviewNoteActions(options: options) { [weak self] target in self?.beginNote(for: target) }
+    }
+
+    /// Opens the composer for `target`, with its quotation taken now. Does nothing when Add Note is not available.
+    func beginNote(for target: DiffTarget) {
+        guard canAddNote(for: target).isAvailable else { return }
+        let made: ReviewNote?
+        switch target {
+        case .lines(let ids): made = ReviewNoteAnchors.make(lines: ids, text: "", scope: scope, in: diff)
+        case .hunk(let id): made = ReviewNoteAnchors.make(hunk: id, text: "", scope: scope, in: diff)
+        case .file: made = nil
+        }
+        guard let made else { return }
+        composer = ReviewNoteDraft(note: made)
+    }
+
+    /// The lines the table has selected, which the command (⌥⌘N) notes.
+    var selectedNoteTarget: DiffTarget {
+        .lines(controller.selection.selectedLines(in: DiffLineIndex(diff)))
+    }
+
+    func addNote(_ draft: ReviewNoteDraft, text: String) {
+        var note = draft.note
+        note.text = text
+        do { try notes.add(note); noteStatus = nil } catch { noteStatus = (error as? ReviewNoteList.Refusal)?.message }
+        composer = nil
+    }
+
+    // MARK: The notes in the diff shown
+
+    /// What the diff shown says about each note, only for notes of this scope and only while whitespace is not
+    /// ignored (design 2); a note is pending until its file's patch is read.
+    func refreshNoteResolutions(_ list: [ReviewNote]? = nil) {
+        let list = list ?? notes.notes
+        guard !options.ignoresWhitespace else {
+            if !noteResolutions.isEmpty { noteResolutions = [:] }
+            return
+        }
+        let here = list.filter { $0.scope == scope }
+        let loaded = ReviewNoteAnchors.settledPaths(Set(here.map(\.path)), listIsComplete: !isLoading && error == nil,
+                                                    isListed: { state.entry($0) != nil }, isLoaded: { state.load($0) == .loaded })
+        var next: [UUID: ReviewNoteResolution] = [:]
+        for note in here { next[note.id] = ReviewNoteAnchors.resolve(note, in: diff, loadedPaths: loaded) }
+        if next != noteResolutions { noteResolutions = next }
+    }
+
+    /// What the tray shows of `note`.
+    func display(of note: ReviewNote) -> ReviewNoteDisplay {
+        let place = ReviewNoteFormat.place(of: note, start: (note.start.side, note.start.line), end: (note.end.side, note.end.line))
+        guard note.scope == scope else {
+            return ReviewNoteDisplay(place: place, state: "Written in \(note.scope.title)", located: nil)
+        }
+        switch noteResolutions[note.id] {
+        case .located(let start, let end)?:
+            return ReviewNoteDisplay(place: ReviewNoteFormat.place(of: note, start: (start.side, start.line), end: (end.side, end.line)),
+                                     state: nil, located: start)
+        case .outdated?: return ReviewNoteDisplay(place: place, state: "Not in this diff", located: nil)
+        case .pending?: return ReviewNoteDisplay(place: place, state: "Loading…", located: nil)
+        case .unchecked?, nil: return ReviewNoteDisplay(place: place, state: nil, located: nil)
+        }
+    }
+
+    func reveal(_ note: ReviewNote) {
+        guard let place = display(of: note).located else { return }
+        requestReveal(path: note.path, line: place.line)
+    }
+
+    // MARK: Resolving at send time
+
+    /// Each note against a diff of its own scope, read now (design 6): one listing per scope and the patches of the
+    /// noted paths with the default options. A scope that cannot be read leaves its notes unchecked, and a note
+    /// whose file the scope no longer lists is not in its diff any more.
+    func resolveForSend(_ batch: [ReviewNote]) async -> [UUID: ReviewNoteResolution] {
+        var result: [UUID: ReviewNoteResolution] = [:]
+        let location = location
+        for scope in Set(batch.map(\.scope)) {
+            let here = batch.filter { $0.scope == scope }
+            guard case .success(let read) = await self.read(scope: scope, cache: ReviewHashCache()) else {
+                for note in here { result[note.id] = .unchecked }
+                continue
+            }
+            let paths = Set(here.map(\.path))
+            let files = read.listing.entries.filter { paths.contains($0.path) }
+            let patches = (try? await WorkspaceFiles.blocking(at: location, priority: .userInitiated) {
+                try WorkspaceFiles.reviewPatches(files, scope: scope, revision: read.revision, options: DiffOptions(), at: location)
+            }) ?? [:]
+            var text = ""
+            for file in files {
+                if case .success(let patch)? = patches[file.path] { text += patch.hasSuffix("\n") ? patch : patch + "\n" }
+            }
+            let parsed = ParsedDiff(text)
+            for note in here {
+                if !files.contains(where: { $0.path == note.path }) { result[note.id] = .outdated; continue }
+                guard case .success? = patches[note.path] else { result[note.id] = .unchecked; continue }
+                let resolved = ReviewNoteAnchors.resolve(note, in: parsed, loadedPaths: [note.path])
+                result[note.id] = resolved == .pending ? .unchecked : resolved
+            }
+        }
+        return result
+    }
+
+    // MARK: Sending
+
+    /// Looks at the window again for who a send would go to; the tray shows it.
+    func refreshNoteTarget() async {
+        guard let noteContext else { noteTarget = nil; noteCandidates = []; return }
+        let reading = await noteContext.read()
+        guard let inputs = reading.inputs else { noteTarget = nil; noteCandidates = []; return }
+        noteCandidates = ReviewNoteTargets.candidates(inputs)
+        if let chosenPane, let picked = noteCandidates.first(where: { $0.paneID == chosenPane }) {
+            noteTarget = picked
+        } else {
+            chosenPane = nil
+            noteTarget = ReviewNoteTargets.choose(inputs)
+        }
+    }
+
+    /// Resolves the chosen notes (all by default) in their own scopes, builds the message and pastes it into the
+    /// agent's input after showing the terminal. One at a time: nothing else changes the notes meanwhile, and exactly
+    /// the notes of the message leave the inbox when it is pasted.
+    func sendNotes(ids: Set<UUID>? = nil) async {
+        guard let noteContext, let batch = notes.beginSend(ids: ids) else { return }
+        noteStatus = nil
+        let resolutions = await resolveForSend(batch)
+        let reading = await noteContext.read()
+        let message = ReviewNoteFormat.message(for: batch, worktree: reading.label, resolutions: resolutions)
+        let paneID = chosenPane ?? reading.inputs.flatMap(ReviewNoteTargets.choose)?.paneID
+        let outcome = await noteContext.deliver(message, paneID)
+        if case .pasted = outcome {
+            notes.finishSend(pasted: true)
+            chosenPane = nil
+        } else {
+            notes.finishSend(pasted: false)
+        }
+        noteStatus = outcome.message
+        AccessibilityNotification.Announcement(outcome.message).post()
+    }
+
+    /// Puts the message on the clipboard and keeps every note; no terminal is touched.
+    func copyNotes(ids: Set<UUID>? = nil) async {
+        guard let noteContext, let batch = notes.beginSend(ids: ids) else { return }
+        noteStatus = nil
+        let resolutions = await resolveForSend(batch)
+        let reading = await noteContext.read()
+        let message = ReviewNoteFormat.message(for: batch, worktree: reading.label, resolutions: resolutions)
+        noteContext.copy(ReviewNoteSanitizer.sanitize(message))
+        notes.finishSend(pasted: false)
+        noteStatus = batch.count == 1 ? "Copied the note to the clipboard" : "Copied \(batch.count) notes to the clipboard"
+    }
+
+    func restoreLastSentNotes() {
+        do { try notes.restoreLastSent(); noteStatus = nil } catch { noteStatus = (error as? ReviewNoteList.Refusal)?.message }
+    }
+
+    func deleteNote(_ id: UUID) {
+        do { try notes.remove(id) } catch { noteStatus = (error as? ReviewNoteList.Refusal)?.message }
+    }
+
+    func deleteAllNotes() {
+        do { try notes.removeAll() } catch { noteStatus = (error as? ReviewNoteList.Refusal)?.message }
+    }
+}
+
+// MARK: Views
+
+/// The count button of the review header and the tray it opens.
+struct ReviewNoteButton: View {
+    @ObservedObject var session: ReviewSession
+    @ObservedObject var notes: ReviewNoteInbox
+    @Environment(\.woolooTypography) private var typography
+
+    var body: some View {
+        if !notes.notes.isEmpty || session.noteStatus != nil {
+            Button { session.notesShown.toggle() } label: {
+                Label("\(notes.notes.count)", systemImage: "note.text")
+            }
+            .buttonStyle(.borderless)
+            .help("Review Notes")
+            .accessibilityLabel("Review notes, \(notes.notes.count)")
+            .accessibilityIdentifier("review-notes-button")
+            .popover(isPresented: $session.notesShown, arrowEdge: .bottom) {
+                ReviewNoteTray(session: session, notes: notes)
+            }
+        }
+    }
+}
+
+struct ReviewNoteTray: View {
+    @ObservedObject var session: ReviewSession
+    @ObservedObject var notes: ReviewNoteInbox
+    @State private var selection: Set<UUID> = []
+    @State private var confirmsDeleteAll = false
+    @Environment(\.woolooTypography) private var typography
+
+    private var chosen: Set<UUID>? { selection.isEmpty ? nil : selection }
+    private var busy: Bool { notes.isSending }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            if notes.notes.isEmpty {
+                Text("No notes").foregroundStyle(.secondary).frame(maxWidth: .infinity, alignment: .center).padding(.vertical, 20)
+            } else {
+                List(selection: $selection) {
+                    ForEach(Array(notes.notes.enumerated()), id: \.element.id) { index, note in
+                        row(note, number: index + 1).tag(note.id)
+                    }
+                }
+                .listStyle(.plain)
+                .frame(minHeight: 120, maxHeight: 300)
+                .accessibilityIdentifier("review-notes-list")
+            }
+            targetLine
+            if let status = session.noteStatus {
+                Text(status).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("review-notes-status")
+            }
+            if notes.savingDisabled {
+                Text("Notes are not being saved: the notes file is from a newer wooloo.").font(.callout).foregroundStyle(.secondary)
+            }
+            buttons
+        }
+        .font(.system(size: typography.body))
+        .padding(12)
+        .frame(width: 440)
+        .task { await session.refreshNoteTarget() }
+        .onChange(of: notes.notes.count) { _, _ in Task { await session.refreshNoteTarget() } }
+        .confirmationDialog("Delete all notes?", isPresented: $confirmsDeleteAll) {
+            Button("Delete All", role: .destructive) { session.deleteAllNotes(); selection = [] }
+        }
+    }
+
+    private func row(_ note: ReviewNote, number: Int) -> some View {
+        let display = session.display(of: note)
+        return HStack(alignment: .top, spacing: 8) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text("\(note.path), \(display.place)").font(.system(size: typography.body - 1)).foregroundStyle(.secondary).lineLimit(1)
+                Text(note.text.split(separator: "\n", maxSplits: 1, omittingEmptySubsequences: true).first.map(String.init) ?? note.text)
+                    .lineLimit(2)
+                if let state = display.state { Text(state).font(.caption).foregroundStyle(.secondary) }
+            }
+            Spacer(minLength: 4)
+            if display.located != nil {
+                Button { session.reveal(note) } label: { Image(systemName: "arrow.right.circle") }
+                    .buttonStyle(.borderless).help("Show in the diff")
+            }
+            Button { session.deleteNote(note.id) } label: { Image(systemName: "trash") }
+                .buttonStyle(.borderless).help("Delete Note").disabled(busy)
+        }
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("Note \(number), \(note.path), \(display.place)\(display.state.map { ", \($0)" } ?? ""). \(note.text)")
+    }
+
+    @ViewBuilder private var targetLine: some View {
+        HStack(spacing: 6) {
+            Text(targetText).foregroundStyle(.secondary).lineLimit(1)
+            Menu {
+                Button("Default") { session.chosenPane = nil; Task { await session.refreshNoteTarget() } }
+                ForEach(session.noteCandidates, id: \.paneID) { candidate in
+                    Button(candidate.name + (candidate.isBlocked ? " (waiting for an answer)" : "")) {
+                        session.chosenPane = candidate.paneID
+                        Task { await session.refreshNoteTarget() }
+                    }
+                }
+            } label: { Image(systemName: "person.crop.circle.badge.questionmark") }
+                .menuStyle(.borderlessButton).fixedSize().help("Send to Another Agent")
+                .disabled(session.noteCandidates.isEmpty || busy)
+        }
+        .accessibilityIdentifier("review-notes-target")
+    }
+
+    private var targetText: String {
+        guard let target = session.noteTarget else { return "No agent here: Send copies the notes to the clipboard" }
+        let why: String
+        switch target.why {
+        case .crewRole(let role): why = "crew role \(role)"
+        case .worktree: why = "in this worktree"
+        case .lastFocused: why = "last focused"
+        case .chosen: why = "chosen"
+        }
+        return "To \(target.name) (\(why))" + (target.isBlocked ? ", waiting for an answer" : "")
+    }
+
+    private var buttons: some View {
+        HStack {
+            Button("Send\(session.noteTarget.map { " to \($0.name)" } ?? "")") { Task { await session.sendNotes(ids: chosen) } }
+                .keyboardShortcut(.return, modifiers: .command)
+                .disabled(notes.notes.isEmpty || busy || session.noteTarget == nil)
+                .accessibilityIdentifier("review-notes-send")
+            Button("Copy") { Task { await session.copyNotes(ids: chosen) } }
+                .disabled(notes.notes.isEmpty || busy)
+            if !notes.lastSent.isEmpty {
+                Button("Restore Last Sent") { session.restoreLastSentNotes() }.disabled(busy)
+            }
+            Spacer()
+            Button("Delete All", role: .destructive) { confirmsDeleteAll = true }.disabled(notes.notes.isEmpty || busy)
+        }
+    }
+}
+
+/// The sheet where the person writes a note about the lines they picked.
+struct ReviewNoteComposer: View {
+    let draft: ReviewNoteDraft
+    let place: String
+    var onAdd: (String) -> Void
+    var onCancel: () -> Void
+    @State private var text = ""
+    @FocusState private var focused: Bool
+    @Environment(\.woolooTypography) private var typography
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("\(draft.note.path), \(place)").font(.system(size: typography.body)).foregroundStyle(.secondary).lineLimit(1)
+            ScrollView {
+                VStack(alignment: .leading, spacing: 0) {
+                    ForEach(Array(draft.note.quote.enumerated()), id: \.offset) { _, line in
+                        Text(line.mark + line.text)
+                            .font(.system(size: typography.body, design: .monospaced))
+                            .foregroundStyle(line.mark == "+" ? Color.green : line.mark == "-" ? Color.red : Color.secondary)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    if draft.note.omittedQuoteLines > 0 {
+                        Text("… \(draft.note.omittedQuoteLines) more lines").foregroundStyle(.secondary)
+                    }
+                }
+                .textSelection(.enabled)
+            }
+            .frame(maxHeight: 140)
+            .padding(6).background(Color.secondary.opacity(0.08), in: RoundedRectangle(cornerRadius: 6))
+            .accessibilityLabel("Quoted lines")
+            TextEditor(text: $text)
+                .font(.system(size: typography.body))
+                .frame(minHeight: 90)
+                .focused($focused)
+                .accessibilityLabel("Note")
+                .accessibilityIdentifier("review-note-text")
+                .onChange(of: text) { _, value in
+                    // The cap is in bytes, as the inbox counts it.
+                    var capped = value
+                    while capped.utf8.count > ReviewNote.maximumTextBytes { capped.removeLast() }
+                    if capped != value { text = capped }
+                }
+            HStack {
+                Spacer()
+                Button("Cancel", action: onCancel).keyboardShortcut(.cancelAction)
+                Button("Add Note") { onAdd(text) }
+                    .keyboardShortcut(.return, modifiers: .command)
+                    .disabled(text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    .accessibilityIdentifier("review-note-add")
+            }
+        }
+        .padding(16)
+        .frame(width: 480)
+        .onAppear { focused = true }
+    }
+}

@@ -137,6 +137,19 @@ struct ReviewNotesFile: Sendable {
         case unreadable
         /// Written by a newer wooloo: read as empty and never written over.
         case newer
+        /// The file is there but could not be read (a transient I/O or permission error): nothing is written over it.
+        case failed
+    }
+
+    /// Only a file that is not there is missing: any other read error must not look like an empty file, or the
+    /// next save would erase the other worktrees' notes.
+    private static func isMissing(_ error: Error) -> Bool {
+        let error = error as NSError
+        if error.domain == NSCocoaErrorDomain, error.code == NSFileReadNoSuchFileError || error.code == NSFileNoSuchFileError { return true }
+        if error.domain == NSPOSIXErrorDomain, error.code == Int(ENOENT) { return true }
+        if let underlying = error.userInfo[NSUnderlyingErrorKey] as? NSError,
+           underlying.domain == NSPOSIXErrorDomain, underlying.code == Int(ENOENT) { return true }
+        return false
     }
 
     private static var encoder: JSONEncoder {
@@ -153,7 +166,8 @@ struct ReviewNotesFile: Sendable {
     }
 
     private func read() -> State {
-        guard let data = try? Data(contentsOf: url) else { return .missing }
+        let data: Data
+        do { data = try Data(contentsOf: url) } catch { return Self.isMissing(error) ? .missing : .failed }
         guard let header = try? JSONDecoder().decode(Header.self, from: data) else { return .unreadable }
         if header.version > Self.version { return .newer }
         guard let contents = try? Self.decoder.decode(Contents.self, from: data) else { return .unreadable }
@@ -167,7 +181,7 @@ struct ReviewNotesFile: Sendable {
         switch read() {
         case .readable(let contents): return (contents.worktrees[key] ?? [], false)
         case .newer: return ([], true)
-        case .missing, .unreadable: return ([], false)
+        case .missing, .unreadable, .failed: return ([], false)
         }
     }
 
@@ -214,6 +228,9 @@ struct ReviewNotesFile: Sendable {
         switch read() {
         case .newer:
             NSLog("wooloo: review notes not saved: %@ is from a newer version", url.path)
+            return
+        case .failed:
+            NSLog("wooloo: review notes not saved: %@ could not be read; they stay in memory and are saved with the next change", url.path)
             return
         case .readable(let saved): contents = saved
         case .unreadable: moveAside(now: now)
@@ -401,6 +418,7 @@ final class ReviewNoteInbox: ObservableObject {
     init(key: String, file: ReviewNotesFile) {
         self.key = key
         self.file = file
+        // Read on the main thread: a worktree's notes are few and small.
         let loaded = file.load(key: key)
         list = ReviewNoteList(notes: loaded.notes)
         savingDisabled = loaded.savingDisabled

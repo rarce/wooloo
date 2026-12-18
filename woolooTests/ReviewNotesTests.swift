@@ -147,6 +147,36 @@ final class ReviewNoteAnchorTests: XCTestCase {
         XCTAssertNotNil(anchor.resolve(in: other))
     }
 
+    /// Two hunks that both start with a context `}`: a note at the start of the second has no lines before it, so it
+    /// must not land on the first when lines are inserted between them.
+    func testANoteAtTheStartOfAHunkDoesNotLandOnAnotherHunkThatStartsTheSame() throws {
+        let old = ["}", "p1", "q1", "r1"] + NoteFixture.lines("f", 1...20) + ["}", "p2", "q2", "r2"]
+        func changed(inserting: Bool = false) -> [String] {
+            var new = old
+            new[3] = "R1"
+            new[old.count - 1] = "R2"
+            if inserting { new.insert(contentsOf: NoteFixture.lines("ins", 1...10), at: 14) }
+            return new
+        }
+        let diff = NoteFixture.diff(old: old, new: changed())
+        XCTAssertEqual(diff.files[0].hunks.count, 2)
+        let start = NoteFixture.id("}", .context, in: diff, nth: 1)
+        let note = try make([start, NoteFixture.id("R2", .added, in: diff)], in: diff)
+        XCTAssertEqual(note.start.before, [], "a hunk's first line has no lines before it")
+        XCTAssertTrue(ReviewNoteAnchors.resolve(note, in: diff, loadedPaths: ["a.swift"]).isLocated)
+        let moved = NoteFixture.diff(old: old, new: changed(inserting: true))
+        XCTAssertEqual(ReviewNoteAnchors.resolve(note, in: moved, loadedPaths: ["a.swift"]), .outdated)
+    }
+
+    func testAPathTheCompleteListDoesNotHaveIsSettledSoItsNoteIsOutdatedNotPending() {
+        let paths: Set<String> = ["listed-loaded", "listed-loading", "gone"]
+        let listed: Set<String> = ["listed-loaded", "listed-loading"]
+        let settled = ReviewNoteAnchors.settledPaths(paths, listIsComplete: true, isListed: listed.contains, isLoaded: { $0 == "listed-loaded" })
+        XCTAssertEqual(settled, ["listed-loaded", "gone"])
+        let loading = ReviewNoteAnchors.settledPaths(paths, listIsComplete: false, isListed: listed.contains, isLoaded: { $0 == "listed-loaded" })
+        XCTAssertEqual(loading, ["listed-loaded"], "while the list is loading nothing is known about the others")
+    }
+
     func testARangeWhoseInsideChangedButWhoseEndsRemainIsLocated() throws {
         let diff = NoteFixture.diff(old: base, new: edited([4: "L4", 5: "L5", 6: "L6"]))
         let ids = ["L4", "L5", "L6"].map { NoteFixture.id($0, .added, in: diff) }
@@ -538,6 +568,22 @@ final class ReviewNotesFileTests: XCTestCase {
         XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: directory.path).filter { $0.contains(".unreadable-") }, [])
     }
 
+    func testAReadErrorOtherThanAMissingFileNeverWipesTheOtherWorktrees() throws {
+        let a = ReviewNotesFile.key(context: nil, root: "/a"), b = ReviewNotesFile.key(context: nil, root: "/b")
+        file.save(key: a, notes: [NoteFixture.note("a")])
+        // The file is there but cannot be read (as a transient EACCES or EIO): a save must not treat it as empty.
+        XCTAssertEqual(chmod(file.url.path, 0o000), 0)
+        file.save(key: b, notes: [NoteFixture.note("b")])
+        XCTAssertEqual(file.load(key: a).notes, [], "unreadable now")
+        XCTAssertEqual(chmod(file.url.path, 0o600), 0)
+        XCTAssertEqual(file.load(key: a).notes.map(\.text), ["a"], "the other worktree's notes are still there")
+        XCTAssertEqual(file.load(key: b).notes, [], "the refused save is retried with the next change")
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: directory.path).filter { $0.contains(".unreadable-") }, [])
+        file.save(key: b, notes: [NoteFixture.note("b")])
+        XCTAssertEqual(file.load(key: b).notes.map(\.text), ["b"])
+        XCTAssertEqual(file.load(key: a).notes.map(\.text), ["a"])
+    }
+
     func testSavingOneWorktreeLeavesTheOthersAlone() {
         let a = ReviewNotesFile.key(context: nil, root: "/a"), b = ReviewNotesFile.key(context: nil, root: "/b")
         file.saveLater(key: a, notes: [NoteFixture.note("a")])
@@ -748,3 +794,381 @@ final class ReviewNoteActionsTests: XCTestCase {
 private final class TargetBox {
     var targets: [DiffTarget] = []
 }
+
+#if os(macOS)
+import Combine
+
+/// The observable inbox and the registry that shares it between windows.
+@MainActor
+final class ReviewNoteInboxTests: XCTestCase {
+    private var directory: URL!
+    private var file: ReviewNotesFile!
+
+    override func setUp() {
+        directory = NoteFixture.temporaryDirectory()
+        file = ReviewNotesFile(url: directory.appendingPathComponent("review-notes.json"))
+    }
+
+    override func tearDown() {
+        ReviewNotesFile.flush()
+        try? FileManager.default.removeItem(at: directory)
+    }
+
+    func testTwoSessionsOnOneWorktreeShareOneInboxAndBothNotesSurvive() throws {
+        let registry = ReviewNoteInboxes()
+        let first = registry.inbox(context: nil, root: "/r", file: file)
+        let second = registry.inbox(context: nil, root: "/r", file: file)
+        XCTAssertTrue(first === second)
+        try first.add(NoteFixture.note("from the first window"))
+        try second.add(NoteFixture.note("from the second window"))
+        XCTAssertEqual(first.notes.map(\.text), ["from the first window", "from the second window"])
+        ReviewNotesFile.flush()
+        // A new process starts with what was saved: both notes.
+        let reopened = ReviewNoteInboxes().inbox(context: nil, root: "/r", file: file)
+        XCTAssertEqual(reopened.notes.map(\.text), ["from the first window", "from the second window"])
+    }
+
+    func testAnotherWorktreeOrMachineIsAnotherInbox() throws {
+        let registry = ReviewNoteInboxes()
+        let local = registry.inbox(context: nil, root: "/r", file: file)
+        XCTAssertFalse(local === registry.inbox(context: nil, root: "/other", file: file))
+        XCTAssertFalse(local === registry.inbox(context: "box", root: "/r", file: file))
+    }
+
+    func testChangesAreSavedAndASentBatchLeavesTheFile() throws {
+        let inbox = ReviewNoteInboxes().inbox(context: nil, root: "/r", file: file)
+        try inbox.add(NoteFixture.note("one"))
+        try inbox.add(NoteFixture.note("two"))
+        let batch = try XCTUnwrap(inbox.beginSend(ids: [inbox.notes[0].id]))
+        inbox.finishSend(pasted: true)
+        XCTAssertEqual(batch.map(\.text), ["one"])
+        XCTAssertEqual(file.load(key: inbox.key).notes.map(\.text), ["two"])
+        try inbox.restoreLastSent()
+        XCTAssertEqual(file.load(key: inbox.key).notes.map(\.text), ["one", "two"])
+    }
+
+    func testAFileFromANewerVersionKeepsTheInboxInMemoryOnly() throws {
+        let newer = #"{"version": 2, "worktrees": {}}"#
+        try Data(newer.utf8).write(to: file.url)
+        let inbox = ReviewNoteInboxes().inbox(context: nil, root: "/r", file: file)
+        XCTAssertTrue(inbox.savingDisabled)
+        try inbox.add(NoteFixture.note("kept in memory"))
+        ReviewNotesFile.flush()
+        XCTAssertEqual(inbox.notes.count, 1)
+        XCTAssertEqual(try String(contentsOf: file.url, encoding: .utf8), newer)
+    }
+
+    func testARefusedChangePublishesNothing() throws {
+        let inbox = ReviewNoteInboxes().inbox(context: nil, root: "/r", file: file)
+        var changes = 0
+        let subscription = inbox.objectWillChange.sink { changes += 1 }
+        XCTAssertThrowsError(try inbox.add(NoteFixture.note("")))
+        XCTAssertEqual(changes, 0)
+        withExtendedLifetime(subscription) {}
+    }
+}
+
+/// A review session over a disposable repository: starting a note, finding it again, resolving it in its own
+/// scope and sending it.
+@MainActor
+final class ReviewNoteSessionTests: XCTestCase {
+    private var sandbox: WorkspaceGitSandbox!
+    private var repo: WorkspaceFileLocation!
+    private var directory: URL!
+    private var viewedFile: ReviewViewedFile!
+    private var notesFile: ReviewNotesFile!
+    private let original = (1...10).map { "line \($0)" }
+
+    private func text(_ lines: [String]) -> String { lines.joined(separator: "\n") + "\n" }
+
+    override func setUpWithError() throws {
+        sandbox = try WorkspaceGitSandbox()
+        repo = try sandbox.repository("repo", files: ["a.txt": text(original)])
+        directory = NoteFixture.temporaryDirectory()
+        viewedFile = ReviewViewedFile(url: directory.appendingPathComponent("review-viewed.json"))
+        notesFile = ReviewNotesFile(url: directory.appendingPathComponent("review-notes.json"))
+    }
+
+    override func tearDown() {
+        ReviewNotesFile.flush()
+        try? FileManager.default.removeItem(at: directory)
+        sandbox.tearDown()
+    }
+
+    private func edit(_ changes: [Int: String], top: [String] = []) throws {
+        let lines = original.enumerated().map { changes[$0.offset + 1] ?? $0.element }
+        try sandbox.write(["a.txt": text(top + lines)], in: "repo")
+    }
+
+    private func openSession() async throws -> ReviewSession {
+        let session = ReviewSession(location: repo, viewedFile: viewedFile, notesFile: notesFile, inboxes: ReviewNoteInboxes())
+        session.open()
+        await waitUntil("patch read") { session.diff.files.first?.hunks.isEmpty == false }
+        return session
+    }
+
+    private func waitUntil(_ description: String, _ condition: () -> Bool) async {
+        for _ in 0..<200 where !condition() { try? await Task.sleep(for: .milliseconds(50)) }
+        XCTAssertTrue(condition(), description)
+    }
+
+    private func addNote(_ session: ReviewSession, on line: String, kind: DiffLine.Kind = .added, text: String = "Why?") throws {
+        session.beginNote(for: .lines([NoteFixture.id(line, kind, in: session.diff)]))
+        let draft = try XCTUnwrap(session.composer)
+        session.addNote(draft, text: text)
+        XCTAssertNil(session.composer)
+    }
+
+    func testANoteIsFoundAgainWhenTheCodeMovesAndIsOutdatedWhenTheLinesAreReverted() async throws {
+        try edit([5: "X5"])
+        let session = try await openSession()
+        try addNote(session, on: "X5")
+        XCTAssertEqual(session.notes.notes.count, 1)
+        XCTAssertEqual(session.display(of: session.notes.notes[0]).place, "line 5")
+
+        try edit([5: "X5"], top: ["h1", "h2"])
+        session.refresh(manual: true)
+        await waitUntil("moved") { session.display(of: session.notes.notes[0]).place == "line 7" }
+        XCTAssertNotNil(session.display(of: session.notes.notes[0]).located)
+
+        try edit([:])
+        session.refresh(manual: true)
+        await waitUntil("outdated") { session.state.files.isEmpty && session.display(of: session.notes.notes[0]).state == "Not in this diff" }
+        XCTAssertEqual(session.notes.notes.count, 1, "an outdated note stays")
+        session.close()
+    }
+
+    func testANoteIsNotJudgedInAnotherScope() async throws {
+        try edit([5: "X5"])
+        let session = try await openSession()
+        try addNote(session, on: "X5")
+        session.select(.staged)
+        await waitUntil("staged shown") { session.scope == .staged && !session.isLoading }
+        XCTAssertEqual(session.display(of: session.notes.notes[0]).state, "Written in Unstaged")
+        XCTAssertTrue(session.noteResolutions.isEmpty)
+        session.close()
+    }
+
+    func testAddNoteIsRefusedWhileWhitespaceIsIgnored() async throws {
+        try edit([5: "X5"])
+        let session = try await openSession()
+        session.toggleIgnoreWhitespace()
+        await waitUntil("patch read again") { session.diff.files.first?.hunks.isEmpty == false }
+        let line = NoteFixture.id("X5", .added, in: session.diff)
+        XCTAssertEqual(session.canAddNote(for: .lines([line])), .unavailable(reason: DiffOptions.hunkActionsOffReason))
+        session.beginNote(for: .lines([line]))
+        XCTAssertNil(session.composer)
+        session.close()
+    }
+
+    func testTheSendTimeResolutionReadsTheNotesOwnScopeNotTheShownOne() async throws {
+        try edit([5: "X5"])
+        _ = try sandbox.sh("git add a.txt", in: "repo")
+        let session = try await openSession()
+        XCTAssertEqual(session.scope, .staged, "the tab opens on the first scope with changes")
+        try addNote(session, on: "X5")
+        let note = session.notes.notes[0]
+        XCTAssertEqual(note.scope, .staged)
+        // Now another unstaged edit, and the Unstaged view is shown.
+        try sandbox.write(["a.txt": text(original.enumerated().map { $0.offset == 5 ? "Y6" : $0.element == "line 5" ? "X5" : $0.element })], in: "repo")
+        session.select(.unstaged)
+        await waitUntil("unstaged shown") { session.scope == .unstaged && !session.isLoading }
+        let resolutions = await session.resolveForSend([note])
+        guard case .located(let start, _)? = resolutions[note.id] else { return XCTFail("\(String(describing: resolutions[note.id]))") }
+        XCTAssertEqual([start.side, start.line], [.new, 5])
+        let message = ReviewNoteFormat.message(for: [note], worktree: "repo", resolutions: resolutions)
+        XCTAssertTrue(message.contains("a.txt, line 5 of the staged version"), message)
+        session.close()
+    }
+
+    func testANoteWhoseFileIsNoLongerInItsScopeIsOutdatedAtSendTime() async throws {
+        try edit([5: "X5"])
+        let session = try await openSession()
+        try addNote(session, on: "X5")
+        let note = session.notes.notes[0]
+        try edit([:])
+        let resolutions = await session.resolveForSend([note])
+        XCTAssertEqual(resolutions[note.id], .outdated)
+        session.close()
+    }
+
+    private final class Recorder {
+        var messages: [String] = []
+        var panes: [String?] = []
+        var copied: [String] = []
+        var gate: CheckedContinuation<Void, Never>?
+    }
+
+    private func context(_ recorder: Recorder, outcome: ReviewNoteDelivery.Outcome, suspend: Bool = false) -> ReviewNoteSendContext {
+        ReviewNoteSendContext(read: { .init(inputs: nil, label: "repo") },
+                              deliver: { message, pane in
+            recorder.messages.append(message)
+            recorder.panes.append(pane)
+            if suspend { await withCheckedContinuation { recorder.gate = $0 } }
+            return outcome
+        }, copy: { recorder.copied.append($0) })
+    }
+
+    func testAPastedSendRemovesTheNotesAndAFallbackKeepsThem() async throws {
+        try edit([5: "X5"])
+        let session = try await openSession()
+        try addNote(session, on: "X5", text: "first")
+        let recorder = Recorder()
+        session.noteContext = context(recorder, outcome: .clipboard(.agentBlocked))
+        await session.sendNotes()
+        XCTAssertEqual(session.notes.notes.count, 1)
+        XCTAssertEqual(session.noteStatus, ReviewNoteDelivery.Reason.agentBlocked.message)
+        session.noteContext = context(recorder, outcome: .pasted(agent: "claude"))
+        await session.sendNotes()
+        XCTAssertTrue(session.notes.notes.isEmpty)
+        XCTAssertEqual(session.notes.lastSent.count, 1)
+        XCTAssertTrue(recorder.messages[1].hasPrefix("Review notes on repo, 1 note:\n"))
+        XCTAssertTrue(recorder.messages[1].contains("a.txt, line 5\n> +X5\nfirst"), recorder.messages[1])
+        session.restoreLastSentNotes()
+        XCTAssertEqual(session.notes.notes.count, 1)
+        session.close()
+    }
+
+    func testASecondSendDuringOneDoesNothingAndCopyTouchesNoTerminal() async throws {
+        try edit([5: "X5"])
+        let session = try await openSession()
+        try addNote(session, on: "X5")
+        let recorder = Recorder()
+        session.noteContext = context(recorder, outcome: .pasted(agent: "claude"), suspend: true)
+        let first = Task { await session.sendNotes() }
+        await waitUntil("send under way") { recorder.gate != nil }
+        XCTAssertTrue(session.notes.isSending)
+        await session.sendNotes()
+        await session.copyNotes()
+        XCTAssertEqual(recorder.messages.count, 1)
+        XCTAssertTrue(recorder.copied.isEmpty)
+        recorder.gate?.resume()
+        await first.value
+        XCTAssertTrue(session.notes.notes.isEmpty)
+        session.close()
+    }
+
+    func testCopyPutsTheSanitisedMessageOnTheClipboardAndKeepsTheNotes() async throws {
+        try edit([5: "X5"])
+        let session = try await openSession()
+        try addNote(session, on: "X5")
+        let recorder = Recorder()
+        session.noteContext = context(recorder, outcome: .pasted(agent: "claude"))
+        await session.copyNotes()
+        XCTAssertEqual(recorder.copied.count, 1)
+        XCTAssertTrue(recorder.messages.isEmpty)
+        XCTAssertEqual(session.notes.notes.count, 1)
+        XCTAssertFalse(session.notes.isSending)
+        session.close()
+    }
+
+    func testTwoSessionsOfOneWorktreeInOneRegistryShareTheirNotes() async throws {
+        try edit([5: "X5"])
+        let registry = ReviewNoteInboxes()
+        let first = ReviewSession(location: repo, viewedFile: viewedFile, notesFile: notesFile, inboxes: registry)
+        let second = ReviewSession(location: repo, viewedFile: viewedFile, notesFile: notesFile, inboxes: registry)
+        XCTAssertTrue(first.notes === second.notes)
+        try first.notes.add(NoteFixture.note("one"))
+        try second.notes.add(NoteFixture.note("two"))
+        XCTAssertEqual(first.notes.notes.map(\.text), ["one", "two"])
+    }
+}
+
+/// The store's pane focus history against a fake Herdr server.
+@MainActor
+final class ReviewNoteFocusHistoryTests: XCTestCase {
+    private final class State {
+        let lock = NSLock()
+        var focus = "w1:p1"
+
+        func snapshot() -> [String: Any] {
+            lock.lock()
+            defer { lock.unlock() }
+            let panes = ["w1:p1", "w1:p2", "w1:p3"].map { ["pane_id": $0, "workspace_id": "w1", "tab_id": "w1:t1", "cwd": "/r"] }
+            return ["result": ["snapshot": [
+                "workspaces": [["workspace_id": "w1", "label": "project", "active_tab_id": "w1:t1"]],
+                "tabs": [["tab_id": "w1:t1", "workspace_id": "w1", "label": "1"]],
+                "panes": panes, "agents": [], "layouts": [],
+                "focused_workspace_id": "w1", "focused_tab_id": "w1:t1", "focused_pane_id": focus,
+            ] as [String: Any]]]
+        }
+
+        func setFocus(_ id: String) { lock.withLock { focus = id } }
+    }
+
+    private let state = State()
+    private var root: URL!
+    private var savedRoot: URL!
+    private let suite = "test-note-focus-\(UUID().uuidString)"
+    private var defaults: UserDefaults!
+    private var server: FakeHerdrServer!
+    private var store: HerdrStore!
+
+    private func makeServer() throws -> FakeHerdrServer {
+        try FakeHerdrServer(path: store.socketPath) { [state] method, _ in
+            method == "session.snapshot" ? state.snapshot() : ["result": [:]]
+        }
+    }
+
+    override func setUp() async throws {
+        root = URL(fileURLWithPath: "/private/tmp/wooloo-tests/\(UUID().uuidString.prefix(8))")
+        defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        savedRoot = HerdrStore.sessionRoot
+        HerdrStore.sessionRoot = root
+        store = HerdrStore(sessionDefaults: defaults)
+        server = try makeServer()
+    }
+
+    override func tearDown() async throws {
+        store.stop()
+        server.stop()
+        HerdrStore.sessionRoot = savedRoot
+        defaults?.removePersistentDomain(forName: suite)
+        try? FileManager.default.removeItem(at: root)
+    }
+
+    private func waitUntil(_ description: String, seconds: Double = 8, _ condition: () -> Bool) async {
+        for _ in 0..<Int(seconds * 100) where !condition() { try? await Task.sleep(nanoseconds: 10_000_000) }
+        XCTAssertTrue(condition(), description)
+    }
+
+    func testTheSnapshotsFocusIsRecordedWhenItChangesAndNotWhenItRepeats() async {
+        store.start()
+        await waitUntil("connected") { store.isConnected }
+        XCTAssertEqual(store.paneFocusHistory["w1"], ["w1:p1"])
+        state.setFocus("w1:p2")
+        server.emit(["event": "pane.focused"])
+        await waitUntil("second focus") { store.paneFocusHistory["w1"] == ["w1:p2", "w1:p1"] }
+        // The person selects the first again; a snapshot that still says p2 must not take it back.
+        store.selectedPaneID = "w1:p1"
+        XCTAssertEqual(store.paneFocusHistory["w1"], ["w1:p1", "w1:p2"])
+        server.emit(["event": "pane.focused"])
+        try? await Task.sleep(nanoseconds: 300_000_000)
+        XCTAssertEqual(store.paneFocusHistory["w1"], ["w1:p1", "w1:p2"])
+    }
+
+    func testSelectingAPaneRecordsItOnceAndKeepsTheHistoryShort() async {
+        store.start()
+        await waitUntil("connected") { store.isConnected }
+        for pane in ["w1:p2", "w1:p3", "w1:p2", "w1:p2"] { store.selectedPaneID = pane }
+        XCTAssertEqual(store.paneFocusHistory["w1"], ["w1:p2", "w1:p3", "w1:p1"])
+        for index in 0..<20 { store.recordPaneFocus("x\(index)", workspaceID: "w1") }
+        XCTAssertEqual(store.paneFocusHistory["w1"]?.count, HerdrStore.paneFocusHistoryLimit)
+        XCTAssertEqual(store.paneFocusHistory["w1"]?.first, "x19")
+    }
+
+    func testAStoppedAndRestartedServerStartsFromAnEmptyHistory() async throws {
+        store.start()
+        await waitUntil("connected") { store.isConnected }
+        store.selectedPaneID = "w1:p3"
+        XCTAssertEqual(store.paneFocusHistory["w1"], ["w1:p3", "w1:p1"])
+        server.stop()
+        await waitUntil("snapshot lost") { store.snapshot == nil }
+        XCTAssertTrue(store.paneFocusHistory.isEmpty, "pane ids a new server reuses must inherit no focus")
+        state.setFocus("w1:p2")
+        server = try makeServer()
+        await waitUntil("reconnected") { store.isConnected }
+        XCTAssertEqual(store.paneFocusHistory["w1"], ["w1:p2"])
+    }
+}
+#endif

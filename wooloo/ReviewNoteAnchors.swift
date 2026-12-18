@@ -91,8 +91,8 @@ enum ReviewNoteAnchors {
         return result
     }
 
-    /// The line `anchor` names in `file`: the same number and text, else the nearest with the same text and the
-    /// same lines before it. A line with the same text and nothing else the same is not it: a note on a `}`
+    /// The line `anchor` names in `file`: the same number and text, else, for an anchor that kept two lines before
+    /// it, the nearest with the same text and the same lines before it. A line with the same text and nothing else the same is not it: a note on a `}`
     /// whose line is gone must not land on another `}` (`DiffAnchor.resolve` has that third tier, for scrolling).
     static func locate(_ anchor: ReviewNoteAnchor, in file: DiffFile) -> (place: ReviewNotePlace, order: Int)? {
         let all = candidates(in: file, side: anchor.side)
@@ -100,6 +100,9 @@ enum ReviewNoteAnchors {
             (ReviewNotePlace(id: candidate.id, side: anchor.side, line: candidate.number), candidate.order)
         }
         if let exact = all.first(where: { $0.number == anchor.line && $0.text == anchor.text }) { return place(exact) }
+        // Tier 2 needs the two lines before the line: a note at the start of a hunk has fewer, and every other hunk
+        // that starts with the same text would match it. Then only the same number and text find it again.
+        guard anchor.before.count == 2 else { return nil }
         let near = all.filter { $0.text == anchor.text && $0.before == anchor.before }
             .min { abs($0.number - anchor.line) < abs($1.number - anchor.line) }
         return near.map(place)
@@ -115,6 +118,13 @@ enum ReviewNoteAnchors {
             return .outdated
         }
         return .located(start: first.place, end: last.place)
+    }
+
+    /// The paths of `paths` whose diff is settled: their patch is read, or the list of the scope is complete and
+    /// does not have them (nothing changed there any more), so a note on them is outdated and not pending forever.
+    static func settledPaths(_ paths: Set<String>, listIsComplete: Bool, isListed: (String) -> Bool,
+                             isLoaded: (String) -> Bool) -> Set<String> {
+        paths.filter { isLoaded($0) || (listIsComplete && !isListed($0)) }
     }
 
     // MARK: Making a note
