@@ -135,7 +135,7 @@ Wooloo SHALL choose the agent for a send, against the live snapshot, in this ord
 - **WHEN** a pane is selected through any of the store's paths, or a snapshot reports a different focused pane
 - **THEN** it is recorded as the most recent; a snapshot that repeats the same focused pane does not change the order.
 #### Scenario: Another server
-- **WHEN** the store connects again (a restarted server reconnects through it)
+- **WHEN** the store connects to a session, or its snapshot is lost because the server stopped or the connection failed
 - **THEN** the focus history is cleared, so a pane id the new server reuses does not inherit focus.
 #### Scenario: No agent
 - **WHEN** the Space has no agent

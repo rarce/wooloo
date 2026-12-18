@@ -418,6 +418,14 @@ final class HerdrStore: ObservableObject {
         get { snapshotValue }
         set {
             if !holdsSelectionPublish && unpublishedSelection == nil { objectWillChange.send() }
+            if let newValue {
+                if let focused = newValue.focusedPaneID, focused != snapshotValue?.focusedPaneID,
+                   let pane = newValue.panes.first(where: { $0.paneID == focused }) {
+                    recordPaneFocus(focused, workspaceID: pane.workspaceID)
+                }
+            } else {
+                paneFocusHistory = [:]
+            }
             snapshotValue = newValue
             sessionCache = nil
             if let newValue { cachedSnapshot = newValue }
@@ -547,6 +555,9 @@ final class HerdrStore: ObservableObject {
             else { return }
             surfaceStream?.reconcileSelection(tabID: selectedTabID, paneID: selectedPaneID)
             lastPaneByTab[selectedTabID] = selectedPaneID
+            if let pane = snapshot?.panes.first(where: { $0.paneID == selectedPaneID }) {
+                recordPaneFocus(selectedPaneID, workspaceID: pane.workspaceID)
+            }
             markShownTurnSeen()
         }
     }
@@ -597,6 +608,22 @@ final class HerdrStore: ObservableObject {
     }
     /// The pane last used in each tab, so returning to a tab types into the same pane.
     private var lastPaneByTab: [String: String] = [:]
+
+    /// The panes that had focus most recently, by Space, newest first, `paneFocusHistoryLimit` at most, for the
+    /// review's note target (`ReviewNoteTargets`). It is the store's, so focus given in any window using this store
+    /// counts. It is recorded where this store selects a pane and when a snapshot reports a different focused pane,
+    /// and cleared when the snapshot is lost (the server stopped or the connection failed) and when the store
+    /// connects to another session, so pane ids that a restarted server reuses inherit no focus.
+    private(set) var paneFocusHistory: [String: [String]] = [:]
+    static let paneFocusHistoryLimit = 8
+
+    func recordPaneFocus(_ paneID: String, workspaceID: String) {
+        var panes = paneFocusHistory[workspaceID] ?? []
+        guard panes.first != paneID else { return }
+        panes.removeAll { $0 == paneID }
+        panes.insert(paneID, at: 0)
+        paneFocusHistory[workspaceID] = Array(panes.prefix(Self.paneFocusHistoryLimit))
+    }
     /// The tab the live surface is switching to. Until its first surface arrives, the window
     /// keeps the terminal view on the previous tab's surface rather than showing the pane text
     /// and then building a new terminal view, which made a switch take about 30 ms to draw.
