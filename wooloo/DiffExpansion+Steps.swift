@@ -154,4 +154,3 @@ extension DiffExpansion {
         return true
     }
 }
-

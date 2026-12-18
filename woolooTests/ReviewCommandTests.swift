@@ -64,4 +64,3 @@ extension ReviewCommandTests {
         XCTAssertEqual(ReviewCommand.addNote.title, "Add Note…")
     }
 }
-
