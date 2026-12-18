@@ -86,6 +86,81 @@ final class ReviewViewedKeysTests: XCTestCase {
         XCTAssertNotNil(file.load().marks["/other"])
     }
 
+    private final class Reports: @unchecked Sendable {
+        private let lock = NSLock()
+        private var stored: [String] = []
+        func add(_ line: String) { lock.lock(); stored.append(line); lock.unlock() }
+        var lines: [String] { lock.lock(); defer { lock.unlock() }; return stored }
+    }
+
+    private func scratchFile() -> (file: ReviewViewedFile, directory: URL) {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("review-viewed-\(UUID().uuidString)")
+        try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        return (ReviewViewedFile(url: directory.appendingPathComponent("review-viewed.json")), directory)
+    }
+
+    func testOnlyAMissingFileCountsAsEmpty() {
+        let (file, directory) = scratchFile()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        guard case .missing = file.readResult() else { return XCTFail("a file that is not there is missing") }
+        var store = ReviewViewedStore(); store.mark(key("a"))
+        file.save(root: "/w", from: store)
+        XCTAssertTrue(file.load().isViewed(key("a")))
+    }
+
+    func testAFileThatCannotBeReadIsNotReplacedByAnEmptyOne() throws {
+        let (file, directory) = scratchFile()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        var other = ReviewViewedStore(); other.mark(key("x", root: "/other"))
+        file.save(root: "/other", from: other)
+        let original = try Data(contentsOf: file.url)
+        try XCTSkipIf(getuid() == 0, "root reads a file whatever its mode")
+        // A read that fails for any reason but "not there": no permission to read the file.
+        try FileManager.default.setAttributes([.posixPermissions: 0o000], ofItemAtPath: file.url.path)
+        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.url.path) }
+        let reports = Reports()
+        let saved = ReviewViewedFile.report
+        ReviewViewedFile.report = { reports.add($0) }
+        defer { ReviewViewedFile.report = saved }
+        var mine = ReviewViewedStore(); mine.mark(key("a"))
+        file.save(root: "/w", from: mine)
+        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.url.path)
+        XCTAssertEqual(try Data(contentsOf: file.url), original, "the other worktree's marks are untouched")
+        XCTAssertEqual(reports.lines.count, 1, "and the skipped save is said")
+    }
+
+    func testAFileThatIsNotOursIsSetAsideAndThenMarksSave() throws {
+        let (file, directory) = scratchFile()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        try Data("not json".utf8).write(to: file.url)
+        let reports = Reports()
+        let saved = ReviewViewedFile.report
+        ReviewViewedFile.report = { reports.add($0) }
+        defer { ReviewViewedFile.report = saved }
+        var mine = ReviewViewedStore(); mine.mark(key("a"))
+        file.save(root: "/w", from: mine)
+        XCTAssertTrue(file.load().isViewed(key("a")))
+        XCTAssertEqual(try Data(contentsOf: file.url.appendingPathExtension("unreadable")), Data("not json".utf8),
+                       "what was there is kept")
+        XCTAssertEqual(reports.lines.count, 1)
+    }
+
+    func testADirectoryWhereTheFileShouldBeIsLeftAloneAndSaysSo() throws {
+        let (file, directory) = scratchFile()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        try FileManager.default.createDirectory(at: file.url, withIntermediateDirectories: false)
+        let reports = Reports()
+        let saved = ReviewViewedFile.report
+        ReviewViewedFile.report = { reports.add($0) }
+        defer { ReviewViewedFile.report = saved }
+        var mine = ReviewViewedStore(); mine.mark(key("a"))
+        file.save(root: "/w", from: mine)
+        var isDirectory: ObjCBool = false
+        XCTAssertTrue(FileManager.default.fileExists(atPath: file.url.path, isDirectory: &isDirectory))
+        XCTAssertTrue(isDirectory.boolValue, "nothing replaced it")
+        XCTAssertEqual(reports.lines.count, 1)
+    }
+
     func testQueuedSavesAreCoalescedAndNeverEraseAnotherRoot() {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent("review-viewed-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: directory) }
