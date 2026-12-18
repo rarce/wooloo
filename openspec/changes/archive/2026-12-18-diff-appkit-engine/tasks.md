@@ -29,9 +29,11 @@
 
 ## 5. Archive
 
-- [ ] 5.1 Last commit: move this change to `openspec/changes/archive/<the day CI is green and the review is approved>-diff-appkit-engine/` and merge its deltas into `openspec/specs/diff-engine/spec.md` and `openspec/specs/settings-conflict-comparison/spec.md`
+- [x] 5.1 Last commit: move this change to `openspec/changes/archive/<the day CI is green and the review is approved>-diff-appkit-engine/` and merge its deltas into `openspec/specs/diff-engine/spec.md` and `openspec/specs/settings-conflict-comparison/spec.md`
 
 ## Mac checks (the reviewer's list for the delivery)
+
+Mac checks, collected in #397's consolidated list.
 
 1. The four re-recorded snapshots and the new `settings-compare` one against the old images: same rows, gutter, marker, padding and colours.
 2. `scripts/diff-bench.sh`: model ≤ 30 ms, first paint ≤ 100 ms, no scroll frame > 16 ms, resize ≤ 50 ms for 10,000 wrapped rows; numbers in the report.
