@@ -8,9 +8,11 @@ extension WorkspaceFiles {
                            "-c", "diff.relative=false", "-c", "core.quotePath=true"]
 
     /// A repository diff command with the format pinned: the `-c` pins before the command, and colour,
-    /// prefixes and `DiffOptions.gitArguments` (which fixes the context size) after it.
+    /// prefixes, full object names in the `index` line (the staging core checks a patch against the
+    /// blobs it was made from, and an abbreviation could not be compared) and `DiffOptions.gitArguments`
+    /// (which fixes the context size) after it.
     static func pinnedDiff(_ command: String = "diff", _ arguments: [String], options: DiffOptions = DiffOptions()) -> [String] {
-        diffPins + [command, "--no-color", "--src-prefix=a/", "--dst-prefix=b/"] + options.gitArguments + arguments
+        diffPins + [command, "--no-color", "--full-index", "--src-prefix=a/", "--dst-prefix=b/"] + options.gitArguments + arguments
     }
 
     /// A patch as text. Each file is decoded on its own: one that is not valid UTF-8 comes out with
