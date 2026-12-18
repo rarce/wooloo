@@ -9,7 +9,10 @@ enum DiffRowLabels {
     /// `collapsed` names the files shown by their header alone, so the header says what pressing it does.
     static func label(for item: DiffRowItem, in diff: ParsedDiff, collapsed: Set<DiffFileKey> = []) -> String {
         switch item.row {
-        case .file(let file): return fileLabel(file, collapsed: collapsed.contains(file.key))
+        case .file(let file):
+            var decoration = DiffFileDecoration()
+            if case .file(let value)? = item.decoration { decoration = value }
+            return fileLabel(file, collapsed: collapsed.contains(file.key), decoration: decoration)
         case .hunk(let title): return hunkLabel(item, in: diff) ?? "Hunk, \(title)"
         case .gap(_, let count): return gapLabel(count: count)
         case .line(let line, _): return lineLabel(line)
@@ -21,12 +24,15 @@ enum DiffRowLabels {
         "Show \(count) unchanged \(count == 1 ? "line" : "lines")"
     }
 
-    static func fileLabel(_ file: DiffFile, collapsed: Bool = false) -> String {
+    static func fileLabel(_ file: DiffFile, collapsed: Bool = false, decoration: DiffFileDecoration = DiffFileDecoration()) -> String {
         var parts = ["File \(file.path)", collapsed ? "collapsed" : "expanded"]
         if let status = file.status { parts.append(status.lowercasedFirst) } else { parts.append("modified") }
         parts.append("\(file.additions) added")
         parts.append("\(file.deletions) removed")
         if let note = file.note { parts.append(note) }
+        if let banner = decoration.banner { parts.append(banner) }
+        if decoration.viewed { parts.append("viewed") }
+        if decoration.struckOut { parts.append("no changes left") }
         return parts.joined(separator: ", ")
     }
 

@@ -1,2 +1,609 @@
-// Reserved by the diff-review epic (#385) for issue 3: that issue fills this file in.
-// It is listed in the project now so the epic's issues do not collide on project.pbxproj.
+import AppKit
+import SwiftUI
+
+/// The Review Changes surface of one worktree (epic #385, issue #390): what it reads, how it refreshes and what
+/// it keeps. The view below shows it; the pure parts are `ReviewState`, `ReviewViewedStore` and the others.
+@MainActor
+final class ReviewSession: ObservableObject {
+    /// How many patches one read asks for.
+    private static let patchBatch = 20
+
+    /// The worktree root, with `path` `.` in the document.
+    let location: WorkspaceFileLocation
+    /// The Space's own checkout, where a crew's manifest is, for the Branch scope's base. Nil when there is none to read.
+    let spaceRoot: String?
+    /// A base branch to use in place of the crew's (tests).
+    let crewBase: String?
+    let live: ReviewLiveUpdates
+    private let viewedFile: ReviewViewedFile
+
+    @Published private(set) var scope = ReviewScope.unstaged
+    @Published private(set) var state = ReviewState()
+    @Published private(set) var isLoading = true
+    @Published private(set) var error: String?
+    @Published private(set) var viewed: ReviewViewedStore
+    @Published private(set) var diff = ParsedDiff("")
+    /// Changes only for another diff: a scope change. A refresh or a lazy load changes `diffRevision`, and a viewed
+    /// mark `inputsRevision`, so the table keeps its revealed gaps and sides (design 5).
+    @Published private(set) var diffIdentity = 0
+    @Published private(set) var diffRevision = 0
+    @Published private(set) var inputsRevision = 0
+    @Published private(set) var decorations = DiffRowDecorations.none
+    @Published private(set) var collapsed: Set<DiffFileKey> = []
+    /// Whitespace is not ignored in the review until `ReviewPatchRead` decodes with `patchText(_:options:)`.
+    let options = DiffOptions()
+
+    let controller = DiffTableController()
+    private var patches: [String: String] = [:]
+    private var stagedPatches: [String: String] = [:]
+    private var composedText = ""
+    private var cache = ReviewHashCache()
+    private var revision = "HEAD"
+    private var head = "HEAD"
+    private var visiblePaths: Set<String> = []
+    private var generation = 0
+    /// A read is running or about to: set before its task is created, so two requests never start two reads.
+    private var reading = false
+    private var queued: Request?
+    private var lastSignature: String?
+    private var hasOpened = false
+
+    /// What asks for a read. Requests that arrive during one are merged into a single read after it.
+    private struct Request {
+        var initial = false
+        var manual = false
+        /// The paths the events named; nil means every path may have changed.
+        var paths: [String]?
+
+        mutating func merge(_ other: Request) {
+            initial = initial || other.initial
+            manual = manual || other.manual
+            if let mine = paths, let theirs = other.paths { paths = Array(Set(mine).union(theirs)) } else { paths = nil }
+        }
+    }
+
+    init(location: WorkspaceFileLocation, spaceRoot: String? = nil, crewBase: String? = nil,
+         viewedFile: ReviewViewedFile = .standard) {
+        self.location = location
+        self.spaceRoot = spaceRoot
+        self.crewBase = crewBase
+        self.viewedFile = viewedFile
+        live = ReviewLiveUpdates(location: location)
+        viewed = viewedFile.load()
+        live.onChange = { [weak self] paths in self?.submit(Request(paths: paths)) }
+        live.onPoll = { [weak self] in await self?.pollOnce() ?? false }
+    }
+
+    var root: String { location.root }
+    var summary: (viewed: Int, total: Int) { state.viewedSummary(viewed, root: root) }
+    /// Whether a refresh of the list would change what is shown.
+    var isEmpty: Bool { state.activeFiles.isEmpty }
+    var branchNote: String? { scope == .branch && revision.isEmpty ? ReviewBranchBase.noBase : nil }
+
+    // MARK: Opening and scope
+
+    func open() {
+        guard !hasOpened else { return }
+        hasOpened = true
+        viewed.adopt(root: root, from: viewedFile.load())
+        live.start()
+        submit(Request(initial: true, manual: true))
+    }
+
+    func close() {
+        live.stop()
+        generation += 1
+    }
+
+    func select(_ next: ReviewScope) {
+        guard next != scope else { return }
+        scope = next
+        resetForScope()
+        // The read under way, if any, is of the old scope: it is dropped when it ends, and this one follows it.
+        submit(Request(manual: true))
+    }
+
+    private func resetForScope() {
+        generation += 1
+        state = ReviewState()
+        patches = [:]
+        stagedPatches = [:]
+        collapsed = []
+        lastSignature = nil
+        rebuild(newIdentity: true)
+    }
+
+    func refresh(manual: Bool, paths: [String]? = nil) { submit(Request(manual: manual, paths: paths)) }
+
+    /// The one way into a read. The flag is set here, synchronously, so a second request finds the first.
+    private func submit(_ request: Request) {
+        guard !reading else {
+            if var pending = queued { pending.merge(request); queued = pending } else { queued = request }
+            return
+        }
+        reading = true
+        Task {
+            await reload(request)
+            reading = false
+            if let next = queued {
+                queued = nil
+                submit(next)
+            }
+        }
+    }
+
+    // MARK: Reads
+
+    private struct Read: Sendable {
+        var head: String
+        var revision: String
+        var listing: WorkspaceFiles.ReviewListing
+    }
+
+    private func read(scope: ReviewScope, cache: ReviewHashCache) async -> Result<Read, Error> {
+        let (location, spaceRoot, crewBase) = (location, spaceRoot, crewBase)
+        return await WorkspaceFiles.blocking(at: location, priority: .userInitiated) {
+            Result { () throws -> Read in
+                let head = try WorkspaceFiles.reviewHead(at: location)
+                var revision = head
+                if scope == .branch {
+                    let base = crewBase ?? ReviewCrewBase.resolve(worktree: location.root, spaceRoot: location.isLocal ? spaceRoot : nil)
+                    switch WorkspaceFiles.reviewBranchBase(crewBase: base, at: location) {
+                    case .base(let name): revision = try WorkspaceFiles.reviewMergeBase(of: name, at: location)
+                    case .unavailable(let message): throw WorkspaceFileError.message(message)
+                    }
+                }
+                let listing = try WorkspaceFiles.reviewListing(scope: scope, revision: revision, head: head, cache: cache, at: location)
+                return Read(head: head, revision: revision, listing: listing)
+            }
+        }
+    }
+
+    private func reload(_ request: Request) async {
+        let token = generation
+        if let paths = request.paths { cache.invalidate(paths) } else { cache.invalidateAll() }
+        var chosen = scope
+        var result = await read(scope: chosen, cache: cache)
+        // A tab opens on the first scope that has changes: Unstaged, Staged, then Branch. All holds the first two.
+        if request.initial, case .success(let first) = result, first.listing.entries.isEmpty {
+            for candidate in [ReviewScope.staged, .branch] {
+                guard case .success(let next) = await read(scope: candidate, cache: cache), !next.listing.entries.isEmpty else { continue }
+                chosen = candidate
+                result = .success(next)
+                break
+            }
+        }
+        guard token == generation else { return }
+        if chosen != scope {
+            scope = chosen
+            resetForScope()
+        }
+        isLoading = false
+        switch result {
+        case .failure(let failure):
+            error = (failure as? LocalizedError)?.errorDescription ?? failure.localizedDescription
+            revision = chosen == .branch ? "" : revision
+        case .success(let read):
+            error = nil
+            head = read.head
+            revision = read.revision
+            cache = read.listing.cache
+            let outcome = state.apply(read.listing.entries, manual: request.manual)
+            for path in outcome.invalidated + outcome.gone { patches[path] = nil; stagedPatches[path] = nil }
+            pruneViewed(read.listing)
+            rebuild()
+            loadPatches()
+            if request.paths == nil { refreshQuietFolders() }
+        }
+        live.didRefresh()
+    }
+
+    /// Drops the marks this read shows are stale and no others (design 7): not those of files this scope does not
+    /// list, not those whose key could not be computed. Only the Branch scope, which lists every file changed since
+    /// the branch point, also drops a mark for a path that nothing lists any more.
+    private func pruneViewed(_ listing: WorkspaceFiles.ReviewListing) {
+        let computed = listing.entries.compactMap { $0.viewedKey(root: root) }
+        let present = listing.statusPaths.union(listing.entries.map(\.path))
+        viewed.prune(root: root, computed: computed, absent: scope == .branch ? { !present.contains($0) } : nil)
+        saveViewed()
+    }
+
+    private func refreshQuietFolders() {
+        guard location.isLocal else { return }
+        let location = location
+        Task {
+            let folders = (try? await WorkspaceFiles.blocking(at: location, priority: .utility) {
+                WorkspaceFiles.reviewQuietFolders(at: location)
+            }) ?? []
+            live.quietFolders = folders
+        }
+    }
+
+    private func pollOnce() async -> Bool {
+        let (location, scope, revision) = (location, scope, revision)
+        let signature = (try? await WorkspaceFiles.blocking(at: location, priority: .utility) {
+            try? WorkspaceFiles.reviewSignature(scope: scope, revision: revision, at: location)
+        }) ?? nil
+        guard let signature, !signature.isEmpty else { return false }
+        let changed = lastSignature.map { $0 != signature } ?? false
+        lastSignature = signature
+        if changed { submit(Request()) }
+        return changed
+    }
+
+    // MARK: Patches
+
+    func visibleFilesChanged(_ keys: Set<DiffFileKey>) {
+        updateVisible(Set(keys.compactMap { key in (key.new ?? key.old).map { String(decoding: $0, as: UTF8.self) } }))
+    }
+
+    private func updateVisible(_ paths: Set<String>) {
+        guard paths != visiblePaths else { return }
+        visiblePaths = paths
+        loadPatches()
+    }
+
+    private func loadPatches() {
+        let paths = Array(state.needingPatch(visible: visiblePaths).prefix(Self.patchBatch))
+        guard !paths.isEmpty else { return }
+        state.begin(paths)
+        let files = paths.compactMap(state.entry)
+        let (location, scope, revision, options) = (location, scope, revision, options)
+        let token = generation
+        Task {
+            let staged = scope == .all ? files.filter { $0.indexStatus != " " && $0.indexStatus != "?" } : []
+            let results = (try? await WorkspaceFiles.blocking(at: location, priority: .userInitiated) {
+                (try? WorkspaceFiles.reviewPatches(files, scope: scope, revision: revision, options: options, at: location),
+                 staged.isEmpty ? [:] : ((try? WorkspaceFiles.reviewPatches(staged, scope: .staged, revision: "HEAD", options: options,
+                                                                              at: location)) ?? [:]))
+            }) ?? (nil, [:])
+            guard token == generation else { return }
+            let (read, stagedRead) = results
+            for path in paths {
+                switch read?[path] {
+                case .success(let text)?:
+                    patches[path] = text
+                    if ReviewReadParsing.isLFSPointer(text) { state.markKind(.lfsPointer, of: path) }
+                    if case .success(let stagedText)? = stagedRead[path] { stagedPatches[path] = stagedText }
+                    state.finish(path, error: nil)
+                case .failure(let failure)?:
+                    let message = (failure as? LocalizedError)?.errorDescription ?? failure.localizedDescription
+                    if message.contains("too large") { state.markKind(.tooLarge, of: path); state.finish(path, error: nil) } else {
+                        state.finish(path, error: message)
+                    }
+                case nil:
+                    state.finish(path, error: "Could not read this file's changes")
+                }
+            }
+            rebuild()
+            loadPatches()
+        }
+    }
+
+    // MARK: The diff shown
+
+    /// The patches of the files in order, with a header-only stand-in for a file whose patch is not read (yet).
+    /// The table is told of a new diff only when its text changed (`diffRevision`), of other decorations only when
+    /// they changed (`inputsRevision`), and of another diff only for a scope change (`diffIdentity`).
+    private func rebuild(newIdentity: Bool = false) {
+        var text = ""
+        for file in state.files {
+            if state.struckOut.contains(file.path) || !file.kind.hasHunks {
+                text += Self.placeholder(file)
+            } else if let patch = patches[file.path], !patch.isEmpty {
+                text += patch.hasSuffix("\n") ? patch : patch + "\n"
+            } else {
+                text += Self.placeholder(file)
+            }
+        }
+        if newIdentity {
+            diffIdentity &+= 1
+            composedText = ""
+        }
+        if text != composedText || newIdentity {
+            composedText = text
+            diff = ParsedDiff(text)
+            diffRevision &+= 1
+        }
+        refreshDecorations()
+        DispatchQueue.main.async { [weak self] in self?.applyPendingReveal() }
+    }
+
+    /// The decorations of the diff shown, from what is viewed, struck out, unreadable or also staged.
+    private func refreshDecorations() {
+        var next = DiffRowDecorations.none
+        let entries = Dictionary(state.files.map { ($0.path, $0) }, uniquingKeysWith: { first, _ in first })
+        for file in diff.files {
+            guard let entry = entries[file.path] else { continue }
+            var decoration = DiffFileDecoration()
+            decoration.struckOut = state.struckOut.contains(entry.path)
+            decoration.viewed = entry.viewedKey(root: root).map(viewed.isViewed) ?? false
+            if !entry.kind.hasHunks { decoration.banner = entry.kind.banner() }
+            if case .failed(let message) = state.load(entry.path) { decoration.banner = "Could not read: \(message)" }
+            next.files[file.key] = decoration
+            if scope == .all, let stagedText = stagedPatches[entry.path] {
+                let staged = ParsedDiff(stagedText).files.first
+                for hunk in file.hunks {
+                    let match = ReviewStagedMatch.state(of: hunk, in: staged)
+                    if match != .none { next.hunks[hunk.id] = DiffHunkDecoration(staged: match) }
+                }
+            }
+        }
+        if next != decorations {
+            decorations = next
+            inputsRevision &+= 1
+        }
+    }
+
+    private static func placeholder(_ file: ReviewFileEntry) -> String {
+        let old = file.originalPath ?? file.path
+        var text = "diff --git a/\(old) b/\(file.path)\n"
+        if let original = file.originalPath, original != file.path {
+            text += "rename from \(original)\nrename to \(file.path)\n"
+        }
+        return text
+    }
+
+    func setCollapsed(_ keys: Set<DiffFileKey>) { collapsed = keys }
+
+    // MARK: Viewed
+
+    private func saveViewed() { viewedFile.saveLater(root: root, from: viewed) }
+
+    func isViewed(_ path: String) -> Bool {
+        state.entry(path)?.viewedKey(root: root).map(viewed.isViewed) ?? false
+    }
+
+    func toggleViewed(_ path: String) {
+        guard let key = state.entry(path)?.viewedKey(root: root) else { return }
+        _ = viewed.toggle(key)
+        saveViewed()
+        refreshDecorations()
+    }
+
+    func markViewedAndGoToNext(from path: String?) {
+        if let path, let key = state.entry(path)?.viewedKey(root: root) { viewed.mark(key); saveViewed(); refreshDecorations() }
+        if let next = state.file(after: path) { reveal(next) }
+    }
+
+    /// The file of the selected line, else the one the list selected last.
+    var selectedPath: String? {
+        controller.selection.head.flatMap { id in diff.files.first { $0.key == id.file }?.path } ?? lastRevealed
+    }
+
+    private var lastRevealed: String?
+    private var pendingReveal: (path: String, line: Int)?
+
+    /// Scrolls to the hunk that holds `line` of `path` once its patch is shown (an editor's ⌥-click).
+    func requestReveal(path: String, line: Int) {
+        pendingReveal = (path, line)
+        applyPendingReveal()
+    }
+
+    private func applyPendingReveal() {
+        guard let (path, line) = pendingReveal, let file = diff.files.first(where: { $0.path == path }) else { return }
+        updateVisible(visiblePaths.union([path]))
+        guard let hunk = file.hunks.first(where: { $0.newFirst <= line && line < max($0.newNext, $0.newFirst + 1) }) else {
+            // Loaded and without that line, or not loaded yet: the header stands in until the patch arrives.
+            if state.load(path) == .loaded { pendingReveal = nil }
+            reveal(path)
+            return
+        }
+        pendingReveal = nil
+        controller.scroll(to: DiffRowID(file: file.key, kind: .hunkHeader, hunk: hunk.id), align: .top)
+    }
+
+    func reveal(_ path: String) {
+        lastRevealed = path
+        guard let file = diff.files.first(where: { $0.path == path }) else { return }
+        controller.scroll(to: DiffRowID(file: file.key, kind: .fileHeader, hunk: nil), align: .top)
+    }
+
+    // MARK: Sides
+
+    /// The whole files around a patch, for the table's context expansion and syntax colours.
+    var sideProvider: DiffSideProvider {
+        let (location, scope, revision, state) = (location, scope, revision, state)
+        return { file in
+            guard let entry = state.entry(file.path) else { return nil }
+            return try? await WorkspaceFiles.blocking(at: location, priority: .utility) { () -> DiffFileSides in
+                let sides: (old: String?, new: String?)
+                switch scope {
+                case .branch:
+                    sides = (WorkspaceFiles.blob("\(revision):./\(entry.originalPath ?? entry.path)", at: location),
+                             (try? WorkspaceFiles.read(entry.path, at: location))?.text)
+                case .unstaged: sides = WorkspaceFiles.diffSides(entry.path, originalPath: nil, commit: nil, scope: .unstaged, at: location)
+                case .staged: sides = WorkspaceFiles.diffSides(entry.path, originalPath: entry.originalPath, commit: nil, scope: .staged, at: location)
+                case .all: sides = WorkspaceFiles.diffSides(entry.path, originalPath: entry.originalPath, commit: nil, scope: .all, at: location)
+                }
+                return DiffFileSides(old: sides.old, new: sides.new, detected: nil)
+            }
+        }
+    }
+}
+
+/// The crew's base branch for a worktree that is one of its roles', which the Branch scope compares with first.
+enum ReviewCrewBase {
+    @available(*, noasync, message: "Blocks its thread: call it inside WorkspaceFiles.blocking")
+    static func resolve(worktree: String, spaceRoot: String?) -> String? {
+        guard let spaceRoot, case .success(let manifest)? = try? CrewManifest.readBlocking(root: spaceRoot),
+              let worktrees = manifest.worktrees else { return nil }
+        let target = ReviewWorktrees.normalized(worktree)
+        guard manifest.roles.contains(where: { manifest.worktreePath($0.name).map(ReviewWorktrees.normalized) == target }) else { return nil }
+        return "\(worktrees.remote)/\(worktrees.branch)"
+    }
+}
+
+/// The sessions of a window's review tabs, by worktree.
+@MainActor
+final class ReviewSessions {
+    private var sessions: [String: ReviewSession] = [:]
+
+    func session(for location: WorkspaceFileLocation, spaceRoot: String?) -> ReviewSession {
+        if let existing = sessions[location.identity] { return existing }
+        let session = ReviewSession(location: location, spaceRoot: spaceRoot)
+        sessions[location.identity] = session
+        return session
+    }
+
+    func close(_ location: WorkspaceFileLocation) {
+        sessions.removeValue(forKey: location.identity)?.close()
+    }
+}
+
+/// The view of a review tab: a header with the worktree and scope, the file list and the diff.
+struct ReviewSurfaceView: View {
+    @ObservedObject var session: ReviewSession
+    let worktrees: [ReviewWorktreeEntry]
+    var onSwitchWorktree: (String) -> Void = { _ in }
+    var onOpenFile: (String) -> Void = { _ in }
+    var isFocused = true
+    var commandTarget: ReviewCommandTarget?
+    @AppStorage(DiffDisplayMode.storageKey) private var mode = DiffDisplayMode.unified
+    @AppStorage(EditorLineWrapping.storageKey) private var wraps = false
+    @State private var commandToken = UUID()
+    @Environment(\.woolooTheme) private var theme
+    @Environment(\.woolooTypography) private var typography
+    @Environment(\.controlActiveState) private var controlActive
+
+    var body: some View {
+        VStack(spacing: 0) {
+            header
+            Divider()
+            HStack(spacing: 0) {
+                ReviewFileList(session: session, onOpenFile: onOpenFile).frame(width: 240)
+                Divider()
+                content
+            }
+        }
+        .background(theme.contentBackground)
+        .onAppear {
+            session.open()
+            session.live.isVisible = true
+            session.live.windowIsActive = controlActive != .inactive
+            register()
+        }
+        .onDisappear {
+            session.live.isVisible = false
+            commandTarget?.unregister(commandToken)
+        }
+        .onChange(of: controlActive) { _, state in session.live.windowIsActive = state != .inactive }
+        .onChange(of: session.state) { _, _ in register() }
+        .accessibilityIdentifier("review-surface")
+    }
+
+    private var header: some View {
+        HStack(spacing: 10) {
+            Menu {
+                ForEach(worktrees) { worktree in
+                    Button { onSwitchWorktree(worktree.path) } label: {
+                        Text([worktree.label, worktree.branch, worktree.agentStatus].compactMap { $0 }.joined(separator: " · "))
+                    }
+                }
+            } label: {
+                Label(worktrees.first { $0.path == ReviewWorktrees.normalized(session.root) }?.label
+                      ?? (session.root as NSString).lastPathComponent, systemImage: "arrow.triangle.branch")
+            }
+            .menuStyle(.borderlessButton).fixedSize()
+            .disabled(worktrees.count < 2)
+            Picker("Scope", selection: Binding(get: { session.scope }, set: { session.select($0) })) {
+                ForEach(ReviewScope.allCases) { Text($0.title).tag($0) }
+            }
+            .pickerStyle(.segmented).labelsHidden().fixedSize()
+            Spacer()
+            let summary = session.summary
+            if summary.total > 0 {
+                Text("\(summary.viewed) of \(summary.total) viewed").foregroundStyle(.secondary)
+                    .accessibilityIdentifier("review-viewed-counter")
+            }
+            Picker("Layout", selection: $mode) {
+                ForEach(DiffDisplayMode.allCases) { Image(systemName: $0.icon).tag($0) }
+            }
+            .pickerStyle(.segmented).labelsHidden().fixedSize()
+            Button { session.refresh(manual: true) } label: { Image(systemName: "arrow.clockwise") }
+                .help("Refresh Review").buttonStyle(.borderless)
+        }
+        .font(.system(size: typography.body))
+        .padding(.horizontal, 10).frame(height: typography.metric(34))
+    }
+
+    @ViewBuilder private var content: some View {
+        if let error = session.error {
+            ContentUnavailableView("Could not read changes", systemImage: "exclamationmark.triangle", description: Text(error))
+        } else if session.isLoading {
+            ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
+        } else if session.state.files.isEmpty {
+            ContentUnavailableView(emptyTitle, systemImage: "checkmark.circle", description: Text(emptyDetail))
+        } else {
+            DiffTableHost(identity: session.diffIdentity, diff: session.diff, mode: mode, wraps: wraps || mode == .split,
+                          inputs: DiffRowInputs(options: session.options, decorations: session.decorations, collapsedFiles: session.collapsed),
+                          inputsRevision: session.inputsRevision, diffRevision: session.diffRevision,
+                          controller: session.controller, sideProvider: session.sideProvider,
+                          onVisibleFiles: { session.visibleFilesChanged($0) },
+                          onCollapsedFiles: { session.setCollapsed($0) })
+        }
+    }
+
+    private var emptyTitle: String {
+        switch session.scope {
+        case .unstaged: "No unstaged changes"
+        case .staged: "Nothing staged"
+        case .all: "No changes"
+        case .branch: "No changes since the branch point"
+        }
+    }
+
+    private var emptyDetail: String { session.scope == .unstaged ? "The working tree matches the index." : "" }
+
+    // MARK: Commands
+
+    private func isAvailable(_ command: ReviewCommand) -> Bool {
+        switch command {
+        case .scopeUnstaged, .scopeStaged, .scopeAll, .scopeBranch, .refresh, .toggleSplit, .toggleWrap: true
+        case .nextFile, .previousFile, .nextChange, .previousChange, .markViewedAndNextFile: !session.state.files.isEmpty
+        default: false
+        }
+    }
+
+    private func register() {
+        guard isFocused else { return }
+        commandTarget?.register(commandToken, available: { isAvailable($0) }) { command in
+            switch command {
+            case .scopeUnstaged: session.select(.unstaged)
+            case .scopeStaged: session.select(.staged)
+            case .scopeAll: session.select(.all)
+            case .scopeBranch: session.select(.branch)
+            case .refresh: session.refresh(manual: true)
+            case .toggleSplit: mode = mode == .split ? .unified : .split
+            case .toggleWrap: wraps.toggle()
+            case .nextFile: session.controller.nextFile()
+            case .previousFile: session.controller.previousFile()
+            case .nextChange: session.controller.nextHunk()
+            case .previousChange: session.controller.previousHunk()
+            case .markViewedAndNextFile: session.markViewedAndGoToNext(from: session.selectedPath)
+            default: break
+            }
+        }
+    }
+}
+
+/// A review tab: the surface of one worktree, with the worktrees it can switch to.
+struct ReviewTab: View {
+    let session: ReviewSession
+    let space: WorkspaceFileLocation?
+    let panes: [ReviewWorktrees.Pane]
+    var focused = true
+    var commandTarget: ReviewCommandTarget?
+    var onOpenWorktree: (String) -> Void = { _ in }
+    var onOpenFile: (String) -> Void = { _ in }
+    @State private var worktrees: [ReviewWorktreeEntry] = []
+
+    var body: some View {
+        ReviewSurfaceView(session: session, worktrees: worktrees, onSwitchWorktree: onOpenWorktree, onOpenFile: onOpenFile,
+                          isFocused: focused, commandTarget: commandTarget)
+            .task(id: space?.identity) {
+                guard let space else { return }
+                worktrees = await ContentCommands.reviewWorktreeEntries(at: space, panes: panes, focusedDirectory: nil).entries
+            }
+    }
+}

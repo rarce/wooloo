@@ -1,2 +1,66 @@
-// Reserved by the diff-review epic (#385) for issue 3: that issue fills this file in.
-// It is listed in the project now so the epic's issues do not collide on project.pbxproj.
+import SwiftUI
+
+/// The review's changed files: status, path, counts and whether each is viewed (epic #385, issue #390).
+struct ReviewFileList: View {
+    @ObservedObject var session: ReviewSession
+    var onOpenFile: (String) -> Void = { _ in }
+    @Environment(\.woolooTheme) private var theme
+    @Environment(\.woolooTypography) private var typography
+    @State private var selection: String?
+
+    var body: some View {
+        List(selection: $selection) {
+            ForEach(session.state.files) { file in
+                row(file)
+                    .tag(file.path)
+                    .contextMenu {
+                        Button(session.isViewed(file.path) ? "Mark as Not Viewed" : "Mark as Viewed") { session.toggleViewed(file.path) }
+                        Button("Open File") { onOpenFile(file.path) }
+                            .disabled(file.originalPath == nil && file.worktreeStatus == "D")
+                        Button("Copy Path") {
+                            NSPasteboard.general.clearContents()
+                            NSPasteboard.general.setString(file.path, forType: .string)
+                        }
+                    }
+            }
+        }
+        .listStyle(.sidebar)
+        .onChange(of: selection) { _, path in if let path { session.reveal(path) } }
+        .accessibilityIdentifier("review-file-list")
+    }
+
+    private func row(_ file: ReviewFileEntry) -> some View {
+        let struck = session.state.struckOut.contains(file.path)
+        let viewed = session.isViewed(file.path)
+        return HStack(spacing: 6) {
+            Button { session.toggleViewed(file.path) } label: {
+                Image(systemName: viewed ? "checkmark.circle.fill" : "circle")
+                    .foregroundStyle(viewed ? theme.accent : .secondary)
+            }
+            .buttonStyle(.plain)
+            .disabled(file.viewedKey(root: session.root) == nil)
+            .help(viewed ? "Viewed. Mark as not viewed" : "Mark as viewed")
+            .accessibilityLabel(viewed ? "Viewed" : "Not viewed")
+            Text(Self.statusLetter(file)).font(.system(size: typography.caption, design: .monospaced))
+                .foregroundStyle(.secondary).frame(width: 12)
+            Text((file.path as NSString).lastPathComponent).lineLimit(1).strikethrough(struck)
+            Text((file.path as NSString).deletingLastPathComponent).lineLimit(1).truncationMode(.head)
+                .font(.system(size: typography.caption)).foregroundStyle(.secondary)
+            Spacer(minLength: 4)
+            if let counts = file.counts {
+                Text("+\(counts.additions)").foregroundStyle(.green)
+                Text("−\(counts.deletions)").foregroundStyle(.red)
+            }
+        }
+        .font(.system(size: typography.body))
+        .opacity(struck ? 0.55 : 1)
+        .help(file.path)
+    }
+
+    /// One letter for the file's state in the scope shown.
+    static func statusLetter(_ file: ReviewFileEntry) -> String {
+        if file.isUntracked { return "U" }
+        let letter = file.worktreeStatus != " " ? file.worktreeStatus : file.indexStatus
+        return String(letter == " " ? "M" : letter)
+    }
+}

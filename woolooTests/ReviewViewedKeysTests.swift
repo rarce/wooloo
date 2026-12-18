@@ -1,0 +1,133 @@
+import XCTest
+@testable import wooloo
+
+final class ReviewViewedKeysTests: XCTestCase {
+    private func key(_ path: String = "a.txt", head: String = "h1", content: String = "c1", root: String = "/w") -> ReviewViewedKey {
+        ReviewViewedKey(root: root, path: path, headBlob: head, contentHash: content)
+    }
+
+    func testAMarkSurvivesAnythingThatLeavesHeadAndTheFileAlone() {
+        var store = ReviewViewedStore()
+        store.mark(key())
+        // Staging a hunk changes neither the HEAD blob nor the working-tree bytes: the same key.
+        XCTAssertTrue(store.isViewed(key()))
+    }
+
+    func testAnEditOrACommitResetsIt() {
+        var store = ReviewViewedStore()
+        store.mark(key())
+        XCTAssertFalse(store.isViewed(key(content: "c2")), "The agent edited the file")
+        XCTAssertFalse(store.isViewed(key(head: "h2")), "HEAD moved")
+        XCTAssertFalse(store.isViewed(key(root: "/other")), "Another worktree")
+    }
+
+    func testAnEditThatComesBackToTheSameBytesIsViewedAgain() {
+        var store = ReviewViewedStore()
+        store.mark(key())
+        XCTAssertFalse(store.isViewed(key(content: "c2")))
+        XCTAssertTrue(store.isViewed(key(content: "c1")))
+    }
+
+    func testToggleAndCounter() {
+        var store = ReviewViewedStore()
+        let keys = (1...3).map { key("f\($0)") }
+        XCTAssertTrue(store.toggle(keys[0]))
+        XCTAssertTrue(store.toggle(keys[1]))
+        XCTAssertFalse(store.toggle(keys[1]))
+        XCTAssertEqual(store.viewedCount(in: keys), 1)
+    }
+
+    func testPruneDropsOnlyWhatAReadShowedStale() {
+        var store = ReviewViewedStore()
+        store.mark(key("a")); store.mark(key("b")); store.mark(key("c")); store.mark(key("x", root: "/other"))
+        // This read computed a new key for a (edited), the same for b, and none for c (a failed hash batch).
+        store.prune(root: "/w", computed: [key("a", content: "c2"), key("b")])
+        XCTAssertFalse(store.isViewed(key("a")), "An edited file is not viewed")
+        XCTAssertTrue(store.isViewed(key("b")))
+        XCTAssertTrue(store.isViewed(key("c")), "A key that could not be computed forgets nothing")
+        XCTAssertTrue(store.isViewed(key("x", root: "/other")), "Another worktree's marks are not touched")
+    }
+
+    func testASwitchOfScopeKeepsTheMarksOfFilesTheScopeDoesNotList() {
+        var store = ReviewViewedStore()
+        store.mark(key("a")); store.mark(key("b"))
+        store.prune(root: "/w", computed: [key("a")])   // the new scope lists only a
+        XCTAssertTrue(store.isViewed(key("a")))
+        XCTAssertTrue(store.isViewed(key("b")))
+    }
+
+    func testAPathNoLongerChangedAnywhereLosesItsMarkWhenTheReadSaysSo() {
+        var store = ReviewViewedStore()
+        store.mark(key("a")); store.mark(key("gone"))
+        store.prune(root: "/w", computed: [key("a")], absent: { $0 == "gone" })
+        XCTAssertTrue(store.isViewed(key("a")))
+        XCTAssertFalse(store.isViewed(key("gone")))
+        XCTAssertNil(store.marks["/w"]?.first { ReviewViewedStore.path(of: $0) == "gone" })
+        store.prune(root: "/w", computed: [key("a", content: "c9")], absent: { _ in true })
+        XCTAssertNil(store.marks["/w"], "The root goes with its last mark")
+    }
+
+    func testTheFileKeepsOtherWorktreesMarksWhenOneIsSaved() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("review-viewed-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let file = ReviewViewedFile(url: directory.appendingPathComponent("review-viewed.json"))
+        var first = ReviewViewedStore(); first.mark(key("a"))
+        var second = ReviewViewedStore(); second.mark(key("x", root: "/other"))
+        file.save(root: "/w", from: first)
+        file.save(root: "/other", from: second)
+        let loaded = file.load()
+        XCTAssertTrue(loaded.isViewed(key("a")))
+        XCTAssertTrue(loaded.isViewed(key("x", root: "/other")))
+        let attributes = try FileManager.default.attributesOfItem(atPath: file.url.path)
+        XCTAssertEqual((attributes[.posixPermissions] as? NSNumber)?.intValue, 0o600)
+        first.unmark(key("a"))
+        file.save(root: "/w", from: first)
+        XCTAssertNil(file.load().marks["/w"])
+        XCTAssertNotNil(file.load().marks["/other"])
+    }
+
+    func testQueuedSavesAreCoalescedAndNeverEraseAnotherRoot() {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("review-viewed-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let file = ReviewViewedFile(url: directory.appendingPathComponent("review-viewed.json"))
+        var store = ReviewViewedStore()
+        for index in 0..<50 {
+            store.mark(key("f\(index)"))
+            file.saveLater(root: "/w", from: store)
+        }
+        var otherMarks = ReviewViewedStore()
+        otherMarks.mark(key("x", root: "/other"))
+        let other = otherMarks
+        DispatchQueue.concurrentPerform(iterations: 8) { _ in file.saveLater(root: "/other", from: other) }
+        ReviewViewedFile.flush()
+        let loaded = file.load()
+        XCTAssertEqual(loaded.marks["/w"]?.count, 50, "The last value of the worktree is the one written")
+        XCTAssertEqual(loaded.marks["/other"]?.count, 1)
+    }
+
+    func testTheStoreRoundTripsThroughJSON() throws {
+        var store = ReviewViewedStore()
+        store.mark(key("dir/with space.txt"))
+        let decoded = try JSONDecoder().decode(ReviewViewedStore.self, from: JSONEncoder().encode(store))
+        XCTAssertEqual(decoded, store)
+        XCTAssertTrue(decoded.isViewed(key("dir/with space.txt")))
+    }
+
+    func testTheCacheIsValidWhileTheEntryIsTheSame() {
+        var cache = ReviewHashCache()
+        cache.store("h", for: "a", signature: "M|1/1")
+        XCTAssertEqual(cache.hash(for: "a", signature: "M|1/1"), "h")
+        XCTAssertNil(cache.hash(for: "a", signature: "M|2/1"))
+    }
+
+    func testAnEditThatKeepsCountsAndSizeIsRehashedWhenTheFingerprintOrAnEventSaysSo() {
+        var cache = ReviewHashCache()
+        cache.store("h", for: "a", signature: "s"); cache.store("h2", for: "b", signature: "s")
+        let signatures = ["a": "s", "b": "s"]
+        XCTAssertEqual(cache.missing(signatures), [])
+        cache.invalidate(["a"])                       // a local event named a
+        XCTAssertEqual(cache.missing(signatures), ["a"])
+        cache.invalidateAll()                         // an SSH fingerprint changed
+        XCTAssertEqual(cache.missing(signatures), ["a", "b"])
+    }
+}

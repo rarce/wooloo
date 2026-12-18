@@ -419,6 +419,15 @@ private struct DestinationContentView: View {
                 window.pendingCloseDocumentID = nil
             }
         }
+        .confirmationDialog("Review Worktree", isPresented: Binding(
+            get: { window.reviewChoices != nil }, set: { if !$0 { window.reviewChoices = nil } }
+        )) {
+            ForEach(window.reviewChoices ?? []) { worktree in
+                Button([worktree.label, worktree.branch, worktree.agentStatus].compactMap { $0 }.joined(separator: " · ")) {
+                    commands.openReview(root: worktree.path)
+                }
+            }
+        }
         .sheet(isPresented: Binding(
             get: { window.saveAsDocumentID != nil }, set: { if !$0 { window.saveAsDocumentID = nil } }
         )) {
@@ -1094,7 +1103,26 @@ private struct DestinationContentView: View {
         }
     }
 
+    @ViewBuilder
     private func documentView(at index: Int, focused: Bool) -> some View {
+        if documentStore.documents[index].kind == .review {
+            reviewView(documentStore.documents[index], focused: focused)
+        } else {
+            editorView(at: index, focused: focused)
+        }
+    }
+
+    private func reviewView(_ document: WorkspaceDocument, focused: Bool) -> some View {
+        let space = explorerLocation
+        return ReviewTab(session: window.reviews.session(for: document.location, spaceRoot: space?.isLocal == true ? space?.root : nil),
+                         space: space, panes: commands.reviewPanes,
+                         focused: focused, commandTarget: window.review,
+                         onOpenWorktree: { commands.openReview(root: $0) },
+                         onOpenFile: { commands.openReviewFile($0, in: document.location) })
+            .id(document.id)
+    }
+
+    private func editorView(at index: Int, focused: Bool) -> some View {
         let id = documentStore.documents[index].id
         return WorkspaceDocumentView(document: $documentStore.documents[index], onSave: {
             saveDocument(id)
@@ -1112,7 +1140,11 @@ private struct DestinationContentView: View {
             documentStore.replaceText(id, in: range, with: text, ifRevision: revision)
         }, previewScroll: documentStore.documents[index].supportsPreview
             ? documentStore.previewScroll(for: documentStore.documents[index].backupID) : nil,
-        commandTarget: window.editor, symbolTarget: window.symbols, isFocused: focused)
+        commandTarget: window.editor, symbolTarget: window.symbols, isFocused: focused,
+        onReviewChange: documentStore.documents[index].kind == .file && documentStore.documents[index].location.isLocal
+            ? { [document = documentStore.documents[index]] line in
+                commands.openReview(root: document.location.root, revealing: (document.path, line))
+            } : nil)
         .id(id)
     }
 

@@ -740,12 +740,17 @@ final class DiffTableView: NSScrollView, NSTableViewDataSource, NSTableViewDeleg
             let view = reuse("file") { DiffFileHeaderView(frame: .zero) }
             let key = file.key
             view.onToggle = { [weak self] in self?.onToggleFile(key) }
+            var decoration = DiffFileDecoration()
+            if case .file(let value)? = item.decoration { decoration = value }
             view.configure(file: file, path: content.pathOverride ?? file.path, showsStatus: content.showsFileStatus,
-                           collapsed: content.collapsedFiles.contains(key), typography: content.typography, palette: palette)
+                           collapsed: content.collapsedFiles.contains(key), typography: content.typography, palette: palette,
+                           decoration: decoration)
             return view
         case .hunk(let title):
             let view = reuse("hunk") { DiffHunkHeaderView(frame: .zero) }
-            view.configure(title: title, font: fonts.regular, palette: palette)
+            var staged = DiffStagedState.none
+            if case .hunk(let value)? = item.decoration { staged = value.staged }
+            view.configure(title: title, font: fonts.regular, palette: palette, staged: staged)
             return view
         case .gap(let gap, let count):
             let view = reuse("gap") { DiffGapView(frame: .zero) }

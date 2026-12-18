@@ -27,12 +27,21 @@ struct DiffTableHost: NSViewRepresentable {
     /// Bumped by an owner when the parts of `inputs` that cannot be compared (header formatting, decorations)
     /// change, so the table refreshes; the rest of `inputs` is compared.
     var inputsRevision = 0
+    /// Bumped by an owner that has a newer version of the same diff (`identity` unchanged): files whose bytes are
+    /// the same keep their loaded sides, and revealed gaps stay where their hunk still exists. `identity` changes
+    /// only for another diff.
+    var diffRevision = 0
     let controller: DiffTableController
     var sideProvider: DiffSideProvider? = nil
     var syntaxOverride: String? = nil
     var associations: [SyntaxAssociation] = []
     var onSidesLoaded: (EditorSyntax?) -> Void = { _ in }
     var onSelectionChange: (DiffSelection) -> Void = { _ in }
+    /// The files whose rows are near the viewport, so an owner that loads patches lazily knows which to read.
+    var onVisibleFiles: (Set<DiffFileKey>) -> Void = { _ in }
+    /// The files shown by their header alone, after the reader toggled one, so an owner that renews `identity`
+    /// can pass them back in `inputs`.
+    var onCollapsedFiles: (Set<DiffFileKey>) -> Void = { _ in }
     var pathOverride: String? = nil
     var showsFileStatus = true
     var effects = DiffTableEffects()
@@ -66,6 +75,10 @@ struct DiffTableHost: NSViewRepresentable {
             coordinator.collapsed = inputs.collapsedFiles
             coordinator.sections.reset()
             coordinator.visible = diff.files.count == 1 ? Set(diff.files.map(\.key)) : []
+            coordinator.acceptedRevision = diffRevision
+        } else if coordinator.acceptedRevision != diffRevision {
+            coordinator.acceptedRevision = diffRevision
+            coordinator.accept(diff)
         }
         // SwiftUI calls this on every pass of the owner, and the closures here are never equal: refresh only
         // when something the rows or their drawing depend on has changed.
@@ -89,6 +102,18 @@ struct DiffTableHost: NSViewRepresentable {
         /// Bumped when a file's sides are merged into `diff`.
         var diffRevision = 0
         var shown: RefreshKey?
+        /// The owner's `diffRevision` this coordinator has taken.
+        var acceptedRevision = 0
+
+        /// Takes a newer version of the diff, keeping what it can of the old one's loaded state.
+        func accept(_ incoming: ParsedDiff) {
+            let merged = DiffRefresh.merge(current: diff, incoming: incoming, expansion: expansion, sections: sections)
+            diff = merged.diff
+            expansion = merged.expansion
+            sections = merged.sections
+            collapsed = collapsed.intersection(Set(diff.files.map(\.key)))
+            diffRevision += 1
+        }
 
         struct RefreshKey: Equatable {
             var identity: Int?
@@ -134,12 +159,14 @@ struct DiffTableHost: NSViewRepresentable {
 
         func toggle(_ key: DiffFileKey) {
             if collapsed.contains(key) { collapsed.remove(key) } else { collapsed.insert(key) }
+            host?.onCollapsedFiles(collapsed)
             refresh()
             requestSides()
         }
 
         func visibleFilesChanged(_ keys: Set<DiffFileKey>) {
             visible = keys
+            host?.onVisibleFiles(keys)
             requestSides()
         }
 
