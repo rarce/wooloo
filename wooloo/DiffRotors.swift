@@ -37,8 +37,9 @@ extension DiffTableView {
         var result: [DiffFileKey: DiffAbsentFile] = [:]
         for file in diff.files {
             let key = file.key
-            let collapsed = (content?.collapsedFiles.contains(key) ?? false) && !file.hunks.isEmpty
+            // A collapsed file whose patch is not read is still collapsed: the table shows only its header either way.
             let notLoaded = isNotLoaded(key)
+            let collapsed = (content?.collapsedFiles.contains(key) ?? false) && (!file.hunks.isEmpty || notLoaded)
             guard collapsed || notLoaded else { continue }
             var additions: Int?
             var deletions: Int?
@@ -68,9 +69,9 @@ extension DiffTableView {
             current = element === search.lastElement ? search.lastRow : element.rowIdentity.flatMap { rowIndex[$0] }
         }
         guard let item = DiffAccessibilityModel.step(candidates, from: current, forward: parameters.searchDirection == .next) else { return nil }
-        land(on: item)
-        // Scrolling makes the row's view; layout first, so the view asked for is the one on screen.
-        table.layoutSubtreeIfNeeded()
+        // VoiceOver's Rotor menu may search once per item to list them: nothing is done to the diff until the turn ends, and
+        // only the last search of a turn lands (design 1). The row's view is made now, so the element returned exists.
+        scheduleLanding(on: item)
         guard let view = table.rowView(atRow: item.row, makeIfNecessary: true) else { return nil }
         search.remember(row: item.row, element: view)
         let result = NSAccessibilityCustomRotor.ItemResult(targetElement: view)
@@ -78,13 +79,31 @@ extension DiffTableView {
         return result
     }
 
+    /// Lands on `item` at the end of the run-loop turn, unless a newer search replaces it first. The scroll is deferred too:
+    /// it is what makes the table report its visible files, and so read their patches, which a listing of 50 items must not.
+    /// VoiceOver brings the element it was given into view itself.
+    private func scheduleLanding(on item: DiffRotorItem) {
+        rotorLandingToken &+= 1
+        let token = rotorLandingToken
+        let id = items[item.row].id
+        rotorScheduler { [weak self] in
+            MainActor.assumeIsolated {
+                guard let self, token == self.rotorLandingToken, self.items.indices.contains(item.row), self.items[item.row].id == id else { return }
+                self.land(on: item)
+            }
+        }
+    }
+
     /// Moves the table to an item, as VoiceOver's own move: a hunk selects its changed lines, a changed line that line, a
-    /// file its first change; a stand-in only shows the header, and asks for the patch when it is not read. It never
-    /// posts a focus notification, so VoiceOver's own move does not echo (design 4).
+    /// file its first change; a stand-in shows the header and clears the selection (the cursor is on a file whose lines
+    /// the table does not hold, so a key must not act on the hunk it was on before), and asks for the patch when it is
+    /// not read. It never posts a focus notification, so VoiceOver's own move does not echo (design 4).
     private func land(on item: DiffRotorItem) {
         let row = items[item.row]
         if let standIn = item.standIn {
+            clearSelection(origin: .assistive)
             scroll(to: row.id, align: .top)
+            // A collapsed file is not read (nothing asks for a collapsed file's patch), so only the open one is asked for.
             if standIn.reason == .notLoaded { onNeedsPatch(row.id.file) }
             return
         }
@@ -95,9 +114,11 @@ extension DiffTableView {
             let key = row.id.file
             let collapsed = content?.collapsedFiles.contains(key) ?? false
             let hunk = content?.diff.files.first { $0.key == key }?.hunks.first { DiffNavigation.changedRange(of: $0) != nil }
-            if !collapsed, let hunk { _ = select(hunk: hunk.id, origin: .assistive) }
+            // A file the table holds no changed lines of (collapsed, not read, or without text changes) leaves nothing to select:
+            // the old selection must not stay the target of a key while the cursor is on this file.
+            if !collapsed, let hunk { _ = select(hunk: hunk.id, origin: .assistive) } else { clearSelection(origin: .assistive) }
             scroll(to: row.id, align: .top)
-            if isNotLoaded(key) { onNeedsPatch(key) }
+            if !collapsed, isNotLoaded(key) { onNeedsPatch(key) }
         default:
             var side = DiffAnchor.Side.new
             if case .pair(let old, let new, _) = row.row {

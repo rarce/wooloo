@@ -277,6 +277,38 @@ final class ReviewNextFlowTests: XCTestCase {
         session.close()
     }
 
+    /// M1 again: VoiceOver on a stand-in is on a file the table holds no lines of, so the hunk selected before must not stay the
+    /// target of ⌘Y and ⌘⌫.
+    func testLandingOnAStandInClearsTheSelectionAndTurnsTheKeyedCommandsOff() async throws {
+        let session = try await session()
+        var posted: [Any] = []
+        let table = try XCTUnwrap(tables.last)
+        table.isVoiceOverEnabled = { true }
+        table.accessibilityPoster = { posted.append($0) }
+        let b = try XCTUnwrap(session.diff.files.first { $0.path == "b.txt" }).key
+        table.isNotLoaded = { $0 == b }
+        table.fileCounts = { $0 == b ? (1, 1) : nil }
+        session.tableHasKeyboard = true
+        let a = try XCTUnwrap(session.diff.files.first { $0.path == "a.txt" }?.hunks.first)
+        XCTAssertTrue(session.controller.select(hunk: a.id, origin: .person))
+        posted.removeAll()
+        XCTAssertTrue(session.isKeyedCommandAvailable(.stageAndNext))
+        let parameters = NSAccessibilityCustomRotor.SearchParameters()
+        parameters.searchDirection = .next
+        let row = try XCTUnwrap(table.items.indices.first { table.items[$0].id.kind == .hunkHeader && table.items[$0].id.hunk == a.id })
+        table.layoutSubtreeIfNeeded()
+        let current = try XCTUnwrap(table.table.rowView(atRow: row, makeIfNecessary: true))
+        parameters.currentItem = NSAccessibilityCustomRotor.ItemResult(targetElement: current)
+        let result = try XCTUnwrap(table.rotorResult(for: table.rotorSearches[1], parameters))
+        XCTAssertEqual(result.customLabel, "b.txt, changes not loaded yet, 1 added, 1 removed")
+        RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.05))
+        XCTAssertTrue(session.controller.selection.isEmpty, "the selection is cleared")
+        XCTAssertTrue(posted.isEmpty)
+        XCTAssertFalse(session.isKeyedCommandAvailable(.stageAndNext))
+        XCTAssertFalse(session.isKeyedCommandAvailable(.discard))
+        session.close()
+    }
+
     // MARK: 3.2 All the changed lines of a hunk are the hunk
 
     func testSelectingAllTheChangedLinesOfAHunkStagesTheSamePatchAsTheHunk() async throws {

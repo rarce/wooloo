@@ -62,8 +62,10 @@ struct ReviewFileList: View {
                                                      worktreeStatus: file.worktreeStatus, isUntracked: file.isUntracked,
                                                      additions: file.counts?.additions, deletions: file.counts?.deletions,
                                                      viewed: viewed, struckOut: struck))
-        .accessibilityAction(named: ReviewFileRowLabel.viewedActionName(viewed: viewed)) {
-            if file.viewedKey(root: session.root) != nil { session.toggleViewed(file.path) }
+        .accessibilityActions {
+            if file.viewedKey(root: session.root) != nil {
+                Button(ReviewFileRowLabel.viewedActionName(viewed: viewed)) { session.toggleViewed(file.path) }
+            }
         }
     }
 

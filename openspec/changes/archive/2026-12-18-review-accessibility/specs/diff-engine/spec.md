@@ -21,7 +21,7 @@ Each row SHALL report a label that names what it is, on the table's row element 
 ## ADDED Requirements
 
 ### Requirement: VoiceOver can move through a diff by file, change and changed line
-The table SHALL offer three VoiceOver rotors, Files, Changes and Changed Lines, whose items are the table's own row elements: the file headers, the hunk headers of hunks with an added or removed line, and the rows that contain an added or removed line. Each item's label SHALL name its file ("a.txt, hunk 2 of 5, …"). A rotor SHALL step from the current row to the next or previous of its kind, from the first or last when no row is current, and SHALL report nothing only at its real end: a file whose changes the table does not hold (collapsed, or its patch not read yet) SHALL be one stand-in item with the file's line counts, when known. Landing on an item SHALL select its target (a hunk's changed lines, a changed line, a file's first change; a stand-in only shows its header) without moving VoiceOver's cursor a second time. The rotor's filter text SHALL keep the items whose label contains it.
+The table SHALL offer three VoiceOver rotors, Files, Changes and Changed Lines, whose items are the table's own row elements: the file headers, the hunk headers of hunks with an added or removed line, and the rows that contain an added or removed line. Each item's label SHALL name its file ("a.txt, hunk 2 of 5, …"). A rotor SHALL step from the current row to the next or previous of its kind, from the first or last when no row is current, and SHALL report nothing only at its real end: a file whose changes the table does not hold (collapsed, or its patch not read yet) SHALL be one stand-in item with the file's line counts, when known. Landing on an item SHALL select its target (a hunk's changed lines, a changed line, a file's first change; a stand-in shows its header and clears the selection) without moving VoiceOver's cursor a second time. The rotor's filter text SHALL keep the items whose label contains it.
 #### Scenario: Next change
 - **WHEN** VoiceOver is on a line of the first hunk and asks the Changes rotor for the next item
 - **THEN** it gets the second hunk's header row, scrolled into view, with that hunk's label.
@@ -36,10 +36,13 @@ The table SHALL offer three VoiceOver rotors, Files, Changes and Changed Lines, 
 - **THEN** the selection is that hunk's changed lines, so Stage and Discard act on it, and no focus notification is posted.
 #### Scenario: A collapsed file
 - **WHEN** the next file is collapsed and the Changes rotor steps into it
-- **THEN** the item reads "src/b.txt, collapsed, 3 added, 1 removed", landing on it shows its header, leaves the selection as it was and the file stays collapsed, and the next search continues past it.
+- **THEN** the item reads "src/b.txt, collapsed, 3 added, 1 removed", landing on it shows its header and clears the line selection (so stage and discard keys act on nothing), and the file stays collapsed, and the next search continues past it.
 #### Scenario: A file not read yet
 - **WHEN** the next file's patch has not been read
 - **THEN** the item reads "src/b.txt, changes not loaded yet, 3 added, 1 removed" (without the counts when unknown), landing on it asks for the patch, and the next search continues into its hunks once they are in the table.
+#### Scenario: Listing the rotor
+- **WHEN** VoiceOver searches a rotor once per item to list them
+- **THEN** the diff is not scrolled, the selection does not change and no patch is read until the turn ends, and only the last search of a turn lands.
 #### Scenario: Context-only hunks
 - **WHEN** a hunk has only context lines (after context was expanded)
 - **THEN** it is not an item of the Changes rotor.

@@ -23,7 +23,7 @@ VS Code's Accessible Diff Viewer is a separate view because a text editor has no
 
 **Stand-ins, so a rotor never ends early.** The table holds the hunks of a file only when the file is expanded and its patch has been read. For a file that is not, Changes and Changed Lines list **one stand-in item** where its changes would be, so a search from the last hunk of file 1 lands on file 2 and not on "no more":
 
-- *Collapsed* (the person folded it): "src/b.txt, collapsed, 3 added, 1 removed". Landing shows its header row (scrolls to it; the selection stays) and does **not** expand it; the person expands it with the existing action (press, or the key). Expanding on a rotor move would change the layout under VoiceOver.
+- *Collapsed* (the person folded it): "src/b.txt, collapsed, 3 added, 1 removed". Landing shows its header row (scrolls to it), **clears the line selection** through the `.assistive` origin (the cursor is on a file the table holds no lines of, so ⌘Y and ⌘⌫ must not act on the hunk selected before: the keyed commands turn off and say "Select lines or go to a change first") and does **not** expand it; the person expands it with the existing action (press, or the key). Expanding on a rotor move would change the layout under VoiceOver.
 - *Not loaded yet* (its patch has not been read): "src/b.txt, changes not loaded yet, 3 added, 1 removed". Landing shows its header row and asks the review to read its patch (the call "reveal" makes); the next search continues into its hunks once they are in the table.
 
 The counts are the listing's numstat counts, not the patch's: a collapsed file's patch is never read, so its hunk count is unknown. They are left out when unknown (a binary file, or before the numstat has arrived). A file with no text hunks at all (binary, LFS pointer, submodule, too large) is not a change and gets no stand-in; the Files rotor lists it.
@@ -39,6 +39,8 @@ The counts are the listing's numstat counts, not the patch's: a collapsed file's
 - a file, or a stand-in: its header row's first change when it has loaded hunks, else the header alone (no line selected).
 
 `.assistive` is a third origin beside `byPerson` true and false (design 4): it scrolls and selects like a person's move, but it does **not** post a focus notification (VoiceOver is already there) and it does **not** drop a pending "and Next" (a rotor move is not the person choosing something else).
+
+**Landing waits for the end of the turn.** VoiceOver's Rotor menu (VO-U) may call the search delegate once per item to list them. A search therefore only builds and returns the element (the row's view is made so the element exists); its side effects (selecting or clearing the selection, scrolling, asking for a patch) are deferred to the next run-loop turn, and a newer search in the same turn replaces the pending one. The scroll is deferred too, not only the selection and the patch request: scrolling is what makes the table report its visible files, and so read their patches, which a listing of 50 items must not do; VoiceOver brings the element it was given into view itself (checked on a Mac, 4.1). **A stand-in, and a file with no changed lines loaded, clear the line selection** (origin `.assistive`): the cursor is on a file the table holds no lines of, so ⌘Y and ⌘⌫ must not act on the hunk selected before; the keyed commands turn off and say "Select lines or go to a change first".
 
 A rotor is registered once per table and reads the current rows through the owner each time, so a refresh needs no re-registration.
 
@@ -65,6 +67,8 @@ The header buttons stay as they are: a sighted keyboard or mouse person uses the
 | person | next/previous change or file, Mark Viewed and Next File, a click | yes | **yes, when VoiceOver is running** | yes (as today) |
 | review | the next target after a refresh, a restored selection, the move after a stage | yes | no | no |
 | assistive | a rotor result, a VoiceOver custom action's own selection | yes | no | no |
+
+A move through `reveal` (Mark Viewed and Next onto a file whose patch is not read, the `.file` pending next) selects nothing and posts nothing: VoiceOver's cursor is not moved. The next Changes search lands on the file's first hunk once its patch is in the table.
 
 The table posts `NSAccessibility.post(element: rowView, notification: .focusedUIElementChanged)` for the row a *person's* move ended on, after the scroll and the layout have made its view. It cannot echo: VoiceOver's own moves (rotor results, actions) take the `assistive` origin, which never posts, and the review's own moves never post, so a refresh or a stage never steals the cursor. With VoiceOver off nothing is posted.
 

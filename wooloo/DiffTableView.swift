@@ -227,6 +227,9 @@ final class DiffTableView: NSScrollView, NSTableViewDataSource, NSTableViewDeleg
 
     let table = DiffNSTable()
     /// The three rotors (Files, Changes, Changed Lines), made once: a rotor holds its search delegate weakly.
+    /// The rotors' landing waits for the end of the run-loop turn (see `DiffRotors.swift`); a test replaces the scheduler.
+    var rotorScheduler: (@escaping () -> Void) -> Void = { work in DispatchQueue.main.async(execute: work) }
+    var rotorLandingToken = 0
     private(set) lazy var rotorSearches: [DiffRotorSearch] = DiffAccessibilityModel.RotorKind.allCases.map { DiffRotorSearch(kind: $0, table: self) }
     private(set) lazy var rotors: [NSAccessibilityCustomRotor] = rotorSearches.map {
         NSAccessibilityCustomRotor(label: $0.kind.name, itemSearchDelegate: $0)
@@ -758,8 +761,10 @@ final class DiffTableView: NSScrollView, NSTableViewDataSource, NSTableViewDeleg
         }
     }
 
-    func clearSelection() {
+    func clearSelection(origin: DiffSelectionOrigin = .person) {
         guard !selection.isEmpty else { return }
+        selectionOrigin = origin
+        defer { selectionOrigin = .person }
         selection.clear()
         selectionChanged()
     }

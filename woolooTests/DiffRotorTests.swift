@@ -54,9 +54,9 @@ final class DiffRotorTests: XCTestCase {
         func perform(_ action: DiffAction, on target: DiffTarget) async throws {}
     }
 
-    private func makeTable(collapsed: Set<DiffFileKey> = [], mode: DiffDisplayMode = .unified,
+    private func makeTable(collapsed: Set<DiffFileKey> = [], mode: DiffDisplayMode = .unified, text: String? = nil,
                            _ setup: (DiffTableView) -> Void = { _ in }) throws -> (DiffTableView, ParsedDiff) {
-        let diff = ParsedDiff(patch)
+        let diff = ParsedDiff(text ?? patch)
         let theme = try XCTUnwrap(WoolooTheme.named(WoolooTheme.fallbackID))
         var inputs = DiffRowInputs()
         inputs.collapsedFiles = collapsed
@@ -82,7 +82,10 @@ final class DiffRotorTests: XCTestCase {
         parameters.filterString = filter
         if let current { parameters.currentItem = NSAccessibilityCustomRotor.ItemResult(targetElement: current) }
         let delegate = table.rotorSearches[DiffAccessibilityModel.RotorKind.allCases.firstIndex(of: kind)!]
-        return table.rotorResult(for: delegate, parameters)
+        let result = table.rotorResult(for: delegate, parameters)
+        // A search lands at the end of its run-loop turn.
+        RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.02))
+        return result
     }
 
     func testTheTableHasTheThreeRotorsByName() throws {
@@ -180,7 +183,7 @@ final class DiffRotorTests: XCTestCase {
         let second = try XCTUnwrap(search(table, .changes, from: try XCTUnwrap(search(table, .changes)).targetElement))
         let standIn = try XCTUnwrap(search(table, .changes, from: second.targetElement))
         XCTAssertEqual(standIn.customLabel, "b.txt, collapsed, 1 added, 0 removed")
-        XCTAssertEqual(controller.selectedHunk, diff.files[0].hunks[1].id, "the selection stays where it was")
+        XCTAssertTrue(controller.selection.isEmpty, "landing on a stand-in clears the selection: no key acts on the hunk before")
         XCTAssertTrue(expanded.isEmpty)
         XCTAssertTrue(table.content?.collapsedFiles.contains(collapsedKey) ?? false)
         let next = try XCTUnwrap(search(table, .changes, from: standIn.targetElement))
@@ -204,6 +207,79 @@ final class DiffRotorTests: XCTestCase {
         XCTAssertTrue(labels.contains("b.txt, changes not loaded yet, 3 added, 1 removed"))
         XCTAssertEqual(asked, [key])
         XCTAssertEqual(labels.last?.hasPrefix("c.txt"), true, "the search goes on past it")
+    }
+
+    func testLandingOnANotLoadedStandInClearsTheSelectionAndPostsNothing() throws {
+        let key = ParsedDiff(patch).files[1].key
+        var posted: [Any] = []
+        let (table, diff) = try makeTable { table in
+            table.isNotLoaded = { $0 == key }
+            table.isVoiceOverEnabled = { true }
+            table.accessibilityPoster = { posted.append($0) }
+        }
+        let controller = DiffTableController()
+        table.bind(controller)
+        XCTAssertTrue(controller.select(hunk: diff.files[0].hunks[1].id, origin: .person))
+        posted.removeAll()
+        let current = try rowView(table, kind: .hunkHeader, nth: 1)
+        let result = try XCTUnwrap(search(table, .changes, from: current))
+        XCTAssertTrue(try XCTUnwrap(result.customLabel).hasPrefix("b.txt, changes not loaded yet"))
+        XCTAssertTrue(controller.selection.isEmpty)
+        XCTAssertTrue(posted.isEmpty)
+    }
+
+    /// A collapsed file whose patch is not read is still collapsed, and nothing asks for the patch of a collapsed file.
+    func testACollapsedFileWithNoPatchReadIsCollapsedAndIsNotAskedFor() throws {
+        let text = patch.components(separatedBy: "diff --git a/b.txt").first! + "diff --git a/b.txt b/b.txt\n"
+        let key = ParsedDiff(text).files[1].key
+        var asked: [DiffFileKey] = []
+        let (table, _) = try makeTable(collapsed: [key], text: text) { table in
+            table.isNotLoaded = { $0 == key }
+            table.onNeedsPatch = { asked.append($0) }
+        }
+        let labels = rotorLabels(table, .changes)
+        XCTAssertEqual(labels.last, "b.txt, collapsed")
+        _ = search(table, .files, from: try rowView(table, kind: .fileHeader, nth: 0))
+        XCTAssertTrue(asked.isEmpty)
+    }
+
+    /// VoiceOver's Rotor menu may search once per item to list them: only the last search of a turn lands.
+    func testTwoSearchesInOneTurnLandOnlyTheSecondAndAskForOnePatch() throws {
+        let probe = ParsedDiff(patch)
+        let (b, c) = (probe.files[1].key, probe.files[2].key)
+        var asked: [DiffFileKey] = []
+        var queued: [() -> Void] = []
+        let (table, diff) = try makeTable { table in
+            table.isNotLoaded = { $0 == b || $0 == c }
+            table.onNeedsPatch = { asked.append($0) }
+            table.rotorScheduler = { queued.append($0) }
+        }
+        let controller = DiffTableController()
+        table.bind(controller)
+        XCTAssertTrue(controller.select(hunk: diff.files[0].hunks[1].id, origin: .person))
+        let delegate = table.rotorSearches[1]
+        let parameters = NSAccessibilityCustomRotor.SearchParameters()
+        parameters.searchDirection = .next
+        parameters.currentItem = NSAccessibilityCustomRotor.ItemResult(targetElement: try rowView(table, kind: .hunkHeader, nth: 1))
+        let first = try XCTUnwrap(table.rotorResult(for: delegate, parameters))
+        parameters.currentItem = first
+        let second = try XCTUnwrap(table.rotorResult(for: delegate, parameters))
+        XCTAssertEqual(second.customLabel?.hasPrefix("c.txt, changes not loaded yet"), true)
+        XCTAssertFalse(controller.selection.isEmpty, "nothing has landed yet: the search only returned the element")
+        XCTAssertTrue(asked.isEmpty)
+        queued.forEach { $0() }
+        XCTAssertEqual(asked, [c], "only the second search landed")
+        XCTAssertTrue(controller.selection.isEmpty)
+    }
+
+    private func rotorLabels(_ table: DiffTableView, _ kind: DiffAccessibilityModel.RotorKind) -> [String] {
+        var labels: [String] = []
+        var current: NSAccessibilityCustomRotor.ItemResult?
+        while let next = search(table, kind, from: current?.targetElement), labels.count < 10 {
+            current = next
+            labels.append(next.customLabel ?? "")
+        }
+        return labels
     }
 
     func testAFileWithNoTextChangesIsNotAStandIn() throws {
