@@ -71,7 +71,7 @@ Wooloo SHALL select the target pane's Space, tab and pane, wait until a live ter
 - **THEN** wooloo sends nothing, queues nothing for later, and copies the note.
 #### Scenario: Typed input is still waiting
 - **WHEN** keys the person typed are still waiting to be sent to the pane
-- **THEN** wooloo does not send the note ahead of them and copies the note.
+- **THEN** wooloo does not send the note ahead of them: it waits for them within the same three seconds, pastes after them if they go, and copies the note if they are still waiting when the time runs out.
 #### Scenario: Nothing is submitted
 - **WHEN** a note is delivered
 - **THEN** exactly one paste event is sent to the pane, with no Enter, key or text event, and the agent's unsent draft is left in place.

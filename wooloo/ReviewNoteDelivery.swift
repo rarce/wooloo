@@ -126,7 +126,9 @@ enum ReviewNoteDelivery {
             guard allowsMultiline(multiline, current.agent, destination) else { return fallback(.multilineNeedsBracketedPaste) }
             guard destination.surfaceShows(paneID: current.pane.paneID) else { continue }
             shown = true
-            guard !destination.hasTypedInputWaiting else { return fallback(.notReady) }
+            // Keys the person typed go first: wait for them within the same time rather than
+            // pasting over them or giving up at once.
+            guard !destination.hasTypedInputWaiting else { continue }
             let knowsMode = destination.knowsBracketedMode
             switch destination.pasteNow(text, to: current.pane.paneID, bracketedOnly: multiline && knowsMode) {
             case .sent: return .pasted(agent: current.agent.displayName)

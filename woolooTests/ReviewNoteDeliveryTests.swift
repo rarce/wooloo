@@ -255,13 +255,24 @@ final class ReviewNoteDeliveryTests: XCTestCase {
         XCTAssertEqual(copied, [])
     }
 
-    func testTypedInputStillWaitingIsNotOvertaken() async {
+    func testTypedInputStillWaitingIsNotOvertakenAndGivesUpOnlyWhenTheTimeRunsOut() async {
         let destination = Destination(snapshot: Self.snapshot())
         destination.hasTypedInputWaiting = true
         let outcome = await deliver(in: destination)
         XCTAssertEqual(outcome, .clipboard(.notReady))
-        XCTAssertTrue(destination.pastes.isEmpty)
+        XCTAssertTrue(destination.pastes.isEmpty, "Never ahead of the keys")
+        XCTAssertEqual(sleeps, ReviewNoteDelivery.attempts - 1, "It waited the whole time before copying")
         XCTAssertEqual(copied, ["check this"])
+    }
+
+    func testTypedInputThatIsSentInTimeLetsTheNoteGoAfterIt() async {
+        let destination = Destination(snapshot: Self.snapshot())
+        destination.hasTypedInputWaiting = true
+        destination.onAsk = { [unowned destination] ask in if ask == 5 { destination.hasTypedInputWaiting = false } }
+        let outcome = await deliver(in: destination)
+        XCTAssertEqual(outcome, .pasted(agent: "claude"))
+        XCTAssertEqual(destination.pastes.count, 1)
+        XCTAssertEqual(copied, [])
     }
 
     func testTheAgentIsCheckedAgainAfterTheWait() async {

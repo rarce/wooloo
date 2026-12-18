@@ -498,7 +498,7 @@ final class CoreTerminalPresentation: TerminalPresentation, @unchecked Sendable 
     func pasteNow(_ text: String, to paneID: String, bracketedOnly: Bool) -> TerminalPasteOutcome {
         enum Pick {
             case refuse(TerminalPasteOutcome)
-            case write(CoreConnection, UInt32, UUID, Data, redraw: Bool)
+            case write(CoreConnection, UInt32, UUID, Data)
         }
         let pick = lock.withLock { () -> Pick in
             guard let connection, let attachment = attachments[paneID],
@@ -506,24 +506,29 @@ final class CoreTerminalPresentation: TerminalPresentation, @unchecked Sendable 
                   let generation = attachment.channelGeneration else { return .refuse(.notReady) }
             let emulator = attachment.emulator
             if bracketedOnly && !emulator.mode(2004) { return .refuse(.notBracketed) }
-            // As typing does: back to the live screen.
-            var moved = false
-            if !emulator.isAtBottom { emulator.scrollToBottom(); moved = true }
-            if attachment.highlight != nil { attachments[paneID]?.highlight = nil; moved = true }
-            if moved { dirty = true }
-            let bytes = emulator.encodePaste(text)
-            expectInputReply(from: paneID)
-            return .write(connection, attachment.channel, generation, bytes, redraw: moved)
+            return .write(connection, attachment.channel, generation, emulator.encodePaste(text))
         }
         switch pick {
         case .refuse(let outcome): return outcome
-        case .write(let connection, let channel, let generation, let bytes, let redraw):
-            if redraw { wake.signal() }
+        case .write(let connection, let channel, let generation, let bytes):
             do {
                 try connection.send(CoreFrame(channel: channel, kind: .data, payload: bytes), ifActiveGeneration: generation)
-                TerminalPipelineMetrics.shared?.inputSent(bytes: bytes.count)
-                return .sent
             } catch { return .notReady }
+            // What typing does around a write, once it went: back to the live screen, and the
+            // answer may bypass visual pacing. A write that failed changes nothing, so a retry
+            // does not register it twice.
+            let redraw = lock.withLock { () -> Bool in
+                expectInputReply(from: paneID)
+                guard let attachment = attachments[paneID] else { return false }
+                var moved = false
+                if !attachment.emulator.isAtBottom { attachment.emulator.scrollToBottom(); moved = true }
+                if attachment.highlight != nil { attachments[paneID]?.highlight = nil; moved = true }
+                if moved { dirty = true }
+                return moved
+            }
+            if redraw { wake.signal() }
+            TerminalPipelineMetrics.shared?.inputSent(bytes: bytes.count)
+            return .sent
         }
     }
 
