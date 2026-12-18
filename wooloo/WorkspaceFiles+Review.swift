@@ -276,6 +276,21 @@ extension WorkspaceFiles {
         return patches
     }
 
+    /// What `-w` hides in the tracked files of a scope, from its plain and its `-w` numstat read together (one
+    /// extra numstat, made only while whitespace is ignored). Untracked files are not in either: they are read
+    /// against /dev/null, where `-w` hides nothing.
+    @available(*, noasync, message: "Blocks its thread: call it inside WorkspaceFiles.blocking")
+    static func reviewWhitespaceHidden(scope: ReviewScope, revision: String, at location: WorkspaceFileLocation) throws -> WhitespaceOnlyChanges {
+        let command = scope.command
+        func section(ignoring: Bool) -> GitSection {
+            GitSection(reviewPlumbing(command.name, (ignoring ? ["-w"] : []) + command.arguments
+                                      + ["--no-ext-diff", "--no-textconv", "--numstat", "-z"]
+                                      + (scope.needsRevision ? [revision] : []) + ["--"]), limit: 4_000_000)
+        }
+        let results = try gitBatch(location, [section(ignoring: false), section(ignoring: true)])
+        return WhitespaceOnlyChanges(plain: parseNumstat(try results[0].get()), ignoring: parseNumstat(try results[1].get()))
+    }
+
     private static func untrackedPatchSection(_ path: String, options: DiffOptions) -> GitSection {
         let command = (["git"] + pinnedDiff("diff", ["--no-index", "--no-ext-diff", "--no-textconv", "--text", "--", "/dev/null", path], options: options))
             .map(quote).joined(separator: " ")

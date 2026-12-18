@@ -128,6 +128,24 @@ final class WorkspaceFilesReviewTests: XCTestCase {
         XCTAssertEqual(ParsedDiff(plain.text(patch)).files.map(\.ignoresWhitespace), [false, false])
     }
 
+    /// The scope's plain and `-w` numstat give what is hidden: one indentation-only change in a file that also has a
+    /// real one, and a file whose only change is indentation; staged and unstaged scopes each count their own side.
+    func testWhitespaceHiddenIsCountedPerScope() throws {
+        let repo = try sandbox.repository("repo", files: ["a.txt": "one\n  two\nthree\n", "b.txt": "x\ny\n"])
+        try sandbox.write(["a.txt": "one\ntwo\nTHREE\n", "b.txt": "  x\ny\n"], in: "repo")
+        let unstaged = try WorkspaceFiles.reviewWhitespaceHidden(scope: .unstaged, revision: "HEAD", at: repo)
+        XCTAssertEqual(unstaged.summary, "2 whitespace-only changes hidden")
+        XCTAssertEqual(unstaged.banner(for: "a.txt"), "1 whitespace-only change hidden")
+        XCTAssertEqual(unstaged.banner(for: "b.txt"), "1 whitespace-only change hidden")
+        XCTAssertTrue(unstaged.onlyWhitespace("b.txt"))
+        XCTAssertFalse(unstaged.onlyWhitespace("a.txt"))
+        XCTAssertNil(try WorkspaceFiles.reviewWhitespaceHidden(scope: .staged, revision: "HEAD", at: repo).summary, "nothing is staged")
+        try sandbox.sh("git add b.txt", in: "repo")
+        XCTAssertEqual(try WorkspaceFiles.reviewWhitespaceHidden(scope: .staged, revision: "HEAD", at: repo).summary, "1 whitespace-only change hidden")
+        XCTAssertEqual(try WorkspaceFiles.reviewWhitespaceHidden(scope: .unstaged, revision: "HEAD", at: repo).summary, "1 whitespace-only change hidden")
+        XCTAssertEqual(try WorkspaceFiles.reviewWhitespaceHidden(scope: .all, revision: "HEAD", at: repo).summary, "2 whitespace-only changes hidden")
+    }
+
     func testReviewPatchesReadWithWhitespaceIgnoredAreMarkedAndStagingRefusesThem() throws {
         let repo = try sandbox.repository("repo", files: ["a.txt": "one\n  two\nthree\n"])
         try sandbox.write(["a.txt": "one\ntwo\nTHREE\n"], in: "repo")

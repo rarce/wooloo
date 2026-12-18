@@ -96,6 +96,9 @@ Ignoring whitespace SHALL be off by default; when it is on, `-w` SHALL reach bot
 #### Scenario: The notice
 - **WHEN** 3 changes are hidden, then 1, then none
 - **THEN** the summary is "3 whitespace-only changes hidden", "1 whitespace-only change hidden" and none; a file's banner uses the same words for its own count and is set on its header row in unified and in split.
+#### Scenario: The review shows the notice
+- **WHEN** the review has Ignore Whitespace on and a file changed only in indentation, or a file has an indentation change beside a real one
+- **THEN** the header next to the toggle says "N whitespace-only change(s) hidden", each such file's header row carries its own count as a banner, and turning Ignore Whitespace off removes both; the counts come from the scope's own plain and `-w` numstat, read together after each refresh only while whitespace is ignored.
 #### Scenario: With real git
 - **WHEN** a repository has one line changed only in indentation and one line really changed
 - **THEN** the counts of both numstat runs give one hidden change, and the `-w` patch has only the real one.

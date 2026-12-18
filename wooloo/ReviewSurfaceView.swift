@@ -33,6 +33,8 @@ final class ReviewSession: ObservableObject {
     /// What the patches are read with. Changing it reads every patch again; a patch read with whitespace ignored
     /// carries the mark that turns the hunk and line actions off.
     @Published private(set) var options = DiffOptions()
+    /// What `-w` hides in the files of this scope; empty while whitespace is not ignored.
+    @Published private(set) var whitespace = WhitespaceOnlyChanges()
 
     let controller = DiffTableController()
     private var patches: [String: String] = [:]
@@ -111,6 +113,7 @@ final class ReviewSession: ObservableObject {
         stagedPatches = [:]
         collapsed = []
         lastSignature = nil
+        whitespace = WhitespaceOnlyChanges()
         rebuild(newIdentity: true)
     }
 
@@ -194,6 +197,7 @@ final class ReviewSession: ObservableObject {
             pruneViewed(read.listing)
             rebuild()
             loadPatches()
+            refreshWhitespace()
             if request.paths == nil { refreshQuietFolders() }
         }
         live.didRefresh()
@@ -312,11 +316,11 @@ final class ReviewSession: ObservableObject {
 
     /// The decorations of the diff shown, from what is viewed, struck out, unreadable or also staged.
     private func refreshDecorations() {
-        var next = DiffRowDecorations.none
+        var next = whitespace.decorations(for: diff)
         let entries = Dictionary(state.files.map { ($0.path, $0) }, uniquingKeysWith: { first, _ in first })
         for file in diff.files {
             guard let entry = entries[file.path] else { continue }
-            var decoration = DiffFileDecoration()
+            var decoration = next.files[file.key] ?? DiffFileDecoration()
             decoration.struckOut = state.struckOut.contains(entry.path)
             decoration.viewed = entry.viewedKey(root: root).map(viewed.isViewed) ?? false
             if !entry.kind.hasHunks { decoration.banner = entry.kind.banner() }
@@ -355,10 +359,27 @@ final class ReviewSession: ObservableObject {
         state.resetLoads()
         patches = [:]
         stagedPatches = [:]
+        if !options.ignoresWhitespace { whitespace = WhitespaceOnlyChanges() }
         rebuild()
         loadPatches()
+        refreshWhitespace()
         // A list read the new generation dropped is read again.
         submit(Request())
+    }
+
+    /// Counts what `-w` hides, from a plain and a `-w` numstat of the scope read together; nothing is read while
+    /// whitespace is shown. The banners and the summary follow the result.
+    private func refreshWhitespace() {
+        guard options.ignoresWhitespace else { return }
+        let (location, scope, revision, token) = (location, scope, revision, generation)
+        Task {
+            let hidden = try? await WorkspaceFiles.blocking(at: location, priority: .utility) {
+                try WorkspaceFiles.reviewWhitespaceHidden(scope: scope, revision: revision, at: location)
+            }
+            guard token == generation, options.ignoresWhitespace, let hidden, hidden != whitespace else { return }
+            whitespace = hidden
+            refreshDecorations()
+        }
     }
 
     // MARK: Viewed
@@ -530,6 +551,9 @@ struct ReviewSurfaceView: View {
             if summary.total > 0 {
                 Text("\(summary.viewed) of \(summary.total) viewed").foregroundStyle(.secondary)
                     .accessibilityIdentifier("review-viewed-counter")
+            }
+            if session.options.ignoresWhitespace, let hidden = session.whitespace.summary {
+                Text(hidden).foregroundStyle(.secondary).accessibilityIdentifier("review-whitespace-summary")
             }
             Toggle(isOn: Binding(get: { session.options.ignoresWhitespace }, set: { _ in session.toggleIgnoreWhitespace() })) {
                 Image(systemName: "text.alignleft")
