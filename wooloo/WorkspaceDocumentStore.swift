@@ -631,7 +631,7 @@ final class WorkspaceDocumentStore: ObservableObject {
                             commit, path: path, originalPath: originalPath, at: location), version: ""))
                     }
                     if kind == .change {
-                        let patches = try WorkspaceFiles.diff(path, at: location)
+                        let patches = try WorkspaceFiles.diff(path, originalPath: originalPath, at: location)
                         return .text(WorkspaceFileContents(text: patches[.all] ?? "", version: "", patches: patches))
                     }
                     if isPDF { return .pdf(try WorkspacePDF.read(path, at: location)) }

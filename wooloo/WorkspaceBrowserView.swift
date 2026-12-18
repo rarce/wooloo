@@ -10,7 +10,7 @@ struct WorkspaceBrowserView: View {
     let refreshVersion: Int
     /// Opens a file or its changes; `preview` opens it in the preview tab, replaced by the next preview.
     let onOpenFile: (_ location: WorkspaceFileLocation, _ path: String, _ preview: Bool) -> Void
-    let onOpenDiff: (_ location: WorkspaceFileLocation, _ path: String, _ preview: Bool) -> Void
+    let onOpenDiff: (_ location: WorkspaceFileLocation, _ path: String, _ originalPath: String?, _ preview: Bool) -> Void
     let onNewTab: (String) -> Void
     let onNewSpace: (String, String) -> Void
     /// A herdr-core layout wooloo can't read takes no new tab or Space.
@@ -608,6 +608,11 @@ struct WorkspaceBrowserView: View {
         }
     }
 
+    /// Opens a change's diff with the path it was renamed from, when the listing knows it.
+    private func openDiff(_ location: WorkspaceFileLocation, _ path: String, _ preview: Bool) {
+        onOpenDiff(location, path, model.listing?.changes.first { $0.path == path }?.originalPath, preview)
+    }
+
     private func treeRow(_ row: WorkspaceTreeRow, location: WorkspaceFileLocation,
                          change: WorkspaceFileChange?,
                          directoryKind: WorkspaceFileChange.Kind?,
@@ -633,7 +638,7 @@ struct WorkspaceBrowserView: View {
             if node.isDirectory {
                 model.toggleDirectory(identity, path: node.path, isExpanded: isExpanded, location: location)
             } else {
-                if model.showsChanges { onOpenDiff(location, node.path, true) }
+                if model.showsChanges { openDiff(location, node.path, true) }
                 else { onOpenFile(location, node.path, true) }
             }
         } label: {
@@ -691,7 +696,7 @@ struct WorkspaceBrowserView: View {
         // A click opens a file in the preview tab; a double click keeps it open.
         .simultaneousGesture(TapGesture(count: 2).onEnded {
             guard !node.isDirectory, NSEvent.modifierFlags.isDisjoint(with: [.command, .shift]) else { return }
-            if model.showsChanges { onOpenDiff(location, node.path, false) }
+            if model.showsChanges { openDiff(location, node.path, false) }
             else { onOpenFile(location, node.path, false) }
         })
         .overlay(alignment: .trailing) {
@@ -730,7 +735,7 @@ struct WorkspaceBrowserView: View {
                     if change != nil {
                         Button("Open Changes", systemImage: "arrow.left.arrow.right") {
                             model.tree.selected = identity
-                            onOpenDiff(location, node.path, false)
+                            openDiff(location, node.path, false)
                         }
                         .keyboardShortcut(model.showsChanges ? ExplorerFileCommand.open.shortcut : nil)
                     }
@@ -1050,7 +1055,7 @@ struct WorkspaceBrowserView: View {
     private func performFileCommand(_ command: ExplorerFileCommand) -> Bool {
         guard explorerTab == "files" || explorerTab == "changes" else { return false }
         return model.perform(command, open: { location, path, preview in
-            if model.showsChanges { onOpenDiff(location, path, preview) } else { onOpenFile(location, path, preview) }
+            if model.showsChanges { openDiff(location, path, preview) } else { onOpenFile(location, path, preview) }
         }, findInFolder: onFindInFolder)
     }
 

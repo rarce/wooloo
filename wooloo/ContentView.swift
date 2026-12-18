@@ -486,8 +486,8 @@ private struct DestinationContentView: View {
                                      onOpenFile: { location, path, preview in
                                          openDocument(.file, path: path, at: location, preview: preview)
                                      },
-                                     onOpenDiff: { location, path, preview in
-                                         openDocument(.change, path: path, at: location, preview: preview)
+                                     onOpenDiff: { location, path, originalPath, preview in
+                                         openDocument(.change, path: path, at: location, originalPath: originalPath, preview: preview)
                                      },
                                      onNewTab: { [contextID = herdr.contextID] cwd in
                                          guard destinations.active === herdr, herdr.contextID == contextID else { return }

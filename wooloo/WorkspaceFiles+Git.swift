@@ -977,9 +977,13 @@ extension WorkspaceFiles {
                             limit: Int, timeout: TimeInterval = 15, optionalLocks: Bool = true,
                             cancellation: ProcessCancellation? = nil) throws -> Data {
         // No terminal is attached, so credential prompts must fail instead of hanging.
-        let label = "git " + (args.first ?? "")
+        // The `-c key=value` pairs before the command (the diff pins) are not its name.
+        var named = args[...]
+        while named.first == "-c" { named = named.dropFirst(2) }
+        let label = "git " + (named.first ?? "")
         if let machine = location.machine {
-            let remote = (["env", "GIT_TERMINAL_PROMPT=0", "git", "-C", location.root] + args).map(quote).joined(separator: " ")
+            let locks = optionalLocks ? [] : ["GIT_OPTIONAL_LOCKS=0"]
+            let remote = (["env", "GIT_TERMINAL_PROMPT=0"] + locks + ["git", "-C", location.root] + args).map(quote).joined(separator: " ")
             return try ssh(machine, remote, input: input, limit: limit, timeout: timeout, label: label)
         }
         guard let localGit else {

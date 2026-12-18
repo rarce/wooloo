@@ -122,7 +122,7 @@ final class WorkspaceExplorerModelTests: XCTestCase {
         }
         func browser(_ snapshot: HerdrSnapshot?, _ workspaceID: String?) -> WorkspaceBrowserView {
             WorkspaceBrowserView(location: snapshot.flatMap { snapshot in workspaceID.flatMap { WorkspaceFiles.location(snapshot: snapshot, workspaceID: $0, session: "test", machine: nil) } },
-                machine: nil, refreshVersion: 0, onOpenFile: { _, _, _ in }, onOpenDiff: { _, _, _ in },
+                machine: nil, refreshVersion: 0, onOpenFile: { _, _, _ in }, onOpenDiff: { _, _, _, _ in },
                 onNewTab: { _ in }, onNewSpace: { _, _ in },
                 onFindInFolder: { _, _ in }, onOpenWorktree: { _, _ in }, onOpenCommitFile: { _, _, _ in },
                 model: self.model)
@@ -169,7 +169,7 @@ final class WorkspaceExplorerModelTests: XCTestCase {
             "panes": [], "tabs": [], "agents": [], "layouts": []
         ] as [String: Any]))
         let view = WorkspaceBrowserView(location: WorkspaceFiles.location(snapshot: snapshot, workspaceID: "repo", session: "test", machine: nil),
-            machine: nil, refreshVersion: 0, onOpenFile: { _, _, _ in }, onOpenDiff: { _, _, _ in },
+            machine: nil, refreshVersion: 0, onOpenFile: { _, _, _ in }, onOpenDiff: { _, _, _, _ in },
             onNewTab: { _ in }, onNewSpace: { _, _ in },
             onFindInFolder: { _, _ in }, onOpenWorktree: { _, _ in }, onOpenCommitFile: { _, _, _ in }, model: self.model)
         // The test host may be inactive, or lose activation midway, which would hold every refresh.
