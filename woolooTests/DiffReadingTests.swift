@@ -280,6 +280,30 @@ final class DiffReadingTests: XCTestCase {
         XCTAssertEqual(HunkHeaderFormatter.cleaned(accent), String(repeating: "x", count: 59) + "e\u{301}…")
     }
 
+    func testAJoinerBetweenPictographsStaysAndOtherJoinersShowAsText() {
+        let family = "👨\u{200D}👩\u{200D}👧"
+        XCTAssertEqual(HunkHeaderFormatter.cleaned("f " + family), "f " + family)
+        XCTAssertEqual(HunkHeaderFormatter.cleaned("👍🏽\u{200D}🧑"), "👍🏽\u{200D}🧑", "after a skin tone")
+        XCTAssertEqual(HunkHeaderFormatter.cleaned("a\u{200D}b"), "a\\u{200D}b")
+        XCTAssertEqual(HunkHeaderFormatter.cleaned("👨\u{200D}"), "👨\\u{200D}", "nothing after it")
+        XCTAssertEqual(HunkHeaderFormatter.cleaned("\u{200D}👩"), "\\u{200D}👩", "nothing before it")
+        XCTAssertEqual(HunkHeaderFormatter.cleaned("1\u{200D}2"), "1\\u{200D}2", "digits are not pictographs")
+    }
+
+    func testTheCutIsTrimmedAndNeverFallsInsideAnEscape() {
+        let x59 = String(repeating: "x", count: 59)
+        XCTAssertEqual(HunkHeaderFormatter.cleaned(x59 + " yyy"), x59 + "…", "no space before the ellipsis")
+        let x58 = String(repeating: "x", count: 58)
+        XCTAssertEqual(HunkHeaderFormatter.cleaned(x58 + "\u{202E}yy"), x58 + "\\u{202E}y…", "an escape counts as one")
+        XCTAssertEqual(HunkHeaderFormatter.cleaned(x58 + "yy\u{202E}zz"), x58 + "yy…")
+        XCTAssertEqual(HunkHeaderFormatter.cleaned(x59 + "\u{202E}"), x59 + "\\u{202E}", "exactly 60 units is not cut")
+        XCTAssertEqual(HunkHeaderFormatter.cleaned(x59 + "\u{202E}z"), x59 + "\\u{202E}…")
+        for count in 55...65 {
+            let cleaned = HunkHeaderFormatter.cleaned(String(repeating: "\u{202E}", count: count))
+            XCTAssertFalse(cleaned.replacingOccurrences(of: "\\u{202E}", with: "").replacingOccurrences(of: "…", with: "").contains { $0 != " " }, "only whole escapes: \(cleaned)")
+        }
+    }
+
     func testFormatCharactersShowAsText() {
         XCTAssertEqual(HunkHeaderFormatter.cleaned("a\u{202E}b"), "a\\u{202E}b")
         for scalar in [0x202A, 0x202B, 0x202C, 0x202D, 0x202E, 0x2066, 0x2067, 0x2068, 0x2069, 0x200B, 0x200C, 0x200D, 0xFEFF] {

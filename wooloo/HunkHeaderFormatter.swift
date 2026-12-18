@@ -31,9 +31,14 @@ struct HunkHeaderFormatter: DiffHunkHeaderFormatting {
         guard hunk.oldStart >= 0, hunk.newStart >= 0, hunk.oldCount >= 0, hunk.newCount >= 0,
               hunk.oldCount > 0 || hunk.newCount > 0,
               hunk.oldCount == 0 || hunk.oldStart > 0, hunk.newCount == 0 || hunk.newStart > 0 else { return false }
-        let context = hunk.lines.filter { $0.kind == .context }.count
-        let removed = hunk.lines.filter { $0.kind == .removed }.count
-        let added = hunk.lines.filter { $0.kind == .added }.count
+        var context = 0, removed = 0, added = 0
+        for line in hunk.lines {
+            switch line.kind {
+            case .context: context += 1
+            case .removed: removed += 1
+            case .added: added += 1
+            }
+        }
         return context + removed == hunk.oldCount && context + added == hunk.newCount
     }
 
@@ -44,17 +49,59 @@ struct HunkHeaderFormatter: DiffHunkHeaderFormatting {
     /// What git printed after the closing `@@`, made safe to show in a title: controls, DEL and the line and
     /// paragraph separators become a space, other format characters (bidirectional controls, zero-width
     /// characters) show as `\u{202E}`, whitespace runs become one space, and the text is trimmed and cut to
-    /// `contextLimit` Characters with `…`.
+    /// `contextLimit` units with `…`. A unit is a Character, or a whole `\u{…}` escape: a cut never falls
+    /// inside one, and the text is trimmed again before the `…`. A zero-width joiner stays when it joins two
+    /// pictographs, so an emoji sequence reads as it does in the diff's rows.
     static func cleaned(_ context: String) -> String {
-        var text = ""
-        for scalar in context.unicodeScalars {
+        struct Unit { var text: String; var isSpace: Bool }
+        let scalars = Array(context.unicodeScalars)
+        var units: [Unit] = []
+        var plain = ""
+        func flush() {
+            for character in plain { units.append(Unit(text: String(character), isSpace: character.isWhitespace)) }
+            plain = ""
+        }
+        for (index, scalar) in scalars.enumerated() {
             switch scalar.properties.generalCategory {
-            case .control, .lineSeparator, .paragraphSeparator: text += " "
-            case .format: text += "\\u{" + String(scalar.value, radix: 16, uppercase: true) + "}"
-            default: text.unicodeScalars.append(scalar)
+            case .control, .lineSeparator, .paragraphSeparator: plain += " "
+            case .format where scalar.value == 0x200D && keepsJoiner(scalars, at: index): plain.unicodeScalars.append(scalar)
+            case .format:
+                flush()
+                units.append(Unit(text: "\\u{" + String(scalar.value, radix: 16, uppercase: true) + "}", isSpace: false))
+            default: plain.unicodeScalars.append(scalar)
             }
         }
-        let words = text.split(whereSeparator: \.isWhitespace).joined(separator: " ")
-        return words.count > contextLimit ? String(words.prefix(contextLimit)) + "…" : words
+        flush()
+        var collapsed: [Unit] = []
+        for unit in units {
+            if unit.isSpace {
+                if let last = collapsed.last, !last.isSpace { collapsed.append(Unit(text: " ", isSpace: true)) }
+            } else {
+                collapsed.append(unit)
+            }
+        }
+        func trimmed(_ list: [Unit]) -> [Unit] {
+            var result = list
+            while result.last?.isSpace == true { result.removeLast() }
+            return result
+        }
+        let all = trimmed(collapsed)
+        guard all.count > contextLimit else { return all.map(\.text).joined() }
+        return trimmed(Array(all.prefix(contextLimit))).map(\.text).joined() + "…"
+    }
+
+    private static func isPictographic(_ scalar: Unicode.Scalar) -> Bool {
+        scalar.value > 0x7F && scalar.properties.isEmoji
+    }
+
+    /// The rule of `DiffCellRule` for a zero-width joiner: it stays between two pictographs, with a skin tone or
+    /// U+FE0F allowed before it.
+    private static func keepsJoiner(_ scalars: [Unicode.Scalar], at index: Int) -> Bool {
+        guard index > 0, index + 1 < scalars.count else { return false }
+        var before = index - 1
+        while before >= 0, scalars[before].value == 0xFE0F || (0x1F3FB...0x1F3FF).contains(scalars[before].value) {
+            before -= 1
+        }
+        return before >= 0 && isPictographic(scalars[before]) && isPictographic(scalars[index + 1])
     }
 }
