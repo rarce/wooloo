@@ -25,7 +25,7 @@
   - a stale base (index changed, work tree changed) refuses and writes nothing;
   - discard: restores a deleted file with the index mode and also when its folder is gone (`mkdir -p`); keeps the destination's mode; leaves no temporary file behind, including after a refusal; file content that looks like the marker or a verdict line does not change the result;
   - `SharedLoads` result is invalidated after each write.
-- [ ] 3.2 Fake SSH (`WorkspaceFiles.sshExecutable`): `stagingBase`, `stage` and `unstage` make one connection each, `discard` two; the new content arrives on stdin; the script and the path are quoted for a path with a space and a quote.
+- [x] 3.2 Fake SSH (`WorkspaceFiles.sshExecutable`): `stagingBase`, `stage` and `unstage` make one connection each, `discard` two; the new content arrives on stdin; the script and the path are quoted for a path with a space and a quote.
 - [x] 3.3 No test touches the user's repositories or their global Git configuration; all run under the sandbox.
 
 ## 4. Checks on a Mac
