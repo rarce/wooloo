@@ -14,10 +14,10 @@
 ## 3. `WorkspaceFiles+Diff` changes
 
 - [ ] 3.0 One helper builds every diff command with the pinned `-c` and format flags (M1); the `--no-index` diffs take it too; tests set each hostile config
-- [ ] 3.1 `patchText`: per-file decoding with the `wooloo-note: not-utf8` line, in `diff` and `commitDiff`; the file header shows the note
+- [ ] 3.1 `patchText`: per-file decoding with the `wooloo-note: not-utf8` line, in `diff` and `commitDiff`; the file header shows the note; the four conditions (position, not exported, preamble passes, content line) each with a test
 - [ ] 3.2 `diff(_:originalPath:at:)` with both pathspecs and `-M`; `onOpenDiff` and the document store carry `originalPath` for changes; `diffSides` uses it for All and Staged only
 - [ ] 3.3 `git()` adds `GIT_OPTIONAL_LOCKS=0` to the remote command when `optionalLocks` is false; every diff read passes `optionalLocks: false`
-- [ ] 3.4 `DiffOptions.gitArguments` appended to the diff commands (empty by default)
+- [ ] 3.4 `DiffOptions.gitArguments` (`--unified=<contextLines>`) appended to the diff commands
 
 ## 4. Review seams
 

@@ -28,6 +28,21 @@ The model SHALL split a patch at each `diff --git` line and judge each file's by
 #### Scenario: Through the string path
 - **WHEN** a patch reaches the model as a `String` produced by `WorkspaceFiles`
 - **THEN** a file that was not UTF-8 still carries its mark, which `WorkspaceFiles.patchText` writes as a header line the parser reads and does not show as a diff line.
+#### Scenario: Where the mark is read
+- **WHEN** the line `wooloo-note: not-utf8` is in a file's extended header, after `diff --git` and before `---`, `+++`, `Binary files` or the first `@@`
+- **THEN** the parser reads it as the mark; anywhere else (after a `---` line, inside a hunk, before the first `diff --git`, or in a file that has no `diff --git` line) it is ordinary text.
+#### Scenario: Only `patchText` writes it
+- **WHEN** a patch is produced from git's bytes
+- **THEN** only `WorkspaceFiles.patchText` can add the mark, and only to a file that was not valid UTF-8.
+#### Scenario: The mark is not part of the file
+- **WHEN** a file carries the mark
+- **THEN** it is in neither `headerRaw`, nor `raw`, nor anything built from them for export (Copy Patch, reading F12, the staging core), and it is not a note or a diff line.
+#### Scenario: Bytes before the first file
+- **WHEN** `patchText` is given output that begins with lines before the first `diff --git` (a commit line from `diff-tree`)
+- **THEN** those lines come out unchanged.
+#### Scenario: A content line that looks like the mark
+- **WHEN** a valid file's hunk has the line `+wooloo-note: not-utf8`
+- **THEN** it is shown as a normal added line and the file has no mark.
 #### Scenario: A valid patch
 - **WHEN** every file of a patch is valid UTF-8
 - **THEN** the patch and its text are unchanged and `isLossless` is true.
@@ -35,13 +50,13 @@ The model SHALL split a patch at each `diff --git` line and judge each file's by
 Checks. CI: `DiffModelTests` (per-file split with two files from `Data`), `WorkspaceFilesDiffTests` (a sandbox repository: a Latin-1 file in the working tree, and a commit of a Latin-1 and a UTF-8 file through `patchText`). Mac: open a Latin-1 file from Changes and from a commit.
 
 ### Requirement: The patch format is pinned
-Every repository diff command in `WorkspaceFiles+Diff` SHALL put `-c diff.suppressBlankEmpty=false -c diff.noprefix=false -c diff.mnemonicPrefix=false -c diff.relative=false -c core.quotePath=true` before `diff` or `diff-tree`, and `--no-color --src-prefix=a/ --dst-prefix=b/` and `--unified=3` after it, so that a user's or repository's configuration cannot change the bytes the parser reads. `diff --no-index` of Compare with Disk and the Settings comparison takes the same pins.
+Every repository diff command in `WorkspaceFiles+Diff` SHALL put `-c diff.suppressBlankEmpty=false -c diff.noprefix=false -c diff.mnemonicPrefix=false -c diff.relative=false -c core.quotePath=true` before `diff` or `diff-tree`, and `--no-color --src-prefix=a/ --dst-prefix=b/` and `--unified=<DiffOptions.contextLines>` (3 by default) after it, so that a user's or repository's configuration cannot change the bytes the parser reads. `diff --no-index` of Compare with Disk and the Settings comparison takes the same pins.
 #### Scenario: Hostile config
 - **WHEN** a sandbox repository sets `diff.suppressBlankEmpty=true`, `diff.noprefix=true`, `diff.mnemonicPrefix=true`, `diff.relative=true`, `core.quotePath=false`, `color.ui=always` and `diff.context=9` in its own config, for a file in a subfolder with a blank context line and a non-ASCII name
 - **THEN** the working-tree, staged and unstaged patches and a commit's patch are byte-for-byte those of the same repository without that config.
 #### Scenario: Quoted paths
-- **WHEN** a path has non-ASCII characters, a tab or a quote, so git writes it in C-style quotes with octal escapes
-- **THEN** the parser unquotes it and the file's path is the real one, in the header and in `DiffFileKey`.
+- **WHEN** a path has non-ASCII characters, a tab or a quote, so git writes it in C-style quotes with octal escapes, including a name that is not valid UTF-8 (a Latin-1 `caf\351.txt`)
+- **THEN** the parser unquotes it back to the exact name bytes, the file's path and `DiffFileKey` are those bytes, and the file is not made lossy by its name: only its content decides that.
 #### Scenario: Over SSH
 - **WHEN** the same diffs run on an SSH machine
 - **THEN** the remote command carries the same pins.
@@ -84,7 +99,7 @@ The rows of a diff SHALL be built from the parsed diff, the display mode and exp
 - **THEN** the hunk's row carries that title and the raw header stays on the hunk.
 #### Scenario: Whitespace ignored
 - **WHEN** `DiffOptions.ignoresWhitespace` is true
-- **THEN** `gitArguments` contains `-w` and `allowsHunkActions` is false; with the defaults `gitArguments` is only `--unified=3`.
+- **THEN** `gitArguments` contains `-w` and `allowsHunkActions` is false; `--unified=` is `contextLines` (3 by default), so another context size changes the argument; with the defaults `gitArguments` is only `--unified=3`.
 
 Checks. CI: `DiffRowsTests`. Mac: the diff snapshots do not change.
 
@@ -166,6 +181,9 @@ Decoding a saved editor session SHALL skip a document whose kind the build does 
 #### Scenario: The kind itself
 - **WHEN** a document of kind `review` is encoded and decoded
 - **THEN** it round-trips, and nothing in the app opens one yet.
+#### Scenario: The active tab
+- **WHEN** a skipped document is among the others
+- **THEN** the order of the remaining documents is unchanged, the saved active document (kept by id, not by position) is still the same tab, and when the skipped document was the active one no tab is active, as when its backup is missing.
 #### Scenario: A document that is damaged
 - **WHEN** a listed document has a known kind but other fields that do not decode
 - **THEN** the session is still reported as unreadable, as before.
