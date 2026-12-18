@@ -1117,6 +1117,7 @@ private struct DestinationContentView: View {
         return ReviewTab(session: window.reviews.session(for: document.location, spaceRoot: space?.isLocal == true ? space?.root : nil),
                          space: space, panes: commands.reviewPanes,
                          focused: focused, commandTarget: window.review,
+                         noteContext: commands.reviewNoteContext(for: document.location),
                          unsavedPaths: ReviewTabPaths.paths(in: document.location.root, machine: document.location.machine?.id,
                                                             tabs: documentStore.unsavedFiles,
                                                             resolve: document.location.isLocal ? ReviewTabPaths.localResolver : ReviewTabPaths.standardized),

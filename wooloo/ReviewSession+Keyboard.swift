@@ -73,7 +73,11 @@ extension ReviewSession {
             if current.availability(of: .unstage, for: .lines(lines)).isAvailable { result.insert(.unstageAndNext) }
             if current.availability(of: .discard, for: .lines(lines)).isAvailable { result.insert(.discard) }
         }
-        if !lines.isEmpty { result.insert(.openAtLine) }
+        if !lines.isEmpty {
+            result.insert(.openAtLine)
+            // ⌥⌘N notes the selected lines; the note's own rules decide (not under whitespace, not for nothing).
+            if canAddNote(for: .lines(lines)).isAvailable { result.insert(.addNote) }
+        }
         if controller.canExpandContext { result.insert(.expandContext) }
         if controller.canCollapseContext { result.insert(.collapseContext) }
         return result
@@ -93,6 +97,7 @@ extension ReviewSession {
         case .markViewedAndNextFile: markViewedAndSelectNextFile()
         case .expandContext: moveOrBeep(controller.expandContext())
         case .collapseContext: moveOrBeep(controller.collapseContext())
+        case .addNote: beginNote(for: selectedNoteTarget)
         default: break
         }
     }

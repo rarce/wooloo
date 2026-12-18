@@ -44,6 +44,9 @@ struct DiffTableHost: NSViewRepresentable {
     var onCollapsedFiles: (Set<DiffFileKey>) -> Void = { _ in }
     var pathOverride: String? = nil
     var showsFileStatus = true
+    /// The mode the table shows, when it differs from `mode` because the table is narrow (design 2). Called after
+    /// the table's width is known, never during a SwiftUI update.
+    var onEffectiveMode: (DiffDisplayMode) -> Void = { _ in }
     var effects = DiffTableEffects()
     /// What acts on the diff, and where its actions go: the review's stage, unstage and discard.
     var actions: any DiffActions = NoDiffActions()
@@ -58,22 +61,32 @@ struct DiffTableHost: NSViewRepresentable {
 
     func makeNSView(context: Context) -> DiffTableView {
         let table = DiffTableView(frame: .zero)
-        context.coordinator.table = table
-        table.bind(controller)
-        controller.expansion = DiffExpansionControl(
-            canExpandAfter: { [weak coordinator = context.coordinator] in coordinator?.gapAfter($0) != nil },
-            expandAfter: { [weak coordinator = context.coordinator] in coordinator?.expandAfter($0) ?? false },
-            canCollapse: { [weak coordinator = context.coordinator] in coordinator?.hasReveals(in: $0) ?? false },
-            collapse: { [weak coordinator = context.coordinator] in coordinator?.collapseReveals(in: $0) ?? false })
-        table.onReveal = { [weak coordinator = context.coordinator] gap in coordinator?.reveal(gap) }
-        table.onToggleFile = { [weak coordinator = context.coordinator] key in coordinator?.toggle(key) }
-        table.onVisibleFiles = { [weak coordinator = context.coordinator] keys in coordinator?.visibleFilesChanged(keys) }
-        table.onSelectionChange = { [weak coordinator = context.coordinator] selection in coordinator?.host?.onSelectionChange(selection) }
+        wire(table, to: context.coordinator)
         return table
     }
 
+    /// Connects a table to the coordinator that feeds it. Apart from `makeNSView` so a test can host a table
+    /// without SwiftUI.
+    func wire(_ table: DiffTableView, to coordinator: Coordinator) {
+        coordinator.table = table
+        table.bind(controller)
+        controller.expansion = DiffExpansionControl(
+            canExpandAfter: { [weak coordinator] in coordinator?.gapAfter($0) != nil },
+            expandAfter: { [weak coordinator] in coordinator?.expandAfter($0) ?? false },
+            canCollapse: { [weak coordinator] in coordinator?.hasReveals(in: $0) ?? false },
+            collapse: { [weak coordinator] in coordinator?.collapseReveals(in: $0) ?? false })
+        table.onReveal = { [weak coordinator] gap in coordinator?.reveal(gap) }
+        table.onToggleFile = { [weak coordinator] key in coordinator?.toggle(key) }
+        table.onVisibleFiles = { [weak coordinator] keys in coordinator?.visibleFilesChanged(keys) }
+        table.onSelectionChange = { [weak coordinator] selection in coordinator?.host?.onSelectionChange(selection) }
+        table.onWidth = { [weak coordinator] width in coordinator?.widthChanged(width) }
+    }
+
     func updateNSView(_ table: DiffTableView, context: Context) {
-        let coordinator = context.coordinator
+        update(table, coordinator: context.coordinator, theme: theme, typography: typography)
+    }
+
+    func update(_ table: DiffTableView, coordinator: Coordinator, theme: WoolooTheme, typography: WoolooTypography) {
         coordinator.host = self
         coordinator.theme = theme
         coordinator.typography = typography
@@ -117,6 +130,22 @@ struct DiffTableHost: NSViewRepresentable {
         /// Bumped when a file's sides are merged into `diff`.
         var diffRevision = 0
         var shown: RefreshKey?
+        /// The table's width as it last reported it; 0 until it is laid out, which shows the preference.
+        var tableWidth = 0.0
+        /// How many times the rows were rebuilt, for tests of the effective mode.
+        private(set) var refreshes = 0
+        private var reportedMode: DiffDisplayMode?
+        /// The mode the rows are built in: the preference unless the table is narrow.
+        var effectiveMode: DiffDisplayMode {
+            DiffDisplayMode.effective(preferred: host?.mode ?? .unified, width: tableWidth)
+        }
+
+        func widthChanged(_ width: Double) {
+            guard width != tableWidth else { return }
+            tableWidth = width
+            if key() != shown { refresh() }
+        }
+
         /// The owner's `diffRevision` this coordinator has taken.
         var acceptedRevision = 0
 
@@ -147,7 +176,7 @@ struct DiffTableHost: NSViewRepresentable {
 
         func key() -> RefreshKey? {
             guard let host else { return nil }
-            return RefreshKey(identity: identity, diffRevision: diffRevision, mode: host.mode, wraps: host.wraps,
+            return RefreshKey(identity: identity, diffRevision: diffRevision, mode: effectiveMode, wraps: host.wraps,
                               options: host.inputs.options, inputsRevision: host.inputsRevision, expansion: expansion,
                               collapsed: collapsed, theme: theme, typography: typography, pathOverride: host.pathOverride,
                               showsFileStatus: host.showsFileStatus)
@@ -156,11 +185,18 @@ struct DiffTableHost: NSViewRepresentable {
         func refresh() {
             guard let table, let host, let theme else { return }
             shown = key()
+            refreshes += 1
+            let mode = effectiveMode
+            if mode != reportedMode {
+                reportedMode = mode
+                let report = host.onEffectiveMode
+                Task { @MainActor in report(mode) }
+            }
             var rowInputs = host.inputs
             rowInputs.expansion = expansion
             rowInputs.collapsedFiles = collapsed
-            let items = DiffRows.build(diff, mode: host.mode, inputs: rowInputs)
-            table.apply(DiffTableContent(diff: diff, items: items, mode: host.mode, wraps: host.wraps, typography: typography,
+            let items = DiffRows.build(diff, mode: mode, inputs: rowInputs)
+            table.apply(DiffTableContent(diff: diff, items: items, mode: mode, wraps: host.wraps, typography: typography,
                                          palette: DiffPalette(theme: theme), collapsedFiles: collapsed,
                                          pathOverride: host.pathOverride, showsFileStatus: host.showsFileStatus))
         }
@@ -248,4 +284,19 @@ struct DiffExpansionControl {
     var expandAfter: (DiffHunkID) -> Bool
     var canCollapse: (DiffFileKey) -> Bool
     var collapse: (DiffFileKey) -> Bool
+}
+
+/// "Narrow: shown as Unified": next to a display picker while a Split preference reads as Unified because the
+/// table is narrow (issue #395). One text for every host; VoiceOver reads it as the picker's neighbour.
+struct DiffNarrowHint: View {
+    static let text = "Narrow: shown as Unified"
+    let preferred: DiffDisplayMode
+    let effective: DiffDisplayMode?
+
+    var body: some View {
+        if preferred == .split, effective == .unified {
+            Text(Self.text).font(.caption).foregroundStyle(.secondary)
+                .accessibilityLabel(Self.text).accessibilityIdentifier("diff-narrow-hint")
+        }
+    }
 }

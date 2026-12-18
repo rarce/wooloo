@@ -1271,6 +1271,12 @@ Mac, not a gate; `--save-baseline` writes `docs/perf/diff-baseline.jsonl`, which
 Mac. The heights come from cell arithmetic (`DiffCellRule`), never from measuring text, so a width change
 computes the rows near the viewport at once and the rest off the main thread.
 
+An unwrapped Split (issue #395) draws its gutters and its separator at the visible rect, so a sideways scroll redraws
+every visible row and the clip view must not blit (`copiesOnScroll` is off for it). `split-unwrapped-first-paint` and
+`split-unwrapped-hscroll-worst-frame` apply the same diff plus a 10,000-cell line unwrapped and then scroll
+sideways in 120 steps over the whole range; both have the budgets above (100 ms, 16 ms). Not measured yet: the Mac
+check of the change's list records the numbers here.
+
 ## Review Changes (epic #385, #390)
 
 The review reads through plumbing (`diff-files`/`diff-index`, `cat-file --batch-check`, one `hash-object

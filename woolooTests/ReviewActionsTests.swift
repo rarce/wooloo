@@ -2,6 +2,8 @@ import XCTest
 @testable import wooloo
 
 /// The review's action availability and discard plan: pure, no Git.
+@MainActor private final class NoteBox { var targets: [DiffTarget] = [] }
+
 final class ReviewActionsTests: XCTestCase {
     private func key(_ path: String) -> DiffFileKey { DiffFileKey(old: Data(path.utf8), new: Data(path.utf8)) }
     private func hunkID(_ path: String) -> DiffHunkID { DiffHunkID(file: key(path), hash: 1, occurrence: 0) }
@@ -25,6 +27,30 @@ final class ReviewActionsTests: XCTestCase {
     private func reason(_ result: DiffActionAvailability) -> String? {
         if case .unavailable(let reason) = result { return reason }
         return nil
+    }
+
+    // MARK: Add Note (issue #393)
+
+    @MainActor func testAddNoteIsAnsweredByTheNotesInEveryScopeAndNeverRunByTheStagingPath() async throws {
+        let begun = NoteBox()
+        for scope in ReviewScope.allCases {
+            var actions = actions(scope)
+            XCTAssertEqual(actions.availability(of: .addNote, for: .hunk(hunkID("a.txt"))), .unavailable(reason: nil), "no notes composed")
+            actions.notes = ReviewNoteActions(options: DiffOptions()) { target in begun.targets.append(target) }
+            XCTAssertTrue(actions.availability(of: .addNote, for: .hunk(hunkID("a.txt"))).isAvailable, "\(scope)")
+            XCTAssertTrue(actions.availability(of: .addNote, for: .lines([line()])).isAvailable)
+            XCTAssertEqual(actions.availability(of: .addNote, for: .file(key("a.txt"))), .unavailable(reason: nil))
+            try await actions.perform(.addNote, on: .hunk(hunkID("a.txt")))
+        }
+        XCTAssertEqual(begun.targets.count, ReviewScope.allCases.count)
+    }
+
+    func testAddNoteIsOffWithTheWhitespaceReasonWhileWhitespaceIsIgnored() {
+        var actions = actions(.unstaged)
+        var options = DiffOptions()
+        options.ignoresWhitespace = true
+        actions.notes = ReviewNoteActions(options: options) { _ in }
+        XCTAssertEqual(actions.availability(of: .addNote, for: .hunk(hunkID("a.txt"))), .unavailable(reason: DiffOptions.hunkActionsOffReason))
     }
 
     // MARK: The scope table

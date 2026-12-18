@@ -1,4 +1,5 @@
 import AppKit
+import Combine
 import SwiftUI
 
 /// The Review Changes surface of one worktree (epic #385, issue #390): what it reads, how it refreshes and what
@@ -37,6 +38,27 @@ final class ReviewSession: ObservableObject {
     @Published private(set) var options = DiffOptions()
     /// What `-w` hides in the files of this scope; empty while whitespace is not ignored.
     @Published private(set) var whitespace = WhitespaceOnlyChanges()
+
+    // Notes to the agent (issue #393): the worktree's inbox, shared by every window's session of it, and what the
+    // views and `ReviewNoteTray.swift` do with them.
+    let notes: ReviewNoteInbox
+    /// A note being written, or nil; and why the last attempt to add it was refused.
+    @Published var composer: ReviewNoteDraft?
+    @Published var composerError: String?
+    @Published var notesShown = false
+    /// What the diff shown says about each note of this scope; empty while whitespace is ignored.
+    @Published var noteResolutions: [UUID: ReviewNoteResolution] = [:]
+    @Published var noteTarget: ReviewNoteTargets.Choice?
+    @Published var noteCandidates: [ReviewNoteTargets.Choice] = []
+    /// The agent the person picked for the next send; the rules choose again when it is nil.
+    @Published var chosenPane: String?
+    /// What the last send or copy said, until the next one.
+    @Published var noteStatus: String?
+    /// What the window gives the notes: set by the review tab.
+    var noteContext: ReviewNoteSendContext? { didSet { cachedNoteInputs = nil } }
+    /// The inputs of the last full look at the window, which cheap refreshes update in place.
+    var cachedNoteInputs: ReviewNoteTargets.Inputs?
+    private var noteSubscription: AnyCancellable?
 
     let controller = DiffTableController()
     /// Find in Review (#394); see ReviewSession+Find.swift.
@@ -116,7 +138,8 @@ final class ReviewSession: ObservableObject {
     }
 
     init(location: WorkspaceFileLocation, spaceRoot: String? = nil, crewBase: String? = nil,
-         viewedFile: ReviewViewedFile = .standard) {
+         viewedFile: ReviewViewedFile = .standard, notesFile: ReviewNotesFile = .standard,
+         inboxes: ReviewNoteInboxes = .shared) {
         self.location = location
         self.spaceRoot = spaceRoot
         self.crewBase = crewBase
@@ -130,6 +153,9 @@ final class ReviewSession: ObservableObject {
             viewed = ReviewViewedStore()
             viewedLoadFailed = true
         }
+        notes = inboxes.inbox(context: location.machine?.contextID(session: location.session),
+                              root: ReviewWorktrees.normalized(location.root), file: notesFile)
+        noteSubscription = notes.$list.sink { [weak self] list in self?.refreshNoteResolutions(list.notes) }
         live.onChange = { [weak self] paths in self?.submit(Request(paths: paths)) }
         live.onPoll = { [weak self] in await self?.pollOnce() ?? false }
         configureUndo()
@@ -217,13 +243,13 @@ final class ReviewSession: ObservableObject {
 
     // MARK: Reads
 
-    private struct Read: Sendable {
+    struct Read: Sendable {
         var head: String
         var revision: String
         var listing: WorkspaceFiles.ReviewListing
     }
 
-    private func read(scope: ReviewScope, cache: ReviewHashCache) async -> Result<Read, Error> {
+    func read(scope: ReviewScope, cache: ReviewHashCache) async -> Result<Read, Error> {
         let (location, spaceRoot, crewBase) = (location, spaceRoot, crewBase)
         return await WorkspaceFiles.blocking(at: location, priority: .userInitiated) {
             Result { () throws -> Read in
@@ -379,9 +405,12 @@ final class ReviewSession: ObservableObject {
                     if case .success(let stagedText)? = stagedRead[path] { stagedPatches[path] = stagedText }
                     state.finish(path, error: nil)
                 case .failure(let failure)?:
-                    let message = (failure as? LocalizedError)?.errorDescription ?? failure.localizedDescription
-                    if message.contains("too large") { state.markKind(.tooLarge, of: path); state.finish(path, error: nil) } else {
-                        state.finish(path, error: message)
+                    // The read's own typed outcome, never its message (issue #395, design 5).
+                    if case WorkspaceFileError.outputTooLarge = failure {
+                        state.markKind(.tooLarge, of: path)
+                        state.finish(path, error: nil)
+                    } else {
+                        state.finish(path, error: (failure as? LocalizedError)?.errorDescription ?? failure.localizedDescription)
                     }
                 case nil:
                     state.finish(path, error: "Could not read this file's changes")
@@ -420,6 +449,7 @@ final class ReviewSession: ObservableObject {
         }
         refreshDecorations()
         refreshFind()
+        refreshNoteResolutions()
         DispatchQueue.main.async { [weak self] in self?.applyPendingReveal() }
     }
 
@@ -620,11 +650,14 @@ struct ReviewSurfaceView: View {
     var onOpenFile: (String) -> Void = { _ in }
     var isFocused = true
     var commandTarget: ReviewCommandTarget?
+    var noteContext: ReviewNoteSendContext?
     /// Paths of this worktree with an editor tab that has unsaved changes.
     var unsavedPaths: Set<String> = []
     @AppStorage(DiffDisplayMode.storageKey) private var mode = DiffDisplayMode.unified
     @AppStorage(EditorLineWrapping.storageKey) private var wraps = false
     @State private var commandToken = UUID()
+    /// The mode the table shows now: Unified while a Split preference is narrower than the threshold.
+    @State private var effectiveMode: DiffDisplayMode?
     @Environment(\.woolooTheme) private var theme
     @Environment(\.woolooTypography) private var typography
     @Environment(\.controlActiveState) private var controlActive
@@ -650,7 +683,14 @@ struct ReviewSurfaceView: View {
             }
         }
         .background(theme.contentBackground)
+        .sheet(item: $session.composer) { draft in
+            ReviewNoteComposer(draft: draft, place: ReviewNoteFormat.place(of: draft.note, start: (draft.note.start.side, draft.note.start.line),
+                                                                           end: (draft.note.end.side, draft.note.end.line)),
+                               error: session.composerError, onAdd: { session.addNote(draft, text: $0) },
+                               onCancel: { session.composer = nil; session.composerError = nil })
+        }
         .onAppear {
+            session.noteContext = noteContext
             session.open()
             session.live.isVisible = true
             session.live.windowIsActive = controlActive != .inactive
@@ -661,6 +701,8 @@ struct ReviewSurfaceView: View {
             commandTarget?.unregister(commandToken)
         }
         .onChange(of: controlActive) { _, state in session.live.windowIsActive = state != .inactive }
+        // The window's connection or Space changed: the notes must reach the new one.
+        .onChange(of: noteContext?.identity) { _, _ in session.noteContext = noteContext }
         .onChange(of: session.state) { _, _ in register() }
         .onChange(of: isFocused) { _, _ in register() }
         .accessibilityIdentifier("review-surface")
@@ -703,6 +745,7 @@ struct ReviewSurfaceView: View {
             if session.options.ignoresWhitespace, let hidden = session.whitespace.summary {
                 Text(hidden).foregroundStyle(.secondary).accessibilityIdentifier("review-whitespace-summary")
             }
+            ReviewNoteButton(session: session, notes: session.notes)
             Toggle(isOn: Binding(get: { session.options.ignoresWhitespace }, set: { _ in session.toggleIgnoreWhitespace() })) {
                 Image(systemName: "text.alignleft")
             }
@@ -714,6 +757,7 @@ struct ReviewSurfaceView: View {
                 ForEach(DiffDisplayMode.allCases) { Image(systemName: $0.icon).tag($0) }
             }
             .pickerStyle(.segmented).labelsHidden().fixedSize()
+            DiffNarrowHint(preferred: mode, effective: effectiveMode)
             if session.scope == .unstaged {
                 Button("Stage All Viewed") { session.stageAllViewed() }
                     .disabled(!session.canStageAllViewed).buttonStyle(.borderless)
@@ -735,12 +779,13 @@ struct ReviewSurfaceView: View {
         } else if session.state.files.isEmpty {
             ContentUnavailableView(emptyTitle, systemImage: "checkmark.circle", description: Text(emptyDetail))
         } else {
-            DiffTableHost(identity: session.diffIdentity, diff: session.diff, mode: mode, wraps: wraps || mode == .split,
+            DiffTableHost(identity: session.diffIdentity, diff: session.diff, mode: mode, wraps: DiffWrapping.wraps(option: wraps, mode: mode),
                           inputs: DiffRowInputs(options: session.options, decorations: session.decorations, collapsedFiles: session.collapsed),
                           inputsRevision: session.inputsRevision, diffRevision: session.diffRevision,
                           controller: session.controller, sideProvider: session.sideProvider,
                           onVisibleFiles: { session.visibleFilesChanged($0) },
                           onCollapsedFiles: { session.setCollapsed($0) },
+                          onEffectiveMode: { effectiveMode = $0 },
                           actions: session.actions, onAction: { session.perform($0, on: $1) },
                           reviewUndoManager: session.undoManager, undoIsFocused: isFocused)
         }
@@ -762,13 +807,15 @@ struct ReviewSurfaceView: View {
     private func isAvailable(_ command: ReviewCommand) -> Bool {
         switch command {
         case .scopeUnstaged, .scopeStaged, .scopeAll, .scopeBranch, .refresh, .toggleSplit, .toggleWrap, .ignoreWhitespace: true
+        case .showNotes: !session.notes.notes.isEmpty || session.noteStatus != nil
+        case .sendNotes: !session.notes.notes.isEmpty && !session.notes.isSending
         case .stageAllViewed: session.canStageAllViewed
         // ⌘F: the review has the keyboard (the table or its bar), so neither the editor nor a terminal does.
         case .find: !session.diff.files.isEmpty || session.find.isOpen
         // The keyed ones apply only while the diff table has the keyboard, so the key falls to a text field, the
         // editor or a terminal anywhere else (design 2 of #394).
         case .nextFile, .previousFile, .nextChange, .previousChange, .markViewedAndNextFile, .stageAndNext, .unstageAndNext,
-             .discard, .expandContext, .collapseContext, .openAtLine:
+             .discard, .expandContext, .collapseContext, .openAtLine, .addNote:
             session.isKeyedCommandAvailable(command)
         case .stageFile, .unstageFile, .discardFile: session.fileCommands.contains(command)
         default: false
@@ -792,12 +839,14 @@ struct ReviewSurfaceView: View {
             case .toggleSplit: mode = mode == .split ? .unified : .split
             case .toggleWrap: wraps.toggle()
             case .ignoreWhitespace: session.toggleIgnoreWhitespace()
+            // Sending is always an explicit press in the tray: the command only opens it.
+            case .showNotes, .sendNotes: session.notesShown = true
             case .stageAllViewed: session.stageAllViewed()
             case .openAtLine: _ = session.controller.openAtSelection()
             case .stageFile, .unstageFile, .discardFile: session.performFileCommand(command)
             case .find: session.openFind()
             case .nextFile, .previousFile, .nextChange, .previousChange, .markViewedAndNextFile, .stageAndNext, .unstageAndNext,
-                 .discard, .expandContext, .collapseContext:
+                 .discard, .expandContext, .collapseContext, .addNote:
                 session.performKeyed(command)
             default: break
             }
@@ -812,6 +861,7 @@ struct ReviewTab: View {
     let panes: [ReviewWorktrees.Pane]
     var focused = true
     var commandTarget: ReviewCommandTarget?
+    var noteContext: ReviewNoteSendContext?
     var unsavedPaths: Set<String> = []
     /// Files an action wrote, so the window can reload the clean editor tabs of them.
     var onFilesChanged: ([ReviewChangedFile]) -> Void = { _ in }
@@ -823,7 +873,8 @@ struct ReviewTab: View {
 
     var body: some View {
         ReviewSurfaceView(session: session, worktrees: worktrees, onSwitchWorktree: onOpenWorktree, onOpenFile: onOpenFile,
-                          isFocused: focused, commandTarget: commandTarget, unsavedPaths: unsavedPaths)
+                          isFocused: focused, commandTarget: commandTarget, noteContext: noteContext,
+                          unsavedPaths: unsavedPaths)
             .onAppear {
                 session.didChangeFiles = onFilesChanged
                 session.openFileAtLine = onOpenFileAtLine

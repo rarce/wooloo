@@ -42,6 +42,9 @@ struct ReviewActionContext: Sendable {
 struct ReviewActions: DiffActions {
     var context: ReviewActionContext
     var execute: @Sendable (DiffAction, DiffTarget) async throws -> Void = { _, _ in }
+    /// Add Note is the notes' (epic #385, issue #393): it asks nothing of Git, so it answers here and is not run by
+    /// the session's staging path.
+    var notes: ReviewNoteActions?
 
     init(context: ReviewActionContext, execute: @escaping @Sendable (DiffAction, DiffTarget) async throws -> Void = { _, _ in }) {
         self.context = context
@@ -51,7 +54,9 @@ struct ReviewActions: DiffActions {
     static let working = "Working…"
     static let readOnlyReason = "This view only reads"
 
-    func perform(_ action: DiffAction, on target: DiffTarget) async throws { try await execute(action, target) }
+    func perform(_ action: DiffAction, on target: DiffTarget) async throws {
+        if action == .addNote { try await notes?.perform(action, on: target) } else { try await execute(action, target) }
+    }
 
     /// The file a target is in; nil for lines of more than one file.
     static func fileKey(of target: DiffTarget) -> DiffFileKey? {
@@ -64,6 +69,7 @@ struct ReviewActions: DiffActions {
     }
 
     func availability(of action: DiffAction, for target: DiffTarget) -> DiffActionAvailability {
+        if action == .addNote { return notes?.availability(of: action, for: target) ?? .unavailable(reason: nil) }
         guard action == .stage || action == .unstage || action == .discard else { return .unavailable(reason: nil) }
         if context.isBusy { return .unavailable(reason: Self.working) }
         if case .lines(let ids) = target, ids.isEmpty { return .unavailable(reason: nil) }

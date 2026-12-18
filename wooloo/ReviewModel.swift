@@ -13,10 +13,10 @@ enum ReviewFileKind: Equatable, Sendable {
     func banner(detail: String? = nil) -> String? {
         switch self {
         case .text, .symlink: nil
-        case .binary: "Binary file"
-        case .lfsPointer: "Git LFS pointer"
-        case .submodule: detail.map { "Submodule changed (\($0))" } ?? "Submodule changed"
-        case .tooLarge: detail.map { "Too large to show (\($0))" } ?? "Too large to show"
+        case .binary: DiffFilePlaceholder.binary
+        case .lfsPointer: DiffFilePlaceholder.lfsPointer
+        case .submodule: DiffFilePlaceholder.submodule(detail)
+        case .tooLarge: DiffFilePlaceholder.tooLarge(detail)
         }
     }
 

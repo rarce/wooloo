@@ -442,9 +442,12 @@ enum WorkspaceFileError: LocalizedError, Equatable {
     case binary
     /// A file exceeds the byte limit for reading or saving.
     case fileTooLarge
+    /// A command's output is over the limit it was read with: a typed outcome, so nothing matches its text.
+    case outputTooLarge
 
     static let folderMessage = "Is a folder"
     static let tooLargeMessage = "File is too large"
+    static let outputTooLargeMessage = "Output is too large"
 
     var errorDescription: String? {
         switch self {
@@ -452,6 +455,7 @@ enum WorkspaceFileError: LocalizedError, Equatable {
         case .folder: Self.folderMessage
         case .binary: "This binary file cannot be displayed in wooloo"
         case .fileTooLarge: Self.tooLargeMessage
+        case .outputTooLarge: Self.outputTooLargeMessage
         }
     }
 }
@@ -1046,7 +1050,7 @@ extension WorkspaceFiles {
             do {
                 archive = try run("/usr/bin/tar", ["-c", "-f", "-", "-C", (source as NSString).deletingLastPathComponent, "./" + name],
                                   environment: ["COPYFILE_DISABLE": "1"], limit: maximumImportBytes, timeout: 120, label: "tar")
-            } catch WorkspaceFileError.message("Output is too large") {
+            } catch WorkspaceFileError.outputTooLarge {
                 throw WorkspaceFileError.message("\(name) is too large to copy to \(machine.label)")
             }
             let candidates = copyNames(for: name, includingOriginal: true).map(quote).joined(separator: " ")
@@ -1094,7 +1098,7 @@ extension WorkspaceFiles {
                 archive = try ssh(machine, "cd \(quote((source as NSString).deletingLastPathComponent)) || exit 3\n"
                                   + "COPYFILE_DISABLE=1 tar -c -f - \(quote("./" + name))",
                                   limit: maximumImportBytes, timeout: 300, label: "export")
-            } catch WorkspaceFileError.message("Output is too large") {
+            } catch WorkspaceFileError.outputTooLarge {
                 throw WorkspaceFileError.message("\(name) is too large to copy from \(machine.label)")
             }
             // Paths that could leave the folder are refused before anything is unpacked. An app
@@ -1105,7 +1109,7 @@ extension WorkspaceFiles {
             do {
                 entries = try run("/usr/bin/tar", ["-t", "-f", "-"], environment: utf8, input: archive, limit: 16_000_000,
                                   timeout: 120, label: "tar")
-            } catch WorkspaceFileError.message("Output is too large") {
+            } catch WorkspaceFileError.outputTooLarge {
                 throw WorkspaceFileError.message("\(name) has too many files to copy from \(machine.label)")
             }
             try validateArchiveEntries(String(decoding: entries, as: UTF8.self), name: name)

@@ -30,12 +30,20 @@ struct WorkspaceDiffView: View {
         let source: DiffSource
         let syntaxOverride: String?
         let associations: [SyntaxAssociation]
+        let placeholder: String?
     }
 
     @Environment(\.woolooTypography) private var typography
+    @AppStorage(EditorLineWrapping.storageKey) private var wrapsLines = false
     let text: String
     let source: DiffSource
     let mode: DiffDisplayMode
+    /// Shown in place of the diff of the file (the read was over the limit): "Too large to show (2 MB)".
+    var placeholder: String? = nil
+    /// False when the owner's own heading says which file this is (Compare with Disk).
+    var showsFileHeaders = true
+    /// The mode the table shows, when a narrow table shows Unified for a Split preference.
+    var onEffectiveMode: (DiffDisplayMode) -> Void = { _ in }
     var syntaxOverride: String? = nil
     var associations: [SyntaxAssociation] = []
     var onDetectedSyntax: (EditorSyntax) -> Void = { _ in }
@@ -44,11 +52,15 @@ struct WorkspaceDiffView: View {
     var actions: any DiffActions = NoDiffActions()
     @State private var parsed: ParsedDiff?
     @State private var parsedKey: LoadKey?
+    /// The banner of each file that has no text diff (binary, an LFS pointer, a submodule, too large).
+    @State private var banners: [DiffFileKey: String] = [:]
     @State private var loadSerial = 0
     @State private var shownAt: UInt64 = 0
     @State private var controller = DiffTableController()
 
-    private var key: LoadKey { LoadKey(text: text, source: source, syntaxOverride: syntaxOverride, associations: associations) }
+    private var key: LoadKey {
+        LoadKey(text: text, source: source, syntaxOverride: syntaxOverride, associations: associations, placeholder: placeholder)
+    }
 
     var body: some View {
         Group {
@@ -60,16 +72,20 @@ struct WorkspaceDiffView: View {
                         .padding(16)
                         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                 } else {
-                    DiffTableHost(identity: loadSerial, diff: parsed, mode: mode, wraps: mode == .split, controller: controller,
-                                  sideProvider: parsed.files.count == 1 ? sideProvider(for: key) : nil,
+                    DiffTableHost(identity: loadSerial, diff: parsed, mode: mode, wraps: DiffWrapping.wraps(option: wrapsLines, mode: mode),
+                                  inputs: DiffRowInputs(decorations: decorations, showsFileHeaders: showsFileHeaders),
+                                  inputsRevision: loadSerial, controller: controller,
+                                  sideProvider: parsed.files.count == 1 && placeholder == nil ? sideProvider(for: key) : nil,
                                   syntaxOverride: syntaxOverride, associations: associations,
                                   onSidesLoaded: { detected in
                                       if let detected { onDetectedSyntax(detected) }
                                       TerminalPipelineMetrics.spanShown("diff-highlighted", start: shownAt,
                                                                         detail: source.location.isLocal ? "local" : "ssh")
                                   },
-                                  pathOverride: source.snapshots == nil ? nil : source.path,
-                                  showsFileStatus: source.snapshots == nil)
+                                  pathOverride: source.snapshots != nil ? source.path
+                                      : placeholder != nil ? DiffFilePlaceholder.headerPath(source.path, commit: source.commit) : nil,
+                                  showsFileStatus: source.snapshots == nil,
+                                  onEffectiveMode: onEffectiveMode)
                 }
             } else {
                 ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -79,14 +95,32 @@ struct WorkspaceDiffView: View {
             let key = key
             let start = TerminalPipelineMetrics.now()
             let detail = key.source.location.isLocal ? "local" : "ssh"
-            let plain = await Task.detached(priority: .userInitiated) { ParsedDiff(key.text) }.value
+            let (plain, found) = await Task.detached(priority: .userInitiated) { () -> (ParsedDiff, [DiffFileKey: String]) in
+                if let placeholder = key.placeholder {
+                    var file = DiffFile()
+                    file.oldPath = key.source.path
+                    file.newPath = key.source.path
+                    file.newPathBytes = Data(key.source.path.utf8)
+                    var single = ParsedDiff("")
+                    single.files = [file]
+                    return (single, [file.key: placeholder])
+                }
+                return DiffFilePlaceholder.apply(to: ParsedDiff(key.text))
+            }.value
             guard !Task.isCancelled else { return }
             shownAt = start
             loadSerial += 1
+            banners = found
             parsed = plain
             parsedKey = key
             TerminalPipelineMetrics.spanShown("diff-patch", start: start, detail: detail)
         }
+    }
+
+    private var decorations: DiffRowDecorations {
+        var result = DiffRowDecorations.none
+        for (key, banner) in banners { result.files[key] = DiffFileDecoration(banner: banner) }
+        return result
     }
 
     /// Reads the whole files around the patch and finds their syntax, off the main thread; the table asks for

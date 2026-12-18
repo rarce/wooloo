@@ -22,6 +22,7 @@ final class DiffActionBar: NSView {
         case .stage: "Stage"
         case .unstage: "Unstage"
         case .discard: "Discard"
+        case .addNote: "Add Note"
         default: ""
         }
     }
