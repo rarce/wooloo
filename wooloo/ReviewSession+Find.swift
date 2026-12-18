@@ -8,6 +8,7 @@ extension ReviewSession {
     func openFind() {
         if !find.isOpen {
             find.isOpen = true
+            findGeneration &+= 1
             // Every patch of the scope, in the batches the table's own loads use.
             loadPatches()
         }
@@ -17,6 +18,7 @@ extension ReviewSession {
 
     func closeFind() {
         guard find.isOpen else { return }
+        findGeneration &+= 1
         find = ReviewFindState(caseSensitive: find.caseSensitive)
         controller.focus()
     }
@@ -50,9 +52,8 @@ extension ReviewSession {
         find.current = ReviewFindState.keeping(find.current, from: old, in: result.matches)
         find.result = result
         let unread = state.needingPatch(visible: Set(state.files.map(\.path)))
-        find.isLoading = !unread.isEmpty || state.files.contains { state.load($0.path) == .loading }
-        // The bar stays on screen while patches arrive; read the next batch.
-        if !unread.isEmpty { loadPatches() }
+        find.isLoading = !unread.isEmpty || state.isReading
+        // No read is started here: each batch's completion asks for the next, so one batch is in flight at a time.
     }
 }
 

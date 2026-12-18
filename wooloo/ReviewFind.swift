@@ -5,8 +5,8 @@ import Foundation
 struct ReviewFindResult: Equatable, Sendable {
     /// The matching lines in patch order.
     var matches: [DiffLineID] = []
-    /// Matching lines in files the person folded, which the search skips; unfolding one includes it.
-    var hiddenInCollapsed = 0
+    /// A file is folded, and the search does not look in folded files (counting their matches would mean reading them).
+    var skipsCollapsed = false
 }
 
 enum ReviewFind {
@@ -15,10 +15,13 @@ enum ReviewFind {
         let options: String.CompareOptions = caseSensitive ? [] : [.caseInsensitive]
         var result = ReviewFindResult()
         for file in diff.files {
-            let folded = collapsed.contains(file.key)
+            if collapsed.contains(file.key) {
+                result.skipsCollapsed = true
+                continue
+            }
             for hunk in file.hunks {
                 for (ordinal, line) in hunk.lines.enumerated() where line.text.range(of: query, options: options) != nil {
-                    if folded { result.hiddenInCollapsed += 1 } else { result.matches.append(.hunkLine(hunk.id, ordinal: ordinal)) }
+                    result.matches.append(.hunkLine(hunk.id, ordinal: ordinal))
                 }
             }
         }
@@ -56,7 +59,7 @@ struct ReviewFindState: Equatable, Sendable {
         } else {
             parts.append("\(count) \(count == 1 ? "result" : "results")\(isLoading ? "+" : "")")
         }
-        if result.hiddenInCollapsed > 0 { parts.append("\(result.hiddenInCollapsed) more in collapsed files") }
+        if result.skipsCollapsed { parts.append("Collapsed files are not searched") }
         return parts.joined(separator: ", ")
     }
 

@@ -27,11 +27,11 @@ final class ReviewFindTests: XCTestCase {
         XCTAssertEqual(ReviewFind.search("needle", in: diff, collapsed: [], caseSensitive: true).matches.count, 1)
     }
 
-    func testCollapsedFilesAreSkippedAndCounted() {
+    func testCollapsedFilesAreSkippedAndTheBarSaysSo() {
         let result = ReviewFind.search("needle", in: diff, collapsed: [diff.files[1].key], caseSensitive: false)
         XCTAssertEqual(result.matches.count, 2)
-        XCTAssertEqual(result.hiddenInCollapsed, 1, "\"1 more in collapsed files\"")
-        XCTAssertEqual(ReviewFind.search("needle", in: diff, collapsed: [], caseSensitive: false).hiddenInCollapsed, 0,
+        XCTAssertTrue(result.skipsCollapsed, "not counted: that would mean reading them")
+        XCTAssertFalse(ReviewFind.search("needle", in: diff, collapsed: [], caseSensitive: false).skipsCollapsed,
                        "unfolding it includes it")
     }
 
@@ -55,11 +55,11 @@ final class ReviewFindTests: XCTestCase {
         XCTAssertEqual(state.status, "No results")
         state.isLoading = true
         XCTAssertEqual(state.status, "Searching…")
-        state.result = ReviewFindResult(matches: lines, hiddenInCollapsed: 2)
-        XCTAssertEqual(state.status, "3 results+, 2 more in collapsed files", "more may come while files are read")
+        state.result = ReviewFindResult(matches: lines, skipsCollapsed: true)
+        XCTAssertEqual(state.status, "3 results+, Collapsed files are not searched", "more may come while files are read")
         state.isLoading = false
         state.current = 1
-        XCTAssertEqual(state.status, "2 of 3, 2 more in collapsed files")
+        XCTAssertEqual(state.status, "2 of 3, Collapsed files are not searched")
         state.result = ReviewFindResult(matches: [lines[0]])
         state.current = nil
         XCTAssertEqual(state.status, "1 result")

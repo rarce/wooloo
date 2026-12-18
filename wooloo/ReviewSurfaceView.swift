@@ -6,7 +6,7 @@ import SwiftUI
 @MainActor
 final class ReviewSession: ObservableObject {
     /// How many patches one read asks for.
-    private static let patchBatch = 20
+    static let patchBatch = 20
 
     /// The worktree root, with `path` `.` in the document.
     let location: WorkspaceFileLocation
@@ -43,6 +43,8 @@ final class ReviewSession: ObservableObject {
     @Published var find = ReviewFindState()
     /// Raised by ⌘F, so the bar takes the cursor again.
     @Published var findFocusRequest = 0
+    /// Changes when Find opens or closes, so a batch it queued knows it was cancelled.
+    var findGeneration = 0
     // The actions (issue #392); see ReviewSession+Actions.swift.
     /// An action is running: every action is unavailable meanwhile.
     @Published var isActing = false { didSet { if isActing != oldValue { actionsChanged() } } }
@@ -337,14 +339,27 @@ final class ReviewSession: ObservableObject {
     }
 
     func loadPatches() {
-        let wanted = find.isOpen ? visiblePaths.union(state.files.map(\.path)) : visiblePaths
-        let paths = Array(state.needingPatch(visible: wanted).prefix(Self.patchBatch))
+        // What is on screen first, as before. Find's own reading of the rest goes one batch at a time (m3 of #394): the
+        // completion of each batch asks for the next, so a long scope never holds more than one batch of the machine's
+        // slots (over SSH they are shared with everything else).
+        var paths = Array(state.needingPatch(visible: visiblePaths).prefix(Self.patchBatch))
+        var forFind = false
+        if paths.isEmpty, find.isOpen, !state.isReading {
+            paths = Array(state.needingPatch(visible: Set(state.files.map(\.path))).prefix(Self.patchBatch))
+            forFind = true
+        }
         guard !paths.isEmpty else { return }
+        let findToken = findGeneration
         state.begin(paths)
         let files = paths.compactMap(state.entry)
         let (location, scope, revision, options) = (location, scope, revision, options)
         let token = generation
         Task {
+            // Find closed while this batch waited, and nothing in it is on screen: do not read it.
+            if forFind, findToken != findGeneration || !find.isOpen, paths.allSatisfy({ !visiblePaths.contains($0) }) {
+                state.cancel(paths)
+                return
+            }
             let staged = scope == .all ? files.filter { $0.indexStatus != " " && $0.indexStatus != "?" } : []
             let results = (try? await WorkspaceFiles.blocking(at: location, priority: .userInitiated) {
                 (try? WorkspaceFiles.reviewPatches(files, scope: scope, revision: revision, options: options, at: location),
@@ -443,6 +458,8 @@ final class ReviewSession: ObservableObject {
     func setCollapsed(_ keys: Set<DiffFileKey>) {
         collapsed = keys
         refreshFind()
+        // A file that was folded is searched once it is open: read it.
+        if find.isOpen { loadPatches() }
     }
 
     /// Ignore Whitespace on or off: every loaded patch is dropped and read again with the new options. The file

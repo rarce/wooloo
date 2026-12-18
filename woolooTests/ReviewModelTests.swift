@@ -24,6 +24,21 @@ final class ReviewModelTests: XCTestCase {
         XCTAssertEqual(state.load("b"), .notLoaded)
     }
 
+    func testABatchThatWasNotReadGoesBackToBeingWanted() {
+        var state = ReviewState()
+        state.apply([file("a"), file("b"), file("c")], manual: false)
+        XCTAssertFalse(state.isReading)
+        state.begin(["a", "b"])
+        state.finish("a", error: nil)
+        XCTAssertTrue(state.isReading, "b is still being read")
+        XCTAssertEqual(state.needingPatch(visible: ["a", "b", "c"]), ["c"])
+        state.cancel(["a", "b"])
+        XCTAssertEqual(state.load("a"), .loaded, "a finished: cancelling does not unread it")
+        XCTAssertEqual(state.load("b"), .notLoaded)
+        XCTAssertFalse(state.isReading)
+        XCTAssertEqual(state.needingPatch(visible: ["a", "b", "c"]), ["b", "c"])
+    }
+
     func testAnEditThatKeepsTheCountsStillInvalidatesThePatch() {
         var state = ReviewState()
         state.apply([file("a", content: "c1")], manual: false)

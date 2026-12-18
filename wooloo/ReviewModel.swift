@@ -155,6 +155,14 @@ struct ReviewState: Equatable, Sendable {
 
     mutating func begin(_ paths: [String]) { paths.forEach { loads[$0] = .loading } }
 
+    /// Puts back the paths of a batch that was begun and then not read: they are asked for again when wanted.
+    mutating func cancel(_ paths: [String]) {
+        for path in paths where loads[path] == .loading { loads[path] = nil }
+    }
+
+    /// Whether a batch is being read.
+    var isReading: Bool { loads.values.contains(.loading) }
+
     mutating func finish(_ path: String, error: String?) {
         guard files.contains(where: { $0.path == path }) else { return }
         loads[path] = error.map(Load.failed) ?? .loaded

@@ -217,3 +217,47 @@ final class ReviewNextFlowTests: XCTestCase {
         session.close()
     }
 }
+
+/// Find's reading of the files whose patch is not loaded (m3 of #394): one batch at a time.
+@MainActor
+final class ReviewFindLoadingTests: XCTestCase {
+    private var sandbox: WorkspaceGitSandbox!
+    private var repo: WorkspaceFileLocation!
+    private var directory: URL!
+
+    override func setUpWithError() throws {
+        sandbox = try WorkspaceGitSandbox()
+        let names = (0..<(3 * ReviewSession.patchBatch)).map { String(format: "f%03d.txt", $0) }
+        repo = try sandbox.repository("repo", files: Dictionary(uniqueKeysWithValues: names.map { ($0, "one\n") }))
+        try sandbox.write(Dictionary(uniqueKeysWithValues: names.map { ($0, "needle\n") }), in: "repo")
+        directory = FileManager.default.temporaryDirectory.appendingPathComponent("review-find-\(UUID().uuidString)")
+    }
+
+    override func tearDown() {
+        try? FileManager.default.removeItem(at: directory)
+        sandbox.tearDown()
+    }
+
+    func testFindOverThreeBatchesNeverHasMoreThanOneBatchInFlightAndReadsEverything() async throws {
+        let session = ReviewSession(location: repo, viewedFile: ReviewViewedFile(url: directory.appendingPathComponent("review-viewed.json")))
+        session.open()
+        for _ in 0..<300 where session.isLoading || session.state.files.count < 3 * ReviewSession.patchBatch {
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        XCTAssertEqual(session.state.files.count, 3 * ReviewSession.patchBatch)
+        session.openFind()
+        session.setFindQuery("needle")
+        var mostReading = 0
+        for _ in 0..<600 {
+            let reading = session.state.files.filter { session.state.load($0.path) == .loading }.count
+            mostReading = max(mostReading, reading)
+            if !session.find.isLoading, session.state.files.allSatisfy({ session.state.load($0.path) == .loaded }) { break }
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        XCTAssertLessThanOrEqual(mostReading, ReviewSession.patchBatch, "one batch in flight, not two")
+        XCTAssertTrue(session.state.files.allSatisfy { session.state.load($0.path) == .loaded }, "every file was read")
+        XCTAssertEqual(session.find.result.matches.count, 3 * ReviewSession.patchBatch)
+        session.closeFind()
+        session.close()
+    }
+}
