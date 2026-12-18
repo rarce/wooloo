@@ -10,7 +10,7 @@ The diff model SHALL let the unchanged lines between hunks be revealed 20 at a t
 - **THEN** the 20 lines directly below the earlier hunk are revealed and the gap row says 30 remain.
 #### Scenario: Both ends meet
 - **WHEN** a 30-line gap is expanded down once and up twice
-- **THEN** the gap is fully revealed with no gap row, no line is shown twice, and the stored reveal is the whole gap, so it stays open if the gap later grows.
+- **THEN** the gap is fully revealed with no gap row, no line is shown twice, and the stored reveal is the whole gap, so it stays open if the gap later grows; one more step up or down changes nothing.
 #### Scenario: A short gap
 - **WHEN** a 25-line gap is expanded up twice
 - **THEN** the second step reveals only the remaining 5 lines.
@@ -27,8 +27,11 @@ The diff model SHALL let the unchanged lines between hunks be revealed 20 at a t
 - **WHEN** a file's new lines are not loaded, or it has no hunks
 - **THEN** it has no gaps, expanding it changes no row, and the reason is "The whole file is not loaded" or "Nothing to expand".
 #### Scenario: A refresh
-- **WHEN** the diff is rebuilt and expansion is pruned to it
+- **WHEN** the diff is rebuilt and expansion is pruned from the old diff to the new one
 - **THEN** reveals of files and hunks that still exist are kept and the others are dropped; a gap that shrank shows no line twice.
+#### Scenario: The gap after the last hunk
+- **WHEN** the file's last hunk keeps its id across the refresh
+- **THEN** the reveal of the gap after it is kept; when its last hunk has another id, or the file is gone, that reveal is dropped.
 #### Scenario: Agreement with the row builder
 - **WHEN** rows are built with nothing revealed
 - **THEN** the gap rows are exactly the gaps the model lists, with the same sizes, for a single hunk, several hunks, a hunk at the start of the file and a hunk at its end.
@@ -50,11 +53,20 @@ Checks. CI: `DiffReadingTests`. Mac: expand and fold in a real diff.
 - **WHEN** a hunk is `@@ -0,0 +1,7 @@`
 - **THEN** the title is `Lines 1–7`.
 #### Scenario: Long and odd context
-- **WHEN** the function context has tabs, repeated spaces or more than 60 characters
-- **THEN** whitespace runs and control characters are one space, the text is trimmed, and it ends with `…` at 60 characters.
+- **WHEN** the function context has tabs, repeated spaces, C0, DEL or C1 controls, or more than 60 characters
+- **THEN** each control and each run of whitespace is one space, the text is trimmed, and a text longer than 60 Characters ends with `…` at 60; one of exactly 60 is not cut.
+#### Scenario: Characters, not scalars
+- **WHEN** the 60th Character of the context is an emoji with a skin tone or a letter with a combining accent
+- **THEN** the cluster is kept or cut whole, never split.
+#### Scenario: A function line that tries to reorder the title
+- **WHEN** the function context has U+202E, another bidirectional control (U+202A–202E, U+2066–2069) or a zero-width character
+- **THEN** the title shows it as the text `\u{202E}`, and no format character reaches the title as itself.
 #### Scenario: Nothing to say
-- **WHEN** a hunk has no lines on either side, or counts that cannot be right
+- **WHEN** a hunk has no lines on either side
 - **THEN** the title is git's raw header.
+#### Scenario: Counts that cannot be right
+- **WHEN** a hunk has `newCount > 0` with `newStart == 0`, `oldCount > 0` with `oldStart == 0`, a negative count or start, or parsed lines that do not add up to its counts (`context + removed != oldCount` or `context + added != newCount`)
+- **THEN** the title is git's raw header, for each of those cases.
 #### Scenario: The raw text
 - **WHEN** a title is produced
 - **THEN** the tooltip is the hunk's header exactly as git printed it, and the hunk's `header` and `raw` are unchanged.
@@ -87,8 +99,40 @@ Ignoring whitespace SHALL be off by default; when it is on, `-w` SHALL reach bot
 #### Scenario: With real git
 - **WHEN** a repository has one line changed only in indentation and one line really changed
 - **THEN** the counts of both numstat runs give one hidden change, and the `-w` patch has only the real one.
+#### Scenario: Line endings only
+- **WHEN** a file's only change is its line endings (CRLF to LF, or the reverse)
+- **THEN** `-w` shows no change for it, so it is counted as whitespace-only: all its changes are hidden and `onlyWhitespace` is true.
 #### Scenario: Actions
 - **WHEN** whitespace is ignored
-- **THEN** `allowsHunkActions` is false and `hunkActionsNote` is "Hunk and line actions are off while whitespace is ignored. Whole-file actions still work."; otherwise it is true and the note is nil.
+- **THEN** `allowsHunkActions` is false and `hunkActionsNote` is "Hunk and line actions are off while whitespace is ignored"; otherwise it is true and the note is nil.
 
 Checks. CI: `DiffReadingTests`, `WorkspaceFilesDiffTests` (argument lists and a sandbox repository). Mac: the notice and banner on a real reformatting commit.
+
+### Requirement: A patch made with `-w` cannot be staged, unstaged or discarded by hunk or line
+A patch made with `-w` SHALL carry a mark in each file's extended header, the parser SHALL expose it as `DiffFile.ignoresWhitespace`, and `stage`, `unstage` and `discard` SHALL refuse a selection from such a file without starting a process or writing anything.
+#### Scenario: The mark
+- **WHEN** `WorkspaceFiles.diff` runs with `-w`
+- **THEN** each file's header has the line `wooloo-note: ignores-whitespace`, `DiffFile.ignoresWhitespace` is true, and with the default options neither is true.
+#### Scenario: Where the mark is read
+- **WHEN** the line is in a file's extended header, after `diff --git` and before `---`, `+++`, `Binary files` or the first `@@`
+- **THEN** the parser reads it; anywhere else (after a `---` line, inside a hunk, before the first `diff --git`, or in a file with no `diff --git` line) it is ordinary text.
+#### Scenario: Only `patchText` writes it
+- **WHEN** a patch is produced from git's bytes
+- **THEN** `patchText` adds the mark only when its caller says the diff ran with `-w`; `commitDiff` and `comparisonPatch` never do.
+#### Scenario: The mark is not part of the file
+- **WHEN** a file carries the mark
+- **THEN** it is in neither `headerRaw` nor `raw` nor anything built from them (Copy Patch, the staging core), and it is not a note or a diff line.
+#### Scenario: A content line that looks like the mark
+- **WHEN** a hunk has the added line `+wooloo-note: ignores-whitespace`
+- **THEN** it is shown as a normal added line and the file does not ignore whitespace.
+#### Scenario: Both marks
+- **WHEN** a file is not UTF-8 and the diff ran with `-w`
+- **THEN** it carries both marks, in either order, and `isLossless` is false and `ignoresWhitespace` true.
+#### Scenario: A -w patch is refused by the staging core
+- **WHEN** a patch made with `-w` is given to `stage`, `unstage` or `discard`, including the case where `  b` became `b` and `d` became `D`, for which a context line of the patch is not in the base
+- **THEN** the call fails with "Hunk and line actions are off while whitespace is ignored", no process is started, and the index, the work tree and the temporary files are as they were.
+#### Scenario: A patch made without -w
+- **WHEN** the same changes are read with the default options
+- **THEN** the actions work as before.
+
+Checks. CI: `DiffModelTests` and `WorkspaceFilesDiffTests` (the mark, where it is read, a real `diff` with `-w`), `GitStagingTests` (the three refusals with a real repository and the reproduction above, after #389 is in the epic). Mac: none.
