@@ -124,7 +124,34 @@ The rule runs again at send time against the newest snapshot, not when a note is
 
 ### 7. The surface
 
-**Where a note starts.** `ReviewCommand.addNote` (menu, palette, shortcut as #386 defined them) is available when the table has a selection of hunk lines in one file and **whitespace is not ignored**: under `-w` a patch's context is not the file's, so the quotation would not be what the file says. Add Note is refused then with `DiffOptions.hunkActionsOffReason` (#391), the same reason the hunk and line actions give. A hunk note starts from `DiffAction.addNote` with `DiffTarget.hunk`, which #392's hunk header buttons, context menu and action bar ask for. So there are two doors to one function, `ReviewSession.beginNote(_ target: DiffTarget)`: the command passes `.lines(selection)`, and `DiffActions` of the review forwards `.addNote` to it. This change does **not** edit `DiffActionBar`, the table's context menu or the hunk header: `ReviewNoteActions` (in `ReviewNoteModel.swift`) implements `availability(of: .addNote, for:)` and `perform(.addNote, on:)`, and #392's composition of `DiffActions` forwards that one action to it. #392 is in its final CI and may land first: if it has, a task of this change (3.7) adds the forwarding and the header count button once it is in the epic; if not, the command is the only door until it does.
+**Where a note starts.** `ReviewCommand.addNote` (menu, palette, shortcut as #386 defined them) is available when the table has a selection of hunk lines in one file and **whitespace is not ignored**: under `-w` a patch's context is not the file's, so the quotation would not be what the file says. Add Note is refused then with `DiffOptions.hunkActionsOffReason` (#391), the same reason the hunk and line actions give. A hunk note starts from `DiffAction.addNote` with `DiffTarget.hunk`, which #392's hunk header buttons, context menu and action bar ask for. So there are two doors to one function, `ReviewSession.beginNote(for:)`: the command passes `.lines(selection)`, and `DiffActions` of the review forwards `.addNote` to it. This change does **not** edit `DiffActionBar`, the table's context menu or the hunk header: `ReviewNoteActions` (in `ReviewNoteModel.swift`) implements `availability(of: .addNote, for:)` and `perform(.addNote, on:)`, and #392's composition of `DiffActions` forwards that one action to it. #392 is in its final CI and may land first: if it has, a task of this change (3.7) adds the forwarding and the header count button once it is in the epic; if not, the command is the only door until it does.
+
+**The entry point (the contract #394 binds ⌥⌘N to, and #392 composes).** `DiffActions` is `Sendable` with non-isolated requirements, and `ReviewSession` is `@MainActor`, so the entry is a value that carries what the answer needs and a main-actor closure for the effect:
+
+```swift
+// ReviewNoteModel.swift
+struct ReviewNoteActions: DiffActions {
+    /// Taken when the session builds it (it is rebuilt when the options change), so `availability` is pure.
+    init(options: DiffOptions, hasSelection: Bool,
+         begin: @escaping @MainActor @Sendable (DiffTarget) -> Void)
+    func availability(of action: DiffAction, for target: DiffTarget) -> DiffActionAvailability   // .addNote only; any other action: .unavailable(reason: nil)
+    func perform(_ action: DiffAction, on target: DiffTarget) async throws                      // .addNote: await begin(target)
+}
+
+// ReviewSurfaceView.swift (extension, @MainActor)
+extension ReviewSession {
+    /// Whether Add Note applies to `target` now: `.available`, or `.unavailable(reason:)` with
+    /// `DiffOptions.hunkActionsOffReason` while whitespace is ignored, `nil` for an empty selection, a
+    /// `.file` target, or revealed context (cannot be noted).
+    func canAddNote(for target: DiffTarget) -> DiffActionAvailability
+    /// Opens the composer for `target` (`.lines` or `.hunk`) with its quotation taken now. A no-op when `canAddNote` is not available.
+    func beginNote(for target: DiffTarget)
+    /// What #392 composes into the review's `DiffActions`, and what the `ReviewCommand.addNote` menu item uses.
+    var noteActions: ReviewNoteActions { get }
+}
+```
+
+The ⌥⌘N command is `session.beginNote(for: .lines(selection.lines))` guarded by `session.canAddNote(for:)`; the hunk header, context menu and action bar reach the same function through `noteActions`.
 
 **The composer** is a small sheet over the review (`ReviewNoteTray.swift`): the quotation, read-only, with its place; a multi-line text field with focus; Add (⌘↩) and Cancel (⎋). Add with empty text is disabled. Cancel and Add never send. A note about a line that vanishes while the sheet is open is still added (the quotation is already taken).
 
