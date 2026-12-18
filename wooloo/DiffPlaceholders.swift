@@ -11,6 +11,13 @@ enum DiffFilePlaceholder {
     static func submodule(_ detail: String? = nil) -> String { detail.map { "Submodule changed (\($0))" } ?? "Submodule changed" }
     static func tooLarge(_ detail: String? = nil) -> String { detail.map { "Too large to show (\($0))" } ?? "Too large to show" }
 
+    /// What the header of a file with only a placeholder says: its path, and for a commit's diff which commit
+    /// ("a.txt · Commit 1234567"), so the placeholder is not an anonymous file name.
+    static func headerPath(_ path: String, commit: String?) -> String {
+        guard let commit, !commit.isEmpty else { return path }
+        return "\(path) · Commit \(commit.prefix(7))"
+    }
+
     /// "2 MB": the size in the placeholder of a diff over the read limit.
     static func sizeText(bytes: Int) -> String {
         let megabytes = Double(bytes) / 1_000_000

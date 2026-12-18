@@ -34,7 +34,7 @@
 - [ ] 4.1 Screenshots with and without wrap in Unified and Split, in the review, a file tab and Compare with Disk; and, in an unwrapped Split, a fast horizontal trackpad scroll and a rubber band at both ends with no gutter smearing and no gutters pulled off their edges.
 - [ ] 4.2 Narrow the window across 900 pt in a Split review: it switches to Unified and back with the scroll position kept, and Split in the picker stays selected.
 - [ ] 4.3 Word emphasis in each included theme with syntax colours on a changed line (a keyword, a string and a comment edited), looked at, not only measured.
-- [ ] 4.4 A binary file, a Git LFS pointer, a submodule bump and a very large file opened from Changes and from a commit: the placeholder, no raw git text.
+- [ ] 4.4 A binary file, a Git LFS pointer, a submodule bump and a very large file opened from Changes and from a commit: the placeholder, no raw git text; for a too-large commit diff the header reads "<path> · Commit <short hash>", not a bare hash or an empty path.
 
 - [ ] 4.5 Record the view snapshots of 3.6 (`TEST_RUNNER_WOOLOO_RECORD_SNAPSHOTS=1`) and run `scripts/diff-bench.sh`, noting the unwrapped Split's numbers in `docs/perf/README.md`.
 

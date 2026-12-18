@@ -82,7 +82,8 @@ struct WorkspaceDiffView: View {
                                       TerminalPipelineMetrics.spanShown("diff-highlighted", start: shownAt,
                                                                         detail: source.location.isLocal ? "local" : "ssh")
                                   },
-                                  pathOverride: source.snapshots == nil ? nil : source.path,
+                                  pathOverride: source.snapshots != nil ? source.path
+                                      : placeholder != nil ? DiffFilePlaceholder.headerPath(source.path, commit: source.commit) : nil,
                                   showsFileStatus: source.snapshots == nil,
                                   onEffectiveMode: onEffectiveMode)
                 }

@@ -200,6 +200,12 @@ final class DiffPlaceholderTests: XCTestCase {
         XCTAssertEqual(banners, [result.files[0].key: "Git LFS pointer"])
     }
 
+    func testThePlaceholderHeaderNamesTheCommitOfACommitsDiff() {
+        XCTAssertEqual(DiffFilePlaceholder.headerPath("src/a.txt", commit: "1234567890abcdef"), "src/a.txt · Commit 1234567")
+        XCTAssertEqual(DiffFilePlaceholder.headerPath("src/a.txt", commit: nil), "src/a.txt")
+        XCTAssertEqual(DiffFilePlaceholder.headerPath("src/a.txt", commit: ""), "src/a.txt")
+    }
+
     func testTheSizeInTheTooLargeBannerIsInDecimalMegabytes() {
         XCTAssertEqual(DiffFilePlaceholder.sizeText(bytes: 2_000_000), "2 MB")
         XCTAssertEqual(DiffFilePlaceholder.sizeText(bytes: 1_500_000), "1.5 MB")
