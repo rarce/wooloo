@@ -39,4 +39,4 @@
 ## 5. Docs and archive
 
 - [x] 5.1 `docs/` note on the index-space writes, the check-then-write window, the lock retries and the refusals (a short section in the existing Git research file).
-- [ ] 5.2 Archive this change and merge the delta into `openspec/specs/git-hunk-staging/spec.md`.
+- [x] 5.2 Archive this change and merge the delta into `openspec/specs/git-hunk-staging/spec.md`.
