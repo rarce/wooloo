@@ -397,7 +397,7 @@ final class OutputTooLargeTests: XCTestCase {
         XCTAssertThrowsError(try WorkspaceFiles.git(repo, ["log", "--stat"], limit: 5)) {
             XCTAssertEqual($0 as? WorkspaceFileError, .outputTooLarge)
         }
-        let batch = try WorkspaceFiles.gitBatch(repo, [GitSection(["log", "--stat"], limit: 5)])
+        let batch = try WorkspaceFiles.gitBatch(repo, [WorkspaceFiles.GitSection(["log", "--stat"], limit: 5)])
         guard case .failure(let failure) = batch[0] else { return XCTFail("a section over its limit fails") }
         XCTAssertEqual(failure as? WorkspaceFileError, .outputTooLarge)
         XCTAssertNotEqual(WorkspaceFileError.message("File is too large"), .outputTooLarge)
