@@ -88,6 +88,16 @@ final class ReviewModelTests: XCTestCase {
         XCTAssertTrue(state.struckOut.isEmpty)
     }
 
+    func testAStruckFileThatComesBackUnchangedIsReadAgain() {
+        var state = ReviewState()
+        state.apply([file("a")], manual: false)
+        state.begin(["a"]); state.finish("a", error: nil)
+        state.apply([], manual: false)
+        let refresh = state.apply([file("a")], manual: false)
+        XCTAssertEqual(refresh.invalidated, ["a"], "its patch was dropped when it left")
+        XCTAssertEqual(state.needingPatch(visible: ["a"]), ["a"])
+    }
+
     func testFoldsSurviveARefresh() {
         var state = ReviewState()
         state.apply([file("a")], manual: false)

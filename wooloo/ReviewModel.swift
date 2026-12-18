@@ -103,7 +103,10 @@ struct ReviewState: Equatable, Sendable {
                 if known.token == Self.token(entry) { entry.kind = known.kind } else { kinds[entry.path] = nil }
             }
             if let old = before[entry.path] {
-                if old.signature != entry.signature || old.contentHash != entry.contentHash || old.kind != entry.kind {
+                // A struck-out file that comes back (an undo of its staging, say) lost its patch when it left, whatever
+                // its entry says now: it is read again.
+                if struckOut.contains(entry.path) || old.signature != entry.signature || old.contentHash != entry.contentHash
+                    || old.kind != entry.kind {
                     loads[entry.path] = nil
                     refresh.invalidated.append(entry.path)
                 }

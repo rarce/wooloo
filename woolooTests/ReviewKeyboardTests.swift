@@ -264,8 +264,9 @@ final class ReviewNextFlowTests: XCTestCase {
         await waitUntil("undone") { !session.isActing && ((try? self.staged()) ?? ["x"]).isEmpty }
         // The undo is in the index at once, but the session shows it once the read after it has landed: act on the
         // hunk that is shown again, and only when nothing is stale.
-        await waitUntil("a.txt is back in the unstaged list") {
-            !session.isActing && !session.isStale("a.txt") && (session.diff.files.first { $0.path == "a.txt" }?.hunks.isEmpty == false)
+        let back = { session.diff.files.first { $0.path == "a.txt" }?.hunks.isEmpty == false }
+        await waitUntil("a.txt is back in the unstaged list with hunks. In state.files: \(session.state.files.contains { $0.path == "a.txt" }); load: \(session.state.load("a.txt")); struck out: \(session.state.struckOut.contains("a.txt")); stale: \(session.isStale("a.txt")); acting: \(session.isActing)") {
+            !session.isActing && !session.isStale("a.txt") && back()
         }
         let again = try hunkOfA()
         let changed = again.lines.indices.filter { again.lines[$0].kind != .context }.map { DiffLineID.hunkLine(again.id, ordinal: $0) }
