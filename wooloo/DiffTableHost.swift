@@ -5,8 +5,9 @@ import SwiftUI
 // the table does not: the revealed gaps, the collapsed files and the whole-file sides of each file, which it
 // loads when the file's rows first show.
 
-/// The whole files around a file's patch, and the syntax found for them.
-struct DiffFileSides: Sendable {
+/// The whole files around a file's patch, and the syntax found for them. `EditorSyntax` is a plain value the
+/// provider makes once and nobody mutates, so it crosses to the main actor safely.
+struct DiffFileSides: @unchecked Sendable {
     var old: String?
     var new: String?
     var detected: EditorSyntax?

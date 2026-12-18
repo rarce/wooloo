@@ -73,6 +73,7 @@ final class DiffEngineBenchmarks: XCTestCase {
             }
             let table = DiffTableView(frame: NSRect(x: 0, y: 0, width: 1200, height: 800))
             let window = NSWindow(contentRect: table.frame, styleMask: .borderless, backing: .buffered, defer: false)
+            window.isReleasedWhenClosed = false
             window.contentView = table
             time("first-paint") {
                 table.apply(DiffTableContent(diff: diff, items: items, mode: .split, wraps: true, typography: typography,

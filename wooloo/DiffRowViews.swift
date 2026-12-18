@@ -398,6 +398,8 @@ private struct GlyphRun {
         }
         guard let font, let color, !glyphs.isEmpty else { return }
         context.setFillColor(color.usingColorSpace(.deviceRGB)?.cgColor ?? color.cgColor)
+        // `CTLineDraw` moves the text position as it draws; glyph positions are relative to it, so put it back.
+        context.textPosition = .zero
         CTFontDrawGlyphs(font, glyphs, positions, glyphs.count, context)
     }
 }

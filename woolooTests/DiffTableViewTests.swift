@@ -9,8 +9,10 @@ final class DiffTableViewTests: XCTestCase {
     private var windows: [NSWindow] = []
 
     override func tearDown() {
-        windows.forEach { $0.close() }
-        windows = []
+        MainActor.assumeIsolated {
+            windows.forEach { $0.close() }
+            windows = []
+        }
         super.tearDown()
     }
 
@@ -32,6 +34,7 @@ final class DiffTableViewTests: XCTestCase {
     private func makeTable(_ content: DiffTableContent, width: CGFloat = 800, height: CGFloat = 400) -> DiffTableView {
         let table = DiffTableView(frame: NSRect(x: 0, y: 0, width: width, height: height))
         let window = NSWindow(contentRect: table.frame, styleMask: .borderless, backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false  // ARC owns the window; closing must not release it again
         window.contentView = table
         windows.append(window)
         table.apply(content)
@@ -103,6 +106,16 @@ final class DiffTableViewTests: XCTestCase {
         XCTAssertEqual(table.captureAnchor()?.id, scrolled.id, "The apply restores the place the user scrolled to")
     }
 
+    func testAnAnchorIsNotKeptByAnApplyThatMovedNothing() throws {
+        let table = try makeTable(content(patch(varied(200))), width: 900)
+        table.apply(try content(patch(varied(200))))  // the same rows again, as after the sides load
+        let middle = try XCTUnwrap(table.content?.items[80].id)
+        table.scroll(to: middle, align: .top)
+        resize(table, to: 500)  // a sidebar toggle or a divider drag, not a live resize
+        table.waitForPass()
+        XCTAssertEqual(table.captureAnchor()?.id, middle, "The place the user scrolled to is kept, not the one before")
+    }
+
     func testACollapsedFileKeepsOnlyItsHeaderRow() throws {
         let text = patch(["one", "two"], path: "a.txt") + patch(["three"], path: "b.txt")
         let collapsed = ParsedDiff(text).files[0].key
@@ -164,7 +177,7 @@ final class DiffTableViewTests: XCTestCase {
         table.mouseDown(at: point(of: 2, in: table), extending: false)
         let menu = try XCTUnwrap(table.menu(at: point(of: 4, in: table)))
         XCTAssertEqual(table.selection.selectedLines(in: DiffLineIndex(table.content!.diff)).count, 1)
-        XCTAssertEqual(menu.items.map(\.title), ["Copy Lines", "Copy Old Side", "Copy New Side", "Copy Patch"])
+        XCTAssertEqual(menu.items.map(\.title), ["Copy Lines", "Copy Old Side", "Copy New Side", "Copy Hunk Patch"])
         XCTAssertFalse(menu.items[1].isEnabled, "An added line has no old side")
     }
 

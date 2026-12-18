@@ -135,6 +135,7 @@ final class DiffTableView: NSScrollView, NSTableViewDataSource, NSTableViewDeleg
     private var pendingAnchor: DiffTopRowAnchor?
     private var isRestoring = false
     private var isChangingHeights = false
+    private var lastClipOrigin = CGPoint.zero
 
     var rowCount: Int { items.count }
 
@@ -185,7 +186,6 @@ final class DiffTableView: NSScrollView, NSTableViewDataSource, NSTableViewDeleg
     /// at the top, and the selection follows its lines into the new diff.
     func apply(_ content: DiffTableContent) {
         let previous = self.content
-        if pendingAnchor == nil { pendingAnchor = captureAnchor() }
         if previous == nil || previous?.typography != content.typography {
             fonts = DiffFonts(content.typography.codeFont)
         }
@@ -202,6 +202,8 @@ final class DiffTableView: NSScrollView, NSTableViewDataSource, NSTableViewDeleg
             reportVisibleFiles()
             return
         }
+        // The row at the top is put back after the new rows are laid out; the reusable path above moves nothing.
+        if pendingAnchor == nil { pendingAnchor = captureAnchor() }
         metrics = DiffRowMetrics(fonts: fonts, typography: content.typography, wraps: content.wraps)
         items = content.items
         heights = DiffRowHeights(rows: items, mode: content.mode)
@@ -438,6 +440,7 @@ final class DiffTableView: NSScrollView, NSTableViewDataSource, NSTableViewDeleg
         contentView.scroll(to: NSPoint(x: contentView.bounds.minX, y: target))
         reflectScrolledClipView(contentView)
         isRestoring = false
+        lastClipOrigin = contentView.bounds.origin
     }
 
     /// The user scrolled: if a pass is pending, later applies keep this place, not the one before.
@@ -449,8 +452,11 @@ final class DiffTableView: NSScrollView, NSTableViewDataSource, NSTableViewDeleg
 
     @objc private func clipBoundsChanged(_ notification: Notification) {
         guard !isRestoring else { return }
-        // A change that is neither ours nor a height change is the user's scroll (a scroller drag, the keys).
-        if !isChangingHeights { userDidScroll() }
+        // A change of origin that is neither ours nor a height change is the user's scroll (a scroller drag, the
+        // keys); a change of size, as in a live resize, is not.
+        let origin = contentView.bounds.origin
+        defer { lastClipOrigin = origin }
+        if !isChangingHeights, origin != lastClipOrigin { userDidScroll() }
         reportVisibleFiles()
     }
 
@@ -801,8 +807,7 @@ final class DiffNSTable: NSTableView {
     @objc func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
         switch menuItem.action {
         case #selector(copy(_:)): owner?.availability(of: .lines).isAvailable ?? false
-        case #selector(selectAll(_:)): true
-        default: false
+        default: true
         }
     }
 
