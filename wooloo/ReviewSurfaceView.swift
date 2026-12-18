@@ -30,8 +30,9 @@ final class ReviewSession: ObservableObject {
     @Published private(set) var inputsRevision = 0
     @Published private(set) var decorations = DiffRowDecorations.none
     @Published private(set) var collapsed: Set<DiffFileKey> = []
-    /// Whitespace is not ignored in the review until `ReviewPatchRead` decodes with `patchText(_:options:)`.
-    let options = DiffOptions()
+    /// What the patches are read with. Changing it reads every patch again; a patch read with whitespace ignored
+    /// carries the mark that turns the hunk and line actions off.
+    @Published private(set) var options = DiffOptions()
 
     let controller = DiffTableController()
     private var patches: [String: String] = [:]
@@ -346,6 +347,20 @@ final class ReviewSession: ObservableObject {
 
     func setCollapsed(_ keys: Set<DiffFileKey>) { collapsed = keys }
 
+    /// Ignore Whitespace on or off: every loaded patch is dropped and read again with the new options. The file
+    /// list does not depend on them, so the placeholders show until the visible patches arrive.
+    func toggleIgnoreWhitespace() {
+        options.ignoresWhitespace.toggle()
+        generation += 1
+        state.resetLoads()
+        patches = [:]
+        stagedPatches = [:]
+        rebuild()
+        loadPatches()
+        // A list read the new generation dropped is read again.
+        submit(Request())
+    }
+
     // MARK: Viewed
 
     private func saveViewed() { viewedFile.saveLater(root: root, from: viewed) }
@@ -516,6 +531,13 @@ struct ReviewSurfaceView: View {
                 Text("\(summary.viewed) of \(summary.total) viewed").foregroundStyle(.secondary)
                     .accessibilityIdentifier("review-viewed-counter")
             }
+            Toggle(isOn: Binding(get: { session.options.ignoresWhitespace }, set: { _ in session.toggleIgnoreWhitespace() })) {
+                Image(systemName: "text.alignleft")
+            }
+            .toggleStyle(.button).buttonStyle(.borderless)
+            .help(session.options.ignoresWhitespace ? "Show Whitespace Changes" : "Ignore Whitespace")
+            .accessibilityLabel("Ignore Whitespace")
+            .accessibilityIdentifier("review-ignore-whitespace")
             Picker("Layout", selection: $mode) {
                 ForEach(DiffDisplayMode.allCases) { Image(systemName: $0.icon).tag($0) }
             }
@@ -559,7 +581,7 @@ struct ReviewSurfaceView: View {
 
     private func isAvailable(_ command: ReviewCommand) -> Bool {
         switch command {
-        case .scopeUnstaged, .scopeStaged, .scopeAll, .scopeBranch, .refresh, .toggleSplit, .toggleWrap: true
+        case .scopeUnstaged, .scopeStaged, .scopeAll, .scopeBranch, .refresh, .toggleSplit, .toggleWrap, .ignoreWhitespace: true
         case .nextFile, .previousFile, .nextChange, .previousChange, .markViewedAndNextFile: !session.state.files.isEmpty
         default: false
         }
@@ -576,6 +598,7 @@ struct ReviewSurfaceView: View {
             case .refresh: session.refresh(manual: true)
             case .toggleSplit: mode = mode == .split ? .unified : .split
             case .toggleWrap: wraps.toggle()
+            case .ignoreWhitespace: session.toggleIgnoreWhitespace()
             case .nextFile: session.controller.nextFile()
             case .previousFile: session.controller.previousFile()
             case .nextChange: session.controller.nextHunk()

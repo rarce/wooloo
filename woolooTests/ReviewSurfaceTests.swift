@@ -110,6 +110,27 @@ final class ReviewSurfaceTests: XCTestCase {
         session.close()
     }
 
+    /// Ignore Whitespace reads every patch again with `-w`, and every file of such a patch carries the mark that
+    /// turns the hunk and line actions off; turning it off reads them without.
+    func testIgnoringWhitespaceReadsThePatchesAgainMarked() async {
+        let session = session()
+        session.open()
+        await waitUntil("listing") { !session.isLoading && !session.state.files.isEmpty }
+        func loaded(_ path: String) -> DiffFile? { session.diff.files.first { $0.path == path && !$0.hunks.isEmpty } }
+        session.visibleFilesChanged(Set(session.diff.files.map(\.key)))
+        await waitUntil("patches") { loaded("a.txt") != nil && loaded("new.txt") != nil }
+        XCTAssertEqual(session.diff.files.map(\.ignoresWhitespace), [false, false])
+
+        session.toggleIgnoreWhitespace()
+        XCTAssertTrue(session.options.ignoresWhitespace)
+        await waitUntil("patches again, marked") { loaded("a.txt")?.ignoresWhitespace == true && loaded("new.txt")?.ignoresWhitespace == true }
+
+        session.toggleIgnoreWhitespace()
+        await waitUntil("patches again, unmarked") { loaded("a.txt")?.ignoresWhitespace == false && loaded("new.txt") != nil }
+        XCTAssertFalse(session.options.ignoresWhitespace)
+        session.close()
+    }
+
     /// Two requests that arrive together make two reads in sequence, not two at once, and neither is lost.
     func testARefreshDuringARefreshIsQueuedNotStartedTwice() async {
         let session = session()

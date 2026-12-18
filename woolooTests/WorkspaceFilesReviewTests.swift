@@ -118,6 +118,30 @@ final class WorkspaceFilesReviewTests: XCTestCase {
         XCTAssertFalse(WorkspaceFiles.ReviewPatchRead(command: "diff-files", arguments: ["-p", "--"], options: DiffOptions()).arguments.contains("-w"))
     }
 
+    /// The "-w carries the mark" rule for the review's readers: what a read decodes with `-w` is marked in every
+    /// file, and what it decodes without is not.
+    func testAPatchReadWithWhitespaceIgnoredCarriesTheMarkInEveryFile() throws {
+        let patch = Data("diff --git a/a b/a\n--- a/a\n+++ b/a\n@@ -1 +1 @@\n-x\n+y\ndiff --git a/b b/b\n--- a/b\n+++ b/b\n@@ -1 +1 @@\n-x\n+y\n".utf8)
+        let ignoring = WorkspaceFiles.ReviewPatchRead(command: "diff-files", arguments: ["-p", "--"], options: DiffOptions(ignoresWhitespace: true))
+        XCTAssertEqual(ParsedDiff(ignoring.text(patch)).files.map(\.ignoresWhitespace), [true, true])
+        let plain = WorkspaceFiles.ReviewPatchRead(command: "diff-files", arguments: ["-p", "--"], options: DiffOptions())
+        XCTAssertEqual(ParsedDiff(plain.text(patch)).files.map(\.ignoresWhitespace), [false, false])
+    }
+
+    func testReviewPatchesReadWithWhitespaceIgnoredAreMarkedAndStagingRefusesThem() throws {
+        let repo = try sandbox.repository("repo", files: ["a.txt": "one\n  two\nthree\n"])
+        try sandbox.write(["a.txt": "one\ntwo\nTHREE\n"], in: "repo")
+        let entry = try XCTUnwrap(try listing(repo, .unstaged).entries.first { $0.path == "a.txt" })
+        let text = try XCTUnwrap(try WorkspaceFiles.reviewPatches([entry], scope: .unstaged, revision: "HEAD",
+                                                                   options: DiffOptions(ignoresWhitespace: true), at: repo)["a.txt"]?.get())
+        let file = try XCTUnwrap(ParsedDiff(text).files.first)
+        XCTAssertTrue(file.ignoresWhitespace, text)
+        let base = try WorkspaceFiles.stagingBase(for: "a.txt", at: repo)
+        let selection = LineSelection(file: file, chosen: [], patchWasCut: false)
+        XCTAssertEqual({ () -> GitStagingError? in do { try WorkspaceFiles.stage(selection, base: base, at: repo); return nil } catch { return error as? GitStagingError } }(),
+                       .refused(DiffOptions.hunkActionsOffReason))
+    }
+
     // MARK: The index
 
     func testReadsLeaveTheIndexAloneEvenWhenFilesAreOnlyStatDirty() throws {

@@ -131,8 +131,11 @@ A patch made with `-w` SHALL carry a mark in each file's extended header, the pa
 #### Scenario: A -w patch is refused by the staging core
 - **WHEN** a patch made with `-w` is given to `stage`, `unstage` or `discard`, including the case where `  b` became `b` and `d` became `D`, for which a context line of the patch is not in the base
 - **THEN** the call fails with "Hunk and line actions are off while whitespace is ignored", no process is started, and the index, the work tree and the temporary files are as they were.
+#### Scenario: The review marks what it reads with -w
+- **WHEN** the review reads its patches with Ignore Whitespace on, whether through the header toggle or the command
+- **THEN** every patch it decodes is decoded with the options that built its arguments, so every file carries the mark, turning it off reads them again without it, and a reader cannot decode a `-w` patch without marking it.
 #### Scenario: A patch made without -w
 - **WHEN** the same changes are read with the default options
 - **THEN** the actions work as before.
 
-Checks. CI: `DiffModelTests` and `WorkspaceFilesDiffTests` (the mark, where it is read, a real `diff` with `-w`), `GitStagingTests` (the three refusals with a real repository and the reproduction above, after #389 is in the epic). Mac: none.
+Checks. CI: `DiffModelTests` and `WorkspaceFilesDiffTests` (the mark, where it is read, a real `diff` with `-w`), `GitStagingTests` (the three refusals with a real repository and the reproduction above), `WorkspaceFilesReviewTests` and `ReviewSurfaceTests` (the review's reads are marked, and toggling reads them again). Mac: the header toggle and the command in the review tab.
