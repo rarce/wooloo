@@ -34,9 +34,11 @@
 
 ## 5. Archive
 
-- [ ] 5.1 Last commit, when CI is green and the review approved: move this change to `openspec/changes/archive/<that day>-review-changes-surface/` and add its delta to `openspec/specs/change-review/spec.md`
+- [x] 5.1 Last commit, when CI is green and the review approved: move this change to `openspec/changes/archive/<that day>-review-changes-surface/` and add its delta to `openspec/specs/change-review/spec.md`
 
 ## Mac checks (the reviewer's list for the delivery)
+
+Not run: they need a Mac and stay unticked here, collected on #397 together with task 4.2's perf numbers.
 
 Run isolated: `WOOLOO_SESSION_STORAGE_ROOT=/private/tmp/wooloo-review-check`, `WOOLOO_APP_BUNDLE_IDENTIFIER=dev.wooloo.reviewcheck`, its own `-derivedDataPath`, Herdr session `wooloo-ui-test` (design 11). Never open that root with an installed older wooloo, except on a copy to check the downgrade.
 
