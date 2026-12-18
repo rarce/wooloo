@@ -1,0 +1,15 @@
+## 1. Documents
+
+- [ ] 1.1 `docs/diff-review.md`: engine and model, staging and the lock protocol, surface and live refresh, actions and undo, notes and delivery, keyboard, reading views, accessibility (placeholder until #396), with links to the specs and the archived designs.
+- [ ] 1.2 `CLAUDE.md`: the review's Architecture paragraph (files, models, where the specs live), `scripts/diff-bench.sh` in the commands.
+- [ ] 1.3 The perf recipe for the Mac (what to run, which baseline, what counts as a regression).
+
+## 2. Checks
+
+- [ ] 2.1 No active change in `openspec/changes/` besides this one and #396's; every archived delta of the epic is merged into `openspec/specs/` (listed in the report if not).
+- [ ] 2.2 Every relative link of the new document resolves.
+
+## 3. Mac checks (the lead's, on #397)
+
+- [ ] 3.1 `scripts/diff-bench.sh` against `docs/perf/` (recipe in 1.3).
+- [ ] 3.2 The epic's Mac checklist and the final critique.
