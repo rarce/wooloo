@@ -90,4 +90,13 @@ final class DiffRowLabelsTests: XCTestCase {
         let hidden = "diff --git a/a b/a\n--- a/a\n+++ b/a\n@@ -0,0 +1 @@\n+a\u{202E}b\u{AD}\t\u{1B}\n"
         XCTAssertEqual(labels(text: hidden)[2], "Line 1 added: a\\u{202E}b\\u{AD}\t\u{241B}")
     }
+
+    func testAFileHeaderSaysItsReviewState() {
+        let diff = ParsedDiff("diff --git a/a b/a\n--- a/a\n+++ b/a\n@@ -1 +1 @@\n-x\n+y\n")
+        let file = diff.files[0]
+        let decoration = DiffFileDecoration(viewed: true, struckOut: true, banner: "Binary file")
+        let label = DiffRowLabels.fileLabel(file, decoration: decoration)
+        XCTAssertTrue(label.hasSuffix(", Binary file, viewed, no changes left"), label)
+        XCTAssertEqual(DiffRowLabels.fileLabel(file), DiffRowLabels.fileLabel(file, decoration: DiffFileDecoration()))
+    }
 }

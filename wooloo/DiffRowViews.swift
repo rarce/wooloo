@@ -437,6 +437,7 @@ final class DiffFileHeaderView: NSView {
     private var collapsed = false
     private var typography = WoolooTypography()
     private var palette: DiffPalette?
+    private var decoration = DiffFileDecoration()
     private let disclosure = NSButton()
     var onToggle: () -> Void = {}
 
@@ -455,7 +456,9 @@ final class DiffFileHeaderView: NSView {
 
     required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
 
-    func configure(file: DiffFile, path: String, showsStatus: Bool, collapsed: Bool, typography: WoolooTypography, palette: DiffPalette) {
+    func configure(file: DiffFile, path: String, showsStatus: Bool, collapsed: Bool, typography: WoolooTypography, palette: DiffPalette,
+                   decoration: DiffFileDecoration = DiffFileDecoration()) {
+        self.decoration = decoration
         self.file = file
         self.path = path
         self.showsStatus = showsStatus
@@ -484,31 +487,40 @@ final class DiffFileHeaderView: NSView {
         func size(_ text: String, _ font: NSFont) -> CGSize { (text as NSString).size(withAttributes: [.font: font]) }
         let y = (bounds.height - size("Ag", body).height) / 2
         var right = bounds.width - 10
+        if decoration.viewed {
+            let mark = "✓"
+            let width = size(mark, semibold).width
+            (mark as NSString).draw(at: CGPoint(x: right - width, y: y), withAttributes: [.font: semibold, .foregroundColor: palette.added])
+            right -= width + 8
+        }
         for (text, color) in [("−\(file.deletions)", palette.removed), ("+\(file.additions)", palette.added)] {
             let width = size(text, body).width
             (text as NSString).draw(at: CGPoint(x: right - width, y: y), withAttributes: [.font: body, .foregroundColor: color])
             right -= width + 8
         }
         // A hunkless file shows its last extended-header line, but not the `index <hash>..<hash>` one.
-        if let note = file.note ?? (file.hunks.isEmpty ? file.notes.last(where: { !$0.hasPrefix("index ") }) : nil) {
+        if let note = decoration.banner ?? file.note ?? (file.hunks.isEmpty ? file.notes.last(where: { !$0.hasPrefix("index ") }) : nil) {
             let width = min(size(note, body).width, max(0, bounds.width / 3))
             draw(note, in: CGRect(x: right - width, y: y, width: width, height: bounds.height - y), font: body, color: .secondaryLabelColor)
             right -= width + 8
         }
         var left: CGFloat = 26
         let pathWidth = min(size(path, semibold).width, max(40, right - left - 40))
-        draw(path, in: CGRect(x: left, y: y, width: pathWidth, height: bounds.height - y), font: semibold, color: palette.text, truncation: .byTruncatingMiddle)
+        draw(path, in: CGRect(x: left, y: y, width: pathWidth, height: bounds.height - y), font: semibold,
+             color: decoration.struckOut ? palette.muted : palette.text, truncation: .byTruncatingMiddle, struck: decoration.struckOut)
         left += pathWidth + 8
         if showsStatus, let status = file.status, right - left > 20 {
             draw(status, in: CGRect(x: left, y: y, width: right - left, height: bounds.height - y), font: body, color: .secondaryLabelColor)
         }
     }
 
-    private func draw(_ text: String, in rect: CGRect, font: NSFont, color: NSColor, truncation: NSLineBreakMode = .byTruncatingTail) {
+    private func draw(_ text: String, in rect: CGRect, font: NSFont, color: NSColor, truncation: NSLineBreakMode = .byTruncatingTail,
+                      struck: Bool = false) {
         let style = NSMutableParagraphStyle()
         style.lineBreakMode = truncation
-        (text as NSString).draw(with: rect, options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine],
-                                attributes: [.font: font, .foregroundColor: color, .paragraphStyle: style])
+        var attributes: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: color, .paragraphStyle: style]
+        if struck { attributes[.strikethroughStyle] = NSUnderlineStyle.single.rawValue }
+        (text as NSString).draw(with: rect, options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine], attributes: attributes)
     }
 }
 
@@ -521,8 +533,13 @@ final class DiffHunkHeaderView: NSView {
     override var isFlipped: Bool { true }
     override func isAccessibilityElement() -> Bool { false }
 
-    func configure(title: String, font: NSFont, palette: DiffPalette) {
-        self.title = title
+    func configure(title: String, font: NSFont, palette: DiffPalette, staged: DiffStagedState = .none) {
+        // The All scope marks the hunks that are also in the index (a drawing aid; see the review's design).
+        switch staged {
+        case .none: self.title = title; toolTip = nil
+        case .partial: self.title = title + "   · Partly staged"; toolTip = "Also staged"
+        case .full: self.title = title + "   · Also staged"; toolTip = "Also staged"
+        }
         self.font = font
         self.palette = palette
         needsDisplay = true
