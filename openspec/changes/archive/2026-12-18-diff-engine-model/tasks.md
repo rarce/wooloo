@@ -30,9 +30,9 @@
 
 - [x] 5.1 pbxproj: every file of the design's two tables, stubs for the ones not real here, ids as listed (the files moved so far are already in)
 - [x] 5.2 Tests: `DiffModelTests`, `DiffRowsTests`, `DiffSelectionTests`, `ReviewCommandTests`, `WorkspaceFilesDiffTests`, and the session test in `WorkspaceSessionPersistenceTests`; `ParsedDiffTests` and `DiffHighlighterTests` unchanged and passing
-- [ ] 5.3 Scratch check in `swift:6.2` Docker of the Foundation-only files and their tests
-- [ ] 5.4 Docs: `docs/diff-review.md` gets a "Model and seams" section only if it exists by then; otherwise this change's design is the record (#385's closing issue writes the guide)
+- [x] 5.3 Scratch check in `swift:6.2` Docker of the Foundation-only files and their tests
+- [x] 5.4 Docs: `docs/diff-review.md` gets a "Model and seams" section only if it exists by then; otherwise this change's design is the record (#385's closing issue writes the guide)
 
 ## 6. Archive
 
-- [ ] 6.1 Last commit: move this change to `openspec/changes/archive/<the merge date>-diff-engine-model/` (the date the PR is expected to merge, set when the PR is ready) and add its delta to `openspec/specs/diff-engine/spec.md`
+- [x] 6.1 Last commit: move this change to `openspec/changes/archive/<the merge date>-diff-engine-model/` (the date the PR is expected to merge, set when the PR is ready) and add its delta to `openspec/specs/diff-engine/spec.md`
