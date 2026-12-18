@@ -126,6 +126,53 @@ final class ViewSnapshotTests: XCTestCase {
         try skipIfRecorded()
     }
 
+    func testCrewBoardPanelWidths() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let directory = root.appendingPathComponent(".herdr")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        _ = try WorkspaceFiles.run("/usr/bin/git", ["-C", root.path, "init", "-q"], limit: 4096)
+        let definition = """
+        version=1
+        [workspace]
+        label="Release review"
+        [board]
+        writer="lead"
+        tab="status"
+        [[roles]]
+        name="lead"
+        prompt="Coordinate the release."
+        [[roles]]
+        name="reviewer"
+        prompt="Review the release."
+        """
+        try definition.write(to: directory.appendingPathComponent("crew.toml"), atomically: true, encoding: .utf8)
+        let content = #"{"version":1,"updatedAt":"2026-12-02T12:00:00Z","updatedBy":"lead","sessions":[{"role":"lead","state":"working","now":"Review the release checklist","next":["Verify the signed build"]},{"role":"reviewer","state":"idle","now":"Wait for RC tag","next":[]}],"owner":{"urgent":["Approve the release window"],"beforeMain":["Check release notes"],"optional":[]},"recent":[{"at":"2026-12-02T11:45:00Z","text":"Build completed"}]}"#
+        try content.write(to: directory.appendingPathComponent("status.json"), atomically: true, encoding: .utf8)
+        let core = FakeCore()
+        let backend = CoreSessionBackend(target: .local(hc: "/unused", session: "fixture"), makeTransport: { _ in core.connect() })
+        _ = try backend.connection()
+        defer { backend.disconnect() }
+        let space = CrewSpace(id: "board", label: "Release review", root: root.path, context: "local", backend: backend)
+        let model = CrewBoardModel()
+        model.start(identity: space.identity) { try await space.read(.board) }
+        defer { model.stop() }
+        for width in [160, 206] {
+            let panel = CrewBoardPanel(space: space, unavailable: "", boardModel: model, terminals: [],
+                                       focus: { _ in false }, openFullBoard: {}, manageCrew: { _ in })
+                .frame(width: CGFloat(width), alignment: .leading)
+                .padding(.vertical, 8)
+            let bitmap = render(panel, size: NSSize(width: CGFloat(width), height: 340),
+                                settle: 2, ready: { model.board?.state == .ready })
+            XCTAssertEqual(model.board?.state, .ready)
+            let attachment = XCTAttachment(data: try XCTUnwrap(bitmap.representation(using: .png, properties: [:])),
+                                           uniformTypeIdentifier: "public.png")
+            attachment.name = "crew-board-panel-\(width).png"
+            attachment.lifetime = .keepAlways
+            add(attachment)
+        }
+    }
+
     func testCrewPreviewEntryPlansWithoutStarting() throws {
         let space = CrewSpace(id: "review", label: "Review", root: "/workspace/review", context: "fixture",
                               backend: CoreSessionBackend(target: .local(hc: "/unused", session: "fixture")))

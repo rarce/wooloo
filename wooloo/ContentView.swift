@@ -70,9 +70,9 @@ private struct DestinationContentView: View {
     @FocusState private var keyboardFocusedAgent: String?
     @AccessibilityFocusState(for: .voiceOver) private var voiceOverFocusedAgent: String?
     @State private var focusAfterFilterReset = false
-    /// The agent row to move to once the Agents tab replaces the Crew tab.
+    /// The agent row to move to once the Agents tab replaces the Crew or Board tab.
     @State private var focusAfterShowingAgents: String?
-    @State private var showCrew = false
+    @State private var agentsTab: AgentsSectionTab = .agents
     @State private var previewCrew = false
     @State private var bringUpCrew = false
     @State private var initialRole: String?
@@ -368,6 +368,15 @@ private struct DestinationContentView: View {
             .environment(\.woolooTypography, textScale)
         }
         .onChange(of: selectedCrew?.identity) { _, _ in boardSpace = nil }
+        .onChange(of: crewBoardSettlementKey) { _, _ in
+            guard crewApplies, !crewBoardLoading else { return }
+            let settled = CrewBoardTabPolicy.fallbackAfterLoad(
+                selected: agentsTab,
+                boardAvailable: crewBoardActive,
+                hasManifest: crewBoard.board?.state != .noManifest && crewBoard.board != nil
+            )
+            if agentsTab != settled { agentsTab = settled }
+        }
         .task(id: selectedCrew?.identity) {
             if let space = selectedCrew { crewBoard.start(identity: space.identity) { try await space.read(.board) } }
             else { crewBoard.stop() }
@@ -578,8 +587,8 @@ private struct DestinationContentView: View {
                     ScrollView { sidebarSections(groups) }
                         // A floor for when even the summaries leave little room.
                         .frame(minHeight: min(agentRowsHeight, height / 2))
-                        .onChange(of: showCrew) { _, shows in
-                            guard !shows, let pane = focusAfterShowingAgents else { return }
+                        .onChange(of: activeAgentsTab) { _, tab in
+                            guard tab == .agents, let pane = focusAfterShowingAgents else { return }
                             focusAfterShowingAgents = nil
                             moveFocusToAgentRow(pane, using: proxy)
                         }
@@ -590,14 +599,14 @@ private struct DestinationContentView: View {
                                 moveFocusToAgentRow(firstVisiblePane, using: proxy)
                             }
                         }
-                    // The Crew tab hides the list, so there the jump is always on offer.
-                    if showsCrew || firstRequestClipped, let first = groups.needsYou.first {
+                    // Crew and Board hide the agent list, so there the jump is always on offer.
+                    if showsNonAgentTab || firstRequestClipped, let first = groups.needsYou.first {
                         Divider()
                         Button {
-                            if showsCrew {
+                            if showsNonAgentTab {
                                 // The list is not drawn yet: the switch itself moves the focus.
                                 focusAfterShowingAgents = first.paneID
-                                showCrew = false
+                                agentsTab = .agents
                             } else {
                                 moveFocusToAgentRow(first.paneID, using: proxy)
                             }
@@ -789,18 +798,22 @@ private struct DestinationContentView: View {
                         sectionTitle("AGENTS", icon: crewApplies ? nil : "terminal")
                             .layoutPriority(1)
                         Spacer()
-                        if !showsCrew { agentFilters }
+                        if !showsNonAgentTab { agentFilters }
                     }
                     // The same switch as Files/Changes and Issues/Pull Requests, where Crew can run.
                     if crewApplies {
-                        PanelTabStrip(tabs: PanelTab.agents(crewDecisions: crewDecisionCount), selection: Binding(
-                            get: { showCrew ? "crew" : "agents" },
-                            set: { showCrew = $0 == "crew" }
-                        ))
+                        PanelTabStrip(
+                            tabs: PanelTab.agents(crewDecisions: crewDecisionCount, showBoard: showsCrewBoardTab),
+                            selection: Binding(
+                                get: { activeAgentsTab.rawValue },
+                                set: { agentsTab = AgentsSectionTab(rawValue: $0) ?? .agents }
+                            ),
+                            prefersTitles: showsCrewBoardTab
+                        )
                         .accessibilityElement(children: .contain)
                         .accessibilityLabel("Agents section")
                     }
-                    if !showsCrew, let scope = agentScopeCaption {
+                    if !showsNonAgentTab, let scope = agentScopeCaption {
                         Text(scope)
                             .font(.system(size: typography.caption))
                             .foregroundStyle(.secondary)
@@ -813,15 +826,29 @@ private struct DestinationContentView: View {
                     }
                 }
                 .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { agentsHeaderHeight = $0 }
-                if showsCrew {
+                switch activeAgentsTab {
+                case .agents:
+                    agentRows(groups)
+                case .crew:
                     CrewRosterPanel(space: selectedCrew, unavailable: crewUnavailable,
                                     editing: crewSpace != nil, boardModel: crewBoard, start: crewStart, manage: openCrew, focus: focusPane,
-                                    board: { boardSpace = selectedCrew },
+                                    board: {
+                                        if crewBoardActive { agentsTab = .board } else { boardSpace = selectedCrew }
+                                    },
+                                    fullBoard: { boardSpace = selectedCrew },
                                     agentStates: Dictionary(herdr.session?.agents.map { ($0.paneID, $0.state) } ?? [],
                                                             uniquingKeysWith: { first, _ in first }),
                                     activePaneID: herdr.selectedPaneID)
                         .id(selectedCrew?.identity)
-                } else { agentRows(groups) }
+                case .board:
+                    CrewBoardPanel(space: selectedCrew, unavailable: crewUnavailable,
+                                   boardModel: crewBoard, terminals: selectedCrewLiveTerminals,
+                                   focus: focusPane,
+                                   openFullBoard: { boardSpace = selectedCrew },
+                                   manageCrew: { openCrew($0, nil) },
+                                   activePaneID: herdr.selectedPaneID)
+                        .id(selectedCrew?.identity)
+                }
             }
         }
         .padding(SidebarMeterFit.padding)
@@ -2022,7 +2049,48 @@ private struct DestinationContentView: View {
 
     /// Crew runs only in Spaces of a local herdr-core session; elsewhere its tab and status stay hidden.
     private var crewApplies: Bool { herdr.isConnected && herdr.machine == nil && herdr.backendKind == .core }
-    private var showsCrew: Bool { showCrew && crewApplies }
+
+    private var selectedCrewLiveTerminals: [CoreTerminal] {
+        // Reading `herdr.session` links this computed property to Core watcher snapshots.
+        guard crewApplies, herdr.session != nil, let space = selectedCrew,
+              crewBoard.identity == space.identity, let crewID = crewBoard.crew else { return [] }
+        return space.backend.cachedLiveCrewTerminals(crew: crewID)
+    }
+
+    private var crewBoardLoading: Bool {
+        crewApplies && selectedCrew != nil
+            && (crewBoard.identity != selectedCrew?.identity
+                || (crewBoard.isRefreshing && crewBoard.board == nil && crewBoard.message == nil))
+    }
+
+    private var crewBoardActive: Bool {
+        guard crewApplies, let space = selectedCrew, crewBoard.identity == space.identity else { return false }
+        return CrewBoardTabPolicy.isActive(
+            hasLiveTerminals: !selectedCrewLiveTerminals.isEmpty,
+            isStarting: crewStart.run?.identity == space.identity,
+            boardState: crewBoard.board?.state,
+            hasBoardError: crewBoard.message != nil || crewBoard.invalidPath != nil
+        )
+    }
+
+    private var showsCrewBoardTab: Bool {
+        crewApplies && CrewBoardTabPolicy.showsBoardTab(
+            selected: agentsTab, boardAvailable: crewBoardActive, isLoadingBoard: crewBoardLoading
+        )
+    }
+
+    private var activeAgentsTab: AgentsSectionTab {
+        CrewBoardTabPolicy.effectiveTab(
+            selected: agentsTab, crewApplies: crewApplies,
+            boardAvailable: crewBoardActive, isLoadingBoard: crewBoardLoading
+        )
+    }
+
+    private var showsNonAgentTab: Bool { activeAgentsTab != .agents }
+
+    private var crewBoardSettlementKey: String {
+        "\(selectedCrew?.identity.joined(separator: "|") ?? "")|\(crewBoardLoading)|\(crewBoardActive)|\(crewBoard.board?.state.rawValue ?? "")"
+    }
 
     /// The decisions the selected Space's crew waits on its owner for, once its board is read.
     private var crewDecisionCount: Int {
@@ -2049,7 +2117,7 @@ private struct DestinationContentView: View {
     private func startCrew(_ space: CrewSpace, plan: CrewReply, acceptedOptions: String?, freshRoles: Set<String> = []) {
         guard let token = plan.preview else { return }
         window.showsSidebar = true
-        showCrew = true
+        agentsTab = .crew
         crewStart.begin(identity: space.identity, space: space.label, roles: CrewPlanWords.rolesToStart(plan.actions, roles: plan.roles.map(\.name)),
                         board: CrewPlanWords.boardToStart(plan.actions, roles: plan.roles.map(\.name)),
                         start: { cancellation in

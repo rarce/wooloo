@@ -224,6 +224,44 @@ enum CrewCommandGate {
     }
 }
 
+enum AgentsSectionTab: String, Equatable {
+    case agents, crew, board
+}
+
+/// Visibility and Space-switch fallback rules for the inline Crew Board tab in AGENTS.
+enum CrewBoardTabPolicy {
+    /// Active when live crew terminals exist, a start is in flight, or a board file exists (including invalid/wiki).
+    static func isActive(hasLiveTerminals: Bool, isStarting: Bool,
+                         boardState: CrewBoard.State?, hasBoardError: Bool) -> Bool {
+        if hasLiveTerminals || isStarting { return true }
+        switch boardState {
+        case .ready, .wiki, .invalid: return true
+        case .missing, .noManifest: return false
+        case nil: return hasBoardError
+        }
+    }
+
+    /// Keeps `.board` visible during the brief async read on Space switch to avoid flicker.
+    static func showsBoardTab(selected: AgentsSectionTab, boardAvailable: Bool, isLoadingBoard: Bool) -> Bool {
+        boardAvailable || (selected == .board && isLoadingBoard)
+    }
+
+    /// Effective tab for rendering without leaving the user on a hidden tab.
+    static func effectiveTab(selected: AgentsSectionTab, crewApplies: Bool,
+                             boardAvailable: Bool, isLoadingBoard: Bool) -> AgentsSectionTab {
+        guard crewApplies else { return .agents }
+        if selected == .board && !boardAvailable && !isLoadingBoard { return .crew }
+        return selected
+    }
+
+    /// Fallback once a Space finishes loading without an active crew.
+    static func fallbackAfterLoad(selected: AgentsSectionTab, boardAvailable: Bool,
+                                  hasManifest: Bool) -> AgentsSectionTab {
+        guard selected == .board, !boardAvailable else { return selected }
+        return hasManifest ? .crew : .agents
+    }
+}
+
 /// Terminals by the role they run, never by core address: "Open dev Terminal", numbered only
 /// when a role has several.
 enum CrewTerminalNames {
