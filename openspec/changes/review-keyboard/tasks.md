@@ -2,10 +2,11 @@
 
 - [ ] 1.1 `ReviewCommand.shortcut` with the table of `design.md`; the palette and the menu take it from there (the comment in `CommandPalette.all` goes). _Tests: ReviewCommandTests.testTheShortcutTableIsTheOneInTheDesign._
 - [ ] 1.2 Key-free commands stay key-free (scopes, copy, send/show notes, expand/collapse all, commit, refresh); only the table's commands have one. _Tests: ReviewCommandTests._
-- [ ] 1.3 `WoolooCommandAvailability.reviewKeyboard`: the keyed commands apply only while the review has the keyboard; the menu-only ones keep the review-focused rule. _Tests: ContentCommandsTests: each keyed command is available with the review focused and none with a terminal, an editor, the explorer, the palette or a text field of the review focused._
-- [ ] 1.4 No two commands available together share a key, over a table of focus states (terminal, editor, explorer tree, review table, review with the find bar). _Tests: ReviewShortcutsTests.testNoTwoCommandsAvailableTogetherShareAKey._
+- [ ] 1.3 `WoolooCommandAvailability.reviewKeyboard`: a menu key fires only while the table has the keyboard in the key window (cleared on `didResignKey` and when the table leaves its window); the menu-only commands keep the review-focused rule. The palette lists, and runs, the commands against the availability it was opened with, then restores the table's focus (`controller.focus()`). _Tests: ContentCommandsTests: each keyed command is available with the table focused and none with a terminal, an editor, the explorer or a text field of the review focused; available in the palette when it was opened from a focused table and unavailable when it was opened from a terminal or an editor; running one from the palette leaves the table the first responder; the flag is false after the table is removed and after the window resigns key._
+- [ ] 1.4 Every key of the menu, the palette (`WoolooCommandItem.all`), `EditorCommand`, `ExplorerFileCommand` and `DocumentFind` is listed over a table of focus states (terminal, editor, explorer tree, review table, review with the find bar, palette opened from the table, palette opened from a terminal) and no two commands enabled in the same state share a key; in particular ⌘⌫ and ⌥⌘N are never enabled twice at once. _Tests: ReviewShortcutsTests.testNoTwoCommandsAvailableTogetherShareAKey._
 - [ ] 1.5 No review key is a Herdr default direct binding, a macOS shortcut listed in `design.md` or a menu key of another menu; a configured Herdr direct binding with a review key is still refused by `HerdrShortcutRecording` through the menu. _Tests: ReviewShortcutsTests, HerdrShortcutsTests._
 - [ ] 1.6 The explorer's `keyDown` monitor does not handle a review key: with the tree not focused it passes every event; with it focused it handles only `ExplorerFileCommand` keys. _Tests: WorkspaceBrowserShortcutTests._
+- [ ] 1.7 Terminal fall-through (design 2b): a terminal handles a ⌘ chord in `performKeyEquivalent` only when it is the first responder, and clears a pending prefix on `resignFirstResponder`. _Tests: TerminalShortcutRoutingTests (decision function: first responder or not, with a direct ⌘ binding equal to a review key)._
 
 ## 2. Movement
 
@@ -18,15 +19,16 @@
 
 - [ ] 3.1 The target of Stage, Unstage and Discard from the keyboard is the line selection; with nothing selected the commands are unavailable and say "Select lines or go to a change first". _Tests: ReviewActionsFlowTests._
 - [ ] 3.2 A selection of exactly all changed lines of a hunk is the hunk's action (same patch id as the hunk button). _Tests: ReviewActionsTests._
-- [ ] 3.3 "and Next": after the action's refresh lands, the selection moves to the hunk now at the same index of the same file, else the next file's first hunk, else is cleared; a refused or cancelled action leaves the selection. _Tests: ReviewActionsFlowTests (pure position function: ReviewNextTargetTests)._
+- [ ] 3.3 "and Next" with a pending target (design 4): resolved when the touched file's patch has loaded, or when the file left the list, never at `isActing`'s release; dropped by a manual selection, a scope change, another action or ten seconds. A refused or undone action keeps the selection. _Tests: ReviewNextTargetTests (pure `resolve`: file gone, file with fewer hunks, patch not loaded, last file); ReviewActionsFlowTests: in a file with 3 hunks, Stage and Next on hunk 1 selects the new hunk 1, the former hunk 2, in the same file (with the patch reloading after the list); on the last hunk of a file it goes to the next file._
+- [ ] 3.3b VoiceOver announces the result of an action, undo and redo ("Discarded hunk 2 of 5; ⌘Z to undo"). _Tests: ReviewActionsFlowTests (the announcement text), Mac check 6.7._
 - [ ] 3.4 Stage File, Unstage File and Discard File Changes act on the file of the selection's head (no key). _Tests: ReviewActionsFlowTests._
 - [ ] 3.5 Mark Viewed and Go to Next File marks the selection's file (or the first visible file) and selects the next unviewed file; at the last file it only marks. _Tests: ReviewModelTests._
-- [ ] 3.6 Expand and Collapse Context use `DiffExpansion`'s steps for the hunk of the selection's head; they are unavailable with no selection or when the step is exhausted. _Tests: ReviewExpansionCommandTests._
+- [ ] 3.6 Expand Context (⌃⌘→) expands the gap after the selected hunk by one `DiffExpansion` step (the trailing gap for the last hunk); Collapse Context (⌃⌘←) folds every reveal of the selected file. Unavailable with no selection, and Expand when nothing is hidden there. _Tests: ReviewExpansionCommandTests (both)._
 - [ ] 3.7 Add Note… (⌥⌘N) calls `session.canAddNote(for: .lines(selection))` for its availability and `session.beginNote(for:)` to run, both from #393 (design §7); until #393 is in the epic the command is declared, keyed and unavailable. _Tests: ReviewNoteCommandTests, enabled with #393's merge: available with a line selection, unavailable with none, with whitespace ignored (its reason), and over revealed context._
 
 ## 4. Find in Review
 
-- [ ] 4.1 A find bar in the review header (query, case option, match count, previous and next) searching the loaded patches; ⌘F opens it with the keyboard in its field, ⎋ closes it and returns the keyboard to the table; ⌘G/⇧⌘G live on its buttons only while shown. _Tests: ReviewFindTests (pure matcher), ReviewSurfaceTests._
+- [ ] 4.1 A find bar in the review header (query, case option, match count, previous and next) searching the loaded patches, skipping collapsed files ("N more in collapsed files"; expanding one includes it) and loading others only through the normal patch batches, cancelled when Find closes, never more than the batch limit at a time; ⌘F opens it with the keyboard in its field, ⎋ closes it and returns the keyboard to the table; ⌘G/⇧⌘G live on its buttons only while shown. _Tests: ReviewFindTests (pure matcher), ReviewSurfaceTests._
 - [ ] 4.2 ⌘F is mutually exclusive: editor find only with a file document and the editor focused, terminal find only with a terminal focused and no document, review find only with the review focused. _Tests: ContentCommandsTests.testFindIsAvailableForExactlyOneOfEditorTerminalAndReview._
 
 ## 5. Docs
@@ -36,11 +38,14 @@
 ## 6. Mac checks (stay unticked, collected in #397)
 
 - [ ] 6.1 Every key of the table on the user's Spanish keyboard with the review focused, in the editor and in a terminal: the terminal and editor still receive theirs.
-- [ ] 6.2 ⌃⌘↑/↓/←/→ and ⌃⌘⇧↑/↓ do not clash with a system or Mission Control shortcut on this Mac (System Settings → Keyboard Shortcuts), with VoiceOver on and off.
+- [ ] 6.1b With a terminal focused, ⌘Y, ⌘⌫, ⌥⌘V and ⌃⌘↓ reach the terminal: `cat -v` shows ⌥⌘V and ⌘⌫ arrive, a real Herdr direct binding on another key still fires, and the prefix then a key still works; with the review table focused none of them fires a terminal binding, including one configured on a review key by hand, and a prefix typed just before clicking the review does not swallow a key later in the terminal.
+- [ ] 6.2 ⌃⌘↑/↓/←/→ and ⌃⌘⇧↑/↓ do not clash with a system or Mission Control shortcut on this Mac (System Settings → Keyboard Shortcuts), with VoiceOver on and off; Move Space (⌃⌥⌘↑/↓) still works and a slip of ⌥ is understood.
 - [ ] 6.3 ⌘⌫ in the review discards, in the explorer trashes, in a terminal deletes the line.
 - [ ] 6.4 A review with the find bar focused: ⌘Y, ⌘⌫ and ⌥↓ act on the field, not on the diff.
 - [ ] 6.5 ⌘F in a terminal, an editor and a review opens that one's find.
 - [ ] 6.6 Stage and Go to Next ten times in a row on a real diff, with the agent editing meanwhile.
+- [ ] 6.6b Open the palette from the table, run Stage and Go to Next: it stages and the table has the keyboard afterwards; open it from a terminal: the keyed commands are not listed.
+- [ ] 6.7 VoiceOver speaks the result of a stage, a discard and an undo.
 
 ## 7. Close
 
