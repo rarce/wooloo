@@ -269,6 +269,7 @@ final class ReviewSession: ObservableObject {
         diff = parsed
         self.decorations = decorations
         diffIdentity &+= 1
+        DispatchQueue.main.async { [weak self] in self?.applyPendingReveal() }
     }
 
     private static func placeholder(_ file: ReviewFileEntry) -> String {
@@ -310,6 +311,26 @@ final class ReviewSession: ObservableObject {
     }
 
     private var lastRevealed: String?
+    private var pendingReveal: (path: String, line: Int)?
+
+    /// Scrolls to the hunk that holds `line` of `path` once its patch is shown (an editor's ⌥-click).
+    func requestReveal(path: String, line: Int) {
+        pendingReveal = (path, line)
+        applyPendingReveal()
+    }
+
+    private func applyPendingReveal() {
+        guard let (path, line) = pendingReveal, let file = diff.files.first(where: { $0.path == path }) else { return }
+        visibleFilesChanged(visiblePaths.union([path]))
+        guard let hunk = file.hunks.first(where: { $0.newFirst <= line && line < max($0.newNext, $0.newFirst + 1) }) else {
+            // Loaded and without that line, or not loaded yet: the header stands in until the patch arrives.
+            if state.load(path) == .loaded { pendingReveal = nil }
+            reveal(path)
+            return
+        }
+        pendingReveal = nil
+        controller.scroll(to: DiffRowID(file: file.key, kind: .hunkHeader, hunk: hunk.id), align: .top)
+    }
 
     func reveal(_ path: String) {
         lastRevealed = path
@@ -340,6 +361,25 @@ final class ReviewSession: ObservableObject {
     }
 }
 
+/// The sessions of a window's review tabs, by worktree, and what the opening commands learned for them.
+@MainActor
+final class ReviewSessions {
+    private var sessions: [String: ReviewSession] = [:]
+    /// The crew base branch of a worktree that is a role's, by path.
+    var crewBases: [String: String] = [:]
+
+    func session(for location: WorkspaceFileLocation) -> ReviewSession {
+        if let existing = sessions[location.identity] { return existing }
+        let session = ReviewSession(location: location, crewBase: crewBases[ReviewWorktrees.normalized(location.root)])
+        sessions[location.identity] = session
+        return session
+    }
+
+    func close(_ location: WorkspaceFileLocation) {
+        sessions.removeValue(forKey: location.identity)?.close()
+    }
+}
+
 /// The view of a review tab: a header with the worktree and scope, the file list and the diff.
 struct ReviewSurfaceView: View {
     @ObservedObject var session: ReviewSession
@@ -360,7 +400,7 @@ struct ReviewSurfaceView: View {
             header
             Divider()
             HStack(spacing: 0) {
-                ReviewFileList(session: session).frame(width: 240)
+                ReviewFileList(session: session, onOpenFile: onOpenFile).frame(width: 240)
                 Divider()
                 content
             }
@@ -477,5 +517,26 @@ struct ReviewSurfaceView: View {
             default: break
             }
         }
+    }
+}
+
+/// A review tab: the surface of one worktree, with the worktrees it can switch to.
+struct ReviewTab: View {
+    let session: ReviewSession
+    let space: WorkspaceFileLocation?
+    let panes: [ReviewWorktrees.Pane]
+    var focused = true
+    var commandTarget: ReviewCommandTarget?
+    var onOpenWorktree: (String) -> Void = { _ in }
+    var onOpenFile: (String) -> Void = { _ in }
+    @State private var worktrees: [ReviewWorktreeEntry] = []
+
+    var body: some View {
+        ReviewSurfaceView(session: session, worktrees: worktrees, onSwitchWorktree: onOpenWorktree, onOpenFile: onOpenFile,
+                          isFocused: focused, commandTarget: commandTarget)
+            .task(id: space?.identity) {
+                guard let space else { return }
+                worktrees = await ContentCommands.reviewWorktreeEntries(at: space, panes: panes).0
+            }
     }
 }

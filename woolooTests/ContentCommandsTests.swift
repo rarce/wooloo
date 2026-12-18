@@ -852,4 +852,33 @@ final class ContentCommandsTests: XCTestCase {
         commands.perform("copy_pane_cwd")
         XCTAssertEqual(copied, ["/tmp/project"], "A pane without a directory copies nothing")
     }
+
+    // MARK: Review
+
+    /// Open Review Changes and Review Worktree… open a review with no review view shown to take them: the
+    /// view that would register for the other commands does not exist yet.
+    func testTheOpeningReviewCommandsWorkWithNoReviewViewShown() async throws {
+        await connect()
+        XCTAssertTrue(commands.availability.canOpenReview)
+        XCTAssertFalse(window.review.isAvailable(.openReviewChanges), "No view is registered")
+        commands.perform(ReviewCommand.openReviewChanges.rawValue)
+        let review = try XCTUnwrap(documents.documents.first { $0.kind == .review })
+        XCTAssertEqual(review.location.root, ReviewWorktrees.normalized(repo.root))
+        XCTAssertEqual(review.path, ".")
+        XCTAssertFalse(review.isLoading)
+
+        _ = documents.close(review.id, force: true)
+        XCTAssertTrue(documents.documents.filter { $0.kind == .review }.isEmpty)
+        commands.perform(ReviewCommand.reviewWorktree.rawValue)
+        await waitUntil("the only worktree opens at once") { documents.documents.contains { $0.kind == .review } }
+        XCTAssertNil(window.reviewChoices)
+    }
+
+    /// A second Open Review Changes shows the tab that is open.
+    func testOpeningTheSameReviewTwiceKeepsOneTab() async throws {
+        await connect()
+        commands.perform(ReviewCommand.openReviewChanges.rawValue)
+        commands.perform(ReviewCommand.openReviewChanges.rawValue)
+        XCTAssertEqual(documents.documents.filter { $0.kind == .review }.count, 1)
+    }
 }

@@ -237,14 +237,18 @@ final class GitDirectoryWatcher {
 /// A separate rail leaves the native scroller usable with both overlay and legacy scrollbars.
 struct EditorGitOverview: NSViewRepresentable {
     let coordinator: EditorLineChangeCoordinator
+    /// Opens the review at a change, by its 1-based line; nil while no review can open.
+    var onReview: ((Int) -> Void)?
 
     func makeNSView(context: Context) -> EditorGitOverviewView {
         let view = EditorGitOverviewView()
+        view.onReview = onReview
         coordinator.overview = view
         return view
     }
 
     func updateNSView(_ view: EditorGitOverviewView, context: Context) {
+        view.onReview = onReview
         coordinator.overview = view
     }
 }
@@ -278,7 +282,7 @@ final class EditorGitOverviewView: NSView {
 
     override init(frame: NSRect) {
         super.init(frame: frame)
-        toolTip = "Git changes — click a marker to reveal the change"
+        toolTip = "Git changes — click a marker to reveal the change, ⌥-click to review it"
         setAccessibilityElement(true)
         setAccessibilityRole(.group)
         setAccessibilityLabel("Git changes in document")
@@ -330,8 +334,36 @@ final class EditorGitOverviewView: NSView {
         }
     }
 
+    /// Opens the review at a change (⌥-click or the menu); a plain click reveals the marker.
+    var onReview: ((Int) -> Void)?
+
     override func mouseDown(with event: NSEvent) {
-        revealMarker(at: convert(event.locationInWindow, from: nil))
+        let point = convert(event.locationInWindow, from: nil)
+        if event.modifierFlags.contains(.option), let onReview, let marker = marker(at: point) {
+            onReview(marker.change.line + 1)
+            return
+        }
+        revealMarker(at: point)
+    }
+
+    override func menu(for event: NSEvent) -> NSMenu? {
+        guard onReview != nil, let marker = marker(at: convert(event.locationInWindow, from: nil)) else { return nil }
+        let line = marker.change.line + 1
+        let menu = NSMenu()
+        let item = NSMenuItem(title: "Review This Change", action: #selector(reviewChange(_:)), keyEquivalent: "")
+        item.target = self
+        item.representedObject = line
+        menu.addItem(item)
+        return menu
+    }
+
+    @objc private func reviewChange(_ item: NSMenuItem) {
+        if let line = item.representedObject as? Int { onReview?(line) }
+    }
+
+    private func marker(at point: CGPoint) -> (change: GutterView.LineChange, rect: CGRect)? {
+        markers().filter { $0.rect.insetBy(dx: -2, dy: -3).contains(point) }
+            .min(by: { abs($0.rect.midY - point.y) < abs($1.rect.midY - point.y) })
     }
 
     func revealMarker(at point: CGPoint) {

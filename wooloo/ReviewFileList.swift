@@ -3,6 +3,7 @@ import SwiftUI
 /// The review's changed files: status, path, counts and whether each is viewed (epic #385, issue #390).
 struct ReviewFileList: View {
     @ObservedObject var session: ReviewSession
+    var onOpenFile: (String) -> Void = { _ in }
     @Environment(\.woolooTheme) private var theme
     @Environment(\.woolooTypography) private var typography
     @State private var selection: String?
@@ -14,6 +15,8 @@ struct ReviewFileList: View {
                     .tag(file.path)
                     .contextMenu {
                         Button(session.isViewed(file.path) ? "Mark as Not Viewed" : "Mark as Viewed") { session.toggleViewed(file.path) }
+                        Button("Open File") { onOpenFile(file.path) }
+                            .disabled(file.originalPath == nil && file.worktreeStatus == "D")
                         Button("Copy Path") {
                             NSPasteboard.general.clearContents()
                             NSPasteboard.general.setString(file.path, forType: .string)
