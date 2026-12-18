@@ -57,6 +57,13 @@ struct ReviewViewedStore: Equatable, Codable, Sendable {
     /// worktree does not erase what another window saved for another.
     mutating func adopt(root: String, from other: ReviewViewedStore) { marks[root] = other.marks[root] }
 
+    /// Adds the marks `other` holds for `root` to this store's: a window whose first read of the file failed, and
+    /// that has marked files since, keeps both what it marked and what the file held.
+    mutating func merge(root: String, from other: ReviewViewedStore) {
+        let union = (marks[root] ?? []).union(other.marks[root] ?? [])
+        marks[root] = union.isEmpty ? nil : union
+    }
+
     static func path(of token: String) -> String { String(token.split(separator: "\u{0}", maxSplits: 1, omittingEmptySubsequences: false)[0]) }
 
     func viewedCount(in keys: [ReviewViewedKey]) -> Int { keys.filter(isViewed).count }
@@ -132,6 +139,28 @@ struct ReviewViewedFile: Sendable {
             return .unreadable("the file is not a review-viewed file")
         }
         return .store(store)
+    }
+
+    /// `load()` with what the read found, so a window can tell a file that is not there from one it could not read.
+    func loadResult() -> ReadResult {
+        dispatchPrecondition(condition: .notOnQueue(Self.writes.queue))
+        Self.flush()
+        return readResult()
+    }
+
+    /// A window whose load failed saves nothing until the file reads again; then its marks join the file's entry
+    /// for `root`, and saving resumes. False while the file still cannot be read.
+    func recover(root: String, into store: inout ReviewViewedStore) -> Bool {
+        switch loadResult() {
+        case .unreadable(let reason):
+            Self.report("review-viewed.json was not read, marks are kept in memory: \(reason)")
+            return false
+        case .store(let found):
+            store.merge(root: root, from: found)
+            return true
+        case .missing:
+            return true
+        }
     }
 
     private func read() -> ReviewViewedStore {

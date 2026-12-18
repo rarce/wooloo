@@ -127,3 +127,93 @@ final class ReviewKeyboardTests: XCTestCase {
         XCTAssertEqual(opened.first?.1, 10, "the added line TEN is line 10 of the new file")
     }
 }
+
+/// "And Go to Next" against a real session over a disposable repository (R1 and m1 of #394).
+@MainActor
+final class ReviewNextFlowTests: XCTestCase {
+    private var sandbox: WorkspaceGitSandbox!
+    private var repo: WorkspaceFileLocation!
+    private var directory: URL!
+    private var windows: [NSWindow] = []
+
+    override func setUpWithError() throws {
+        sandbox = try WorkspaceGitSandbox()
+        repo = try sandbox.repository("repo", files: ["a.txt": "one\n", "b.txt": "two\n"])
+        try sandbox.write(["a.txt": "uno\n", "b.txt": "dos\n"], in: "repo")
+        directory = FileManager.default.temporaryDirectory.appendingPathComponent("review-next-\(UUID().uuidString)")
+    }
+
+    override func tearDown() {
+        try? FileManager.default.removeItem(at: directory)
+        sandbox.tearDown()
+    }
+
+    private func waitUntil(_ description: String, _ condition: () -> Bool) async {
+        for _ in 0..<300 where !condition() { try? await Task.sleep(for: .milliseconds(50)) }
+        XCTAssertTrue(condition(), description)
+    }
+
+    /// A session with both patches read and a table showing them.
+    private func session() async throws -> ReviewSession {
+        let session = ReviewSession(location: repo, viewedFile: ReviewViewedFile(url: directory.appendingPathComponent("review-viewed.json")))
+        session.open()
+        await waitUntil("listing") { !session.isLoading && session.state.files.count == 2 }
+        session.updateVisible(["a.txt", "b.txt"])
+        await waitUntil("patches") { session.diff.files.count == 2 && session.diff.files.allSatisfy { !$0.hunks.isEmpty } }
+        let theme = try XCTUnwrap(WoolooTheme.named(WoolooTheme.fallbackID))
+        let diff = session.diff
+        let content = DiffTableContent(diff: diff, items: DiffRows.build(diff, mode: .unified), mode: .unified, wraps: false,
+                                       typography: WoolooTypography(), palette: DiffPalette(theme: theme))
+        let table = DiffTableView(frame: NSRect(x: 0, y: 0, width: 800, height: 400))
+        let window = NSWindow(contentRect: table.frame, styleMask: .borderless, backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = table
+        windows.append(window)
+        table.bind(session.controller)
+        table.apply(content)
+        table.layoutSubtreeIfNeeded()
+        table.waitForPass()
+        return session
+    }
+
+    private func pending(_ path: String, _ index: Int, in session: ReviewSession) -> (next: ReviewPendingNext, scope: ReviewScope, deadline: ContinuousClock.Instant) {
+        (ReviewPendingNext(path: path, fileIndex: index, hunkIndex: 0), session.scope, .now.advanced(by: .seconds(60)))
+    }
+
+    /// R1: while the action is still running, the patch on screen is the old one: the target waits, and moves on
+    /// once the busy flag is released.
+    func testThePendingTargetWaitsWhileTheActionIsStillRunning() async throws {
+        let session = try await session()
+        session.pendingNext = pending("a.txt", 0, in: session)
+        session.isActing = true
+        session.resolvePendingNext()
+        XCTAssertNotNil(session.pendingNext, "the target is kept")
+        XCTAssertTrue(session.controller.selectedLines.isEmpty, "and nothing is selected: the hunk shown is the old one")
+        session.isActing = false
+        session.resolvePendingNext()
+        XCTAssertNil(session.pendingNext)
+        XCTAssertFalse(session.controller.selectedLines.isEmpty)
+        session.close()
+    }
+
+    /// m1: a discard that asks first records its target when the confirmed discard starts, and a cancelled one never.
+    func testADiscardThatAsksRecordsItsTargetOnlyWhenItStarts() async throws {
+        let session = try await session()
+        let target = ReviewPendingNext(path: "a.txt", fileIndex: 0, hunkIndex: 0)
+        session.pendingNextCandidate = target
+        XCTAssertNil(session.pendingNext, "the sheet is not confirmed yet")
+        session.discardPrompt = ReviewDiscardPrompt(plan: ReviewDiscardPlan(items: [.init(path: "a.txt", wholeFile: true, toTrash: false, size: 4)])) {}
+        session.discardPrompt = nil
+        XCTAssertNil(session.pendingNextCandidate, "cancelled: nothing moves on")
+        XCTAssertNil(session.pendingNext)
+
+        session.pendingNextCandidate = target
+        session.beginPendingNext()
+        XCTAssertEqual(session.pendingNext?.next, target, "confirmed: the write has started")
+        XCTAssertNil(session.pendingNextCandidate)
+        // The sheet closes after the confirmed action took its target.
+        session.discardPrompt = nil
+        XCTAssertNotNil(session.pendingNext)
+        session.close()
+    }
+}

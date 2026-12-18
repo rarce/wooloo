@@ -117,6 +117,7 @@ extension ReviewSession {
                 discardPrompt = ReviewDiscardPrompt(plan: plan) { [weak self] in
                     guard let self, !self.isActing else { return }
                     self.isActing = true
+                    self.beginPendingNext()
                     Task { await self.write(action, name: name, requests: requests, plans: plans, total: total) }
                 }
                 return
@@ -128,6 +129,7 @@ extension ReviewSession {
     private func write(_ action: DiffAction, name: String, requests: [ReviewActionFileRequest], plans: [String: ReviewPlanRead],
                        total: Int) async {
         let location = location
+        beginPendingNext()
         let outcome = (try? await WorkspaceFiles.blocking(at: location, priority: .userInitiated) {
             ReviewActionRunner.run(action, name: name, files: requests, plans: plans, at: location)
         }) ?? ReviewActionOutcome()
@@ -145,6 +147,9 @@ extension ReviewSession {
 
     private func finish(message: String?, touched: [String] = [], replaced: [String: Data] = [:]) {
         if let message { actionMessage = message }
+        pendingNextCandidate = nil
+        // Nothing was written: there is nothing to go on from.
+        if touched.isEmpty { pendingNext = nil }
         // A key says nothing by itself: tell VoiceOver what it did, or why it did not.
         if let spoken = message ?? (touched.isEmpty ? nil : pendingAnnouncement), !spoken.isEmpty { announce(spoken) }
         pendingAnnouncement = nil

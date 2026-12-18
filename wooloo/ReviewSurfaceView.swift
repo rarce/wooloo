@@ -22,6 +22,8 @@ final class ReviewSession: ObservableObject {
     @Published private(set) var isLoading = true
     @Published private(set) var error: String?
     @Published private(set) var viewed: ReviewViewedStore
+    /// The viewed file could not be read (anything but "not there"): marks are not saved until it can.
+    var viewedLoadFailed = false
     @Published private(set) var diff = ParsedDiff("")
     /// Changes only for another diff: a scope change. A refresh or a lazy load changes `diffRevision`, and a viewed
     /// mark `inputsRevision`, so the table keeps its revealed gaps and sides (design 5).
@@ -46,7 +48,10 @@ final class ReviewSession: ObservableObject {
     @Published var isActing = false { didSet { if isActing != oldValue { actionsChanged() } } }
     /// The last refusal or result worth saying, shown under the header until the next action.
     @Published var actionMessage: String?
-    @Published var discardPrompt: ReviewDiscardPrompt?
+    @Published var discardPrompt: ReviewDiscardPrompt? {
+        // Cancelled, or confirmed (which has taken its target already): nothing waits to go on.
+        didSet { if discardPrompt == nil { pendingNextCandidate = nil } }
+    }
     /// The review's own undo stack, answered to the Edit menu while the table has focus.
     let undoManager = ReviewUndoManager()
     /// Editor tabs with unsaved changes in this worktree (a discard of those files is refused).
@@ -66,6 +71,9 @@ final class ReviewSession: ObservableObject {
     var keyedCommands: Set<ReviewCommand> = []
     var onKeyedCommandsChanged: () -> Void = {}
     /// Where "and Go to Next" goes once the touched file's patch has loaded.
+    /// The target of an "and Go to Next" that has not started writing yet (a discard that asks first); `beginPendingNext`
+    /// makes it the pending one when the write starts, so a cancelled sheet moves nothing.
+    var pendingNextCandidate: ReviewPendingNext?
     var pendingNext: (next: ReviewPendingNext, scope: ReviewScope, deadline: ContinuousClock.Instant)?
     var clock: () -> ContinuousClock.Instant = { .now }
     /// What the last action did, for VoiceOver.
@@ -109,7 +117,14 @@ final class ReviewSession: ObservableObject {
         self.crewBase = crewBase
         self.viewedFile = viewedFile
         live = ReviewLiveUpdates(location: location)
-        viewed = viewedFile.load()
+        switch viewedFile.loadResult() {
+        case .store(let found): viewed = found
+        case .missing: viewed = ReviewViewedStore()
+        case .unreadable:
+            // Not "no marks": marks made now are kept in memory and saved once the file can be read (m2 of #394).
+            viewed = ReviewViewedStore()
+            viewedLoadFailed = true
+        }
         live.onChange = { [weak self] paths in self?.submit(Request(paths: paths)) }
         live.onPoll = { [weak self] in await self?.pollOnce() ?? false }
         configureUndo()
@@ -133,7 +148,15 @@ final class ReviewSession: ObservableObject {
     func open() {
         guard !hasOpened else { return }
         hasOpened = true
-        viewed.adopt(root: root, from: viewedFile.load())
+        if viewedLoadFailed {
+            if viewedFile.recover(root: root, into: &viewed) { viewedLoadFailed = false }
+        } else {
+            switch viewedFile.loadResult() {
+            case .store(let found): viewed.adopt(root: root, from: found)
+            case .missing: viewed.adopt(root: root, from: ReviewViewedStore())
+            case .unreadable: viewedLoadFailed = true
+            }
+        }
         live.start()
         submit(Request(initial: true, manual: true))
     }
@@ -220,7 +243,12 @@ final class ReviewSession: ObservableObject {
         pendingStale = ReviewStaleness()
         defer {
             readingStale = ReviewStaleness()
-            if request.releasesBusy { isActing = false }
+            if request.releasesBusy {
+                isActing = false
+                // The read that released the busy flag ran its own call while it was still set; and if the touched
+                // file has left the list, nothing later would complete the target.
+                resolvePendingNext()
+            }
             actionsChanged()
         }
         let token = generation
@@ -450,7 +478,15 @@ final class ReviewSession: ObservableObject {
 
     // MARK: Viewed
 
-    func saveViewed() { viewedFile.saveLater(root: root, from: viewed) }
+    /// Saves this worktree's marks. After a load that failed it first tries the file again; while it cannot be read,
+    /// nothing is written, so no other worktree's marks are lost, and the marks stay in memory.
+    func saveViewed() {
+        if viewedLoadFailed {
+            guard viewedFile.recover(root: root, into: &viewed) else { return }
+            viewedLoadFailed = false
+        }
+        viewedFile.saveLater(root: root, from: viewed)
+    }
 
     func isViewed(_ path: String) -> Bool {
         state.entry(path)?.viewedKey(root: root).map(viewed.isViewed) ?? false

@@ -161,6 +161,48 @@ final class ReviewViewedKeysTests: XCTestCase {
         XCTAssertEqual(reports.lines.count, 1)
     }
 
+    func testMergeKeepsWhatWasMarkedAndWhatTheFileHeld() {
+        var mine = ReviewViewedStore(); mine.mark(key("a"))
+        var theirs = ReviewViewedStore(); theirs.mark(key("b")); theirs.mark(key("x", root: "/other"))
+        mine.merge(root: "/w", from: theirs)
+        XCTAssertTrue(mine.isViewed(key("a")) && mine.isViewed(key("b")))
+        XCTAssertNil(mine.marks["/other"], "another worktree's marks are the file's to keep")
+        var empty = ReviewViewedStore()
+        empty.merge(root: "/w", from: ReviewViewedStore())
+        XCTAssertNil(empty.marks["/w"])
+    }
+
+    /// m2 of #394: a window whose load failed marks files, the file can be read again, and nothing is lost.
+    func testAWindowWhoseLoadFailedSavesNothingUntilTheFileReadsAgainAndThenKeepsAllMarks() throws {
+        let (file, directory) = scratchFile()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let reports = Reports()
+        let saved = ReviewViewedFile.report
+        ReviewViewedFile.report = { reports.add($0) }
+        defer { ReviewViewedFile.report = saved }
+        // Something that is not "not there" and cannot be read, in the file's place (works as root too).
+        try FileManager.default.createDirectory(at: file.url, withIntermediateDirectories: false)
+        guard case .unreadable = file.loadResult() else { return XCTFail("a directory cannot be read as the file") }
+        var mine = ReviewViewedStore(); mine.mark(key("a"))
+        XCTAssertFalse(file.recover(root: "/w", into: &mine), "still unreadable: no save")
+        XCTAssertEqual(reports.lines.count, 1)
+        XCTAssertTrue(mine.isViewed(key("a")), "the mark stays in memory")
+
+        // The file comes back, with this worktree's earlier marks and another's.
+        try FileManager.default.removeItem(at: file.url)
+        var earlier = ReviewViewedStore(); earlier.mark(key("b"))
+        file.save(root: "/w", from: earlier)
+        var other = ReviewViewedStore(); other.mark(key("x", root: "/other"))
+        file.save(root: "/other", from: other)
+
+        XCTAssertTrue(file.recover(root: "/w", into: &mine))
+        file.saveLater(root: "/w", from: mine)
+        ReviewViewedFile.flush()
+        let onDisk = file.load()
+        XCTAssertTrue(onDisk.isViewed(key("a")) && onDisk.isViewed(key("b")), "the new mark and the old one")
+        XCTAssertTrue(onDisk.isViewed(key("x", root: "/other")), "and the other worktree's")
+    }
+
     func testQueuedSavesAreCoalescedAndNeverEraseAnotherRoot() {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent("review-viewed-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: directory) }

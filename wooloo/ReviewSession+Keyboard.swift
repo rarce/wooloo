@@ -96,21 +96,33 @@ extension ReviewSession {
         let lines = controller.selectedLines
         guard !lines.isEmpty else { return explainActionKey(action) }
         guard !isActing else { return }
-        let path = lines.first.flatMap { id in diff.files.first { $0.key == id.file }?.path }
-        let hunk = lines.first.flatMap { id in diff.files.first { $0.key == id.file }?.hunks.firstIndex { $0.id == id.hunk } } ?? 0
-        let fileIndex = path.flatMap { path in state.activeFiles.firstIndex { $0.path == path } }
+        let file = lines.first.flatMap { id in diff.files.first { $0.key == id.file } }
+        // The same filter as `resolvePendingNext` applies to the hunks it counts: a hunk with nothing changed in it
+        // is not one a person goes on to.
+        let changed = file?.hunks.filter { DiffNavigation.changedRange(of: $0) != nil }
+        let hunk = lines.first.flatMap { id in changed?.firstIndex { $0.id == id.hunk } } ?? 0
+        let fileIndex = file.flatMap { file in state.activeFiles.firstIndex { $0.path == file.path } }
+        if let file, let fileIndex { pendingNextCandidate = ReviewPendingNext(path: file.path, fileIndex: fileIndex, hunkIndex: hunk) }
         perform(action, on: .lines(lines))
-        if isActing, let path, let fileIndex {
-            // After the action starts, so a refused one leaves nothing pending.
-            pendingNext = (ReviewPendingNext(path: path, fileIndex: fileIndex, hunkIndex: hunk), scope,
-                           clock().advanced(by: Self.pendingNextTimeout))
-        }
+        // A refused action leaves nothing to go on from; one that is writing took the target when it started, and a
+        // discard that asks first keeps it until the sheet is confirmed.
+        if !isActing { pendingNextCandidate = nil }
+    }
+
+    /// The write has started: the target of "and Go to Next" now waits for what it changes.
+    func beginPendingNext() {
+        guard let next = pendingNextCandidate else { return }
+        pendingNextCandidate = nil
+        pendingNext = (next, scope, clock().advanced(by: Self.pendingNextTimeout))
     }
 
     /// Looks at the list and the patches again for the pending "go to next": it waits while the touched file's
     /// patch is being read, and drops itself on a scope change or after the timeout (a monotonic clock).
     func resolvePendingNext() {
         guard let pending = pendingNext else { return }
+        // The patch on screen is the old one until the action's own read has landed (R1): a refresh in between
+        // would select the hunk that was just staged.
+        guard !isActing else { return }
         guard pending.scope == scope, clock() < pending.deadline else {
             pendingNext = nil
             return
