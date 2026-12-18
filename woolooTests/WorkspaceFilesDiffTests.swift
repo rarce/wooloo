@@ -52,7 +52,8 @@ final class WorkspaceFilesDiffTests: XCTestCase {
     // MARK: Ignoring whitespace
 
     private func counts(_ repo: WorkspaceFileLocation, ignoring: Bool) throws -> [String: WorkspaceLineCounts] {
-        try WorkspaceFiles.changeLineCounts(at: repo, changes: [], ignoresWhitespace: ignoring)
+        // The changes the app passes: untracked files are counted from them, not from the numstat against HEAD.
+        try WorkspaceFiles.changeLineCounts(at: repo, changes: try WorkspaceFiles.listing(at: repo).changes, ignoresWhitespace: ignoring)
     }
 
     func testIgnoringWhitespaceHidesTheIndentationAndKeepsTheRealChange() throws {
