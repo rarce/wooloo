@@ -149,6 +149,10 @@ final class ContentWindowModel: ObservableObject {
     let reviews = ReviewSessions()
     /// Worktrees to choose from for Review Worktree…, while the choice is asked.
     @Published var reviewChoices: [ReviewWorktreeEntry]?
+    /// Bumped when the review view's answers to "which commands apply" may have changed (its table gained or lost
+    /// the keyboard, its selection moved): `availability` is read from the window each time `ContentView` builds
+    /// its commands, so a change that only the review sees must make the window build them again.
+    @Published private(set) var reviewRevision = 0
     /// A tab dragged in the tab bar; only the tabs observe it, so hovering redraws only them.
     let tabDrag = TabDragModel()
     let spaceDrag = SpaceDragModel()
@@ -165,6 +169,7 @@ final class ContentWindowModel: ObservableObject {
     init(defaults: UserDefaults = .standard) {
         quickOpen = QuickOpenModel(defaults: defaults)
         commandPalette = CommandPaletteModel(defaults: defaults)
+        review.onChange = { [weak self] in self?.reviewRevision &+= 1 }
     }
 }
 
@@ -424,7 +429,9 @@ struct ContentCommands {
             window.explorer.perform(command)
         // Offered only while a review view is shown and says the command applies.
         case .review(let command):
-            guard WoolooCommandItem.named(command.rawValue)?.isAvailable(availability) == true else { return }
+            // From the palette, what applied when it opened: the palette's own field has the keyboard now.
+            let applicable = window.commandPalette.isRunningSelection ? window.commandPalette.openedWith ?? availability : availability
+            guard WoolooCommandItem.named(command.rawValue)?.isAvailable(applicable) == true else { return }
             // These two open a review, so they work with none shown.
             switch command {
             case .openReviewChanges: openReviewChanges()
@@ -440,7 +447,7 @@ struct ContentCommands {
                 let items = WoolooCommandItem.all.filter { $0.isAvailable(availability) }
                 let bindings = Dictionary(items.compactMap { item in bindingLabel(item.action).map { (item.action, $0) } },
                                           uniquingKeysWith: { first, _ in first })
-                window.commandPalette.present(items, bindings: bindings)
+                window.commandPalette.present(items, bindings: bindings, availability: availability)
             }
         case .findInTerminal:
             guard herdr.findsInTerminal else { return }
@@ -506,7 +513,11 @@ struct ContentCommands {
         guard let item = palette.selectedMatch?.item else { return }
         palette.dismiss()
         palette.record(item.action)
+        palette.isRunningSelection = true
         perform(item.action)
+        palette.isRunningSelection = false
+        // A review command leaves the keyboard in the review's table, whatever the command did.
+        if ReviewCommand(action: item.action)?.needsTableKeyboard == true { window.review.restoreFocus?() }
     }
 
     /// Opens Go to File's selected file, at the line and column typed after its name, or creates
@@ -687,9 +698,9 @@ struct ContentCommands {
     }
 
     /// Opens a file of a reviewed worktree in an editor tab.
-    func openReviewFile(_ path: String, in worktree: WorkspaceFileLocation) {
+    func openReviewFile(_ path: String, line: Int? = nil, in worktree: WorkspaceFileLocation) {
         guard let space = explorerLocation, acceptsFileAction(at: space) else { return }
-        documents.open(.file, path: path, at: worktree, focus: true)
+        documents.open(.file, path: path, at: worktree, reveal: line.map { WorkspaceDocumentReveal(line: $0, range: nil) }, focus: true)
     }
 
     /// Lists the Space's worktrees (its checkout, a crew role's, one a pane is in) and opens the one chosen; the

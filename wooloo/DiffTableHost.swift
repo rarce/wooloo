@@ -60,6 +60,11 @@ struct DiffTableHost: NSViewRepresentable {
         let table = DiffTableView(frame: .zero)
         context.coordinator.table = table
         table.bind(controller)
+        controller.expansion = DiffExpansionControl(
+            canExpandAfter: { [weak coordinator = context.coordinator] in coordinator?.gapAfter($0) != nil },
+            expandAfter: { [weak coordinator = context.coordinator] in coordinator?.expandAfter($0) ?? false },
+            canCollapse: { [weak coordinator = context.coordinator] in coordinator?.hasReveals(in: $0) ?? false },
+            collapse: { [weak coordinator = context.coordinator] in coordinator?.collapseReveals(in: $0) ?? false })
         table.onReveal = { [weak coordinator = context.coordinator] gap in coordinator?.reveal(gap) }
         table.onToggleFile = { [weak coordinator = context.coordinator] key in coordinator?.toggle(key) }
         table.onVisibleFiles = { [weak coordinator = context.coordinator] keys in coordinator?.visibleFilesChanged(keys) }
@@ -167,6 +172,34 @@ struct DiffTableHost: NSViewRepresentable {
             refresh()
         }
 
+        /// The gap after `hunk`, when it has lines still hidden: the one before the next hunk, or the file's last.
+        func gapAfter(_ hunk: DiffHunkID) -> (gap: DiffGapInfo, file: DiffFile)? {
+            guard let file = diff.files.first(where: { $0.key == hunk.file }),
+                  let index = file.hunks.firstIndex(where: { $0.id == hunk }) else { return nil }
+            let before = index + 1 < file.hunks.count ? file.hunks[index + 1].id : nil
+            guard let gap = DiffExpansion.gaps(of: file).first(where: { $0.key.before == before }),
+                  expansion.hidden(in: gap) > 0 else { return nil }
+            return (gap, file)
+        }
+
+        /// Reveals one more step below `hunk`.
+        func expandAfter(_ hunk: DiffHunkID) -> Bool {
+            guard let (gap, _) = gapAfter(hunk) else { return false }
+            expansion.expand(gap.key, .down, size: gap.size)
+            refresh()
+            return true
+        }
+
+        func hasReveals(in file: DiffFileKey) -> Bool { expansion.revealed.keys.contains { $0.file == file } }
+
+        /// Folds every reveal of the file.
+        func collapseReveals(in file: DiffFileKey) -> Bool {
+            guard hasReveals(in: file) else { return false }
+            expansion.collapse(file: file)
+            refresh()
+            return true
+        }
+
         func toggle(_ key: DiffFileKey) {
             if collapsed.contains(key) { collapsed.remove(key) } else { collapsed.insert(key) }
             host?.onCollapsedFiles(collapsed)
@@ -215,4 +248,13 @@ struct DiffTableHost: NSViewRepresentable {
             }
         }
     }
+}
+
+/// What the review's keyboard asks of the host's expansion state (design 6 of #394): one step below a hunk, and
+/// folding a file. Closures, so the controller's API says nothing about the host.
+struct DiffExpansionControl {
+    var canExpandAfter: (DiffHunkID) -> Bool
+    var expandAfter: (DiffHunkID) -> Bool
+    var canCollapse: (DiffFileKey) -> Bool
+    var collapse: (DiffFileKey) -> Bool
 }

@@ -1,0 +1,160 @@
+import AppKit
+
+/// The review's keyboard (issue #394): which keyed commands apply, what each does, and where "and Go to Next" lands.
+extension ReviewSession {
+    /// How long a "go to next" waits for the touched file's patch before giving up.
+    static let pendingNextTimeout = Duration.seconds(10)
+    static let selectFirst = "Select lines or go to a change first"
+
+    func configureKeyboard() {
+        controller.onKeyboardChange = { [weak self] has in
+            self?.tableHasKeyboard = has
+            self?.keyedCommandsMayHaveChanged()
+        }
+        controller.onSelectionChanged = { [weak self] byPerson in
+            // The review's own selection of the next change is not the person moving on.
+            if byPerson { self?.pendingNext = nil }
+            self?.keyedCommandsMayHaveChanged()
+        }
+        controller.onContentChanged = { [weak self] in
+            self?.keyedCommandsMayHaveChanged()
+            self?.resolvePendingNext()
+        }
+        controller.onActionKey = { [weak self] action in self?.explainActionKey(action) }
+        controller.onOpenAtLine = { [weak self] key, line in
+            guard let self, let path = self.diff.files.first(where: { $0.key == key })?.path else { return }
+            self.openFileAtLine(path, line)
+        }
+    }
+
+    // MARK: Availability
+
+    func isKeyedCommandAvailable(_ command: ReviewCommand) -> Bool { keyedCommands.contains(command) }
+
+    /// Recomputes which keyed commands apply and tells the window when that changed, so the menu and the palette
+    /// are rebuilt; the check is on events (keyboard, selection, diff), not on every pass of the window.
+    func keyedCommandsMayHaveChanged() {
+        let now = computeKeyedCommands()
+        guard now != keyedCommands else { return }
+        keyedCommands = now
+        onKeyedCommandsChanged()
+    }
+
+    private func computeKeyedCommands() -> Set<ReviewCommand> {
+        guard tableHasKeyboard else { return [] }
+        var result: Set<ReviewCommand> = []
+        let hasChanges = !diff.files.isEmpty
+        if hasChanges { result.formUnion([.nextChange, .previousChange, .nextFile, .previousFile]) }
+        if !state.files.isEmpty { result.insert(.markViewedAndNextFile) }
+        let lines = controller.selectedLines
+        if !lines.isEmpty {
+            let actions = actions
+            if actions.availability(of: .stage, for: .lines(lines)).isAvailable { result.insert(.stageAndNext) }
+            if actions.availability(of: .unstage, for: .lines(lines)).isAvailable { result.insert(.unstageAndNext) }
+            if actions.availability(of: .discard, for: .lines(lines)).isAvailable { result.insert(.discard) }
+        }
+        if !lines.isEmpty { result.insert(.openAtLine) }
+        if controller.canExpandContext { result.insert(.expandContext) }
+        if controller.canCollapseContext { result.insert(.collapseContext) }
+        return result
+    }
+
+    // MARK: Perform
+
+    func performKeyed(_ command: ReviewCommand) {
+        switch command {
+        case .nextChange: moveOrBeep(controller.selectChange(forward: true))
+        case .previousChange: moveOrBeep(controller.selectChange(forward: false))
+        case .nextFile: moveOrBeep(controller.selectFile(forward: true))
+        case .previousFile: moveOrBeep(controller.selectFile(forward: false))
+        case .stageAndNext: actAndGoToNext(.stage)
+        case .unstageAndNext: actAndGoToNext(.unstage)
+        case .discard: actAndGoToNext(.discard)
+        case .markViewedAndNextFile: markViewedAndSelectNextFile()
+        case .expandContext: moveOrBeep(controller.expandContext())
+        case .collapseContext: moveOrBeep(controller.collapseContext())
+        default: break
+        }
+    }
+
+    private func moveOrBeep(_ moved: Bool) { if !moved { NSSound.beep() } }
+
+    /// A key of stage, unstage or discard reached the table because the menu item is off: say why.
+    func explainActionKey(_ action: DiffAction) {
+        let lines = controller.selectedLines
+        if lines.isEmpty {
+            actionMessage = Self.selectFirst
+        } else if case .unavailable(let reason?) = actions.availability(of: action, for: .lines(lines)) {
+            actionMessage = reason
+        }
+        NSSound.beep()
+    }
+
+    /// Stages, unstages or discards the selected lines and, when the read that follows has landed, selects the
+    /// change that is now where this one was.
+    private func actAndGoToNext(_ action: DiffAction) {
+        let lines = controller.selectedLines
+        guard !lines.isEmpty else { return explainActionKey(action) }
+        guard !isActing else { return }
+        let path = lines.first.flatMap { id in diff.files.first { $0.key == id.file }?.path }
+        let hunk = lines.first.flatMap { id in diff.files.first { $0.key == id.file }?.hunks.firstIndex { $0.id == id.hunk } } ?? 0
+        let fileIndex = path.flatMap { path in state.activeFiles.firstIndex { $0.path == path } }
+        perform(action, on: .lines(lines))
+        if isActing, let path, let fileIndex {
+            // After the action starts, so a refused one leaves nothing pending.
+            pendingNext = (ReviewPendingNext(path: path, fileIndex: fileIndex, hunkIndex: hunk), scope,
+                           clock().advanced(by: Self.pendingNextTimeout))
+        }
+    }
+
+    /// Looks at the list and the patches again for the pending "go to next": it waits while the touched file's
+    /// patch is being read, and drops itself on a scope change or after the timeout (a monotonic clock).
+    func resolvePendingNext() {
+        guard let pending = pendingNext else { return }
+        guard pending.scope == scope, clock() < pending.deadline else {
+            pendingNext = nil
+            return
+        }
+        let files = state.activeFiles.map { entry -> ReviewNextFile in
+            switch state.load(entry.path) {
+            case .notLoaded, .loading: return ReviewNextFile(path: entry.path, patch: entry.kind.hasHunks ? .pending : .none)
+            case .failed: return ReviewNextFile(path: entry.path, patch: .none)
+            case .loaded:
+                let hunks = diff.files.first { $0.path == entry.path }.map { file in
+                    file.hunks.filter { DiffNavigation.changedRange(of: $0) != nil }.map(\.id)
+                } ?? []
+                return ReviewNextFile(path: entry.path, patch: .loaded(hunks))
+            }
+        }
+        switch ReviewNextTarget.resolve(pending.next, in: files) {
+        case .wait: break
+        case .none: pendingNext = nil
+        case .hunk(let id):
+            // The table may not have the new diff yet: it asks again when it does.
+            if controller.select(hunk: id, byPerson: false) { pendingNext = nil }
+        case .file(let path):
+            // The next file's patch is not read: show its header and wait for it at its first hunk.
+            let index = state.activeFiles.firstIndex { $0.path == path } ?? 0
+            pendingNext = (ReviewPendingNext(path: path, fileIndex: index, hunkIndex: 0), pending.scope, pending.deadline)
+            updateVisible(visiblePaths.union([path]))
+            reveal(path)
+        }
+    }
+
+    private func markViewedAndSelectNextFile() {
+        let path = selectedPath
+        if let path, let key = state.entry(path)?.viewedKey(root: root) { viewed.mark(key); saveViewed(); refreshDecorations() }
+        let origin = controller.selection.head?.file
+        if let hunk = DiffNavigation.file(from: origin, forward: true, in: diff), controller.select(hunk: hunk) { return }
+        if let next = state.file(after: path) { reveal(next) } else { NSSound.beep() }
+    }
+
+    // MARK: Announcements
+
+    /// Tells assistive technology what an action did: VoiceOver otherwise hears nothing from a key.
+    func announce(_ text: String) {
+        guard let app = NSApp else { return }
+        NSAccessibility.post(element: app, notification: .announcementRequested,
+                             userInfo: [.announcement: text, .priority: NSAccessibilityPriorityLevel.high.rawValue])
+    }
+}

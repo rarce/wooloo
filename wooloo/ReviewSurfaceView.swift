@@ -55,13 +55,25 @@ final class ReviewSession: ObservableObject {
     private var readingStale = ReviewStaleness()
     func isStale(_ path: String) -> Bool { pendingStale.contains(path) || readingStale.contains(path) }
     var actionsCache: (key: ReviewActionsKey, actions: ReviewActions)?
+    // The keyboard (issue #394); see ReviewSession+Keyboard.swift.
+    /// The diff table is the first responder of its key window.
+    var tableHasKeyboard = false
+    /// The keyed commands that apply now, recomputed when the keyboard, the selection or the diff changes.
+    var keyedCommands: Set<ReviewCommand> = []
+    var onKeyedCommandsChanged: () -> Void = {}
+    /// Where "and Go to Next" goes once the touched file's patch has loaded.
+    var pendingNext: (next: ReviewPendingNext, scope: ReviewScope, deadline: ContinuousClock.Instant)?
+    var clock: () -> ContinuousClock.Instant = { .now }
+    /// What the last action did, for VoiceOver.
+    var pendingAnnouncement: String?
+    var openFileAtLine: (String, Int) -> Void = { _, _ in }
     private var patches: [String: String] = [:]
     private var stagedPatches: [String: String] = [:]
     private var composedText = ""
     private var cache = ReviewHashCache()
     private var revision = "HEAD"
     private var head = "HEAD"
-    private var visiblePaths: Set<String> = []
+    private(set) var visiblePaths: Set<String> = []
     private var generation = 0
     /// A read is running or about to: set before its task is created, so two requests never start two reads.
     private var reading = false
@@ -97,10 +109,14 @@ final class ReviewSession: ObservableObject {
         live.onChange = { [weak self] paths in self?.submit(Request(paths: paths)) }
         live.onPoll = { [weak self] in await self?.pollOnce() ?? false }
         configureUndo()
+        configureKeyboard()
     }
 
     /// Something the table's buttons depend on changed: the rows are configured again.
-    func actionsChanged() { inputsRevision &+= 1 }
+    func actionsChanged() {
+        inputsRevision &+= 1
+        keyedCommandsMayHaveChanged()
+    }
 
     var root: String { location.root }
     var summary: (viewed: Int, total: Int) { state.viewedSummary(viewed, root: root) }
@@ -236,6 +252,7 @@ final class ReviewSession: ObservableObject {
             pruneViewed(read.listing)
             rebuild()
             loadPatches()
+            resolvePendingNext()
             refreshWhitespace()
             if request.paths == nil { refreshQuietFolders() }
         }
@@ -281,7 +298,7 @@ final class ReviewSession: ObservableObject {
         updateVisible(Set(keys.compactMap { key in (key.new ?? key.old).map { String(decoding: $0, as: UTF8.self) } }))
     }
 
-    private func updateVisible(_ paths: Set<String>) {
+    func updateVisible(_ paths: Set<String>) {
         guard paths != visiblePaths else { return }
         visiblePaths = paths
         loadPatches()
@@ -321,6 +338,7 @@ final class ReviewSession: ObservableObject {
             }
             rebuild()
             loadPatches()
+            resolvePendingNext()
         }
     }
 
@@ -354,7 +372,7 @@ final class ReviewSession: ObservableObject {
     }
 
     /// The decorations of the diff shown, from what is viewed, struck out, unreadable or also staged.
-    private func refreshDecorations() {
+    func refreshDecorations() {
         var next = whitespace.decorations(for: diff)
         let entries = Dictionary(state.files.map { ($0.path, $0) }, uniquingKeysWith: { first, _ in first })
         for file in diff.files {
@@ -423,7 +441,7 @@ final class ReviewSession: ObservableObject {
 
     // MARK: Viewed
 
-    private func saveViewed() { viewedFile.saveLater(root: root, from: viewed) }
+    func saveViewed() { viewedFile.saveLater(root: root, from: viewed) }
 
     func isViewed(_ path: String) -> Bool {
         state.entry(path)?.viewedKey(root: root).map(viewed.isViewed) ?? false
@@ -434,11 +452,6 @@ final class ReviewSession: ObservableObject {
         _ = viewed.toggle(key)
         saveViewed()
         refreshDecorations()
-    }
-
-    func markViewedAndGoToNext(from path: String?) {
-        if let path, let key = state.entry(path)?.viewedKey(root: root) { viewed.mark(key); saveViewed(); refreshDecorations() }
-        if let next = state.file(after: path) { reveal(next) }
     }
 
     /// The file of the selected line, else the one the list selected last.
@@ -572,6 +585,7 @@ struct ReviewSurfaceView: View {
         }
         .onChange(of: controlActive) { _, state in session.live.windowIsActive = state != .inactive }
         .onChange(of: session.state) { _, _ in register() }
+        .onChange(of: isFocused) { _, _ in register() }
         .accessibilityIdentifier("review-surface")
         .onAppear { session.setUnsavedPaths(unsavedPaths) }
         .onChange(of: unsavedPaths) { _, paths in session.setUnsavedPaths(paths) }
@@ -671,14 +685,23 @@ struct ReviewSurfaceView: View {
     private func isAvailable(_ command: ReviewCommand) -> Bool {
         switch command {
         case .scopeUnstaged, .scopeStaged, .scopeAll, .scopeBranch, .refresh, .toggleSplit, .toggleWrap, .ignoreWhitespace: true
-        case .nextFile, .previousFile, .nextChange, .previousChange, .markViewedAndNextFile: !session.state.files.isEmpty
         case .stageAllViewed: session.canStageAllViewed
+        // The keyed ones apply only while the diff table has the keyboard, so the key falls to a text field, the
+        // editor or a terminal anywhere else (design 2 of #394).
+        case .nextFile, .previousFile, .nextChange, .previousChange, .markViewedAndNextFile, .stageAndNext, .unstageAndNext,
+             .discard, .expandContext, .collapseContext, .openAtLine:
+            session.isKeyedCommandAvailable(command)
         default: false
         }
     }
 
     private func register() {
-        guard isFocused else { return }
+        guard isFocused else {
+            commandTarget?.unregister(commandToken)
+            return
+        }
+        session.onKeyedCommandsChanged = { [weak commandTarget] in commandTarget?.invalidate() }
+        commandTarget?.restoreFocus = { [weak session] in session?.controller.focus() }
         commandTarget?.register(commandToken, available: { isAvailable($0) }) { command in
             switch command {
             case .scopeUnstaged: session.select(.unstaged)
@@ -689,12 +712,11 @@ struct ReviewSurfaceView: View {
             case .toggleSplit: mode = mode == .split ? .unified : .split
             case .toggleWrap: wraps.toggle()
             case .ignoreWhitespace: session.toggleIgnoreWhitespace()
-            case .nextFile: session.controller.nextFile()
-            case .previousFile: session.controller.previousFile()
-            case .nextChange: session.controller.nextHunk()
-            case .previousChange: session.controller.previousHunk()
-            case .markViewedAndNextFile: session.markViewedAndGoToNext(from: session.selectedPath)
             case .stageAllViewed: session.stageAllViewed()
+            case .openAtLine: _ = session.controller.openAtSelection()
+            case .nextFile, .previousFile, .nextChange, .previousChange, .markViewedAndNextFile, .stageAndNext, .unstageAndNext,
+                 .discard, .expandContext, .collapseContext:
+                session.performKeyed(command)
             default: break
             }
         }
@@ -713,12 +735,17 @@ struct ReviewTab: View {
     var onFilesChanged: ([ReviewChangedFile]) -> Void = { _ in }
     var onOpenWorktree: (String) -> Void = { _ in }
     var onOpenFile: (String) -> Void = { _ in }
+    /// Return in the diff table: the file at the selected line.
+    var onOpenFileAtLine: (String, Int) -> Void = { _, _ in }
     @State private var worktrees: [ReviewWorktreeEntry] = []
 
     var body: some View {
         ReviewSurfaceView(session: session, worktrees: worktrees, onSwitchWorktree: onOpenWorktree, onOpenFile: onOpenFile,
                           isFocused: focused, commandTarget: commandTarget, unsavedPaths: unsavedPaths)
-            .onAppear { session.didChangeFiles = onFilesChanged }
+            .onAppear {
+                session.didChangeFiles = onFilesChanged
+                session.openFileAtLine = onOpenFileAtLine
+            }
             .task(id: space?.identity) {
                 guard let space else { return }
                 worktrees = await ContentCommands.reviewWorktreeEntries(at: space, panes: panes, focusedDirectory: nil).entries

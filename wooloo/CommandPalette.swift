@@ -114,6 +114,11 @@ final class PaletteCommandTarget<Command> {
     private var owner: UUID?
     private var handler: ((Command) -> Void)?
     private var available: ((Command) -> Bool)?
+    /// Called when what the target answers may have changed, so the window rebuilds its menu and palette lists:
+    /// the menu's availability is a snapshot taken when the window re-evaluates, not a live question.
+    var onChange: (() -> Void)?
+    /// Gives the keyboard back to the view after a palette command ran, where the view has one to give.
+    var restoreFocus: (() -> Void)?
 
     /// `owner` identifies the view, so a view going away does not unregister its replacement.
     func register(_ owner: UUID, available: @escaping (Command) -> Bool = { _ in true },
@@ -121,6 +126,7 @@ final class PaletteCommandTarget<Command> {
         self.owner = owner
         self.available = available
         self.handler = handler
+        onChange?()
     }
 
     func unregister(_ owner: UUID) {
@@ -128,7 +134,10 @@ final class PaletteCommandTarget<Command> {
         self.owner = nil
         handler = nil
         available = nil
+        onChange?()
     }
+
+    func invalidate() { onChange?() }
 
     func isAvailable(_ command: Command) -> Bool { available?(command) ?? false }
 
@@ -433,6 +442,11 @@ final class CommandPaletteModel: ObservableObject {
     private var items: [WoolooCommandItem] = []
     private var bindings: [String: String] = [:]
     private weak var previousResponder: NSResponder?
+    /// What applied when the palette opened, before it took the keyboard: the commands it lists, and the ones it
+    /// runs, are judged by this and not by where the keyboard is while it is open (design 2 of #394).
+    private(set) var openedWith: WoolooCommandAvailability?
+    /// The palette is running the command it selected: `openedWith` decides what applies.
+    var isRunningSelection = false
 
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
@@ -444,8 +458,9 @@ final class CommandPaletteModel: ObservableObject {
     var recentActions: [String] { defaults.stringArray(forKey: Self.recentKey) ?? [] }
 
     /// Opens on `items`, the commands that apply now; `bindings` are their Herdr key bindings.
-    func present(_ items: [WoolooCommandItem], bindings: [String: String]) {
+    func present(_ items: [WoolooCommandItem], bindings: [String: String], availability: WoolooCommandAvailability? = nil) {
         previousResponder = NSApp?.keyWindow?.firstResponder
+        openedWith = availability
         self.items = items.filter { $0.action != "command_palette" }
         self.bindings = bindings
         isPresented = true
