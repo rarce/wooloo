@@ -18,7 +18,10 @@ struct ReviewPlanRead: Equatable, Sendable {
     /// The raw bytes (the link text for a symlink) when they are within the cap; nil above it.
     var bytes: Data?
     var head: GitIndexEntry?
-    /// For a renamed file: the old path's HEAD entry and index entry.
+    /// HEAD has a folder (040000) at this path, which is not an entry to restore.
+    var headIsTree = false
+    /// For a renamed file: the old name, and the old path's HEAD entry and index entry.
+    var originalPath: String?
     var originalHead: GitIndexEntry?
     var originalIndex: GitIndexEntry?
     var hasConflict: Bool
@@ -66,22 +69,37 @@ extension WorkspaceFiles {
         return stagingBaseScript(for: path) + "\n" + workTreeHashFunction + "\n" + """
         \(original)
         printf '\\nwooloo-extras\\n'
-        rkind=none; rlen=0; wsize=0
-        if [ -L "$f" ]; then rkind=symlink; t=$(readlink "$f"); wsize=$(printf %s "$t" | wc -c | tr -d ' ')
-        elif [ -f "$f" ]; then rkind=file; wsize=$(wc -c < "$f" | tr -d ' ')
-        elif [ -e "$f" ]; then rkind=other; fi
-        if [ "$wsize" -le \(cap) ]; then rlen=$wsize; fi
-        printf 'raw-hash %s\\nrkind %s\\nwsize %s\\nrlen %s\\n' "$(wthash "$f")" "$rkind" "$wsize" "$rlen"
-        printf 'head %s\\n' "$(git ls-tree -z HEAD -- "$p" 2>/dev/null | tr '\\0' '\\n' | cut -f1 | awk '{ print $1, $3 }')"
+        # One read of the file: the hash, the size and the bytes come from one copy of it, so an agent that writes
+        # in between cannot make them disagree. A file above the cap is only hashed.
+        rkind=none; rlen=0; wsize=0; cpy=
+        if [ -L "$f" ]; then
+          rkind=symlink; t=$(readlink "$f"); wsize=$(printf %s "$t" | wc -c | tr -d ' ')
+          rhash=$(printf '%s\\n' "$t" | git hash-object --stdin)
+        elif [ -f "$f" ]; then
+          rkind=file; wsize=$(wc -c < "$f" | tr -d ' ')
+          if [ "$wsize" -le \(cap) ]; then
+            cpy=$(mktemp "${TMPDIR:-/tmp}/wooloo-plan.XXXXXX") && cp "$f" "$cpy" || cpy=
+          fi
+          if [ -n "$cpy" ]; then
+            wsize=$(wc -c < "$cpy" | tr -d ' '); rhash=$(git hash-object --no-filters -- "$cpy")
+          else rhash=$(wthash "$f"); fi
+        else
+          if [ -e "$f" ]; then rkind=other; fi
+          rhash=$(wthash "$f")
+        fi
+        if [ "$wsize" -le \(cap) ] && { [ "$rkind" = symlink ] || [ -n "$cpy" ]; }; then rlen=$wsize; fi
+        printf 'raw-hash %s\\nrkind %s\\nwsize %s\\nrlen %s\\n' "$rhash" "$rkind" "$wsize" "$rlen"
+        printf 'head %s\\n' "$(git ls-tree -z --full-tree HEAD -- "$p" 2>/dev/null | tr '\\0' '\\n' | cut -f1 | awk '{ print $1, $3 }')"
         if [ -n "$q" ]; then
-          printf 'ohead %s\\n' "$(git ls-tree -z HEAD -- "$q" 2>/dev/null | tr '\\0' '\\n' | cut -f1 | awk '{ print $1, $3 }')"
+          printf 'ohead %s\\n' "$(git ls-tree -z --full-tree HEAD -- "$q" 2>/dev/null | tr '\\0' '\\n' | cut -f1 | awk '{ print $1, $3 }')"
           printf 'oindex %s\\n' "$(git ls-files -s -- "$qspec" | cut -f1)"
         fi
         printf 'unmerged %s\\n' "$(git ls-files -u -- "$spec" | wc -l | tr -d ' ')"
         printf 'bytes\\n'
         if [ "$rlen" -gt 0 ]; then
-          if [ "$rkind" = symlink ]; then printf %s "$t"; else cat "$f"; fi
+          if [ "$rkind" = symlink ]; then printf %s "$t"; else cat "$cpy"; fi
         fi
+        if [ -n "$cpy" ]; then rm -f "$cpy"; fi
         """
     }
 
@@ -99,8 +117,12 @@ extension WorkspaceFiles {
             """
             if let entry = change.expect, entry.intentToAdd || emptyBlobs.contains(entry.blob) {
                 // An intent-to-add entry and an empty staged file have the same entry; only status tells them apart.
+                // `1 .A N...` is the i-t-a record. Once its file is deleted, status says `1 .D N...` with the empty blob
+                // on both sides, exactly what a tracked empty file that was deleted looks like: both are "not
+                // intent-to-add" here and in `stagingBase`, which agree, so the check cannot tell them apart and
+                // does not need to (a test keeps that true). Status runs under our lock, so it must not try to take it.
                 checks += """
-                ita=0; if git status --porcelain=v2 --untracked-files=no -- "$spec\(k)" | grep -q '^1 \\.A N'; then ita=1; fi
+                ita=0; if GIT_OPTIONAL_LOCKS=0 git status --porcelain=v2 --untracked-files=no -- "$spec\(k)" | grep -q '^1 \\.A N'; then ita=1; fi
                 if [ "$ita" != \(entry.intentToAdd ? 1 : 0) ]; then say index-changed; fi
 
                 """
@@ -172,14 +194,17 @@ extension WorkspaceFiles {
         else
           if [ -f "$f" ] && [ ! -L "$f" ]; then cp -p "$f" "$tmp" || exit 5; fi
           git cat-file --filters --path="$p" "$blob" > "$tmp" || exit 6
-          if [ ! -e "$f" ]; then chmod 644 "$tmp"; fi
-          if [ "$(git config --bool core.fileMode)" != false ] || [ ! -e "$f" ]; then
+          # A file that is new here, or replaces a symlink, starts at mktemp's 0600 and gets the index's mode.
+          if [ ! -f "$f" ] || [ -L "$f" ]; then chmod 644 "$tmp"; fi
+          if [ "$(git config --bool core.fileMode)" != false ] || [ ! -f "$f" ] || [ -L "$f" ]; then
             case "$imode" in 100755) chmod +x "$tmp";; *) chmod -x "$tmp";; esac
           fi
         fi
         after=$(wthash "$tmp") || exit 5
         cur=$(wthash "$f")
         if [ "$cur" != "$token" ]; then echo worktree-changed; exit 0; fi
+        # `mv` onto a symlink to a directory moves into the directory. The link itself is what is replaced.
+        if [ -L "$f" ]; then rm -f "$f" || exit 7; fi
         mv -f "$tmp" "$f" || exit 7
         trap - EXIT
         echo "ok $after"
@@ -196,7 +221,7 @@ extension WorkspaceFiles {
         """ : """
         if [ -f "$f" ] && [ ! -L "$f" ]; then cp -p "$f" "$tmp" || exit 5; fi
         cat > "$tmp" || exit 6
-        if [ ! -e "$f" ] && [ ! -L "$f" ]; then case "$mode" in 100755) chmod 755 "$tmp";; *) chmod 644 "$tmp";; esac; fi
+        if [ ! -f "$f" ] || [ -L "$f" ]; then case "$mode" in 100755) chmod 755 "$tmp";; *) chmod 644 "$tmp";; esac; fi
         """
         return workTreeHashFunction + "\n" + """
         p=\(quote(path)); f="./$p"; token=\(quote(token)); mode=\(quote(mode))
@@ -210,6 +235,8 @@ extension WorkspaceFiles {
         after=$(wthash "$tmp") || exit 5
         cur=$(wthash "$f")
         if [ "$cur" != "$token" ]; then echo worktree-changed; exit 0; fi
+        # `mv` onto a symlink to a directory moves into the directory. The link itself is what is replaced.
+        if [ -L "$f" ]; then rm -f "$f" || exit 7; fi
         mv -f "$tmp" "$f" || exit 7
         trap - EXIT
         echo "ok $after"
@@ -238,7 +265,7 @@ extension WorkspaceFiles {
         """
     }
 
-    static func parseReviewPlan(_ output: Data, path: String) throws -> ReviewPlanRead {
+    static func parseReviewPlan(_ output: Data, path: String, originalPath: String? = nil) throws -> ReviewPlanRead {
         let base = try parseStagingBase(output, path: path)
         // Skip the base: header lines to `length`, then that many bytes.
         var position = output.startIndex
@@ -283,11 +310,14 @@ extension WorkspaceFiles {
         }
         let size = Int(fields["wsize"] ?? "") ?? 0
         let rlen = Int(fields["rlen"] ?? "") ?? 0
+        func tree(_ text: String?) -> Bool { (text ?? "").hasPrefix("040000 ") }
         var oindex = entry(fields["oindex"])
         if oindex != nil, oindex?.mode.isEmpty == true { oindex = nil }
         return ReviewPlanRead(base: base, state: state, rawHash: fields["raw-hash"].flatMap { $0.isEmpty ? nil : $0 } ?? "-",
-                              size: size, bytes: rlen == size ? bytes : nil, head: entry(fields["head"]),
-                              originalHead: entry(fields["ohead"]), originalIndex: oindex,
+                              size: size, bytes: rlen == size ? bytes : nil,
+                              head: tree(fields["head"]) ? nil : entry(fields["head"]), headIsTree: tree(fields["head"]),
+                              originalPath: originalPath, originalHead: tree(fields["ohead"]) ? nil : entry(fields["ohead"]),
+                              originalIndex: oindex,
                               hasConflict: (Int(fields["unmerged"] ?? "") ?? 0) > 0,
                               skipWorktree: base.refusal?.reason.hasPrefix("Not checked out") == true)
     }
@@ -324,7 +354,7 @@ extension WorkspaceFiles {
         if let originalPath { try validateRelativePath(originalPath) }
         let script = reviewPlanScript(path: path, originalPath: originalPath, cap: reviewUndoFileCap)
         let output = try gitScript(script, at: location, label: "git review plan", limit: stagingByteLimit + reviewUndoFileCap + 16_384)
-        return try parseReviewPlan(output, path: path)
+        return try parseReviewPlan(output, path: path, originalPath: originalPath)
     }
 
     /// Writes all the index changes under one lock, or none. Returns each path's entry as it is in the new
@@ -362,12 +392,13 @@ extension WorkspaceFiles {
     /// (`originalPath` was read into the plan) restores both names together.
     @discardableResult
     @available(*, noasync, message: "Blocks its thread: call it inside WorkspaceFiles.blocking")
-    static func reviewUnstageFile(_ plan: ReviewPlanRead, originalPath: String? = nil, at location: WorkspaceFileLocation) throws -> [GitIndexEntry?] {
+    static func reviewUnstageFile(_ plan: ReviewPlanRead, at location: WorkspaceFileLocation) throws -> [GitIndexEntry?] {
         if let refusal = reviewFileRefusal(plan) { throw GitStagingError.refused(refusal) }
         if plan.originalHead?.mode == "160000" { throw GitStagingError.refused("Submodules change as a whole: use Git in a terminal") }
+        if plan.headIsTree { throw GitStagingError.refused("HEAD has a folder at this path: use Git in a terminal") }
         func write(_ head: GitIndexEntry?) -> GitIndexChange.Write { head.map { .entry(mode: $0.mode, blob: $0.blob) } ?? .remove }
         var changes = [GitIndexChange(path: plan.path, expect: plan.base.entry, write: write(plan.head))]
-        if let originalPath {
+        if let originalPath = plan.originalPath {
             changes.append(GitIndexChange(path: originalPath, expect: plan.originalIndex, write: write(plan.originalHead)))
         }
         return try reviewWriteIndex(changes, at: location)

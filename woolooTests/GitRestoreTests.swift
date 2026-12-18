@@ -102,7 +102,7 @@ final class GitRestoreTests: XCTestCase {
         XCTAssertEqual(try git("diff --cached"), "")
         XCTAssertEqual(try git("status --porcelain"), " M a.txt\n?? new.txt\n")
         try sandbox.sh("git reset -q && git checkout -q -- a.txt && git mv b.txt c.txt", in: "repo")
-        try WorkspaceFiles.reviewUnstageFile(plan(location, "c.txt", original: "b.txt"), originalPath: "b.txt", at: location)
+        try WorkspaceFiles.reviewUnstageFile(plan(location, "c.txt", original: "b.txt"), at: location)
         XCTAssertEqual(try git("status --porcelain"), " D b.txt\n?? c.txt\n?? new.txt\n")
     }
 
@@ -194,5 +194,42 @@ final class GitRestoreTests: XCTestCase {
         let location = try repository()
         try WorkspaceFiles.reviewRestoreBytes(Data("#!/bin/sh\n".utf8), symlink: false, mode: "100755", expecting: "-", path: "sub/s.sh", at: location)
         XCTAssertEqual(try sandbox.sh("[ -x sub/s.sh ] && echo exec", in: "repo"), "exec\n")
+    }
+
+    // MARK: Symlinks to folders and types
+
+    func testDiscardingARetargetedSymlinkToAFolderReplacesTheLinkAndWritesNothingInsideAFolder() throws {
+        let location = try repository()
+        try sandbox.sh("mkdir d1 d2 && ln -s d1 current && git add current && git commit -qm l && rm current && ln -s d2 current", in: "repo")
+        let hash = try WorkspaceFiles.reviewDiscardFile(plan(location, "current"), at: location)
+        XCTAssertEqual(try sandbox.sh("readlink current", in: "repo").trimmingCharacters(in: .whitespacesAndNewlines), "d1")
+        XCTAssertEqual(try sandbox.sh("ls -A d1 d2", in: "repo"), "d1:\n\nd2:\n", "no stray file in either folder")
+        XCTAssertEqual(hash, try plan(location, "current").rawHash, "the printed hash is what is on disk")
+    }
+
+    func testRestoringBytesOverASymlinkToAFolderReplacesTheLinkWithAFileOfNormalMode() throws {
+        let location = try repository()
+        try sandbox.sh("mkdir d1 && ln -s d1 current", in: "repo")
+        let token = try plan(location, "current").rawHash
+        try WorkspaceFiles.reviewRestoreBytes(Data("file\n".utf8), symlink: false, mode: "100644", expecting: token, path: "current", at: location)
+        XCTAssertEqual(try sandbox.read("current", in: "repo"), "file\n")
+        XCTAssertEqual(try sandbox.sh("ls -A d1", in: "repo"), "")
+        XCTAssertEqual(try permissions(sandbox.path("repo/current")), 0o644)
+    }
+
+    func testAFolderInHeadIsNotAnEntryToRestoreAndAnIntentToAddDeletionLooksLikeAnEmptyFile() throws {
+        let location = try repository()
+        try sandbox.sh("mkdir x && printf 'f\\n' > x/f && git add x && git commit -qm x && git rm -rq x && printf 'file\\n' > x && git add x", in: "repo")
+        let read = try plan(location, "x")
+        XCTAssertTrue(read.headIsTree)
+        XCTAssertEqual(error { try WorkspaceFiles.reviewUnstageFile(read, at: location) }, .refused("HEAD has a folder at this path: use Git in a terminal"))
+        try sandbox.sh("git reset -q && git checkout -q -- . 2>/dev/null; printf 'content\\n' > n.txt && git add -N n.txt && rm n.txt", in: "repo")
+        let deleted = try plan(location, "n.txt")
+        XCTAssertEqual(deleted.base.entry?.intentToAdd, false, "once its file is gone, status says .D, as for a deleted empty file")
+        try WorkspaceFiles.reviewWriteIndex([GitIndexChange(path: "n.txt", expect: deleted.base.entry, write: .remove)], at: location)
+    }
+
+    private func permissions(_ path: String) throws -> Int {
+        (try FileManager.default.attributesOfItem(atPath: path)[.posixPermissions] as? Int) ?? -1
     }
 }
