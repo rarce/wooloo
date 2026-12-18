@@ -17,3 +17,7 @@ The epic (#385) was built as ten issues on one branch, `epic/diff-review`, each 
 ## Risks
 
 A map goes stale. The document names its source of truth for each area (a spec, a table in code) so a reader can tell which side to believe, and the closing check of `openspec/` is repeated by whoever archives the next change.
+
+## Findings of the closing check
+
+Every requirement of every archived delta of the epic is in `openspec/specs/`, with one difference of wording: `diff-reading-views`' delta says "Word emphasis does not hide the syntax colours" with a 3:1 rule, and the spec holds the requirement as amended while #395 was reviewed, "Word emphasis does not hide the text or the syntax colours", with the proportional 0.8 rule. The spec is the one to believe; the archived delta keeps its first wording as history. `docs/perf/diff-baseline.jsonl` does not exist yet (the script's `--save-baseline` writes it from the first Mac run).
