@@ -2,6 +2,7 @@
 
 - [ ] 1.1 Merge `epic/diff-review`. Read #389's `WorkspaceFiles+GitStaging.swift`, #390's session and patch read. Check `openspec/specs/change-review/spec.md` for requirement-name collisions with the ADDED ones.
 - [ ] 1.2 In #389's file, access level or extraction only (confirm with the lead before anything else): `writeIndex` and the discard write pieces `internal` or one shared lock function; `stagingBase`'s script text as an `internal` helper for the plan read. Its tests stay green and unchanged.
+- [ ] 1.2b R4 in #389's discard script: `after=$(git hash-object --no-filters -- "$tmp") || exit 5` just before `mv -f "$tmp" "$f"`, `ok $new $after`, the parser accepts the optional third field; a #389 test that the printed hash equals `hash-object --no-filters` of the result; callers unchanged.
 - [ ] 1.3 Name the seam `ReviewStaging` (protocol over the core, the plan read, the file-level operations and the restores) so model tests use a fake.
 - [ ] 1.4 Add `WorkspaceFiles+GitRestore.swift`, `ReviewActions.swift` (existing reservation) and `ReviewUndo.swift` (existing reservation) to the project where not yet listed (`C9` ids; new files only).
 
@@ -14,6 +15,7 @@
 - [ ] 2.5 Discard of an untracked file (Trash) and of an intent-to-add file (entry removed under the lock, then Trash; entry put back when the Trash move fails).
 - [ ] 2.6 `ReviewViewedFile.load()` starts with `dispatchPrecondition(condition: .notOnQueue(<the writes queue>))` (m11 of #390).
 - [ ] 2.7 Restore index entry: write only if the current entry equals X; absent, entry, and intent-to-add (`git add -N` on the locked copy); multi-path, all or nothing; the shared lock.
+- [ ] 2.9 Our discard and restore scripts print the hash they wrote (computed on the temporary file before `mv`), and undo entries take "after" from it, never from a later read.
 - [ ] 2.8 Restore bytes: raw, no filters, atomic, the target's mode or the entry's when absent, only if the raw hash equals X; redo re-checks "before".
 
 ## 3. Model (Foundation, tested on Linux where Git-free)
@@ -40,6 +42,8 @@
 - [ ] 5.3 Sandbox, file-level: stage binary, new, untracked, deleted, mode-only, symlink, executable, filtered (`* text eol=crlf`, a clean filter that fails), intent-to-add; unstage including a rename and an unborn HEAD; discard tracked (deleted, staged-added, symlink), untracked, intent-to-add; `index.lock` held, `index.lock` gone after a failure and after SIGPIPE, race refused.
 - [ ] 5.4 Sandbox, restore: index entry restore for each state including i-t-a (after "stage a hunk of an i-t-a file, undo": `git diff` shows a new file and `git diff --cached` shows nothing); restore refused when the entry changed; bytes restore with no filters, target absent takes the entry's mode, refused when the raw hash differs; redo guard.
 - [ ] 5.5 Undo/redo against a fake core: refusal drops the entry; entries survive a refresh; caps (a 1 MB file costs 2 MB); one action is one ⌘Z, also for several files.
+- [ ] 5.5b A deleted file recreated by a discard: undo removes it only if its raw hash equals "after" (rm, not Trash); redo recreates it only if still absent; a changed file refuses the undo.
+- [ ] 5.5c The hash a discard prints equals `hash-object --no-filters` of the result, also when an agent writes right after the `mv` (the entry keeps the printed hash and the undo is refused).
 - [ ] 5.6 i-t-a discard and its single undo: the file comes back from the Trash and the i-t-a entry is restored; refused whole when the path is occupied or an entry exists.
 - [ ] 5.7 Confirmation: hunk and line selection do not ask; file and several files do; over the cap asks and registers no entry; decided before any write.
 - [ ] 5.8 Tabs: dirty tab refuses a discard and allows a stage; clean tab reloads, guarded.

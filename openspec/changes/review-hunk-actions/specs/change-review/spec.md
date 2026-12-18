@@ -47,6 +47,12 @@ Wooloo SHALL keep an undo manager for the review surface that answers Undo and R
 #### Scenario: Redo of a discard
 - **WHEN** the person undoes a discard and presses Redo
 - **THEN** the discarded content is removed again only if the file still holds what the undo wrote.
+#### Scenario: A file recreated by a discard
+- **WHEN** a discard recreates a file that was deleted from the working tree and the person presses Undo
+- **THEN** the file is removed, not moved to the Trash, only if it still holds what the discard wrote; otherwise it is left and the undo is refused. Redo recreates it only if the path is still absent.
+#### Scenario: An agent writes right after the discard
+- **WHEN** an agent writes the file immediately after the discard and the person presses Undo
+- **THEN** the agent's content is not overwritten and the person is told the file changed.
 #### Scenario: Another view has focus
 - **WHEN** an editor or the explorer has focus and the person presses Undo
 - **THEN** nothing the review did is undone.
