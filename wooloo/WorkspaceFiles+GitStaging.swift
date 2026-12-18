@@ -282,7 +282,9 @@ extension WorkspaceFiles {
     private static func writeIndex(_ content: Data, removes: Bool, entry: GitIndexEntry, base: StagingBase,
                                    checksWorkTree: Bool, at location: WorkspaceFileLocation) throws -> StagingResult {
         defer { forgetRecentResults(at: location) }
-        let delays = (stagingRetryDelays + [0, 0, 0]).prefix(3).map { String(format: "%.3f", $0) }
+        // Capped at a second: a timeout sends SIGTERM and then SIGKILL two seconds later, and a shell runs its trap
+        // only when the `sleep` it is waiting for ends.
+        let delays = (stagingRetryDelays + [0, 0, 0]).prefix(3).map { String(format: "%.3f", min(max($0, 0), 1)) }
         let work = checksWorkTree ? (base.workTreeHash ?? "none") : ""
         let script = """
         p=\(quote(base.path)); f="./$p"; spec=":(top,literal)$p"
@@ -291,37 +293,51 @@ extension WorkspaceFiles {
         new=
         if [ "$remove" = 0 ]; then new=$(git hash-object -w --stdin --no-filters) || exit 4; fi
         idx=$(git rev-parse --git-path index) || exit 3
-        lock="$idx.lock"; held=0
+        lock="$idx.lock"; held=0; vanished=0
         release() { if [ "$held" = 1 ]; then held=0; rm -f "$lock"; fi; }
+        # A verdict is printed after the lock is let go: an echo into a dropped SSH connection raises SIGPIPE, and a
+        # shell killed by it may not run its EXIT trap.
+        say() { release; echo "$1"; exit 0; }
+        fail() { release; printf '%s\\n' "$1" >&2; exit "$2"; }
         trap release EXIT
-        trap 'release; exit 1' HUP INT TERM
+        trap 'release; exit 1' HUP INT TERM PIPE
         attempt=0
         while :; do
           if ( set -C; : > "$lock" ) 2>/dev/null; then
-            held=1
+            held=1; vanished=0
             now=$(git ls-files -s -- "$spec" | cut -f1)
-            if [ "$now" != "$expect" ]; then echo index-changed; exit 0; fi
+            if [ "$now" != "$expect" ]; then say index-changed; fi
             if [ -n "$work" ]; then
               if [ "$work" = none ]; then
-                if [ -e "$f" ] || [ -L "$f" ]; then echo worktree-changed; exit 0; fi
+                if [ -e "$f" ] || [ -L "$f" ]; then say worktree-changed; fi
               else
                 cur=$(git hash-object -- "$f" 2>/dev/null)
-                if [ "$cur" != "$work" ]; then echo worktree-changed; exit 0; fi
+                if [ "$cur" != "$work" ]; then say worktree-changed; fi
               fi
             fi
-            [ -f "$idx" ] || { echo index-changed; exit 0; }
-            cp "$idx" "$lock" || exit 5
+            [ -f "$idx" ] || say index-changed
+            # -p keeps the index's modification time. Git decides which entries are "racily clean" (modified in the
+            # same second the index was written) from the time of the file it reads; a copy stamped now would hide
+            # them from status and commit.
+            cp -p "$idx" "$lock" || fail "Cannot copy the index" 5
             if [ "$hold" != 0.000 ]; then sleep "$hold"; fi
             if [ "$remove" = 1 ]; then err=$(export GIT_INDEX_FILE="$lock"; git update-index --force-remove -- "$p" 2>&1); else err=$(export GIT_INDEX_FILE="$lock"; git update-index --cacheinfo "$mode" "$new" "$p" 2>&1); fi
             rc=$?
-            if [ "$rc" -ne 0 ]; then printf '%s\\n' "$err" >&2; exit "$rc"; fi
-            mv -f "$lock" "$idx" || exit 5
+            if [ "$rc" -ne 0 ]; then fail "$err" "$rc"; fi
+            mv -f "$lock" "$idx" || fail "Cannot replace the index" 5
             held=0
             echo "ok $new"; exit 0
           fi
-          if [ ! -e "$lock" ]; then echo "Cannot create $lock" >&2; exit 5; fi
+          if [ ! -e "$lock" ]; then
+            # Creating it failed and it is not there: its holder let go at that moment. Try again at once; two
+            # such failures in a row are a real error (a read-only .git, a missing folder).
+            vanished=$((vanished + 1))
+            if [ "$vanished" -ge 2 ]; then fail "Cannot create $lock" 5; fi
+            continue
+          fi
+          vanished=0
           attempt=$((attempt + 1))
-          case "$attempt" in 1) pause=\(delays[0]);; 2) pause=\(delays[1]);; 3) pause=\(delays[2]);; *) echo busy; exit 0;; esac
+          case "$attempt" in 1) pause=\(delays[0]);; 2) pause=\(delays[1]);; 3) pause=\(delays[2]);; *) say busy;; esac
           sleep "$pause"
         done
         """

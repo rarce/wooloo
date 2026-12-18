@@ -13,6 +13,7 @@ final class GitStagingTests: XCTestCase {
 
     override func tearDown() {
         WorkspaceFiles.stagingRetryDelays = [0.2, 0.5, 1]
+        WorkspaceFiles.stagingWriteHold = 0
         sandbox.tearDown()
     }
 
@@ -522,7 +523,10 @@ final class GitStagingTests: XCTestCase {
         let base = try WorkspaceFiles.stagingBase(for: "a.txt", at: location)
         let file = try patch()
         // The other process's result: the whole file staged, in an index file of its own.
-        try sandbox.sh("cp .git/index ../other-index && GIT_INDEX_FILE=../other-index git add a.txt", in: "repo")
+        // Written explicitly: `git add` on a copy of the index trusts the cached file stats, and a file edited in the
+        // same timestamp tick as the index (a loaded machine) would stay as it was.
+        try sandbox.sh("cp .git/index ../other-index && GIT_INDEX_FILE=../other-index git update-index --cacheinfo 100644,$(git hash-object -w a.txt),a.txt", in: "repo")
+        XCTAssertEqual(try sandbox.sh("GIT_INDEX_FILE=../other-index git show :a.txt", in: "repo"), text(edited), "the other writer's index holds the whole file")
         try sandbox.sh("touch .git/index.lock", in: "repo")
         // It releases the lock the way Git does: the new index is written into index.lock and renamed over index.
         DispatchQueue.global().asyncAfter(deadline: .now() + 0.15) {
@@ -545,23 +549,50 @@ final class GitStagingTests: XCTestCase {
         let file = try patch()
         let lockPath = sandbox.path("repo/.git/index.lock")
         let probe = expectation(description: "another writer tried while the script held the lock")
-        final class Seen: @unchecked Sendable { var lockWasThere = false, otherWriterGotIn = true }
+        final class Seen: @unchecked Sendable { var lockWasThere = false, otherWriterGotIn = true, copyKeptTheTime = false }
         let seen = Seen()
+        let indexPath = sandbox.path("repo/.git/index")
+        func modified(_ path: String) -> Date? { try? FileManager.default.attributesOfItem(atPath: path)[.modificationDate] as? Date }
+        func size(_ path: String) -> Int { (try? FileManager.default.attributesOfItem(atPath: path)[.size] as? Int) ?? 0 }
         DispatchQueue.global().async {
             let deadline = Date().addingTimeInterval(10)
             while !FileManager.default.fileExists(atPath: lockPath), Date() < deadline { usleep(5_000) }
             seen.lockWasThere = FileManager.default.fileExists(atPath: lockPath)
+            // The copy is made right after the lock is taken; wait for it, then compare the two files' times.
+            while size(lockPath) == 0, Date() < deadline { usleep(5_000) }
+            if let copy = modified(lockPath), let original = modified(indexPath) {
+                seen.copyKeptTheTime = abs(copy.timeIntervalSince(original)) < 0.001
+            }
             seen.otherWriterGotIn = (try? self.sandbox.sh("git add other.txt", in: "repo")) != nil
             probe.fulfill()
         }
         let result = try WorkspaceFiles.stage(pick(file, ["-two", "+TWO"]), base: base, at: location)
         wait(for: [probe], timeout: 10)
         XCTAssertTrue(seen.lockWasThere, "the script took the lock itself")
+        XCTAssertTrue(seen.copyKeptTheTime, "the copy keeps the index's time, so Git still sees which entries are racily clean")
         XCTAssertFalse(seen.otherWriterGotIn, "no one else could write the index while the entry was checked and written")
         XCTAssertNotNil(result.newBlob)
         XCTAssertFalse(FileManager.default.fileExists(atPath: lockPath), "and it let go")
         XCTAssertTrue(try git("diff --cached").contains("+TWO"))
         XCTAssertFalse(try git("diff --cached --name-only").contains("other.txt"))
+    }
+
+    func testASplitIndexStaysValid() throws {
+        let location = try editedRepository(files: ["b.txt": "b\n", "c.txt": "c\n"])
+        try sandbox.sh("git config core.splitIndex true && git update-index --split-index", in: "repo")
+        XCTAssertFalse(try sandbox.sh("ls .git | grep -c '^sharedindex\\.' || true", in: "repo").hasPrefix("0"), "the index is split")
+        let base = try WorkspaceFiles.stagingBase(for: "a.txt", at: location)
+        let file = try patch()
+        try WorkspaceFiles.stage(pick(file, ["-two", "+TWO"]), base: base, at: location)
+        XCTAssertTrue(try staged().contains("+TWO"))
+        XCTAssertFalse(try staged().contains("SEVEN"))
+        XCTAssertEqual(try git("status --porcelain"), "MM a.txt\n")
+        // fsck prints nothing about the index or the objects.
+        XCTAssertEqual(try sandbox.sh("git fsck --strict 2>&1; echo status=$?", in: "repo").split(separator: "\n").last, "status=0")
+        let again = try WorkspaceFiles.stagingBase(for: "a.txt", at: location)
+        try WorkspaceFiles.unstage(pick(try patch(staged: true), ["-two", "+TWO"]), base: again, at: location)
+        XCTAssertEqual(try staged(), "")
+        XCTAssertEqual(try git("status --porcelain"), " M a.txt\n")
     }
 
     func testAScriptThatStopsWhileHoldingTheLockLeavesNoLockBehind() throws {
@@ -682,6 +713,7 @@ final class GitStagingRemoteTests: XCTestCase {
     override func tearDown() {
         WorkspaceFiles.sshExecutable = "/usr/bin/ssh"
         WorkspaceFiles.stagingRetryDelays = [0.2, 0.5, 1]
+        WorkspaceFiles.stagingWriteHold = 0
         sandbox.tearDown()
     }
 

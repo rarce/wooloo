@@ -121,7 +121,7 @@ runs it against the right base:
   lock held by someone else is retried with every check repeated, so an entry another process staged
   while this one waited stops the action. A first version checked and then let `update-index` take the
   lock, and a loaded CI machine showed the gap of one process start in which another writer's entry
-  was overwritten. A script killed without a chance to clean up leaves `index.lock`, like any killed Git.
+  was overwritten. The copy keeps the index's modification time (`cp -p`), so racily clean entries stay detectable, and the lock is let go before each verdict is printed and on HUP, INT, TERM and PIPE. A script killed without a chance to clean up (SIGKILL) leaves `index.lock`, like any killed Git.
 - **The work tree has no lock.** A discard's write between its final hash check and the `mv` is
   lost; that window is one process start long.
 - **Not offered by line**: unmerged, symlink, gitlink, skip-worktree and sparse paths, Git LFS files,
