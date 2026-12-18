@@ -124,7 +124,13 @@ A file's viewed mark SHALL be keyed by worktree, path, the path's blob in HEAD (
 - **THEN** the mark is dropped.
 #### Scenario: A filtered file
 - **WHEN** a file uses a clean filter that writes objects
-- **THEN** refreshing the review writes no object and starts no filter.
+- **THEN** computing the viewed key starts no filter and writes no object.
+#### Scenario: An edit that keeps counts and size
+- **WHEN** a viewed file is edited from `a` to `b` and then to `c`
+- **THEN** it is no longer viewed after each edit.
+#### Scenario: A touch
+- **WHEN** a viewed file is only touched, in a repository with `autocrlf`
+- **THEN** it stays viewed.
 #### Scenario: Counter
 - **WHEN** 3 of 12 changed files are viewed
 - **THEN** the header reads "3 of 12 viewed".
