@@ -22,7 +22,7 @@
 - [ ] 3.4 Stage File, Unstage File and Discard File Changes act on the file of the selection's head (no key). _Tests: ReviewActionsFlowTests._
 - [ ] 3.5 Mark Viewed and Go to Next File marks the selection's file (or the first visible file) and selects the next unviewed file; at the last file it only marks. _Tests: ReviewModelTests._
 - [ ] 3.6 Expand and Collapse Context use `DiffExpansion`'s steps for the hunk of the selection's head; they are unavailable with no selection or when the step is exhausted. _Tests: ReviewExpansionCommandTests._
-- [ ] 3.7 Add Note… calls `ReviewNoteActions` of #393 for the selection (lines) or the hunk of its head; unavailable until #393 is merged. _Tests: ReviewNoteCommandTests (with #393)._
+- [ ] 3.7 Add Note… (⌥⌘N) calls `session.canAddNote(for: .lines(selection))` for its availability and `session.beginNote(for:)` to run, both from #393 (design §7); until #393 is in the epic the command is declared, keyed and unavailable. _Tests: ReviewNoteCommandTests, enabled with #393's merge: available with a line selection, unavailable with none, with whitespace ignored (its reason), and over revealed context._
 
 ## 4. Find in Review
 

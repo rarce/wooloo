@@ -65,6 +65,19 @@ Find in Review searches the lines of the loaded patches (not-loaded files are lo
 
 `DiffTableView` already moves the head by line (↑↓, ⇧ extends) and ⌘A selects the file. Added: ⌥↑/⌥↓ move by hunk and select it; the actions of 3 and 4 are the keyboard equivalents of the hunk and line buttons, so there are no separate commands for them.
 
+### 7. Dependency on #393: Add Note
+
+Add Note stays unavailable until #393 is in the epic; the command is declared and keyed now, and its body is the only code that waits. #393's design 7 (b918b18) gives the entry point, all `@MainActor` on `ReviewSession`:
+
+- `canAddNote(for target: DiffTarget) -> DiffActionAvailability`: `.unavailable(DiffOptions.hunkActionsOffReason)` while whitespace is ignored, and `.unavailable(nil)` (no reason) for an empty selection, a `.file` target or revealed context.
+- `beginNote(for target: DiffTarget)`: opens the composer for `.lines` or `.hunk`, and does nothing when unavailable.
+
+⌥⌘N is `if session.canAddNote(for: .lines(selection)).isAvailable { session.beginNote(for: .lines(selection)) }`, with `selection` the table's `selection.selectedLines(in:)`; the menu item's availability is the same `canAddNote`, evaluated with the table having the keyboard (section 2). A selection of a whole hunk is passed as `.lines`, as for the other actions, unless #393 says a `.hunk` target is better; the call site is one line to change.
+
+`session.noteActions` (a `ReviewNoteActions: DiffActions` that handles only `.addNote`) is for the table's own action surfaces (context menu, header bar, accessibility actions). Forwarding it into #392's `DiffActions` composition is #393's task 3.7 once #392 has landed, not this change's; this change adds no entry to the context menu or `DiffActionBar`, and uses nothing but `canAddNote` and `beginNote`.
+
+Until #393 is merged, `ReviewCommand.addNote` has its key, shows in the menu and is always unavailable; the test of its availability (task 3.7) is written against the two functions above and is enabled with #393's merge.
+
 ## Risks
 
 - A menu key can be matched before `DiffNSTable.keyDown`, so a review key must be absent from the table's `handleKey` unless it is a plain key of the table (↑↓, ⎋, ⏎, ⌘A).
