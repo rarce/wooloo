@@ -103,7 +103,43 @@ struct ReviewViewedFile: Sendable {
         (try? Data(contentsOf: url)).flatMap { try? JSONDecoder().decode(ReviewViewedStore.self, from: $0) } ?? ReviewViewedStore()
     }
 
-    /// Saves `root`'s marks into the file, as it is now, atomically and readable by the user only.
+    /// One serial queue for every writer in the process, with the writes waiting for it coalesced by file and
+    /// worktree: only the last value of each is written, and two windows never interleave a read-modify-write.
+    private final class Writes: @unchecked Sendable {
+        let queue = DispatchQueue(label: "dev.wooloo.review-viewed", qos: .utility)
+        let lock = NSLock()
+        var pending: [String: (file: ReviewViewedFile, root: String, store: ReviewViewedStore)] = [:]
+        var scheduled = false
+    }
+    private static let writes = Writes()
+
+    /// Saves `root`'s marks off the calling thread. The latest value wins.
+    func saveLater(root: String, from store: ReviewViewedStore) {
+        let writes = Self.writes
+        writes.lock.lock()
+        writes.pending[url.path + "\u{0}" + root] = (self, root, store)
+        let start = !writes.scheduled
+        writes.scheduled = true
+        writes.lock.unlock()
+        guard start else { return }
+        writes.queue.async {
+            while true {
+                writes.lock.lock()
+                let batch = writes.pending
+                writes.pending = [:]
+                if batch.isEmpty { writes.scheduled = false }
+                writes.lock.unlock()
+                if batch.isEmpty { return }
+                for entry in batch.values { entry.file.save(root: entry.root, from: entry.store) }
+            }
+        }
+    }
+
+    /// Waits until every `saveLater` made so far is written (tests, and a quit).
+    static func flush() { writes.queue.sync {} }
+
+    /// Saves `root`'s marks into the file, as it is now, atomically and readable by the user only. Call it on
+    /// the queue (`saveLater`), or where blocking is fine.
     func save(root: String, from store: ReviewViewedStore) {
         var saved = load()
         saved.adopt(root: root, from: store)

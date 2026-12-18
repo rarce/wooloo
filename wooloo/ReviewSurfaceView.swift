@@ -348,7 +348,7 @@ final class ReviewSession: ObservableObject {
 
     // MARK: Viewed
 
-    private func saveViewed() { viewedFile.save(root: root, from: viewed) }
+    private func saveViewed() { viewedFile.saveLater(root: root, from: viewed) }
 
     func isViewed(_ path: String) -> Bool {
         state.entry(path)?.viewedKey(root: root).map(viewed.isViewed) ?? false

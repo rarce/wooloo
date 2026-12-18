@@ -92,6 +92,7 @@ final class ReviewSurfaceTests: XCTestCase {
         session.select(.unstaged)
         await waitUntil("unstaged lists again") { session.state.files.count == 2 }
         XCTAssertTrue(session.isViewed("a.txt"))
+        ReviewViewedFile.flush()
         XCTAssertTrue(viewedFile.load().marks[session.root] != nil, "The marks are saved beside the session files")
         session.close()
     }

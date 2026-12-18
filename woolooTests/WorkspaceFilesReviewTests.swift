@@ -156,7 +156,9 @@ final class WorkspaceFilesReviewTests: XCTestCase {
 
     func testTheKeyIsUnchangedByATouchUnderAutocrlf() throws {
         let repo = try sandbox.repository("repo", files: ["a.txt": "1\n", "b.txt": "1\n"])
-        try sandbox.sh("git config core.autocrlf true && printf '1\\r\\n' > a.txt && git add a.txt && git commit -qm crlf && printf '2\\r\\n' > a.txt", in: "repo")
+        // b.txt has CRLF endings on disk and LF in HEAD, which autocrlf makes the same content: not a change, though
+        // its bytes differ from the blob. a.txt is a real edit.
+        try sandbox.sh("git config core.autocrlf true && printf '1\\r\\n' > b.txt && printf '2\\r\\n' > a.txt", in: "repo")
         let first = try listing(repo, .all)
         XCTAssertEqual(paths(first), ["a.txt"])
         try sandbox.sh("sleep 1; touch a.txt b.txt", in: "repo")
@@ -165,6 +167,19 @@ final class WorkspaceFilesReviewTests: XCTestCase {
         XCTAssertNotNil(first.entries[0].viewedKey(root: repo.root))
         XCTAssertEqual(second.entries[0].viewedKey(root: repo.root), first.entries[0].viewedKey(root: repo.root),
                        "The HEAD blob is the raw left side, not a hash of the working tree, so a touch does not unview it")
+    }
+
+    /// An untracked file's counts arrive after its hash is asked for; the hash is still found, and found again
+    /// from the cache on the next read.
+    func testAnUntrackedFileGetsAKeyAndTheCacheKeepsIt() throws {
+        let repo = try sandbox.repository("repo", files: ["a.txt": "1\n"])
+        try sandbox.write(["u.txt": "one\ntwo\n"], in: "repo")
+        let first = try listing(repo, .unstaged)
+        let entry = try XCTUnwrap(first.entries.first { $0.path == "u.txt" })
+        XCTAssertNotNil(entry.viewedKey(root: repo.root))
+        XCTAssertEqual(entry.counts, ReviewLineCounts(additions: 2, deletions: 0))
+        let second = try listing(repo, .unstaged, cache: first.cache)
+        XCTAssertEqual(second.entries.first { $0.path == "u.txt" }?.contentHash, entry.contentHash)
     }
 
     func testTheKeyScriptStartsNoFilterAndWritesNoObject() throws {
@@ -246,7 +261,10 @@ final class WorkspaceFilesReviewTests: XCTestCase {
         let base = try WorkspaceFiles.reviewMergeBase(of: "main", at: machine)
         let result = try WorkspaceFiles.reviewListing(scope: .branch, revision: base, head: head, cache: ReviewHashCache(), at: machine)
         XCTAssertEqual(paths(result), ["f.txt", "w.txt"])
-        XCTAssertTrue(result.entries.allSatisfy { !$0.headBlob.isEmpty && !$0.contentHash.isEmpty }, "No -z, so the lookups worked")
+        for entry in result.entries {
+            XCTAssertFalse(entry.headBlob.isEmpty, "No -z, so the lookup of \(entry.path) worked")
+            XCTAssertFalse(entry.contentHash.isEmpty, "\(entry.path) has a hash")
+        }
     }
 
     func testQuietFoldersAreTheIgnoredOnesAndTheNestedRepositories() throws {

@@ -178,7 +178,9 @@ extension WorkspaceFiles {
                                               raws: raws, emptyBlob: emptyBlob)
         let entries = assembly.entries.map { entry -> ReviewFileEntry in
             var entry = entry
-            entry.contentHash = cache.hash(for: entry.path, signature: entry.signature) ?? ""
+            // The hashes were stored under the signature the first assembly made, before an untracked file's counts
+            // were known; the entry's own signature has them, so it would never find the hash it was stored under.
+            entry.contentHash = cache.hash(for: entry.path, signature: signatures[entry.path] ?? entry.signature) ?? ""
             if entry.headBlob.isEmpty { entry.headBlob = blobs[entry.path] ?? "" }
             return entry
         }

@@ -30,7 +30,7 @@
 ## 4b. Follow-up after review (done in this change except the last)
 
 - [x] Viewed marks pruned per path; viewed file instead of UserDefaults; table keeps its state across refreshes (`diffRevision`); quiet folders; reads serialised; initial scope order; the picker's panes, realpath and crew base
-- [ ] Whichever of #390 and #391 merges second: `ReviewPatchRead.text` switches to `patchText(_:options:)` (it asserts today that whitespace is not ignored), the Ignore Whitespace command and header toggle are enabled for the review, and the "-w carries the mark" test of every reader is turned on
+- [ ] Whichever of #390 and #391 merges second: `ReviewPatchRead.text` switches to `patchText(_:options:)` (it asserts today that whitespace is not ignored), `DiffRefresh.merge` switches from `DiffExpansion.pruned(to:)` to #391's `pruned(from:to:)` and the local one goes, the Ignore Whitespace command and header toggle are enabled for the review, and the "-w carries the mark" test of every reader is turned on
 
 ## 5. Archive
 

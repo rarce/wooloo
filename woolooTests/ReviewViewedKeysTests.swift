@@ -86,6 +86,25 @@ final class ReviewViewedKeysTests: XCTestCase {
         XCTAssertNotNil(file.load().marks["/other"])
     }
 
+    func testQueuedSavesAreCoalescedAndNeverEraseAnotherRoot() {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("review-viewed-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let file = ReviewViewedFile(url: directory.appendingPathComponent("review-viewed.json"))
+        var store = ReviewViewedStore()
+        for index in 0..<50 {
+            store.mark(key("f\(index)"))
+            file.saveLater(root: "/w", from: store)
+        }
+        var otherMarks = ReviewViewedStore()
+        otherMarks.mark(key("x", root: "/other"))
+        let other = otherMarks
+        DispatchQueue.concurrentPerform(iterations: 8) { _ in file.saveLater(root: "/other", from: other) }
+        ReviewViewedFile.flush()
+        let loaded = file.load()
+        XCTAssertEqual(loaded.marks["/w"]?.count, 50, "The last value of the worktree is the one written")
+        XCTAssertEqual(loaded.marks["/other"]?.count, 1)
+    }
+
     func testTheStoreRoundTripsThroughJSON() throws {
         var store = ReviewViewedStore()
         store.mark(key("dir/with space.txt"))
