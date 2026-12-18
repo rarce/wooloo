@@ -1,2 +1,730 @@
-// Reserved by the diff-review epic (#385) for issue 1b: that issue fills this file in.
-// It is listed in the project now so the epic's issues do not collide on project.pbxproj.
+import AppKit
+
+// The diff table (epic #385, D1, issue #388): an NSTableView of reused row views whose heights are
+// arithmetic (`DiffRowHeights`), with a line selection of our own (`DiffSelection`), no native text
+// selection, copy commands, and a scroll anchor that survives a resize or a refresh. All of AppKit stays
+// in this file and `DiffRowViews`: `DiffTableController` (below) exposes only ids, selections and rects.
+
+// MARK: - Inputs and effects
+
+/// What the table shows and how.
+struct DiffTableContent {
+    var diff: ParsedDiff
+    var items: [DiffRowItem]
+    var mode: DiffDisplayMode
+    /// Whether long lines wrap (split: yes, unified: no, as before) or scroll sideways.
+    var wraps: Bool
+    var typography: WoolooTypography
+    var palette: DiffPalette
+    var collapsedFiles: Set<DiffFileKey> = []
+    /// The file header's path when it is not the file's own (the settings comparison names its file).
+    var pathOverride: String? = nil
+    var showsFileStatus = true
+}
+
+/// Side effects of the table, so tests can replace the pasteboard.
+struct DiffTableEffects {
+    var copyToPasteboard: (String) -> Void = { text in
+        let pasteboard = NSPasteboard.general
+        pasteboard.clearContents()
+        pasteboard.setString(text, forType: .string)
+    }
+}
+
+enum DiffScrollAlignment { case top, center, nearest }
+
+/// The row at the top of the viewport and how far into it the viewport starts, for putting the same row
+/// back after a width change or a refresh. `index` is where it was, for a row that no longer exists.
+struct DiffTopRowAnchor: Equatable {
+    var id: DiffRowID
+    var offset: CGFloat
+    var index: Int
+}
+
+/// Lets a pass over the rows ask, from its thread, whether a newer width has replaced it.
+final class DiffPassToken: @unchecked Sendable {
+    private let lock = NSLock()
+    private var value = 0
+
+    var current: Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return value
+    }
+
+    @discardableResult
+    func advance() -> Int {
+        lock.lock()
+        defer { lock.unlock() }
+        value += 1
+        return value
+    }
+}
+
+private final class WeakTable: @unchecked Sendable {
+    weak var table: DiffTableView?
+    init(_ table: DiffTableView) { self.table = table }
+}
+
+// MARK: - Controller
+
+/// What the owner (the file diff view today, the review surface in #390) binds commands to. It says nothing
+/// about AppKit: its inputs and results are ids, selections and rects, so the table behind it can change.
+@MainActor
+final class DiffTableController {
+    fileprivate weak var table: DiffTableView?
+
+    func attach(_ table: DiffTableView) { self.table = table }
+
+    var selection: DiffSelection { table?.selection ?? DiffSelection() }
+    var rowCount: Int { table?.rowCount ?? 0 }
+
+    @discardableResult
+    func move(by offset: Int, extending: Bool) -> Bool { table?.move(by: offset, extending: extending) ?? false }
+    func selectAll() { table?.selectAllInFile() }
+    func clearSelection() { table?.clearSelection() }
+    func select(_ id: DiffLineID) { table?.select(id) }
+    func availability(of kind: DiffCopyKind) -> DiffCopyAvailability {
+        table?.availability(of: kind) ?? .unavailable(reason: DiffCopy.nothingSelectedReason)
+    }
+    func copy(_ kind: DiffCopyKind) { table?.performCopy(kind) }
+    func scroll(to id: DiffRowID, align: DiffScrollAlignment = .nearest) { table?.scroll(to: id, align: align) }
+    func nextHunk() { table?.jump(toKind: .hunkHeader, forward: true) }
+    func previousHunk() { table?.jump(toKind: .hunkHeader, forward: false) }
+    func nextFile() { table?.jump(toKind: .fileHeader, forward: true) }
+    func previousFile() { table?.jump(toKind: .fileHeader, forward: false) }
+    func rowFrame(of id: DiffRowID) -> CGRect? { table?.rowFrame(of: id) }
+    var topRowAnchor: DiffTopRowAnchor? { table?.captureAnchor() }
+    func restore(_ anchor: DiffTopRowAnchor) { table?.restore(anchor) }
+}
+
+// MARK: - The table
+
+@MainActor
+final class DiffTableView: NSScrollView, NSTableViewDataSource, NSTableViewDelegate, NSMenuItemValidation {
+    // Called by the owner.
+    var onSelectionChange: (DiffSelection) -> Void = { _ in }
+    var onToggleFile: (DiffFileKey) -> Void = { _ in }
+    var onReveal: (DiffGap) -> Void = { _ in }
+    var onVisibleFiles: (Set<DiffFileKey>) -> Void = { _ in }
+    var effects = DiffTableEffects()
+    /// Runs a pass over all the rows' heights off the main thread. Tests replace it to hold a pass back.
+    var passExecutor: (@escaping @Sendable () -> Void) -> Void = { work in DispatchQueue.global(qos: .userInitiated).async(execute: work) }
+
+    let table = DiffNSTable()
+    private(set) var content: DiffTableContent?
+    private var fonts = DiffFonts(NSFont.monospacedSystemFont(ofSize: 12, weight: .regular))
+    private var metrics: DiffRowMetrics?
+    private var items: [DiffRowItem] = []
+    private var heights = DiffRowHeights(rows: [], mode: .unified)
+    private(set) var heightList: [Double] = []
+    private var rowIndex: [DiffRowID: Int] = [:]
+    private var lineRow: [DiffLineID: Int] = [:]
+    private var lineIndex = DiffLineIndex(ParsedDiff(""))
+    private var maxDigits = 3
+    private var widestCells = 0
+    private(set) var selection = DiffSelection()
+    private var selectedSet: Set<DiffLineID> = []
+    private var lastWidth: CGFloat = 0
+    private var lastVisibleFiles: Set<DiffFileKey> = []
+    private let passToken = DiffPassToken()
+    private(set) var passPending = false
+    private var pendingAnchor: DiffTopRowAnchor?
+    private var isRestoring = false
+
+    var rowCount: Int { items.count }
+
+    // MARK: Setup
+
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        hasVerticalScroller = true
+        hasHorizontalScroller = true
+        autohidesScrollers = true
+        drawsBackground = false
+        borderType = .noBorder
+        let column = NSTableColumn(identifier: NSUserInterfaceItemIdentifier("diff"))
+        column.resizingMask = []
+        column.minWidth = 10
+        column.width = 10
+        table.addTableColumn(column)
+        table.owner = self
+        table.headerView = nil
+        table.dataSource = self
+        table.delegate = self
+        table.selectionHighlightStyle = .none
+        table.allowsEmptySelection = true
+        table.allowsColumnSelection = false
+        table.usesAutomaticRowHeights = false
+        table.intercellSpacing = .zero
+        table.gridStyleMask = []
+        table.backgroundColor = .clear
+        table.style = .plain
+        table.focusRingType = .none
+        table.columnAutoresizingStyle = .noColumnAutoresizing
+        table.setAccessibilityLabel("Diff")
+        documentView = table
+        contentView.postsBoundsChangedNotifications = true
+        NotificationCenter.default.addObserver(self, selector: #selector(clipBoundsChanged), name: NSView.boundsDidChangeNotification,
+                                               object: contentView)
+        NotificationCenter.default.addObserver(self, selector: #selector(userScrolled), name: NSScrollView.didLiveScrollNotification,
+                                               object: self)
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
+
+    deinit { NotificationCenter.default.removeObserver(self) }
+
+    // MARK: Content
+
+    /// Shows `content`: new rows, a new mode, a new font or just a new palette. The row at the top stays
+    /// at the top, and the selection follows its lines into the new diff.
+    func apply(_ content: DiffTableContent) {
+        let previous = self.content
+        if pendingAnchor == nil { pendingAnchor = captureAnchor() }
+        if previous == nil || previous?.typography != content.typography {
+            fonts = DiffFonts(content.typography.codeFont)
+        }
+        self.content = content
+        metrics = DiffRowMetrics(fonts: fonts, typography: content.typography, wraps: content.wraps)
+        items = content.items
+        heights = DiffRowHeights(rows: items, mode: content.mode)
+        rowIndex = [:]
+        lineRow = [:]
+        rowIndex.reserveCapacity(items.count)
+        var digits = 3
+        for (index, item) in items.enumerated() {
+            rowIndex[item.id] = index
+            switch item.id.kind {
+            case .line(let id): lineRow[id] = index
+            case .pair(let old, let new):
+                if let old { lineRow[old] = index }
+                if let new { lineRow[new] = index }
+            default: break
+            }
+            switch item.row {
+            case .line(_, let value), .pair(_, _, let value): digits = max(digits, value)
+            default: break
+            }
+        }
+        maxDigits = digits
+        widestCells = content.wraps ? 0 : heights.widest()
+        lineIndex = DiffLineIndex(content.diff)
+        if let previous { selection = selection.remapped(from: previous.diff, to: content.diff) }
+        selectionBookkeeping()
+        let estimate = metrics?.lineHeight(rows: 1) ?? 17
+        heightList = items.map { item in
+            switch item.row {
+            case .file: metrics?.fileHeaderHeight ?? 30
+            case .hunk: metrics?.hunkHeaderHeight ?? 20
+            case .gap: metrics?.gapHeight ?? 22
+            case .line, .pair: estimate
+            }
+        }
+        table.reloadData()
+        applyColumnWidth()
+        relayoutHeights()
+        reportVisibleFiles()
+    }
+
+    // MARK: Width and heights
+
+    /// `tile` runs after the clip view has its new size, from `setFrameSize` and not from a layout pass.
+    override func tile() {
+        super.tile()
+        let width = contentView.bounds.width
+        if width != lastWidth {
+            lastWidth = width
+            if metrics != nil, !items.isEmpty {
+                applyColumnWidth()
+                relayoutHeights()
+            }
+        }
+        if !items.isEmpty { reportVisibleFiles() }
+    }
+
+    private func applyColumnWidth() {
+        guard let metrics, let column = table.tableColumns.first else { return }
+        let viewport = contentView.bounds.width
+        var width = viewport
+        if let content, !content.wraps, content.mode == .unified {
+            let text = metrics.unifiedTextX(digits: maxDigits) + Double(widestCells) * metrics.cellWidth + DiffRowMetrics.trailingPadding
+            width = max(viewport, CGFloat(text))
+        }
+        if column.width != width {
+            column.width = width
+            table.setFrameSize(NSSize(width: width, height: table.frame.height))
+        }
+    }
+
+    /// The width the rows are laid out in.
+    private var rowWidth: Double { Double(table.tableColumns.first?.width ?? lastWidth) }
+
+    /// Heights for the new width or rows: the rows near the viewport at once and the rest in a pass off
+    /// the main thread, which a newer call cancels. The anchor is the one captured before the first change
+    /// and is put back after each apply.
+    private func relayoutHeights() {
+        guard let metrics, !items.isEmpty else {
+            pendingAnchor = nil
+            return
+        }
+        if pendingAnchor == nil { pendingAnchor = captureAnchor() }
+        let generation = passToken.advance()
+        let width = rowWidth
+        let range = syncRange()
+        let fresh = heights.heights(of: range, metrics: metrics, width: width)
+        for (offset, value) in zip(range, fresh) { heightList[offset] = value }
+        notifyHeightsChanged()
+        restoreAnchor()
+        guard metrics.wraps else {
+            // Unwrapped rows are one line each: nothing is left to compute.
+            finishAnchor()
+            return
+        }
+        passPending = true
+        let model = heights
+        let token = passToken
+        let weakSelf = WeakTable(self)
+        passExecutor { @Sendable in
+            var local = model
+            guard let result = local.heights(metrics: metrics, width: width, isCancelled: { token.current != generation }) else { return }
+            let finished = local
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated { weakSelf.table?.finishPass(generation, heights: result, model: finished) }
+            }
+        }
+    }
+
+    private func finishPass(_ generation: Int, heights result: [Double], model: DiffRowHeights) {
+        guard generation == passToken.current, result.count == items.count else { return }
+        heights = model
+        heightList = result
+        passPending = false
+        notifyHeightsChanged()
+        restoreAnchor()
+        finishAnchor()
+    }
+
+    /// The rows in the viewport and a viewport's worth above and below.
+    private func syncRange() -> Range<Int> {
+        let count = items.count
+        let visible = table.rows(in: contentView.bounds)
+        guard visible.length > 0 else { return 0..<min(count, 120) }
+        let margin = visible.length
+        return max(0, visible.location - margin)..<min(count, visible.location + visible.length + margin)
+    }
+
+    private func notifyHeightsChanged() {
+        NSAnimationContext.beginGrouping()
+        NSAnimationContext.current.duration = 0
+        NSAnimationContext.current.allowsImplicitAnimation = false
+        table.noteHeightOfRows(withIndexesChanged: IndexSet(integersIn: 0..<items.count))
+        NSAnimationContext.endGrouping()
+    }
+
+    /// The anchor is released once no pass is pending and no live resize is going on.
+    private func finishAnchor() {
+        if !passPending, !inLiveResize { pendingAnchor = nil }
+    }
+
+    override func viewWillStartLiveResize() {
+        super.viewWillStartLiveResize()
+        pendingAnchor = captureAnchor()
+    }
+
+    override func viewDidEndLiveResize() {
+        super.viewDidEndLiveResize()
+        finishAnchor()
+    }
+
+    // MARK: Anchor
+
+    func captureAnchor() -> DiffTopRowAnchor? {
+        guard !items.isEmpty else { return nil }
+        let top = contentView.bounds.minY
+        var row = table.row(at: CGPoint(x: 1, y: top))
+        if row < 0 { row = top <= 0 ? 0 : items.count - 1 }
+        row = min(max(row, 0), items.count - 1)
+        return DiffTopRowAnchor(id: items[row].id, offset: top - table.rect(ofRow: row).minY, index: row)
+    }
+
+    func restore(_ anchor: DiffTopRowAnchor) {
+        guard !items.isEmpty else { return }
+        let row = rowIndex[anchor.id] ?? min(anchor.index, items.count - 1)
+        let offset = rowIndex[anchor.id] == nil ? 0 : anchor.offset
+        scrollToY(table.rect(ofRow: row).minY + offset)
+    }
+
+    private func restoreAnchor() {
+        if let pendingAnchor { restore(pendingAnchor) }
+    }
+
+    private func scrollToY(_ y: CGFloat) {
+        let maximum = max(0, table.frame.height - contentView.bounds.height)
+        let target = min(max(y, 0), maximum)
+        guard abs(target - contentView.bounds.minY) > 0.01 else { return }
+        isRestoring = true
+        contentView.scroll(to: NSPoint(x: contentView.bounds.minX, y: target))
+        reflectScrolledClipView(contentView)
+        isRestoring = false
+    }
+
+    /// The user scrolled: if a pass is pending, later applies keep this place, not the one before.
+    @objc private func userScrolled(_ notification: Notification) { userDidScroll() }
+
+    func userDidScroll() {
+        if passPending || inLiveResize { pendingAnchor = captureAnchor() }
+    }
+
+    @objc private func clipBoundsChanged(_ notification: Notification) {
+        guard !isRestoring else { return }
+        reportVisibleFiles()
+    }
+
+    private func reportVisibleFiles() {
+        let visible = table.rows(in: contentView.bounds)
+        guard visible.length > 0 else { return }
+        var keys: Set<DiffFileKey> = []
+        for row in visible.location..<min(items.count, visible.location + visible.length) { keys.insert(items[row].id.file) }
+        guard keys != lastVisibleFiles else { return }
+        lastVisibleFiles = keys
+        onVisibleFiles(keys)
+    }
+
+    // MARK: Scrolling
+
+    func scroll(to id: DiffRowID, align: DiffScrollAlignment) {
+        guard let row = rowIndex[id] else { return }
+        let rect = table.rect(ofRow: row)
+        let visible = contentView.bounds
+        switch align {
+        case .top: scrollToY(rect.minY)
+        case .center: scrollToY(rect.midY - visible.height / 2)
+        case .nearest:
+            if rect.minY < visible.minY { scrollToY(rect.minY) } else if rect.maxY > visible.maxY { scrollToY(rect.maxY - visible.height) }
+        }
+        userDidScroll()
+    }
+
+    func jump(toKind kind: DiffRowID.Kind, forward: Bool) {
+        guard !items.isEmpty else { return }
+        let top = captureAnchor()?.index ?? 0
+        let candidates = items.indices.filter { items[$0].id.kind == kind }
+        let target = forward ? candidates.first { $0 > top } : candidates.last { $0 < top }
+        if let target { scroll(to: items[target].id, align: .top) }
+    }
+
+    func rowFrame(of id: DiffRowID) -> CGRect? {
+        rowIndex[id].map { table.rect(ofRow: $0) }
+    }
+
+    // MARK: Selection
+
+    private func selectionBookkeeping() {
+        selectedSet = Set(selection.selectedLines(in: lineIndex))
+    }
+
+    private func selectionChanged() {
+        selectionBookkeeping()
+        let visible = table.rows(in: contentView.bounds)
+        if visible.length > 0 {
+            for row in visible.location..<min(items.count, visible.location + visible.length) { refreshSelection(ofRow: row) }
+        }
+        NSAccessibility.post(element: table, notification: .selectedRowsChanged)
+        onSelectionChange(selection)
+    }
+
+    private func refreshSelection(ofRow row: Int) {
+        let state = rowSelection(items[row])
+        if let rowView = table.rowView(atRow: row, makeIfNecessary: false) as? DiffTableRowView {
+            rowView.isLineSelected = state.old || state.new
+        }
+        if let line = table.view(atColumn: 0, row: row, makeIfNecessary: false) as? DiffLineView { line.selected = state }
+    }
+
+    private func rowSelection(_ item: DiffRowItem) -> DiffRowSelection {
+        guard !selectedSet.isEmpty else { return DiffRowSelection() }
+        switch item.id.kind {
+        case .line(let id):
+            let value = selectedSet.contains(id)
+            return DiffRowSelection(old: value, new: value)
+        case .pair(let old, let new):
+            return DiffRowSelection(old: old.map(selectedSet.contains) ?? false, new: new.map(selectedSet.contains) ?? false)
+        default:
+            return DiffRowSelection()
+        }
+    }
+
+    func clearSelection() {
+        guard !selection.isEmpty else { return }
+        selection.clear()
+        selectionChanged()
+    }
+
+    func select(_ id: DiffLineID) {
+        selection.click(id)
+        selectionChanged()
+    }
+
+    @discardableResult
+    func move(by offset: Int, extending: Bool) -> Bool {
+        let moved = selection.move(by: offset, extending: extending, in: lineIndex)
+        guard moved else { return false }
+        selectionChanged()
+        if let head = selection.head, let row = lineRow[head] { table.scrollRowToVisible(row) }
+        return true
+    }
+
+    /// Every line of the file the head is in, or of the first file.
+    func selectAllInFile() {
+        let file = selection.head?.file ?? lineIndex.entries.first?.file
+        let lines = lineIndex.entries.filter { $0.file == file }
+        guard let first = lines.first, let last = lines.last else { return }
+        selection.click(first.id)
+        selection.extend(to: last.id)
+        selectionChanged()
+    }
+
+    // MARK: Mouse and keys (called by DiffNSTable)
+
+    fileprivate func lineID(at point: CGPoint) -> (row: Int, line: DiffLineID?)? {
+        let row = table.row(at: point)
+        guard row >= 0, row < items.count else { return nil }
+        var side = DiffAnchor.Side.new
+        if case .pair = items[row].id.kind, let line = table.view(atColumn: 0, row: row, makeIfNecessary: false) as? DiffLineView {
+            side = line.side(atX: point.x)
+        }
+        return (row, DiffSelection.line(in: items[row], side: side))
+    }
+
+    fileprivate func mouseDown(at point: CGPoint, extending: Bool) {
+        guard let hit = lineID(at: point), let line = hit.line else {
+            clearSelection()
+            return
+        }
+        if extending, !selection.isEmpty, selection.extend(to: line) {
+            selectionChanged()
+        } else {
+            selection.click(line)
+            selectionChanged()
+        }
+    }
+
+    fileprivate func mouseDragged(to point: CGPoint) {
+        guard let hit = lineID(at: point), let line = hit.line, selection.extend(to: line) else { return }
+        selectionChanged()
+    }
+
+    /// Returns whether the key was handled; unhandled keys go on to the responder chain.
+    fileprivate func handleKey(_ event: NSEvent) -> Bool {
+        let flags = event.modifierFlags.intersection([.command, .option, .control, .shift])
+        switch event.keyCode {
+        case 125, 126:
+            guard flags.subtracting(.shift).isEmpty else { return false }
+            move(by: event.keyCode == 125 ? 1 : -1, extending: flags.contains(.shift))
+            return true
+        case 53:
+            guard flags.isEmpty, !selection.isEmpty else { return false }
+            clearSelection()
+            return true
+        default:
+            if flags == .command, event.charactersIgnoringModifiers == "a" {
+                selectAllInFile()
+                return true
+            }
+            return false
+        }
+    }
+
+    // MARK: Copy and menu
+
+    func availability(of kind: DiffCopyKind) -> DiffCopyAvailability {
+        guard let diff = content?.diff else { return .unavailable(reason: DiffCopy.nothingSelectedReason) }
+        return DiffCopy.availability(kind, selection: selection.selectedLines(in: lineIndex), in: diff)
+    }
+
+    func performCopy(_ kind: DiffCopyKind) {
+        guard let diff = content?.diff,
+              let text = DiffCopy.text(kind, selection: selection.selectedLines(in: lineIndex), in: diff) else { return }
+        effects.copyToPasteboard(text)
+    }
+
+    @objc func copy(_ sender: Any?) { performCopy(.lines) }
+    @objc private func copyLines(_ sender: Any?) { performCopy(.lines) }
+    @objc private func copyOldSide(_ sender: Any?) { performCopy(.oldSide) }
+    @objc private func copyNewSide(_ sender: Any?) { performCopy(.newSide) }
+    @objc private func copyPatch(_ sender: Any?) { performCopy(.patch) }
+
+    func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
+        switch menuItem.action {
+        case #selector(copyLines(_:)), #selector(copy(_:)): availability(of: .lines).isAvailable
+        case #selector(copyOldSide(_:)): availability(of: .oldSide).isAvailable
+        case #selector(copyNewSide(_:)): availability(of: .newSide).isAvailable
+        case #selector(copyPatch(_:)): availability(of: .patch).isAvailable
+        default: true
+        }
+    }
+
+    /// A right-click on a line outside the selection selects that line first.
+    fileprivate func menu(at point: CGPoint) -> NSMenu? {
+        guard let hit = lineID(at: point), let line = hit.line else { return nil }
+        if !selectedSet.contains(line) {
+            selection.click(line)
+            selectionChanged()
+        }
+        let lines = selection.selectedLines(in: lineIndex)
+        let menu = NSMenu()
+        menu.autoenablesItems = false
+        let patchTitle = content.map { DiffCopy.patchTitle(selection: lines, in: $0.diff) } ?? DiffCopyKind.patch.title
+        for (title, kind, action) in [("Copy Lines", DiffCopyKind.lines, #selector(copyLines(_:))),
+                                      ("Copy Old Side", .oldSide, #selector(copyOldSide(_:))),
+                                      ("Copy New Side", .newSide, #selector(copyNewSide(_:))),
+                                      (patchTitle, .patch, #selector(copyPatch(_:)))] {
+            let item = NSMenuItem(title: title, action: action, keyEquivalent: "")
+            item.target = self
+            switch availability(of: kind) {
+            case .available: item.isEnabled = true
+            case .unavailable(let reason):
+                item.isEnabled = false
+                item.toolTip = reason
+            }
+            menu.addItem(item)
+        }
+        return menu
+    }
+
+    // MARK: Accessibility
+
+    fileprivate func selectedRowViews() -> [NSAccessibilityRow] {
+        var result: [NSAccessibilityRow] = []
+        for row in items.indices {
+            let state = rowSelection(items[row])
+            guard state.old || state.new, let view = table.rowView(atRow: row, makeIfNecessary: true) as? DiffTableRowView else { continue }
+            result.append(view)
+        }
+        return result
+    }
+
+    /// Assistive technology selects rows: the first and last given become the anchor and the head.
+    fileprivate func selectRows(_ rows: [NSAccessibilityRow]) {
+        let indexes = rows.compactMap { ($0 as? DiffTableRowView)?.rowIdentity }.compactMap { rowIndex[$0] }.sorted()
+        guard let first = indexes.first, let last = indexes.last else {
+            clearSelection()
+            return
+        }
+        func line(_ row: Int, side: DiffAnchor.Side) -> DiffLineID? { DiffSelection.line(in: items[row], side: side) }
+        guard let start = line(first, side: .old) ?? line(first, side: .new),
+              let end = line(last, side: .new) ?? line(last, side: .old) else { return }
+        selection.click(start)
+        selection.extend(to: end)
+        selectionChanged()
+    }
+
+    // MARK: Data source and delegate
+
+    func numberOfRows(in tableView: NSTableView) -> Int { items.count }
+
+    func tableView(_ tableView: NSTableView, heightOfRow row: Int) -> CGFloat {
+        row < heightList.count ? CGFloat(heightList[row]) : 20
+    }
+
+    func tableView(_ tableView: NSTableView, rowViewForRow row: Int) -> NSTableRowView? {
+        let identifier = NSUserInterfaceItemIdentifier("row")
+        let rowView = (tableView.makeView(withIdentifier: identifier, owner: nil) as? DiffTableRowView) ?? {
+            let view = DiffTableRowView()
+            view.identifier = identifier
+            return view
+        }()
+        let item = items[row]
+        rowView.rowIdentity = item.id
+        if let diff = content?.diff { rowView.rowLabel = DiffRowLabels.label(for: item, in: diff) }
+        let state = rowSelection(item)
+        rowView.isLineSelected = state.old || state.new
+        return rowView
+    }
+
+    func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
+        guard let content, let metrics, row < items.count else { return nil }
+        let item = items[row]
+        let palette = content.palette
+        func reuse<V: NSView>(_ name: String, make: () -> V) -> V {
+            let identifier = NSUserInterfaceItemIdentifier(name)
+            if let view = tableView.makeView(withIdentifier: identifier, owner: nil) as? V { return view }
+            let view = make()
+            view.identifier = identifier
+            return view
+        }
+        switch item.row {
+        case .file(let file):
+            let view = reuse("file") { DiffFileHeaderView(frame: .zero) }
+            let key = file.key
+            view.onToggle = { [weak self] in self?.onToggleFile(key) }
+            view.configure(file: file, path: content.pathOverride ?? file.path, showsStatus: content.showsFileStatus,
+                           collapsed: content.collapsedFiles.contains(key), typography: content.typography, palette: palette)
+            return view
+        case .hunk(let title):
+            let view = reuse("hunk") { DiffHunkHeaderView(frame: .zero) }
+            view.configure(title: title, font: fonts.regular, palette: palette)
+            return view
+        case .gap(let gap, let count):
+            let view = reuse("gap") { DiffGapView(frame: .zero) }
+            view.onReveal = { [weak self] in self?.onReveal(gap) }
+            view.configure(count: count, typography: content.typography, palette: palette)
+            return view
+        case .line, .pair:
+            let view = reuse("line") { DiffLineView(frame: .zero) }
+            view.configure(item: item, metrics: metrics, fonts: fonts, palette: palette, wraps: content.wraps,
+                           selected: rowSelection(item))
+            return view
+        }
+    }
+
+    // MARK: Testing
+
+    /// Runs until no pass is pending, for tests that use the default executor.
+    func waitForPass(timeout: TimeInterval = 5) {
+        let deadline = Date().addingTimeInterval(timeout)
+        while passPending, Date() < deadline { RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.01)) }
+    }
+}
+
+// MARK: - NSTableView subclass
+
+/// The table without its own selection: clicks, drags and keys go to the owner, which keeps a line
+/// selection, and a right-click gets the copy menu.
+final class DiffNSTable: NSTableView {
+    fileprivate weak var owner: DiffTableView?
+
+    override var acceptsFirstResponder: Bool { true }
+    override var isFlipped: Bool { true }
+
+    override func mouseDown(with event: NSEvent) {
+        window?.makeFirstResponder(self)
+        // Double and triple clicks and ⌘-click act as a plain click.
+        owner?.mouseDown(at: convert(event.locationInWindow, from: nil), extending: event.modifierFlags.contains(.shift))
+    }
+
+    override func mouseDragged(with event: NSEvent) {
+        autoscroll(with: event)
+        owner?.mouseDragged(to: convert(event.locationInWindow, from: nil))
+    }
+
+    override func keyDown(with event: NSEvent) {
+        if owner?.handleKey(event) == true { return }
+        super.keyDown(with: event)
+    }
+
+    override func menu(for event: NSEvent) -> NSMenu? {
+        owner?.menu(at: convert(event.locationInWindow, from: nil))
+    }
+
+    @objc func copy(_ sender: Any?) { owner?.performCopy(.lines) }
+
+    // The selected rows follow the line selection and can be set by assistive technology. These two
+    // overrides are the part to check first if the accessibility types differ on a newer SDK.
+    override func accessibilitySelectedRows() -> [NSAccessibilityRow]? { owner?.selectedRowViews() ?? [] }
+
+    override func setAccessibilitySelectedRows(_ selectedRows: [NSAccessibilityRow]?) {
+        owner?.selectRows(selectedRows ?? [])
+    }
+}

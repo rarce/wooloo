@@ -144,4 +144,17 @@ final class DiffRowsTests: XCTestCase {
                            "Collapsing one file does not change the other's row identities")
         }
     }
+
+    func testSidesLoadOnceForVisibleExpandedFilesOnly() {
+        let two = ParsedDiff(patch + "diff --git a/b.txt b/b.txt\n--- a/b.txt\n+++ b/b.txt\n@@ -1 +1 @@\n-a\n+b\n")
+        let (first, second) = (two.files[0].key, two.files[1].key)
+        var sections = DiffFileSections()
+        XCTAssertEqual(sections.needing(visible: [first, second], collapsed: [second]), [first], "A collapsed file loads nothing")
+        XCTAssertEqual(sections.needing(visible: [first], collapsed: []), [], "A file already loading is not asked twice")
+        XCTAssertEqual(sections.needing(visible: [second], collapsed: []), [second], "Expanding it later asks for it")
+        sections.finish(second)
+        XCTAssertEqual(sections.needing(visible: [first, second], collapsed: []), [])
+        sections.reset()
+        XCTAssertEqual(sections.needing(visible: [first], collapsed: []), [first])
+    }
 }
