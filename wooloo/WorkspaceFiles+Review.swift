@@ -201,11 +201,26 @@ extension WorkspaceFiles {
         return GitSection([], limit: 4_000_000, script: script, usesGit: true)
     }
 
+    /// A shell function `wthash PATH`: the hash a work-tree path has as raw content, one convention for every
+    /// place that hashes one (the review's viewed keys, the actions' plan read, the hash a discard prints, the
+    /// guards of undo and redo). A regular file is hashed as its bytes with no filters; a **symlink as its link
+    /// text** (`hash-object -- <path>` would follow the link), including readlink's trailing newline, which is
+    /// stable and not the blob git stores for it: only equality with an earlier hash matters; an absent path
+    /// is `-`. `hashSection` hashes many regular files with one `hash-object --stdin-paths` process, which gives
+    /// the same hash as this function for each of them.
+    static let workTreeHashFunction = #"""
+        wthash() {
+            if [ -L "$1" ]; then readlink "$1" | git hash-object --stdin
+            elif [ -f "$1" ]; then git hash-object --no-filters -- "$1"
+            else echo -; fi
+        }
+        """#
+
     /// `hash<TAB>path` for each path: the hash of the file's bytes with no filter run (one `--stdin-paths`
     /// process), the hash of the link text for a symlink, `-` for a missing path. A path with a newline gets no
     /// line. `--stdin-paths` stops at the first path that does not exist, which is why only regular files reach it.
     static func hashSection(_ paths: [String]) -> GitSection {
-        let script = "set -- " + paths.map(quote).joined(separator: " ") + "\n" + #"""
+        let script = "set -- " + paths.map(quote).joined(separator: " ") + "\n" + workTreeHashFunction + "\n" + #"""
             tmp=$(mktemp -d "${TMPDIR:-/tmp}/wooloo-review.XXXXXX") || exit 1
             trap 'rm -rf "$tmp"' EXIT
             : > "$tmp/list"
@@ -213,9 +228,7 @@ extension WorkspaceFiles {
                 case $p in *'
             '*) continue ;; esac
                 if [ -L "$p" ]; then
-                    # The key of a symlink is the hash of readlink's output, trailing newline included: stable,
-                    # and not the blob git stores for it. Only equality with an earlier key matters.
-                    h=$(readlink "$p" | git hash-object --stdin) && printf '%s\t%s\n' "$h" "$p"
+                    h=$(wthash "$p") && printf '%s\t%s\n' "$h" "$p"
                 elif [ -f "$p" ]; then
                     printf '%s\n' "$p" >> "$tmp/list"
                 else

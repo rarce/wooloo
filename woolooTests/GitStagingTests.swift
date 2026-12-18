@@ -615,6 +615,17 @@ final class GitStagingTests: XCTestCase {
 
     // MARK: Discard in detail
 
+    /// The hash a discard prints is the one of the file it wrote, so an undo is guarded by it and not by a later read.
+    func testDiscardPrintsTheRawHashOfTheFileItWrote() throws {
+        let location = try editedRepository(eol: "\r\n")
+        try sandbox.sh("git config core.autocrlf true", in: "repo")
+        let base = try WorkspaceFiles.stagingBase(for: "a.txt", at: location)
+        let result = try WorkspaceFiles.discard(pick(try patch(), ["-two", "+TWO"]), base: base, at: location)
+        let expected = try git("hash-object --no-filters -- a.txt").trimmingCharacters(in: .whitespacesAndNewlines)
+        XCTAssertEqual(result.writtenHash, expected, "with autocrlf the work tree form differs from the blob, and the hash is of the form written")
+        XCTAssertNotEqual(result.writtenHash, result.newBlob)
+    }
+
     func testDiscardRestoresADeletedFileAndItsFolderWithTheIndexMode() throws {
         let location = try sandbox.repository("repo", files: ["a.txt": "x\n", "d/e/run.sh": text(lines)])
         try sandbox.sh("chmod 755 d/e/run.sh && git add d/e/run.sh && git commit -q -m exec", in: "repo")
