@@ -40,5 +40,5 @@
 
 ## 5. Docs and archive
 
-- [x] 5.1 `docs/perf/README.md`: the unwrapped Split's extent and the effective-mode switch are rebuilds of the rows, and the diff benchmark's 10 000-row Split case covers them (measure and note, no new budget unless it regresses).
+- [x] 5.1 `docs/perf/README.md`: the unwrapped Split's benchmark cases and their budgets are described; the numbers are pending the Mac run (4.5).
 - [x] 5.2 Archive this change and merge the delta into `openspec/specs/diff-reading/spec.md`.
