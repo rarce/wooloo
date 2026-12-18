@@ -65,7 +65,7 @@ So the order for ⌘⌫ with the table focused is: table not offered the menu's 
 
 ### 3. Movement and the target of an action
 
-`jump(toKind:)` only scrolls. Keyboard actions need a target, so movement becomes selection: Next Change selects the changed lines of the next hunk (any hunk after the selection's head, or after the top row when nothing is selected, crossing into the next file) and scrolls its header to the top; Previous Change the same backwards; Next/Previous File select the file's first changed line. A selection of all changed lines of one hunk is, for the core, the hunk (same patch), so Stage on it is the hunk button's stage (`ReviewActionsKey` ids are by patch). A selection made by hand with ⇧↓ is a line action.
+`jump(toKind:)` only scrolls. Keyboard actions need a target, so movement becomes selection: Next Change selects the changed lines of the next hunk (any hunk after the selection's head, or after the top row when nothing is selected, crossing into the next file) and scrolls its header to the top; Previous Change the same backwards; Next File selects the next file's first changed line; Previous File, from inside a file at a change that is not its first, selects that file's own first change, and from its first change the previous file's. A selection of all changed lines of one hunk is, for the core, the hunk (same patch), so Stage on it is the hunk button's stage (`ReviewActionsKey` ids are by patch). A selection made by hand with ⇧↓ is a line action.
 
 The document diff view (`WorkspaceDiffView` over the same `DiffTableHost`) keeps the same selection movement: ↑↓, ⇧↑↓, ⌘A and now ⌥↑⌥↓ are keys of the table, so they work there too; the keyed menu commands exist only for the review.
 

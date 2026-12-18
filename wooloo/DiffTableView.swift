@@ -609,7 +609,7 @@ final class DiffTableView: NSScrollView, NSTableViewDataSource, NSTableViewDeleg
     func selectFile(forward: Bool) -> Bool {
         guard let diff = content?.diff else { return false }
         let origin = selection.head?.file ?? originHunk(forward: forward)?.file
-        guard let target = DiffNavigation.file(from: origin, forward: forward, in: diff) else { return false }
+        guard let target = DiffNavigation.file(from: origin, forward: forward, in: diff, selected: selection.head?.hunk) else { return false }
         return select(hunk: target, byPerson: true)
     }
 

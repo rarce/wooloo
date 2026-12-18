@@ -99,7 +99,12 @@ final class ReviewKeyboardTests: XCTestCase {
         XCTAssertTrue(controller.selectChange(forward: false))
         XCTAssertEqual(controller.selectedHunk, diff.files[0].hunks[1].id)
         XCTAssertTrue(controller.selectFile(forward: false))
-        XCTAssertEqual(controller.selectedHunk, diff.files[0].hunks[0].id, "the first change of the previous file")
+        XCTAssertEqual(controller.selectedHunk, diff.files[0].hunks[0].id, "inside a file it goes to the file's own first change first")
+        XCTAssertFalse(controller.selectFile(forward: false), "and there is no file before the first")
+        XCTAssertTrue(controller.selectChange(forward: true))
+        XCTAssertTrue(controller.selectChange(forward: true))
+        XCTAssertTrue(controller.selectFile(forward: false), "from the second file's first change: the previous file's first")
+        XCTAssertEqual(controller.selectedHunk, diff.files[0].hunks[0].id)
     }
 
     /// The review's own selection of the next change (after "and Go to Next") is not the person moving on.
@@ -250,16 +255,24 @@ final class ReviewNextFlowTests: XCTestCase {
 
     func testSelectingAllTheChangedLinesOfAHunkStagesTheSamePatchAsTheHunk() async throws {
         let session = try await session()
-        let hunk = try XCTUnwrap(session.diff.files.first { $0.path == "a.txt" }?.hunks.first)
+        func hunkOfA() throws -> DiffHunk { try XCTUnwrap(session.diff.files.first { $0.path == "a.txt" }?.hunks.first) }
+        let hunk = try hunkOfA()
         session.perform(.stage, on: .hunk(hunk.id))
         await waitUntil("the hunk is staged") { !session.isActing && ((try? self.staged()) ?? []) == ["a.txt"] }
         let byHunk = try sandbox.sh("git diff --cached", in: "repo")
         session.undoManager.undo()
         await waitUntil("undone") { !session.isActing && ((try? self.staged()) ?? ["x"]).isEmpty }
-        let changed = hunk.lines.indices.filter { hunk.lines[$0].kind != .context }.map { DiffLineID.hunkLine(hunk.id, ordinal: $0) }
+        // The undo is in the index at once, but the session shows it once the read after it has landed: act on the
+        // hunk that is shown again, and only when nothing is stale.
+        await waitUntil("a.txt is back in the unstaged list") {
+            !session.isActing && !session.isStale("a.txt") && (session.diff.files.first { $0.path == "a.txt" }?.hunks.isEmpty == false)
+        }
+        let again = try hunkOfA()
+        let changed = again.lines.indices.filter { again.lines[$0].kind != .context }.map { DiffLineID.hunkLine(again.id, ordinal: $0) }
         XCTAssertEqual(changed.count, 2)
         session.perform(.stage, on: .lines(changed))
         await waitUntil("the lines are staged") { !session.isActing && ((try? self.staged()) ?? []) == ["a.txt"] }
+        XCTAssertNil(session.actionMessage, "nothing refused the lines")
         XCTAssertEqual(try sandbox.sh("git diff --cached", in: "repo"), byHunk, "the same patch, not a line-by-line one")
         session.close()
     }

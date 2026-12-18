@@ -49,6 +49,18 @@ final class DiffNavigationTests: XCTestCase {
         XCTAssertNil(DiffNavigation.file(from: d.files[0].key, forward: false, in: d))
     }
 
+    func testPreviousFileFromInsideAFileGoesToItsFirstChangeBeforeThePreviousFile() {
+        let d = diff
+        XCTAssertEqual(DiffNavigation.file(from: d.files[0].key, forward: false, in: d, selected: hunk(0, 1)), hunk(0, 0),
+                       "the start of this file")
+        XCTAssertNil(DiffNavigation.file(from: d.files[0].key, forward: false, in: d, selected: hunk(0, 0)),
+                     "at the first change of the first file there is no previous one")
+        XCTAssertEqual(DiffNavigation.file(from: d.files[1].key, forward: false, in: d, selected: hunk(1, 0)), hunk(0, 0),
+                       "at a file's first change it goes to the previous file")
+        XCTAssertEqual(DiffNavigation.file(from: d.files[0].key, forward: true, in: d, selected: hunk(0, 1)), hunk(1, 0),
+                       "forwards is unchanged")
+    }
+
     func testAHunkSelectionRunsFromItsFirstToItsLastChangedLine() throws {
         let d = diff
         let selection = try XCTUnwrap(DiffNavigation.selection(of: hunk(0, 1), in: d))

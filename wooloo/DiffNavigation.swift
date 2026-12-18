@@ -26,10 +26,15 @@ enum DiffNavigation {
     }
 
     /// The first changed line of the file after or before `origin`'s, or nil at an end or for a file with none.
-    static func file(from origin: DiffFileKey?, forward: Bool, in diff: ParsedDiff) -> DiffHunkID? {
+    /// Going back from inside a file, at a change that is not its first, goes to that file's first change before it
+    /// goes to the previous file (`selected` is the hunk the selection is in), as editors do for the start of a file.
+    static func file(from origin: DiffFileKey?, forward: Bool, in diff: ParsedDiff, selected: DiffHunkID? = nil) -> DiffHunkID? {
         let files = diff.files.filter { file in file.hunks.contains { changedRange(of: $0) != nil } }
         guard let origin, let position = files.firstIndex(where: { $0.key == origin }) else {
             return (forward ? files.first : files.last).flatMap(firstChange)
+        }
+        if !forward, let selected, selected.file == origin, let first = firstChange(of: files[position]), first != selected {
+            return first
         }
         let target = forward ? position + 1 : position - 1
         return files.indices.contains(target) ? firstChange(of: files[target]) : nil
