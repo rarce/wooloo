@@ -23,6 +23,9 @@ Wooloo SHALL show a diff whose display mode is Split as Unified while the width 
 #### Scenario: A width not known yet
 - **WHEN** the table has not been laid out
 - **THEN** the display mode is the stored one.
+#### Scenario: A scroller appearing
+- **WHEN** a mode change makes the content tall enough to need a vertical scroller, or short enough not to
+- **THEN** the width that decides the mode is unchanged, so the mode does not change back by itself.
 #### Scenario: Unified is never changed
 - **WHEN** the display mode is Unified
 - **THEN** it stays Unified at every width.
@@ -53,6 +56,12 @@ Wooloo SHALL show, for a single-file diff of a binary file, a Git LFS pointer, a
 #### Scenario: A submodule bump
 - **WHEN** a commit changes a submodule's commit
 - **THEN** the file's header says "Submodule changed" with the abbreviated old and new commits, and no `Subproject commit` lines.
+#### Scenario: A diff over the limit
+- **WHEN** a file tab or a commit's diff of a file is larger than the read limit
+- **THEN** it shows "Too large to show (N MB)" for that file and no error banner, and the review shows the same text for the file.
+#### Scenario: Another failure is still an error
+- **WHEN** reading a diff fails for any other reason, including a message that contains the words "too large"
+- **THEN** it is shown as an error, not as a placeholder.
 #### Scenario: A text file is unchanged by this
 - **WHEN** a file has text hunks
 - **THEN** no placeholder is shown.
