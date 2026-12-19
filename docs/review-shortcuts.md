@@ -6,6 +6,7 @@ fails when they drift apart.
 
 | Key | Command |
 | --- | --- |
+| ⇧⌘R | Open Review Changes (the focused pane's worktree; works wherever the keyboard is, not only in the review) |
 | ⌃⌘↓ / ⌃⌘↑ | Next / Previous Change (selects the changed lines of the hunk, across files) |
 | ⌃⌘⇧↓ / ⌃⌘⇧↑ | Next / Previous File (Previous File inside a file goes to that file's first change first) |
 | ⌘Y | Stage the selection and go to the next change |

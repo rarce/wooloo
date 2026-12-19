@@ -34,6 +34,22 @@ final class TerminalShortcutRoutingTests: XCTestCase {
         XCTAssertEqual(fired, ["zoom"])
     }
 
+    /// ⇧⌘R opens the review (#415): a terminal that has the keyboard leaves it to the menu unless Herdr binds it.
+    func testOpenReviewChangesReachesTheMenuUnlessHerdrBindsItsKey() {
+        var fired: [String] = []
+        let unbound = terminal("cmd+shift+x", fired: { fired.append($0) })
+        let window = window(with: [unbound])
+        XCTAssertTrue(window.makeFirstResponder(unbound))
+        _ = unbound.performKeyEquivalent(with: key("r", [.command, .shift], window: window))
+        XCTAssertEqual(fired, [], "no Herdr binding: the terminal does not take it, so the menu does")
+
+        let bound = terminal("cmd+shift+r", fired: { fired.append($0) })
+        let other = self.window(with: [bound])
+        XCTAssertTrue(other.makeFirstResponder(bound))
+        XCTAssertTrue(bound.performKeyEquivalent(with: key("r", [.command, .shift], window: other)))
+        XCTAssertEqual(fired, ["zoom"], "the person's own binding wins in the terminal")
+    }
+
     func testCopyAndSelectAllStillReachSuper() {
         var fired: [String] = []
         let view = terminal("cmd+shift+x", fired: { fired.append($0) })

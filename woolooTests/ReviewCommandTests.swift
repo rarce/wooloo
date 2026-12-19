@@ -21,6 +21,7 @@ extension ReviewCommandTests {
     /// The table of design 1 of #394, key by key: a change of a key is a change of that document.
     func testTheShortcutTableIsTheOneInTheDesign() {
         let table: [ReviewCommand: ReviewKey] = [
+            .openReviewChanges: ReviewKey(.character("r"), [.command, .shift]),
             .nextChange: ReviewKey(.down, [.control, .command]),
             .previousChange: ReviewKey(.up, [.control, .command]),
             .nextFile: ReviewKey(.down, [.control, .command, .shift]),
@@ -51,7 +52,11 @@ extension ReviewCommandTests {
     }
 
     func testOnlyFindDoesNotNeedTheTablesKeyboard() {
-        XCTAssertEqual(ReviewCommand.allCases.filter { $0.shortcut != nil && !$0.needsTableKeyboard }, [.find])
+        // Among the commands of a review view; Open Review Changes has a key too and needs no view at all (#415).
+        XCTAssertEqual(ReviewCommand.allCases.filter { $0.requirement == .reviewView && $0.shortcut != nil && !$0.needsTableKeyboard }, [.find])
+        XCTAssertNotNil(ReviewCommand.openReviewChanges.shortcut)
+        XCTAssertFalse(ReviewCommand.openReviewChanges.needsTableKeyboard)
+        XCTAssertFalse(ReviewCommand.reviewWorktree.needsTableKeyboard)
         XCTAssertFalse(ReviewCommand.scopeStaged.needsTableKeyboard)
     }
 
