@@ -241,4 +241,24 @@ final class DiffRowHeightsTests: XCTestCase {
         XCTAssertEqual(partial.heights(of: 10..<20, metrics: metrics, width: 200), Array(all[10..<20]))
         XCTAssertEqual(partial.heights(metrics: metrics, width: 200), all)
     }
+
+    /// #397: the row count of a line that is not all printable ASCII is counted without building its cells; it
+    /// must match the count over `cells(of:)` for every kind of character.
+    func testRowCountWithoutCellsMatchesTheCellRule() {
+        var seed: UInt64 = 11
+        func next(_ bound: Int) -> Int {
+            seed = seed &* 6_364_136_223_846_793_005 &+ 1_442_695_040_888_963_407
+            return Int((seed >> 33) % UInt64(bound))
+        }
+        let pieces = ["a", "Z", " ", "\t", "日本", "e\u{301}", "👩‍👩‍👧", "🇨🇱", "\u{7}", "\u{7F}", "\u{85}", "\u{2028}",
+                      "\u{FE0F}", "☃\u{FE0F}", "\u{E0041}", "\r\n", "\r", "\u{200B}", "x\u{20E3}", "\u{AD}"]
+        for _ in 0..<3_000 {
+            let text = (0..<(1 + next(30))).map { _ in pieces[next(pieces.count)] }.joined()
+            let marker = next(4) == 0
+            let columns = 1 + next(12)
+            XCTAssertEqual(DiffCellRule.rowCount(of: text, marker: marker, columns: columns),
+                           DiffCellRule.rowCount(cells: DiffCellRule.cells(of: text, marker: marker), columns: columns),
+                           "\(text.debugDescription) in \(columns) columns")
+        }
+    }
 }

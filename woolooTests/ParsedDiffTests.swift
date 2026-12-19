@@ -124,4 +124,27 @@ final class ParsedDiffTests: XCTestCase {
         XCTAssertEqual(ParsedDiff.lines("a\r\nb\nc"), ["a", "b", "c"])
         XCTAssertEqual(ParsedDiff.lines("a\n"), ["a", ""])
     }
+
+    /// #397: word emphasis cuts ASCII lines from their bytes; it must mark exactly what the general path does.
+    func testASCIIWordEmphasisMatchesTheGeneralPath() {
+        var seed: UInt64 = 7
+        func next(_ bound: Int) -> Int {
+            seed = seed &* 6_364_136_223_846_793_005 &+ 1_442_695_040_888_963_407
+            return Int((seed >> 33) % UInt64(bound))
+        }
+        let pieces = ["let", "value", "_x1", " ", "  ", "\t", "=", "==", "(", ")", "{", "}", "\"text\"", "42", ".", ",", "//", "a_b"]
+        func line() -> String { (0..<(1 + next(14))).map { _ in pieces[next(pieces.count)] }.joined() }
+        for _ in 0..<2_000 {
+            let old = line()
+            var new = old
+            switch next(3) {
+            case 0: new = line()
+            case 1: new += pieces[next(pieces.count)]
+            default: new = pieces[next(pieces.count)] + old.dropFirst(min(old.count, next(4)))
+            }
+            let fast = ParsedDiff.wordDiff(old, new), general = ParsedDiff.wordDiff(old, new, asciiFastPath: false)
+            XCTAssertEqual(fast?.0, general?.0, "\(old.debugDescription) → \(new.debugDescription)")
+            XCTAssertEqual(fast?.1, general?.1, "\(old.debugDescription) → \(new.debugDescription)")
+        }
+    }
 }
