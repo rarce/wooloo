@@ -22,4 +22,4 @@
 ## 4. Docs and archive
 
 - [x] 4.1 `docs/diff-review.md`, surface section: one paragraph on the entry points. `docs/review-shortcuts.md`: ⇧⌘R.
-- [ ] 4.2 Archive this change and merge the delta into `openspec/specs/change-review/spec.md`.
+- [x] 4.2 Archive this change and merge the delta into `openspec/specs/change-review/spec.md`.
