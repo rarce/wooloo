@@ -69,8 +69,10 @@ final class ReviewCritiqueFixesTests: XCTestCase {
         return session
     }
 
+    /// A subscript past the end of the hunks traps and takes the test process down, so the index is checked.
     private func hunkOfA(_ session: ReviewSession, _ index: Int = 0) throws -> DiffHunk {
-        try XCTUnwrap(session.diff.files.first { $0.path == "a.txt" }?.hunks[index])
+        let hunks = try XCTUnwrap(session.diff.files.first { $0.path == "a.txt" }).hunks
+        return try XCTUnwrap(hunks.indices.contains(index) ? hunks[index] : nil, "a.txt has \(hunks.count) hunks")
     }
 
     // MARK: F7 and N13: hunk headers
@@ -379,6 +381,10 @@ final class ReviewCritiqueFixesTests: XCTestCase {
         session.resultLifetime = .seconds(60)
         try await discardFirstHunk(session)
         let first = try XCTUnwrap(session.resultMessage)
+        // The result shows before the read that follows the write has put a.txt's patch back: wait for the hunk left.
+        await waitUntil("a.txt's remaining hunk is read") {
+            !session.isActing && session.diff.files.first { $0.path == "a.txt" }?.hunks.count == 1
+        }
         let hunk = try hunkOfA(session)
         session.perform(.discard, on: .hunk(hunk.id))
         XCTAssertNil(session.resultMessage, "the new action starts: the earlier Undo names an action that is no longer the last")
