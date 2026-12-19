@@ -1,7 +1,7 @@
 ## 1. Pure rules (Foundation only, also tested on Linux)
 
 - [ ] 1.1 `DiffRowInputs.headers` defaults to `HunkHeaderFormatter()`; the tests that need git's raw header ask for `RawDiffHunkHeader()`.
-- [ ] 1.2 `ReviewResultMessage` (text, canUndo, id) and the rules of design 4 as a small pure type (`replace`, `expire(id:)`), so the one-message-at-a-time and the expiry rules are tested without a session.
+- [ ] 1.2 `ReviewResultMessage` (id, text, canUndo) in `ReviewAnnouncement.swift`; the rules of design 4 are the session's (`showResult`, `actionMessage`'s `didSet`, `isStripHeld`), tested through it.
 - [ ] 1.3 `ReviewCommand`: `commit` removed (case, title, group entry); `toggleWrap`'s title is "Wrap Lines".
 - [ ] 1.4 `ReviewBranchBase`: nothing to change; `ReviewSession.branchNote` reads the resolved base (task 2.3).
 
@@ -18,9 +18,10 @@
 - [ ] 3.1 `DiffReadingTests` / `DiffRowsTests`: the default `DiffRowInputs` titles hunks "Lines 3–7 · func greet"; `RawDiffHunkHeader()` still gives `@@ …`; a hunk with bad counts shows git's header.
 - [ ] 3.2 `DiffTableViewTests` (CI): a table hosted with default inputs shows the readable title in its hunk header view; the tooltip is the raw header; a partly staged hunk's tooltip is the raw header and "Partly staged", a fully staged one's "Also staged".
 - [ ] 3.3 `ReviewCommandTests`: `commit` is not a command, the palette and menu groups have no "Commit…", Wrap Lines' title; the rest of the table unchanged (`ReviewShortcutsTests` needs no change: no shortcut changes, and it checks the table again).
+- [ ] 3.3b `CommandPaletteTests`: a recent id that is no command any more (`review_commit`, left in `CommandPaletteRecent`) is ignored by the palette.
 - [ ] 3.4 `ReviewCritiqueFixesTests` (CI), through `ReviewSurfaceView`'s availability and handlers: Expand All and Collapse All are unavailable with every file in one state and available otherwise, and running them folds and unfolds every file in the table and in `session.collapsed`; each copy command is unavailable with no selection and, with lines selected, puts the same text on the pasteboard as ⌘C (`copyLines`) and the other three kinds; **no listed command is permanently unavailable** (every `ReviewCommand` has at least one state of the session where `isAvailable` is true, or is `openReview`).
 - [ ] 3.5 `ReviewCritiqueFixesTests`: Branch with no base (a repository with no `origin/HEAD`, no `main` or `master`): after opening, `branchNote` is the no-base reason, `select(.branch)` leaves the scope and sets the message, the menu command is unavailable, `session.error` stays nil; a base that is deleted while Branch is shown returns to Unstaged with the message and no error.
-- [ ] 3.6 `ReviewCritiqueFixesTests`: a discard leaves a result message with the announcement's text and `canUndo`; pressing its Undo restores the hunk and shows "Undid discard hunk", also while the find bar has the keyboard (nothing in the responder chain is the table); an Undo after the file was edited writes nothing and shows the manager's refusal; the message expires (short lifetime); a refusal replaces a result and a result replaces a refusal; a second action replaces the first's result; an undo step clears it; the announcer still hears the same text once.
+- [ ] 3.6 `ReviewCritiqueFixesTests`: a discard leaves a result message with the announcement's text and `canUndo`; pressing its Undo restores the hunk and shows "Undid discard hunk", also while the find bar has the keyboard (nothing in the responder chain is the table); an Undo after the file was edited writes nothing and shows the manager's refusal; the message expires (short lifetime), **but not while `isStripHeld` (it goes when released) and not while VoiceOver is on (`isVoiceOverEnabled` injected)**; a refusal replaces a result and a result replaces a refusal; a second action replaces the first's result; an undo step clears it; the announcer still hears the same text once.
 
 ## 4. Checks on a Mac (recorded on the epic's list, #397)
 

@@ -29,7 +29,7 @@ Copy availability reads the table's selection when the menu is validated, as the
 
 ### 3. Branch without a base (N11)
 
-`ReviewSession.branchBase: ReviewBranchBase?` is nil until a read resolves it. It is resolved in the read of a Branch scope (already done there) and, for the other scopes, once per `initial` or `manual` read, because the base can only change with a branch or a config change the person made. Resolving is one batched `git` call (two with the verify step), not one per refresh.
+`ReviewSession.branchBase: ReviewBranchBase?` is nil until a read resolves it. It is resolved in the read of a Branch scope (already done there) and, for the other scopes, once per `initial` or `manual` read, because the base can only change with a branch or a config change the person made. Resolving costs one or two `git` calls (a batch for `origin/HEAD` and `init.defaultBranch`, then one that checks which candidates exist), once per open and once per manual refresh, not per refresh the review makes itself.
 
 - `branchNote` is the reason when `branchBase` is `.unavailable`, else nil.
 - The picker's Branch tag is `.disabled(branchNote != nil)` and the picker has the reason as its help. Whether a segmented `Picker` greys one segment is not something Linux can show, so `select(.branch)` also refuses (reason into the message strip, scope unchanged), whatever the control lets through; the menu command and the palette entry are unavailable with no base.
@@ -41,12 +41,12 @@ Copy availability reads the table's selection when the menu is validated, as the
 Two kinds of message live in the strip, with different lives:
 
 - `actionMessage` (existing): refusals and failures. It stays until the next action, as today (N16 is not this change).
-- `resultMessage` (new): `ReviewResultMessage { text, canUndo, id }`. Set where the announcement is spoken (`finish` for a stage, unstage, discard, stage all viewed; the undo and redo steps for "Undid…"/"Redid…", with no button), with the same text, so the strip and VoiceOver say the same thing and the strip's "⌘Z to undo" is the one the announcement has.
+- `resultMessage` (new): `ReviewResultMessage { id, text, canUndo }` (in `ReviewAnnouncement.swift`, Foundation-only). Set where the announcement is spoken (`finish` for a stage, unstage, discard, stage all viewed; the undo and redo steps for "Undid…"/"Redid…", with no button), with the same text, so the strip and VoiceOver say the same thing and the strip's "⌘Z to undo" is the one the announcement has.
 
 Rules, each a test:
 
 - Setting a result clears `actionMessage`; setting `actionMessage` clears the result: one message at a time, the newest.
-- A result expires after `resultLifetime` (default 6 s). A timer task per message holds its `id`; a newer message, or an earlier clear, makes it a no-op. Tests set a short lifetime and await it.
+- A result expires after `resultLifetime` (default 6 s), **except where that would take its Undo away from someone reaching for it (WCAG 2.2.1)**: it does not expire while the pointer is over the strip or its button has the keyboard (the view reports it as `isStripHeld`; the result is then "due" and goes when the pointer or the keyboard leaves), and while VoiceOver is running (`isVoiceOverEnabled`, injectable) it stays until the next message or action, whatever the time. A timer task per message holds its `id`; a newer message, or an earlier clear, makes it a no-op. Tests set a short lifetime and await it.
 - A new action, an undo or redo step starting, and a scope change clear it.
 - The Undo button (only when `canUndo`) calls the **review's own** `undoManager.undo()` directly, the step ⌘Z takes, and is disabled while `undoManager.canUndo` is false (an action runs). It does not go through the responder chain, so it works when the table does not have the keyboard (a note field, the find bar, the file list), where ⌘Z would go to that field. The manager's own rule is kept: a step that no longer applies (the file changed after the discard) is refused with the reason ⌘Z gives ("Not undone: …"), which replaces the result in the strip. The button gives the keyboard back to the table, as the header buttons do, so ⌘Z, Redo and the keys keep working.
 - Nothing about VoiceOver changes: `announce` is called where it is today.

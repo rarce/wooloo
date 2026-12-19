@@ -48,6 +48,12 @@ After a stage, unstage or discard that wrote something, the review SHALL show wh
 #### Scenario: Expiry
 - **WHEN** a result has been shown for its lifetime (6 seconds)
 - **THEN** it goes; a result that was replaced earlier is not cleared by its old timer.
+#### Scenario: Not while it is being reached for
+- **WHEN** the lifetime passes while the pointer is over the strip or its button has the keyboard
+- **THEN** the result stays, and goes when the pointer or the keyboard leaves.
+#### Scenario: VoiceOver is running
+- **WHEN** VoiceOver is running
+- **THEN** the result does not expire: it stays until the next message or action.
 #### Scenario: A newer message
 - **WHEN** a refusal arrives while a result is shown, or a result while a refusal is
 - **THEN** only the newer one is shown.
