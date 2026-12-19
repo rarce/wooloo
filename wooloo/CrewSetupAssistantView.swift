@@ -40,8 +40,6 @@ struct CrewSetupAssistantView: View {
         VStack(spacing: 0) {
             ScrollView {
                 VStack(alignment: .leading, spacing: 18) {
-                    Text(CrewSetupWords.otherAgents)
-                        .font(.system(size: typography.secondary)).foregroundStyle(theme.subtext)
                     if let failure = model.failure, model.context == nil {
                         Label(failure, systemImage: "exclamationmark.triangle").foregroundStyle(theme.errorText)
                     }
@@ -51,6 +49,10 @@ struct CrewSetupAssistantView: View {
                     modelsField
                     gitignoreField
                     review
+                    Label(CrewSetupWords.otherAgents, systemImage: "info.circle")
+                        .font(.system(size: typography.caption))
+                        .foregroundStyle(theme.subtext)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
                 .padding()
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -177,7 +179,7 @@ struct CrewSetupAssistantView: View {
                 Text("Inherit").tag(CrewSetup.Models.inherit)
                 ForEach(CrewModelProfile.all) { profile in Text(profile.title).tag(CrewSetup.Models.profile(profile.id)) }
             }
-            .pickerStyle(.segmented).labelsHidden().frame(maxWidth: 360)
+            .pickerStyle(.segmented).labelsHidden().frame(maxWidth: 360, alignment: .leading)
             .accessibilityLabel("Models")
             Text(model.form.models.profile?.detail ?? "No model settings: every role uses Claude Code's own defaults.")
                 .font(.system(size: typography.caption)).foregroundStyle(theme.subtext)
@@ -308,11 +310,19 @@ private struct CrewPresetRow: View {
                 Image(systemName: selected ? "largecircle.fill.circle" : "circle")
                     .foregroundStyle(selected ? theme.accent : theme.subtext)
                     .accessibilityHidden(true)
-                VStack(alignment: .leading, spacing: 2) {
+                VStack(alignment: .leading, spacing: 3) {
                     Text(preset.title)
                     Text(preset.summary).font(.system(size: typography.caption)).foregroundStyle(theme.subtext)
-                    Text(preset.roles.map(\.suffix).joined(separator: ", "))
-                        .font(.system(size: typography.caption, design: .monospaced)).dimForeground()
+                    HStack(spacing: 4) {
+                        ForEach(preset.roles, id: \.suffix) { role in
+                            Text(role.suffix)
+                                .font(.system(size: typography.caption, design: .monospaced))
+                                .foregroundStyle(theme.subtext)
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 1)
+                                .background(theme.text.opacity(0.07), in: Capsule())
+                        }
+                    }
                 }
                 Spacer(minLength: 0)
             }
@@ -320,6 +330,7 @@ private struct CrewPresetRow: View {
             .padding(.vertical, 6)
             .background(selected ? theme.rowSelected : hovering ? theme.rowHover : Color.clear,
                         in: RoundedRectangle(cornerRadius: 5))
+            .overlay(RoundedRectangle(cornerRadius: 5).strokeBorder(selected ? theme.accent.opacity(0.45) : Color.clear))
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)

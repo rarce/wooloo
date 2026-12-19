@@ -584,9 +584,26 @@ private struct DestinationContentView: View {
             ScrollViewReader { proxy in
                 VStack(alignment: .leading, spacing: 0) {
                     let firstVisiblePane = (groups.needsYou.first ?? groups.readyToReview.first ?? groups.others.first)?.paneID
-                    ScrollView { sidebarSections(groups) }
-                        // A floor for when even the summaries leave little room.
-                        .frame(minHeight: min(agentRowsHeight, height / 2))
+                    VStack(alignment: .leading, spacing: 0) {
+                        ScrollView {
+                            spacesSection
+                                .padding(.horizontal, SidebarMeterFit.padding)
+                                .padding(.top, SidebarMeterFit.padding)
+                        }
+                        .scrollBounceBehavior(.basedOnSize)
+                        .frame(maxHeight: spacesHeight > 0
+                               ? min(spacesHeight + SidebarMeterFit.padding, max(typography.metric(96), height * 0.42))
+                               : nil)
+                        .fixedSize(horizontal: false, vertical: true)
+                        agentsHeaderSection(groups)
+                            .padding(.horizontal, SidebarMeterFit.padding)
+                            .padding(.top, SidebarMeterFit.sectionSpacing)
+                            .padding(.bottom, SidebarMeterFit.rowSpacing)
+                        ScrollView {
+                            agentsTabBody(groups)
+                                .padding(.horizontal, SidebarMeterFit.padding)
+                                .padding(.bottom, SidebarMeterFit.padding)
+                        }
                         .onChange(of: activeAgentsTab) { _, tab in
                             guard tab == .agents, let pane = focusAfterShowingAgents else { return }
                             focusAfterShowingAgents = nil
@@ -599,6 +616,9 @@ private struct DestinationContentView: View {
                                 moveFocusToAgentRow(firstVisiblePane, using: proxy)
                             }
                         }
+                    }
+                    // A floor for when even the summaries leave little room.
+                    .frame(minHeight: min(agentRowsHeight, height / 2))
                     // Crew and Board hide the agent list, so there the jump is always on offer.
                     if showsNonAgentTab || firstRequestClipped, let first = groups.needsYou.first {
                         Divider()
@@ -743,115 +763,119 @@ private struct DestinationContentView: View {
         }
     }
 
-    private func sidebarSections(_ groups: AgentListGroups) -> some View {
-        VStack(alignment: .leading, spacing: SidebarMeterFit.sectionSpacing) {
-            VStack(alignment: .leading, spacing: 3) {
-                HStack(spacing: 0) {
-                    sectionTitle("SPACES", icon: "square.stack")
-                    Spacer()
-                    // With several connections the button says where the Space goes.
-                    let addSpace = SidebarSpaceCopy.addSpace(connections: destinations.stores.count,
-                        connection: SidebarSpaceCopy.connection(machine: herdr.machine?.label, session: herdr.sessionName))
-                    Button {
-                        destinations.createSpace(on: herdr)
-                    } label: {
-                        Image(systemName: "plus")
-                            .font(.system(size: typography.secondary, weight: .semibold))
-                            .frame(width: 23, height: typography.metric(20))
-                    }
-                    .buttonStyle(.plain)
-                    .help(herdr.layoutLocked ? CoreLayoutRefusal.unreadable.errorDescription ?? "" : addSpace)
-                    .accessibilityLabel(addSpace)
-                    .disabled(!herdr.isConnected || herdr.layoutLocked)
+    private var spacesSection: some View {
+        VStack(alignment: .leading, spacing: 3) {
+            HStack(spacing: 0) {
+                sectionTitle("SPACES", icon: "square.stack")
+                Spacer()
+                // With several connections the button says where the Space goes.
+                let addSpace = SidebarSpaceCopy.addSpace(connections: destinations.stores.count,
+                    connection: SidebarSpaceCopy.connection(machine: herdr.machine?.label, session: herdr.sessionName))
+                Button {
+                    destinations.createSpace(on: herdr)
+                } label: {
+                    Image(systemName: "plus")
+                        .font(.system(size: typography.secondary, weight: .semibold))
+                        .frame(width: 23, height: typography.metric(20))
                 }
-                ForEach(destinations.stores, id: \.contextID) { store in
-                    HerdrDestinationSection(store: store, notifier: notifier,
-                        spaceDrag: window.spaceDrag, tabDrag: window.tabDrag,
-                        active: store === herdr, grouped: true,
-                        manage: { window.showsSessionPicker = true },
-                        remove: { Task { await removeConnection(store) } },
-                        offersCreate: destinations.stores.count > 1,
-                        crewBoard: { boardSpace = $0 },
-                        manageCrew: { manageCrew($0, on: store) },
-                        portsChanged: { spacePorts[store.contextID] = $0 },
-                        showsActionError: store !== herdr,
-                        select: { destinations.select(store, workspaceID: $0) },
-                        create: { destinations.createSpace(on: store) },
-                        rename: { renameSpace($0, on: store) },
-                        close: { closeSpace($0, on: store) },
-                        collapsed: Binding(
-                            get: { destinations.collapsedConnections.contains(store.contextID) },
-                            set: { destinations.setCollapsed(store, $0) }))
-                }
-                if let error = destinations.catalogError {
-                    SidebarNoticeView(message: error, actionTitle: "Connections…",
-                                      action: { window.showsSessionPicker = true },
-                                      dismiss: { destinations.dismissCatalogError() }, inset: 8)
-                }
+                .buttonStyle(.plain)
+                .help(herdr.layoutLocked ? CoreLayoutRefusal.unreadable.errorDescription ?? "" : addSpace)
+                .accessibilityLabel(addSpace)
+                .disabled(!herdr.isConnected || herdr.layoutLocked)
             }
-            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { spacesHeight = $0 }
-
-            VStack(alignment: .leading, spacing: SidebarMeterFit.rowSpacing) {
-                VStack(alignment: .leading, spacing: SidebarMeterFit.rowSpacing) {
-                    HStack(spacing: 0) {
-                        // Where Crew applies, the Agents tab below carries the icon.
-                        sectionTitle("AGENTS", icon: crewApplies ? nil : "terminal")
-                            .layoutPriority(1)
-                        Spacer()
-                        if !showsNonAgentTab { agentFilters }
-                    }
-                    // The same switch as Files/Changes and Issues/Pull Requests, where Crew can run.
-                    if crewApplies {
-                        PanelTabStrip(
-                            tabs: PanelTab.agents(crewDecisions: crewDecisionCount, showBoard: showsCrewBoardTab),
-                            selection: Binding(
-                                get: { activeAgentsTab.rawValue },
-                                set: { agentsTab = AgentsSectionTab(rawValue: $0) ?? .agents }
-                            ),
-                            prefersTitles: showsCrewBoardTab
-                        )
-                        .accessibilityElement(children: .contain)
-                        .accessibilityLabel("Agents section")
-                    }
-                    if !showsNonAgentTab, let scope = agentScopeCaption {
-                        Text(scope)
-                            .font(.system(size: typography.caption))
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
-                            .truncationMode(.middle)
-                            .padding(.horizontal, 8)
-                            .padding(.top, 3)
-                            .help(scope)
-                            .accessibilityLabel(agentScopeSpoken ?? scope)
-                    }
-                }
-                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { agentsHeaderHeight = $0 }
-                switch activeAgentsTab {
-                case .agents:
-                    agentRows(groups)
-                case .crew:
-                    CrewRosterPanel(space: selectedCrew, unavailable: crewUnavailable,
-                                    editing: crewSpace != nil, boardModel: crewBoard, start: crewStart, manage: openCrew, focus: focusPane,
-                                    board: {
-                                        if crewBoardActive { agentsTab = .board } else { boardSpace = selectedCrew }
-                                    },
-                                    fullBoard: { boardSpace = selectedCrew },
-                                    agentStates: Dictionary(herdr.session?.agents.map { ($0.paneID, $0.state) } ?? [],
-                                                            uniquingKeysWith: { first, _ in first }),
-                                    activePaneID: herdr.selectedPaneID)
-                        .id(selectedCrew?.identity)
-                case .board:
-                    CrewBoardPanel(space: selectedCrew, unavailable: crewUnavailable,
-                                   boardModel: crewBoard, terminals: selectedCrewLiveTerminals,
-                                   focus: focusPane,
-                                   openFullBoard: { boardSpace = selectedCrew },
-                                   manageCrew: { openCrew($0, nil) },
-                                   activePaneID: herdr.selectedPaneID)
-                        .id(selectedCrew?.identity)
-                }
+            ForEach(destinations.stores, id: \.contextID) { store in
+                HerdrDestinationSection(store: store, notifier: notifier,
+                    spaceDrag: window.spaceDrag, tabDrag: window.tabDrag,
+                    active: store === herdr, grouped: true,
+                    manage: { window.showsSessionPicker = true },
+                    remove: { Task { await removeConnection(store) } },
+                    offersCreate: destinations.stores.count > 1,
+                    crewBoard: { boardSpace = $0 },
+                    manageCrew: { manageCrew($0, on: store) },
+                    portsChanged: { spacePorts[store.contextID] = $0 },
+                    showsActionError: store !== herdr,
+                    select: { destinations.select(store, workspaceID: $0) },
+                    create: { destinations.createSpace(on: store) },
+                    rename: { renameSpace($0, on: store) },
+                    close: { closeSpace($0, on: store) },
+                    collapsed: Binding(
+                        get: { destinations.collapsedConnections.contains(store.contextID) },
+                        set: { destinations.setCollapsed(store, $0) }))
+            }
+            if let error = destinations.catalogError {
+                SidebarNoticeView(message: error, actionTitle: "Connections…",
+                                  action: { window.showsSessionPicker = true },
+                                  dismiss: { destinations.dismissCatalogError() }, inset: 8)
             }
         }
-        .padding(SidebarMeterFit.padding)
+        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { spacesHeight = $0 }
+    }
+
+    private func agentsHeaderSection(_ groups: AgentListGroups) -> some View {
+        VStack(alignment: .leading, spacing: SidebarMeterFit.rowSpacing) {
+            HStack(spacing: 0) {
+                // Where Crew applies, the Agents tab below carries the icon.
+                sectionTitle("AGENTS", icon: crewApplies ? nil : "terminal")
+                    .layoutPriority(1)
+                Spacer()
+                if !showsNonAgentTab { agentFilters }
+            }
+            // The same switch as Files/Changes and Issues/Pull Requests, where Crew can run.
+            if crewApplies {
+                PanelTabStrip(
+                    tabs: PanelTab.agents(crewDecisions: crewDecisionCount, showBoard: showsCrewBoardTab),
+                    selection: Binding(
+                        get: { activeAgentsTab.rawValue },
+                        set: { agentsTab = AgentsSectionTab(rawValue: $0) ?? .agents }
+                    ),
+                    prefersTitles: showsCrewBoardTab
+                )
+                .accessibilityElement(children: .contain)
+                .accessibilityLabel("Agents section")
+            }
+            if !showsNonAgentTab, let scope = agentScopeCaption {
+                Text(scope)
+                    .font(.system(size: typography.caption))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                    .padding(.horizontal, 8)
+                    .padding(.top, 3)
+                    .help(scope)
+                    .accessibilityLabel(agentScopeSpoken ?? scope)
+            }
+        }
+        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { agentsHeaderHeight = $0 }
+    }
+
+    @ViewBuilder
+    private func agentsTabBody(_ groups: AgentListGroups) -> some View {
+        switch activeAgentsTab {
+        case .agents:
+            VStack(alignment: .leading, spacing: SidebarMeterFit.rowSpacing) {
+                agentRows(groups)
+            }
+        case .crew:
+            CrewRosterPanel(space: selectedCrew, unavailable: crewUnavailable,
+                            editing: crewSpace != nil, showsBoardTab: showsCrewBoardTab,
+                            boardModel: crewBoard, start: crewStart, manage: openCrew, focus: focusPane,
+                            board: {
+                                if crewBoardActive { agentsTab = .board } else { boardSpace = selectedCrew }
+                            },
+                            fullBoard: { boardSpace = selectedCrew },
+                            agentStates: Dictionary(herdr.session?.agents.map { ($0.paneID, $0.state) } ?? [],
+                                                    uniquingKeysWith: { first, _ in first }),
+                            activePaneID: herdr.selectedPaneID)
+                .id(selectedCrew?.identity)
+        case .board:
+            CrewBoardPanel(space: selectedCrew, unavailable: crewUnavailable,
+                           boardModel: crewBoard, terminals: selectedCrewLiveTerminals,
+                           focus: focusPane,
+                           openFullBoard: { boardSpace = selectedCrew },
+                           manageCrew: { openCrew($0, nil) },
+                           activePaneID: herdr.selectedPaneID)
+                .id(selectedCrew?.identity)
+        }
     }
 
     private func loadMachines() { catalog.refresh() }

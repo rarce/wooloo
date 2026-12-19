@@ -34,7 +34,7 @@ struct CrewClaudeSettingsEditor: View {
                         ForEach(CrewModelCatalog.efforts, id: \.self) { Text($0).tag(String?.some($0)) }
                     }
                     .labelsHidden()
-                    .frame(maxWidth: 300)
+                    .frame(maxWidth: 300, alignment: .leading)
                     Spacer()
                 }
                 modelRow("Fallback model", path: \.fallbackModel, inheritedValue: inherited?.fallbackModel, offersCatalog: true)
@@ -116,7 +116,7 @@ struct CrewClaudeSettingsEditor: View {
                     }
                 }
                 .labelsHidden()
-                .frame(maxWidth: 380)
+                .frame(maxWidth: 300, alignment: .leading)
                 Spacer()
             }
             if let reason = CrewOptionsText.modeWarning(settings.permissionMode) {
@@ -350,18 +350,24 @@ struct CrewRoleOptionsPage: View {
 
             VStack(alignment: .leading, spacing: 8) {
                 Text("Start message").font(.system(size: typography.heading, weight: .semibold))
-                Picker("First message", selection: Binding(get: { startMode }, set: { mode in
-                    switch mode {
-                    case .inherit: custom = false; role.startMessage = nil
-                    case .noMessage: custom = false; role.startMessage = ""
-                    case .custom: custom = true; role.startMessage = crewStartMessage ?? CrewManifestEditor.defaultStartMessage
+                HStack(alignment: .firstTextBaseline) {
+                    Text("First message").frame(width: typography.metric(120), alignment: .leading)
+                    Picker("First message", selection: Binding(get: { startMode }, set: { mode in
+                        switch mode {
+                        case .inherit: custom = false; role.startMessage = nil
+                        case .noMessage: custom = false; role.startMessage = ""
+                        case .custom: custom = true; role.startMessage = crewStartMessage ?? CrewManifestEditor.defaultStartMessage
+                        }
+                    })) {
+                        Text(crewStartMessage.map { "Crew’s: \($0)" } ?? "Crew’s (none)").tag(CrewOptionsText.StartMode.inherit)
+                        Text("None").tag(CrewOptionsText.StartMode.noMessage)
+                        Text("Custom").tag(CrewOptionsText.StartMode.custom)
                     }
-                })) {
-                    Text(crewStartMessage.map { "Crew’s: \($0)" } ?? "Crew’s (none)").tag(CrewOptionsText.StartMode.inherit)
-                    Text("None").tag(CrewOptionsText.StartMode.noMessage)
-                    Text("Custom").tag(CrewOptionsText.StartMode.custom)
+                    .labelsHidden()
+                    .pickerStyle(.menu)
+                    .frame(maxWidth: 300, alignment: .leading)
+                    Spacer()
                 }
-                .pickerStyle(.menu).frame(maxWidth: 420)
                 if startMode == .custom {
                     TextField("Start message", text: Binding(get: { role.startMessage ?? "" }, set: { role.startMessage = $0 }), axis: .vertical)
                         .textFieldStyle(.roundedBorder)
