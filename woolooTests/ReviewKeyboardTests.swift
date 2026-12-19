@@ -301,7 +301,9 @@ final class ReviewNextFlowTests: XCTestCase {
         parameters.currentItem = NSAccessibilityCustomRotor.ItemResult(targetElement: current)
         let result = try XCTUnwrap(table.rotorResult(for: table.rotorSearches[1], parameters))
         XCTAssertEqual(result.customLabel, "b.txt, changes not loaded yet, 1 added, 1 removed")
-        RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.05))
+        // The landing is queued on the main queue, which this async test is running on: a nested run loop cannot drain it
+        // (a block of the main queue is already executing), so the test suspends and lets it run.
+        await waitUntil("the landing ran") { session.controller.selection.isEmpty }
         XCTAssertTrue(session.controller.selection.isEmpty, "the selection is cleared")
         XCTAssertTrue(posted.isEmpty)
         XCTAssertFalse(session.isKeyedCommandAvailable(.stageAndNext))

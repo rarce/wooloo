@@ -155,7 +155,8 @@ final class DiffRotorTests: XCTestCase {
 
     func testTheFilterNarrowsTheRotorByLabel() throws {
         let (table, _) = try makeTable()
-        let result = try XCTUnwrap(search(table, .changedLines, filter: "TEN"))
+        // The filter ignores case, so "TEN" would also match the removed "ten": filter on what only one row says.
+        let result = try XCTUnwrap(search(table, .changedLines, filter: "10 added"))
         XCTAssertEqual(result.customLabel, "a.txt, line 10 added: TEN")
         XCTAssertNil(search(table, .changedLines, filter: "nothing like this"))
     }
@@ -245,11 +246,15 @@ final class DiffRotorTests: XCTestCase {
 
     /// VoiceOver's Rotor menu may search once per item to list them: only the last search of a turn lands.
     func testTwoSearchesInOneTurnLandOnlyTheSecondAndAskForOnePatch() throws {
-        let probe = ParsedDiff(patch)
+        // b.txt and c.txt are what a review shows before their patches are read: a header and no hunks.
+        let text = patch.components(separatedBy: "diff --git a/b.txt").first!
+            + "diff --git a/b.txt b/b.txt\ndiff --git a/c.txt b/c.txt\n"
+        let probe = ParsedDiff(text)
+        XCTAssertEqual(probe.files.count, 3)
         let (b, c) = (probe.files[1].key, probe.files[2].key)
         var asked: [DiffFileKey] = []
         var queued: [() -> Void] = []
-        let (table, diff) = try makeTable { table in
+        let (table, diff) = try makeTable(text: text) { table in
             table.isNotLoaded = { $0 == b || $0 == c }
             table.onNeedsPatch = { asked.append($0) }
             table.rotorScheduler = { queued.append($0) }
@@ -264,7 +269,8 @@ final class DiffRotorTests: XCTestCase {
         let first = try XCTUnwrap(table.rotorResult(for: delegate, parameters))
         parameters.currentItem = first
         let second = try XCTUnwrap(table.rotorResult(for: delegate, parameters))
-        XCTAssertEqual(second.customLabel?.hasPrefix("c.txt, changes not loaded yet"), true)
+        XCTAssertEqual(first.customLabel, "b.txt, changes not loaded yet")
+        XCTAssertEqual(second.customLabel, "c.txt, changes not loaded yet", "the second search steps on from the first result's element")
         XCTAssertFalse(controller.selection.isEmpty, "nothing has landed yet: the search only returned the element")
         XCTAssertTrue(asked.isEmpty)
         queued.forEach { $0() }
