@@ -4,6 +4,9 @@ import SwiftUI
 struct ReviewFileList: View {
     @ObservedObject var session: ReviewSession
     var onOpenFile: (String) -> Void = { _ in }
+    /// The review is the focused document of its window: only then does the list answer Undo and Redo with the review's
+    /// manager, as the table does (#435).
+    var undoIsFocused = false
     @Environment(\.woolooTheme) private var theme
     @Environment(\.woolooTypography) private var typography
     @State private var selection: String?
@@ -12,6 +15,7 @@ struct ReviewFileList: View {
         List(selection: $selection) {
             ForEach(session.state.files) { file in
                 row(file)
+                    .background(ReviewListUndoProbe(manager: session.undoManager, isFocused: undoIsFocused))
                     .tag(file.path)
                     .contextMenu {
                         Button(session.isViewed(file.path) ? "Mark as Not Viewed" : "Mark as Viewed") { session.toggleViewed(file.path) }
@@ -74,5 +78,83 @@ struct ReviewFileList: View {
         if file.isUntracked { return "U" }
         let letter = file.worktreeStatus != " " ? file.worktreeStatus : file.indexStatus
         return String(letter == " " ? "M" : letter)
+    }
+}
+
+/// Edit > Undo and Redo while the review's file list has the keyboard (#435). The list is an outline view that SwiftUI
+/// owns, so a responder is put right after it in the responder chain; it answers with the review's undo manager, and
+/// only while the review is the focused document, so another view's Undo is never taken.
+final class ReviewListUndoResponder: NSResponder {
+    weak var manager: UndoManager?
+    var isFocused = false
+    private var active: UndoManager? { isFocused ? manager : nil }
+
+    @objc func undo(_ sender: Any?) { active?.undo() }
+    @objc func redo(_ sender: Any?) { active?.redo() }
+
+    override func responds(to selector: Selector!) -> Bool {
+        if selector == #selector(undo(_:)) || selector == #selector(redo(_:)) { return active != nil }
+        return super.responds(to: selector)
+    }
+
+    @objc func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
+        guard let manager = active else { return false }
+        switch menuItem.action {
+        case #selector(undo(_:)):
+            menuItem.title = manager.undoMenuItemTitle
+            return manager.canUndo
+        case #selector(redo(_:)):
+            menuItem.title = manager.redoMenuItemTitle
+            return manager.canRedo
+        default:
+            return false
+        }
+    }
+
+    /// Puts the responder right after `view` in its chain, once.
+    func install(after view: NSView) {
+        guard view.nextResponder !== self else { return }
+        nextResponder = view.nextResponder
+        view.nextResponder = self
+    }
+}
+
+/// A row's invisible companion that finds the list's outline view above it and installs the undo responder there.
+struct ReviewListUndoProbe: NSViewRepresentable {
+    let manager: UndoManager
+    let isFocused: Bool
+
+    func makeNSView(context: Context) -> Probe { Probe() }
+
+    func updateNSView(_ view: Probe, context: Context) {
+        view.responder.manager = manager
+        view.responder.isFocused = isFocused
+        view.install()
+    }
+
+    final class Probe: NSView {
+        /// One responder per list: kept by the outline view's chain, shared by every row of it.
+        var responder: ReviewListUndoResponder {
+            if let outline, let installed = outline.nextResponder as? ReviewListUndoResponder { return installed }
+            return own
+        }
+        private let own = ReviewListUndoResponder()
+        private var outline: NSOutlineView? {
+            var view = superview
+            while let current = view, !(current is NSOutlineView) { view = current.superview }
+            return view as? NSOutlineView
+        }
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            install()
+        }
+
+        func install() {
+            guard let outline, !(outline.nextResponder is ReviewListUndoResponder) else { return }
+            own.install(after: outline)
+        }
+
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
     }
 }

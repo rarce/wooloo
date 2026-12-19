@@ -231,6 +231,9 @@ Wooloo SHALL keep an undo manager for the review surface that answers Undo and R
 #### Scenario: After clicking a header button
 - **WHEN** the person clicks a hunk header button and then presses Undo
 - **THEN** the review's action is undone.
+#### Scenario: From the file list
+- **WHEN** the person stages a hunk, clicks a file in the review's file list and chooses Edit > Undo
+- **THEN** the stage is undone, and the menu item named the step ("Undo Stage Hunk") while the list had the keyboard.
 
 ### Requirement: Undo restores the exact index state
 Wooloo SHALL restore an index entry only if the current entry equals the one the action left, and SHALL restore an intent-to-add entry as intent-to-add, not as an empty staged file.
@@ -351,7 +354,7 @@ Wooloo SHALL open the note composer on the selected lines with ⌥⌘N while the
 - **THEN** no composer opens and the reason of the note action is shown.
 
 ### Requirement: The result of an action is seen, with Undo
-After a stage, unstage or discard that wrote something, the review SHALL show what it did, with the text it announces to VoiceOver, in its message strip with an Undo button, and SHALL show an undo or redo step's result in the same place. The strip SHALL hold one message at a time, the newest. A result SHALL expire after a few seconds. The announcement to VoiceOver SHALL be unchanged.
+After a stage, unstage or discard that wrote something, the review SHALL show what it did, with the text it announces to VoiceOver, in its message strip with an Undo button, and SHALL show an undo or redo step's result in the same place. The strip SHALL float over the top of the diff, so that showing or hiding a message never moves the diff. The strip SHALL hold one message at a time, the newest. A result SHALL expire after a few seconds and a refusal after ten. The announcement to VoiceOver SHALL be unchanged.
 #### Scenario: After a discard
 - **WHEN** the person discards hunk 2 of 5 with ⌘⌫
 - **THEN** the strip says "Discarded hunk 2 of 5 in a.txt; ⌘Z to undo" with an Undo button, and VoiceOver is told the same text once.
@@ -369,7 +372,10 @@ After a stage, unstage or discard that wrote something, the review SHALL show wh
 - **THEN** it goes; a result that was replaced earlier is not cleared by its old timer.
 #### Scenario: Not while it is being reached for
 - **WHEN** the lifetime passes while the pointer is over the strip or its button has the keyboard
-- **THEN** the result stays, and goes 1.5 seconds after the pointer and the keyboard have left, unless it is held again or a newer message has replaced it.
+- **THEN** the message stays, and goes 1.5 seconds after the pointer and the keyboard have left, unless it is held again or a newer message has replaced it.
+#### Scenario: Let go twice
+- **WHEN** the person lets go of a due message, holds the strip again and lets go again within the grace
+- **THEN** the message goes 1.5 seconds after the last release; the first grace does not end it sooner.
 #### Scenario: VoiceOver is running
 - **WHEN** VoiceOver is running
 - **THEN** the result does not expire: it stays until the next message or action.
@@ -384,9 +390,15 @@ After a stage, unstage or discard that wrote something, the review SHALL show wh
 - **THEN** the Undo button is disabled, as the Edit menu's Undo is.
 #### Scenario: Refusals
 - **WHEN** an action is refused or fails
-- **THEN** the strip keeps showing the reason until the next action, as before, with no Undo button.
+- **THEN** the strip shows the reason, with no Undo button, for ten seconds or until the next message, under the same rules as a result while held and while VoiceOver runs.
+#### Scenario: The diff does not move
+- **WHEN** a message appears or goes while the person reads a line
+- **THEN** the line stays where it was on screen; the strip covers the top of the diff and does not push it.
+#### Scenario: A refusal for a file that is being reread
+- **WHEN** an action is refused because the file changed after the diff was read
+- **THEN** the reason says the review is reading the file's new version, not that the person must refresh.
 
-Checks. CI: `ReviewCritiqueFixesTests` (the text, Undo through the manager with and without the table's focus, the refusal, expiry, replacement both ways, the announcer once). Mac: the strip after ⌘⌫, Undo from it, ⌘Z and the keys after pressing it.
+Checks. CI: `ReviewCritiqueFixesTests` (the text, Undo through the manager with and without the table's focus, the refusal, expiry of results and refusals, one grace at a time, replacement both ways, the announcer once, the file list's responder). Mac: the strip after ⌘⌫, Undo from it, ⌘Z and the keys after pressing it.
 
 ### Requirement: Review Changes has visible entry points
 Wooloo SHALL offer Review Changes where changes are listed: a "Review" button in the header of the Changes tab and one in the Git bar, each opening the review of that view's worktree, disabled with its reason (no repository, no changes) in its help and its accessibility hint; the key ⇧⌘R for Open Review Changes, in the Review menu and the command palette, available from any view of the window; and opening a file of the Changes list (double click or Open) SHALL open the review revealed at that file, in a scope that holds it, while a single click and Space keep the preview diff tab and the context menu keeps "Open Diff in Tab". ⇧⌘R SHALL be shared by no other command.

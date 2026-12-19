@@ -185,7 +185,7 @@ final class ReviewActionsTests: XCTestCase {
     func testABusyWorktreeAndAStaleFileAreEarlyRefusals() {
         XCTAssertEqual(reason(actions(.unstaged) { $0.isBusy = true }.availability(of: .stage, for: .file(key("a.txt")))), ReviewActions.working)
         let stale = actions(.unstaged, files: [file { $0.isStale = true }])
-        XCTAssertEqual(reason(stale.availability(of: .stage, for: .file(key("a.txt")))), "The file changed; review the update first")
+        XCTAssertEqual(reason(stale.availability(of: .stage, for: .file(key("a.txt")))), "The file changed; reading its new version")
     }
 
     func testIgnoringWhitespaceSaysWhyWithTheOptionsOwnReason() {

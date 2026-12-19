@@ -72,26 +72,49 @@ final class ReviewSession: ObservableObject {
     // The actions (issue #392); see ReviewSession+Actions.swift.
     /// An action is running: every action is unavailable meanwhile.
     @Published var isActing = false { didSet { if isActing != oldValue { actionsChanged() } } }
-    /// The last refusal or result worth saying, shown under the header until the next action.
+    /// The last refusal or status worth saying, in the strip over the diff until `refusalLifetime` has passed or the
+    /// next message replaces it (#417 N16).
     @Published var actionMessage: String? {
         // One message at a time, the newest: a refusal replaces a result shown before it.
-        didSet { if actionMessage != nil { resultMessage = nil } }
+        didSet {
+            guard let actionMessage else { return }
+            resultMessage = nil
+            resultCounter += 1
+            actionMessageID = resultCounter
+            messageIsDue = false
+            expire(resultCounter, after: refusalLifetime)
+        }
     }
     /// What the last stage, unstage, discard, undo or redo did, with Undo, for a few seconds (#416).
-    @Published var resultMessage: ReviewResultMessage? { didSet { resultIsDue = false } }
+    @Published var resultMessage: ReviewResultMessage? { didSet { messageIsDue = false } }
     /// How long a result stays in the strip.
     var resultLifetime: Duration = .seconds(6)
+    /// How long a refusal stays: longer than a result, since it says what to do next.
+    var refusalLifetime: Duration = .seconds(10)
+    /// Numbers every message, results and refusals alike, so only the shown message's own timer ends it.
     var resultCounter = 0
-    /// The pointer is over the strip or its button has the keyboard: the result stays, so its Undo is not taken away
+    /// The number of the refusal in `actionMessage`.
+    var actionMessageID = 0
+    /// The number of the message the strip shows, if any.
+    var shownMessageID: Int? { resultMessage?.id ?? (actionMessage == nil ? nil : actionMessageID) }
+    /// The pointer is over the strip or its button has the keyboard: the message stays, so its Undo is not taken away
     /// from a person who is reaching for it (WCAG 2.2.1). Reported by the view.
     var isStripHeld = false {
-        didSet { if !isStripHeld, resultIsDue, let id = resultMessage?.id { endAfterGrace(of: id) } }
+        didSet {
+            guard isStripHeld != oldValue else { return }
+            // Holding again cancels a grace under way; letting go starts a new one only for a message whose time passed.
+            graceToken += 1
+            if !isStripHeld, messageIsDue, let id = shownMessageID { endAfterGrace(of: id) }
+        }
     }
-    /// How long a result that was due while held stays once let go, so a person who moved off the button to read does
+    /// How long a message that was due while held stays once let go, so a person who moved off the button to read does
     /// not lose it under their hand. A newer message ends it sooner; holding the strip again keeps it.
     var resultGrace: Duration = .milliseconds(1500)
-    /// The result's time has passed while it was held.
-    var resultIsDue = false
+    /// The shown message's time has passed while it was held.
+    var messageIsDue = false
+    /// Bumped by every hold and release: a grace ends the message only if nothing held or released the strip since it
+    /// began, so letting go twice never leaves an earlier grace to cut the later one short (#417).
+    var graceToken = 0
     /// Whether VoiceOver is running: then a result stays until the next message or action, whatever the time. A test replaces it.
     var isVoiceOverEnabled: () -> Bool = { NSWorkspace.shared.isVoiceOverEnabled }
     @Published var discardPrompt: ReviewDiscardPrompt? {
@@ -830,19 +853,11 @@ struct ReviewSurfaceView: View {
                 ReviewFindBar(session: session)
                 Divider()
             }
-            if let message = session.actionMessage {
-                Text(message).font(.system(size: typography.secondary)).foregroundStyle(.secondary)
-                    .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 10).padding(.vertical, 4)
-                    .accessibilityIdentifier("review-action-message")
-                Divider()
-            } else if let result = session.resultMessage {
-                resultStrip(result)
-                Divider()
-            }
             HStack(spacing: 0) {
-                ReviewFileList(session: session, onOpenFile: onOpenFile).frame(width: 240)
+                ReviewFileList(session: session, onOpenFile: onOpenFile, undoIsFocused: isFocused).frame(width: 240)
                 Divider()
-                content
+                // The strip floats over the top of the diff, so a message never moves the line being read (#417 N16).
+                content.overlay(alignment: .top) { messageStrip }
             }
         }
         .background(theme.contentBackground)
@@ -882,23 +897,42 @@ struct ReviewSurfaceView: View {
     }
 
     /// What the last action did, with Undo (#416). It stays while the pointer is over it or its button has the keyboard.
-    private func resultStrip(_ result: ReviewResultMessage) -> some View {
-        HStack(spacing: 8) {
-            Text(result.text).font(.system(size: typography.secondary)).foregroundStyle(.secondary)
-                .accessibilityIdentifier("review-result-message")
-            if result.canUndo {
-                Button("Undo") { session.undoLastResult() }
-                    .buttonStyle(.borderless).font(.system(size: typography.secondary))
-                    .disabled(!session.canUndoFromStrip || session.isActing)
-                    .focused($undoFocused)
-                    .accessibilityIdentifier("review-result-undo")
+    /// The refusal or result shown, if any, as a floating strip: its width follows its text, up to the diff's.
+    @ViewBuilder private var messageStrip: some View {
+        if let message = session.actionMessage {
+            strip {
+                Text(message).font(.system(size: typography.secondary)).foregroundStyle(theme.subtext)
+                    .accessibilityIdentifier("review-action-message")
             }
-            Spacer(minLength: 0)
+        } else if let result = session.resultMessage {
+            strip {
+                Text(result.text).font(.system(size: typography.secondary)).foregroundStyle(theme.subtext)
+                    .accessibilityIdentifier("review-result-message")
+                if result.canUndo {
+                    Button("Undo") { session.undoLastResult() }
+                        .buttonStyle(.borderless).font(.system(size: typography.secondary))
+                        .disabled(!session.canUndoFromStrip || session.isActing)
+                        .focused($undoFocused)
+                        .accessibilityIdentifier("review-result-undo")
+                }
+            }
         }
-        .padding(.horizontal, 10).padding(.vertical, 4)
-        .onHover { hovering = $0; session.isStripHeld = hovering || undoFocused }
-        .onChange(of: undoFocused) { _, focused in session.isStripHeld = hovering || focused }
-        .onDisappear { hovering = false; session.isStripHeld = false }
+    }
+
+    private func strip<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
+        HStack(spacing: 8) { content() }
+            .lineLimit(2)
+            .padding(.horizontal, 10).padding(.vertical, 5)
+            .background(theme.barBackground, in: RoundedRectangle(cornerRadius: 6))
+            .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(theme.muted.opacity(0.5)))
+            .shadow(color: .black.opacity(0.18), radius: 4, y: 1)
+            .padding(.horizontal, 12).padding(.top, 6)
+            .onHover { hovering = $0; session.isStripHeld = hovering || undoFocused }
+            .onChange(of: undoFocused) { _, focused in session.isStripHeld = hovering || focused }
+            .onDisappear { hovering = false; session.isStripHeld = false }
+            .transition(.opacity)
+            .accessibilityElement(children: .contain)
+            .accessibilityIdentifier("review-message-strip")
     }
 
     private var header: some View {

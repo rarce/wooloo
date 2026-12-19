@@ -88,7 +88,7 @@ struct ReviewActions: DiffActions {
         }
         if file.isUnmerged { return .unavailable(reason: "Resolve the conflict first") }
         if file.kind == .submodule { return .unavailable(reason: "Submodules change as a whole: use Git in a terminal") }
-        if file.isStale { return .unavailable(reason: "The file changed; review the update first") }
+        if file.isStale { return .unavailable(reason: "The file changed; reading its new version") }
 
         if case .file = target {
             if action == .discard {

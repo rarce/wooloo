@@ -132,7 +132,7 @@ final class ReviewActionsFlowTests: XCTestCase {
         session.refresh(manual: false, paths: ["a.txt"])
         XCTAssertTrue(session.isStale("a.txt"))
         XCTAssertEqual(session.actions.availability(of: .stage, for: .file(key)),
-                       .unavailable(reason: "The file changed; review the update first"))
+                       .unavailable(reason: "The file changed; reading its new version"))
         await waitUntil("read answered") { !session.isStale("a.txt") }
         XCTAssertTrue(session.actions.availability(of: .stage, for: .file(key)).isAvailable)
         session.close()
