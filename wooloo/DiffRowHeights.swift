@@ -180,7 +180,44 @@ enum DiffCellRule {
             let count = text.utf8.count + (marker ? markerCells : 0)
             return max(1, (count + columns - 1) / columns)
         }
-        return rowCount(cells: cells(of: text, marker: marker), columns: columns)
+        // As `rowCount(cells:columns:)` over `cells(of:marker:)`, without building a cell and its string for every
+        // character: a character's cells depend on it alone, so printable ASCII and tabs are counted directly
+        // and only the rest go through the cell rule (#397).
+        var rows = 1
+        var filled = 0
+        func add(_ width: Int) {
+            guard width > 0 else { return }
+            if filled > 0, filled + width > columns {
+                rows += 1
+                filled = 0
+            }
+            filled += width
+        }
+        var scratch: [DiffCell] = []
+        func addCells(of character: Character) {
+            scratch.removeAll(keepingCapacity: true)
+            append(character, at: 0, to: &scratch)
+            for cell in scratch { add(cell.cells) }
+        }
+        // An ASCII byte followed by another ASCII byte (other than CR before LF) is a cluster of its own, so long
+        // ASCII runs are read as bytes; clusters are found only around the rest.
+        let utf8 = text.utf8
+        var index = utf8.startIndex
+        while index != utf8.endIndex {
+            let byte = utf8[index]
+            let following = utf8.index(after: index)
+            if byte < 0x80, following == utf8.endIndex || (utf8[following] < 0x80 && !(byte == 13 && utf8[following] == 10)) {
+                if byte == 9 { add(tabCells) }
+                else if byte >= 0x20, byte <= 0x7E { add(1) }
+                else { addCells(of: Character(Unicode.Scalar(byte))) }
+                index = following
+                continue
+            }
+            addCells(of: text[index])
+            index = text.index(after: index)
+        }
+        if marker { for _ in 0..<markerCells { add(1) } }
+        return rows
     }
 
     /// The index in `cells` where each row starts, for drawing; always starts with 0.

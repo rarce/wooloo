@@ -383,9 +383,25 @@ struct ParsedDiff {
 
     /// Diffs two lines by words, whitespace runs and punctuation with Swift's Myers
     /// `CollectionDifference`. Returns nil when the lines share too little for emphasis to help.
-    private static func wordDiff(_ old: String, _ new: String) -> ([Range<Int>], [Range<Int>])? {
+    /// `asciiFastPath` is turned off only by the test that holds both paths to the same answer.
+    static func wordDiff(_ old: String, _ new: String, asciiFastPath: Bool = true) -> ([Range<Int>], [Range<Int>])? {
         guard old != new, old.utf16.count <= maximumEmphasisLength, new.utf16.count <= maximumEmphasisLength else { return nil }
-        let oldTokens = tokens(old), newTokens = tokens(new)
+        // Most code is ASCII: there a byte is a character and a UTF-16 unit, so tokens are cut from the bytes
+        // without breaking graphemes, the bulk of the cost on a large diff (#397).
+        if asciiFastPath, let oldTokens = asciiTokens(old), let newTokens = asciiTokens(new) {
+            return emphasis(oldTokens, newTokens, visible: max(asciiVisible(old), asciiVisible(new), 1),
+                            length: { $0.utf8.count }, isBlank: { $0.utf8.allSatisfy(isASCIIWhitespace) })
+        }
+        return emphasis(tokens(old), tokens(new),
+                        visible: max(old.filter { !$0.isWhitespace }.count, new.filter { !$0.isWhitespace }.count, 1),
+                        length: { $0.count }, isBlank: { $0.allSatisfy(\.isWhitespace) })
+    }
+
+    /// The changed runs of each side, or nil when under 40% of the visible characters are kept. `length` counts a
+    /// token's characters and `isBlank` says it is whitespace.
+    private static func emphasis<Token: StringProtocol>(_ oldTokens: [Token], _ newTokens: [Token], visible: Int,
+                                                         length: (Token) -> Int,
+                                                         isBlank: (Token) -> Bool) -> ([Range<Int>], [Range<Int>])? {
         var oldChanged = Array(repeating: false, count: oldTokens.count)
         var newChanged = Array(repeating: false, count: newTokens.count)
         for change in newTokens.difference(from: oldTokens) {
@@ -395,10 +411,38 @@ struct ParsedDiff {
             }
         }
         // Like delta's max-line-distance: whole-line coloring reads better than scattered fragments.
-        let kept = zip(oldTokens, oldChanged).filter { !$1 && !$0.allSatisfy(\.isWhitespace) }.reduce(0) { $0 + $1.0.count }
-        let visible = max(old.filter { !$0.isWhitespace }.count, new.filter { !$0.isWhitespace }.count, 1)
+        let kept = zip(oldTokens, oldChanged).filter { !$1 && !isBlank($0) }.reduce(0) { $0 + length($1.0) }
         guard Double(kept) / Double(visible) >= 0.4 else { return nil }
-        return (ranges(oldTokens, oldChanged), ranges(newTokens, newChanged))
+        return (ranges(oldTokens, oldChanged, isBlank: isBlank), ranges(newTokens, newChanged, isBlank: isBlank))
+    }
+
+    /// `Character.isWhitespace` for ASCII: space, tab, LF, VT, FF and CR.
+    private static func isASCIIWhitespace(_ byte: UInt8) -> Bool { byte == 32 || (9...13).contains(byte) }
+
+    private static func asciiVisible(_ line: String) -> Int { line.utf8.reduce(0) { $0 + (isASCIIWhitespace($1) ? 0 : 1) } }
+
+    /// `tokens(_:)` for a line that is all ASCII, nil otherwise: the same classes (letters, digits and `_`;
+    /// whitespace; anything else one character at a time).
+    private static func asciiTokens(_ line: String) -> [Substring]? {
+        let utf8 = line.utf8
+        var result: [Substring] = []
+        var start = utf8.startIndex
+        var currentClass = 0
+        var index = start
+        while index != utf8.endIndex {
+            let byte = utf8[index]
+            guard byte < 0x80 else { return nil }
+            let isWord = (48...57).contains(byte) || (65...90).contains(byte) || (97...122).contains(byte) || byte == 95
+            let characterClass = isWord ? 1 : isASCIIWhitespace(byte) ? 2 : 3
+            if index != start, currentClass != characterClass || characterClass == 3 {
+                result.append(line[start..<index])
+                start = index
+            }
+            currentClass = characterClass
+            index = utf8.index(after: index)
+        }
+        if start != utf8.endIndex { result.append(line[start..<utf8.endIndex]) }
+        return result
     }
 
     private static func tokens(_ line: String) -> [String] {
@@ -420,11 +464,12 @@ struct ParsedDiff {
         return result
     }
 
-    private static func ranges(_ tokens: [String], _ changed: [Bool]) -> [Range<Int>] {
+    private static func ranges<Token: StringProtocol>(_ tokens: [Token], _ changed: [Bool],
+                                                      isBlank: (Token) -> Bool) -> [Range<Int>] {
         var flags = changed
         // Join changed words separated by whitespace into one highlighted run.
         for index in tokens.indices.dropFirst().dropLast()
-        where !flags[index] && flags[index - 1] && flags[index + 1] && tokens[index].allSatisfy(\.isWhitespace) {
+        where !flags[index] && flags[index - 1] && flags[index + 1] && isBlank(tokens[index]) {
             flags[index] = true
         }
         var result: [Range<Int>] = []
