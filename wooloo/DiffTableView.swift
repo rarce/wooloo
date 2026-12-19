@@ -548,6 +548,17 @@ final class DiffTableView: NSScrollView, NSTableViewDataSource, NSTableViewDeleg
         NSAnimationContext.current.allowsImplicitAnimation = false
         table.noteHeightOfRows(withIndexesChanged: IndexSet(integersIn: 0..<items.count))
         NSAnimationContext.endGrouping()
+        settleRowGeometry()
+    }
+
+    /// After `noteHeightOfRows`, NSTableView places the rows it has not measured one by one at estimated
+    /// offsets, so on a large diff the end could be out of reach and rows drawn in the wrong place (#425).
+    /// Asking for each row's rect makes it take every height; the document then ends where the rows do.
+    private func settleRowGeometry() {
+        guard let last = items.indices.last else { return }
+        for row in 0...last { _ = table.rect(ofRow: row) }
+        let bottom = table.rect(ofRow: last).maxY
+        if abs(table.frame.height - bottom) > 0.5 { table.setFrameSize(NSSize(width: table.frame.width, height: bottom)) }
     }
 
     /// The anchor is released once no pass is pending and no live resize is going on.
