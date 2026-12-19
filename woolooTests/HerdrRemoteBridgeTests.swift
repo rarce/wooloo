@@ -119,7 +119,8 @@ final class HerdrRemoteBridgeTests: XCTestCase {
         let path = bridge.apiPath
         let results = OSAllocatedUnfairLock(initialState: [Bool]())
         DispatchQueue.concurrentPerform(iterations: 4) { _ in
-            let ok = (try? Self.patientRequest(path: path, method: "slow")) != nil
+            // An error reply, such as the bridge's own bridge_failed, is not an answer.
+            let ok = (try? Self.patientResult(path: path, method: "slow"))?["method"] as? String == "slow"
             results.withLock { $0.append(ok) }
         }
         XCTAssertEqual(results.withLock { $0 }, [true, true, true, true])
@@ -159,7 +160,12 @@ final class HerdrRemoteBridgeTests: XCTestCase {
     }
 
     private func answer(_ bridge: HerdrRemoteBridge, _ method: String) throws -> [String: Any] {
-        let line = try Self.patientRequest(path: bridge.apiPath, method: method)
+        try Self.patientResult(path: bridge.apiPath, method: method)
+    }
+
+    /// The `result` of the bridge's reply; a reply without one, such as an error, throws.
+    nonisolated private static func patientResult(path: String, method: String) throws -> [String: Any] {
+        let line = try patientRequest(path: path, method: method)
         let object = try XCTUnwrap(JSONSerialization.jsonObject(with: line) as? [String: Any])
         return try XCTUnwrap(object["result"] as? [String: Any])
     }
