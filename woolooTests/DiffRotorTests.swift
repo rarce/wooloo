@@ -8,6 +8,15 @@ import XCTest
 @MainActor
 final class DiffRotorTests: XCTestCase {
     private var windows: [NSWindow] = []
+    /// Landings the table queued for the end of its run-loop turn: the tests run them when they say so, so none depends on
+    /// how fast a loaded machine gets to the main queue. One test uses the real scheduler.
+    private var queued: [() -> Void] = []
+
+    private func landQueued() {
+        let work = queued
+        queued = []
+        work.forEach { $0() }
+    }
 
     override func tearDown() {
         MainActor.assumeIsolated {
@@ -54,7 +63,7 @@ final class DiffRotorTests: XCTestCase {
         func perform(_ action: DiffAction, on target: DiffTarget) async throws {}
     }
 
-    private func makeTable(collapsed: Set<DiffFileKey> = [], mode: DiffDisplayMode = .unified, text: String? = nil,
+    private func makeTable(collapsed: Set<DiffFileKey> = [], mode: DiffDisplayMode = .unified, text: String? = nil, realScheduler: Bool = false,
                            _ setup: (DiffTableView) -> Void = { _ in }) throws -> (DiffTableView, ParsedDiff) {
         let diff = ParsedDiff(text ?? patch)
         let theme = try XCTUnwrap(WoolooTheme.named(WoolooTheme.fallbackID))
@@ -68,6 +77,7 @@ final class DiffRotorTests: XCTestCase {
         window.contentView = table
         windows.append(window)
         table.actions = AllowAll()
+        if !realScheduler { table.rotorScheduler = { [unowned self] work in self.queued.append(work) } }
         setup(table)
         table.apply(content)
         table.layoutSubtreeIfNeeded()
@@ -83,8 +93,8 @@ final class DiffRotorTests: XCTestCase {
         if let current { parameters.currentItem = NSAccessibilityCustomRotor.ItemResult(targetElement: current) }
         let delegate = table.rotorSearches[DiffAccessibilityModel.RotorKind.allCases.firstIndex(of: kind)!]
         let result = table.rotorResult(for: delegate, parameters)
-        // A search lands at the end of its run-loop turn.
-        RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.02))
+        // A search lands at the end of its run-loop turn: here, when the test says so.
+        landQueued()
         return result
     }
 
@@ -110,6 +120,19 @@ final class DiffRotorTests: XCTestCase {
         XCTAssertEqual(origins, [.assistive, .assistive, .assistive])
         let back = try XCTUnwrap(search(table, .changes, from: third.targetElement, forward: false))
         XCTAssertTrue(try XCTUnwrap(back.customLabel).hasPrefix("a.txt, hunk 2 of 2"))
+    }
+
+    /// The one test on the real scheduler: a landing is a block on the main queue and does arrive.
+    func testTheRealSchedulerLandsOnTheMainQueue() throws {
+        let (table, diff) = try makeTable(realScheduler: true)
+        let controller = DiffTableController()
+        table.bind(controller)
+        let landed = expectation(description: "the landing ran")
+        controller.onSelectionChanged = { _ in landed.fulfill() }
+        XCTAssertNotNil(search(table, .changes))
+        XCTAssertNil(controller.selectedHunk, "nothing lands before the turn ends")
+        wait(for: [landed], timeout: 10)
+        XCTAssertEqual(controller.selectedHunk, diff.files[0].hunks[0].id)
     }
 
     func testTheEndOfARotorIsNil() throws {
