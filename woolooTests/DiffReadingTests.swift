@@ -342,11 +342,14 @@ final class DiffReadingTests: XCTestCase {
         XCTAssertTrue(String(decoding: hunk.raw, as: UTF8.self).hasPrefix("@@ -1,2 +1,2 @@ func greet\n"))
     }
 
-    func testRowsCarryTheTitleAndTheDefaultStaysGitsHeader() {
+    func testRowsCarryTheTitleByDefaultAndGitsHeaderWhenAskedFor() {
         let d = diff(changes: [5], context: " func greet")
         let titled = DiffRows.build(d, mode: .unified, inputs: DiffRowInputs(headers: HunkHeaderFormatter())).map(\.row)
         XCTAssertTrue(shape(titled).contains("hunk Lines 3–7 · func greet"), "\(shape(titled))")
-        XCTAssertTrue(shape(rows(d, DiffExpansion())).contains("hunk @@ -3,5 +3,5 @@ func greet"))
+        XCTAssertTrue(shape(rows(d, DiffExpansion())).contains("hunk Lines 3–7 · func greet"), "the default is the formatter")
+        var raw = DiffRowInputs()
+        raw.headers = RawDiffHunkHeader()
+        XCTAssertTrue(shape(DiffRows.build(d, mode: .unified, inputs: raw).map(\.row)).contains("hunk @@ -3,5 +3,5 @@ func greet"))
     }
 
     // MARK: Whitespace

@@ -67,6 +67,7 @@ extension ReviewSession {
         guard let requests = requests(for: target, action: action) else { return }
         let name = Self.entryName(action, target)
         actionMessage = nil
+        resultMessage = nil
         pendingAnnouncement = ReviewAnnouncement.success(action, target: target, in: diff)
         isActing = true
         Task {
@@ -81,6 +82,7 @@ extension ReviewSession {
         guard !files.isEmpty else { actionMessage = "No viewed files to stage"; return }
         let requests = files.map { ReviewActionFileRequest(path: $0.path, originalPath: $0.originalPath, isUntracked: $0.isUntracked, selection: nil) }
         actionMessage = nil
+        resultMessage = nil
         pendingAnnouncement = "Staged \(requests.count) viewed \(requests.count == 1 ? "file" : "files"); ⌘Z to undo"
         isActing = true
         Task { await run(.stage, name: "Stage All Viewed", requests: requests, total: requests.count) }
@@ -158,6 +160,8 @@ extension ReviewSession {
         if touched.isEmpty { pendingNext = nil }
         // A key says nothing by itself: tell VoiceOver what it did, or why it did not.
         if let spoken = message ?? (touched.isEmpty ? nil : pendingAnnouncement), !spoken.isEmpty { announce(spoken) }
+        // The strip says what VoiceOver is told, with Undo; a refusal is already in `actionMessage`.
+        if message == nil, !touched.isEmpty, let result = pendingAnnouncement { showResult(result, canUndo: true) }
         pendingAnnouncement = nil
         if !touched.isEmpty { didChangeFiles(touched.map { ReviewChangedFile(path: $0, replaced: replaced[$0]) }) }
         // Busy until the read of what the action changed has landed: the hunks on screen are the old ones until then,
@@ -170,6 +174,37 @@ extension ReviewSession {
         if let staging = error as? GitStagingError, staging == .changed, let path { return "\(path) changed on disk: refresh the diff" }
         return (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
     }
+
+    // MARK: The message strip (#416)
+
+    /// Shows what an action did, with the text VoiceOver is told, until `resultLifetime` has passed or another message,
+    /// action or undo step replaces it. One message at a time: a refusal in `actionMessage` is cleared.
+    func showResult(_ text: String, canUndo: Bool) {
+        guard !text.isEmpty else { return }
+        actionMessage = nil
+        resultCounter += 1
+        let id = resultCounter
+        resultMessage = ReviewResultMessage(id: id, text: text, canUndo: canUndo)
+        let lifetime = resultLifetime
+        Task { [weak self] in
+            try? await Task.sleep(for: lifetime)
+            // A newer message, or none, has its own life: only this one's timer ends it. It does not end it under the
+            // pointer or the keyboard (it goes when they leave), and not at all while VoiceOver runs.
+            guard let self, self.resultMessage?.id == id, !self.isVoiceOverEnabled() else { return }
+            if self.isStripHeld { self.resultIsDue = true } else { self.resultMessage = nil }
+        }
+    }
+
+    /// The strip's Undo: the review's own undo manager, called directly, so it works with the keyboard anywhere
+    /// (a note field, the find bar) and refuses as ⌘Z does when the file is not as the action left it.
+    func undoLastResult() {
+        guard resultMessage?.canUndo == true else { return }
+        undoManager.undo()
+        controller.focus()
+    }
+
+    /// Whether the strip's Undo can act now: no action or step is running, and there is something to undo.
+    var canUndoFromStrip: Bool { resultMessage?.canUndo == true && undoManager.canUndo }
 
     // MARK: Targets
 
@@ -215,7 +250,9 @@ extension ReviewSession {
             do {
                 let applied = try await entry.apply(undoing: undoing, io: io)
                 self?.didChangeFiles(applied.changedFiles(undoing: undoing))
-                self?.announce("\(undoing ? "Undid" : "Redid") \(entry.name.lowercased())")
+                let spoken = "\(undoing ? "Undid" : "Redid") \(entry.name.lowercased())"
+                self?.announce(spoken)
+                self?.showResult(spoken, canUndo: false)
                 return applied
             } catch let partial as ReviewUndoPartial {
                 self?.didChangeFiles(partial.applied.changedFiles(undoing: partial.undoing))
@@ -224,7 +261,10 @@ extension ReviewSession {
         }
         // One busy state for actions and undo steps: neither starts while the other runs (design 1).
         undoManager.isBlocked = { [weak self] in self?.isActing ?? false }
-        undoManager.onStepStarted = { [weak self] in self?.isActing = true }
+        undoManager.onStepStarted = { [weak self] in
+            self?.resultMessage = nil
+            self?.isActing = true
+        }
         undoManager.onMessage = { [weak self] message in self?.actionMessage = message }
         // The step stays busy until the read that follows it has landed: nothing acts on the hunks it changed.
         undoManager.onStepFinished = { [weak self] in

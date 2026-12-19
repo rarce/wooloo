@@ -43,6 +43,39 @@ extension ReviewSession {
         onKeyedCommandsChanged()
     }
 
+    // MARK: Commands that act on the session alone (#416)
+
+    /// Whether Expand All Files, Collapse All Files, the four copy commands and Branch apply now; nil for any other
+    /// command, which the view decides. Copy applies as the table's own menu does: the selection has that copy.
+    func availability(of command: ReviewCommand) -> Bool? {
+        switch command {
+        case .expandAllFiles: controller.canFoldAllFiles(collapsed: false)
+        case .collapseAllFiles: controller.canFoldAllFiles(collapsed: true)
+        case .copyLines: controller.availability(of: .lines).isAvailable
+        case .copyOldSide: controller.availability(of: .oldSide).isAvailable
+        case .copyNewSide: controller.availability(of: .newSide).isAvailable
+        case .copyPatch: controller.availability(of: .patch).isAvailable
+        case .scopeBranch: branchNote == nil
+        default: nil
+        }
+    }
+
+    /// Runs one of the commands of `availability(of:)`; false for any other.
+    @discardableResult
+    func run(_ command: ReviewCommand) -> Bool {
+        switch command {
+        case .expandAllFiles: controller.foldAllFiles(collapsed: false)
+        case .collapseAllFiles: controller.foldAllFiles(collapsed: true)
+        case .copyLines: controller.copy(.lines)
+        case .copyOldSide: controller.copy(.oldSide)
+        case .copyNewSide: controller.copy(.newSide)
+        case .copyPatch: controller.copy(.patch)
+        case .scopeBranch: select(.branch)
+        default: return false
+        }
+        return true
+    }
+
     // MARK: File commands (no key)
 
     private static let fileActions: [ReviewCommand: DiffAction] = [.stageFile: .stage, .unstageFile: .unstage, .discardFile: .discard]

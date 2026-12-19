@@ -24,7 +24,7 @@ final class DiffRowsTests: XCTestCase {
         return diff
     }
 
-    func testDefaultInputsGiveTheRowsTheViewHadBefore() {
+    func testDefaultInputsGiveTheRowsTheViewHadBeforeWithReadableHunkTitles() {
         let d = diff()
         func shape(_ rows: [DiffRow]) -> [String] {
             rows.map {
@@ -41,10 +41,20 @@ final class DiffRowsTests: XCTestCase {
             XCTAssertEqual(shape(DiffRows.build(d, mode: mode).map(\.row)), shape(d.rows(mode, expanded: [])))
         }
         XCTAssertEqual(shape(d.rows(.unified, expanded: [])), [
-            "file a.txt", "gap 0.0 4", "hunk @@ -5,3 +5,3 @@", "line context five", "line removed six", "line added SIX",
-            "line context seven", "gap 0.1 12", "hunk @@ -20,2 +20,2 @@", "line removed x", "line added y", "line context z",
+            "file a.txt", "gap 0.0 4", "hunk Lines 5–7", "line context five", "line removed six", "line added SIX",
+            "line context seven", "gap 0.1 12", "hunk Lines 20–21", "line removed x", "line added y", "line context z",
             "gap 0.2 9",
         ])
+    }
+
+    func testRawHeadersAreStillThereWhenAskedForByName() {
+        var inputs = DiffRowInputs()
+        inputs.headers = RawDiffHunkHeader()
+        let titles = DiffRows.build(diff(), mode: .unified, inputs: inputs).compactMap { item -> String? in
+            if case .hunk(let title) = item.row { title } else { nil }
+        }
+        XCTAssertEqual(titles, ["@@ -5,3 +5,3 @@", "@@ -20,2 +20,2 @@"])
+        XCTAssertTrue(DiffRowInputs().headers is HunkHeaderFormatter, "the default of every host")
     }
 
     func testRowIdsAreUniqueInBothModes() {

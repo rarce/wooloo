@@ -34,3 +34,11 @@ enum ReviewAnnouncement {
         }
     }
 }
+
+/// What the review's message strip shows after an action did something: the text VoiceOver is told, with an Undo
+/// button for a stage, unstage or discard (#416). `id` tells a message from the one that replaced it.
+struct ReviewResultMessage: Equatable, Identifiable, Sendable {
+    let id: Int
+    let text: String
+    let canUndo: Bool
+}

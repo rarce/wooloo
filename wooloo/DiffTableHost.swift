@@ -80,7 +80,9 @@ struct DiffTableHost: NSViewRepresentable {
             canExpandAfter: { [weak coordinator] in coordinator?.gapAfter($0) != nil },
             expandAfter: { [weak coordinator] in coordinator?.expandAfter($0) ?? false },
             canCollapse: { [weak coordinator] in coordinator?.hasReveals(in: $0) ?? false },
-            collapse: { [weak coordinator] in coordinator?.collapseReveals(in: $0) ?? false })
+            collapse: { [weak coordinator] in coordinator?.collapseReveals(in: $0) ?? false },
+            canFoldAllFiles: { [weak coordinator] in coordinator?.canFoldAllFiles(collapsed: $0) ?? false },
+            foldAllFiles: { [weak coordinator] in coordinator?.foldAllFiles(collapsed: $0) ?? false })
         table.onReveal = { [weak coordinator] gap in coordinator?.reveal(gap) }
         table.onToggleFile = { [weak coordinator] key in coordinator?.toggle(key) }
         table.onVisibleFiles = { [weak coordinator] keys in coordinator?.visibleFilesChanged(keys) }
@@ -237,6 +239,22 @@ struct DiffTableHost: NSViewRepresentable {
             return true
         }
 
+        /// Whether some file is not yet as `collapsed` says: Collapse All needs an open file, Expand All a folded one.
+        func canFoldAllFiles(collapsed folded: Bool) -> Bool {
+            diff.files.contains { collapsed.contains($0.key) != folded }
+        }
+
+        /// Folds every file to its header, or opens every one (Collapse All Files and Expand All Files of the review menu).
+        /// One refresh and one report, as a click on a header makes; opening asks only for the sides near the viewport.
+        func foldAllFiles(collapsed folded: Bool) -> Bool {
+            guard canFoldAllFiles(collapsed: folded) else { return false }
+            collapsed = folded ? Set(diff.files.map(\.key)) : []
+            host?.onCollapsedFiles(collapsed)
+            refresh()
+            requestSides()
+            return true
+        }
+
         func toggle(_ key: DiffFileKey) {
             if collapsed.contains(key) { collapsed.remove(key) } else { collapsed.insert(key) }
             host?.onCollapsedFiles(collapsed)
@@ -294,6 +312,9 @@ struct DiffExpansionControl {
     var expandAfter: (DiffHunkID) -> Bool
     var canCollapse: (DiffFileKey) -> Bool
     var collapse: (DiffFileKey) -> Bool
+    /// Folding every file (the Review menu's Expand All Files and Collapse All Files): `true` folds.
+    var canFoldAllFiles: (_ collapsed: Bool) -> Bool = { _ in false }
+    var foldAllFiles: (_ collapsed: Bool) -> Bool = { _ in false }
 }
 
 /// "Narrow: shown as Unified": next to a display picker while a Split preference reads as Unified because the
