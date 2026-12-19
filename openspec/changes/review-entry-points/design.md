@@ -62,17 +62,19 @@ The review's default scope is Unstaged, and a file whose changes are all staged 
 
 `requestReveal` stores the target and `applyPendingReveal` keeps it until the path shows up. Today that is right for the editor's ⌥-click, where the file is certainly there. For an entry that *guessed* a scope (a race with an agent that unstages the file, a stale explorer) it is wrong: minutes later, when the file appears, the review would jump to it and the person lose their place. So a reveal has a lifetime:
 
-- **(a)** `resetForScope()` clears `pendingReveal`, since a reveal belongs to the scope it was asked in. The entry calls `select` *before* `requestReveal`, so its own reveal survives.
-- **(b)** A reveal is **dropped after the first complete listing of the current generation that does not contain its path**: a successful read of the scope, after `state.apply`, whose entries lack the path. A listing that has it keeps the reveal until the patch is loaded, as now. The rule is pure (`ReviewEntry.settleReveal(path:listed:) -> keep | drop`) and tested on Linux.
-- **(c)** The refusal says so, in the status line the session already has (`actionMessage`, shown under the header): "a.txt has no changes in Staged". A reveal that is dropped silently is a click that did nothing.
+- **(a)** `resetForScope()` clears `pendingReveal`, since a reveal belongs to the scope it was asked in. The entry calls `select` *before* `requestReveal`, so its own reveal survives. The one reset that is not the person's, a new tab's first read falling through to the first scope that has changes, keeps the reveal (`resetForScope(keepingReveal: true)`), or opening into a tab with nothing unstaged would lose it.
+- **(b)** A reveal is **dropped after the first complete listing of the current generation that does not contain its path**: a successful read of the scope, after `state.apply`, whose entries lack the path. A listing that has it keeps the reveal until the patch is loaded, as now. The rule is pure (`ReviewEntry.settleReveal(path:listed:) -> keep | drop`) and tested on Linux. **A path-limited `refresh(paths:)` is not a complete listing for settling**: only a read of the whole scope settles.
+- **(b2)** **When the entry does not switch scope**, the review may be open and already listed, so no read would follow the reveal and a wrong guess would stay pending. The entry then also asks for one ordinary read, `session.refresh(manual: false)`, and the settle applies after it. When it does switch scope, `select` already queues the read. in the status line the session already has (`actionMessage`, shown under the header): "a.txt has no changes in Staged". A reveal that is dropped silently is a click that did nothing.
 
-**Ownership.** `ReviewSurfaceView.swift` otherwise belongs to #416. #415 owns exactly `requestReveal`, `applyPendingReveal` and the one line in `resetForScope`, plus the call that settles the reveal after a read; nothing else in that file changes.
+**Every caller of `requestReveal`** gets the lifetime and the message: the editor's ⌥-click (a file the editor shows may be staged-only and the review on Unstaged: it now says so instead of waiting) and the notes tray. The tray reveals a note that is *located* in the diff of the current scope, so its path is listed and the message never fires there; the notes tests assert it.
+
+**Ownership.** `ReviewSurfaceView.swift` otherwise belongs to #416. #415 owns exactly four pieces of it: `requestReveal`, `applyPendingReveal` and the line of `resetForScope` (with its `keepingReveal` parameter); the call that settles the reveal after a read; and, if the entry needs it, the not-opened-yet path for `select` that only sets `scope` (design 5). Nothing else in that file changes.
 
 Tests (CI, a live session on a sandbox repository): a path absent after the read drops the reveal, and no later scroll happens when the file appears; a person's scope change cancels a pending reveal; the staged-only happy path still lands on its file.
 
 ### 6. What is not here
 
-No change to the review's own surface, to the rest of `ReviewSession` or to the keyboard's keys (#416 owns those); the three pieces of `ReviewSurfaceView.swift` named in 5b are the exception. The Review menu and palette entries exist already; this adds their key and the buttons.
+No change to the review's own surface, to the rest of `ReviewSession` or to the keyboard's keys (#416 owns those); the pieces of `ReviewSurfaceView.swift` named in 5b are the exception. The Review menu and palette entries exist already; this adds their key and the buttons.
 
 ## Risks
 
