@@ -39,6 +39,12 @@ After a stage, unstage or discard that wrote something, the review SHALL show wh
 #### Scenario: Undo from the strip
 - **WHEN** the person presses Undo in the strip
 - **THEN** the step ⌘Z takes is taken, the strip says "Undid discard hunk" with no button, and the table has the keyboard again.
+#### Scenario: Undo without the table's focus
+- **WHEN** the person discards a hunk, moves the keyboard to the find bar and presses Undo in the strip
+- **THEN** the discard is undone, though ⌘Z in that bar would not have been the review's.
+#### Scenario: Undo that no longer applies
+- **WHEN** the file changed after the discard and the person presses Undo in the strip
+- **THEN** nothing is written and the strip shows the same reason ⌘Z gives, with no button.
 #### Scenario: Expiry
 - **WHEN** a result has been shown for its lifetime (6 seconds)
 - **THEN** it goes; a result that was replaced earlier is not cleared by its old timer.
@@ -55,4 +61,4 @@ After a stage, unstage or discard that wrote something, the review SHALL show wh
 - **WHEN** an action is refused or fails
 - **THEN** the strip keeps showing the reason until the next action, as before, with no Undo button.
 
-Checks. CI: `ReviewCritiqueFixesTests` (the text, Undo through the manager, expiry, replacement both ways, the announcer once). Mac: the strip after ⌘⌫, Undo from it, ⌘Z and the keys after pressing it.
+Checks. CI: `ReviewCritiqueFixesTests` (the text, Undo through the manager with and without the table's focus, the refusal, expiry, replacement both ways, the announcer once). Mac: the strip after ⌘⌫, Undo from it, ⌘Z and the keys after pressing it.

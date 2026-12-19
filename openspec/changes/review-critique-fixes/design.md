@@ -48,7 +48,7 @@ Rules, each a test:
 - Setting a result clears `actionMessage`; setting `actionMessage` clears the result: one message at a time, the newest.
 - A result expires after `resultLifetime` (default 6 s). A timer task per message holds its `id`; a newer message, or an earlier clear, makes it a no-op. Tests set a short lifetime and await it.
 - A new action, an undo or redo step starting, and a scope change clear it.
-- The Undo button (only when `canUndo`) calls the review's `undoManager.undo()`, the step ⌘Z takes, and is disabled while `undoManager.canUndo` is false (an action runs). The button gives the keyboard back to the table, as the header buttons do, so ⌘Z, Redo and the keys keep working.
+- The Undo button (only when `canUndo`) calls the **review's own** `undoManager.undo()` directly, the step ⌘Z takes, and is disabled while `undoManager.canUndo` is false (an action runs). It does not go through the responder chain, so it works when the table does not have the keyboard (a note field, the find bar, the file list), where ⌘Z would go to that field. The manager's own rule is kept: a step that no longer applies (the file changed after the discard) is refused with the reason ⌘Z gives ("Not undone: …"), which replaces the result in the strip. The button gives the keyboard back to the table, as the header buttons do, so ⌘Z, Redo and the keys keep working.
 - Nothing about VoiceOver changes: `announce` is called where it is today.
 
 The strip announces nothing by itself (it is `accessibilityIdentifier`d text, and `announce` already speaks it), so a result is not read twice.
