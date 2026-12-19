@@ -80,6 +80,8 @@ final class ReviewReadParsingTests: XCTestCase {
     func testTheLFSPointerIsRecognisedInAPatch() {
         XCTAssertTrue(ReviewReadParsing.isLFSPointer("@@ -1,3 +1,3 @@\n+version https://git-lfs.github.com/spec/v1\n+oid sha256:abc\n"))
         XCTAssertFalse(ReviewReadParsing.isLFSPointer("@@ -1 +1 @@\n+hello\n"))
+        // An update of a pointer keeps its version line as context.
+        XCTAssertTrue(ReviewReadParsing.isLFSPointer("@@ -1,3 +1,3 @@\n version https://git-lfs.github.com/spec/v1\n-oid sha256:a\n+oid sha256:b\n"))
     }
 
     // MARK: Assembly

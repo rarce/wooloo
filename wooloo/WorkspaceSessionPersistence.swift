@@ -73,6 +73,9 @@ struct WorkspaceDocumentSnapshot: Codable {
             guard number > 0, path.isEmpty, kind == .file else {
                 throw WorkspaceFileError.message("Invalid draft in session")
             }
+        } else if kind == .review {
+            // A review tab names its whole worktree, "." (#397): it has no file of its own to validate.
+            guard path == "." else { throw WorkspaceFileError.message("Invalid review tab in session") }
         } else {
             try WorkspaceFiles.validateRelativePath(path)
         }
