@@ -390,8 +390,9 @@ final class ViewSnapshotTests: XCTestCase {
                                              root: "/private/tmp/wooloo-tests/no-such-repo")
         let source = DiffSource(location: location, path: "src/greeting.swift", originalPath: nil, commit: nil, scope: .all)
         for mode in DiffDisplayMode.allCases {
+            // Wider than the 900 pt below which Split is shown as Unified.
             try assertSnapshot(render(WorkspaceDiffView(text: patch, source: source, mode: mode),
-                                      size: NSSize(width: 820, height: 300)),
+                                      size: NSSize(width: 1000, height: 300)),
                                named: "diff-\(mode.rawValue.lowercased())")
         }
         try skipIfRecorded()

@@ -62,6 +62,34 @@ struct WorkspaceDiffView: View {
         LoadKey(text: text, source: source, syntaxOverride: syntaxOverride, associations: associations, placeholder: placeholder)
     }
 
+    /// The table for a parsed diff. Kept out of `body`, with its arguments typed one by one: inline,
+    /// Xcode 27.2's Release build (Swift 6.4.2, whole-module `-O`) fails with "failed to produce
+    /// diagnostic for expression".
+    private func table(_ parsed: ParsedDiff) -> DiffTableHost {
+        let wraps: Bool = DiffWrapping.wraps(option: wrapsLines, mode: mode)
+        let inputs = DiffRowInputs(decorations: decorations, showsFileHeaders: showsFileHeaders)
+        var provider: DiffSideProvider?
+        if parsed.files.count == 1, placeholder == nil { provider = sideProvider(for: key) }
+        let path: String?
+        if source.snapshots != nil {
+            path = source.path
+        } else if placeholder != nil {
+            path = DiffFilePlaceholder.headerPath(source.path, commit: source.commit)
+        } else {
+            path = nil
+        }
+        let (onDetected, started, detail) = (onDetectedSyntax, shownAt, source.location.isLocal ? "local" : "ssh")
+        let onSidesLoaded: (EditorSyntax?) -> Void = { detected in
+            if let detected { onDetected(detected) }
+            TerminalPipelineMetrics.spanShown("diff-highlighted", start: started, detail: detail)
+        }
+        return DiffTableHost(identity: loadSerial, diff: parsed, mode: mode, wraps: wraps, inputs: inputs,
+                             inputsRevision: loadSerial, controller: controller, sideProvider: provider,
+                             syntaxOverride: syntaxOverride, associations: associations,
+                             onSidesLoaded: onSidesLoaded, pathOverride: path,
+                             showsFileStatus: source.snapshots == nil, onEffectiveMode: onEffectiveMode)
+    }
+
     var body: some View {
         Group {
             if let parsed, parsedKey == key {
@@ -72,20 +100,7 @@ struct WorkspaceDiffView: View {
                         .padding(16)
                         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                 } else {
-                    DiffTableHost(identity: loadSerial, diff: parsed, mode: mode, wraps: DiffWrapping.wraps(option: wrapsLines, mode: mode),
-                                  inputs: DiffRowInputs(decorations: decorations, showsFileHeaders: showsFileHeaders),
-                                  inputsRevision: loadSerial, controller: controller,
-                                  sideProvider: parsed.files.count == 1 && placeholder == nil ? sideProvider(for: key) : nil,
-                                  syntaxOverride: syntaxOverride, associations: associations,
-                                  onSidesLoaded: { detected in
-                                      if let detected { onDetectedSyntax(detected) }
-                                      TerminalPipelineMetrics.spanShown("diff-highlighted", start: shownAt,
-                                                                        detail: source.location.isLocal ? "local" : "ssh")
-                                  },
-                                  pathOverride: source.snapshots != nil ? source.path
-                                      : placeholder != nil ? DiffFilePlaceholder.headerPath(source.path, commit: source.commit) : nil,
-                                  showsFileStatus: source.snapshots == nil,
-                                  onEffectiveMode: onEffectiveMode)
+                    table(parsed)
                 }
             } else {
                 ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
