@@ -312,7 +312,7 @@ final class ReviewSession: ObservableObject {
     }
 
     /// Replaces the lookup of the Branch base (tests: a lookup that waits shows the list is applied before it).
-    var branchBaseResolver: (() async -> ReviewBranchBase)?
+    var branchBaseResolver: (() async throws -> ReviewBranchBase)?
 
     /// The base of the Branch scope: the crew's, else the repository's (D6). Blocks its thread.
     @available(*, noasync, message: "Blocks its thread: call it inside WorkspaceFiles.blocking")
@@ -321,9 +321,9 @@ final class ReviewSession: ObservableObject {
         return WorkspaceFiles.reviewBranchBase(crewBase: base, at: location)
     }
 
-    private func resolveBranchBase() async -> ReviewBranchBase {
+    private func resolveBranchBase() async throws -> ReviewBranchBase {
         let (location, spaceRoot, crewBase) = (location, spaceRoot, crewBase)
-        return await WorkspaceFiles.blocking(at: location, priority: .userInitiated) {
+        return try await WorkspaceFiles.blocking(at: location, priority: .userInitiated) {
             Self.branchBase(crewBase: crewBase, spaceRoot: spaceRoot, at: location)
         }
     }
@@ -403,8 +403,9 @@ final class ReviewSession: ObservableObject {
     private func lookForBranchBase() {
         let token = generation
         Task {
-            let base = await (branchBaseResolver ?? { await self.resolveBranchBase() })()
-            guard token == generation else { return }
+            // A lookup that failed (cancelled, say) says nothing about the base: Branch stays as it was, never "unavailable".
+            guard let base = try? await (branchBaseResolver ?? { try await self.resolveBranchBase() })(),
+                  token == generation else { return }
             branchBase = base
         }
     }
