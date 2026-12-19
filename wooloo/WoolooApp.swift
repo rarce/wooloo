@@ -57,42 +57,45 @@ private struct WoolooCommands: Commands {
     @AppStorage(EditorLineWrapping.storageKey) private var wrapsLines = false
 
     var body: some Commands {
-        CommandGroup(after: .appInfo) {
-            CheckForUpdatesButton(updater: .shared)
-            Button("Third-Party Notices") {
-                if let url = Bundle.main.url(forResource: "THIRD_PARTY_NOTICES", withExtension: "txt") {
-                    NSWorkspace.shared.open(url)
+        // A result builder takes at most ten children: the app's first menu groups are one `Group`.
+        Group {
+            CommandGroup(after: .appInfo) {
+                CheckForUpdatesButton(updater: .shared)
+                Button("Third-Party Notices") {
+                    if let url = Bundle.main.url(forResource: "THIRD_PARTY_NOTICES", withExtension: "txt") {
+                        NSWorkspace.shared.open(url)
+                    }
                 }
             }
-        }
 
-        CommandGroup(replacing: .appSettings) {
-            item("settings")
-            item("reload_config", title: "Reload Herdr Config")
-            item("switch_session")
-            item("setup_herdr")
-            item("remote_access")
-        }
+            CommandGroup(replacing: .appSettings) {
+                item("settings")
+                item("reload_config", title: "Reload Herdr Config")
+                item("switch_session")
+                item("setup_herdr")
+                item("remote_access")
+            }
 
-        CommandGroup(after: .newItem) {
-            item("new_workspace")
-            item("new_tab")
-            item("new_untitled_file")
-        }
+            CommandGroup(after: .newItem) {
+                item("new_workspace")
+                item("new_tab")
+                item("new_untitled_file")
+            }
 
-        // Command-P goes to a file, as in Zed and VS Code, rather than printing.
-        CommandGroup(replacing: .printItem) {
-            item("quick_open")
-            item("go_to_symbol")
-            item("go_to_workspace_symbol")
-            item(EditorCommand.goToLine.rawValue)
-        }
+            // Command-P goes to a file, as in Zed and VS Code, rather than printing.
+            CommandGroup(replacing: .printItem) {
+                item("quick_open")
+                item("go_to_symbol")
+                item("go_to_workspace_symbol")
+                item(EditorCommand.goToLine.rawValue)
+            }
 
-        // Command-W closes the tab in the main panel rather than the window.
-        CommandGroup(replacing: .saveItem) {
-            item("close_current_tab")
-            Button("Close Window") { NSApp.keyWindow?.performClose(nil) }
-                .keyboardShortcut("w", modifiers: [.command, .shift])
+            // Command-W closes the tab in the main panel rather than the window.
+            CommandGroup(replacing: .saveItem) {
+                item("close_current_tab")
+                Button("Close Window") { NSApp.keyWindow?.performClose(nil) }
+                    .keyboardShortcut("w", modifiers: [.command, .shift])
+            }
         }
 
         CommandGroup(after: .textEditing) {
@@ -138,6 +141,17 @@ private struct WoolooCommands: Commands {
             item("next_tab")
             item("rename_tab")
             item("close_tab")
+        }
+
+        // Every command of the review surface is listed from the start and stays unavailable until a review
+        // view is shown and says it applies; the keyed ones only while its diff table has the keyboard.
+        CommandMenu("Review") {
+            ForEach(ReviewCommand.Group.allCases, id: \.self) { group in
+                if group != .opening { Divider() }
+                ForEach(ReviewCommand.commands(in: group), id: \.self) { command in
+                    item(command.rawValue)
+                }
+            }
         }
 
         CommandMenu("Pane") {

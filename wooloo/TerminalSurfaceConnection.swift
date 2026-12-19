@@ -26,6 +26,10 @@ protocol TerminalSurfaceConnection: AnyObject, Sendable {
     func sendInput(_ event: HerdrInputEvent, to paneID: String) -> Bool
     func sendPopupInput(_ event: HerdrInputEvent, terminalID: String) -> Bool
     func closePopup() -> Bool
+    /// Pastes `text` into a pane only if it can be written in this call, as typing would be, and
+    /// otherwise queues nothing: unlike `sendInput`, which holds input for later. `bracketedOnly`
+    /// refuses a presentation that knows the program did not ask for a bracketed paste.
+    func pasteNow(_ text: String, to paneID: String, bracketedOnly: Bool) -> TerminalPasteOutcome
     /// Finds text in a pane's terminal, scrollback included, and shows the next match, older or
     /// newer; nil when nothing matches or the presentation cannot search (the TUI's). It can
     /// search a long scrollback, so it blocks its thread. `request` numbers finds in the order
@@ -40,6 +44,16 @@ protocol TerminalSurfaceConnection: AnyObject, Sendable {
     func selectedText(in paneID: String, generation: UInt64,
                       fromRow startRow: Int, column startColumn: Int,
                       toRow endRow: Int, column endColumn: Int) -> String?
+}
+
+/// What `pasteNow` did. Only `sent` wrote anything.
+enum TerminalPasteOutcome: Equatable, Sendable {
+    /// Handed to the connection in that call.
+    case sent
+    /// It could not be written now, so nothing was written or queued.
+    case notReady
+    /// The program has not asked for bracketed paste and the caller wanted one.
+    case notBracketed
 }
 
 /// Where a terminal search stands: the shown match's place among all of them, 1 the newest.
@@ -122,4 +136,7 @@ final class TUITerminalPresentation: TerminalPresentation, @unchecked Sendable {
         stream.sendPopupInput(event, terminalID: terminalID)
     }
     func closePopup() -> Bool { stream.closePopup() }
+    func pasteNow(_ text: String, to paneID: String, bracketedOnly: Bool) -> TerminalPasteOutcome {
+        stream.pasteNow(text, to: paneID, bracketedOnly: bracketedOnly)
+    }
 }

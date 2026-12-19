@@ -499,6 +499,17 @@ final class WorkspaceDocumentStoreTests: XCTestCase {
         XCTAssertEqual(store.documents[0].reveal, reveal)
     }
 
+    /// A diff over the read limit is the typed outcome, and the tab opens on the review's placeholder, not an error
+    /// banner (issue #395); any other failure keeps the banner.
+    func testAChangeOverTheReadLimitOpensOnThePlaceholderAndNotAnError() async throws {
+        try sandbox.write(["a.txt": String(repeating: "0123456789abcdef\n", count: 130_000)], in: "repo")
+        let opened = await open("a.txt", .change)
+        let change = try XCTUnwrap(opened)
+        XCTAssertEqual(change.diffPlaceholder, "Too large to show (2 MB)")
+        XCTAssertNil(change.error)
+        XCTAssertFalse(change.isLoading)
+    }
+
     func testChangesAndCommitsOpenAsDiffs() async throws {
         try sandbox.write(["a.txt": "two\n"], in: "repo")
         let changeOpened = await open("a.txt", .change)
@@ -1621,5 +1632,62 @@ extension WorkspaceDocumentStoreTests {
         XCTAssertNil(store.activeID)
         store.transition(targetContextID: "core:one", targetSpace: "A", intent: .restoreDocument)
         XCTAssertEqual(store.activeID, document.id)
+    }
+
+    // MARK: Review discards (issue #392, design 6)
+
+    /// After a review's discard, a clean tab of the file reloads at once, but only if its text is what the discard
+    /// replaced; a tab with edits, or one that shows something else, is left alone.
+    func testACleanTabReloadsAfterADiscardOnlyIfItShowsWhatWasReplaced() async throws {
+        _ = await open("a.txt")
+        _ = await open("b.txt")
+        try sandbox.write(["a.txt": "discarded to this\n", "b.txt": "changed too\n"], in: "repo")
+        store.reloadAfterDiscard([ReviewChangedFile(path: "a.txt", replaced: Data("one\n".utf8)),
+                                  ReviewChangedFile(path: "b.txt", replaced: Data("not what the tab shows\n".utf8))], in: repo)
+        await wait("The matching tab reloads") { store.documents.first { $0.path == "a.txt" }?.text == "discarded to this\n" }
+        await settle()
+        XCTAssertEqual(store.documents.first { $0.path == "b.txt" }?.text, "bee\n", "A tab that shows something else is not reloaded")
+    }
+
+    func testATabWithEditsIsNotReloadedByADiscard() async throws {
+        _ = await open("a.txt")
+        edit("a.txt", "my edits\n")
+        try sandbox.write(["a.txt": "from the discard\n"], in: "repo")
+        store.reloadAfterDiscard([ReviewChangedFile(path: "a.txt", replaced: Data("one\n".utf8))], in: repo)
+        await settle()
+        XCTAssertEqual(store.documents.first?.text, "my edits\n")
+        XCTAssertTrue(store.documents.first?.isDirty == true)
+    }
+
+    func testATabOpenedThroughAnotherRootOfTheSameWorktreeIsMatchedAndCounted() async throws {
+        let link = repo.root + "-link"
+        try FileManager.default.createSymbolicLink(atPath: link, withDestinationPath: repo.root)
+        defer { try? FileManager.default.removeItem(atPath: link) }
+        let through = WorkspaceFileLocation(machine: nil, session: repo.session, workspaceID: repo.workspaceID,
+                                            workspaceLabel: repo.workspaceLabel, root: link)
+        store.open(.file, path: "a.txt", at: through, preview: false)
+        await settle()
+        edit("a.txt", "edited through the link\n")
+        let tabs = ReviewTabPaths.paths(in: repo.root, machine: nil, tabs: store.unsavedFiles, resolve: ReviewTabPaths.localResolver)
+        XCTAssertEqual(tabs, ["a.txt"], "a dirty tab opened through a link blocks a discard of the worktree's file")
+        edit("a.txt", "one\n")
+        try sandbox.write(["a.txt": "after discard\n"], in: "repo")
+        store.reloadAfterDiscard([ReviewChangedFile(path: "a.txt", replaced: Data("one\n".utf8))], in: repo)
+        await wait("The tab opened through the link reloads") { store.documents.first?.text == "after discard\n" }
+    }
+
+    /// The undo of a discard (and its redo) reloads clean tabs the same way: it names the bytes it replaced.
+    func testACleanTabReloadsAfterAnUndoOfADiscardToo() async throws {
+        _ = await open("a.txt")
+        func state(_ text: String) -> ReviewFileState { ReviewFileState(kind: .file, hash: text, bytes: Data(text.utf8), mode: "100644") }
+        // The discard had written "one"; its undo writes the edited text back.
+        let entry = ReviewUndoEntry(name: "Discard File", changes: [.worktree(path: "a.txt", before: state("edited\n"), after: state("one\n"))])
+        try sandbox.write(["a.txt": "edited\n"], in: "repo")
+        store.reloadAfterDiscard(entry.changedFiles(undoing: true), in: repo)
+        await wait("The tab shows the undone text") { store.documents.first?.text == "edited\n" }
+        // A redo replaces "edited" with "one" again.
+        try sandbox.write(["a.txt": "one\n"], in: "repo")
+        store.reloadAfterDiscard(entry.changedFiles(undoing: false), in: repo)
+        await wait("The tab shows the redone text") { store.documents.first?.text == "one\n" }
     }
 }

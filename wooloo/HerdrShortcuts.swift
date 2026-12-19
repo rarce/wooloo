@@ -68,6 +68,8 @@ enum HerdrCommand: Equatable {
     case editor(EditorCommand)
     /// A file command of the focused explorer tree, from the command palette.
     case explorer(ExplorerFileCommand)
+    /// A command of the review view, from its menu or the command palette.
+    case review(ReviewCommand)
     case copyPaneDirectory, revealPaneDirectory
     /// Find in the selected terminal's screen and scrollback (herdr-core connections).
     case findInTerminal
@@ -145,6 +147,10 @@ enum HerdrCommand: Equatable {
             }
             if let command = ExplorerFileCommand(paletteAction: action) {
                 self = .explorer(command)
+                return
+            }
+            if let command = ReviewCommand(action: action) {
+                self = .review(command)
                 return
             }
             guard action.hasPrefix("switch_tab_"), let number = Int(action.dropFirst("switch_tab_".count)),

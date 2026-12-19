@@ -10,7 +10,7 @@ struct WorkspaceBrowserView: View {
     let refreshVersion: Int
     /// Opens a file or its changes; `preview` opens it in the preview tab, replaced by the next preview.
     let onOpenFile: (_ location: WorkspaceFileLocation, _ path: String, _ preview: Bool) -> Void
-    let onOpenDiff: (_ location: WorkspaceFileLocation, _ path: String, _ preview: Bool) -> Void
+    let onOpenDiff: (_ location: WorkspaceFileLocation, _ path: String, _ originalPath: String?, _ preview: Bool) -> Void
     let onNewTab: (String) -> Void
     let onNewSpace: (String, String) -> Void
     /// A herdr-core layout wooloo can't read takes no new tab or Space.
@@ -22,7 +22,12 @@ struct WorkspaceBrowserView: View {
     /// The active editor tab's file, selected in the tree when it changes.
     var activeFile: WorkspaceActiveFile?
     /// Opens only a file's staged or unstaged changes.
-    var onOpenScopedDiff: (_ location: WorkspaceFileLocation, _ path: String, _ scope: WorkspaceDiffScope) -> Void = { _, _, _ in }
+    var onOpenScopedDiff: (_ location: WorkspaceFileLocation, _ path: String, _ originalPath: String?,
+                           _ scope: WorkspaceDiffScope) -> Void = { _, _, _, _ in }
+    /// Opens the review of a worktree, at a file of the Changes list when one is given (issue #415).
+    var onOpenReview: (_ root: String, _ target: ReviewEntry.Target?) -> Void = { _, _ in }
+    /// Whether this window can open a review now (`ContentCommands.canOpenReview`): both Review buttons read it.
+    var canOpenReview = false
     /// Receives the command palette's file commands, listed while a tree has focus.
     var commandTarget: ExplorerCommandTarget?
     /// Used only to mark worktrees that already have a Space; never determines file location.
@@ -221,7 +226,8 @@ struct WorkspaceBrowserView: View {
                 Spacer(minLength: 4)
                 // No spacing: each button's 22 pt target already holds its glyph apart.
                 HStack(spacing: 0) {
-                    modifiedFilter
+                    // On Changes the filter has no meaning and its slot holds the way into the review.
+                    if explorerTab == "changes" { reviewButton } else { modifiedFilter }
                     Button { refresh() } label: {
                         Image(systemName: "arrow.clockwise")
                             .font(.system(size: typography.secondary))
@@ -376,7 +382,10 @@ struct WorkspaceBrowserView: View {
                                 },
                                 onOpenWorktree: onOpenWorktree,
                                 onError: { model.report($0, $1) },
-                                spaces: spaces)
+                                spaces: spaces,
+                                changeCount: changeCount,
+                                canOpenReview: canOpenReview,
+                                onOpenReview: { onOpenReview(location.root, nil) })
             }
         }
         .background(theme.sidebarBackground)
@@ -419,6 +428,17 @@ struct WorkspaceBrowserView: View {
 
     /// Keeps its place on every tab, hidden where it does not apply, and names itself to the
     /// left of its icon, so neither the icon nor the rest of the header moves.
+    /// What the Changes list holds, one per path: the number the tab shows and the Review button's reason reads.
+    private var changeCount: Int { Set((model.listing?.changes ?? []).map(\.path)).count }
+
+    private var reviewButton: some View {
+        let availability = ReviewEntry.availability(hasGit: model.listing?.hasGit == true, changeCount: changeCount,
+                                                    canOpen: canOpenReview)
+        return ReviewEntryButton(availability: availability) {
+            if let location { onOpenReview(location.root, nil) }
+        }
+    }
+
     private var modifiedFilter: some View {
         let applies = explorerTab == "files"
         // A plain button, because a borderless Menu ignores its label's color and weight.
@@ -608,6 +628,28 @@ struct WorkspaceBrowserView: View {
         }
     }
 
+    /// Opens a change's diff with the path it was renamed from, when the listing knows it.
+    /// A click and Space preview the file's diff; a double click and Open (⏎) open the review at that file (#415).
+    private func openDiff(_ location: WorkspaceFileLocation, _ path: String, _ preview: Bool) {
+        if ReviewEntry.opening(preview: preview) == .review, let target = reviewTarget(path) {
+            onOpenReview(location.root, target)
+        } else {
+            openDiffTab(location, path, preview)
+        }
+    }
+
+    /// The file's own diff tab, the one the review replaced as the default for an open.
+    private func openDiffTab(_ location: WorkspaceFileLocation, _ path: String, _ preview: Bool) {
+        onOpenDiff(location, path, model.listing?.changes.first { $0.path == path }?.originalPath, preview)
+    }
+
+    /// A file of the Changes list as the review needs it: whether every one of its entries is staged.
+    private func reviewTarget(_ path: String) -> ReviewEntry.Target? {
+        let entries = (model.listing?.changes ?? []).filter { $0.path == path }
+        guard !entries.isEmpty else { return nil }
+        return ReviewEntry.Target(path: path, stagedOnly: entries.allSatisfy { $0.stageState == .all })
+    }
+
     private func treeRow(_ row: WorkspaceTreeRow, location: WorkspaceFileLocation,
                          change: WorkspaceFileChange?,
                          directoryKind: WorkspaceFileChange.Kind?,
@@ -633,7 +675,7 @@ struct WorkspaceBrowserView: View {
             if node.isDirectory {
                 model.toggleDirectory(identity, path: node.path, isExpanded: isExpanded, location: location)
             } else {
-                if model.showsChanges { onOpenDiff(location, node.path, true) }
+                if model.showsChanges { openDiff(location, node.path, true) }
                 else { onOpenFile(location, node.path, true) }
             }
         } label: {
@@ -691,7 +733,7 @@ struct WorkspaceBrowserView: View {
         // A click opens a file in the preview tab; a double click keeps it open.
         .simultaneousGesture(TapGesture(count: 2).onEnded {
             guard !node.isDirectory, NSEvent.modifierFlags.isDisjoint(with: [.command, .shift]) else { return }
-            if model.showsChanges { onOpenDiff(location, node.path, false) }
+            if model.showsChanges { openDiff(location, node.path, false) }
             else { onOpenFile(location, node.path, false) }
         })
         .overlay(alignment: .trailing) {
@@ -728,11 +770,22 @@ struct WorkspaceBrowserView: View {
                     .keyboardShortcut(model.showsChanges ? nil : ExplorerFileCommand.open.shortcut)
                     .disabled(change?.kind == .deleted)
                     if change != nil {
-                        Button("Open Changes", systemImage: "arrow.left.arrow.right") {
-                            model.tree.selected = identity
-                            onOpenDiff(location, node.path, false)
+                        if model.showsChanges {
+                            Button("Open in Review", systemImage: "doc.text.magnifyingglass") {
+                                model.tree.selected = identity
+                                openDiff(location, node.path, false)
+                            }
+                            .keyboardShortcut(ExplorerFileCommand.open.shortcut)
+                            Button("Open Diff in Tab", systemImage: "arrow.left.arrow.right") {
+                                model.tree.selected = identity
+                                openDiffTab(location, node.path, false)
+                            }
+                        } else {
+                            Button("Open Changes", systemImage: "arrow.left.arrow.right") {
+                                model.tree.selected = identity
+                                openDiffTab(location, node.path, false)
+                            }
                         }
-                        .keyboardShortcut(model.showsChanges ? ExplorerFileCommand.open.shortcut : nil)
                     }
                 }
                 Divider()
@@ -947,11 +1000,11 @@ struct WorkspaceBrowserView: View {
         if let change, !node.isDirectory {
             Divider()
             Button("Unstaged Changes", systemImage: "pencil.line") {
-                onOpenScopedDiff(location, node.path, .unstaged)
+                onOpenScopedDiff(location, node.path, change.originalPath, .unstaged)
             }
             .disabled(change.worktreeStatus == " ")
             Button("Staged Changes", systemImage: "tray.full") {
-                onOpenScopedDiff(location, node.path, .staged)
+                onOpenScopedDiff(location, node.path, change.originalPath, .staged)
             }
             .disabled(change.indexStatus == " " || change.indexStatus == "?")
         }
@@ -1039,8 +1092,8 @@ struct WorkspaceBrowserView: View {
     /// while the Files tree of this window has focus. Returns whether the key was used.
     private func handleFileShortcut(_ event: NSEvent) -> Bool {
         guard explorerTab == "files" || explorerTab == "changes" else { return false }
-        guard treeFocused, event.window != nil, event.window === windowBox.window,
-              let command = ExplorerFileCommand.allCases.first(where: { $0.matches(event) }) else { return false }
+        guard event.window != nil, event.window === windowBox.window,
+              let command = ExplorerFileCommand.matching(event, treeFocused: treeFocused) else { return false }
         // Holding Return would rename again right after the name is committed.
         if command == .rename && event.isARepeat { return true }
         return performFileCommand(command)
@@ -1050,7 +1103,7 @@ struct WorkspaceBrowserView: View {
     private func performFileCommand(_ command: ExplorerFileCommand) -> Bool {
         guard explorerTab == "files" || explorerTab == "changes" else { return false }
         return model.perform(command, open: { location, path, preview in
-            if model.showsChanges { onOpenDiff(location, path, preview) } else { onOpenFile(location, path, preview) }
+            if model.showsChanges { openDiff(location, path, preview) } else { onOpenFile(location, path, preview) }
         }, findInFolder: onFindInFolder)
     }
 
@@ -1357,6 +1410,12 @@ enum ExplorerFileCommand: CaseIterable {
         [.copyPath, .copyRelativePath, .findInFolder, .undo, .redo, .selectNext, .selectPrevious, .extendNext, .extendPrevious,
          .collapse, .expand,
          .collapseAll, .open, .openPreview, .deselect].contains(self)
+    }
+
+    /// The command a key press is for, only while the tree has the keyboard: with anything else focused (the review's
+    /// table, an editor, a text field) the monitor lets every key through.
+    static func matching(_ event: NSEvent, treeFocused: Bool) -> Self? {
+        treeFocused ? allCases.first { $0.matches(event) } : nil
     }
 
     func matches(_ event: NSEvent) -> Bool {

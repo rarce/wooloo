@@ -9,12 +9,16 @@ enum WorkspaceDocumentKind: String, Codable {
     case change
     /// A file's diff within a past commit.
     case commit
+    /// A Space's changes reviewed together (epic #385). Nothing opens one yet; the kind is here so an
+    /// older session file's reader can skip it instead of failing, see `WorkspaceSessionSnapshot`.
+    case review
 
     var icon: String {
         switch self {
         case .file: return "doc.text"
         case .change: return "arrow.left.arrow.right"
         case .commit: return "clock.arrow.circlepath"
+        case .review: return "checklist"
         }
     }
 }
@@ -135,6 +139,9 @@ struct WorkspaceDocument: Identifiable {
     var isErrorDismissed = false
     /// Set when the last read found the file over the byte limit.
     var oversizedFile: WorkspaceOversizedFile?
+    /// A `.change` or `.commit` document whose diff was over the read limit: the placeholder it shows in place of
+    /// the diff ("Too large to show (2 MB)"), as the review does.
+    var diffPlaceholder: String?
     var reveal: WorkspaceDocumentReveal? {
         didSet { if reveal != nil, markdownMode == .preview { markdownMode = .source } }
     }
@@ -199,6 +206,7 @@ struct WorkspaceDocument: Identifiable {
     var displayPath: String { isUntitled ? title : path }
     var title: String {
         if let untitledNumber { return "Untitled-\(untitledNumber)" }
+        if kind == .review { return "Review: " + ((location.root as NSString).lastPathComponent) }
         let name = (path as NSString).lastPathComponent
         return commit.map { "\(name) @ \($0.prefix(7))" } ?? name
     }
@@ -259,6 +267,8 @@ struct WorkspaceDocumentView: View {
     /// Whether this document's panel has focus. With split panels several documents show at
     /// once; only the focused one takes the editor commands and ⌘S, ⌘F and ⌘G.
     var isFocused = true
+    /// Opens the review of this file's worktree at a line, when a review can open here.
+    var onReviewChange: ((Int) -> Void)?
     @State private var commandToken = UUID()
     private var cursorPositions: [CursorPosition] {
         get { document.cursorPositions }
@@ -284,6 +294,7 @@ struct WorkspaceDocumentView: View {
     /// Set by Replace so the next match is selected once the edited text comes back.
     @State private var revealsAfterEdit = false
     @AppStorage(DiffDisplayMode.storageKey) private var diffMode = DiffDisplayMode.unified
+    @State private var diffEffectiveMode: DiffDisplayMode?
     @AppStorage(NotebookDiffMode.storageKey) private var notebookDiffMode = NotebookDiffMode.cells
     @Environment(\.undoManager) private var undoManager
     @State private var notebookEditError: String?
@@ -371,7 +382,7 @@ struct WorkspaceDocumentView: View {
                         }
                     }
                 }
-            } else if showsNotebookCells {
+            } else if showsNotebookCells && document.diffPlaceholder == nil {
                 NotebookDiffView(text: document.patch, source: document.diffSource,
                                  onFallback: { notebookCellsUnavailable = $0 ? document.diffSource : nil }) { jsonDiff }
             } else {
@@ -731,6 +742,7 @@ struct WorkspaceDocumentView: View {
             .labelsHidden()
             .frame(width: compact ? nil : 160)
             .help("Show changes in one column or old and new side by side")
+            DiffNarrowHint(preferred: diffMode, effective: diffEffectiveMode)
         }
         if document.isReadOnly {
             Button("Reload", action: onReload)
@@ -954,7 +966,7 @@ struct WorkspaceDocumentView: View {
     }
 
     private var documentStatus: String {
-        if document.kind != .file { return document.kind == .commit ? "Commit diff" : "Git diff" }
+        if document.kind != .file { return document.kind == .commit ? "Commit diff" : document.kind == .review ? "Review" : "Git diff" }
         if document.failedToOpen { return "Not opened" }
         if document.isImage { return "\(document.image?.contents.format ?? "Image") · Read only" }
         if document.isPDF { return "PDF · Read only" }
@@ -1057,7 +1069,7 @@ struct WorkspaceDocumentView: View {
     private var editor: some View {
         HStack(spacing: 0) {
             sourceEditor
-            EditorGitOverview(coordinator: lineChangeCoordinator)
+            EditorGitOverview(coordinator: lineChangeCoordinator, onReview: onReviewChange)
                 .frame(width: 10)
         }
     }
@@ -1166,6 +1178,8 @@ struct WorkspaceDocumentView: View {
 
     private var jsonDiff: some View {
         WorkspaceDiffView(text: document.patch, source: document.diffSource, mode: diffMode,
+                          placeholder: document.diffPlaceholder,
+                          onEffectiveMode: { diffEffectiveMode = $0 },
                           syntaxOverride: document.syntaxOverride, associations: syntaxAssociations,
                           onDetectedSyntax: {
                               diffDetectedSyntax = $0

@@ -18,6 +18,11 @@ struct WoolooCommandAvailability: Equatable {
     /// The palette actions of the explorer commands that apply to its selection; empty unless
     /// the Files or Changes tree has focus.
     var explorerActions: Set<String> = []
+    /// The palette actions of the review commands that apply now; empty unless a review view is shown
+    /// and registered (none is yet).
+    var reviewActions: Set<String> = []
+    /// A review can be opened from here; false until the review surface exists.
+    var canOpenReview = false
     /// Sparkle runs (Release builds) and no check or update is under way.
     var canCheckForUpdates = false
     /// The keyboard is in a terminal whose screen and scrollback wooloo can search (herdr-core).
@@ -109,6 +114,11 @@ final class PaletteCommandTarget<Command> {
     private var owner: UUID?
     private var handler: ((Command) -> Void)?
     private var available: ((Command) -> Bool)?
+    /// Called when what the target answers may have changed, so the window rebuilds its menu and palette lists:
+    /// the menu's availability is a snapshot taken when the window re-evaluates, not a live question.
+    var onChange: (() -> Void)?
+    /// Gives the keyboard back to the view after a palette command ran, where the view has one to give.
+    var restoreFocus: (() -> Void)?
 
     /// `owner` identifies the view, so a view going away does not unregister its replacement.
     func register(_ owner: UUID, available: @escaping (Command) -> Bool = { _ in true },
@@ -116,6 +126,7 @@ final class PaletteCommandTarget<Command> {
         self.owner = owner
         self.available = available
         self.handler = handler
+        onChange?()
     }
 
     func unregister(_ owner: UUID) {
@@ -123,7 +134,10 @@ final class PaletteCommandTarget<Command> {
         self.owner = nil
         handler = nil
         available = nil
+        onChange?()
     }
+
+    func invalidate() { onChange?() }
 
     func isAvailable(_ command: Command) -> Bool { available?(command) ?? false }
 
@@ -132,6 +146,28 @@ final class PaletteCommandTarget<Command> {
 
 typealias EditorCommandTarget = PaletteCommandTarget<EditorCommand>
 typealias ExplorerCommandTarget = PaletteCommandTarget<ExplorerFileCommand>
+extension KeyboardShortcut {
+    init(_ key: ReviewKey) {
+        let equivalent: KeyEquivalent
+        switch key.key {
+        case .character(let character): equivalent = KeyEquivalent(character)
+        case .up: equivalent = .upArrow
+        case .down: equivalent = .downArrow
+        case .left: equivalent = .leftArrow
+        case .right: equivalent = .rightArrow
+        case .delete: equivalent = .delete
+        }
+        var modifiers: EventModifiers = []
+        if key.modifiers.contains(.command) { modifiers.insert(.command) }
+        if key.modifiers.contains(.option) { modifiers.insert(.option) }
+        if key.modifiers.contains(.control) { modifiers.insert(.control) }
+        if key.modifiers.contains(.shift) { modifiers.insert(.shift) }
+        self.init(equivalent, modifiers: modifiers)
+    }
+}
+
+/// The review view shown registers itself here, as the editor and the explorer do.
+typealias ReviewCommandTarget = PaletteCommandTarget<ReviewCommand>
 
 extension ExplorerFileCommand {
     /// The explorer commands the palette lists; moving through rows stays on the keys.
@@ -220,6 +256,10 @@ struct WoolooCommandItem: Identifiable, Equatable {
         case canMoveSpaceUp, canMoveSpaceDown
         /// The selected Space has a crew to manage, show or bring up.
         case crew
+        /// A review view is shown and says the command applies.
+        case review
+        /// A review can be opened from here.
+        case openReview
     }
 
     /// What changes the Space and tab layout, so a locked herdr-core layout turns it off. Closing
@@ -273,6 +313,8 @@ struct WoolooCommandItem: Identifiable, Equatable {
         case .canMoveSpaceUp: return availability.isConnected && availability.canMoveSpaceUp
         case .canMoveSpaceDown: return availability.isConnected && availability.canMoveSpaceDown
         case .crew: return availability.isConnected && availability.hasCrew
+        case .review: return availability.reviewActions.contains(action)
+        case .openReview: return availability.canOpenReview
         }
     }
 
@@ -300,6 +342,8 @@ struct WoolooCommandItem: Identifiable, Equatable {
         Self($0.rawValue, "Editor", $0.title, $0.shortcut, requires: $0.needsSource ? .source : .fileDocument)
     } + ExplorerFileCommand.paletteCommands.map {
         Self($0.paletteAction, "Explorer", $0.paletteTitle, $0.shortcut, requires: .explorer)
+    } + ReviewCommand.allCases.map {
+        Self($0.rawValue, "Review", $0.title, $0.shortcut.map { KeyboardShortcut($0) }, requires: $0.requirement == .openReview ? .openReview : .review)
     }
 
     private static let appCommands: [Self] = [
@@ -398,6 +442,11 @@ final class CommandPaletteModel: ObservableObject {
     private var items: [WoolooCommandItem] = []
     private var bindings: [String: String] = [:]
     private weak var previousResponder: NSResponder?
+    /// What applied when the palette opened, before it took the keyboard: the commands it lists, and the ones it
+    /// runs, are judged by this and not by where the keyboard is while it is open (design 2 of #394).
+    private(set) var openedWith: WoolooCommandAvailability?
+    /// The palette is running the command it selected: `openedWith` decides what applies.
+    var isRunningSelection = false
 
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
@@ -409,8 +458,9 @@ final class CommandPaletteModel: ObservableObject {
     var recentActions: [String] { defaults.stringArray(forKey: Self.recentKey) ?? [] }
 
     /// Opens on `items`, the commands that apply now; `bindings` are their Herdr key bindings.
-    func present(_ items: [WoolooCommandItem], bindings: [String: String]) {
+    func present(_ items: [WoolooCommandItem], bindings: [String: String], availability: WoolooCommandAvailability? = nil) {
         previousResponder = NSApp?.keyWindow?.firstResponder
+        openedWith = availability
         self.items = items.filter { $0.action != "command_palette" }
         self.bindings = bindings
         isPresented = true
