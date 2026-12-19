@@ -327,6 +327,7 @@
 		C9000000000000000000E516 /* DiffNavigationTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C9000000000000000000E515 /* DiffNavigationTests.swift */; };
 		C9000000000000000000D1E1 /* DiffAccessibilityTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C9000000000000000000D161 /* DiffAccessibilityTests.swift */; };
 		C9000000000000000000DA03 /* DiffRotorTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C9000000000000000000DA04 /* DiffRotorTests.swift */; };
+		C9000000000000000000DC01 /* ReviewCritiqueFixesTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C9000000000000000000DC02 /* ReviewCritiqueFixesTests.swift */; };
 		C9000000000000000000D1E0 /* ReviewKeyboardTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C9000000000000000000D160 /* ReviewKeyboardTests.swift */; };
 		C9000000000000000000D1DF /* ReviewNoteDeliveryTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C9000000000000000000D15F /* ReviewNoteDeliveryTests.swift */; };
 		CA00000000000000000000B1 /* ReviewNoteSanitizerTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = CA00000000000000000000A1 /* ReviewNoteSanitizerTests.swift */; };
@@ -758,6 +759,7 @@
 		C9000000000000000000E515 /* DiffNavigationTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DiffNavigationTests.swift; sourceTree = "<group>"; };
 		C9000000000000000000D161 /* DiffAccessibilityTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DiffAccessibilityTests.swift; sourceTree = "<group>"; };
 		C9000000000000000000DA04 /* DiffRotorTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DiffRotorTests.swift; sourceTree = "<group>"; };
+		C9000000000000000000DC02 /* ReviewCritiqueFixesTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReviewCritiqueFixesTests.swift; sourceTree = "<group>"; };
 		C9000000000000000000D160 /* ReviewKeyboardTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReviewKeyboardTests.swift; sourceTree = "<group>"; };
 		C9000000000000000000D15F /* ReviewNoteDeliveryTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReviewNoteDeliveryTests.swift; sourceTree = "<group>"; };
 		CA00000000000000000000A1 /* ReviewNoteSanitizerTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReviewNoteSanitizerTests.swift; sourceTree = "<group>"; };
@@ -1130,6 +1132,7 @@
 				C9000000000000000000E515 /* DiffNavigationTests.swift */,
 				C9000000000000000000D161 /* DiffAccessibilityTests.swift */,
 				C9000000000000000000DA04 /* DiffRotorTests.swift */,
+				C9000000000000000000DC02 /* ReviewCritiqueFixesTests.swift */,
 				C9000000000000000000D160 /* ReviewKeyboardTests.swift */,
 				C9000000000000000000D15F /* ReviewNoteDeliveryTests.swift */,
 				CA00000000000000000000A1 /* ReviewNoteSanitizerTests.swift */,
@@ -1702,6 +1705,7 @@
 				C9000000000000000000E516 /* DiffNavigationTests.swift in Sources */,
 				C9000000000000000000D1E1 /* DiffAccessibilityTests.swift in Sources */,
 				C9000000000000000000DA03 /* DiffRotorTests.swift in Sources */,
+				C9000000000000000000DC01 /* ReviewCritiqueFixesTests.swift in Sources */,
 				C9000000000000000000D1E0 /* ReviewKeyboardTests.swift in Sources */,
 				C9000000000000000000D1DF /* ReviewNoteDeliveryTests.swift in Sources */,
 				CA00000000000000000000B1 /* ReviewNoteSanitizerTests.swift in Sources */,

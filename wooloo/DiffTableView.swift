@@ -143,6 +143,10 @@ final class DiffTableController {
     /// Folds every reveal of the selected file.
     @discardableResult
     func collapseContext() -> Bool { selection.head.map { expansion?.collapse($0.file) ?? false } ?? false }
+    /// Expand All Files and Collapse All Files: whether some file would change, and doing it.
+    func canFoldAllFiles(collapsed: Bool) -> Bool { expansion?.canFoldAllFiles(collapsed) ?? false }
+    @discardableResult
+    func foldAllFiles(collapsed: Bool) -> Bool { expansion?.foldAllFiles(collapsed) ?? false }
     var topRowAnchor: DiffTopRowAnchor? { table?.captureAnchor() }
     func restore(_ anchor: DiffTopRowAnchor) { table?.restore(anchor) }
 }
@@ -926,6 +930,11 @@ final class DiffTableView: NSScrollView, NSTableViewDataSource, NSTableViewDeleg
     }
 
     /// "hunk 2 of 5 in a.txt": what a button's VoiceOver label ends with.
+    /// Git's header line of the hunk a row names: the tooltip of its header view.
+    private func rawHeader(of id: DiffHunkID) -> String? {
+        content?.diff.files.first { $0.key == id.file }?.hunks.first { $0.id == id }?.header
+    }
+
     private func hunkSubject(_ id: DiffHunkID) -> String {
         guard let file = content?.diff.files.first(where: { $0.key == id.file }),
               let index = file.hunks.firstIndex(where: { $0.id == id }) else { return "hunk" }
@@ -1104,7 +1113,7 @@ final class DiffTableView: NSScrollView, NSTableViewDataSource, NSTableViewDeleg
             let view = reuse("hunk") { DiffHunkHeaderView(frame: .zero) }
             var staged = DiffStagedState.none
             if case .hunk(let value)? = item.decoration { staged = value.staged }
-            view.configure(title: title, font: fonts.regular, palette: palette, staged: staged)
+            view.configure(title: title, raw: item.id.hunk.flatMap { rawHeader(of: $0) } ?? title, font: fonts.regular, palette: palette, staged: staged)
             if let hunk = item.id.hunk {
                 let target = DiffTarget.hunk(hunk)
                 view.configureActions(actionItems(for: target, subject: hunkSubject(hunk)), font: NSFont.systemFont(ofSize: content.typography.secondary),

@@ -19,6 +19,8 @@ final class ReviewSession: ObservableObject {
     private let viewedFile: ReviewViewedFile
 
     @Published private(set) var scope = ReviewScope.unstaged
+    /// What the Branch scope compares with, once a read has looked (on open, on a manual refresh and when Branch is read).
+    @Published private(set) var branchBase: ReviewBranchBase?
     @Published private(set) var state = ReviewState()
     @Published private(set) var isLoading = true
     @Published private(set) var error: String?
@@ -71,7 +73,27 @@ final class ReviewSession: ObservableObject {
     /// An action is running: every action is unavailable meanwhile.
     @Published var isActing = false { didSet { if isActing != oldValue { actionsChanged() } } }
     /// The last refusal or result worth saying, shown under the header until the next action.
-    @Published var actionMessage: String?
+    @Published var actionMessage: String? {
+        // One message at a time, the newest: a refusal replaces a result shown before it.
+        didSet { if actionMessage != nil { resultMessage = nil } }
+    }
+    /// What the last stage, unstage, discard, undo or redo did, with Undo, for a few seconds (#416).
+    @Published var resultMessage: ReviewResultMessage? { didSet { resultIsDue = false } }
+    /// How long a result stays in the strip.
+    var resultLifetime: Duration = .seconds(6)
+    var resultCounter = 0
+    /// The pointer is over the strip or its button has the keyboard: the result stays, so its Undo is not taken away
+    /// from a person who is reaching for it (WCAG 2.2.1). Reported by the view.
+    var isStripHeld = false {
+        didSet { if !isStripHeld, resultIsDue, let id = resultMessage?.id { endAfterGrace(of: id) } }
+    }
+    /// How long a result that was due while held stays once let go, so a person who moved off the button to read does
+    /// not lose it under their hand. A newer message ends it sooner; holding the strip again keeps it.
+    var resultGrace: Duration = .milliseconds(1500)
+    /// The result's time has passed while it was held.
+    var resultIsDue = false
+    /// Whether VoiceOver is running: then a result stays until the next message or action, whatever the time. A test replaces it.
+    var isVoiceOverEnabled: () -> Bool = { NSWorkspace.shared.isVoiceOverEnabled }
     @Published var discardPrompt: ReviewDiscardPrompt? {
         // Cancelled, or confirmed (which has taken its target already): nothing waits to go on.
         didSet { if discardPrompt == nil { pendingNextCandidate = nil } }
@@ -174,7 +196,10 @@ final class ReviewSession: ObservableObject {
     var summary: (viewed: Int, total: Int) { state.viewedSummary(viewed, root: root) }
     /// Whether a refresh of the list would change what is shown.
     var isEmpty: Bool { state.activeFiles.isEmpty }
-    var branchNote: String? { scope == .branch && revision.isEmpty ? ReviewBranchBase.noBase : nil }
+    /// Why Branch cannot be chosen: its base is not there. Nil while the base is not known yet or exists.
+    var branchNote: String? {
+        if case .unavailable(let reason)? = branchBase { reason } else { nil }
+    }
 
     // MARK: Opening and scope
 
@@ -201,6 +226,12 @@ final class ReviewSession: ObservableObject {
 
     func select(_ next: ReviewScope) {
         guard next != scope else { return }
+        // No base: Branch says why and nothing changes, whatever control asked (the picker may still let a click through).
+        if next == .branch, let reason = branchNote {
+            actionMessage = reason
+            return
+        }
+        resultMessage = nil
         scope = next
         resetForScope()
         // The read under way, if any, is of the old scope: it is dropped when it ends, and this one follows it.
@@ -252,6 +283,14 @@ final class ReviewSession: ObservableObject {
         var head: String
         var revision: String
         var listing: WorkspaceFiles.ReviewListing
+        /// The base the read resolved, when it was a Branch read.
+        var branchBase: ReviewBranchBase?
+    }
+
+    /// A Branch read found no base: not a failure of the repository, so it never becomes the full-screen error.
+    struct NoBranchBase: LocalizedError {
+        let reason: String
+        var errorDescription: String? { reason }
     }
 
     func read(scope: ReviewScope, cache: ReviewHashCache) async -> Result<Read, Error> {
@@ -260,16 +299,35 @@ final class ReviewSession: ObservableObject {
             Result { () throws -> Read in
                 let head = try WorkspaceFiles.reviewHead(at: location)
                 var revision = head
+                var resolved: ReviewBranchBase?
                 if scope == .branch {
-                    let base = crewBase ?? ReviewCrewBase.resolve(worktree: location.root, spaceRoot: location.isLocal ? spaceRoot : nil)
-                    switch WorkspaceFiles.reviewBranchBase(crewBase: base, at: location) {
-                    case .base(let name): revision = try WorkspaceFiles.reviewMergeBase(of: name, at: location)
-                    case .unavailable(let message): throw WorkspaceFileError.message(message)
+                    resolved = Self.branchBase(crewBase: crewBase, spaceRoot: spaceRoot, at: location)
+                    switch resolved {
+                    case .base(let name)?: revision = try WorkspaceFiles.reviewMergeBase(of: name, at: location)
+                    case .unavailable(let message)?: throw NoBranchBase(reason: message)
+                    case nil: break
                     }
                 }
                 let listing = try WorkspaceFiles.reviewListing(scope: scope, revision: revision, head: head, cache: cache, at: location)
-                return Read(head: head, revision: revision, listing: listing)
+                return Read(head: head, revision: revision, listing: listing, branchBase: resolved)
             }
+        }
+    }
+
+    /// Replaces the lookup of the Branch base (tests: a lookup that waits shows the list is applied before it).
+    var branchBaseResolver: (() async throws -> ReviewBranchBase)?
+
+    /// The base of the Branch scope: the crew's, else the repository's (D6). Blocks its thread.
+    @available(*, noasync, message: "Blocks its thread: call it inside WorkspaceFiles.blocking")
+    nonisolated private static func branchBase(crewBase: String?, spaceRoot: String?, at location: WorkspaceFileLocation) -> ReviewBranchBase {
+        let base = crewBase ?? ReviewCrewBase.resolve(worktree: location.root, spaceRoot: location.isLocal ? spaceRoot : nil)
+        return WorkspaceFiles.reviewBranchBase(crewBase: base, at: location)
+    }
+
+    private func resolveBranchBase() async throws -> ReviewBranchBase {
+        let (location, spaceRoot, crewBase) = (location, spaceRoot, crewBase)
+        return try await WorkspaceFiles.blocking(at: location, priority: .userInitiated) {
+            Self.branchBase(crewBase: crewBase, spaceRoot: spaceRoot, at: location)
         }
     }
 
@@ -304,12 +362,24 @@ final class ReviewSession: ObservableObject {
         }
         await readHook?()
         guard token == generation else { return }
+        if case .success(let first) = result, let base = first.branchBase { branchBase = base }
         if chosen != scope {
             scope = chosen
             resetForScope(keepingReveal: true)
         }
         isLoading = false
         switch result {
+        case .failure(let failure as NoBranchBase):
+            // The base was there and is gone: back to Unstaged with the reason, not to the full-screen error.
+            branchBase = .unavailable(failure.reason)
+            error = nil
+            if chosen == .branch {
+                scope = .unstaged
+                resetForScope(keepingReveal: true)
+                actionMessage = failure.reason
+                isLoading = true
+                submit(Request(manual: true))
+            }
         case .failure(let failure):
             error = (failure as? LocalizedError)?.errorDescription ?? failure.localizedDescription
             revision = chosen == .branch ? "" : revision
@@ -330,6 +400,22 @@ final class ReviewSession: ObservableObject {
             if request.paths == nil { refreshQuietFolders() }
         }
         live.didRefresh()
+        // The base changes only when the person changes a branch or a setting: look when the review opens or is refreshed
+        // by hand, after the list is shown (the picker's Branch state may follow a moment later), not on every event.
+        var known = false
+        if case .success(let read) = result { known = read.branchBase != nil }
+        if request.initial || request.manual, !known { lookForBranchBase() }
+    }
+
+    /// Resolves the Branch base off the read's path and sets it unless another scope or diff has taken over meanwhile.
+    private func lookForBranchBase() {
+        let token = generation
+        Task {
+            // A lookup that failed (cancelled, say) says nothing about the base: Branch stays as it was, never "unavailable".
+            guard let base = try? await (branchBaseResolver ?? { try await self.resolveBranchBase() })(),
+                  token == generation else { return }
+            branchBase = base
+        }
     }
 
     /// Drops the marks this read shows are stale and no others (design 7): not those of files this scope does not
@@ -731,6 +817,9 @@ struct ReviewSurfaceView: View {
     @Environment(\.woolooTheme) private var theme
     @Environment(\.woolooTypography) private var typography
     @Environment(\.controlActiveState) private var controlActive
+    /// The result strip's pointer and keyboard (#416): while either is there the result does not expire.
+    @State private var hovering = false
+    @FocusState private var undoFocused: Bool
 
     var body: some View {
         VStack(spacing: 0) {
@@ -744,6 +833,9 @@ struct ReviewSurfaceView: View {
                 Text(message).font(.system(size: typography.secondary)).foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 10).padding(.vertical, 4)
                     .accessibilityIdentifier("review-action-message")
+                Divider()
+            } else if let result = session.resultMessage {
+                resultStrip(result)
                 Divider()
             }
             HStack(spacing: 0) {
@@ -788,6 +880,26 @@ struct ReviewSurfaceView: View {
         }
     }
 
+    /// What the last action did, with Undo (#416). It stays while the pointer is over it or its button has the keyboard.
+    private func resultStrip(_ result: ReviewResultMessage) -> some View {
+        HStack(spacing: 8) {
+            Text(result.text).font(.system(size: typography.secondary)).foregroundStyle(.secondary)
+                .accessibilityIdentifier("review-result-message")
+            if result.canUndo {
+                Button("Undo") { session.undoLastResult() }
+                    .buttonStyle(.borderless).font(.system(size: typography.secondary))
+                    .disabled(!session.canUndoFromStrip || session.isActing)
+                    .focused($undoFocused)
+                    .accessibilityIdentifier("review-result-undo")
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, 10).padding(.vertical, 4)
+        .onHover { hovering = $0; session.isStripHeld = hovering || undoFocused }
+        .onChange(of: undoFocused) { _, focused in session.isStripHeld = hovering || focused }
+        .onDisappear { hovering = false; session.isStripHeld = false }
+    }
+
     private var header: some View {
         HStack(spacing: 10) {
             Menu {
@@ -803,9 +915,12 @@ struct ReviewSurfaceView: View {
             .menuStyle(.borderlessButton).fixedSize()
             .disabled(worktrees.count < 2)
             Picker("Scope", selection: Binding(get: { session.scope }, set: { session.select($0) })) {
-                ForEach(ReviewScope.allCases) { Text($0.title).tag($0) }
+                ForEach(ReviewScope.allCases) { scope in
+                    Text(scope.title).tag(scope).disabled(scope == .branch && session.branchNote != nil)
+                }
             }
             .pickerStyle(.segmented).labelsHidden().fixedSize()
+            .help(session.branchNote ?? "")
             Spacer()
             let summary = session.summary
             if summary.total > 0 {
@@ -879,8 +994,9 @@ struct ReviewSurfaceView: View {
     // MARK: Commands
 
     private func isAvailable(_ command: ReviewCommand) -> Bool {
-        switch command {
-        case .scopeUnstaged, .scopeStaged, .scopeAll, .scopeBranch, .refresh, .toggleSplit, .toggleWrap, .ignoreWhitespace: true
+        if let own = session.availability(of: command) { return own }
+        return switch command {
+        case .scopeUnstaged, .scopeStaged, .scopeAll, .refresh, .toggleSplit, .toggleWrap, .ignoreWhitespace: true
         case .showNotes: !session.notes.notes.isEmpty || session.noteStatus != nil
         case .sendNotes: !session.notes.notes.isEmpty && !session.notes.isSending
         case .stageAllViewed: session.canStageAllViewed
@@ -904,11 +1020,11 @@ struct ReviewSurfaceView: View {
         session.onKeyedCommandsChanged = { [weak commandTarget] in commandTarget?.invalidate() }
         commandTarget?.restoreFocus = { [weak session] in session?.controller.focus() }
         commandTarget?.register(commandToken, available: { isAvailable($0) }) { command in
+            if session.run(command) { return }
             switch command {
             case .scopeUnstaged: session.select(.unstaged)
             case .scopeStaged: session.select(.staged)
             case .scopeAll: session.select(.all)
-            case .scopeBranch: session.select(.branch)
             case .refresh: session.refresh(manual: true)
             case .toggleSplit: mode = mode == .split ? .unified : .split
             case .toggleWrap: wraps.toggle()

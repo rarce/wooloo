@@ -41,7 +41,7 @@ struct DiffRowItem {
 struct DiffRowInputs {
     var expansion = DiffExpansion()
     var options = DiffOptions()
-    var headers: any DiffHunkHeaderFormatting = RawDiffHunkHeader()
+    var headers: any DiffHunkHeaderFormatting = HunkHeaderFormatter()
     var decorations = DiffRowDecorations.none
     /// Files shown by their header row only: no hunks, gaps or lines, so a file nobody opened costs nothing.
     var collapsedFiles: Set<DiffFileKey> = []

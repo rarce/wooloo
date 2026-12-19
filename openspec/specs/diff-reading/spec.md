@@ -44,7 +44,7 @@ The diff model SHALL let the unchanged lines between hunks be revealed 20 at a t
 Checks. CI: `DiffReadingTests`. Mac: expand and fold in a real diff.
 
 ### Requirement: Hunk headers read as text
-`HunkHeaderFormatter` SHALL title a hunk by the lines it covers and the function git named, and SHALL give git's raw header as the tooltip without changing the hunk's bytes.
+`HunkHeaderFormatter` SHALL title a hunk by the lines it covers and the function git named, and SHALL give git's raw header as the tooltip without changing the hunk's bytes. Every host of the diff table (the review, a file tab, a commit, Compare with Disk and the Settings preview) SHALL show those titles, and the header view's tooltip SHALL be git's raw header.
 #### Scenario: A hunk with context
 - **WHEN** a hunk `@@ -1,7 +1,7 @@ func greet(name: String) {` is titled
 - **THEN** the title is `Lines 1–7 · func greet(name: String) {`.
@@ -76,10 +76,13 @@ Checks. CI: `DiffReadingTests`. Mac: expand and fold in a real diff.
 - **WHEN** a title is produced
 - **THEN** the tooltip is the hunk's header exactly as git printed it, and the hunk's `header` and `raw` are unchanged.
 #### Scenario: In the rows
-- **WHEN** rows are built with the formatter
-- **THEN** each hunk row carries its title and the default builder still produces git's raw header.
+- **WHEN** rows are built with the default inputs
+- **THEN** each hunk row carries its readable title, and git's raw header only when a caller asks for it by name (`RawDiffHunkHeader`).
+#### Scenario: In every host
+- **WHEN** a hunk header is shown in the review, a file tab, a commit diff or Compare with Disk
+- **THEN** its text is the readable title and its tooltip is git's raw header; in the All scope a hunk that is also in the index adds a second tooltip line, "Partly staged" when only some of it is and "Also staged" when all of it is.
 
-Checks. CI: `DiffReadingTests`. Mac: the titles in a real diff of a language git knows and one it does not.
+Checks. CI: `DiffReadingTests` (the default rows, the raw ones by name, bad counts), `ReviewCritiqueFixesTests` (a hosted table's header view: title and tooltip; the tooltip's staged line). Mac: the titles in a real diff of a language git knows and one it does not, the tooltip, the snapshots re-recorded.
 
 ### Requirement: Whitespace can be ignored, and what that hides is said
 Ignoring whitespace SHALL be off by default; when it is on, `-w` SHALL reach both the patch and the line counts, the number of changes it hides SHALL be reported in total and per file, and hunk and line actions SHALL be unavailable with a note.

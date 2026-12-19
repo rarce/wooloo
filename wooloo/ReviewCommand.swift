@@ -49,7 +49,6 @@ enum ReviewCommand: String, CaseIterable, Sendable {
     // Everything else
     case find = "review_find"
     case refresh = "review_refresh"
-    case commit = "review_commit"
 
     /// The menu group the command is in; a divider separates groups.
     enum Group: Int, CaseIterable, Sendable {
@@ -67,7 +66,7 @@ enum ReviewCommand: String, CaseIterable, Sendable {
         case .expandContext, .collapseContext, .expandAllFiles, .collapseAllFiles, .toggleSplit, .toggleWrap,
              .ignoreWhitespace, .openAtLine: .reading
         case .copyLines, .copyOldSide, .copyNewSide, .copyPatch: .copying
-        case .find, .refresh, .commit: .other
+        case .find, .refresh: .other
         }
     }
 
@@ -99,7 +98,7 @@ enum ReviewCommand: String, CaseIterable, Sendable {
         case .expandAllFiles: "Expand All Files"
         case .collapseAllFiles: "Collapse All Files"
         case .toggleSplit: "Toggle Unified and Split"
-        case .toggleWrap: "Wrap Lines in Review"
+        case .toggleWrap: "Wrap Lines"
         case .ignoreWhitespace: "Ignore Whitespace"
         case .openAtLine: "Open File at Line"
         case .copyLines: "Copy Lines"
@@ -108,7 +107,6 @@ enum ReviewCommand: String, CaseIterable, Sendable {
         case .copyPatch: "Copy Patch"
         case .find: "Find in Review…"
         case .refresh: "Refresh Review"
-        case .commit: "Commit…"
         }
     }
 

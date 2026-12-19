@@ -569,7 +569,7 @@ final class DiffFileHeaderView: NSView {
 
 /// A hunk's header line.
 final class DiffHunkHeaderView: NSView {
-    private var title = ""
+    private(set) var title = ""
     private var font = NSFont.monospacedSystemFont(ofSize: 12, weight: .regular)
     private var palette: DiffPalette?
     private let actionBar = DiffActionBar()
@@ -599,13 +599,15 @@ final class DiffHunkHeaderView: NSView {
         actionBar.frame = CGRect(x: bounds.width - 10 - width, y: 0, width: width, height: bounds.height)
     }
 
-    func configure(title: String, font: NSFont, palette: DiffPalette, staged: DiffStagedState = .none) {
+    /// `raw` is git's header line, the tooltip's first line (the title is the readable one).
+    func configure(title: String, raw: String, font: NSFont, palette: DiffPalette, staged: DiffStagedState = .none) {
         // The All scope marks the hunks that are also in the index (a drawing aid; see the review's design).
         switch staged {
-        case .none: self.title = title; toolTip = nil
-        case .partial: self.title = title + "   · Partly staged"; toolTip = "Also staged"
-        case .full: self.title = title + "   · Also staged"; toolTip = "Also staged"
+        case .none: self.title = title
+        case .partial: self.title = title + "   · Partly staged"
+        case .full: self.title = title + "   · Also staged"
         }
+        toolTip = DiffHunkHeaderTooltip.text(raw: raw, staged: staged)
         self.font = font
         self.palette = palette
         needsDisplay = true
