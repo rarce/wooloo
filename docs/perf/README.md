@@ -1274,8 +1274,28 @@ computes the rows near the viewport at once and the rest off the main thread.
 An unwrapped Split (issue #395) draws its gutters and its separator at the visible rect, so a sideways scroll redraws
 every visible row and the clip view must not blit (`copiesOnScroll` is off for it). `split-unwrapped-first-paint` and
 `split-unwrapped-hscroll-worst-frame` apply the same diff plus a 10,000-cell line unwrapped and then scroll
-sideways in 120 steps over the whole range; both have the budgets above (100 ms, 16 ms). Not measured yet: the Mac
-check of the change's list records the numbers here.
+sideways in 120 steps over the whole range; both have the budgets above (100 ms, 16 ms).
+
+First Mac run, recorded in `docs/perf/diff-baseline.jsonl` (2026-12-19, Apple Silicon, macOS 26.6, Xcode 27.2, 5
+repetitions, medians with min–max):
+
+| Case | Median | Range | Budget |
+| --- | --- | --- | --- |
+| `model` | 26.1 ms | 24.9–28.2 | ≤ 30 ms |
+| `first-paint` | 11.6 ms | 11.2–13.1 | ≤ 100 ms |
+| `scroll-worst-frame` | 0.04 ms | 0.03–0.04 | ≤ 16 ms |
+| `resize` | 2.5 ms | 2.3–2.6 | ≤ 50 ms |
+| `split-unwrapped-first-paint` | 39.2 ms | 37.8–41.9 | ≤ 100 ms |
+| `split-unwrapped-hscroll-worst-frame` | 0.07 ms | 0.07–0.08 | ≤ 16 ms |
+
+Three changes came out of that run (#397):
+- `model` first measured 68–73 ms. Word emphasis and the wrapped row count walked long lines grapheme by grapheme;
+  both now read ASCII runs as bytes and keep the general path for the rest.
+- The benchmark's own check (the table as tall as its rows after the resize) failed. After `noteHeightOfRows`,
+  NSTableView placed rows it had not measured at estimated offsets; `notifyHeightsChanged` now asks for each
+  row's rect (#425), which costs about 3 ms of the first paint and 1 ms of the resize at 10,000 rows.
+- `resize` and the scroll cases time the main thread only: the background height pass and the offscreen window's
+  compositing are not in them.
 
 ## Review Changes (epic #385, #390)
 
