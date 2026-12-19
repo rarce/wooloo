@@ -551,32 +551,20 @@ final class WorkspaceExplorerModel: ObservableObject {
 
     private func eventsAffectListing(_ events: [WorkspaceFileWatcher.Event], at location: WorkspaceFileLocation) -> Bool {
         let root = WorkspaceFileWatcher.canonicalPath(location.root)
-        return events.contains { event in
-            if event.requiresRescan { return true }
-            let path = event.path
-            if let gitPath = gitWatchPaths.filter({ path == $0 || path.hasPrefix($0 + "/") }).max(by: { $0.count < $1.count }) {
-                let relative = String(path.dropFirst(gitPath.count)).trimmingCharacters(in: CharacterSet(charactersIn: "/"))
-                // Locks, object writes and logs do not affect the displayed status. Watching
-                // index/HEAD's directory still catches their atomic replacement by Git.
-                if relative.hasSuffix(".lock") { return false }
-                let first = relative.split(separator: "/").first.map(String.init) ?? ""
-                return !["objects", "logs", "hooks", "COMMIT_EDITMSG"].contains(first)
-            }
-            guard path == root || path.hasPrefix(root + "/") else { return false }
-            let relative = path == root ? "" : String(path.dropFirst(root.count + 1))
+        return WorkspaceEventFilter.affects(events.map { WorkspaceEventFilter.Event(path: $0.path, requiresRescan: $0.requiresRescan) },
+                                            root: root, gitPaths: gitWatchPaths) { relative in
             // Ignore build/dependency churn in collapsed ignored folders. Expanded folders
             // remain live, and events on the folder itself still refresh additions/deletions.
-            if let listing, listedIdentity == location.identity {
-                for folder in listing.ignored.directories where relative.hasPrefix(folder + "/") {
-                    if !tree.expanded.contains("\(location.identity)|files|\(folder)") { return false }
-                }
-                // The same for work in a collapsed nested repository, such as an agent's worktree,
-                // unless its `.git` itself comes or goes, which changes what Git lists.
-                for folder in listing.nestedRepositories where relative.hasPrefix(folder + "/") && relative != folder + "/.git" {
-                    if !tree.expanded.contains("\(location.identity)|files|\(folder)") { return false }
-                }
+            guard let listing, listedIdentity == location.identity else { return false }
+            for folder in listing.ignored.directories where relative.hasPrefix(folder + "/") {
+                if !tree.expanded.contains("\(location.identity)|files|\(folder)") { return true }
             }
-            return true
+            // The same for work in a collapsed nested repository, such as an agent's worktree,
+            // unless its `.git` itself comes or goes, which changes what Git lists.
+            for folder in listing.nestedRepositories where relative.hasPrefix(folder + "/") && relative != folder + "/.git" {
+                if !tree.expanded.contains("\(location.identity)|files|\(folder)") { return true }
+            }
+            return false
         }
     }
 

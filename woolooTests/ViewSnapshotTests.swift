@@ -596,7 +596,7 @@ final class ViewSnapshotTests: XCTestCase {
             model.tree.selected = identity + "|" + selected
             let view = WorkspaceBrowserView(location: WorkspaceFiles.location(snapshot: snapshot, workspaceID: "repo", session: "test", machine: nil),
                                             machine: nil, refreshVersion: 0,
-                                            onOpenFile: { _, _, _ in }, onOpenDiff: { _, _, _ in }, onNewTab: { _ in },
+                                            onOpenFile: { _, _, _ in }, onOpenDiff: { _, _, _, _ in }, onNewTab: { _ in },
                                             onNewSpace: { _, _ in },
                                             onFindInFolder: { _, _ in }, onOpenWorktree: { _, _ in },
                                             onOpenCommitFile: { _, _, _ in }, model: model, explorerTab: changes ? "changes" : "files")
@@ -630,7 +630,7 @@ final class ViewSnapshotTests: XCTestCase {
         for folder in ["build", "docs", "Sources", "Sources/App", "Sources/Core"] { model.tree.expand(folder, in: identity) }
         let view = WorkspaceBrowserView(location: WorkspaceFiles.location(snapshot: snapshot, workspaceID: "repo", session: "test", machine: nil),
                                         machine: nil, refreshVersion: 0,
-                                        onOpenFile: { _, _, _ in }, onOpenDiff: { _, _, _ in }, onNewTab: { _ in },
+                                        onOpenFile: { _, _, _ in }, onOpenDiff: { _, _, _, _ in }, onNewTab: { _ in },
                                         onNewSpace: { _, _ in },
                                         onFindInFolder: { _, _ in }, onOpenWorktree: { _, _ in },
                                         onOpenCommitFile: { _, _, _ in }, model: model)

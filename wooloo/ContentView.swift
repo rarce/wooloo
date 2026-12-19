@@ -428,6 +428,15 @@ private struct DestinationContentView: View {
                 window.pendingCloseDocumentID = nil
             }
         }
+        .confirmationDialog("Review Worktree", isPresented: Binding(
+            get: { window.reviewChoices != nil }, set: { if !$0 { window.reviewChoices = nil } }
+        )) {
+            ForEach(window.reviewChoices ?? []) { worktree in
+                Button([worktree.label, worktree.branch, worktree.agentStatus].compactMap { $0 }.joined(separator: " · ")) {
+                    commands.openReview(root: worktree.path)
+                }
+            }
+        }
         .sheet(isPresented: Binding(
             get: { window.saveAsDocumentID != nil }, set: { if !$0 { window.saveAsDocumentID = nil } }
         )) {
@@ -495,8 +504,8 @@ private struct DestinationContentView: View {
                                      onOpenFile: { location, path, preview in
                                          openDocument(.file, path: path, at: location, preview: preview)
                                      },
-                                     onOpenDiff: { location, path, preview in
-                                         openDocument(.change, path: path, at: location, preview: preview)
+                                     onOpenDiff: { location, path, originalPath, preview in
+                                         openDocument(.change, path: path, at: location, originalPath: originalPath, preview: preview)
                                      },
                                      onNewTab: { [contextID = herdr.contextID] cwd in
                                          guard destinations.active === herdr, herdr.contextID == contextID else { return }
@@ -526,9 +535,11 @@ private struct DestinationContentView: View {
                                                       commit: commit.id, originalPath: file.originalPath)
                                      },
                                      activeFile: activeFile,
-                                     onOpenScopedDiff: { location, path, scope in
-                                         openDocument(.change, path: path, at: location, scope: scope)
+                                     onOpenScopedDiff: { location, path, originalPath, scope in
+                                         openDocument(.change, path: path, at: location, originalPath: originalPath, scope: scope)
                                      },
+                                     onOpenReview: { root, target in commands.openReview(root: root, entering: target) },
+                                     canOpenReview: commands.canOpenReview,
                                      commandTarget: window.explorer,
                                      spaces: herdr.session?.spaces ?? [])
                     .frame(width: filesSidebarWidth)
@@ -1145,7 +1156,32 @@ private struct DestinationContentView: View {
         }
     }
 
+    @ViewBuilder
     private func documentView(at index: Int, focused: Bool) -> some View {
+        if documentStore.documents[index].kind == .review {
+            reviewView(documentStore.documents[index], focused: focused)
+        } else {
+            editorView(at: index, focused: focused)
+        }
+    }
+
+    private func reviewView(_ document: WorkspaceDocument, focused: Bool) -> some View {
+        let space = explorerLocation
+        return ReviewTab(session: window.reviews.session(for: document.location, spaceRoot: space?.isLocal == true ? space?.root : nil),
+                         space: space, panes: commands.reviewPanes,
+                         focused: focused, commandTarget: window.review,
+                         noteContext: commands.reviewNoteContext(for: document.location),
+                         unsavedPaths: ReviewTabPaths.paths(in: document.location.root, machine: document.location.machine?.id,
+                                                            tabs: documentStore.unsavedFiles,
+                                                            resolve: document.location.isLocal ? ReviewTabPaths.localResolver : ReviewTabPaths.standardized),
+                         onFilesChanged: { documentStore.reloadAfterDiscard($0, in: document.location) },
+                         onOpenWorktree: { commands.openReview(root: $0) },
+                         onOpenFile: { commands.openReviewFile($0, in: document.location) },
+                         onOpenFileAtLine: { commands.openReviewFile($0, line: $1, in: document.location) })
+            .id(document.id)
+    }
+
+    private func editorView(at index: Int, focused: Bool) -> some View {
         let id = documentStore.documents[index].id
         return WorkspaceDocumentView(document: $documentStore.documents[index], onSave: {
             saveDocument(id)
@@ -1163,7 +1199,11 @@ private struct DestinationContentView: View {
             documentStore.replaceText(id, in: range, with: text, ifRevision: revision)
         }, previewScroll: documentStore.documents[index].supportsPreview
             ? documentStore.previewScroll(for: documentStore.documents[index].backupID) : nil,
-        commandTarget: window.editor, symbolTarget: window.symbols, isFocused: focused)
+        commandTarget: window.editor, symbolTarget: window.symbols, isFocused: focused,
+        onReviewChange: documentStore.documents[index].kind == .file && documentStore.documents[index].location.isLocal
+            ? { [document = documentStore.documents[index]] line in
+                commands.openReview(root: document.location.root, revealing: (document.path, line))
+            } : nil)
         .id(id)
     }
 

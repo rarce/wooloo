@@ -112,6 +112,10 @@ final class ContentCommandsTests: XCTestCase {
         // Before SwiftUI's transition runs, a captured command must already reject the old root.
         liveCommands.newUntitledFile()
         XCTAssertEqual(documents.documents.count, 1)
+        // The Review buttons read the same answer: a captured command of the old Space cannot open a review either (#415).
+        XCTAssertFalse(liveCommands.canOpenReview)
+        liveCommands.openReview(root: repo.root, entering: nil)
+        XCTAssertTrue(documents.documents.filter { $0.kind == .review }.isEmpty)
         await waitUntil("hidden sidebar follows space") { search.location?.identity == otherLocation.identity && documents.space == WorkspaceContext(store: herdr).space }
         XCTAssertFalse(window.quickOpen.isPresented)
         XCTAssertTrue(documents.visibleDocuments.isEmpty)
@@ -119,6 +123,7 @@ final class ContentCommandsTests: XCTestCase {
         let currentCommands = ContentCommands(window: window, herdr: herdr, documents: documents, search: search,
                                               explorerLocation: current.location, workspaceContext: current)
         currentCommands.newUntitledFile()
+        XCTAssertTrue(currentCommands.canOpenReview)
         XCTAssertEqual(documents.visibleDocuments.first?.location.identity, otherLocation.identity)
         currentCommands.perform("quick_open")
         XCTAssertEqual(window.quickOpen.location?.identity, otherLocation.identity)
@@ -851,5 +856,166 @@ final class ContentCommandsTests: XCTestCase {
         commands.perform("switch_tab_2")
         commands.perform("copy_pane_cwd")
         XCTAssertEqual(copied, ["/tmp/project"], "A pane without a directory copies nothing")
+    }
+
+    // MARK: Review
+
+    /// Open Review Changes and Review Worktree… open a review with no review view shown to take them: the
+    /// view that would register for the other commands does not exist yet.
+    func testTheOpeningReviewCommandsWorkWithNoReviewViewShown() async throws {
+        await connect()
+        XCTAssertTrue(commands.availability.canOpenReview)
+        XCTAssertFalse(window.review.isAvailable(.openReviewChanges), "No view is registered")
+        commands.perform(ReviewCommand.openReviewChanges.rawValue)
+        await waitUntil("the review opens") { documents.documents.contains { $0.kind == .review } }
+        let review = try XCTUnwrap(documents.documents.first { $0.kind == .review })
+        XCTAssertEqual(review.location.root, ReviewWorktrees.normalized(repo.root))
+        XCTAssertEqual(review.path, ".")
+        XCTAssertFalse(review.isLoading)
+
+        _ = documents.close(review.id, force: true)
+        XCTAssertTrue(documents.documents.filter { $0.kind == .review }.isEmpty)
+        commands.perform(ReviewCommand.reviewWorktree.rawValue)
+        await waitUntil("the only worktree opens at once") { documents.documents.contains { $0.kind == .review } }
+        XCTAssertNil(window.reviewChoices)
+    }
+
+    /// A second Open Review Changes shows the tab that is open.
+    func testOpeningTheSameReviewTwiceKeepsOneTab() async throws {
+        await connect()
+        commands.perform(ReviewCommand.openReviewChanges.rawValue)
+        commands.perform(ReviewCommand.openReviewChanges.rawValue)
+        await waitUntil("the review opens") { documents.documents.contains { $0.kind == .review } }
+        try? await Task.sleep(for: .milliseconds(300))
+        XCTAssertEqual(documents.documents.filter { $0.kind == .review }.count, 1)
+    }
+
+    // MARK: Review entry points (#415)
+
+    /// A double click or Open on a file of Changes opens the review of its worktree and reveals that file, and opens no
+    /// diff tab of its own.
+    func testOpeningAFileFromChangesOpensTheReviewAtThatFile() async throws {
+        await connect()
+        try sandbox.write(["a.txt": "uno\n", "z.txt": "new\n"], in: "repo")
+        commands.openReview(root: repo.root, entering: ReviewEntry.Target(path: "z.txt", stagedOnly: false))
+        await waitUntil("the review opens") { documents.documents.contains { $0.kind == .review } }
+        let review = try XCTUnwrap(documents.documents.first { $0.kind == .review })
+        let session = window.reviews.session(for: review.location, spaceRoot: nil)
+        session.open()
+        await waitUntil("the listing") { !session.isLoading && session.state.files.count == 2 }
+        await waitUntil("the file is revealed") { session.selectedPath == "z.txt" }
+        XCTAssertEqual(session.scope, .unstaged)
+        XCTAssertNil(session.actionMessage)
+        XCTAssertTrue(documents.documents.filter { $0.kind == .change }.isEmpty, "no diff tab")
+        session.close()
+    }
+
+    /// A file whose changes are all staged is not in the review's default scope: the review opens on Staged, with one
+    /// listing of it, and reveals the file.
+    func testAStagedOnlyFileOpensTheReviewInStagedAndRevealsIt() async throws {
+        await connect()
+        try sandbox.write(["a.txt": "uno\n"], in: "repo")
+        _ = try sandbox.sh("git add a.txt", in: "repo")
+        commands.openReview(root: repo.root, entering: ReviewEntry.Target(path: "a.txt", stagedOnly: true))
+        await waitUntil("the review opens") { documents.documents.contains { $0.kind == .review } }
+        let review = try XCTUnwrap(documents.documents.first { $0.kind == .review })
+        let session = window.reviews.session(for: review.location, spaceRoot: nil)
+        XCTAssertEqual(session.scope, .staged, "set before the first read, so that read is the one in Staged")
+        session.open()
+        await waitUntil("the listing") { !session.isLoading && session.state.files.count == 1 }
+        await waitUntil("the file is revealed") { session.selectedPath == "a.txt" }
+        XCTAssertEqual(session.scope, .staged)
+        XCTAssertNil(session.actionMessage)
+        session.close()
+    }
+
+    /// Opening with no target is Open Review Changes of that worktree.
+    func testOpeningTheReviewFromTheButtonNeedsNoFile() async throws {
+        await connect()
+        commands.openReview(root: repo.root, entering: nil)
+        await waitUntil("the review opens") { documents.documents.contains { $0.kind == .review } }
+        XCTAssertEqual(documents.documents.first { $0.kind == .review }?.location.root, ReviewWorktrees.normalized(repo.root))
+    }
+
+    // MARK: Review keyboard (#394)
+
+    /// A keyed review command is offered only while the diff table has the keyboard, and the window builds its
+    /// commands again when that changes.
+    func testAKeyedReviewCommandAppliesOnlyWhileTheTableHasTheKeyboard() async throws {
+        await connect()
+        var hasKeyboard = false
+        let token = UUID()
+        window.review.register(token, available: { $0 == .stageAndNext && hasKeyboard }) { _ in }
+        defer { window.review.unregister(token) }
+        let before = window.reviewRevision
+        XCTAssertFalse(commands.availability.reviewActions.contains(ReviewCommand.stageAndNext.rawValue))
+        hasKeyboard = true
+        window.review.invalidate()
+        XCTAssertGreaterThan(window.reviewRevision, before, "the window is told, so it builds its menu again")
+        XCTAssertTrue(commands.availability.reviewActions.contains(ReviewCommand.stageAndNext.rawValue))
+        let item = try XCTUnwrap(WoolooCommandItem.named(ReviewCommand.stageAndNext.rawValue))
+        XCTAssertTrue(item.isAvailable(commands.availability))
+        hasKeyboard = false
+        XCTAssertFalse(item.isAvailable(commands.availability), "a terminal, an editor or a text field has the key")
+    }
+
+    /// Opening the palette moves the keyboard to its field, but the commands it lists and runs are judged by what
+    /// applied when it opened; opened from a terminal, the keyed ones are neither listed nor run.
+    func testThePaletteRunsAKeyedCommandAgainstWhatAppliedWhenItOpened() async throws {
+        await connect()
+        var hasKeyboard = true
+        var performed: [ReviewCommand] = []
+        var restored = 0
+        let token = UUID()
+        window.review.restoreFocus = { restored += 1 }
+        window.review.register(token, available: { _ in hasKeyboard }) { performed.append($0) }
+        defer { window.review.unregister(token) }
+
+        var opened = commands.availability
+        window.commandPalette.present(WoolooCommandItem.all.filter { $0.isAvailable(opened) }, bindings: [:], availability: opened)
+        hasKeyboard = false
+        window.commandPalette.query = "Stage and Go to Next"
+        XCTAssertEqual(window.commandPalette.selectedMatch?.item.action, ReviewCommand.stageAndNext.rawValue)
+        commands.runCommandPaletteSelection()
+        XCTAssertEqual(performed, [.stageAndNext])
+        XCTAssertEqual(restored, 1, "the table has the keyboard again")
+
+        // Opened from somewhere else: the review's keyboard commands are not offered.
+        opened = commands.availability
+        window.commandPalette.present(WoolooCommandItem.all.filter { $0.isAvailable(opened) }, bindings: [:], availability: opened)
+        window.commandPalette.query = "Stage and Go to Next"
+        XCTAssertNotEqual(window.commandPalette.selectedMatch?.item.action, ReviewCommand.stageAndNext.rawValue)
+        window.commandPalette.dismiss()
+    }
+
+    /// ⌘F belongs to exactly one of the editor, a terminal and the review, whichever has the keyboard.
+    func testFindIsAvailableForExactlyOneOfTheEditorTheTerminalAndTheReview() {
+        func finds(_ availability: WoolooCommandAvailability) -> [String] {
+            ["editor_find", "find_in_terminal", ReviewCommand.find.rawValue].filter {
+                WoolooCommandItem.named($0)?.isAvailable(availability) == true
+            }
+        }
+        var base = WoolooCommandAvailability()
+        base.isConnected = true
+        base.hasSpace = true
+        base.hasPane = true
+        base.hasFiles = true
+
+        var editor = base
+        editor.hasFileDocument = true
+        editor.showsSource = true
+        editor.hasFocusedDocument = true
+        XCTAssertEqual(finds(editor), ["editor_find"])
+
+        var terminal = base
+        terminal.findsInTerminal = true
+        XCTAssertEqual(finds(terminal), ["find_in_terminal"])
+
+        var review = base
+        review.hasFocusedDocument = true
+        review.reviewActions = [ReviewCommand.find.rawValue]
+        XCTAssertEqual(finds(review), [ReviewCommand.find.rawValue])
+
+        XCTAssertEqual(finds(base), [], "nothing has the keyboard")
     }
 }

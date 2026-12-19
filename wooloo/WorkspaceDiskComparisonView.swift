@@ -38,10 +38,13 @@ struct WorkspaceDiskComparisonPresenter: View {
 }
 
 struct WorkspaceDiskComparisonView: View {
+    /// The sheet's heading names the file, so the table draws no header row of its own (issue #395).
+    static let showsFileHeaders = false
     @ObservedObject var store: WorkspaceDocumentStore
     var onDetectedSyntax: (EditorSyntax) -> Void = { _ in }
     @AppStorage(DiffDisplayMode.storageKey) private var mode = DiffDisplayMode.unified
     @Environment(\.woolooTheme) private var theme
+    @State private var effectiveMode: DiffDisplayMode?
 
     var body: some View {
         if let comparison = store.diskComparison { content(comparison) }
@@ -60,6 +63,7 @@ struct WorkspaceDiskComparisonView: View {
                 Picker("Display", selection: $mode) {
                     ForEach(DiffDisplayMode.allCases) { Text($0.rawValue).tag($0) }
                 }.frame(width: 170)
+                DiffNarrowHint(preferred: mode, effective: effectiveMode)
                 Button("Refresh") { store.compareWithDisk(comparison.documentID) }.disabled(comparison.isLoading)
                 Button("Done") { store.diskComparison = nil }.keyboardShortcut(.cancelAction)
             }.padding(16)
@@ -73,7 +77,9 @@ struct WorkspaceDiskComparisonView: View {
                 Text("No differences between disk and your buffer.")
                     .foregroundStyle(.secondary).frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
-                WorkspaceDiffView(text: comparison.patch, source: comparison.source, mode: mode,
+                // The heading above names the file: the table draws no header row of its own.
+                WorkspaceDiffView(text: comparison.patch, source: comparison.source, mode: mode, showsFileHeaders: Self.showsFileHeaders,
+                                  onEffectiveMode: { effectiveMode = $0 },
                                   syntaxOverride: comparison.syntaxOverride, onDetectedSyntax: onDetectedSyntax)
             }
         }

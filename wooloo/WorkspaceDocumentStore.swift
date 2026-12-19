@@ -598,6 +598,12 @@ final class WorkspaceDocumentStore: ObservableObject {
     @discardableResult
     func load(_ id: String) -> (request: UUID, task: Task<Void, Never>)? {
         guard let initialIndex = documents.firstIndex(where: { $0.id == id }) else { return nil }
+        // A review reads its worktree itself (`ReviewSession`); there is no file to open.
+        if documents[initialIndex].kind == .review {
+            documents[initialIndex].isLoading = false
+            documents[initialIndex].version = ""
+            return nil
+        }
         guard permitsBackgroundAccess(documents[initialIndex].location) else {
             if documents[initialIndex].version == nil && !documents[initialIndex].isUntitled {
                 deferredInitialLoads.insert(documents[initialIndex].backupID)
@@ -631,7 +637,7 @@ final class WorkspaceDocumentStore: ObservableObject {
                             commit, path: path, originalPath: originalPath, at: location), version: ""))
                     }
                     if kind == .change {
-                        let patches = try WorkspaceFiles.diff(path, at: location)
+                        let patches = try WorkspaceFiles.diff(path, originalPath: originalPath, at: location)
                         return .text(WorkspaceFileContents(text: patches[.all] ?? "", version: "", patches: patches))
                     }
                     if isPDF { return .pdf(try WorkspacePDF.read(path, at: location)) }
@@ -662,6 +668,7 @@ final class WorkspaceDocumentStore: ObservableObject {
                 documents[index].overwriteVersion = nil
                 documents[index].isBinary = false
                 documents[index].oversizedFile = nil
+                documents[index].diffPlaceholder = nil
             }
             switch result {
             case .success(.pdf(let content)):
@@ -715,6 +722,14 @@ final class WorkspaceDocumentStore: ObservableObject {
                 documents[index].isBinary = true
                 documents[index].oversizedFile = nil
                 documents[index].report(WorkspaceFileError.binary.localizedDescription, from: .load)
+            case .failure(WorkspaceFileError.outputTooLarge) where kind == .change || kind == .commit:
+                // The diff is over the read limit: the tab opens on the review's placeholder, not an error.
+                documents[index].isBinary = false
+                documents[index].oversizedFile = nil
+                documents[index].diffPlaceholder = DiffFilePlaceholder.tooLarge(
+                    DiffFilePlaceholder.sizeText(bytes: WorkspaceFiles.maximumDiffBytes))
+                documents[index].version = ""
+                documents[index].report(nil, from: .load)
             case .failure(let failure):
                 documents[index].isBinary = false
                 documents[index].oversizedFile = (failure as? WorkspaceFileError) == .fileTooLarge
@@ -874,6 +889,28 @@ final class WorkspaceDocumentStore: ObservableObject {
         guard let index = documents.firstIndex(where: { $0.id == id }), documents[index].asksToOverwrite else { return }
         documents[index].asksToOverwrite = false
         documents[index].overwriteVersion = nil
+    }
+
+    /// The tabs with unsaved changes, as machine and absolute path: what the review compares with its files.
+    var unsavedFiles: [(machine: String?, absolute: String)] {
+        documents.filter { $0.kind == .file && $0.isDirty }.map { ($0.location.machine?.id, $0.location.absolutePath($0.path)) }
+    }
+
+    /// After a review's discard wrote files: a clean tab of one reloads at once, but only if its saved text is exactly
+    /// what the discard replaced (`replaced`, from the plan read), so a tab that already shows something else is not
+    /// overwritten by a stale guess. Tabs are matched by canonical path, whichever root they were opened through.
+    func reloadAfterDiscard(_ files: [ReviewChangedFile], in worktree: WorkspaceFileLocation,
+                            resolve: @escaping (String) -> String = ReviewTabPaths.localResolver) {
+        for file in files {
+            guard let replaced = file.replaced else { continue }
+            for document in documents where document.kind == .file && !document.isUntitled && !document.isDirty && document.version != nil {
+                let resolver: (String) -> String = document.location.isLocal ? resolve : ReviewTabPaths.standardized
+                guard ReviewTabPaths.isSameFile(tab: (document.location.machine?.id, document.location.absolutePath(document.path)),
+                                                root: worktree.root, machine: worktree.machine?.id, path: file.path, resolve: resolver),
+                      Data(document.savedText.utf8) == replaced else { continue }
+                _ = load(document.id)
+            }
+        }
     }
 
     /// Reads the file again, discarding unsaved edits. Also Try Again after a failed read.

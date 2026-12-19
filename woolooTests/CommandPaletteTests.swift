@@ -29,10 +29,12 @@ final class CommandPaletteTests: XCTestCase {
         for action in actions {
             XCTAssertNotNil(HerdrCommand(action: action), "\(action) must dispatch to a command")
         }
-        // Editor and explorer commands act where the keyboard is, so each group is checked alone.
-        for group in [nil, "Editor", "Explorer"] {
+        // Editor, explorer and review commands act where the keyboard is, so each group is checked alone: ⌘F is the
+        // terminal's, the editor's or the review's, whichever has the keyboard, and the key table of the review is
+        // checked against the others in ReviewShortcutsTests.
+        for group in [nil, "Editor", "Explorer", "Review"] {
             let shortcuts = WoolooCommandItem.all
-                .filter { group == nil ? !["Editor", "Explorer"].contains($0.category) : $0.category == group }
+                .filter { group == nil ? !["Editor", "Explorer", "Review"].contains($0.category) : $0.category == group }
                 .compactMap(\.shortcutLabel)
             XCTAssertEqual(Set(shortcuts).count, shortcuts.count, "No two \(group ?? "menu") commands share a shortcut")
         }
@@ -191,6 +193,39 @@ final class CommandPaletteTests: XCTestCase {
         focused.explorerActions = ["explorer_rename"]
         XCTAssertTrue(rename.isAvailable(focused))
         XCTAssertFalse(WoolooCommandItem.named("explorer_trash")!.isAvailable(focused))
+    }
+
+    func testReviewCommandsAreListedButUnavailableUntilAReviewViewSaysSo() {
+        let items = ReviewCommand.allCases.map { WoolooCommandItem.named($0.rawValue) }
+        XCTAssertTrue(items.allSatisfy { $0 != nil }, "Every command of the epic is in the palette")
+        XCTAssertTrue(items.compactMap { $0 }.allSatisfy { $0.category == "Review" })
+        for command in ReviewCommand.allCases {
+            XCTAssertEqual(WoolooCommandItem.named(command.rawValue)?.shortcut, command.shortcut.map { KeyboardShortcut($0) }, "\(command)")
+        }
+        XCTAssertEqual(HerdrCommand(action: "review_stage_next"), .review(.stageAndNext))
+        for item in items.compactMap({ $0 }) { XCTAssertFalse(item.isAvailable(everything), item.action) }
+        var reviewing = everything
+        reviewing.reviewActions = [ReviewCommand.nextFile.rawValue]
+        XCTAssertEqual(ReviewCommand.allCases.filter { WoolooCommandItem.named($0.rawValue)!.isAvailable(reviewing) }, [.nextFile])
+        reviewing.canOpenReview = true
+        XCTAssertEqual(Set(ReviewCommand.allCases.filter { WoolooCommandItem.named($0.rawValue)!.isAvailable(reviewing) }),
+                       [.nextFile, .openReviewChanges, .reviewWorktree])
+    }
+
+    func testReviewTargetDispatchesOnlyToTheViewThatRegistered() {
+        let target = ReviewCommandTarget()
+        XCTAssertFalse(target.isAvailable(.refresh))
+        let owner = UUID()
+        var performed: [ReviewCommand] = []
+        target.register(owner, available: { $0 == .refresh }) { performed.append($0) }
+        XCTAssertTrue(target.isAvailable(.refresh))
+        XCTAssertFalse(target.isAvailable(.toggleSplit))
+        target.perform(.refresh)
+        target.unregister(UUID())
+        XCTAssertTrue(target.isAvailable(.refresh), "Another owner can't unregister it")
+        target.unregister(owner)
+        XCTAssertFalse(target.isAvailable(.refresh))
+        XCTAssertEqual(performed, [.refresh])
     }
 
     func testPDFCommandsOfferFindWithoutSaveReplaceOrCursors() {

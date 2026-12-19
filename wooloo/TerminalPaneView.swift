@@ -2674,8 +2674,18 @@ final class HerdrTerminalTextView: NSTextView {
     }
 
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
-        if event.modifierFlags.contains(.command), handleShortcut(event) { return true }
+        // AppKit offers a key equivalent to every view of the window, not only the first responder: a terminal
+        // beside a focused review, editor or sidebar, or a second terminal, must not act on Herdr's direct ⌘ bindings
+        // (design 2b of #394). A key that reaches `keyDown` has the keyboard by definition.
+        if event.modifierFlags.contains(.command), window?.firstResponder === self, handleShortcut(event) { return true }
         return super.performKeyEquivalent(with: event)
+    }
+
+    override func resignFirstResponder() -> Bool {
+        let resigned = super.resignFirstResponder()
+        // A prefix typed just before the keyboard moved away is not waiting for a key in another place.
+        if resigned, shortcutPrefixPending { clearShortcutPrefix() }
+        return resigned
     }
 
     // Non-nil while AppKit is interpreting a key. An unmark may be followed by

@@ -418,6 +418,14 @@ final class HerdrStore: ObservableObject {
         get { snapshotValue }
         set {
             if !holdsSelectionPublish && unpublishedSelection == nil { objectWillChange.send() }
+            if let newValue {
+                if let focused = newValue.focusedPaneID, focused != snapshotValue?.focusedPaneID,
+                   let pane = newValue.panes.first(where: { $0.paneID == focused }) {
+                    recordPaneFocus(focused, workspaceID: pane.workspaceID)
+                }
+            } else {
+                paneFocusHistory = [:]
+            }
             snapshotValue = newValue
             sessionCache = nil
             if let newValue { cachedSnapshot = newValue }
@@ -550,6 +558,9 @@ final class HerdrStore: ObservableObject {
             else { return }
             surfaceStream?.reconcileSelection(tabID: selectedTabID, paneID: selectedPaneID)
             lastPaneByTab[selectedTabID] = selectedPaneID
+            if let pane = snapshot?.panes.first(where: { $0.paneID == selectedPaneID }) {
+                recordPaneFocus(selectedPaneID, workspaceID: pane.workspaceID)
+            }
             markShownTurnSeen()
         }
     }
@@ -600,6 +611,22 @@ final class HerdrStore: ObservableObject {
     }
     /// The pane last used in each tab, so returning to a tab types into the same pane.
     private var lastPaneByTab: [String: String] = [:]
+
+    /// The panes that had focus most recently, by Space, newest first, `paneFocusHistoryLimit` at most, for the
+    /// review's note target (`ReviewNoteTargets`). It is the store's, so focus given in any window using this store
+    /// counts. It is recorded where this store selects a pane and when a snapshot reports a different focused pane,
+    /// and cleared when the snapshot is lost (the server stopped or the connection failed) and when the store
+    /// connects to another session, so pane ids that a restarted server reuses inherit no focus.
+    private(set) var paneFocusHistory: [String: [String]] = [:]
+    static let paneFocusHistoryLimit = 8
+
+    func recordPaneFocus(_ paneID: String, workspaceID: String) {
+        var panes = paneFocusHistory[workspaceID] ?? []
+        guard panes.first != paneID else { return }
+        panes.removeAll { $0 == paneID }
+        panes.insert(paneID, at: 0)
+        paneFocusHistory[workspaceID] = Array(panes.prefix(Self.paneFocusHistoryLimit))
+    }
     /// The tab the live surface is switching to. Until its first surface arrives, the window
     /// keeps the terminal view on the previous tab's surface rather than showing the pane text
     /// and then building a new terminal view, which made a switch take about 30 ms to draw.
@@ -2174,5 +2201,34 @@ private extension SessionCommand {
         case .moveTab: "move the tab"
         case .reloadConfig: "reload the configuration"
         }
+    }
+}
+
+/// Where a review note is pasted (`ReviewNoteDelivery`): only through the live surface
+/// connection, and only in the call that writes it. This never uses the JSON `pane.send_input`
+/// queue that `sendPaste` falls back to, which types the text and brackets nothing, and it never
+/// holds a paste for later.
+extension HerdrStore: ReviewNoteDestination {
+    var knowsBracketedMode: Bool { backendKind == .core }
+
+    var hasTypedInputWaiting: Bool { !pendingInput.isEmpty || inputTask != nil }
+
+    func show(workspaceID: String, tabID: String, paneID: String) {
+        select(workspaceID: workspaceID, tabID: tabID, paneID: paneID)
+    }
+
+    func surfaceShows(paneID: String) -> Bool {
+        guard presentationActive, presentationEstablished, let surface, surface.paneIDs.contains(paneID),
+              snapshot?.panes.first(where: { $0.paneID == paneID })?.tabID == selectedTabID,
+              let stream = surfaceStream else { return false }
+        return backendKind == .core || stream.isReady
+    }
+
+    func pasteNow(_ text: String, to paneID: String, bracketedOnly: Bool) -> TerminalPasteOutcome {
+        guard presentationActive, isConnected, !popupBlocksPaneInput, let stream = surfaceStream, stream.isReady,
+              !hasTypedInputWaiting else { return .notReady }
+        let outcome = stream.pasteNow(text, to: paneID, bracketedOnly: bracketedOnly)
+        if outcome == .sent, backendKind == .tui { surfaceFeed.expectAnswer() }
+        return outcome
     }
 }

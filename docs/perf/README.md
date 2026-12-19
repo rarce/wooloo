@@ -1259,3 +1259,31 @@ shell syntax, staged `git diff --check` and the control patch's applicability al
 The compiler/test log is `build/perf/notebook-pr-ci-20261109.log`, with its audit in
 `build/perf/notebook-pr-concurrency-20261109.txt`; the test result bundle is
 `build/notebook-pr-20261109.xcresult`. No additional performance timings were collected.
+
+## Diff engine (epic #385, #388)
+
+`scripts/diff-bench.sh` builds Release and times `DiffEngineBenchmarks` on a synthetic 10,000-row split diff
+with wrapping on (200 files, lines of 0 to 400 cells with wide clusters and tabs, a few of 4,000 cells) in an
+offscreen 1200×800 window. Scenarios and budgets: model (patch bytes → `ParsedDiff` → `DiffRows.build` →
+heights) ≤ 30 ms; first paint (`apply` to the first completed draw) ≤ 100 ms; scroll (120 steps, the worst frame)
+≤ 16 ms; resize (1200 → 900 with wrapping on, to the visible rows redrawn) ≤ 50 ms. It is a final check on a
+Mac, not a gate; `--save-baseline` writes `docs/perf/diff-baseline.jsonl`, which is recorded on the maintainer's
+Mac. The heights come from cell arithmetic (`DiffCellRule`), never from measuring text, so a width change
+computes the rows near the viewport at once and the rest off the main thread.
+
+An unwrapped Split (issue #395) draws its gutters and its separator at the visible rect, so a sideways scroll redraws
+every visible row and the clip view must not blit (`copiesOnScroll` is off for it). `split-unwrapped-first-paint` and
+`split-unwrapped-hscroll-worst-frame` apply the same diff plus a 10,000-cell line unwrapped and then scroll
+sideways in 120 steps over the whole range; both have the budgets above (100 ms, 16 ms). Not measured yet: the Mac
+check of the change's list records the numbers here.
+
+## Review Changes (epic #385, #390)
+
+The review reads through plumbing (`diff-files`/`diff-index`, `cat-file --batch-check`, one `hash-object
+--no-filters --stdin-paths`), so a refresh writes nothing and takes no index lock. A first load is two batches:
+the list (status, the scope's numstat, the HEAD-side blobs) and then what is asked of the changed paths
+(untracked counts, the hashes, the blobs for paths that no raw record named). A local worktree refreshes on file
+events, throttled to 300 ms with a 2 s maximum; an SSH worktree polls one remote `cksum` digest every 2 s (10 s
+after a minute without a change, never while hidden, never while the window is inactive, and not sooner than
+three times the last poll's duration). Numbers on a large worktree are measured on the Mac and recorded here with
+the PR (checks 2, 3 and 6 of the change's list); none were taken on the Linux host.
