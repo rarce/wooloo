@@ -953,7 +953,7 @@ struct ReviewSurfaceView: View {
 
     private func isAvailable(_ command: ReviewCommand) -> Bool {
         if let own = session.availability(of: command) { return own }
-        switch command {
+        return switch command {
         case .scopeUnstaged, .scopeStaged, .scopeAll, .refresh, .toggleSplit, .toggleWrap, .ignoreWhitespace: true
         case .showNotes: !session.notes.notes.isEmpty || session.noteStatus != nil
         case .sendNotes: !session.notes.notes.isEmpty && !session.notes.isSending
