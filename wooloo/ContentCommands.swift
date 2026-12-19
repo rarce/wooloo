@@ -253,7 +253,7 @@ struct ContentCommands {
                                          hasFocusedDocument: focusedDocumentID != nil,
                                          hasCrew: hasCrew)
         // Somewhere to open a review: the selected Space's files, which are a Git worktree or say why not.
-        availability.canOpenReview = explorerLocation != nil && acceptsFileAction(at: explorerLocation)
+        availability.canOpenReview = canOpenReview
         return availability
     }
 
@@ -262,6 +262,10 @@ struct ContentCommands {
     private var waitingAgents: AgentListGroups {
         AgentListGroups(herdr.visibleAgents(inSelectedSpaceOnly: false, followHerdrView: false))
     }
+
+    /// Somewhere to open a review: the selected Space's files, as this window's commands see them now. The menu, the
+    /// palette and the Review buttons of the Changes header and the Git bar all read this one answer (#415).
+    var canOpenReview: Bool { explorerLocation != nil && acceptsFileAction(at: explorerLocation) }
 
     private func acceptsFileAction(at location: WorkspaceFileLocation?) -> Bool {
         guard let workspaceContext else { return true }
@@ -691,11 +695,26 @@ struct ContentCommands {
     /// Opens, or shows, the review of the worktree at `root`, a tab per worktree.
     func openReview(root: String, revealing target: (path: String, line: Int)? = nil) {
         guard let space = explorerLocation, acceptsFileAction(at: space) else { return }
-        let location = WorkspaceFileLocation(machine: space.machine, session: space.session, workspaceID: space.workspaceID,
-                                             workspaceLabel: space.workspaceLabel, root: ReviewWorktrees.normalized(root),
-                                             backend: space.backend)
+        let location = reviewLocation(root: root, in: space)
         documents.open(.review, path: ".", at: location, focus: true)
         if let target { window.reviews.session(for: location, spaceRoot: space.root).requestReveal(path: target.path, line: target.line) }
+    }
+
+    /// Opens, or shows, the review of `root` from where changes are listed (the Changes tab's button, its rows, the Git
+    /// bar), at the file a person opened when there is one: in the scope that holds it, with the file at the top (#415).
+    func openReview(root: String, entering target: ReviewEntry.Target?) {
+        guard let target else { return openReview(root: root) }
+        guard let space = explorerLocation, acceptsFileAction(at: space) else { return }
+        let location = reviewLocation(root: root, in: space)
+        documents.open(.review, path: ".", at: location, focus: true)
+        let session = window.reviews.session(for: location, spaceRoot: space.root)
+        session.enter(revealing: target.path, in: ReviewEntry.scope(for: target, current: session.scope))
+    }
+
+    private func reviewLocation(root: String, in space: WorkspaceFileLocation) -> WorkspaceFileLocation {
+        WorkspaceFileLocation(machine: space.machine, session: space.session, workspaceID: space.workspaceID,
+                              workspaceLabel: space.workspaceLabel, root: ReviewWorktrees.normalized(root),
+                              backend: space.backend)
     }
 
     /// Opens a file of a reviewed worktree in an editor tab.

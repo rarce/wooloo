@@ -188,6 +188,8 @@
 		C9000000000000000000D199 /* ReviewViewedKeys.swift in Sources */ = {isa = PBXBuildFile; fileRef = C9000000000000000000D119 /* ReviewViewedKeys.swift */; };
 		C9000000000000000000D198 /* ReviewModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = C9000000000000000000D118 /* ReviewModel.swift */; };
 		C9000000000000000000D197 /* ReviewScope.swift in Sources */ = {isa = PBXBuildFile; fileRef = C9000000000000000000D117 /* ReviewScope.swift */; };
+		C94150000000000000000004 /* ReviewEntryButton.swift in Sources */ = {isa = PBXBuildFile; fileRef = C94150000000000000000003 /* ReviewEntryButton.swift */; };
+		C94150000000000000000002 /* ReviewEntry.swift in Sources */ = {isa = PBXBuildFile; fileRef = C94150000000000000000001 /* ReviewEntry.swift */; };
 		C9000000000000000000D196 /* HunkHeaderFormatter.swift in Sources */ = {isa = PBXBuildFile; fileRef = C9000000000000000000D116 /* HunkHeaderFormatter.swift */; };
 		C9000000000000000000D195 /* DiffExpansion+Steps.swift in Sources */ = {isa = PBXBuildFile; fileRef = C9000000000000000000D115 /* DiffExpansion+Steps.swift */; };
 		C9000000000000000000D194 /* WorkspaceFiles+GitStaging.swift in Sources */ = {isa = PBXBuildFile; fileRef = C9000000000000000000D114 /* WorkspaceFiles+GitStaging.swift */; };
@@ -307,6 +309,8 @@
 		C90000000000003900042000 /* ReviewUpdatesTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C90000000000003900041000 /* ReviewUpdatesTests.swift */; };
 		C90000000000003900032000 /* ReviewViewedKeysTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C90000000000003900031000 /* ReviewViewedKeysTests.swift */; };
 		C90000000000003900022000 /* ReviewScopeTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C90000000000003900021000 /* ReviewScopeTests.swift */; };
+		C94150000000000000000006 /* ReviewEntryTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C94150000000000000000005 /* ReviewEntryTests.swift */; };
+		C94150000000000000000008 /* ReviewEntryFlowTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C94150000000000000000007 /* ReviewEntryFlowTests.swift */; };
 		C90000000000003900012000 /* ReviewWorktreesTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C90000000000003900011000 /* ReviewWorktreesTests.swift */; };
 		C9000000000000000000D1E5 /* DiffTableViewTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C9000000000000000000D165 /* DiffTableViewTests.swift */; };
 		C9000000000000000000D1E4 /* DiffRowLabelsTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C9000000000000000000D164 /* DiffRowLabelsTests.swift */; };
@@ -618,6 +622,8 @@
 		C9000000000000000000D119 /* ReviewViewedKeys.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReviewViewedKeys.swift; sourceTree = "<group>"; };
 		C9000000000000000000D118 /* ReviewModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReviewModel.swift; sourceTree = "<group>"; };
 		C9000000000000000000D117 /* ReviewScope.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReviewScope.swift; sourceTree = "<group>"; };
+		C94150000000000000000003 /* ReviewEntryButton.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReviewEntryButton.swift; sourceTree = "<group>"; };
+		C94150000000000000000001 /* ReviewEntry.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReviewEntry.swift; sourceTree = "<group>"; };
 		C9000000000000000000D116 /* HunkHeaderFormatter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HunkHeaderFormatter.swift; sourceTree = "<group>"; };
 		C9000000000000000000D115 /* DiffExpansion+Steps.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "DiffExpansion+Steps.swift"; sourceTree = "<group>"; };
 		C9000000000000000000D114 /* WorkspaceFiles+GitStaging.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "WorkspaceFiles+GitStaging.swift"; sourceTree = "<group>"; };
@@ -734,6 +740,8 @@
 		C90000000000003900041000 /* ReviewUpdatesTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReviewUpdatesTests.swift; sourceTree = "<group>"; };
 		C90000000000003900031000 /* ReviewViewedKeysTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReviewViewedKeysTests.swift; sourceTree = "<group>"; };
 		C90000000000003900021000 /* ReviewScopeTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReviewScopeTests.swift; sourceTree = "<group>"; };
+		C94150000000000000000005 /* ReviewEntryTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReviewEntryTests.swift; sourceTree = "<group>"; };
+		C94150000000000000000007 /* ReviewEntryFlowTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReviewEntryFlowTests.swift; sourceTree = "<group>"; };
 		C90000000000003900011000 /* ReviewWorktreesTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReviewWorktreesTests.swift; sourceTree = "<group>"; };
 		C9000000000000000000D165 /* DiffTableViewTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DiffTableViewTests.swift; sourceTree = "<group>"; };
 		C9000000000000000000D164 /* DiffRowLabelsTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DiffRowLabelsTests.swift; sourceTree = "<group>"; };
@@ -973,6 +981,8 @@
 				C9000000000000000000D119 /* ReviewViewedKeys.swift */,
 				C9000000000000000000D118 /* ReviewModel.swift */,
 				C9000000000000000000D117 /* ReviewScope.swift */,
+				C94150000000000000000003 /* ReviewEntryButton.swift */,
+				C94150000000000000000001 /* ReviewEntry.swift */,
 				C9000000000000000000D116 /* HunkHeaderFormatter.swift */,
 				C9000000000000000000D115 /* DiffExpansion+Steps.swift */,
 				C9000000000000000000D114 /* WorkspaceFiles+GitStaging.swift */,
@@ -1102,6 +1112,8 @@
 				C90000000000003900041000 /* ReviewUpdatesTests.swift */,
 				C90000000000003900031000 /* ReviewViewedKeysTests.swift */,
 				C90000000000003900021000 /* ReviewScopeTests.swift */,
+				C94150000000000000000005 /* ReviewEntryTests.swift */,
+				C94150000000000000000007 /* ReviewEntryFlowTests.swift */,
 				C90000000000003900011000 /* ReviewWorktreesTests.swift */,
 				C9000000000000000000D165 /* DiffTableViewTests.swift */,
 				C9000000000000000000D164 /* DiffRowLabelsTests.swift */,
@@ -1553,6 +1565,8 @@
 				C9000000000000000000D199 /* ReviewViewedKeys.swift in Sources */,
 				C9000000000000000000D198 /* ReviewModel.swift in Sources */,
 				C9000000000000000000D197 /* ReviewScope.swift in Sources */,
+				C94150000000000000000004 /* ReviewEntryButton.swift in Sources */,
+				C94150000000000000000002 /* ReviewEntry.swift in Sources */,
 				C9000000000000000000D196 /* HunkHeaderFormatter.swift in Sources */,
 				C9000000000000000000D195 /* DiffExpansion+Steps.swift in Sources */,
 				C9000000000000000000D194 /* WorkspaceFiles+GitStaging.swift in Sources */,
@@ -1670,6 +1684,8 @@
 				C90000000000003900042000 /* ReviewUpdatesTests.swift in Sources */,
 				C90000000000003900032000 /* ReviewViewedKeysTests.swift in Sources */,
 				C90000000000003900022000 /* ReviewScopeTests.swift in Sources */,
+				C94150000000000000000006 /* ReviewEntryTests.swift in Sources */,
+				C94150000000000000000008 /* ReviewEntryFlowTests.swift in Sources */,
 				C90000000000003900012000 /* ReviewWorktreesTests.swift in Sources */,
 				C9000000000000000000D1E5 /* DiffTableViewTests.swift in Sources */,
 				C9000000000000000000D1E4 /* DiffRowLabelsTests.swift in Sources */,

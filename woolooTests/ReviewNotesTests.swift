@@ -1243,6 +1243,23 @@ final class ReviewNoteSessionTests: XCTestCase {
         session.close()
     }
 
+    /// The tray reveals a note that is located in the current scope's diff, so its file is listed: the reveal's lifetime
+    /// (#415) never drops it and says nothing.
+    func testRevealingALocatedNoteNeverSaysItsFileHasNoChanges() async throws {
+        try edit([5: "X5"])
+        let session = try await openSession()
+        session.beginNote(for: .lines([NoteFixture.id("X5", .added, in: session.diff)]))
+        let draft = try XCTUnwrap(session.composer)
+        session.addNote(draft, text: "look here")
+        let note = try XCTUnwrap(session.notes.notes.first)
+        session.reveal(note)
+        session.refresh(manual: true)
+        await waitUntil("the read ends") { !session.isLoading }
+        try? await Task.sleep(for: .milliseconds(300))
+        XCTAssertNil(session.actionMessage)
+        session.close()
+    }
+
     func testTwoSessionsOfOneWorktreeInOneRegistryShareTheirNotes() async throws {
         try edit([5: "X5"])
         let registry = ReviewNoteInboxes()

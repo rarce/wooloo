@@ -136,6 +136,7 @@ enum ReviewCommand: String, CaseIterable, Sendable {
     /// menus, of the editor, of Herdr's defaults or of VoiceOver (⌃⌥).
     var shortcut: ReviewKey? {
         switch self {
+        case .openReviewChanges: ReviewKey(.character("r"), [.command, .shift])
         case .nextChange: ReviewKey(.down, [.control, .command])
         case .previousChange: ReviewKey(.up, [.control, .command])
         case .nextFile: ReviewKey(.down, [.control, .command, .shift])
@@ -154,7 +155,8 @@ enum ReviewCommand: String, CaseIterable, Sendable {
 
     /// Whether the key fires only while the diff table has the keyboard. Find needs only the review to be the
     /// focused document: it moves the keyboard into its bar.
-    var needsTableKeyboard: Bool { shortcut != nil && self != .find }
+    /// Open Review Changes has a key too, and works from anywhere: it needs no review view, so no table.
+    var needsTableKeyboard: Bool { shortcut != nil && self != .find && requirement == .reviewView }
 }
 
 /// A key as the review's table lists it, with no UI framework in it: `ReviewCommand` stays Foundation-only
