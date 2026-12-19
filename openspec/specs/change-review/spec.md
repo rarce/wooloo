@@ -177,6 +177,12 @@ Wooloo SHALL offer stage and discard on the Unstaged scope and unstage on the St
 #### Scenario: A read-only scope
 - **WHEN** the person looks at a hunk in the Branch scope
 - **THEN** stage, unstage and discard are unavailable and the reason says to switch to Unstaged or Staged.
+#### Scenario: No buttons for what a scope never does
+- **WHEN** the review shows the All or Branch scope
+- **THEN** file and hunk headers show no Stage, Unstage or Discard button, only Add Note; the menu items and keys of those actions still say why they are unavailable.
+#### Scenario: An action is running
+- **WHEN** an action runs in the Unstaged scope
+- **THEN** the headers show Stage and Discard disabled with "Working…", and no Unstage.
 #### Scenario: A file the core refuses at hunk level
 - **WHEN** a hunk belongs to a binary file, a symlink or an untracked file
 - **THEN** the hunk actions are unavailable with the core's reason and the file-level action stays available when it is allowed.
@@ -231,6 +237,9 @@ Wooloo SHALL keep an undo manager for the review surface that answers Undo and R
 #### Scenario: After clicking a header button
 - **WHEN** the person clicks a hunk header button and then presses Undo
 - **THEN** the review's action is undone.
+#### Scenario: From the file list
+- **WHEN** the person stages a hunk, clicks a file in the review's file list and chooses Edit > Undo
+- **THEN** the stage is undone, and the menu item named the step ("Undo Stage Hunk") while the list had the keyboard.
 
 ### Requirement: Undo restores the exact index state
 Wooloo SHALL restore an index entry only if the current entry equals the one the action left, and SHALL restore an intent-to-add entry as intent-to-add, not as an empty staged file.
@@ -351,7 +360,7 @@ Wooloo SHALL open the note composer on the selected lines with ⌥⌘N while the
 - **THEN** no composer opens and the reason of the note action is shown.
 
 ### Requirement: The result of an action is seen, with Undo
-After a stage, unstage or discard that wrote something, the review SHALL show what it did, with the text it announces to VoiceOver, in its message strip with an Undo button, and SHALL show an undo or redo step's result in the same place. The strip SHALL hold one message at a time, the newest. A result SHALL expire after a few seconds. The announcement to VoiceOver SHALL be unchanged.
+After a stage, unstage or discard that wrote something, the review SHALL show what it did, with the text it announces to VoiceOver, in its message strip with an Undo button, and SHALL show an undo or redo step's result in the same place. The strip SHALL float over the top of the diff, so that showing or hiding a message never moves the diff. The strip SHALL hold one message at a time, the newest. A result SHALL expire after a few seconds and a refusal after ten. The announcement to VoiceOver SHALL be unchanged.
 #### Scenario: After a discard
 - **WHEN** the person discards hunk 2 of 5 with ⌘⌫
 - **THEN** the strip says "Discarded hunk 2 of 5 in a.txt; ⌘Z to undo" with an Undo button, and VoiceOver is told the same text once.
@@ -369,7 +378,10 @@ After a stage, unstage or discard that wrote something, the review SHALL show wh
 - **THEN** it goes; a result that was replaced earlier is not cleared by its old timer.
 #### Scenario: Not while it is being reached for
 - **WHEN** the lifetime passes while the pointer is over the strip or its button has the keyboard
-- **THEN** the result stays, and goes 1.5 seconds after the pointer and the keyboard have left, unless it is held again or a newer message has replaced it.
+- **THEN** the message stays, and goes 1.5 seconds after the pointer and the keyboard have left, unless it is held again or a newer message has replaced it.
+#### Scenario: Let go twice
+- **WHEN** the person lets go of a due message, holds the strip again and lets go again within the grace
+- **THEN** the message goes 1.5 seconds after the last release; the first grace does not end it sooner.
 #### Scenario: VoiceOver is running
 - **WHEN** VoiceOver is running
 - **THEN** the result does not expire: it stays until the next message or action.
@@ -384,9 +396,15 @@ After a stage, unstage or discard that wrote something, the review SHALL show wh
 - **THEN** the Undo button is disabled, as the Edit menu's Undo is.
 #### Scenario: Refusals
 - **WHEN** an action is refused or fails
-- **THEN** the strip keeps showing the reason until the next action, as before, with no Undo button.
+- **THEN** the strip shows the reason, with no Undo button, for ten seconds or until the next message, under the same rules as a result while held and while VoiceOver runs.
+#### Scenario: The diff does not move
+- **WHEN** a message appears or goes while the person reads a line
+- **THEN** the line stays where it was on screen; the strip covers the top of the diff and does not push it.
+#### Scenario: A refusal for a file that is being reread
+- **WHEN** an action is refused because the file changed after the diff was read
+- **THEN** the reason says the review is reading the file's new version, not that the person must refresh.
 
-Checks. CI: `ReviewCritiqueFixesTests` (the text, Undo through the manager with and without the table's focus, the refusal, expiry, replacement both ways, the announcer once). Mac: the strip after ⌘⌫, Undo from it, ⌘Z and the keys after pressing it.
+Checks. CI: `ReviewCritiqueFixesTests` (the text, Undo through the manager with and without the table's focus, the refusal, expiry of results and refusals, one grace at a time, replacement both ways, the announcer once, the file list's responder). Mac: the strip after ⌘⌫, Undo from it, ⌘Z and the keys after pressing it.
 
 ### Requirement: Review Changes has visible entry points
 Wooloo SHALL offer Review Changes where changes are listed: a "Review" button in the header of the Changes tab and one in the Git bar, each opening the review of that view's worktree, disabled with its reason (no repository, no changes) in its help and its accessibility hint; the key ⇧⌘R for Open Review Changes, in the Review menu and the command palette, available from any view of the window; and opening a file of the Changes list (double click or Open) SHALL open the review revealed at that file, in a scope that holds it, while a single click and Space keep the preview diff tab and the context menu keeps "Open Diff in Tab". ⇧⌘R SHALL be shared by no other command.
@@ -411,3 +429,73 @@ Wooloo SHALL offer Review Changes where changes are listed: a "Review" button in
 #### Scenario: A single click is unchanged
 - **WHEN** the person clicks a file of the Changes list once
 - **THEN** its diff opens in the preview tab, as before.
+
+### Requirement: File headers count only what there is to count
+A file header SHALL show the file's added and removed line counts from its hunks, or, while its patch is not read, the counts of the listing. It SHALL show no counts for a file with no lines to count (binary, too large, a submodule, a rename or mode change alone) rather than "+0 −0".
+#### Scenario: A binary file
+- **WHEN** the review lists a binary file
+- **THEN** its header says "Binary file" and shows no counts.
+#### Scenario: A file not read yet
+- **WHEN** a file's patch is not read yet and the listing counted 3 added and 1 removed lines
+- **THEN** its header shows "+3 −1".
+
+### Requirement: Collapse Context without a selection
+Collapse Context SHALL fold the reveals of the selected file, and, when nothing is selected, every reveal of the review, so that context revealed with the mouse, which selects nothing, can be folded.
+#### Scenario: Revealed with the mouse
+- **WHEN** the person clicks "Show 596 unchanged lines" and then chooses Collapse Context with nothing selected
+- **THEN** the revealed lines are folded again.
+#### Scenario: A selection
+- **WHEN** lines of a.txt are selected and context is revealed in a.txt and b.txt
+- **THEN** Collapse Context folds a.txt's reveals only.
+
+### Requirement: The header says where the reader is
+The review's header SHALL say which listed file and which of its changes the reader is at ("File 3 of 22 · Change 2 of 4"), from the selection, else from the row at the top of the diff, and the file list SHALL select that file and scroll to it without moving the diff.
+#### Scenario: Scrolling
+- **WHEN** the person scrolls the diff until long.txt, the 6th listed file, is at the top
+- **THEN** the header says "File 6 of 22" and the list selects long.txt.
+#### Scenario: A selected change
+- **WHEN** a line of the first hunk of b.txt, the second of two files, is selected
+- **THEN** the header says "File 2 of 2 · Change 1 of N", N being b.txt's hunks.
+#### Scenario: A narrow header
+- **WHEN** the header has no room for the whole text
+- **THEN** it says "2/2 · 1/N", and the whole text is its tooltip.
+
+### Requirement: The reading options are in one menu
+The review's header SHALL hold the layout, wrap lines, ignore whitespace, the file list and the "not viewed" filter in one View Options menu, whose icon shows when an option hides something, and the narrow hint SHALL be in that menu next to the layout.
+
+#### Scenario: Ignoring whitespace from the menu
+- **WHEN** the person chooses Ignore Whitespace in View Options
+- **THEN** whitespace is ignored as with the command, and the menu's icon is filled.
+
+### Requirement: The file list can be resized and hidden
+The file list SHALL be resized by dragging its divider, between 160 and 520 points, and hidden from View Options; both SHALL be kept for every review and across launches.
+#### Scenario: Dragging
+- **WHEN** the divider is dragged 100 points to the right of a 240-point list
+- **THEN** the list is 340 points wide, and a drag past 520 stops there.
+
+### Requirement: The review uses the theme's colours
+The file list, the note composer and the diff's selection SHALL use the theme's colours (accent, subtext, added, removed, error), not the system's.
+#### Scenario: Another accent
+- **WHEN** the theme's accent differs from the system accent
+- **THEN** selected diff lines and viewed marks are in the theme's accent.
+
+### Requirement: One viewed mark, in the list and the header
+The viewed mark SHALL be the same symbol in the file list and in a file's header (a circle, filled when viewed), and in the header it SHALL be a control that marks or unmarks the file. A host without viewed state, or a file that cannot be marked, SHALL show no mark.
+#### Scenario: Marking from the header
+- **WHEN** the person clicks the empty circle in latin1.txt's header
+- **THEN** the file is viewed in the header, the list and the counter.
+
+### Requirement: Only the files not viewed can be shown
+View Options SHALL offer "Only Files Not Viewed", which leaves viewed files out of the list and the diff, a file marked while it is on leaving at once; the counter still counts every file. When every file is viewed the review SHALL say so and offer to show all files. The filter is not kept.
+#### Scenario: Marking while filtered
+- **WHEN** the filter is on and the person marks a.txt viewed
+- **THEN** a.txt leaves the list and the diff, and the counter says one more is viewed.
+#### Scenario: Nothing left
+- **WHEN** the last file shown is marked viewed
+- **THEN** the review says "Every file is viewed" with "Show All Files".
+
+### Requirement: A change tab links to the review
+A file's change tab (not a commit's) SHALL show "Open in Review Changes", which opens the review of its worktree in the scope that holds the file (Staged for the tab's Staged changes) at the selected change's first new line, else at the file. A reveal asked of a review whose table does not exist yet SHALL wait for the table.
+#### Scenario: From a tab
+- **WHEN** the person clicks "Open in Review Changes" in latin1.txt's change tab, the review tab being in the background
+- **THEN** the review shows with latin1.txt at the top.

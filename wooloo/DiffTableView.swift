@@ -88,7 +88,9 @@ final class DiffTableController {
         table?.availability(of: kind) ?? .unavailable(reason: DiffCopy.nothingSelectedReason)
     }
     func copy(_ kind: DiffCopyKind) { table?.performCopy(kind) }
-    func scroll(to id: DiffRowID, align: DiffScrollAlignment = .nearest) { table?.scroll(to: id, align: align) }
+    /// Scrolls to the row; false when there is no table or it has no such row (a review tab not shown has no table).
+    @discardableResult
+    func scroll(to id: DiffRowID, align: DiffScrollAlignment = .nearest) -> Bool { table?.scroll(to: id, align: align) ?? false }
     func nextHunk() { table?.jump(toKind: .hunkHeader, forward: true) }
     func previousHunk() { table?.jump(toKind: .hunkHeader, forward: false) }
     func nextFile() { table?.jump(toKind: .fileHeader, forward: true) }
@@ -116,6 +118,8 @@ final class DiffTableController {
     var onActionKey: ((DiffAction) -> Void)?
     /// Set by the host, which owns the expansion state.
     var expansion: DiffExpansionControl?
+    /// The file and hunk of the row at the top of the view changed (a scroll, a new diff): where the reader is (#417 N5).
+    var onTopRowChanged: (_ file: DiffFileKey, _ hunk: DiffHunkID?) -> Void = { _, _ in }
 
     fileprivate func setKeyboard(_ has: Bool) {
         guard has != hasKeyboard else { return }
@@ -136,13 +140,21 @@ final class DiffTableController {
     /// The hunk of the selection's head, if any.
     var selectedHunk: DiffHunkID? { selection.head?.hunk }
     var canExpandContext: Bool { selectedHunk.map { expansion?.canExpandAfter($0) ?? false } ?? false }
-    var canCollapseContext: Bool { selection.head.map { expansion?.canCollapse($0.file) ?? false } ?? false }
+    /// The selected file's reveals; with nothing selected, every reveal, so context revealed with the mouse (which
+    /// selects nothing) can be folded from the menu (#435).
+    var canCollapseContext: Bool {
+        guard let file = selection.head?.file else { return expansion?.canCollapseAll() ?? false }
+        return expansion?.canCollapse(file) ?? false
+    }
     /// One step below the selected hunk.
     @discardableResult
     func expandContext() -> Bool { selectedHunk.map { expansion?.expandAfter($0) ?? false } ?? false }
-    /// Folds every reveal of the selected file.
+    /// Folds every reveal of the selected file, or every reveal when nothing is selected.
     @discardableResult
-    func collapseContext() -> Bool { selection.head.map { expansion?.collapse($0.file) ?? false } ?? false }
+    func collapseContext() -> Bool {
+        guard let file = selection.head?.file else { return expansion?.collapseAll() ?? false }
+        return expansion?.collapse(file) ?? false
+    }
     /// Expand All Files and Collapse All Files: whether some file would change, and doing it.
     func canFoldAllFiles(collapsed: Bool) -> Bool { expansion?.canFoldAllFiles(collapsed) ?? false }
     @discardableResult
@@ -167,6 +179,9 @@ final class DiffTableView: NSScrollView, NSTableViewDataSource, NSTableViewDeleg
     var onSelectionChange: (DiffSelection) -> Void = { _ in }
     var onToggleFile: (DiffFileKey) -> Void = { _ in }
     var onReveal: (DiffGap) -> Void = { _ in }
+    /// One step of a gap from one end; and folding a file's revealed lines (#417 F8). Nil offers neither.
+    var onStep: ((DiffGap, DiffExpansion.Direction) -> Void)?
+    var onFoldContext: ((DiffFileKey) -> Void)?
     var onVisibleFiles: (Set<DiffFileKey>) -> Void = { _ in }
     /// What acts on the diff (stage, unstage, discard): asked for each header's buttons and the context menu.
     /// The owner bumps its inputs revision when availability changes, so the rows are configured again.
@@ -247,6 +262,8 @@ final class DiffTableView: NSScrollView, NSTableViewDataSource, NSTableViewDeleg
     private(set) var rowIndex: [DiffRowID: Int] = [:]
     private var lineRow: [DiffLineID: Int] = [:]
     private var lineIndex = DiffLineIndex(ParsedDiff(""))
+    /// Git's header line of every hunk, built with `lineIndex`, so a hunk row's tooltip is a lookup while scrolling (#417).
+    private var rawHeaders: [DiffHunkID: String] = [:]
     private var maxDigits = 3
     private var widestCells = 0
     /// How far an unwrapped Split scrolls sideways; 0 in every other layout (design 1).
@@ -328,6 +345,7 @@ final class DiffTableView: NSScrollView, NSTableViewDataSource, NSTableViewDeleg
         if reusable {
             items = content.items
             lineIndex = DiffLineIndex(content.diff)
+            rawHeaders = Self.rawHeaders(of: content.diff)
             if let previous { selection = selection.remapped(from: previous.diff, to: content.diff) }
             selectionBookkeeping()
             reloadVisibleRows()
@@ -361,6 +379,7 @@ final class DiffTableView: NSScrollView, NSTableViewDataSource, NSTableViewDeleg
         maxDigits = digits
         widestCells = content.wraps ? 0 : heights.widest()
         lineIndex = DiffLineIndex(content.diff)
+        rawHeaders = Self.rawHeaders(of: content.diff)
         if let previous { selection = selection.remapped(from: previous.diff, to: content.diff) }
         selectionBookkeeping()
         defer { boundController?.onContentChanged() }
@@ -659,6 +678,7 @@ final class DiffTableView: NSScrollView, NSTableViewDataSource, NSTableViewDeleg
     private func reportVisibleFiles() {
         let visible = table.rows(in: contentView.bounds)
         guard visible.length > 0 else { return }
+        reportTopRow()
         var keys: Set<DiffFileKey> = []
         for row in visible.location..<min(items.count, visible.location + visible.length) { keys.insert(items[row].id.file) }
         guard keys != lastVisibleFiles else { return }
@@ -666,10 +686,22 @@ final class DiffTableView: NSScrollView, NSTableViewDataSource, NSTableViewDeleg
         onVisibleFiles(keys)
     }
 
+    private var lastTopRow: (file: DiffFileKey, hunk: DiffHunkID?)?
+
+    /// Tells the controller which file and hunk are at the top, only when they change.
+    private func reportTopRow() {
+        guard let id = captureAnchor()?.id else { return }
+        if let last = lastTopRow, last.file == id.file, last.hunk == id.hunk { return }
+        lastTopRow = (id.file, id.hunk)
+        boundController?.onTopRowChanged(id.file, id.hunk)
+    }
+
     // MARK: Scrolling
 
-    func scroll(to id: DiffRowID, align: DiffScrollAlignment) {
-        guard let row = rowIndex[id] else { return }
+    @discardableResult
+    func scroll(to id: DiffRowID, align: DiffScrollAlignment) -> Bool {
+        guard let row = rowIndex[id] else { return false }
+        defer { reportVisibleFiles() }
         let rect = table.rect(ofRow: row)
         let visible = contentView.bounds
         switch align {
@@ -679,6 +711,7 @@ final class DiffTableView: NSScrollView, NSTableViewDataSource, NSTableViewDeleg
             if rect.minY < visible.minY { scrollToY(rect.minY) } else if rect.maxY > visible.maxY { scrollToY(rect.maxY - visible.height) }
         }
         userDidScroll()
+        return true
     }
 
     // MARK: Changes and files by keyboard (#394)
@@ -944,19 +977,34 @@ final class DiffTableView: NSScrollView, NSTableViewDataSource, NSTableViewDeleg
     /// The buttons a target gets: the actions the view does not offer at all (no reason) are left out; the others
     /// are shown, off with their reason when they cannot run.
     private func actionItems(for target: DiffTarget, subject: String) -> [DiffActionBar.Item] {
-        [DiffAction.stage, .unstage, .discard, .addNote].compactMap { action in
+        [DiffAction.stage, .unstage, .discard, .addNote].compactMap { action -> DiffActionBar.Item? in
+            guard actions.offersButton(action, for: target) else { return nil }
             switch actions.availability(of: action, for: target) {
-            case .available: DiffActionBar.Item(action: action, enabled: true, reason: nil, subject: subject)
-            case .unavailable(let reason?): DiffActionBar.Item(action: action, enabled: false, reason: reason, subject: subject)
-            case .unavailable(nil): nil
+            case .available: return DiffActionBar.Item(action: action, enabled: true, reason: nil, subject: subject)
+            case .unavailable(let reason?): return DiffActionBar.Item(action: action, enabled: false, reason: reason, subject: subject)
+            case .unavailable(nil): return nil
             }
         }
     }
 
     /// "hunk 2 of 5 in a.txt": what a button's VoiceOver label ends with.
     /// Git's header line of the hunk a row names: the tooltip of its header view.
-    private func rawHeader(of id: DiffHunkID) -> String? {
-        content?.diff.files.first { $0.key == id.file }?.hunks.first { $0.id == id }?.header
+    private func rawHeader(of id: DiffHunkID) -> String? { rawHeaders[id] }
+
+    /// The ends a gap can grow from by a step: none when one step shows it all (its own button does that), up only
+    /// before the first hunk, down only after the last.
+    nonisolated static func stepDirections(of gap: DiffGap, in diff: ParsedDiff, count: Int) -> [DiffExpansion.Direction] {
+        guard count > DiffExpansion.stepSize, diff.files.indices.contains(gap.file) else { return [] }
+        let hunks = diff.files[gap.file].hunks.count
+        if gap.hunk == 0 { return [.up] }
+        if gap.hunk >= hunks { return [.down] }
+        return [.up, .down]
+    }
+
+    nonisolated static func rawHeaders(of diff: ParsedDiff) -> [DiffHunkID: String] {
+        var result: [DiffHunkID: String] = [:]
+        for file in diff.files { for hunk in file.hunks where result[hunk.id] == nil { result[hunk.id] = hunk.header } }
+        return result
     }
 
     private func hunkSubject(_ id: DiffHunkID) -> String {
@@ -1124,8 +1172,14 @@ final class DiffTableView: NSScrollView, NSTableViewDataSource, NSTableViewDeleg
             let view = reuse("file") { DiffFileHeaderView(frame: .zero) }
             let key = file.key
             view.onToggle = { [weak self] in self?.onToggleFile(key) }
+            view.onToggleViewed = onToggleViewed == nil ? nil : { [weak self] in self?.onToggleViewed?(key) }
+            view.onFoldContext = onFoldContext == nil ? nil : { [weak self] in self?.onFoldContext?(key) }
             var decoration = DiffFileDecoration()
             if case .file(let value)? = item.decoration { decoration = value }
+            if file.hunks.isEmpty, let counts = fileCounts(key) {
+                decoration.listedAdditions = counts.additions
+                decoration.listedDeletions = counts.deletions
+            }
             view.configure(file: file, path: content.pathOverride ?? file.path, showsStatus: content.showsFileStatus,
                            collapsed: content.collapsedFiles.contains(key), typography: content.typography, palette: palette,
                            decoration: decoration)
@@ -1149,7 +1203,9 @@ final class DiffTableView: NSScrollView, NSTableViewDataSource, NSTableViewDeleg
         case .gap(let gap, let count):
             let view = reuse("gap") { DiffGapView(frame: .zero) }
             view.onReveal = { [weak self] in self?.onReveal(gap) }
-            view.configure(count: count, typography: content.typography, palette: palette)
+            view.onStep = { [weak self] direction in self?.onStep?(gap, direction) }
+            view.configure(count: count, directions: onStep == nil ? [] : Self.stepDirections(of: gap, in: content.diff, count: count),
+                           typography: content.typography, palette: palette)
             return view
         case .line, .pair:
             let view = reuse("line") { DiffLineView(frame: .zero) }

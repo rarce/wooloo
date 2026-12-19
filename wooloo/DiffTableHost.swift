@@ -81,9 +81,13 @@ struct DiffTableHost: NSViewRepresentable {
             expandAfter: { [weak coordinator] in coordinator?.expandAfter($0) ?? false },
             canCollapse: { [weak coordinator] in coordinator?.hasReveals(in: $0) ?? false },
             collapse: { [weak coordinator] in coordinator?.collapseReveals(in: $0) ?? false },
+            canCollapseAll: { [weak coordinator] in coordinator?.hasAnyReveals ?? false },
+            collapseAll: { [weak coordinator] in coordinator?.collapseAllReveals() ?? false },
             canFoldAllFiles: { [weak coordinator] in coordinator?.canFoldAllFiles(collapsed: $0) ?? false },
             foldAllFiles: { [weak coordinator] in coordinator?.foldAllFiles(collapsed: $0) ?? false })
         table.onReveal = { [weak coordinator] gap in coordinator?.reveal(gap) }
+        table.onStep = { [weak coordinator] gap, direction in coordinator?.step(gap, direction) }
+        table.onFoldContext = { [weak coordinator] key in _ = coordinator?.collapseReveals(in: key) }
         table.onToggleFile = { [weak coordinator] key in coordinator?.toggle(key) }
         table.onVisibleFiles = { [weak coordinator] keys in coordinator?.visibleFilesChanged(keys) }
         table.onSelectionChange = { [weak coordinator] selection in coordinator?.host?.onSelectionChange(selection) }
@@ -207,6 +211,11 @@ struct DiffTableHost: NSViewRepresentable {
             var rowInputs = host.inputs
             rowInputs.expansion = expansion
             rowInputs.collapsedFiles = collapsed
+            // A file with revealed lines says so in its header's decoration, so the header shows Fold and is
+            // configured again when that changes (#417 F8).
+            for key in Set(expansion.revealed.keys.map(\.file)) {
+                rowInputs.decorations.files[key, default: DiffFileDecoration()].contextRevealed = true
+            }
             let items = DiffRows.build(diff, mode: mode, inputs: rowInputs)
             table.apply(DiffTableContent(diff: diff, items: items, mode: mode, wraps: host.wraps, typography: typography,
                                          palette: DiffPalette(theme: theme), collapsedFiles: collapsed,
@@ -217,6 +226,16 @@ struct DiffTableHost: NSViewRepresentable {
             guard diff.files.indices.contains(gap.file) else { return }
             let file = diff.files[gap.file]
             expansion.revealAll(DiffGapKey(file: file.key, before: file.hunks.indices.contains(gap.hunk) ? file.hunks[gap.hunk].id : nil))
+            refresh()
+        }
+
+        /// One step of 20 lines at one end of a gap (the separator's ↑20 and ↓20, #417 F8).
+        func step(_ gap: DiffGap, _ direction: DiffExpansion.Direction) {
+            guard diff.files.indices.contains(gap.file) else { return }
+            let file = diff.files[gap.file]
+            let key = DiffGapKey(file: file.key, before: file.hunks.indices.contains(gap.hunk) ? file.hunks[gap.hunk].id : nil)
+            guard let info = DiffExpansion.gaps(of: file).first(where: { $0.key == key }) else { return }
+            expansion.expand(key, direction, size: info.size)
             refresh()
         }
 
@@ -231,6 +250,16 @@ struct DiffTableHost: NSViewRepresentable {
         }
 
         func hasReveals(in file: DiffFileKey) -> Bool { expansion.hasReveals(in: file) }
+
+        var hasAnyReveals: Bool { !expansion.revealed.isEmpty }
+
+        /// Folds every reveal of every file.
+        func collapseAllReveals() -> Bool {
+            guard hasAnyReveals else { return false }
+            expansion.collapseAll()
+            refresh()
+            return true
+        }
 
         /// Folds every reveal of the file.
         func collapseReveals(in file: DiffFileKey) -> Bool {
@@ -319,6 +348,9 @@ struct DiffExpansionControl {
     var expandAfter: (DiffHunkID) -> Bool
     var canCollapse: (DiffFileKey) -> Bool
     var collapse: (DiffFileKey) -> Bool
+    /// Any reveal in the diff, and folding them all (Collapse Context with nothing selected).
+    var canCollapseAll: () -> Bool = { false }
+    var collapseAll: () -> Bool = { false }
     /// Folding every file (the Review menu's Expand All Files and Collapse All Files): `true` folds.
     var canFoldAllFiles: (_ collapsed: Bool) -> Bool = { _ in false }
     var foldAllFiles: (_ collapsed: Bool) -> Bool = { _ in false }

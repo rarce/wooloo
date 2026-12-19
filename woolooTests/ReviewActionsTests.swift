@@ -185,7 +185,27 @@ final class ReviewActionsTests: XCTestCase {
     func testABusyWorktreeAndAStaleFileAreEarlyRefusals() {
         XCTAssertEqual(reason(actions(.unstaged) { $0.isBusy = true }.availability(of: .stage, for: .file(key("a.txt")))), ReviewActions.working)
         let stale = actions(.unstaged, files: [file { $0.isStale = true }])
-        XCTAssertEqual(reason(stale.availability(of: .stage, for: .file(key("a.txt")))), "The file changed; review the update first")
+        XCTAssertEqual(reason(stale.availability(of: .stage, for: .file(key("a.txt")))), "The file changed; reading its new version")
+    }
+
+    func testReadOnlyScopesOfferNoStagingButtonsButStillSayWhy() {
+        for scope in [ReviewScope.all, .branch] {
+            let actions = actions(scope, files: [file()])
+            for action in [DiffAction.stage, .unstage, .discard] {
+                XCTAssertFalse(actions.offersButton(action, for: .hunk(hunkID("a.txt"))), "\(scope) \(action): no disabled button")
+                XCTAssertNotNil(reason(actions.availability(of: action, for: .hunk(hunkID("a.txt")))), "the menu and key still say why")
+            }
+            XCTAssertTrue(actions.offersButton(.addNote, for: .hunk(hunkID("a.txt"))))
+        }
+        for scope in [ReviewScope.unstaged, .staged] {
+            XCTAssertTrue(actions(scope, files: [file()]).offersButton(.stage, for: .file(key("a.txt"))))
+        }
+    }
+
+    func testABusyReviewDoesNotOfferAnActionItsScopeHasNot() {
+        let busy = actions(.unstaged, files: [file()]) { $0.isBusy = true }
+        XCTAssertEqual(busy.availability(of: .unstage, for: .hunk(hunkID("a.txt"))), .unavailable(reason: nil), "no Unstage in Unstaged")
+        XCTAssertEqual(reason(busy.availability(of: .stage, for: .hunk(hunkID("a.txt")))), ReviewActions.working)
     }
 
     func testIgnoringWhitespaceSaysWhyWithTheOptionsOwnReason() {

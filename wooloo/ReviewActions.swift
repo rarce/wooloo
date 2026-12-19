@@ -68,15 +68,17 @@ struct ReviewActions: DiffActions {
         }
     }
 
+    /// All and Branch only read: their headers show no Stage, Unstage or Discard button, only Add Note (#417 N8).
+    func offersButton(_ action: DiffAction, for target: DiffTarget) -> Bool {
+        guard action == .stage || action == .unstage || action == .discard else { return true }
+        return context.scope == .unstaged || context.scope == .staged
+    }
+
     func availability(of action: DiffAction, for target: DiffTarget) -> DiffActionAvailability {
         if action == .addNote { return notes?.availability(of: action, for: target) ?? .unavailable(reason: nil) }
         guard action == .stage || action == .unstage || action == .discard else { return .unavailable(reason: nil) }
-        if context.isBusy { return .unavailable(reason: Self.working) }
-        if case .lines(let ids) = target, ids.isEmpty { return .unavailable(reason: nil) }
-        guard let key = Self.fileKey(of: target) else { return .unavailable(reason: "Select lines in one file") }
-        guard let file = context.file(key) else { return .unavailable(reason: nil) }
-
-        // The scope decides whether the action exists here.
+        // The scope decides whether the action exists here, before anything else: a busy review does not show
+        // Unstage in Unstaged.
         switch (context.scope, action) {
         case (.unstaged, .stage), (.unstaged, .discard), (.staged, .unstage): break
         case (.unstaged, _), (.staged, .stage): return .unavailable(reason: nil)
@@ -86,9 +88,13 @@ struct ReviewActions: DiffActions {
             return .unavailable(reason: "\(Self.readOnlyReason); switch to \(wanted)")
         default: return .unavailable(reason: nil)
         }
+        if context.isBusy { return .unavailable(reason: Self.working) }
+        if case .lines(let ids) = target, ids.isEmpty { return .unavailable(reason: nil) }
+        guard let key = Self.fileKey(of: target) else { return .unavailable(reason: "Select lines in one file") }
+        guard let file = context.file(key) else { return .unavailable(reason: nil) }
         if file.isUnmerged { return .unavailable(reason: "Resolve the conflict first") }
         if file.kind == .submodule { return .unavailable(reason: "Submodules change as a whole: use Git in a terminal") }
-        if file.isStale { return .unavailable(reason: "The file changed; review the update first") }
+        if file.isStale { return .unavailable(reason: "The file changed; reading its new version") }
 
         if case .file = target {
             if action == .discard {

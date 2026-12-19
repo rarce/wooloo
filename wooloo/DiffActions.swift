@@ -25,6 +25,13 @@ enum DiffActionAvailability: Equatable, Sendable {
 protocol DiffActions: Sendable {
     func availability(of action: DiffAction, for target: DiffTarget) -> DiffActionAvailability
     func perform(_ action: DiffAction, on target: DiffTarget) async throws
+    /// Whether a header row shows a button for the action at all. A view that never runs it here leaves it out rather
+    /// than show it disabled; its menu item and key still say why (#417 N8).
+    func offersButton(_ action: DiffAction, for target: DiffTarget) -> Bool
+}
+
+extension DiffActions {
+    func offersButton(_ action: DiffAction, for target: DiffTarget) -> Bool { true }
 }
 
 struct NoDiffActions: DiffActions {

@@ -171,7 +171,7 @@ extension ReviewSession {
     }
 
     private static func describe(_ error: Error, path: String?) -> String {
-        if let staging = error as? GitStagingError, staging == .changed, let path { return "\(path) changed on disk: refresh the diff" }
+        if let staging = error as? GitStagingError, staging == .changed, let path { return "\(path) changed on disk; reading its new version" }
         return (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
     }
 
@@ -185,24 +185,35 @@ extension ReviewSession {
         resultCounter += 1
         let id = resultCounter
         resultMessage = ReviewResultMessage(id: id, text: text, canUndo: canUndo)
-        let lifetime = resultLifetime
+        expire(id, after: resultLifetime)
+    }
+
+    /// Ends message `id` after `lifetime`. A newer message, or none, has its own life: only this one's timer ends it. It
+    /// does not end it under the pointer or the keyboard (it goes a grace after they leave), and not at all while
+    /// VoiceOver runs.
+    func expire(_ id: Int, after lifetime: Duration) {
         Task { [weak self] in
             try? await Task.sleep(for: lifetime)
-            // A newer message, or none, has its own life: only this one's timer ends it. It does not end it under the
-            // pointer or the keyboard (it goes when they leave), and not at all while VoiceOver runs.
-            guard let self, self.resultMessage?.id == id, !self.isVoiceOverEnabled() else { return }
-            if self.isStripHeld { self.resultIsDue = true } else { self.resultMessage = nil }
+            guard let self, self.shownMessageID == id, !self.isVoiceOverEnabled() else { return }
+            if self.isStripHeld { self.messageIsDue = true } else { self.clearMessage() }
         }
     }
 
-    /// Ends the due result `id` after `resultGrace`, unless something replaced it, the strip is held again or VoiceOver runs.
+    /// Ends the due message `id` after `resultGrace`, unless something replaced it, the strip was held or let go again
+    /// meanwhile, or VoiceOver runs.
     func endAfterGrace(of id: Int) {
-        let grace = resultGrace
+        let grace = resultGrace, token = graceToken
         Task { [weak self] in
             try? await Task.sleep(for: grace)
-            guard let self, self.resultMessage?.id == id, !self.isStripHeld, !self.isVoiceOverEnabled() else { return }
-            self.resultMessage = nil
+            guard let self, self.graceToken == token, self.shownMessageID == id, !self.isStripHeld,
+                  !self.isVoiceOverEnabled() else { return }
+            self.clearMessage()
         }
+    }
+
+    private func clearMessage() {
+        resultMessage = nil
+        actionMessage = nil
     }
 
     /// The strip's Undo: the review's own undo manager, called directly, so it works with the keyboard anywhere

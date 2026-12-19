@@ -120,6 +120,28 @@ enum ReviewNoteAnchors {
         return .located(start: first.place, end: last.place)
     }
 
+    /// The margin marks of `notes` in `diff` (#417 N4): a located note on its last line; an outdated one whose file
+    /// still has hunks, on the line of its side nearest where it was, marked outdated. Other notes have no line.
+    static func markers(_ notes: [ReviewNote], resolutions: [UUID: ReviewNoteResolution],
+                        in diff: ParsedDiff) -> [DiffLineID: DiffLineDecoration] {
+        var marks: [DiffLineID: DiffLineDecoration] = [:]
+        for note in notes {
+            switch resolutions[note.id] {
+            case .located(_, let end)?:
+                marks[end.id, default: DiffLineDecoration()].noteCount += 1
+            case .outdated?:
+                guard let file = diff.files.first(where: { $0.path == note.path }),
+                      let nearest = candidates(in: file, side: note.end.side)
+                        .min(by: { abs($0.number - note.end.line) < abs($1.number - note.end.line) }) else { continue }
+                marks[nearest.id, default: DiffLineDecoration()].noteCount += 1
+                marks[nearest.id, default: DiffLineDecoration()].outdated = true
+            default:
+                continue
+            }
+        }
+        return marks
+    }
+
     /// The paths of `paths` whose diff is settled: their patch is read, or the list of the scope is complete and
     /// does not have them (nothing changed there any more), so a note on them is outdated and not pending forever.
     static func settledPaths(_ paths: Set<String>, listIsComplete: Bool, isListed: (String) -> Bool,

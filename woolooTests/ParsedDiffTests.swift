@@ -147,4 +147,35 @@ final class ParsedDiffTests: XCTestCase {
             XCTAssertEqual(fast?.1, general?.1, "\(old.debugDescription) → \(new.debugDescription)")
         }
     }
+
+    // MARK: #417, #435: header counts and the raw-header index
+
+    func testAFileWithoutHunksShowsTheListingsCountsOrNone() {
+        let diff = ParsedDiff("diff --git a/b.bin b/b.bin\nBinary files a/b.bin and b/b.bin differ\ndiff --git a/a.txt b/a.txt\n--- a/a.txt\n+++ b/a.txt\n@@ -1 +1,2 @@\n-a\n+b\n+c\n")
+        let binary = diff.files[0], text = diff.files[1]
+        XCTAssertTrue(DiffFileDecoration.shownCounts(file: binary, decoration: DiffFileDecoration()) == (0, 0), "nothing to count: the header leaves it out")
+        var listed = DiffFileDecoration()
+        listed.listedAdditions = 7
+        listed.listedDeletions = 3
+        XCTAssertTrue(DiffFileDecoration.shownCounts(file: binary, decoration: listed) == (7, 3), "a file whose patch is not read shows the listing's")
+        XCTAssertTrue(DiffFileDecoration.shownCounts(file: text, decoration: listed) == (2, 1), "a loaded file shows its hunks'")
+    }
+
+    func testTheRawHeaderIndexHoldsEveryHunksHeader() {
+        let diff = ParsedDiff("diff --git a/a.txt b/a.txt\n--- a/a.txt\n+++ b/a.txt\n@@ -1 +1 @@ f\n-a\n+b\n@@ -9 +9 @@ g\n-x\n+y\n")
+        let headers = DiffTableView.rawHeaders(of: diff)
+        XCTAssertEqual(headers.count, 2)
+        for hunk in diff.files[0].hunks { XCTAssertEqual(headers[hunk.id], hunk.header) }
+    }
+
+    // MARK: #417 F8: steps in the separator
+
+    func testAGapOffersTheStepsItsPlaceAllows() {
+        let diff = ParsedDiff("diff --git a/a.txt b/a.txt\n--- a/a.txt\n+++ b/a.txt\n@@ -30 +30 @@\n-x\n+y\n@@ -90 +90 @@\n-p\n+q\n")
+        XCTAssertEqual(DiffTableView.stepDirections(of: DiffGap(file: 0, hunk: 0), in: diff, count: 29), [.up], "before the first hunk")
+        XCTAssertEqual(DiffTableView.stepDirections(of: DiffGap(file: 0, hunk: 1), in: diff, count: 59), [.up, .down])
+        XCTAssertEqual(DiffTableView.stepDirections(of: DiffGap(file: 0, hunk: 2), in: diff, count: 40), [.down], "after the last")
+        XCTAssertEqual(DiffTableView.stepDirections(of: DiffGap(file: 0, hunk: 1), in: diff, count: 20), [],
+                       "one step would show it all: its own button does")
+    }
 }
