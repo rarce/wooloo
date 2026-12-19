@@ -26,6 +26,8 @@ struct WorkspaceBrowserView: View {
                            _ scope: WorkspaceDiffScope) -> Void = { _, _, _, _ in }
     /// Opens the review of a worktree, at a file of the Changes list when one is given (issue #415).
     var onOpenReview: (_ root: String, _ target: ReviewEntry.Target?) -> Void = { _, _ in }
+    /// Whether this window can open a review now (`ContentCommands.canOpenReview`): both Review buttons read it.
+    var canOpenReview = false
     /// Receives the command palette's file commands, listed while a tree has focus.
     var commandTarget: ExplorerCommandTarget?
     /// Used only to mark worktrees that already have a Space; never determines file location.
@@ -382,6 +384,7 @@ struct WorkspaceBrowserView: View {
                                 onError: { model.report($0, $1) },
                                 spaces: spaces,
                                 changeCount: changeCount,
+                                canOpenReview: canOpenReview,
                                 onOpenReview: { onOpenReview(location.root, nil) })
             }
         }
@@ -430,7 +433,7 @@ struct WorkspaceBrowserView: View {
 
     private var reviewButton: some View {
         let availability = ReviewEntry.availability(hasGit: model.listing?.hasGit == true, changeCount: changeCount,
-                                                    canOpen: location != nil)
+                                                    canOpen: canOpenReview)
         return ReviewEntryButton(availability: availability) {
             if let location { onOpenReview(location.root, nil) }
         }

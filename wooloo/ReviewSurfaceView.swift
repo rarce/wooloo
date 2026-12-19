@@ -288,6 +288,8 @@ final class ReviewSession: ObservableObject {
             actionsChanged()
         }
         let token = generation
+        readsStarted += 1
+        let startedRead = readsStarted
         if let paths = request.paths { cache.invalidate(paths) } else { cache.invalidateAll() }
         var chosen = scope
         var result = await read(scope: chosen, cache: cache)
@@ -300,6 +302,7 @@ final class ReviewSession: ObservableObject {
                 break
             }
         }
+        await readHook?()
         guard token == generation else { return }
         if chosen != scope {
             scope = chosen
@@ -320,7 +323,7 @@ final class ReviewSession: ObservableObject {
             pruneViewed(read.listing)
             rebuild()
             // Only a read of the whole scope settles a reveal: a path-limited refresh did not list the others.
-            if request.paths == nil { settleReveal(listed: Set(read.listing.entries.map(\.path))) }
+            if request.paths == nil { settleReveal(listed: Set(read.listing.entries.map(\.path)), startedRead: startedRead) }
             loadPatches()
             resolvePendingNext()
             refreshWhitespace()
@@ -597,10 +600,19 @@ final class ReviewSession: ObservableObject {
 
     private var lastRevealed: String?
     private var pendingReveal: (path: String, line: Int)?
+    /// Reads that have started, and how many had when the reveal was asked: a read settles the reveal only if it started
+    /// after (#415).
+    private var readsStarted = 0
+    private var revealAfterRead = 0
+    /// A test's way to hold a read after it has listed and before it is applied; nil in the app.
+    var readHook: (@MainActor () async -> Void)?
 
     /// Scrolls to the hunk that holds `line` of `path` once its patch is shown (an editor's ⌥-click).
     func requestReveal(path: String, line: Int) {
         pendingReveal = (path, line)
+        // Only a read that starts after this request can say the file is not there (#415): one already running may
+        // have listed the scope before the file changed.
+        revealAfterRead = readsStarted
         applyPendingReveal()
     }
 
@@ -622,8 +634,9 @@ final class ReviewSession: ObservableObject {
     }
 
     /// A reveal waits for its file only until a complete listing of the scope has been read without it.
-    private func settleReveal(listed: Set<String>) {
-        guard let (path, _) = pendingReveal, ReviewEntry.settleReveal(path: path, listed: listed) == .drop else { return }
+    private func settleReveal(listed: Set<String>, startedRead: Int) {
+        guard startedRead > revealAfterRead, let (path, _) = pendingReveal,
+              ReviewEntry.settleReveal(path: path, listed: listed) == .drop else { return }
         pendingReveal = nil
         actionMessage = ReviewEntry.missingMessage(path: path, scope: scope)
     }

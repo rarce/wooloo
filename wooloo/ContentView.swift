@@ -530,6 +530,7 @@ private struct DestinationContentView: View {
                                          openDocument(.change, path: path, at: location, originalPath: originalPath, scope: scope)
                                      },
                                      onOpenReview: { root, target in commands.openReview(root: root, entering: target) },
+                                     canOpenReview: commands.canOpenReview,
                                      commandTarget: window.explorer,
                                      spaces: herdr.session?.spaces ?? [])
                     .frame(width: filesSidebarWidth)

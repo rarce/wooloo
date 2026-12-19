@@ -15,7 +15,7 @@
 
 ## 3. Checks on a Mac (recorded on the epic's list, #397)
 
-- [ ] 3.1 Review opens from the Changes header, from the Git bar and with ⇧⌘R (from a terminal, an editor tab and the explorer).
+- [ ] 3.1 Review opens from the Changes header, from the Git bar and with ⇧⌘R (from a terminal, an editor tab and the explorer), also with the Spanish layout.
 - [ ] 3.2 Double click and ⏎ on a file in Changes open the review at that file; a single click still previews the diff; "Open Diff in Tab" opens the old tab; a staged-only file opens on Staged.
 - [ ] 3.3 With no changes and with no repository the buttons are disabled and say why; the header does not clip at the default sidebar width.
 

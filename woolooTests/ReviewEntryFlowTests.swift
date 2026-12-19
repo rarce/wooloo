@@ -57,6 +57,44 @@ final class ReviewEntryFlowTests: XCTestCase {
         session.close()
     }
 
+    /// Opens once and lets every later wait through: a read held between listing and applying.
+    @MainActor private final class Gate {
+        private var waiters: [CheckedContinuation<Void, Never>] = []
+        private(set) var waiting = 0
+        private var isOpen = false
+
+        func wait() async {
+            if isOpen { return }
+            waiting += 1
+            await withCheckedContinuation { waiters.append($0) }
+        }
+
+        func open() {
+            isOpen = true
+            for waiter in waiters { waiter.resume() }
+            waiters = []
+        }
+    }
+
+    /// A read already running when the entry asks listed the scope before the file changed: it must not drop a correct
+    /// reveal with a false "no changes". The next read lists the file and the reveal lands.
+    func testAReadThatStartedBeforeTheRequestDoesNotSettleIt() async throws {
+        let session = await openListed()
+        let gate = Gate()
+        session.readHook = { await gate.wait() }
+        session.refresh(manual: true)
+        await waitUntil("a read is held after listing the scope without b.txt") { gate.waiting >= 1 }
+
+        // The file changes after that read listed, and the explorer, which is right, says b.txt is unstaged.
+        try sandbox.write(["b.txt": "tres\n"], in: "repo")
+        session.enter(revealing: "b.txt", in: nil)
+        gate.open()
+
+        await waitUntil("b.txt is listed and revealed") { session.state.files.count == 2 && session.selectedPath == "b.txt" }
+        XCTAssertNil(session.actionMessage, "the first read could not tell")
+        session.close()
+    }
+
     /// The person chooses another scope while a reveal waits: it belonged to the scope it was asked in.
     func testAScopeThePersonChoosesCancelsAPendingReveal() async throws {
         let session = await openListed()

@@ -19,6 +19,7 @@ struct WorkspaceGitBar: View {
     var spaces: [WoolooSpace] = []
     /// What the Changes list holds, and the way into the review of this worktree (issue #415); no closure, no button.
     var changeCount = 0
+    var canOpenReview = false
     var onOpenReview: (() -> Void)?
 
     /// Injectable so tests can wait for its load.
@@ -72,7 +73,7 @@ struct WorkspaceGitBar: View {
                 branchPicker(status)
                 Spacer(minLength: 6)
                 if let onOpenReview {
-                    ReviewEntryButton(availability: ReviewEntry.availability(hasGit: true, changeCount: changeCount, canOpen: true),
+                    ReviewEntryButton(availability: ReviewEntry.availability(hasGit: true, changeCount: changeCount, canOpen: canOpenReview),
                                       action: onOpenReview)
                 }
                 syncButton(status)

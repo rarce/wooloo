@@ -112,6 +112,10 @@ final class ContentCommandsTests: XCTestCase {
         // Before SwiftUI's transition runs, a captured command must already reject the old root.
         liveCommands.newUntitledFile()
         XCTAssertEqual(documents.documents.count, 1)
+        // The Review buttons read the same answer: a captured command of the old Space cannot open a review either (#415).
+        XCTAssertFalse(liveCommands.canOpenReview)
+        liveCommands.openReview(root: repo.root, entering: nil)
+        XCTAssertTrue(documents.documents.filter { $0.kind == .review }.isEmpty)
         await waitUntil("hidden sidebar follows space") { search.location?.identity == otherLocation.identity && documents.space == WorkspaceContext(store: herdr).space }
         XCTAssertFalse(window.quickOpen.isPresented)
         XCTAssertTrue(documents.visibleDocuments.isEmpty)
@@ -119,6 +123,7 @@ final class ContentCommandsTests: XCTestCase {
         let currentCommands = ContentCommands(window: window, herdr: herdr, documents: documents, search: search,
                                               explorerLocation: current.location, workspaceContext: current)
         currentCommands.newUntitledFile()
+        XCTAssertTrue(currentCommands.canOpenReview)
         XCTAssertEqual(documents.visibleDocuments.first?.location.identity, otherLocation.identity)
         currentCommands.perform("quick_open")
         XCTAssertEqual(window.quickOpen.location?.identity, otherLocation.identity)

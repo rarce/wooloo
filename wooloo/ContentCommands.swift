@@ -253,7 +253,7 @@ struct ContentCommands {
                                          hasFocusedDocument: focusedDocumentID != nil,
                                          hasCrew: hasCrew)
         // Somewhere to open a review: the selected Space's files, which are a Git worktree or say why not.
-        availability.canOpenReview = explorerLocation != nil && acceptsFileAction(at: explorerLocation)
+        availability.canOpenReview = canOpenReview
         return availability
     }
 
@@ -262,6 +262,10 @@ struct ContentCommands {
     private var waitingAgents: AgentListGroups {
         AgentListGroups(herdr.visibleAgents(inSelectedSpaceOnly: false, followHerdrView: false))
     }
+
+    /// Somewhere to open a review: the selected Space's files, as this window's commands see them now. The menu, the
+    /// palette and the Review buttons of the Changes header and the Git bar all read this one answer (#415).
+    var canOpenReview: Bool { explorerLocation != nil && acceptsFileAction(at: explorerLocation) }
 
     private func acceptsFileAction(at location: WorkspaceFileLocation?) -> Bool {
         guard let workspaceContext else { return true }
