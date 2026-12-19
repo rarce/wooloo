@@ -672,6 +672,14 @@ final class WorkspaceSessionPersistenceTests: XCTestCase {
         let data = try JSONEncoder().encode(WorkspaceDocumentSnapshot(review))
         XCTAssertEqual(try JSONDecoder().decode(WorkspaceDocumentSnapshot.self, from: data).kind, .review)
         XCTAssertEqual(WorkspaceDocumentKind.review.icon, "checklist")
+        // The tab Review Changes opens restores: its path is the worktree, "." (#397, Mac pass).
+        let opened = WorkspaceDocument(space: space, location: location, path: ".", kind: .review)
+        let restored = try WorkspaceDocumentSnapshot(opened).document()
+        XCTAssertEqual(restored.kind, .review)
+        XCTAssertEqual(restored.path, ".")
+        var escaping = WorkspaceDocumentSnapshot(opened)
+        escaping.path = "../elsewhere"
+        XCTAssertThrowsError(try escaping.document(), "Only the worktree itself")
     }
 }
 

@@ -117,8 +117,10 @@ enum ReviewReadParsing {
     }
 
     /// Whether a patch is of a Git LFS pointer (the pointer file's text is what git diffs).
+    /// The version line as added, removed or kept: an update of a pointer changes only its oid and size, so the line
+    /// is context there (#397), as `DiffFilePlaceholder.banner(for:)` already reads it.
     static func isLFSPointer(_ patch: String) -> Bool {
-        patch.contains("\n+version https://git-lfs.github.com/spec/v1\n") || patch.contains("\n-version https://git-lfs.github.com/spec/v1\n")
+        ["+", "-", " "].contains { patch.contains("\n\($0)\(DiffFilePlaceholder.lfsVersionLine)\n") }
     }
 
     static func isZero(_ oid: String) -> Bool { !oid.isEmpty && oid.allSatisfy { $0 == "0" } }
