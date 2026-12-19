@@ -19,7 +19,7 @@ final class ReviewShortcutsTests: XCTestCase {
 
     /// The focus states that decide which keys apply: who has the keyboard.
     private var states: [(name: String, availability: WoolooCommandAvailability)] {
-        let allKeyed = Set(ReviewCommand.allCases.filter { $0.shortcut != nil }.map(\.rawValue))
+        let allKeyed = Set(ReviewCommand.allCases.filter { $0.shortcut != nil && $0.requirement == .reviewView }.map(\.rawValue))
         return [
             ("a terminal", state { $0.findsInTerminal = true }),
             ("an editor", state { $0.hasFileDocument = true; $0.showsSource = true; $0.hasFocusedDocument = true }),
@@ -45,10 +45,22 @@ final class ReviewShortcutsTests: XCTestCase {
 
     func testKeyedReviewCommandsAreOffWhereAnotherViewHasTheKeyboard() {
         for (name, availability) in states where !name.contains("review") && !name.contains("palette opened from the table") {
-            for command in ReviewCommand.allCases where command.shortcut != nil {
+            for command in ReviewCommand.allCases where command.shortcut != nil && command.requirement == .reviewView {
                 XCTAssertFalse(WoolooCommandItem.named(command.rawValue)?.isAvailable(availability) == true, "\(command) in \(name)")
             }
         }
+    }
+
+    /// Open Review Changes (#415) is the one keyed command that works wherever the keyboard is, and its key is nobody else's:
+    /// not in the menu, the palette, the editor or the explorer, whichever group, and not in a state where it is off.
+    func testOpenReviewChangesHasAKeyEveryStateOffersAndNoOtherCommandHas() {
+        let item = WoolooCommandItem.named(ReviewCommand.openReviewChanges.rawValue)
+        XCTAssertEqual(item?.shortcutLabel, "⇧⌘R")
+        XCTAssertEqual(WoolooCommandItem.all.filter { $0.shortcutLabel == "⇧⌘R" }.map(\.action), [ReviewCommand.openReviewChanges.rawValue])
+        for (name, availability) in states {
+            XCTAssertTrue(item?.isAvailable(availability) == true, "available in \(name)")
+        }
+        XCTAssertFalse(item?.isAvailable(WoolooCommandAvailability()) == true, "nowhere to open a review")
     }
 
     /// The explorer's key monitor does not take a review key unless the tree has the keyboard.

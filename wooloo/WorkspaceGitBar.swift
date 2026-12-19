@@ -17,6 +17,9 @@ struct WorkspaceGitBar: View {
     let onError: (_ title: String, _ message: String) -> Void
     /// The Herdr Spaces of this Mac, to tell which worktrees already have one.
     var spaces: [WoolooSpace] = []
+    /// What the Changes list holds, and the way into the review of this worktree (issue #415); no closure, no button.
+    var changeCount = 0
+    var onOpenReview: (() -> Void)?
 
     /// Injectable so tests can wait for its load.
     @StateObject var model = WorkspaceGitBarModel()
@@ -68,6 +71,10 @@ struct WorkspaceGitBar: View {
                 worktreeMenu
                 branchPicker(status)
                 Spacer(minLength: 6)
+                if let onOpenReview {
+                    ReviewEntryButton(availability: ReviewEntry.availability(hasGit: true, changeCount: changeCount, canOpen: true),
+                                      action: onOpenReview)
+                }
                 syncButton(status)
             } else if let error = model.loadError {
                 loadFailure(error)

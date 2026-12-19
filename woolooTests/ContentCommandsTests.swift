@@ -885,6 +885,53 @@ final class ContentCommandsTests: XCTestCase {
         XCTAssertEqual(documents.documents.filter { $0.kind == .review }.count, 1)
     }
 
+    // MARK: Review entry points (#415)
+
+    /// A double click or Open on a file of Changes opens the review of its worktree and reveals that file, and opens no
+    /// diff tab of its own.
+    func testOpeningAFileFromChangesOpensTheReviewAtThatFile() async throws {
+        await connect()
+        try sandbox.write(["a.txt": "uno\n", "z.txt": "new\n"], in: "repo")
+        commands.openReview(root: repo.root, entering: ReviewEntry.Target(path: "z.txt", stagedOnly: false))
+        await waitUntil("the review opens") { documents.documents.contains { $0.kind == .review } }
+        let review = try XCTUnwrap(documents.documents.first { $0.kind == .review })
+        let session = window.reviews.session(for: review.location, spaceRoot: nil)
+        session.open()
+        await waitUntil("the listing") { !session.isLoading && session.state.files.count == 2 }
+        await waitUntil("the file is revealed") { session.selectedPath == "z.txt" }
+        XCTAssertEqual(session.scope, .unstaged)
+        XCTAssertNil(session.actionMessage)
+        XCTAssertTrue(documents.documents.filter { $0.kind == .change }.isEmpty, "no diff tab")
+        session.close()
+    }
+
+    /// A file whose changes are all staged is not in the review's default scope: the review opens on Staged, with one
+    /// listing of it, and reveals the file.
+    func testAStagedOnlyFileOpensTheReviewInStagedAndRevealsIt() async throws {
+        await connect()
+        try sandbox.write(["a.txt": "uno\n"], in: "repo")
+        _ = try sandbox.sh("git add a.txt", in: "repo")
+        commands.openReview(root: repo.root, entering: ReviewEntry.Target(path: "a.txt", stagedOnly: true))
+        await waitUntil("the review opens") { documents.documents.contains { $0.kind == .review } }
+        let review = try XCTUnwrap(documents.documents.first { $0.kind == .review })
+        let session = window.reviews.session(for: review.location, spaceRoot: nil)
+        XCTAssertEqual(session.scope, .staged, "set before the first read, so that read is the one in Staged")
+        session.open()
+        await waitUntil("the listing") { !session.isLoading && session.state.files.count == 1 }
+        await waitUntil("the file is revealed") { session.selectedPath == "a.txt" }
+        XCTAssertEqual(session.scope, .staged)
+        XCTAssertNil(session.actionMessage)
+        session.close()
+    }
+
+    /// Opening with no target is Open Review Changes of that worktree.
+    func testOpeningTheReviewFromTheButtonNeedsNoFile() async throws {
+        await connect()
+        commands.openReview(root: repo.root, entering: nil)
+        await waitUntil("the review opens") { documents.documents.contains { $0.kind == .review } }
+        XCTAssertEqual(documents.documents.first { $0.kind == .review }?.location.root, ReviewWorktrees.normalized(repo.root))
+    }
+
     // MARK: Review keyboard (#394)
 
     /// A keyed review command is offered only while the diff table has the keyboard, and the window builds its
