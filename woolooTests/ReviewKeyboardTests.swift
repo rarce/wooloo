@@ -367,6 +367,38 @@ final class ReviewNextFlowTests: XCTestCase {
         session.close()
     }
 
+    // MARK: #417 N5 and F9: where the reader is, and only the files not viewed
+
+    func testThePositionSaysTheSelectedChangeElseTheTopRow() async throws {
+        let session = try await session()
+        let a = try XCTUnwrap(session.diff.files.first { $0.path == "a.txt" })
+        let b = try XCTUnwrap(session.diff.files.first { $0.path == "b.txt" })
+        XCTAssertEqual(session.position?.path, "a.txt", "the table's top row, before any selection")
+        session.controller.select(try lineOf("b.txt", ordinal: 1, in: session))
+        XCTAssertEqual(session.position?.text, "File 2 of 2 · Change 1 of \(b.hunks.count)")
+        XCTAssertEqual(session.position?.accessibilityText, "File 2 of 2, change 1 of \(b.hunks.count)")
+        session.controller.clearSelection()
+        session.topRowChanged(file: a.key, hunk: nil)
+        XCTAssertEqual(session.position?.text, "File 1 of 2", "a file header at the top: no change to name")
+        session.close()
+    }
+
+    func testOnlyFilesNotViewedHidesViewedOnesFromTheListAndTheDiff() async throws {
+        let session = try await session()
+        session.toggleViewed("a.txt")
+        XCTAssertEqual(session.diff.files.map(\.path), ["a.txt", "b.txt"], "the filter is off")
+        session.toggleShowsOnlyNotViewed()
+        XCTAssertEqual(session.listedFiles.map(\.path), ["b.txt"])
+        XCTAssertEqual(session.diff.files.map(\.path), ["b.txt"])
+        XCTAssertEqual(session.summary.viewed, 1, "the counter still counts every file")
+        session.toggleViewed("b.txt")
+        XCTAssertTrue(session.listedFiles.isEmpty, "a file marked while filtered leaves at once")
+        XCTAssertTrue(session.diff.files.isEmpty)
+        session.toggleShowsOnlyNotViewed()
+        XCTAssertEqual(session.diff.files.map(\.path), ["a.txt", "b.txt"])
+        session.close()
+    }
+
     // MARK: 4.1 The find bar
 
     func testFindSelectsMatchesAndEscapeReturnsTheKeyboardToTheTable() async throws {

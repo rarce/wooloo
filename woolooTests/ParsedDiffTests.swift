@@ -167,4 +167,15 @@ final class ParsedDiffTests: XCTestCase {
         XCTAssertEqual(headers.count, 2)
         for hunk in diff.files[0].hunks { XCTAssertEqual(headers[hunk.id], hunk.header) }
     }
+
+    // MARK: #417 F8: steps in the separator
+
+    func testAGapOffersTheStepsItsPlaceAllows() {
+        let diff = ParsedDiff("diff --git a/a.txt b/a.txt\n--- a/a.txt\n+++ b/a.txt\n@@ -30 +30 @@\n-x\n+y\n@@ -90 +90 @@\n-p\n+q\n")
+        XCTAssertEqual(DiffTableView.stepDirections(of: DiffGap(file: 0, hunk: 0), in: diff, count: 29), [.up], "before the first hunk")
+        XCTAssertEqual(DiffTableView.stepDirections(of: DiffGap(file: 0, hunk: 1), in: diff, count: 59), [.up, .down])
+        XCTAssertEqual(DiffTableView.stepDirections(of: DiffGap(file: 0, hunk: 2), in: diff, count: 40), [.down], "after the last")
+        XCTAssertEqual(DiffTableView.stepDirections(of: DiffGap(file: 0, hunk: 1), in: diff, count: 20), [],
+                       "one step would show it all: its own button does")
+    }
 }

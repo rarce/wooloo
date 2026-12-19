@@ -27,6 +27,7 @@ struct DiffPalette {
     var text: NSColor
     var warning: NSColor
     var selection: NSColor
+    var accent: NSColor
     var keywords, comments, numbers, strings, types, attributes: NSColor
     /// How strongly the edited words of an added or a removed line are tinted: per theme (`WoolooTheme.diffEmphasis`).
     var addedEmphasisAlpha = 0.35
@@ -41,7 +42,9 @@ struct DiffPalette {
         muted = NSColor(theme.muted)
         text = .labelColor
         warning = NSColor(theme.warning)
-        selection = NSColor.controlAccentColor.withAlphaComponent(0.3)
+        // The theme's accent, not the system's, as everything else in the review (#417 N10).
+        accent = NSColor(theme.accent)
+        selection = NSColor(theme.accent).withAlphaComponent(0.3)
         let editor = theme.editorTheme
         keywords = editor.keywords
         comments = editor.comments
@@ -231,6 +234,7 @@ final class DiffLineView: NSView {
             drawLine(line, layout: layout, in: CGRect(x: 0, y: 0, width: bounds.width, height: bounds.height),
                      numbers: [line.oldNumber, line.newNumber], digits: digits, selected: selected.old || selected.new,
                      metrics: metrics, fonts: fonts, palette: palette, cellWidth: cellWidth, context: context)
+            drawNoteMark(noteMark(side: nil), in: bounds, palette: palette)
         case .pair(let old, let new, let digits):
             let geometry = splitLayout
             let half = CGFloat(geometry.half)
@@ -250,6 +254,7 @@ final class DiffLineView: NSView {
                          selected: index == 0 ? selected.old : selected.new, metrics: metrics, fonts: fonts, palette: palette,
                          cellWidth: cellWidth, context: context, textShift: CGFloat(geometry.offset),
                          textClip: CGRect(x: clip.minX, y: 0, width: clip.width, height: bounds.height))
+                drawNoteMark(noteMark(side: side), in: rect, palette: palette)
             }
             diffFill(separator, palette.muted.withAlphaComponent(0.35))
         default:
@@ -265,6 +270,22 @@ final class DiffLineView: NSView {
         all[index] = layout
         layouts = all
         return layout
+    }
+
+    /// The notes on this row's line (or on one half of a split row), if any.
+    private func noteMark(side: DiffAnchor.Side?) -> DiffLineDecoration? {
+        switch item?.decoration {
+        case .line(let decoration)?: decoration
+        case .pair(let old, let new)?: side == .old ? old : new
+        default: nil
+        }
+    }
+
+    /// A bar at the line's left edge for a note on it (#417 N4): the accent, or the warning colour when a note no
+    /// longer matches the text it was written on.
+    private func drawNoteMark(_ mark: DiffLineDecoration?, in rect: CGRect, palette: DiffPalette) {
+        guard let mark, mark.noteCount > 0 || mark.outdated else { return }
+        diffFill(CGRect(x: rect.minX, y: rect.minY, width: 3, height: rect.height), mark.outdated ? palette.warning : palette.accent)
     }
 
     private func drawLine(_ line: DiffLine, layout: DiffTextLayout, in rect: CGRect, numbers: [Int?], digits: Int, selected: Bool,
@@ -483,7 +504,19 @@ final class DiffFileHeaderView: NSView {
     private var decoration = DiffFileDecoration()
     private let disclosure = NSButton()
     private let actionBar = DiffActionBar()
+    /// The viewed mark, the same symbol as the review's file list (#417 N12); shown only where viewed state exists.
+    private let viewedButton = NSButton()
+    /// "Fold": hides the file's revealed unchanged lines again (#417 F8), while it has some.
+    private let foldButton = NSButton()
+    var onFoldContext: (() -> Void)? {
+        didSet { needsLayout = true; needsDisplay = true }
+    }
+    private var showsFoldButton: Bool { onFoldContext != nil && decoration.contextRevealed }
     var onToggle: () -> Void = {}
+    var onToggleViewed: (() -> Void)? {
+        didSet { needsLayout = true; needsDisplay = true }
+    }
+    private var showsViewedButton: Bool { onToggleViewed != nil && decoration.canMarkViewed }
 
     override var isFlipped: Bool { true }
     override func isAccessibilityElement() -> Bool { false }
@@ -506,7 +539,22 @@ final class DiffFileHeaderView: NSView {
         disclosure.action = #selector(toggle)
         disclosure.setAccessibilityElement(false)
         addSubview(disclosure)
+        viewedButton.isBordered = false
+        viewedButton.imagePosition = .imageOnly
+        viewedButton.target = self
+        viewedButton.action = #selector(toggleViewed)
+        // VoiceOver reaches it as the header's "Mark as viewed" custom action (#396).
+        viewedButton.setAccessibilityElement(false)
+        addSubview(viewedButton)
+        foldButton.isBordered = false
+        foldButton.target = self
+        foldButton.action = #selector(foldContext)
+        foldButton.toolTip = "Fold the unchanged lines shown"
+        foldButton.setAccessibilityLabel("Fold Context")
+        addSubview(foldButton)
     }
+
+    @objc private func foldContext() { onFoldContext?() }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
 
@@ -521,19 +569,39 @@ final class DiffFileHeaderView: NSView {
         self.palette = palette
         disclosure.image = NSImage(systemSymbolName: collapsed ? "chevron.right" : "chevron.down", accessibilityDescription: nil)
         disclosure.contentTintColor = palette.muted
+        let viewed = decoration.viewed
+        viewedButton.image = NSImage(systemSymbolName: viewed ? "checkmark.circle.fill" : "circle", accessibilityDescription: nil)
+        viewedButton.contentTintColor = viewed ? palette.accent : palette.muted
+        viewedButton.toolTip = viewed ? "Viewed. Mark as not viewed" : "Mark as viewed"
+        foldButton.attributedTitle = NSAttributedString(string: "Fold", attributes: [
+            .font: NSFont.systemFont(ofSize: typography.secondary), .foregroundColor: palette.hunk,
+        ])
         needsLayout = true
         needsDisplay = true
     }
+
+    /// The width the viewed control takes at the right of the header, with its gap.
+    private static let viewedWidth: CGFloat = 30
 
     override func layout() {
         super.layout()
         let band = visibleBand
         disclosure.frame = CGRect(x: band.minX + 4, y: (bounds.height - 18) / 2, width: 18, height: 18)
+        viewedButton.isHidden = !showsViewedButton
+        let viewedSpace = showsViewedButton ? Self.viewedWidth : 0
+        // Clear of the overlay scroller, which takes the last ~15 points of the row.
+        viewedButton.frame = CGRect(x: band.maxX - 14 - 18, y: (bounds.height - 18) / 2, width: 18, height: 18)
         let width = actionBar.isHidden ? 0 : actionBar.contentWidth
-        actionBar.frame = CGRect(x: band.maxX - 10 - width, y: 0, width: width, height: bounds.height)
+        actionBar.frame = CGRect(x: band.maxX - 10 - (viewedSpace > 0 ? viewedSpace + 8 : 0) - width, y: 0, width: width, height: bounds.height)
+        foldButton.isHidden = !showsFoldButton
+        let foldWidth = foldButtonWidth
+        foldButton.frame = CGRect(x: actionBar.frame.minX - (width > 0 ? 8 : 0) - foldWidth, y: 0, width: foldWidth, height: bounds.height)
     }
 
+    private var foldButtonWidth: CGFloat { showsFoldButton ? ceil(foldButton.attributedTitle.size().width) + 8 : 0 }
+
     @objc private func toggle() { onToggle() }
+    @objc private func toggleViewed() { onToggleViewed?() }
 
     override func draw(_ dirtyRect: NSRect) {
         guard let file, let palette else { return }
@@ -544,13 +612,8 @@ final class DiffFileHeaderView: NSView {
         func size(_ text: String, _ font: NSFont) -> CGSize { (text as NSString).size(withAttributes: [.font: font]) }
         let y = (bounds.height - size("Ag", body).height) / 2
         let band = visibleBand
-        var right = band.maxX - 10 - (actionBar.isHidden ? 0 : actionBar.contentWidth + 8)
-        if decoration.viewed {
-            let mark = "✓"
-            let width = size(mark, semibold).width
-            (mark as NSString).draw(at: CGPoint(x: right - width, y: y), withAttributes: [.font: semibold, .foregroundColor: palette.added])
-            right -= width + 8
-        }
+        var right = band.maxX - 10 - (showsViewedButton ? Self.viewedWidth + 8 : 0) - (actionBar.isHidden ? 0 : actionBar.contentWidth + 8)
+            - (showsFoldButton ? foldButtonWidth + 8 : 0)
         // A file with no changed lines to count (binary, too large, a submodule or LFS pointer bump, a rename or mode
         // change alone) shows its banner, not "+0 −0" (#435).
         let (additions, deletions) = DiffFileDecoration.shownCounts(file: file, decoration: decoration)
@@ -564,7 +627,7 @@ final class DiffFileHeaderView: NSView {
         // A hunkless file shows its last extended-header line, but not the `index <hash>..<hash>` one.
         if let note = decoration.banner ?? file.note ?? (file.hunks.isEmpty ? file.notes.last(where: { !$0.hasPrefix("index ") }) : nil) {
             let width = min(size(note, body).width, max(0, band.width / 3))
-            draw(note, in: CGRect(x: right - width, y: y, width: width, height: bounds.height - y), font: body, color: .secondaryLabelColor)
+            draw(note, in: CGRect(x: right - width, y: y, width: width, height: bounds.height - y), font: body, color: palette.muted)
             right -= width + 8
         }
         var left = band.minX + 26
@@ -573,7 +636,7 @@ final class DiffFileHeaderView: NSView {
              color: decoration.struckOut ? palette.muted : palette.text, truncation: .byTruncatingMiddle, struck: decoration.struckOut)
         left += pathWidth + 8
         if showsStatus, let status = file.status, right - left > 20 {
-            draw(status, in: CGRect(x: left, y: y, width: right - left, height: bounds.height - y), font: body, color: .secondaryLabelColor)
+            draw(status, in: CGRect(x: left, y: y, width: right - left, height: bounds.height - y), font: body, color: palette.muted)
         }
     }
 
@@ -650,8 +713,12 @@ final class DiffHunkHeaderView: NSView {
 /// "Show N unchanged lines": a button, the one accessibility element inside a row.
 final class DiffGapView: NSView {
     private let button = NSButton()
+    /// "↑ 20" and "↓ 20": a step from the end next to the hunk below or above (#417 F8).
+    private let upButton = NSButton()
+    private let downButton = NSButton()
     private var palette: DiffPalette?
     var onReveal: () -> Void = {}
+    var onStep: (DiffExpansion.Direction) -> Void = { _ in }
 
     override var isFlipped: Bool { true }
     override func isAccessibilityElement() -> Bool { false }
@@ -665,16 +732,35 @@ final class DiffGapView: NSView {
         button.action = #selector(reveal)
         button.image = NSImage(systemSymbolName: "arrow.up.and.down", accessibilityDescription: nil)
         addSubview(button)
+        for (step, action) in [(upButton, #selector(stepUp)), (downButton, #selector(stepDown))] {
+            step.isBordered = false
+            step.target = self
+            step.action = action
+            step.isHidden = true
+            addSubview(step)
+        }
     }
+
+    @objc private func stepUp() { onStep(.up) }
+    @objc private func stepDown() { onStep(.down) }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
 
-    func configure(count: Int, typography: WoolooTypography, palette: DiffPalette) {
+    func configure(count: Int, directions: [DiffExpansion.Direction] = [], typography: WoolooTypography, palette: DiffPalette) {
         self.palette = palette
         let title = DiffRowLabels.gapLabel(count: count)
-        button.attributedTitle = NSAttributedString(string: title, attributes: [
-            .font: NSFont.systemFont(ofSize: typography.secondary), .foregroundColor: palette.hunk,
-        ])
+        let font = NSFont.systemFont(ofSize: typography.secondary)
+        button.attributedTitle = NSAttributedString(string: title, attributes: [.font: font, .foregroundColor: palette.hunk])
+        let step = DiffExpansion.stepSize
+        for (view, direction, text, label) in [(upButton, DiffExpansion.Direction.up, "↑ \(step)", "Show \(step) lines above the change"),
+                                               (downButton, .down, "↓ \(step)", "Show \(step) lines below the change")] {
+            view.isHidden = !directions.contains(direction)
+            view.attributedTitle = NSAttributedString(string: text, attributes: [.font: font, .foregroundColor: palette.hunk])
+            view.toolTip = label
+            view.setAccessibilityLabel(label)
+        }
+        // The whole gap reads as "Show all": the steps sit beside it.
+        if !directions.isEmpty { button.toolTip = "Show all \(count) lines" }
         button.contentTintColor = palette.hunk
         button.setAccessibilityLabel(title)
         button.setAccessibilityRole(.button)
@@ -683,7 +769,13 @@ final class DiffGapView: NSView {
 
     override func layout() {
         super.layout()
-        button.frame = CGRect(x: 10, y: 0, width: max(0, bounds.width - 10), height: bounds.height)
+        var right = bounds.width - 10
+        for view in [upButton, downButton].reversed() where !view.isHidden {
+            let width = ceil(view.attributedTitle.size().width) + 12
+            view.frame = CGRect(x: right - width, y: 0, width: width, height: bounds.height)
+            right -= width + 4
+        }
+        button.frame = CGRect(x: 10, y: 0, width: max(0, right - 10), height: bounds.height)
     }
 
     @objc private func reveal() { onReveal() }

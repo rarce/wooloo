@@ -269,6 +269,8 @@ struct WorkspaceDocumentView: View {
     var isFocused = true
     /// Opens the review of this file's worktree at a line, when a review can open here.
     var onReviewChange: ((Int) -> Void)?
+    /// A change tab's link to Review Changes, at the selected change's new line (#417 N2); nil where no review opens.
+    var onOpenInReview: ((Int?) -> Void)? = nil
     @State private var commandToken = UUID()
     private var cursorPositions: [CursorPosition] {
         get { document.cursorPositions }
@@ -1180,6 +1182,7 @@ struct WorkspaceDocumentView: View {
         WorkspaceDiffView(text: document.patch, source: document.diffSource, mode: diffMode,
                           placeholder: document.diffPlaceholder,
                           onEffectiveMode: { diffEffectiveMode = $0 },
+                          onOpenInReview: document.kind == .change && document.commit == nil ? onOpenInReview : nil,
                           syntaxOverride: document.syntaxOverride, associations: syntaxAssociations,
                           onDetectedSyntax: {
                               diffDetectedSyntax = $0

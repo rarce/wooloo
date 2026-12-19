@@ -35,6 +35,12 @@ final class ReviewSession: ObservableObject {
     @Published private(set) var inputsRevision = 0
     @Published private(set) var decorations = DiffRowDecorations.none
     @Published private(set) var collapsed: Set<DiffFileKey> = []
+    /// Where the reader is (#417 N5): the selection's file and change, else those of the row at the top of the diff.
+    @Published private(set) var position: ReviewPosition?
+    /// Only the files not marked viewed are listed and shown (#417 F9). Not persisted: a review opens with every file.
+    @Published private(set) var showsOnlyNotViewed = false
+    /// The file and hunk at the top of the table, as it last said.
+    private var topRow: (file: DiffFileKey, hunk: DiffHunkID?)?
     /// What the patches are read with. Changing it reads every patch again; a patch read with whitespace ignored
     /// carries the mark that turns the hunk and line actions off.
     @Published private(set) var options = DiffOptions()
@@ -549,7 +555,7 @@ final class ReviewSession: ObservableObject {
     /// they changed (`inputsRevision`), and of another diff only for a scope change (`diffIdentity`).
     private func rebuild(newIdentity: Bool = false) {
         var text = ""
-        for file in state.files {
+        for file in listedFiles {
             if state.struckOut.contains(file.path) || !file.kind.hasHunks {
                 text += Self.placeholder(file)
             } else if let patch = patches[file.path], !patch.isEmpty {
@@ -570,6 +576,7 @@ final class ReviewSession: ObservableObject {
         refreshDecorations()
         refreshFind()
         refreshNoteResolutions()
+        updatePosition()
         DispatchQueue.main.async { [weak self] in self?.applyPendingReveal() }
     }
 
@@ -581,7 +588,9 @@ final class ReviewSession: ObservableObject {
             guard let entry = entries[file.path] else { continue }
             var decoration = next.files[file.key] ?? DiffFileDecoration()
             decoration.struckOut = state.struckOut.contains(entry.path)
-            decoration.viewed = entry.viewedKey(root: root).map(viewed.isViewed) ?? false
+            let key = entry.viewedKey(root: root)
+            decoration.viewed = key.map(viewed.isViewed) ?? false
+            decoration.canMarkViewed = key != nil
             if !entry.kind.hasHunks { decoration.banner = entry.kind.banner() }
             if case .failed(let message) = state.load(entry.path) { decoration.banner = "Could not read: \(message)" }
             next.files[file.key] = decoration
@@ -592,6 +601,12 @@ final class ReviewSession: ObservableObject {
                     if match != .none { next.hunks[hunk.id] = DiffHunkDecoration(staged: match) }
                 }
             }
+        }
+        for (id, mark) in ReviewNoteAnchors.markers(notes.notes.filter { $0.scope == scope }, resolutions: noteResolutions, in: diff) {
+            var line = next.lines[id] ?? DiffLineDecoration()
+            line.noteCount = mark.noteCount
+            line.outdated = mark.outdated
+            next.lines[id] = line
         }
         if next != decorations {
             decorations = next
@@ -658,6 +673,38 @@ final class ReviewSession: ObservableObject {
         viewedFile.saveLater(root: root, from: viewed)
     }
 
+    /// The files the list and the diff show: all of them, or those not viewed while the filter is on.
+    var listedFiles: [ReviewFileEntry] {
+        showsOnlyNotViewed ? state.files.filter { !isViewed($0.path) } : state.files
+    }
+
+    /// Shows only the files not viewed, or every file again.
+    func toggleShowsOnlyNotViewed() {
+        showsOnlyNotViewed.toggle()
+        rebuild()
+    }
+
+    /// A mark changed: the decorations follow it, and, while only files not viewed are shown, the diff too.
+    private func viewedChanged() {
+        saveViewed()
+        if showsOnlyNotViewed { rebuild() } else { refreshDecorations() }
+    }
+
+    /// The table's top row moved to another file or hunk.
+    func topRowChanged(file: DiffFileKey, hunk: DiffHunkID?) {
+        topRow = (file, hunk)
+        updatePosition()
+    }
+
+    /// Recomputes `position`, publishing only a change: the selection wins over the top row.
+    func updatePosition() {
+        let head = controller.selection.head
+        let file = head?.file ?? topRow?.file
+        let hunk = head.map { $0.hunk } ?? topRow?.hunk
+        let next = file.flatMap { ReviewPosition(file: $0, hunk: hunk, in: diff, listed: listedFiles.map(\.path)) }
+        if next != position { position = next }
+    }
+
     func isViewed(_ path: String) -> Bool {
         state.entry(path)?.viewedKey(root: root).map(viewed.isViewed) ?? false
     }
@@ -666,8 +713,7 @@ final class ReviewSession: ObservableObject {
     func markViewed(_ path: String) {
         guard let key = state.entry(path)?.viewedKey(root: root) else { return }
         viewed.mark(key)
-        saveViewed()
-        refreshDecorations()
+        viewedChanged()
     }
 
     // MARK: What the table's rotors ask of the review (#396)
@@ -699,8 +745,7 @@ final class ReviewSession: ObservableObject {
     func toggleViewed(_ path: String) {
         guard let key = state.entry(path)?.viewedKey(root: root) else { return }
         _ = viewed.toggle(key)
-        saveViewed()
-        refreshDecorations()
+        viewedChanged()
     }
 
     /// The file of the selected line, else the one the list selected last.
@@ -729,7 +774,7 @@ final class ReviewSession: ObservableObject {
     /// The entry from the Changes list (#415): the scope that holds the file (nil keeps this one), then the reveal, then
     /// a read that settles it, so a wrong guess is dropped with its message and never fires later, unasked. A tab that
     /// is not open yet only sets its scope, so its first read is the one in that scope.
-    func enter(revealing path: String, in wanted: ReviewScope?) {
+    func enter(revealing path: String, line: Int = 0, in wanted: ReviewScope?) {
         var readFollows = !hasOpened
         if let wanted, wanted != scope {
             if hasOpened {
@@ -739,7 +784,7 @@ final class ReviewSession: ObservableObject {
                 scope = wanted
             }
         }
-        requestReveal(path: path, line: 0)
+        requestReveal(path: path, line: line)
         if !readFollows { refresh(manual: false) }
     }
 
@@ -751,23 +796,24 @@ final class ReviewSession: ObservableObject {
         actionMessage = ReviewEntry.missingMessage(path: path, scope: scope)
     }
 
-    private func applyPendingReveal() {
+    /// Applies the reveal asked for, once the table has its rows. A review tab that was not shown has no table yet: the
+    /// reveal waits for the table's first content (`onContentChanged`), so a link from another tab lands (#417 N2).
+    func applyPendingReveal() {
         guard let (path, line) = pendingReveal, let file = diff.files.first(where: { $0.path == path }) else { return }
         updateVisible(visiblePaths.union([path]))
         guard let hunk = file.hunks.first(where: { $0.newFirst <= line && line < max($0.newNext, $0.newFirst + 1) }) else {
             // Loaded and without that line, or not loaded yet: the header stands in until the patch arrives.
-            if state.load(path) == .loaded { pendingReveal = nil }
-            reveal(path)
+            if reveal(path), state.load(path) == .loaded { pendingReveal = nil }
             return
         }
-        pendingReveal = nil
-        controller.scroll(to: DiffRowID(file: file.key, kind: .hunkHeader, hunk: hunk.id), align: .top)
+        if controller.scroll(to: DiffRowID(file: file.key, kind: .hunkHeader, hunk: hunk.id), align: .top) { pendingReveal = nil }
     }
 
-    func reveal(_ path: String) {
+    @discardableResult
+    func reveal(_ path: String) -> Bool {
         lastRevealed = path
-        guard let file = diff.files.first(where: { $0.path == path }) else { return }
-        controller.scroll(to: DiffRowID(file: file.key, kind: .fileHeader, hunk: nil), align: .top)
+        guard let file = diff.files.first(where: { $0.path == path }) else { return false }
+        return controller.scroll(to: DiffRowID(file: file.key, kind: .fileHeader, hunk: nil), align: .top)
     }
 
     // MARK: Sides
@@ -835,6 +881,10 @@ struct ReviewSurfaceView: View {
     var unsavedPaths: Set<String> = []
     @AppStorage(DiffDisplayMode.storageKey) private var mode = DiffDisplayMode.unified
     @AppStorage(EditorLineWrapping.storageKey) private var wraps = false
+    /// The file list's width and whether it shows (#417 N9), for every review.
+    @AppStorage(ReviewFileListLayout.widthKey) private var listWidth = ReviewFileListLayout.defaultWidth
+    @AppStorage(ReviewFileListLayout.shownKey) private var showsList = true
+    @State private var dragStartWidth: Double?
     @State private var commandToken = UUID()
     /// The mode the table shows now: Unified while a Split preference is narrower than the threshold.
     @State private var effectiveMode: DiffDisplayMode?
@@ -854,8 +904,11 @@ struct ReviewSurfaceView: View {
                 Divider()
             }
             HStack(spacing: 0) {
-                ReviewFileList(session: session, onOpenFile: onOpenFile, undoIsFocused: isFocused).frame(width: 240)
-                Divider()
+                if showsList {
+                    ReviewFileList(session: session, onOpenFile: onOpenFile, undoIsFocused: isFocused)
+                        .frame(width: ReviewFileListLayout.clamped(listWidth))
+                    listDivider
+                }
                 // The strip floats over the top of the diff, so a message never moves the line being read (#417 N16).
                 content.overlay(alignment: .top) { messageStrip }
             }
@@ -894,6 +947,23 @@ struct ReviewSurfaceView: View {
         } message: { prompt in
             Text(prompt.plan.detail)
         }
+    }
+
+    /// The line between the list and the diff, which drags to resize the list (#417 N9).
+    private var listDivider: some View {
+        Rectangle().fill(theme.muted.opacity(0.35)).frame(width: 1)
+            .overlay {
+                Color.clear.frame(width: 7).contentShape(Rectangle())
+                    .onHover { inside in if inside { NSCursor.resizeLeftRight.push() } else { NSCursor.pop() } }
+                    .gesture(DragGesture(minimumDistance: 1, coordinateSpace: .global)
+                        .onChanged { value in
+                            let start = dragStartWidth ?? ReviewFileListLayout.clamped(listWidth)
+                            dragStartWidth = start
+                            listWidth = ReviewFileListLayout.clamped(start + value.translation.width)
+                        }
+                        .onEnded { _ in dragStartWidth = nil })
+            }
+            .accessibilityHidden(true)
     }
 
     /// What the last action did, with Undo (#416). It stays while the pointer is over it or its button has the keyboard.
@@ -957,29 +1027,28 @@ struct ReviewSurfaceView: View {
             .pickerStyle(.segmented).labelsHidden().fixedSize()
             .help(session.branchNote ?? "")
             Spacer()
+            if let position = session.position {
+                ViewThatFits(in: .horizontal) {
+                    Text(position.text).fixedSize()
+                    Text(position.shortText).fixedSize()
+                }
+                .monospacedDigit().foregroundStyle(theme.subtext).lineLimit(1).help(position.text)
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel(position.accessibilityText)
+                    .accessibilityIdentifier("review-position")
+            }
             let summary = session.summary
             if summary.total > 0 {
-                Text("\(summary.viewed) of \(summary.total) viewed").foregroundStyle(.secondary)
+                Text("\(summary.viewed) of \(summary.total) viewed").foregroundStyle(theme.subtext)
                     .accessibilityIdentifier("review-viewed-counter")
             }
             if session.options.ignoresWhitespace, let hidden = session.whitespace.summary {
-                Text(hidden).foregroundStyle(.secondary).accessibilityIdentifier("review-whitespace-summary")
+                Text(hidden).foregroundStyle(theme.subtext).accessibilityIdentifier("review-whitespace-summary")
             }
             ReviewNoteButton(session: session, notes: session.notes)
-            Toggle(isOn: Binding(get: { session.options.ignoresWhitespace }, set: { _ in session.toggleIgnoreWhitespace() })) {
-                Image(systemName: "text.alignleft")
-            }
-            .toggleStyle(.button).buttonStyle(.borderless)
-            .help(session.options.ignoresWhitespace ? "Show Whitespace Changes" : "Ignore Whitespace")
-            .accessibilityLabel("Ignore Whitespace")
-            .accessibilityIdentifier("review-ignore-whitespace")
-            Picker("Layout", selection: $mode) {
-                ForEach(DiffDisplayMode.allCases) { Image(systemName: $0.icon).tag($0) }
-            }
-            .pickerStyle(.segmented).labelsHidden().fixedSize()
-            DiffNarrowHint(preferred: mode, effective: effectiveMode)
+            viewOptions
             if session.scope == .unstaged {
-                Button("Stage All Viewed") { session.stageAllViewed() }
+                Button("Stage All Viewed") { session.stageAllViewed() }.fixedSize()
                     .disabled(!session.canStageAllViewed).buttonStyle(.borderless)
                     .help(session.canStageAllViewed ? "Stage the files marked as viewed" : "Mark files as viewed to stage them together")
                     .accessibilityIdentifier("review-stage-all-viewed")
@@ -991,6 +1060,35 @@ struct ReviewSurfaceView: View {
         .padding(.horizontal, 10).frame(height: typography.metric(34))
     }
 
+    /// The reading options in one menu (#417 N7): layout, wrapping and whitespace, and what the list and the diff show.
+    private var viewOptions: some View {
+        Menu {
+            Picker("Layout", selection: $mode) {
+                Text("Unified").tag(DiffDisplayMode.unified)
+                Text("Split").tag(DiffDisplayMode.split)
+            }
+            .pickerStyle(.inline)
+            // The narrow hint goes with the picker it explains (#395), here in the menu.
+            if mode == .split, effectiveMode == .unified {
+                Text(DiffNarrowHint.text)
+            }
+            Toggle("Wrap Lines", isOn: $wraps)
+            Toggle("Ignore Whitespace", isOn: Binding(get: { session.options.ignoresWhitespace },
+                                                      set: { _ in session.toggleIgnoreWhitespace() }))
+            Divider()
+            Toggle("Show File List", isOn: $showsList)
+            Toggle("Only Files Not Viewed", isOn: Binding(get: { session.showsOnlyNotViewed },
+                                                          set: { _ in session.toggleShowsOnlyNotViewed() }))
+        } label: {
+            Image(systemName: session.showsOnlyNotViewed || session.options.ignoresWhitespace || (effectiveMode.map { $0 != mode } ?? false)
+                  ? "line.3.horizontal.decrease.circle.fill" : "line.3.horizontal.decrease.circle")
+        }
+        .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+        .help("View Options")
+        .accessibilityLabel("View Options")
+        .accessibilityIdentifier("review-view-options")
+    }
+
     @ViewBuilder private var content: some View {
         if let error = session.error {
             ContentUnavailableView("Could not read changes", systemImage: "exclamationmark.triangle", description: Text(error))
@@ -998,6 +1096,12 @@ struct ReviewSurfaceView: View {
             ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
         } else if session.state.files.isEmpty {
             ContentUnavailableView(emptyTitle, systemImage: "checkmark.circle", description: Text(emptyDetail))
+        } else if session.showsOnlyNotViewed && session.listedFiles.isEmpty {
+            ContentUnavailableView {
+                Label("Every file is viewed", systemImage: "checkmark.circle")
+            } actions: {
+                Button("Show All Files") { session.toggleShowsOnlyNotViewed() }
+            }
         } else {
             DiffTableHost(identity: session.diffIdentity, diff: session.diff, mode: mode, wraps: DiffWrapping.wraps(option: wraps, mode: mode),
                           inputs: DiffRowInputs(options: session.options, decorations: session.decorations, collapsedFiles: session.collapsed),
@@ -1032,7 +1136,7 @@ struct ReviewSurfaceView: View {
         if let own = session.availability(of: command) { return own }
         return switch command {
         case .scopeUnstaged, .scopeStaged, .scopeAll, .refresh, .toggleSplit, .toggleWrap, .ignoreWhitespace: true
-        case .showNotes: !session.notes.notes.isEmpty || session.noteStatus != nil
+        case .showNotes: true
         case .sendNotes: !session.notes.notes.isEmpty && !session.notes.isSending
         case .stageAllViewed: session.canStageAllViewed
         // ⌘F: the review has the keyboard (the table or its bar), so neither the editor nor a terminal does.

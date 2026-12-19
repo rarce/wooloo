@@ -4,6 +4,10 @@ import Foundation
 /// the review surface, the notes and the reading options only produce values.
 struct DiffFileDecoration: Equatable, Sendable {
     var viewed = false
+    /// The file can be marked viewed (it has a key): its header shows the mark as a control (#417 N12).
+    var canMarkViewed = false
+    /// Unchanged lines of the file are shown: its header offers Fold (#417 F8). Set by the table's host.
+    var contextRevealed = false
     /// The file no longer has changes; it stays, struck out, until the next manual refresh.
     var struckOut = false
     var banner: String?

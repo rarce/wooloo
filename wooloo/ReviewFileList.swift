@@ -10,13 +10,27 @@ struct ReviewFileList: View {
     @Environment(\.woolooTheme) private var theme
     @Environment(\.woolooTypography) private var typography
     @State private var selection: String?
+    /// The path the list selected to follow the diff's scroll, which must not scroll the diff back (#417 N5).
+    @State private var followed: String?
 
     var body: some View {
+        ScrollViewReader { proxy in
+            list.onChange(of: session.position?.path) { _, path in
+                guard let path, path != selection else { return }
+                followed = path
+                selection = path
+                proxy.scrollTo(path)
+            }
+        }
+    }
+
+    private var list: some View {
         List(selection: $selection) {
-            ForEach(session.state.files) { file in
+            ForEach(session.listedFiles) { file in
                 row(file)
                     .background(ReviewListUndoProbe(manager: session.undoManager, isFocused: undoIsFocused))
                     .tag(file.path)
+                    .id(file.path)
                     .contextMenu {
                         Button(session.isViewed(file.path) ? "Mark as Not Viewed" : "Mark as Viewed") { session.toggleViewed(file.path) }
                         Button("Open File") { onOpenFile(file.path) }
@@ -29,7 +43,13 @@ struct ReviewFileList: View {
             }
         }
         .listStyle(.sidebar)
-        .onChange(of: selection) { _, path in if let path { session.reveal(path) } }
+        .scrollContentBackground(.hidden)
+        .background(theme.sidebarBackground)
+        .onChange(of: selection) { _, path in
+            guard let path else { return }
+            if path == followed { followed = nil; return }
+            session.reveal(path)
+        }
         .accessibilityIdentifier("review-file-list")
     }
 
@@ -39,21 +59,21 @@ struct ReviewFileList: View {
         return HStack(spacing: 6) {
             Button { session.toggleViewed(file.path) } label: {
                 Image(systemName: viewed ? "checkmark.circle.fill" : "circle")
-                    .foregroundStyle(viewed ? theme.accent : .secondary)
+                    .foregroundStyle(viewed ? theme.accent : theme.muted)
             }
             .buttonStyle(.plain)
             .disabled(file.viewedKey(root: session.root) == nil)
             .help(viewed ? "Viewed. Mark as not viewed" : "Mark as viewed")
             .accessibilityLabel(viewed ? "Viewed" : "Not viewed")
             Text(Self.statusLetter(file)).font(.system(size: typography.caption, design: .monospaced))
-                .foregroundStyle(.secondary).frame(width: 12)
+                .foregroundStyle(theme.subtext).frame(width: 12)
             Text((file.path as NSString).lastPathComponent).lineLimit(1).strikethrough(struck)
             Text((file.path as NSString).deletingLastPathComponent).lineLimit(1).truncationMode(.head)
-                .font(.system(size: typography.caption)).foregroundStyle(.secondary)
+                .font(.system(size: typography.caption)).foregroundStyle(theme.subtext)
             Spacer(minLength: 4)
             if let counts = file.counts {
-                Text("+\(counts.additions)").foregroundStyle(.green)
-                Text("−\(counts.deletions)").foregroundStyle(.red)
+                Text("+\(counts.additions)").foregroundStyle(theme.diffAdded)
+                Text("−\(counts.deletions)").foregroundStyle(theme.diffRemoved)
             }
         }
         .font(.system(size: typography.body))
@@ -78,6 +98,57 @@ struct ReviewFileList: View {
         if file.isUntracked { return "U" }
         let letter = file.worktreeStatus != " " ? file.worktreeStatus : file.indexStatus
         return String(letter == " " ? "M" : letter)
+    }
+}
+
+/// The file list's width (#417 N9): dragged by the divider, kept between reviews and launches.
+enum ReviewFileListLayout {
+    static let widthKey = "review.fileListWidth"
+    static let shownKey = "review.showsFileList"
+    static let defaultWidth = 240.0
+    static let minimumWidth = 160.0
+    static let maximumWidth = 520.0
+
+    static func clamped(_ width: Double) -> Double { min(max(width, minimumWidth), maximumWidth) }
+}
+
+/// "File 3 of 22 · Change 2 of 4": where the reader is in the review (#417 N5). The file counts among the listed
+/// files; the change among the file's hunks, when its patch is read and a hunk is selected or at the top.
+struct ReviewPosition: Equatable {
+    var path: String
+    var file: Int
+    var files: Int
+    var change: Int?
+    var changes: Int?
+
+    init?(file key: DiffFileKey, hunk: DiffHunkID?, in diff: ParsedDiff, listed: [String]) {
+        guard let file = diff.files.first(where: { $0.key == key }), let index = listed.firstIndex(of: file.path) else { return nil }
+        path = file.path
+        self.file = index + 1
+        files = listed.count
+        if !file.hunks.isEmpty {
+            changes = file.hunks.count
+            change = hunk.flatMap { id in file.hunks.firstIndex { $0.id == id } }.map { $0 + 1 }
+        }
+    }
+
+    var text: String {
+        var text = "File \(file) of \(files)"
+        if let change, let changes { text += " · Change \(change) of \(changes)" }
+        return text
+    }
+
+    /// "6/22 · 1/4", for a header too narrow for `text`.
+    var shortText: String {
+        var text = "\(file)/\(files)"
+        if let change, let changes { text += " · \(change)/\(changes)" }
+        return text
+    }
+
+    var accessibilityText: String {
+        var text = "File \(file) of \(files)"
+        if let change, let changes { text += ", change \(change) of \(changes)" }
+        return text
     }
 }
 

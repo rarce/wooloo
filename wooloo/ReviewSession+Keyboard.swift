@@ -16,10 +16,13 @@ extension ReviewSession {
             // is not that, and neither is VoiceOver reaching a row through a rotor.
             if origin.dropsPendingNext { self?.pendingNext = nil }
             self?.keyedCommandsMayHaveChanged()
+            self?.updatePosition()
         }
+        controller.onTopRowChanged = { [weak self] file, hunk in self?.topRowChanged(file: file, hunk: hunk) }
         controller.onContentChanged = { [weak self] in
             self?.keyedCommandsMayHaveChanged()
             self?.resolvePendingNext()
+            self?.applyPendingReveal()
         }
         controller.onActionKey = { [weak self] action in self?.explainActionKey(action) }
         controller.onOpenAtLine = { [weak self] key, line in

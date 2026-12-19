@@ -44,6 +44,9 @@ struct WorkspaceDiffView: View {
     var showsFileHeaders = true
     /// The mode the table shows, when a narrow table shows Unified for a Split preference.
     var onEffectiveMode: (DiffDisplayMode) -> Void = { _ in }
+    /// The link to Review Changes, which has this tab's look and the actions it lacks (#417 N2): called with the new
+    /// line of the selected change, if any. Nil shows no link.
+    var onOpenInReview: ((Int?) -> Void)? = nil
     var syntaxOverride: String? = nil
     var associations: [SyntaxAssociation] = []
     var onDetectedSyntax: (EditorSyntax) -> Void = { _ in }
@@ -99,6 +102,11 @@ struct WorkspaceDiffView: View {
                         .foregroundStyle(.secondary)
                         .padding(16)
                         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                } else if let onOpenInReview {
+                    VStack(spacing: 0) {
+                        reviewLink(parsed, open: onOpenInReview)
+                        table(parsed)
+                    }
                 } else {
                     table(parsed)
                 }
@@ -130,6 +138,30 @@ struct WorkspaceDiffView: View {
             parsedKey = key
             TerminalPipelineMetrics.spanShown("diff-patch", start: start, detail: detail)
         }
+    }
+
+    @Environment(\.woolooTheme) private var theme
+
+    /// "Stage, discard and notes are in Review Changes. Open in Review Changes" above the table.
+    private func reviewLink(_ parsed: ParsedDiff, open: @escaping (Int?) -> Void) -> some View {
+        HStack(spacing: 8) {
+            Text("Stage, discard and notes for this file are in Review Changes.")
+                .foregroundStyle(theme.subtext).lineLimit(1).truncationMode(.tail)
+            Spacer(minLength: 8)
+            Button("Open in Review Changes") { open(Self.reviewLine(of: controller.selectedHunk, in: parsed)) }
+                .buttonStyle(.link).fixedSize()
+                .accessibilityIdentifier("diff-open-in-review")
+        }
+        .font(.system(size: typography.secondary))
+        .padding(.horizontal, 10).padding(.vertical, 5)
+        .background(theme.barBackground)
+        .overlay(alignment: .bottom) { Rectangle().fill(theme.muted.opacity(0.35)).frame(height: 1) }
+    }
+
+    /// The new line the review reveals for a selected hunk: its first new line (nil with no hunk selected).
+    static func reviewLine(of hunk: DiffHunkID?, in diff: ParsedDiff) -> Int? {
+        guard let hunk else { return nil }
+        return diff.files.lazy.flatMap(\.hunks).first { $0.id == hunk }?.newFirst
     }
 
     private var decorations: DiffRowDecorations {

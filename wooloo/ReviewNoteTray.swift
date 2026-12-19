@@ -102,7 +102,10 @@ extension ReviewSession {
                                                     isListed: { state.entry($0) != nil }, isLoaded: { state.load($0) == .loaded })
         var next: [UUID: ReviewNoteResolution] = [:]
         for note in here { next[note.id] = ReviewNoteAnchors.resolve(note, in: diff, loadedPaths: loaded) }
-        if next != noteResolutions { noteResolutions = next }
+        if next != noteResolutions {
+            noteResolutions = next
+            refreshDecorations()
+        }
     }
 
     /// What the tray shows of `note`.
@@ -256,17 +259,16 @@ struct ReviewNoteButton: View {
     @Environment(\.woolooTypography) private var typography
 
     var body: some View {
-        if !notes.notes.isEmpty || session.noteStatus != nil {
-            Button { session.notesShown.toggle() } label: {
-                Label("\(notes.notes.count)", systemImage: "note.text")
-            }
-            .buttonStyle(.borderless)
-            .help("Review Notes")
-            .accessibilityLabel("Review notes, \(notes.notes.count)")
-            .accessibilityIdentifier("review-notes-button")
-            .popover(isPresented: $session.notesShown, arrowEdge: .bottom) {
-                ReviewNoteTray(session: session, notes: notes)
-            }
+        // Always there, with its count (#417 N4): where notes are is not a secret kept until the first one.
+        Button { session.notesShown.toggle() } label: {
+            Label("\(notes.notes.count)", systemImage: "note.text")
+        }
+        .buttonStyle(.borderless)
+        .help("Review Notes")
+        .accessibilityLabel("Review notes, \(notes.notes.count)")
+        .accessibilityIdentifier("review-notes-button")
+        .popover(isPresented: $session.notesShown, arrowEdge: .bottom) {
+            ReviewNoteTray(session: session, notes: notes)
         }
     }
 }
@@ -398,26 +400,27 @@ struct ReviewNoteComposer: View {
     @State private var text = ""
     @FocusState private var focused: Bool
     @Environment(\.woolooTypography) private var typography
+    @Environment(\.woolooTheme) private var theme
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text("\(draft.note.path), \(place)").font(.system(size: typography.body)).foregroundStyle(.secondary).lineLimit(1)
+            Text("\(draft.note.path), \(place)").font(.system(size: typography.body)).foregroundStyle(theme.subtext).lineLimit(1)
             ScrollView {
                 VStack(alignment: .leading, spacing: 0) {
                     ForEach(Array(draft.note.quote.enumerated()), id: \.offset) { _, line in
                         Text(line.mark + line.text)
                             .font(.system(size: typography.body, design: .monospaced))
-                            .foregroundStyle(line.mark == "+" ? Color.green : line.mark == "-" ? Color.red : Color.secondary)
+                            .foregroundStyle(line.mark == "+" ? theme.diffAdded : line.mark == "-" ? theme.diffRemoved : theme.subtext)
                             .frame(maxWidth: .infinity, alignment: .leading)
                     }
                     if draft.note.omittedQuoteLines > 0 {
-                        Text("… \(draft.note.omittedQuoteLines) more lines").foregroundStyle(.secondary)
+                        Text("… \(draft.note.omittedQuoteLines) more lines").foregroundStyle(theme.subtext)
                     }
                 }
                 .textSelection(.enabled)
             }
             .frame(maxHeight: 140)
-            .padding(6).background(Color.secondary.opacity(0.08), in: RoundedRectangle(cornerRadius: 6))
+            .padding(6).background(theme.fieldBackground, in: RoundedRectangle(cornerRadius: 6))
             .accessibilityLabel("Quoted lines")
             TextEditor(text: $text)
                 .font(.system(size: typography.body))
@@ -432,7 +435,7 @@ struct ReviewNoteComposer: View {
                     if capped != value { text = capped }
                 }
             if let error {
-                Text(error).foregroundStyle(.red).font(.callout).accessibilityIdentifier("review-note-error")
+                Text(error).foregroundStyle(theme.errorText).font(.callout).accessibilityIdentifier("review-note-error")
             }
             HStack {
                 Spacer()

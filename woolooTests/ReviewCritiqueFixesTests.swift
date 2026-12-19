@@ -459,4 +459,78 @@ final class ReviewCritiqueFixesTests: XCTestCase {
         XCTAssertTrue(view.nextResponder === responder)
         XCTAssertTrue(responder.nextResponder === after, "installed once, the chain goes on as before")
     }
+
+    // MARK: #417 N12: one viewed mark, a control in the file header
+
+    func testTheFileHeaderShowsTheViewedMarkAsAControlOnlyWhereThereIsViewedState() throws {
+        let theme = try XCTUnwrap(WoolooTheme.named(WoolooTheme.fallbackID))
+        let file = try XCTUnwrap(ParsedDiff("diff --git a/a.txt b/a.txt\n--- a/a.txt\n+++ b/a.txt\n@@ -1 +1 @@\n-x\n+y\n").files.first)
+        let header = DiffFileHeaderView(frame: NSRect(x: 0, y: 0, width: 600, height: 28))
+        func button() -> NSButton? {
+            header.subviews.compactMap { $0 as? NSButton }.first { !$0.isHidden && $0.action == NSSelectorFromString("toggleViewed") }
+        }
+        var toggled = 0
+        var decoration = DiffFileDecoration()
+        decoration.canMarkViewed = true
+        header.configure(file: file, path: "a.txt", showsStatus: false, collapsed: false, typography: WoolooTypography(),
+                         palette: DiffPalette(theme: theme), decoration: decoration)
+        header.layoutSubtreeIfNeeded()
+        XCTAssertNil(button(), "a host without viewed state (a file diff tab) shows no mark")
+        header.onToggleViewed = { toggled += 1 }
+        header.layoutSubtreeIfNeeded()
+        let mark = try XCTUnwrap(button())
+        XCTAssertEqual(mark.toolTip, "Mark as viewed")
+        mark.performClick(nil)
+        XCTAssertEqual(toggled, 1)
+        decoration.viewed = true
+        header.configure(file: file, path: "a.txt", showsStatus: false, collapsed: false, typography: WoolooTypography(),
+                         palette: DiffPalette(theme: theme), decoration: decoration)
+        header.layoutSubtreeIfNeeded()
+        XCTAssertEqual(button()?.toolTip, "Viewed. Mark as not viewed")
+        decoration.canMarkViewed = false
+        header.configure(file: file, path: "a.txt", showsStatus: false, collapsed: false, typography: WoolooTypography(),
+                         palette: DiffPalette(theme: theme), decoration: decoration)
+        header.layoutSubtreeIfNeeded()
+        XCTAssertNil(button(), "a file with no key cannot be marked")
+    }
+
+    // MARK: #417 F8 and N2
+
+    func testTheSeparatorsStepsAndTheHeadersFoldCallBack() throws {
+        let theme = try XCTUnwrap(WoolooTheme.named(WoolooTheme.fallbackID))
+        let palette = DiffPalette(theme: theme)
+        let gap = DiffGapView(frame: NSRect(x: 0, y: 0, width: 600, height: 24))
+        var steps: [DiffExpansion.Direction] = []
+        gap.onStep = { steps.append($0) }
+        gap.configure(count: 50, directions: [.up, .down], typography: WoolooTypography(), palette: palette)
+        gap.layoutSubtreeIfNeeded()
+        let buttons = gap.subviews.compactMap { $0 as? NSButton }.filter { !$0.isHidden && $0.title.contains("20") }
+        XCTAssertEqual(buttons.map(\.title), ["↑ 20", "↓ 20"])
+        buttons.forEach { $0.performClick(nil) }
+        XCTAssertEqual(steps, [.up, .down])
+        gap.configure(count: 50, directions: [.up], typography: WoolooTypography(), palette: palette)
+        XCTAssertEqual(gap.subviews.compactMap { $0 as? NSButton }.filter { !$0.isHidden && $0.title.contains("20") }.map(\.title), ["↑ 20"])
+
+        let file = try XCTUnwrap(ParsedDiff("diff --git a/a.txt b/a.txt\n--- a/a.txt\n+++ b/a.txt\n@@ -1 +1 @@\n-x\n+y\n").files.first)
+        let header = DiffFileHeaderView(frame: NSRect(x: 0, y: 0, width: 600, height: 28))
+        var folded = 0
+        header.onFoldContext = { folded += 1 }
+        func fold() -> NSButton? { header.subviews.compactMap { $0 as? NSButton }.first { !$0.isHidden && $0.title == "Fold" } }
+        header.configure(file: file, path: "a.txt", showsStatus: false, collapsed: false, typography: WoolooTypography(), palette: palette)
+        header.layoutSubtreeIfNeeded()
+        XCTAssertNil(fold(), "nothing revealed, nothing to fold")
+        var decoration = DiffFileDecoration()
+        decoration.contextRevealed = true
+        header.configure(file: file, path: "a.txt", showsStatus: false, collapsed: false, typography: WoolooTypography(), palette: palette,
+                         decoration: decoration)
+        header.layoutSubtreeIfNeeded()
+        try XCTUnwrap(fold()).performClick(nil)
+        XCTAssertEqual(folded, 1)
+    }
+
+    func testTheLinkToTheReviewGoesToTheSelectedChangesFirstNewLine() {
+        let diff = ParsedDiff("diff --git a/a.txt b/a.txt\n--- a/a.txt\n+++ b/a.txt\n@@ -3 +3 @@\n-x\n+y\n@@ -40,2 +41,2 @@\n-p\n+q\n r\n")
+        XCTAssertNil(WorkspaceDiffView.reviewLine(of: nil, in: diff), "nothing selected: the file's top")
+        XCTAssertEqual(WorkspaceDiffView.reviewLine(of: diff.files[0].hunks[1].id, in: diff), 41)
+    }
 }

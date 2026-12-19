@@ -232,4 +232,36 @@ final class ReviewModelTests: XCTestCase {
             """ + "\n")
         XCTAssertEqual(ReviewStagedMatch.state(of: parse(all).hunks[0], in: far), .none)
     }
+
+    // MARK: #417 N5, N9
+
+    func testThePositionCountsListedFilesAndTheFilesHunks() throws {
+        let diff = ParsedDiff("""
+        diff --git a/a.txt b/a.txt
+        --- a/a.txt
+        +++ b/a.txt
+        @@ -1 +1 @@
+        -x
+        +y
+        @@ -9 +9 @@
+        -p
+        +q
+        diff --git a/c.bin b/c.bin
+        Binary files a/c.bin and b/c.bin differ
+
+        """)
+        let a = diff.files[0], c = diff.files[1]
+        let second = ReviewPosition(file: a.key, hunk: a.hunks[1].id, in: diff, listed: ["a.txt", "b.txt", "c.bin"])
+        XCTAssertEqual(second?.text, "File 1 of 3 · Change 2 of 2")
+        XCTAssertEqual(ReviewPosition(file: a.key, hunk: nil, in: diff, listed: ["a.txt"])?.text, "File 1 of 1")
+        XCTAssertEqual(ReviewPosition(file: c.key, hunk: nil, in: diff, listed: ["a.txt", "b.txt", "c.bin"])?.text, "File 3 of 3",
+                       "a file with no hunks has no changes to count")
+        XCTAssertNil(ReviewPosition(file: c.key, hunk: nil, in: diff, listed: ["a.txt"]), "a file not listed has no place")
+    }
+
+    func testTheListWidthStaysBetweenItsLimits() {
+        XCTAssertEqual(ReviewFileListLayout.clamped(40), ReviewFileListLayout.minimumWidth)
+        XCTAssertEqual(ReviewFileListLayout.clamped(300), 300)
+        XCTAssertEqual(ReviewFileListLayout.clamped(5000), ReviewFileListLayout.maximumWidth)
+    }
 }

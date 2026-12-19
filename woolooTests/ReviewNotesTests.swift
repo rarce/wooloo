@@ -282,6 +282,26 @@ final class ReviewNoteAnchorTests: XCTestCase {
         whole.created = Date(timeIntervalSince1970: 1_700_000_000)
         XCTAssertEqual(try decoder.decode(ReviewNote.self, from: encoder.encode(whole)), whole)
     }
+
+    // MARK: #417 N4: marks in the margin
+
+    func testALocatedNoteMarksItsLastLineAndAnOutdatedOneTheNearestLine() {
+        var new = NoteFixture.lines("l", 1...20)
+        new[9] = "changed"
+        let diff = NoteFixture.diff(old: NoteFixture.lines("l", 1...20), new: new)
+        let added = NoteFixture.id("changed", .added, in: diff)
+        let removed = NoteFixture.id("l10", .removed, in: diff)
+        let located = NoteFixture.note(start: (.new, 10)), twice = NoteFixture.note(start: (.new, 10))
+        let outdated = NoteFixture.note(start: (.old, 10)), elsewhere = NoteFixture.note(path: "b.swift", start: (.new, 3))
+        let place = ReviewNotePlace(id: added, side: .new, line: 10)
+        let marks = ReviewNoteAnchors.markers([located, twice, outdated, elsewhere], resolutions: [
+            located.id: .located(start: place, end: place), twice.id: .located(start: place, end: place),
+            outdated.id: .outdated, elsewhere.id: .outdated,
+        ], in: diff)
+        XCTAssertEqual(marks[added], DiffLineDecoration(noteCount: 2, outdated: false))
+        XCTAssertEqual(marks[removed], DiffLineDecoration(noteCount: 1, outdated: true), "the old line 10 is still there")
+        XCTAssertEqual(marks.count, 2, "a file not in the diff has no line to mark")
+    }
 }
 
 final class ReviewNoteFormatTests: XCTestCase {

@@ -86,6 +86,8 @@ struct DiffTableHost: NSViewRepresentable {
             canFoldAllFiles: { [weak coordinator] in coordinator?.canFoldAllFiles(collapsed: $0) ?? false },
             foldAllFiles: { [weak coordinator] in coordinator?.foldAllFiles(collapsed: $0) ?? false })
         table.onReveal = { [weak coordinator] gap in coordinator?.reveal(gap) }
+        table.onStep = { [weak coordinator] gap, direction in coordinator?.step(gap, direction) }
+        table.onFoldContext = { [weak coordinator] key in _ = coordinator?.collapseReveals(in: key) }
         table.onToggleFile = { [weak coordinator] key in coordinator?.toggle(key) }
         table.onVisibleFiles = { [weak coordinator] keys in coordinator?.visibleFilesChanged(keys) }
         table.onSelectionChange = { [weak coordinator] selection in coordinator?.host?.onSelectionChange(selection) }
@@ -209,6 +211,11 @@ struct DiffTableHost: NSViewRepresentable {
             var rowInputs = host.inputs
             rowInputs.expansion = expansion
             rowInputs.collapsedFiles = collapsed
+            // A file with revealed lines says so in its header's decoration, so the header shows Fold and is
+            // configured again when that changes (#417 F8).
+            for key in Set(expansion.revealed.keys.map(\.file)) {
+                rowInputs.decorations.files[key, default: DiffFileDecoration()].contextRevealed = true
+            }
             let items = DiffRows.build(diff, mode: mode, inputs: rowInputs)
             table.apply(DiffTableContent(diff: diff, items: items, mode: mode, wraps: host.wraps, typography: typography,
                                          palette: DiffPalette(theme: theme), collapsedFiles: collapsed,
@@ -219,6 +226,16 @@ struct DiffTableHost: NSViewRepresentable {
             guard diff.files.indices.contains(gap.file) else { return }
             let file = diff.files[gap.file]
             expansion.revealAll(DiffGapKey(file: file.key, before: file.hunks.indices.contains(gap.hunk) ? file.hunks[gap.hunk].id : nil))
+            refresh()
+        }
+
+        /// One step of 20 lines at one end of a gap (the separator's ↑20 and ↓20, #417 F8).
+        func step(_ gap: DiffGap, _ direction: DiffExpansion.Direction) {
+            guard diff.files.indices.contains(gap.file) else { return }
+            let file = diff.files[gap.file]
+            let key = DiffGapKey(file: file.key, before: file.hunks.indices.contains(gap.hunk) ? file.hunks[gap.hunk].id : nil)
+            guard let info = DiffExpansion.gaps(of: file).first(where: { $0.key == key }) else { return }
+            expansion.expand(key, direction, size: info.size)
             refresh()
         }
 

@@ -1203,6 +1203,12 @@ private struct DestinationContentView: View {
         onReviewChange: documentStore.documents[index].kind == .file && documentStore.documents[index].location.isLocal
             ? { [document = documentStore.documents[index]] line in
                 commands.openReview(root: document.location.root, revealing: (document.path, line))
+            } : nil,
+        onOpenInReview: documentStore.documents[index].kind == .change
+            ? { [document = documentStore.documents[index]] line in
+                commands.openReview(root: document.location.root,
+                                    entering: ReviewEntry.Target(path: document.path, stagedOnly: document.diffScope == .staged),
+                                    line: line ?? 0)
             } : nil)
         .id(id)
     }
