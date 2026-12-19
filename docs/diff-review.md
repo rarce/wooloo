@@ -1,6 +1,6 @@
 # Diff review
 
-A map of the diff engine and the Review Changes surface (epic #385, issues #386–#397), for whoever touches them next. It states the decisions and the reason for each, the files that own them and where the detail lives. The detail is not repeated here: a requirement lives in `openspec/specs/` and nowhere else, and each issue's reasoning is in its archived design under `openspec/changes/archive/2026-12-18-*/design.md`. When this page and a spec disagree, the spec wins; when a spec and the code disagree, the code has a bug or the spec needs a change.
+A map of the diff engine and the Review Changes surface (epic #385, issues #386–#397, #415 and #416), for whoever touches them next. It states the decisions and the reason for each, the files that own them and where the detail lives. The detail is not repeated here: a requirement lives in `openspec/specs/` and nowhere else, and each issue's reasoning is in its archived design under `openspec/changes/archive/2026-12-1[89]-*/design.md` (the epic's archives are `2026-12-18-*` and `2026-12-19-*`). When this page and a spec disagree, the spec wins; when a spec and the code disagree, the code has a bug or the spec needs a change.
 
 | Area | Spec (`openspec/specs/`) | Archived design | Issues |
 | --- | --- | --- | --- |
