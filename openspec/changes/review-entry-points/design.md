@@ -6,7 +6,7 @@
 
 ### 1. Where the button goes
 
-- **Header of the Changes tab.** The explorer's header row has, on Files, the "Modified only" filter and the refresh button. On the Changes tab the filter has no meaning and its slot (it is kept in the layout but hidden today) is free, so **Review** takes that slot there: a text-and-icon button ("Review", `text.magnifyingglass`... the symbol is chosen on the Mac), small and plain like its neighbours. Files keeps its filter, so the header does not change width between tabs.
+- **Header of the Changes tab.** The explorer's header row has, on Files, the "Modified only" filter and the refresh button. On the Changes tab the filter has no meaning and its slot (it is kept in the layout but hidden today) is free, so **Review** takes that slot there: a text-and-icon button ("Review" with the `doc.text.magnifyingglass` symbol), small and plain like its neighbours. Files keeps its filter, so the header does not change width between tabs.
 - **`WorkspaceGitBar`.** The bar is shown on Files and Changes whenever the worktree has Git. Its status row holds the worktree menu, the branch and the sync control; on Changes, the commit editor sits above it. The button goes **in the commit editor's row**, to the left of the Commit control, because that row is the one a person reads as "I have changes, what now": Review, then Commit. The bar takes `onOpenReview` and the change count it already receives.
 - Both call one closure, `onOpenReview(root)`, which ContentView wires to `commands.openReview(root:)` for **that view's worktree** (`location.root`), not to the focused pane's: the button belongs to the list it is in.
 
@@ -43,7 +43,7 @@ Open Review Changes and Review Worktree… keep their menu group ("Opening") and
 
 A double click is "I want to work on this", which is what the review is for; a single click is "what is this?", which the preview tab answers faster and replaces by the next click. So the per-file tab stays one click and one menu item away, as the issue asks. The open file ("Open", opens the document itself) is unchanged.
 
-`ContentCommands.openReview(root:revealingChange:)` opens the review of `root` and reveals the change's file: the header of the file (`requestReveal(path:line: 0)`: no hunk starts at line 0 of a modified file, so the session scrolls to the file's header, and the pending reveal waits for the patch when it is not loaded, as the editor's does).
+`ContentCommands.openReview(root:revealingChange:)` opens the review of `root` and reveals the change's file: the header of the file (`requestReveal(path:line: 0)`: no hunk starts at line 0 of a modified file, so the session scrolls to the file's header, and the pending reveal waits for the patch when it is not loaded, as the editor's does). The one imprecision: a deleted file's hunk starts at line 0 (`@@ -1,3 +0,0 @@`), so the session scrolls to its hunk header, one row below the file header; accepted.
 
 ### 5. The scope that holds the file
 
