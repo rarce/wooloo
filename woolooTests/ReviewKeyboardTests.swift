@@ -584,4 +584,20 @@ final class ReviewFindLoadingTests: XCTestCase {
         session.closeFind()
         session.close()
     }
+
+    // MARK: #435: Collapse Context with nothing selected
+
+    func testCollapseContextWithNothingSelectedFoldsEveryReveal() {
+        let controller = DiffTableController()
+        var revealed = true, foldedFile = false
+        controller.expansion = DiffExpansionControl(canExpandAfter: { _ in false }, expandAfter: { _ in false },
+                                                    canCollapse: { _ in true }, collapse: { _ in foldedFile = true; return true },
+                                                    canCollapseAll: { revealed }, collapseAll: { revealed = false; return true })
+        XCTAssertNil(controller.selection.head, "no table, no selection")
+        XCTAssertTrue(controller.canCollapseContext, "context revealed with the mouse can be folded")
+        XCTAssertTrue(controller.collapseContext())
+        XCTAssertFalse(revealed)
+        XCTAssertFalse(foldedFile, "with no selection it is every reveal, not one file's")
+        XCTAssertFalse(controller.canCollapseContext, "nothing left to fold")
+    }
 }

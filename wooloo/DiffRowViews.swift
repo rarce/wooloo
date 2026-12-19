@@ -551,7 +551,12 @@ final class DiffFileHeaderView: NSView {
             (mark as NSString).draw(at: CGPoint(x: right - width, y: y), withAttributes: [.font: semibold, .foregroundColor: palette.added])
             right -= width + 8
         }
-        for (text, color) in [("−\(file.deletions)", palette.removed), ("+\(file.additions)", palette.added)] {
+        // A file with no changed lines to count (binary, too large, a submodule or LFS pointer bump, a rename or mode
+        // change alone) shows its banner, not "+0 −0" (#435).
+        let (additions, deletions) = DiffFileDecoration.shownCounts(file: file, decoration: decoration)
+        let counts = additions == 0 && deletions == 0 && file.hunks.isEmpty
+            ? [] : [("−\(deletions)", palette.removed), ("+\(additions)", palette.added)]
+        for (text, color) in counts {
             let width = size(text, body).width
             (text as NSString).draw(at: CGPoint(x: right - width, y: y), withAttributes: [.font: body, .foregroundColor: color])
             right -= width + 8

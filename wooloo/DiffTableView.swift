@@ -136,13 +136,21 @@ final class DiffTableController {
     /// The hunk of the selection's head, if any.
     var selectedHunk: DiffHunkID? { selection.head?.hunk }
     var canExpandContext: Bool { selectedHunk.map { expansion?.canExpandAfter($0) ?? false } ?? false }
-    var canCollapseContext: Bool { selection.head.map { expansion?.canCollapse($0.file) ?? false } ?? false }
+    /// The selected file's reveals; with nothing selected, every reveal, so context revealed with the mouse (which
+    /// selects nothing) can be folded from the menu (#435).
+    var canCollapseContext: Bool {
+        guard let file = selection.head?.file else { return expansion?.canCollapseAll() ?? false }
+        return expansion?.canCollapse(file) ?? false
+    }
     /// One step below the selected hunk.
     @discardableResult
     func expandContext() -> Bool { selectedHunk.map { expansion?.expandAfter($0) ?? false } ?? false }
-    /// Folds every reveal of the selected file.
+    /// Folds every reveal of the selected file, or every reveal when nothing is selected.
     @discardableResult
-    func collapseContext() -> Bool { selection.head.map { expansion?.collapse($0.file) ?? false } ?? false }
+    func collapseContext() -> Bool {
+        guard let file = selection.head?.file else { return expansion?.collapseAll() ?? false }
+        return expansion?.collapse(file) ?? false
+    }
     /// Expand All Files and Collapse All Files: whether some file would change, and doing it.
     func canFoldAllFiles(collapsed: Bool) -> Bool { expansion?.canFoldAllFiles(collapsed) ?? false }
     @discardableResult
@@ -247,6 +255,8 @@ final class DiffTableView: NSScrollView, NSTableViewDataSource, NSTableViewDeleg
     private(set) var rowIndex: [DiffRowID: Int] = [:]
     private var lineRow: [DiffLineID: Int] = [:]
     private var lineIndex = DiffLineIndex(ParsedDiff(""))
+    /// Git's header line of every hunk, built with `lineIndex`, so a hunk row's tooltip is a lookup while scrolling (#417).
+    private var rawHeaders: [DiffHunkID: String] = [:]
     private var maxDigits = 3
     private var widestCells = 0
     /// How far an unwrapped Split scrolls sideways; 0 in every other layout (design 1).
@@ -328,6 +338,7 @@ final class DiffTableView: NSScrollView, NSTableViewDataSource, NSTableViewDeleg
         if reusable {
             items = content.items
             lineIndex = DiffLineIndex(content.diff)
+            rawHeaders = Self.rawHeaders(of: content.diff)
             if let previous { selection = selection.remapped(from: previous.diff, to: content.diff) }
             selectionBookkeeping()
             reloadVisibleRows()
@@ -361,6 +372,7 @@ final class DiffTableView: NSScrollView, NSTableViewDataSource, NSTableViewDeleg
         maxDigits = digits
         widestCells = content.wraps ? 0 : heights.widest()
         lineIndex = DiffLineIndex(content.diff)
+        rawHeaders = Self.rawHeaders(of: content.diff)
         if let previous { selection = selection.remapped(from: previous.diff, to: content.diff) }
         selectionBookkeeping()
         defer { boundController?.onContentChanged() }
@@ -944,19 +956,24 @@ final class DiffTableView: NSScrollView, NSTableViewDataSource, NSTableViewDeleg
     /// The buttons a target gets: the actions the view does not offer at all (no reason) are left out; the others
     /// are shown, off with their reason when they cannot run.
     private func actionItems(for target: DiffTarget, subject: String) -> [DiffActionBar.Item] {
-        [DiffAction.stage, .unstage, .discard, .addNote].compactMap { action in
+        [DiffAction.stage, .unstage, .discard, .addNote].compactMap { action -> DiffActionBar.Item? in
+            guard actions.offersButton(action, for: target) else { return nil }
             switch actions.availability(of: action, for: target) {
-            case .available: DiffActionBar.Item(action: action, enabled: true, reason: nil, subject: subject)
-            case .unavailable(let reason?): DiffActionBar.Item(action: action, enabled: false, reason: reason, subject: subject)
-            case .unavailable(nil): nil
+            case .available: return DiffActionBar.Item(action: action, enabled: true, reason: nil, subject: subject)
+            case .unavailable(let reason?): return DiffActionBar.Item(action: action, enabled: false, reason: reason, subject: subject)
+            case .unavailable(nil): return nil
             }
         }
     }
 
     /// "hunk 2 of 5 in a.txt": what a button's VoiceOver label ends with.
     /// Git's header line of the hunk a row names: the tooltip of its header view.
-    private func rawHeader(of id: DiffHunkID) -> String? {
-        content?.diff.files.first { $0.key == id.file }?.hunks.first { $0.id == id }?.header
+    private func rawHeader(of id: DiffHunkID) -> String? { rawHeaders[id] }
+
+    nonisolated static func rawHeaders(of diff: ParsedDiff) -> [DiffHunkID: String] {
+        var result: [DiffHunkID: String] = [:]
+        for file in diff.files { for hunk in file.hunks where result[hunk.id] == nil { result[hunk.id] = hunk.header } }
+        return result
     }
 
     private func hunkSubject(_ id: DiffHunkID) -> String {
@@ -1126,6 +1143,10 @@ final class DiffTableView: NSScrollView, NSTableViewDataSource, NSTableViewDeleg
             view.onToggle = { [weak self] in self?.onToggleFile(key) }
             var decoration = DiffFileDecoration()
             if case .file(let value)? = item.decoration { decoration = value }
+            if file.hunks.isEmpty, let counts = fileCounts(key) {
+                decoration.listedAdditions = counts.additions
+                decoration.listedDeletions = counts.deletions
+            }
             view.configure(file: file, path: content.pathOverride ?? file.path, showsStatus: content.showsFileStatus,
                            collapsed: content.collapsedFiles.contains(key), typography: content.typography, palette: palette,
                            decoration: decoration)

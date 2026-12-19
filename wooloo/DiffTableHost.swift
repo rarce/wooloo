@@ -81,6 +81,8 @@ struct DiffTableHost: NSViewRepresentable {
             expandAfter: { [weak coordinator] in coordinator?.expandAfter($0) ?? false },
             canCollapse: { [weak coordinator] in coordinator?.hasReveals(in: $0) ?? false },
             collapse: { [weak coordinator] in coordinator?.collapseReveals(in: $0) ?? false },
+            canCollapseAll: { [weak coordinator] in coordinator?.hasAnyReveals ?? false },
+            collapseAll: { [weak coordinator] in coordinator?.collapseAllReveals() ?? false },
             canFoldAllFiles: { [weak coordinator] in coordinator?.canFoldAllFiles(collapsed: $0) ?? false },
             foldAllFiles: { [weak coordinator] in coordinator?.foldAllFiles(collapsed: $0) ?? false })
         table.onReveal = { [weak coordinator] gap in coordinator?.reveal(gap) }
@@ -232,6 +234,16 @@ struct DiffTableHost: NSViewRepresentable {
 
         func hasReveals(in file: DiffFileKey) -> Bool { expansion.hasReveals(in: file) }
 
+        var hasAnyReveals: Bool { !expansion.revealed.isEmpty }
+
+        /// Folds every reveal of every file.
+        func collapseAllReveals() -> Bool {
+            guard hasAnyReveals else { return false }
+            expansion.collapseAll()
+            refresh()
+            return true
+        }
+
         /// Folds every reveal of the file.
         func collapseReveals(in file: DiffFileKey) -> Bool {
             guard expansion.collapseReveals(in: file) else { return false }
@@ -319,6 +331,9 @@ struct DiffExpansionControl {
     var expandAfter: (DiffHunkID) -> Bool
     var canCollapse: (DiffFileKey) -> Bool
     var collapse: (DiffFileKey) -> Bool
+    /// Any reveal in the diff, and folding them all (Collapse Context with nothing selected).
+    var canCollapseAll: () -> Bool = { false }
+    var collapseAll: () -> Bool = { false }
     /// Folding every file (the Review menu's Expand All Files and Collapse All Files): `true` folds.
     var canFoldAllFiles: (_ collapsed: Bool) -> Bool = { _ in false }
     var foldAllFiles: (_ collapsed: Bool) -> Bool = { _ in false }

@@ -7,6 +7,10 @@ struct DiffFileDecoration: Equatable, Sendable {
     /// The file no longer has changes; it stays, struck out, until the next manual refresh.
     var struckOut = false
     var banner: String?
+    /// The listing's counts of a file the table shows without hunks (its patch not read yet), so its header does not
+    /// say "+0 −0" for a file with changes.
+    var listedAdditions: Int?
+    var listedDeletions: Int?
 }
 
 enum DiffStagedState: Equatable, Sendable {
@@ -38,4 +42,15 @@ enum DiffRowDecoration: Equatable, Sendable {
     case line(DiffLineDecoration)
     /// A split row: its old side's line and its new side's.
     case pair(old: DiffLineDecoration?, new: DiffLineDecoration?)
+}
+
+extension DiffFileDecoration {
+    /// The counts a file header shows: its hunks', or the listing's while its patch is not read. A file with no lines
+    /// to count shows none (the caller leaves "+0 −0" out).
+    static func shownCounts(file: DiffFile, decoration: DiffFileDecoration) -> (additions: Int, deletions: Int) {
+        if file.hunks.isEmpty, let additions = decoration.listedAdditions, let deletions = decoration.listedDeletions {
+            return (additions, deletions)
+        }
+        return (file.additions, file.deletions)
+    }
 }
