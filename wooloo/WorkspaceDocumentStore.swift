@@ -31,6 +31,7 @@ final class WorkspaceDocumentStore: ObservableObject {
             if !switchingSpace && !applyingRestoration {
                 let key = WorkspaceSessionPersistence.key(for: space)
                 activeBySpace[key] = activeID.flatMap { document($0)?.backupID }
+                if activeID == WorkspaceSearchModel.tabID { searchActiveSpaces.insert(key) } else { searchActiveSpaces.remove(key) }
                 selectionChanged.insert(key)
                 schedulePersistence()
             }
@@ -170,6 +171,9 @@ final class WorkspaceDocumentStore: ObservableObject {
     private var legacyImports: Set<String> = []
     private var failedRestorations: Set<String> = []
     private var activeBySpace: [String: UUID] = [:]
+    /// The Spaces whose active tab is Search, which is no document and has no backup ID. Search is
+    /// not saved with the session: relaunching shows the terminal.
+    private var searchActiveSpaces: Set<String> = []
     private var selectionChanged: Set<String> = []
     private var closedBeforeRestoration: Set<String> = []
     private var discardedBySpace: [String: Set<UUID>] = [:]
@@ -414,7 +418,13 @@ final class WorkspaceDocumentStore: ObservableObject {
             activeBySpace[key] = document(activeID)?.backupID
         } else {
             activeID = activeBySpace[key].flatMap { id in visibleDocuments.first { $0.backupID == id }?.id }
+                ?? (searchActiveSpaces.contains(key) ? WorkspaceSearchModel.tabID : nil)
         }
+    }
+
+    /// The Search tab was closed: no Space returns to it.
+    func forgetSearchTab() {
+        searchActiveSpaces.removeAll()
     }
 
     enum TransitionIntent { case showTerminal, restoreDocument }

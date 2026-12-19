@@ -533,6 +533,9 @@ final class HerdrStore: ObservableObject {
             let changed = selectedTabValue != newValue
             if !repairingSelection, changed { selectionRevision &+= 1 }
             selectedTabValue = newValue
+            if let newValue, let tab = snapshot?.tabs.first(where: { $0.tabID == newValue }) {
+                lastTabBySpace[tab.workspaceID] = newValue
+            }
             // Herdr's server shows its own active tab, but a herdr-core presentation shows only
             // the tab it is told, whoever chooses it: the user, a repaired selection or a move.
             if changed, let newValue { surfaceStream?.reconcileSelection(tabID: newValue, paneID: preferredPane(in: newValue)) }
@@ -598,6 +601,9 @@ final class HerdrStore: ObservableObject {
         unpublishedSelection = nil
         objectWillChange.send()
     }
+    /// The tab last shown in each Space, so returning to a Space shows the tab it was left on.
+    /// Neither herdr-core (which reports its first tab as active) nor a late snapshot says so.
+    private var lastTabBySpace: [String: String] = [:]
     /// The pane last used in each tab, so returning to a tab types into the same pane.
     private var lastPaneByTab: [String: String] = [:]
     /// The tab the live surface is switching to. Until its first surface arrives, the window
@@ -769,6 +775,7 @@ final class HerdrStore: ObservableObject {
                 guard let self, self.backendKind == .core, self.eventTask != nil else { return }
                 self.cachedSnapshot = nil
                 self.lastPaneByTab = [:]
+                self.lastTabBySpace = [:]
                 self.stop()
                 self.start()
             }
@@ -886,6 +893,7 @@ final class HerdrStore: ObservableObject {
         cachedSnapshot = nil
         paneText = [:]
         lastPaneByTab = [:]
+        lastTabBySpace = [:]
         openingWorktrees = []
         workspaceGitStatuses = [:]
         setSurface(nil)
@@ -1270,9 +1278,7 @@ final class HerdrStore: ObservableObject {
         let stalePaneID = selectedPaneID
         holdsSelectionPublish = true
         selectedWorkspaceID = workspaceID
-        let tabs = snapshot?.tabs.filter { $0.workspaceID == workspaceID } ?? []
-        let activeTabID = snapshot?.workspaces.first { $0.workspaceID == workspaceID }?.activeTabID
-        selectedTabID = tabID ?? tabs.first { $0.tabID == activeTabID }?.tabID ?? tabs.first?.tabID
+        selectedTabID = tabID ?? tabToShow(inSpace: workspaceID)
         selectedPaneID = paneID ?? preferredPane(in: selectedTabID)
         holdsSelectionPublish = false
         if beginSurfaceSwitch() { deferSelectionPublish(stalePaneID: stalePaneID) }
@@ -1285,6 +1291,15 @@ final class HerdrStore: ObservableObject {
             surfaceStream?.focus(workspaceID: workspaceID)
         }
         if let selectedPaneID { sendPaneFocus(selectedPaneID) }
+    }
+
+    /// The tab a Space shows when none is asked for: the one it was left on, then the one Herdr
+    /// reports as active, then the first. A tab that was closed or moved to another Space is skipped.
+    private func tabToShow(inSpace workspaceID: String) -> String? {
+        let tabs = snapshot?.tabs.filter { $0.workspaceID == workspaceID } ?? []
+        let active = snapshot?.workspaces.first { $0.workspaceID == workspaceID }?.activeTabID
+        return [lastTabBySpace[workspaceID], active].lazy.compactMap { $0 }
+            .first { id in tabs.contains { $0.tabID == id } } ?? tabs.first?.tabID
     }
 
     func clearActionError() { actionError = nil }
@@ -2145,8 +2160,7 @@ final class HerdrStore: ObservableObject {
             selectedWorkspaceID = snapshot.focusedWorkspaceID ?? snapshot.workspaces.first?.workspaceID
         }
         if !snapshot.tabs.contains(where: { $0.tabID == selectedTabID && $0.workspaceID == selectedWorkspaceID }) {
-            selectedTabID = snapshot.workspaces.first { $0.workspaceID == selectedWorkspaceID }?.activeTabID
-                ?? snapshot.tabs.first { $0.workspaceID == selectedWorkspaceID }?.tabID
+            selectedTabID = selectedWorkspaceID.flatMap { tabToShow(inSpace: $0) }
         }
         if !snapshot.panes.contains(where: { $0.paneID == selectedPaneID && $0.tabID == selectedTabID }) {
             selectedPaneID = preferredPane(in: selectedTabID)

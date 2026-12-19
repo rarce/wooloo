@@ -576,6 +576,7 @@ struct ContentCommands {
 
     func closeSearch() {
         window.showsSearchTab = false
+        documents.forgetSearchTab()
         closePanel(.search)
         if documents.activeID == WorkspaceSearchModel.tabID { documents.activeID = nil }
     }

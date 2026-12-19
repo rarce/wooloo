@@ -575,6 +575,49 @@ final class WorkspaceDocumentStoreTests: XCTestCase {
         XCTAssertEqual(store.visibleDocuments.map(\.path), ["c.txt", "a.txt"])
     }
 
+    /// Coming back to a Space shows the tab it was left on: a document, or the terminal.
+    func testASpaceReturnsToItsActiveDocument() async throws {
+        store.showSpace("one")
+        _ = await open("a.txt")
+        _ = await open("b.txt")
+        let second = try XCTUnwrap(store.activeID)
+        store.activeID = try XCTUnwrap(store.visibleDocuments.first { $0.path == "a.txt" }?.id)
+        let first = try XCTUnwrap(store.activeID)
+        XCTAssertNotEqual(first, second)
+
+        store.showSpace("two")
+        XCTAssertNil(store.activeID)
+        store.showSpace("one")
+        XCTAssertEqual(store.activeID, first, "Not the last opened, and not the terminal")
+
+        store.activeID = nil
+        store.showSpace("two")
+        store.showSpace("one")
+        XCTAssertNil(store.activeID, "A Space left on its terminal comes back to it")
+    }
+
+    /// Search belongs to no Space and has no backup ID, so each Space remembers it apart,
+    /// until it is closed.
+    func testASpaceReturnsToTheSearchTabItWasLeftOn() {
+        store.showSpace("one")
+        store.activeID = WorkspaceSearchModel.tabID
+        store.showSpace("two")
+        XCTAssertNil(store.activeID, "Another Space does not start on Search")
+        store.showSpace("one")
+        XCTAssertEqual(store.activeID, WorkspaceSearchModel.tabID)
+
+        store.activeID = nil
+        store.showSpace("two")
+        store.showSpace("one")
+        XCTAssertNil(store.activeID, "Leaving Search for the terminal is remembered too")
+
+        store.activeID = WorkspaceSearchModel.tabID
+        store.showSpace("two")
+        store.forgetSearchTab()
+        store.showSpace("one")
+        XCTAssertNil(store.activeID, "A closed Search tab is not brought back")
+    }
+
     func testDirtyDocumentsSurviveSwitchingHostsWithTheSameSpaceID() async throws {
         // The process-wide registry identifies documents by their session and Space.
         let session = UUID().uuidString
