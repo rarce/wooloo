@@ -78,7 +78,7 @@ final class ReviewSession: ObservableObject {
         didSet { if actionMessage != nil { resultMessage = nil } }
     }
     /// What the last stage, unstage, discard, undo or redo did, with Undo, for a few seconds (#416).
-    @Published private(set) var resultMessage: ReviewResultMessage? { didSet { resultIsDue = false } }
+    @Published var resultMessage: ReviewResultMessage? { didSet { resultIsDue = false } }
     /// How long a result stays in the strip.
     var resultLifetime: Duration = .seconds(6)
     var resultCounter = 0
