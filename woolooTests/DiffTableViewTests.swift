@@ -83,6 +83,17 @@ final class DiffTableViewTests: XCTestCase {
         XCTAssertEqual(Double(table.table.frame.height), table.heightList.reduce(0, +), accuracy: 1)
     }
 
+    /// #397: with more rows than the synchronous range, narrowing finishes in the background pass. NSTableView
+    /// moves its rows but keeps its old frame height, which left the end of a large diff out of scroll reach.
+    func testNarrowingALargeDiffKeepsTheTableAsTallAsItsRows() throws {
+        let table = try makeTable(content(patch(varied(3000))), width: 1200, height: 800)
+        resize(table, to: 900)
+        table.waitForPass(timeout: 30)
+        let sum = table.heightList.reduce(0, +)
+        XCTAssertEqual(Double(table.table.rect(ofRow: table.rowCount - 1).maxY), sum, accuracy: 1)
+        XCTAssertEqual(Double(table.table.frame.height), sum, accuracy: 1)
+    }
+
     func testNarrowingTheTableRaisesTheHeights() throws {
         let table = try makeTable(content(patch(varied(60))), width: 900)
         let wide = table.heightList.reduce(0, +)
