@@ -292,10 +292,17 @@ struct DiffTableHost: NSViewRepresentable {
                     current.withSides(file: index, old: sides.old, new: sides.new, syntaxOverride: override, associations: associations)
                 }.value
                 guard generation == self.generation else { return }
-                // A file whose sides never matched its patch stays as it was, as before.
-                if self.diff.files.indices.contains(index), self.diff.files[index].key == key, merged.files.indices.contains(index) {
-                    self.diff.files[index] = merged.files[index]
+                switch DiffRefresh.sides(of: key, at: index, merged: merged, readFrom: current, now: self.diff) {
+                case .apply(let file):
+                    self.diff.files[index] = file
                     diffRevision += 1
+                case .stale:
+                    // A lazy load or a refresh replaced the file while its sides were merged: `accept` forgot its
+                    // section, so it is asked for again with the new file, and the old merge must not overwrite it.
+                    requestSides()
+                    return
+                case .keep:
+                    break
                 }
                 sections.finish(key)
                 host.onSidesLoaded(sides.detected)

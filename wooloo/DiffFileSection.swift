@@ -46,4 +46,26 @@ enum DiffRefresh {
         kept.retain(unchanged)
         return (merged, expansion.pruned(from: current, to: merged), kept)
     }
+
+    enum SidesOutcome {
+        /// The file with its sides, to put at its index.
+        case apply(DiffFile)
+        /// The file changed while its sides were merged: the merge is of the old file and is dropped.
+        case stale
+        /// The file is not where it was, or its sides never matched its patch: it stays as it is.
+        case keep
+    }
+
+    /// What a finished side load does to `now`, the diff shown when it finished. `merged` is `readFrom`, the diff
+    /// shown when the merge started, with the sides of file `index`. A lazy load or a refresh that replaced the
+    /// file meanwhile (a placeholder that got its patch, say) makes the merge stale: applying it would put the old
+    /// file back.
+    static func sides(of key: DiffFileKey, at index: Int, merged: ParsedDiff, readFrom: ParsedDiff, now: ParsedDiff) -> SidesOutcome {
+        guard now.files.indices.contains(index), now.files[index].key == key, readFrom.files.indices.contains(index)
+        else { return .keep }
+        let before = readFrom.files[index], current = now.files[index]
+        guard before.key == key, before.headerRaw == current.headerRaw, before.hunks.map(\.raw) == current.hunks.map(\.raw) else { return .stale }
+        guard merged.files.indices.contains(index), merged.files[index].key == key else { return .keep }
+        return .apply(merged.files[index])
+    }
 }

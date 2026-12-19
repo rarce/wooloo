@@ -454,7 +454,8 @@ final class ReviewSession: ObservableObject {
     // MARK: Patches
 
     func visibleFilesChanged(_ keys: Set<DiffFileKey>) {
-        updateVisible(Set(keys.compactMap { key in (key.new ?? key.old).map { String(decoding: $0, as: UTF8.self) } }))
+        // The file's own path: a deleted file's key names /dev/null on its new side (#397).
+        updateVisible(Set(keys.compactMap(path(of:))))
     }
 
     func updateVisible(_ paths: Set<String>) {
