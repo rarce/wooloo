@@ -460,6 +460,19 @@ enum DiffGlyphs {
 // MARK: - Header rows
 
 /// A file's header: the disclosure triangle, its path and status, and the counts.
+extension NSView {
+    /// The part of the view inside its scroll view's visible width. An unwrapped diff can be wider than the
+    /// viewport; the headers keep their text, counts and buttons in this band so they stay on screen.
+    var visibleBand: CGRect {
+        guard let clip = enclosingScrollView?.contentView else { return bounds }
+        let visible = convert(clip.bounds, from: clip)
+        let minX = max(bounds.minX, visible.minX)
+        let maxX = min(bounds.maxX, visible.maxX)
+        guard maxX > minX else { return bounds }
+        return CGRect(x: minX, y: bounds.minY, width: maxX - minX, height: bounds.height)
+    }
+}
+
 final class DiffFileHeaderView: NSView {
     private var file: DiffFile?
     private var path = ""
@@ -514,9 +527,10 @@ final class DiffFileHeaderView: NSView {
 
     override func layout() {
         super.layout()
-        disclosure.frame = CGRect(x: 4, y: (bounds.height - 18) / 2, width: 18, height: 18)
+        let band = visibleBand
+        disclosure.frame = CGRect(x: band.minX + 4, y: (bounds.height - 18) / 2, width: 18, height: 18)
         let width = actionBar.isHidden ? 0 : actionBar.contentWidth
-        actionBar.frame = CGRect(x: bounds.width - 10 - width, y: 0, width: width, height: bounds.height)
+        actionBar.frame = CGRect(x: band.maxX - 10 - width, y: 0, width: width, height: bounds.height)
     }
 
     @objc private func toggle() { onToggle() }
@@ -529,7 +543,8 @@ final class DiffFileHeaderView: NSView {
         let semibold = NSFont.systemFont(ofSize: typography.body, weight: .semibold)
         func size(_ text: String, _ font: NSFont) -> CGSize { (text as NSString).size(withAttributes: [.font: font]) }
         let y = (bounds.height - size("Ag", body).height) / 2
-        var right = bounds.width - 10 - (actionBar.isHidden ? 0 : actionBar.contentWidth + 8)
+        let band = visibleBand
+        var right = band.maxX - 10 - (actionBar.isHidden ? 0 : actionBar.contentWidth + 8)
         if decoration.viewed {
             let mark = "✓"
             let width = size(mark, semibold).width
@@ -543,11 +558,11 @@ final class DiffFileHeaderView: NSView {
         }
         // A hunkless file shows its last extended-header line, but not the `index <hash>..<hash>` one.
         if let note = decoration.banner ?? file.note ?? (file.hunks.isEmpty ? file.notes.last(where: { !$0.hasPrefix("index ") }) : nil) {
-            let width = min(size(note, body).width, max(0, bounds.width / 3))
+            let width = min(size(note, body).width, max(0, band.width / 3))
             draw(note, in: CGRect(x: right - width, y: y, width: width, height: bounds.height - y), font: body, color: .secondaryLabelColor)
             right -= width + 8
         }
-        var left: CGFloat = 26
+        var left = band.minX + 26
         let pathWidth = min(size(path, semibold).width, max(40, right - left - 40))
         draw(path, in: CGRect(x: left, y: y, width: pathWidth, height: bounds.height - y), font: semibold,
              color: decoration.struckOut ? palette.muted : palette.text, truncation: .byTruncatingMiddle, struck: decoration.struckOut)
@@ -595,8 +610,9 @@ final class DiffHunkHeaderView: NSView {
 
     override func layout() {
         super.layout()
+        let band = visibleBand
         let width = actionBar.isHidden ? 0 : actionBar.contentWidth
-        actionBar.frame = CGRect(x: bounds.width - 10 - width, y: 0, width: width, height: bounds.height)
+        actionBar.frame = CGRect(x: band.maxX - 10 - width, y: 0, width: width, height: bounds.height)
     }
 
     /// `raw` is git's header line, the tooltip's first line (the title is the readable one).
@@ -619,7 +635,8 @@ final class DiffHunkHeaderView: NSView {
         let style = NSMutableParagraphStyle()
         style.lineBreakMode = .byTruncatingTail
         let reserved = actionBar.isHidden ? 0 : actionBar.contentWidth + 8
-        (title as NSString).draw(with: CGRect(x: 10, y: 3, width: max(0, bounds.width - 20 - reserved), height: max(0, bounds.height - 3)),
+        let band = visibleBand
+        (title as NSString).draw(with: CGRect(x: band.minX + 10, y: 3, width: max(0, band.width - 20 - reserved), height: max(0, bounds.height - 3)),
                                  options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine],
                                  attributes: [.font: font, .foregroundColor: palette.hunk, .paragraphStyle: style])
     }
