@@ -52,6 +52,28 @@ final class DiffTableViewTests: XCTestCase {
         (0..<count).map { String(repeating: "word\($0 % 7) ", count: 1 + ($0 * 5) % 40) }
     }
 
+    /// #397: in an unwrapped diff wider than the viewport, the headers keep their counts and buttons in the
+    /// visible width, and follow a horizontal scroll.
+    func testHeadersStayInTheVisibleWidthOfAWideDiff() throws {
+        for mode in DiffDisplayMode.allCases {
+            let table = try makeTable(content(patch([String(repeating: "wide ", count: 120)]), mode: mode, wraps: false))
+            let viewport = table.contentView.bounds.width
+            let file = try XCTUnwrap(table.table.view(atColumn: 0, row: 0, makeIfNecessary: false) as? DiffFileHeaderView)
+            let hunk = try XCTUnwrap(table.table.view(atColumn: 0, row: 1, makeIfNecessary: false) as? DiffHunkHeaderView)
+            XCTAssertGreaterThan(file.bounds.width, viewport + 100, "\(mode): the row is wider than the viewport")
+            for header in [file, hunk] as [NSView] {
+                XCTAssertEqual(header.visibleBand.minX, 0, accuracy: 0.5)
+                XCTAssertEqual(header.visibleBand.width, viewport, accuracy: 0.5, "\(mode): counts and buttons end at the visible edge")
+            }
+            table.contentView.scroll(to: NSPoint(x: 200, y: 0))
+            table.reflectScrolledClipView(table.contentView)
+            for header in [file, hunk] as [NSView] {
+                XCTAssertTrue(header.needsLayout || header.needsDisplay, "\(mode): a horizontal scroll redraws the headers")
+                XCTAssertEqual(header.visibleBand.minX, 200, accuracy: 0.5, "\(mode): the band follows the scroll")
+            }
+        }
+    }
+
     // MARK: Heights
 
     func testWrappedRowsAreTallerAndTheDocumentIsTheSumOfTheHeights() throws {
