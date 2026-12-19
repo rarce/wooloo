@@ -10,13 +10,16 @@ Wooloo SHALL offer Review Changes where changes are listed: a "Review" button in
 - **THEN** the buttons are disabled and say "Not a Git repository" or "No changes to review".
 #### Scenario: The key works from a terminal
 - **WHEN** a terminal pane has the keyboard and the person presses ⇧⌘R
-- **THEN** the review of the focused pane's worktree opens, and the terminal receives no key.
+- **THEN** the review of the focused pane's worktree opens, and the terminal receives no key (unless the person bound ⇧⌘R in Herdr's config, which the terminal then takes as it takes any bound key).
 #### Scenario: A file is opened from Changes
 - **WHEN** the person double-clicks a file of the Changes list, or presses ⏎ on it
-- **THEN** the review of the worktree opens with that file's header at the top, and the preview diff tab is not opened.
+- **THEN** the review of the worktree opens with that file at the top (a deleted file: its first hunk, one row below its header), and the preview diff tab is not opened.
 #### Scenario: A staged-only file
 - **WHEN** the person opens from Changes a file whose changes are all staged, in a review on the Unstaged scope
 - **THEN** the review shows the Staged scope and reveals that file.
+#### Scenario: A reveal does not wait for a file that is not there
+- **WHEN** the review is opened from Changes for a file that the scope it opens in does not list, and the listing has been read
+- **THEN** the reveal is dropped and the status line says "a.txt has no changes in Staged"; if the file appears later the review does not move, and a scope change by the person also cancels a pending reveal.
 #### Scenario: A single click is unchanged
 - **WHEN** the person clicks a file of the Changes list once
 - **THEN** its diff opens in the preview tab, as before.
