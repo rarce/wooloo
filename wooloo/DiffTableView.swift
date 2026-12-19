@@ -251,6 +251,8 @@ final class DiffTableView: NSScrollView, NSTableViewDataSource, NSTableViewDeleg
     private var widestCells = 0
     /// How far an unwrapped Split scrolls sideways; 0 in every other layout (design 1).
     private(set) var splitRange = 0.0
+    /// The clip view's width when the headers were last told about the visible band.
+    private var lastClipWidth: CGFloat = 0
     /// The table's own width, which decides the effective display mode (design 2). It is the scroll view's frame:
     /// no scroller and no content changes it. The owner may answer by changing the rows, so it is called after the
     /// layout pass that measured it, never inside it.
@@ -622,11 +624,22 @@ final class DiffTableView: NSScrollView, NSTableViewDataSource, NSTableViewDeleg
         let origin = contentView.bounds.origin
         defer { lastClipOrigin = origin }
         if !isChangingHeights, origin != lastClipOrigin { userDidScroll() }
-        if origin.x != lastClipOrigin.x, content?.mode == .split, content?.wraps == false {
-            // The halves follow the visible rect: every visible row draws its whole self again.
+        if origin.x != lastClipOrigin.x || contentView.bounds.width != lastClipWidth {
+            lastClipWidth = contentView.bounds.width
+            let split = content?.mode == .split && content?.wraps == false
             table.enumerateAvailableRowViews { rowView, _ in
-                for case let line as DiffLineView in rowView.subviews { line.needsDisplay = true }
-                rowView.needsDisplay = true
+                for subview in rowView.subviews {
+                    switch subview {
+                    // The halves follow the visible rect: every visible row draws its whole self again.
+                    case let line as DiffLineView where split: line.needsDisplay = true
+                    // Headers keep their text and buttons in the visible width.
+                    case is DiffFileHeaderView, is DiffHunkHeaderView:
+                        subview.needsLayout = true
+                        subview.needsDisplay = true
+                    default: break
+                    }
+                }
+                if split { rowView.needsDisplay = true }
             }
         }
         reportVisibleFiles()
