@@ -68,6 +68,35 @@ final class HerdrStoreCoreTests: XCTestCase {
         XCTAssertEqual(core.callsTo("doc.set").filter { $0.params["name"] as? String == HerdrAppStructure.documentName }.count, 1)
     }
 
+    /// herdr-core reports the first tab of every Space as active and keeps one global focus, so
+    /// the store remembers where each Space was left.
+    func testACoreSpaceComesBackOnTheTabItWasLeftOn() async throws {
+        func tab(_ id: String, _ terminal: String) -> [String: Any] {
+            let block: [String: Any] = ["id": "p-\(id)", "type": "block", "content": ["terminal": terminal]]
+            return ["id": id, "root": ["id": id, "type": "row", "children": [block]]]
+        }
+        core.terminals = ["t1", "t2", "t3", "t4"].map { CoreTerminal(address: $0, cwd: "/src/app") }
+        let app: [String: Any] = ["spaces": [
+            ["id": "s1", "name": "one", "tabs": [tab("a1", "t1"), tab("a2", "t2")]],
+            ["id": "s2", "name": "two", "tabs": [tab("b1", "t3"), tab("b2", "t4")]]
+        ]]
+        core.documents[HerdrAppStructure.documentName] = (app, 1)
+        store.connect(toCore: "wooloo-ui-test")
+        await waitUntil("connected") { store.selectedWorkspace?.id == "s1" }
+        XCTAssertEqual(store.session?.spaces.map(\.activeTabID), ["a1", "b1"], "The core reports each Space's first tab")
+
+        store.select(tabID: "a2")
+        store.select(workspaceID: "s2")
+        XCTAssertEqual(store.selectedTabID, "b1")
+        store.select(tabID: "b2")
+        store.select(workspaceID: "s1")
+        XCTAssertEqual(store.selectedTabID, "a2")
+        store.select(workspaceID: "s2")
+        XCTAssertEqual(store.selectedTabID, "b2")
+        store.select(workspaceID: "s1", tabID: "a1")
+        XCTAssertEqual(store.selectedTabID, "a1", "A tab asked for wins")
+    }
+
     func testConfirmingAnUnchangedAgentNameWritesNothing() async {
         store.connect(toCore: "wooloo-ui-test")
         await waitUntil("connected") { store.isConnected }
