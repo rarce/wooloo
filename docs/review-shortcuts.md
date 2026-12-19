@@ -37,3 +37,23 @@ fails when they drift apart.
 Stage, unstage and discard act on the selected lines; with nothing selected they say "Select lines or go to a
 change first". A selection of all the changed lines of a hunk is the hunk's action. VoiceOver is told what an
 action did ("Discarded hunk 2 of 5 in a.txt; ⌘Z to undo"), and what an undo or redo did.
+
+## VoiceOver in the diff (issue #396)
+
+- **Rotors.** The diff table has three: **Files**, **Changes** (every hunk with an added or removed line) and
+  **Changed Lines**. Each item is read with its file ("a.txt, hunk 2 of 5, old lines 9 to 11, new lines 9 to 11, 1 added,
+  1 removed"), and a rotor's search field narrows them by that text. A rotor that reaches a collapsed file or one
+  whose changes are not read yet stops on it once ("src/b.txt, collapsed, 3 added, 1 removed" / "…, changes not loaded
+  yet, …") and goes on past it; landing on the second one reads its patch. A binary, too large or submodule file has no
+  such stop.
+- **Landing selects.** A rotor move selects what it lands on (a hunk's changed lines, a changed line, a file's first
+  change), so Stage and Discard act on it. It does not move VoiceOver's cursor a second time.
+- **Row actions.** A hunk header offers Stage, Unstage, Discard and Add Note; a file header offers Stage, Unstage and
+  Discard File, and "Mark as viewed" or "Mark as not viewed" in the review (a note refuses a whole file). They are in
+  the actions menu (VO-⌘-Space), only the ones the diff allows at that moment, and they announce and undo like a click.
+  Discard on a hunk applies at once and can be undone; on a file it asks first.
+- **The cursor follows you.** When VoiceOver is running, your own next or previous change or file, and Mark Viewed and
+  Next File, move the VoiceOver cursor to the hunk header. A refresh, the review's own move after a stage, and a move
+  VoiceOver made itself never do.
+- **File list.** Each row is one element ("a.txt in src, modified, 3 added, 1 removed, not viewed") with the viewed
+  toggle as an action; VO-Space still selects the file and scrolls to it.

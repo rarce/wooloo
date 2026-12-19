@@ -680,6 +680,8 @@ final class DiffTableRowView: NSTableRowView {
     var rowIdentity: DiffRowID?
     /// What pressing the row does for assistive technology: a file's header collapses or expands it.
     var onPress: (() -> Void)?
+    /// The row's custom actions for assistive technology, asked when VoiceOver asks (a header's Stage, Unstage, Discard...).
+    var customActions: () -> [NSAccessibilityCustomAction] = { [] }
 
     override var isFlipped: Bool { true }
     override var isOpaque: Bool { false }
@@ -690,6 +692,10 @@ final class DiffTableRowView: NSTableRowView {
     override func accessibilityRole() -> NSAccessibility.Role? { .row }
     override func accessibilityLabel() -> String? { rowLabel }
     override func isAccessibilitySelected() -> Bool { isLineSelected }
+    override func accessibilityCustomActions() -> [NSAccessibilityCustomAction]? {
+        let actions = customActions()
+        return actions.isEmpty ? nil : actions
+    }
     override func accessibilityPerformPress() -> Bool {
         guard let onPress else { return false }
         onPress()

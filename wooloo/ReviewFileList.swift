@@ -55,6 +55,18 @@ struct ReviewFileList: View {
         .font(.system(size: typography.body))
         .opacity(struck ? 0.55 : 1)
         .help(file.path)
+        // One element per file (issue #396): its path, state, counts and mark in one sentence, and the viewed toggle as a named
+        // action. The row's own action still selects the file and scrolls to it.
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(ReviewFileRowLabel.label(path: file.path, originalPath: file.originalPath, indexStatus: file.indexStatus,
+                                                     worktreeStatus: file.worktreeStatus, isUntracked: file.isUntracked,
+                                                     additions: file.counts?.additions, deletions: file.counts?.deletions,
+                                                     viewed: viewed, struckOut: struck))
+        .accessibilityActions {
+            if file.viewedKey(root: session.root) != nil {
+                Button(ReviewFileRowLabel.viewedActionName(viewed: viewed)) { session.toggleViewed(file.path) }
+            }
+        }
     }
 
     /// One letter for the file's state in the scope shown.

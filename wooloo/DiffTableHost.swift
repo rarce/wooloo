@@ -51,6 +51,12 @@ struct DiffTableHost: NSViewRepresentable {
     /// What acts on the diff, and where its actions go: the review's stage, unstage and discard.
     var actions: any DiffActions = NoDiffActions()
     var onAction: (DiffAction, DiffTarget) -> Void = { _, _ in }
+    /// Only the review has viewed marks: with this the file header offers a viewed action to VoiceOver (issue #396).
+    var onToggleViewed: ((DiffFileKey) -> Void)? = nil
+    /// What the rotors need of a review whose patches are read lazily (design 1 of #396).
+    var fileCounts: (DiffFileKey) -> (additions: Int, deletions: Int)? = { _ in nil }
+    var isNotLoaded: (DiffFileKey) -> Bool = { _ in false }
+    var onNeedsPatch: (DiffFileKey) -> Void = { _ in }
     var reviewUndoManager: UndoManager?
     /// The review is the focused document: only then does its window answer undo with `reviewUndoManager`.
     var undoIsFocused = false
@@ -93,6 +99,10 @@ struct DiffTableHost: NSViewRepresentable {
         table.effects = effects
         table.actions = actions
         table.onAction = onAction
+        table.onToggleViewed = onToggleViewed
+        table.fileCounts = fileCounts
+        table.isNotLoaded = isNotLoaded
+        table.onNeedsPatch = onNeedsPatch
         table.reviewUndoManager = reviewUndoManager
         table.undoIsFocused = undoIsFocused
         if coordinator.identity != identity {

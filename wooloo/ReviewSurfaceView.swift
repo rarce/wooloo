@@ -105,6 +105,8 @@ final class ReviewSession: ObservableObject {
     var clock: () -> ContinuousClock.Instant = { .now }
     /// What the last action did, for VoiceOver.
     var pendingAnnouncement: String?
+    /// Where announcements go; nil posts them to VoiceOver. A test replaces it to hear what a session says.
+    var announcer: ((String) -> Void)?
     var openFileAtLine: (String, Int) -> Void = { _, _ in }
     private var patches: [String: String] = [:]
     private var stagedPatches: [String: String] = [:]
@@ -550,6 +552,32 @@ final class ReviewSession: ObservableObject {
         refreshDecorations()
     }
 
+    // MARK: What the table's rotors ask of the review (#396)
+
+    private func path(of key: DiffFileKey) -> String? { diff.files.first { $0.key == key }?.path }
+
+    func toggleViewed(forFile key: DiffFileKey) {
+        if let path = path(of: key) { toggleViewed(path) }
+    }
+
+    /// The listing's counts, which a file whose patch is not read still has (nil before the numstat, or when unknown).
+    func counts(forFile key: DiffFileKey) -> (additions: Int, deletions: Int)? {
+        path(of: key).flatMap { state.entry($0)?.counts }.map { ($0.additions, $0.deletions) }
+    }
+
+    /// A text file with changes whose patch is not read yet; a binary, too large, submodule or struck-out one is not.
+    func isNotLoaded(file key: DiffFileKey) -> Bool {
+        guard let path = path(of: key), let entry = state.entry(path), entry.kind.hasHunks, !state.struckOut.contains(path) else { return false }
+        switch state.load(path) {
+        case .notLoaded, .loading: return true
+        case .loaded, .failed: return false
+        }
+    }
+
+    func needsPatch(file key: DiffFileKey) {
+        if let path = path(of: key) { updateVisible(visiblePaths.union([path])) }
+    }
+
     func toggleViewed(_ path: String) {
         guard let key = state.entry(path)?.viewedKey(root: root) else { return }
         _ = viewed.toggle(key)
@@ -787,6 +815,10 @@ struct ReviewSurfaceView: View {
                           onCollapsedFiles: { session.setCollapsed($0) },
                           onEffectiveMode: { effectiveMode = $0 },
                           actions: session.actions, onAction: { session.perform($0, on: $1) },
+                          onToggleViewed: { session.toggleViewed(forFile: $0) },
+                          fileCounts: { session.counts(forFile: $0) },
+                          isNotLoaded: { session.isNotLoaded(file: $0) },
+                          onNeedsPatch: { session.needsPatch(file: $0) },
                           reviewUndoManager: session.undoManager, undoIsFocused: isFocused)
         }
     }

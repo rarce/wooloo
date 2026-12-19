@@ -29,7 +29,7 @@ final class DiffRowLabelsTests: XCTestCase {
     func testFileHunkAndLinesInUnifiedMode() {
         XCTAssertEqual(labels(), [
             "File src/a.swift, expanded, modified, 2 added, 1 removed",
-            "Hunk, old lines 5 to 7, new lines 5 to 8",
+            "Hunk 1 of 1, old lines 5 to 7, new lines 5 to 8, 2 added, 1 removed",
             "Line 5: keep",
             "Line 6 removed: old",
             "Line 6 added: new",
@@ -63,9 +63,14 @@ final class DiffRowLabelsTests: XCTestCase {
 
     func testHunkRangesOfEmptySides() {
         let text = "diff --git a/a b/a\n--- a/a\n+++ b/a\n@@ -0,0 +1,2 @@\n+a\n+b\n"
-        XCTAssertEqual(labels(text: text)[1], "Hunk, no old lines, new lines 1 to 2")
+        XCTAssertEqual(labels(text: text)[1], "Hunk 1 of 1, no old lines, new lines 1 to 2, 2 added, 0 removed")
         let one = "diff --git a/a b/a\n--- a/a\n+++ b/a\n@@ -4 +4 @@\n-a\n+b\n"
-        XCTAssertEqual(labels(text: one)[1], "Hunk, old line 4, new line 4")
+        XCTAssertEqual(labels(text: one)[1], "Hunk 1 of 1, old line 4, new line 4, 1 added, 1 removed")
+    }
+
+    func testAContextOnlyHunkReadsWithZeroCounts() {
+        let text = "diff --git a/a b/a\n--- a/a\n+++ b/a\n@@ -1,2 +1,2 @@\n a\n b\n"
+        XCTAssertEqual(labels(text: text)[1], "Hunk 1 of 1, old lines 1 to 2, new lines 1 to 2, 0 added, 0 removed")
     }
 
     func testGapsReadAsAButton() {
