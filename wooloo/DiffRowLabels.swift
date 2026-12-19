@@ -37,9 +37,12 @@ enum DiffRowLabels {
     }
 
     static func hunkLabel(_ item: DiffRowItem, in diff: ParsedDiff) -> String? {
-        guard let id = item.id.hunk,
-              let hunk = diff.files.first(where: { $0.key == item.id.file })?.hunks.first(where: { $0.id == id }) else { return nil }
-        return "Hunk, \(range("old", start: hunk.oldStart, count: hunk.oldCount)), \(range("new", start: hunk.newStart, count: hunk.newCount))"
+        guard let id = item.id.hunk, let file = diff.files.first(where: { $0.key == item.id.file }),
+              let position = file.hunks.firstIndex(where: { $0.id == id }) else { return nil }
+        let hunk = file.hunks[position]
+        let added = hunk.lines.filter { $0.kind == .added }.count, removed = hunk.lines.filter { $0.kind == .removed }.count
+        return "Hunk \(position + 1) of \(file.hunks.count), \(range("old", start: hunk.oldStart, count: hunk.oldCount)), "
+            + "\(range("new", start: hunk.newStart, count: hunk.newCount)), \(added) added, \(removed) removed"
     }
 
     private static func range(_ side: String, start: Int, count: Int) -> String {

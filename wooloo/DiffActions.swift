@@ -2,7 +2,7 @@ import Foundation
 
 /// What a person can do with part of a diff.
 enum DiffAction: String, CaseIterable, Sendable {
-    case stage, unstage, discard, addNote, openAtLine, markViewed
+    case stage, unstage, discard, addNote, openAtLine
 }
 
 /// What an action is aimed at.

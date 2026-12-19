@@ -110,13 +110,14 @@ final class ReviewKeyboardTests: XCTestCase {
     /// The review's own selection of the next change (after "and Go to Next") is not the person moving on.
     func testASelectionTheReviewMakesIsNotAPersonMovingTheSelection() throws {
         let controller = DiffTableController()
-        var kinds: [Bool] = []
-        controller.onSelectionChanged = { kinds.append($0) }
+        var origins: [DiffSelectionOrigin] = []
+        controller.onSelectionChanged = { origins.append($0) }
         let (table, _) = try makeTable(controller)
         let diff = try XCTUnwrap(table.content?.diff)
-        XCTAssertTrue(controller.select(hunk: diff.files[0].hunks[0].id, byPerson: false))
-        XCTAssertTrue(controller.select(hunk: diff.files[0].hunks[1].id, byPerson: true))
-        XCTAssertEqual(kinds, [false, true])
+        XCTAssertTrue(controller.select(hunk: diff.files[0].hunks[0].id, origin: .review))
+        XCTAssertTrue(controller.select(hunk: diff.files[0].hunks[1].id, origin: .person))
+        XCTAssertTrue(controller.select(hunk: diff.files[0].hunks[0].id, origin: .assistive))
+        XCTAssertEqual(origins, [.review, .person, .assistive])
     }
 
     private func arrow(_ code: UInt16, _ flags: NSEvent.ModifierFlags = []) -> NSEvent {
@@ -243,11 +244,70 @@ final class ReviewNextFlowTests: XCTestCase {
         let session = try await session()
         session.tableHasKeyboard = true
         let hunk = try XCTUnwrap(session.diff.files.first { $0.path == "a.txt" }?.hunks.first)
-        XCTAssertTrue(session.controller.select(hunk: hunk.id, byPerson: true))
+        XCTAssertTrue(session.controller.select(hunk: hunk.id, origin: .person))
         session.performKeyed(.stageAndNext)
         await waitUntil("staged") { !session.isActing && ((try? self.staged()) ?? []) == ["a.txt"] }
         await waitUntil("the next change is selected") { session.pendingNext == nil && session.controller.selectedHunk?.file != hunk.id.file }
         XCTAssertEqual(session.controller.selectedHunk?.file, session.diff.files.first { $0.path == "b.txt" }?.key)
+        session.close()
+    }
+
+    // MARK: #396 task 3.5 A VoiceOver action is the button's path
+
+    /// A hunk header's Stage custom action stages through `ReviewSession.perform` and is announced by the same path as a
+    /// click: no second announcement, and the one #394 sets is the one said.
+    func testAHunkHeadersStageCustomActionStagesThroughPerformAndAnnouncesOnce() async throws {
+        let session = try await session()
+        var said: [String] = []
+        session.announcer = { said.append($0) }
+        let table = try XCTUnwrap(tables.last)
+        // What `ReviewSurfaceView` hands the host: the session's actions and its `perform`.
+        table.actions = session.actions
+        table.onAction = { session.perform($0, on: $1) }
+        let hunk = try XCTUnwrap(session.diff.files.first { $0.path == "a.txt" }?.hunks.first)
+        let row = try XCTUnwrap(table.items.indices.first { table.items[$0].id.kind == .hunkHeader && table.items[$0].id.hunk == hunk.id })
+        table.layoutSubtreeIfNeeded()
+        let header = try XCTUnwrap(table.table.rowView(atRow: row, makeIfNecessary: true) as? DiffTableRowView)
+        let stage = try XCTUnwrap(header.accessibilityCustomActions()?.first { $0.name == "Stage Hunk" })
+        XCTAssertTrue(stage.handler?() ?? false)
+        XCTAssertEqual(session.pendingAnnouncement, "Staged hunk 1 of 1 in a.txt; ⌘Z to undo", "perform set #394's announcement")
+        await waitUntil("staged") { !session.isActing && ((try? self.staged()) ?? []) == ["a.txt"] }
+        XCTAssertEqual(said, ["Staged hunk 1 of 1 in a.txt; ⌘Z to undo"], "said once, by the review's own path")
+        XCTAssertEqual(session.undoManager.undoMenuItemTitle, "Undo Stage Hunk")
+        session.close()
+    }
+
+    /// M1 again: VoiceOver on a stand-in is on a file the table holds no lines of, so the hunk selected before must not stay the
+    /// target of ⌘Y and ⌘⌫.
+    func testLandingOnAStandInClearsTheSelectionAndTurnsTheKeyedCommandsOff() async throws {
+        let session = try await session()
+        var posted: [Any] = []
+        let table = try XCTUnwrap(tables.last)
+        table.isVoiceOverEnabled = { true }
+        table.accessibilityPoster = { posted.append($0) }
+        let b = try XCTUnwrap(session.diff.files.first { $0.path == "b.txt" }).key
+        table.isNotLoaded = { $0 == b }
+        table.fileCounts = { $0 == b ? (1, 1) : nil }
+        session.tableHasKeyboard = true
+        let a = try XCTUnwrap(session.diff.files.first { $0.path == "a.txt" }?.hunks.first)
+        XCTAssertTrue(session.controller.select(hunk: a.id, origin: .person))
+        posted.removeAll()
+        XCTAssertTrue(session.isKeyedCommandAvailable(.stageAndNext))
+        let parameters = NSAccessibilityCustomRotor.SearchParameters()
+        parameters.searchDirection = .next
+        let row = try XCTUnwrap(table.items.indices.first { table.items[$0].id.kind == .hunkHeader && table.items[$0].id.hunk == a.id })
+        table.layoutSubtreeIfNeeded()
+        let current = try XCTUnwrap(table.table.rowView(atRow: row, makeIfNecessary: true))
+        parameters.currentItem = NSAccessibilityCustomRotor.ItemResult(targetElement: current)
+        let result = try XCTUnwrap(table.rotorResult(for: table.rotorSearches[1], parameters))
+        XCTAssertEqual(result.customLabel, "b.txt, changes not loaded yet, 1 added, 1 removed")
+        // The landing is queued on the main queue, which this async test is running on: a nested run loop cannot drain it
+        // (a block of the main queue is already executing), so the test suspends and lets it run.
+        await waitUntil("the landing ran") { session.controller.selection.isEmpty }
+        XCTAssertTrue(session.controller.selection.isEmpty, "the selection is cleared")
+        XCTAssertTrue(posted.isEmpty)
+        XCTAssertFalse(session.isKeyedCommandAvailable(.stageAndNext))
+        XCTAssertFalse(session.isKeyedCommandAvailable(.discard))
         session.close()
     }
 
