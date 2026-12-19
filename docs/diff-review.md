@@ -128,14 +128,14 @@ The budgets are the epic's, not gates; they are a final check on a Mac (`docs/pe
 
 | Case | Budget (median) | Baseline file |
 | --- | --- | --- |
-| `model` (patch bytes → `ParsedDiff` → `DiffRows.build` → heights) | ≤ 30 ms | `docs/perf/diff-baseline.jsonl` (not recorded yet) |
+| `model` (patch bytes → `ParsedDiff` → `DiffRows.build` → heights) | ≤ 30 ms | `docs/perf/diff-baseline.jsonl` |
 | `first-paint` (`apply` to first completed draw) | ≤ 100 ms | same |
 | `scroll-worst-frame` (120 steps) | ≤ 16 ms | same |
 | `resize` (1200 → 900 with wrapping on, to the visible rows redrawn) | ≤ 50 ms | same |
 | `split-unwrapped-first-paint` | ≤ 100 ms | same |
 | `split-unwrapped-hscroll-worst-frame` (120 steps over a 10,000-cell line) | ≤ 16 ms | same |
 
-There is no recorded baseline yet: `docs/perf/diff-baseline.jsonl` does not exist, and the script compares each median with the budget above, not with a file. A regression is a case over its budget; once the first Mac run is judged good, `scripts/diff-bench.sh --save-baseline` writes the file for later comparison. The numbers for the unwrapped Split cases are not in `docs/perf/README.md` yet (it says so); record them there. Other `docs/perf/` files (`bench-baseline.jsonl`, `editor-baseline.jsonl`, `markdown-baseline.jsonl`) belong to the terminal, editor and Markdown benchmarks and are not affected by the review.
+The baseline is `docs/perf/diff-baseline.jsonl`, from the first Mac run (2026-12-19); its numbers and what that run changed are in `docs/perf/README.md`, "Diff engine". A regression is a case over its budget; `scripts/diff-bench.sh --save-baseline` rewrites the file after a change judged good. Other `docs/perf/` files (`bench-baseline.jsonl`, `editor-baseline.jsonl`, `markdown-baseline.jsonl`) belong to the terminal, editor and Markdown benchmarks and are not affected by the review.
 
 **Review Changes on a large worktree** has no script: its checks (#390's 2, 3 and 6) are measured by hand on a large worktree. With `WOOLOO_METRICS_FILE` set, every git command of `WorkspaceFiles.run` becomes a `proc` event with its label and whether it ran over SSH, so a refresh's and a poll's cost is the sum of the `proc` events after a file save. Expect: a first load of two batches (the list, then the changed paths' details); a refresh of one saved file that touches only that file's patch; no `index.lock` taken and `.git/index` unchanged in bytes and mtime; an SSH worktree polling one remote `cksum` every 2 s and backing off to 10 s.
 
