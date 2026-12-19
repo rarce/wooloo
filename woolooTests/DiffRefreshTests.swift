@@ -49,4 +49,32 @@ final class DiffRefreshTests: XCTestCase {
                                        sections: DiffFileSections())
         XCTAssertEqual(result.expansion, expansion)
     }
+
+    /// #397 (found on the Mac pass): a file shown by its header alone loads its sides; its patch arrives while the sides
+    /// are merged. The finished merge is of the header-only file and must not put it back over the patch.
+    func testSidesMergedIntoAFileThatChangedMeanwhileAreDropped() throws {
+        let placeholder = ParsedDiff("diff --git a/a.txt b/a.txt\n" + patch("b.txt", ["2"]))
+        let loaded = ParsedDiff(patch("a.txt", ["1"]) + patch("b.txt", ["2"]))
+        let key = placeholder.files[0].key
+        XCTAssertEqual(loaded.files[0].key, key, "The header-only file and its patch are the same file")
+        XCTAssertTrue(placeholder.files[0].hunks.isEmpty)
+        let merged = placeholder.withSides(file: 0, old: "old 1\n", new: "new 1\n")
+        let accepted = DiffRefresh.merge(current: placeholder, incoming: loaded, expansion: DiffExpansion(),
+                                         sections: DiffFileSections()).diff
+        guard case .stale = DiffRefresh.sides(of: key, at: 0, merged: merged, readFrom: placeholder, now: accepted) else {
+            return XCTFail("The merge of the header-only file is stale once its patch is shown")
+        }
+
+        // Nothing changed meanwhile: the sides apply.
+        let sided = loaded.withSides(file: 0, old: "old 1\n", new: "new 1\n")
+        guard case .apply(let file) = DiffRefresh.sides(of: key, at: 0, merged: sided, readFrom: loaded, now: loaded) else {
+            return XCTFail("The sides of an unchanged file apply")
+        }
+        XCTAssertEqual(file.hunks.map(\.raw), loaded.files[0].hunks.map(\.raw))
+        // Another file is at that index now: it stays as it is.
+        let other = ParsedDiff(patch("b.txt", ["2"]))
+        guard case .keep = DiffRefresh.sides(of: key, at: 0, merged: sided, readFrom: loaded, now: other) else {
+            return XCTFail("A file that moved stays as it is")
+        }
+    }
 }

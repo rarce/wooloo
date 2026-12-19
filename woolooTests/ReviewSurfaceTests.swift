@@ -42,6 +42,21 @@ final class ReviewSurfaceTests: XCTestCase {
         session.close()
     }
 
+    /// #397 (Mac pass): a deleted file's key names /dev/null on its new side; the session reads it by its own path.
+    func testADeletedFileOnScreenIsKnownByItsPath() async throws {
+        _ = try sandbox.sh("rm b.txt", in: "repo")
+        let session = session()
+        session.open()
+        await waitUntil("listing") { !session.isLoading && session.state.entry("b.txt") != nil }
+        session.visibleFilesChanged(Set(session.diff.files.map(\.key)))
+        await waitUntil("read") { session.state.load("b.txt") == .loaded }
+        let deleted = try XCTUnwrap(session.diff.files.first { $0.path == "b.txt" })
+        XCTAssertFalse(deleted.hunks.isEmpty)
+        session.visibleFilesChanged([deleted.key])
+        XCTAssertEqual(session.visiblePaths, ["b.txt"])
+        session.close()
+    }
+
     func testASessionOpensOnTheFirstScopeWithChangesAndListsThem() async {
         let session = session()
         session.open()
