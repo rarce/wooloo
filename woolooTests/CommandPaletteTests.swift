@@ -219,7 +219,7 @@ final class CommandPaletteTests: XCTestCase {
         var performed: [ReviewCommand] = []
         target.register(owner, available: { $0 == .refresh }) { performed.append($0) }
         XCTAssertTrue(target.isAvailable(.refresh))
-        XCTAssertFalse(target.isAvailable(.commit))
+        XCTAssertFalse(target.isAvailable(.toggleSplit))
         target.perform(.refresh)
         target.unregister(UUID())
         XCTAssertTrue(target.isAvailable(.refresh), "Another owner can't unregister it")
