@@ -50,7 +50,7 @@ After a stage, unstage or discard that wrote something, the review SHALL show wh
 - **THEN** it goes; a result that was replaced earlier is not cleared by its old timer.
 #### Scenario: Not while it is being reached for
 - **WHEN** the lifetime passes while the pointer is over the strip or its button has the keyboard
-- **THEN** the result stays, and goes when the pointer or the keyboard leaves.
+- **THEN** the result stays, and goes 1.5 seconds after the pointer and the keyboard have left, unless it is held again or a newer message has replaced it.
 #### Scenario: VoiceOver is running
 - **WHEN** VoiceOver is running
 - **THEN** the result does not expire: it stays until the next message or action.

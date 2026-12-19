@@ -85,8 +85,11 @@ final class ReviewSession: ObservableObject {
     /// The pointer is over the strip or its button has the keyboard: the result stays, so its Undo is not taken away
     /// from a person who is reaching for it (WCAG 2.2.1). Reported by the view.
     var isStripHeld = false {
-        didSet { if !isStripHeld, resultIsDue, !isVoiceOverEnabled() { resultMessage = nil } }
+        didSet { if !isStripHeld, resultIsDue, let id = resultMessage?.id { endAfterGrace(of: id) } }
     }
+    /// How long a result that was due while held stays once let go, so a person who moved off the button to read does
+    /// not lose it under their hand. A newer message ends it sooner; holding the strip again keeps it.
+    var resultGrace: Duration = .milliseconds(1500)
     /// The result's time has passed while it was held.
     var resultIsDue = false
     /// Whether VoiceOver is running: then a result stays until the next message or action, whatever the time. A test replaces it.
@@ -308,6 +311,9 @@ final class ReviewSession: ObservableObject {
         }
     }
 
+    /// Replaces the lookup of the Branch base (tests: a lookup that waits shows the list is applied before it).
+    var branchBaseResolver: (() async -> ReviewBranchBase)?
+
     /// The base of the Branch scope: the crew's, else the repository's (D6). Blocks its thread.
     @available(*, noasync, message: "Blocks its thread: call it inside WorkspaceFiles.blocking")
     nonisolated private static func branchBase(crewBase: String?, spaceRoot: String?, at location: WorkspaceFileLocation) -> ReviewBranchBase {
@@ -349,13 +355,8 @@ final class ReviewSession: ObservableObject {
                 break
             }
         }
-        // The base changes only when the person changes a branch or a setting: look when the review opens or is refreshed
-        // by hand, not on every event.
-        var base: ReviewBranchBase? = nil
-        if case .success(let first) = result { base = first.branchBase }
-        if base == nil, request.initial || request.manual { base = await resolveBranchBase() }
         guard token == generation else { return }
-        if let base { branchBase = base }
+        if case .success(let first) = result, let base = first.branchBase { branchBase = base }
         if chosen != scope {
             scope = chosen
             resetForScope()
@@ -391,6 +392,21 @@ final class ReviewSession: ObservableObject {
             if request.paths == nil { refreshQuietFolders() }
         }
         live.didRefresh()
+        // The base changes only when the person changes a branch or a setting: look when the review opens or is refreshed
+        // by hand, after the list is shown (the picker's Branch state may follow a moment later), not on every event.
+        var known = false
+        if case .success(let read) = result { known = read.branchBase != nil }
+        if request.initial || request.manual, !known { lookForBranchBase() }
+    }
+
+    /// Resolves the Branch base off the read's path and sets it unless another scope or diff has taken over meanwhile.
+    private func lookForBranchBase() {
+        let token = generation
+        Task {
+            let base = await (branchBaseResolver ?? { await self.resolveBranchBase() })()
+            guard token == generation else { return }
+            branchBase = base
+        }
     }
 
     /// Drops the marks this read shows are stale and no others (design 7): not those of files this scope does not

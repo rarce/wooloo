@@ -200,6 +200,36 @@ final class ReviewCritiqueFixesTests: XCTestCase {
         session.close()
     }
 
+    private final class Gate {
+        private var continuation: CheckedContinuation<Void, Never>?
+        private(set) var isWaiting = false
+        func wait() async {
+            await withCheckedContinuation { continuation in
+                self.continuation = continuation
+                isWaiting = true
+            }
+        }
+        func open() { continuation?.resume(); continuation = nil }
+    }
+
+    func testTheListIsShownBeforeTheBaseIsLookedAtAndTheBaseFollows() async throws {
+        let gate = Gate()
+        let session = makeSession()
+        session.branchBaseResolver = {
+            await gate.wait()
+            return .base("main")
+        }
+        session.open()
+        await waitUntil("the lookup started") { gate.isWaiting }
+        XCTAssertFalse(session.isLoading, "the read has been applied")
+        XCTAssertEqual(session.state.files.count, 2)
+        XCTAssertNil(session.error)
+        XCTAssertNil(session.branchBase, "the base has not answered yet")
+        gate.open()
+        await waitUntil("the base arrived") { session.branchBase == .base("main") }
+        session.close()
+    }
+
     func testABaseThatDisappearsWhileBranchIsShownReturnsToUnstagedWithTheReason() async throws {
         try sandbox.sh("git checkout -q -b feature && git commit -q -am feature", in: "repo")
         let session = makeSession()
@@ -294,15 +324,40 @@ final class ReviewCritiqueFixesTests: XCTestCase {
         await waitUntil("new expired") { session.resultMessage == nil }
     }
 
-    func testAResultDoesNotExpireUnderThePointerOrTheKeyboardAndGoesWhenTheyLeave() async {
+    func testAResultDoesNotExpireUnderThePointerOrTheKeyboardAndGoesAfterAGraceOnceTheyLeave() async {
         let session = makeSession()
         session.resultLifetime = .milliseconds(60)
+        session.resultGrace = .milliseconds(150)
         session.isStripHeld = true
         session.showResult("held", canUndo: true)
         try? await Task.sleep(for: .milliseconds(250))
         XCTAssertEqual(session.resultMessage?.text, "held")
         session.isStripHeld = false
-        XCTAssertNil(session.resultMessage, "its time had passed: it goes as soon as the strip is let go")
+        XCTAssertEqual(session.resultMessage?.text, "held", "its time had passed, but a grace follows the release")
+        await waitUntil("gone after the grace") { session.resultMessage == nil }
+    }
+
+    func testTheGraceIsEndedByANewerResultAndByHoldingTheStripAgain() async {
+        let session = makeSession()
+        session.resultLifetime = .milliseconds(40)
+        session.resultGrace = .milliseconds(150)
+        session.isStripHeld = true
+        session.showResult("first", canUndo: true)
+        try? await Task.sleep(for: .milliseconds(120))
+        session.isStripHeld = false
+        session.resultLifetime = .seconds(60)
+        session.showResult("second", canUndo: true)
+        try? await Task.sleep(for: .milliseconds(300))
+        XCTAssertEqual(session.resultMessage?.text, "second", "the first one's grace did not end the newer result")
+        session.resultLifetime = .milliseconds(40)
+        session.isStripHeld = true
+        session.showResult("third", canUndo: true)
+        try? await Task.sleep(for: .milliseconds(120))
+        session.isStripHeld = false
+        try? await Task.sleep(for: .milliseconds(50))
+        session.isStripHeld = true
+        try? await Task.sleep(for: .milliseconds(300))
+        XCTAssertEqual(session.resultMessage?.text, "third", "held again inside the grace: it stays")
     }
 
     func testAResultStaysWhileVoiceOverRunsUntilTheNextMessage() async {

@@ -195,6 +195,16 @@ extension ReviewSession {
         }
     }
 
+    /// Ends the due result `id` after `resultGrace`, unless something replaced it, the strip is held again or VoiceOver runs.
+    func endAfterGrace(of id: Int) {
+        let grace = resultGrace
+        Task { [weak self] in
+            try? await Task.sleep(for: grace)
+            guard let self, self.resultMessage?.id == id, !self.isStripHeld, !self.isVoiceOverEnabled() else { return }
+            self.resultMessage = nil
+        }
+    }
+
     /// The strip's Undo: the review's own undo manager, called directly, so it works with the keyboard anywhere
     /// (a note field, the find bar) and refuses as ⌘Z does when the file is not as the action left it.
     func undoLastResult() {
