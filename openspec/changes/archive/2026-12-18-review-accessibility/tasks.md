@@ -24,7 +24,10 @@
 
 ## 4. Checks on a Mac (recorded on the epic's list, #397)
 
-- [ ] 4.1 With VoiceOver on, open a review of several files and hunks: the rotor lists Files, Changes and Changed Lines; moving through Changes reads "a.txt, hunk 3 of 5, …, 1 added, 1 removed" and each step scrolls the hunk into view; a collapsed file and a file whose patch is not read yet appear as one stand-in each, and the search goes on past them. **VO-U:** open the Rotor menu on Changes in a review of about 50 files, press Esc, and confirm the selection did not move, the view did not scroll and the metrics show no burst of patch reads; and that a row that was not scrolled to before VoiceOver is given the element is still found.
+- [ ] 4.1 With VoiceOver on, open a review of several files and hunks: the rotor lists Files, Changes and Changed Lines; moving through Changes reads "a.txt, hunk 3 of 5, …, 1 added, 1 removed" and each step scrolls the hunk into view; a collapsed file and a file whose patch is not read yet appear as one stand-in each, and the search goes on past them. Then, in a review of about 50 files:
+  1. VO-U on Changes, then Esc. The selection must not move; it is a failure if it moves to the last listed item or if patches are read in a burst (the metrics show the reads).
+  2. VO-U, then pick a middle item. The selection must be that item's hunk.
+  3. A row that was not scrolled to before VoiceOver is given the element is still found.
 - [ ] 4.2 Stage a hunk with only VoiceOver: land on its header with the rotor, open the actions menu (VO-⌘-Space), choose "Stage Hunk", hear "Staged hunk 2 of 5 in a.txt; ⌘Z to undo"; undo and hear "Undid stage hunk". Do the same with Discard on a hunk (no prompt) and on a file (the sheet asks first) and with Mark as viewed (then "Mark as not viewed").
 - [ ] 4.3 With VoiceOver on, press the next-change key: the VoiceOver cursor lands on the hunk header and reads it. **Does VoiceOver follow the posted row view?** If it does not, the table's `accessibilityFocusedUIElement` returns the selected row and this is checked again. With VoiceOver off, nothing changes. A background refresh and a rotor move never move the cursor a second time.
 - [ ] 4.4 The file list reads one thing per file; VO-Space on a row still selects and scrolls to the file; "Mark as viewed" works from the actions menu.
