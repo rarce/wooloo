@@ -1,7 +1,7 @@
 ## ADDED Requirements
 
 ### Requirement: A peek shows what a change said before
-Wooloo SHALL show, in a popover anchored to the change, the lines the base had for a hunk of the editor's file: the index's lines for a hunk with unstaged changes, HEAD's for a hunk that is only staged, computed from the buffer as it is when the peek opens and not from the last published changes. Spaces and tabs in those lines SHALL be visible (`·`, `→`), and the popover SHALL say "Whitespace only" when the old and the new lines differ only in whitespace. The peek SHALL be announced as a group whose actions are buttons, SHALL close on any edit, and SHALL never stage anything.
+Wooloo SHALL show, in a popover anchored to the change, the lines the base had for a hunk of the editor's file: the index's lines for a hunk with unstaged changes, HEAD's for a hunk that is only staged, for the buffer as it is when the peek opens: the published hunks when they are current, else a diff run off the main thread, and nothing opens if the text changed meanwhile. Spaces and tabs in those lines SHALL be visible (`·`, `→`), and the popover SHALL say "Whitespace only" when the old and the new lines differ only in whitespace. The peek SHALL be announced as a group whose actions are buttons, SHALL close on any edit, and SHALL never stage anything.
 #### Scenario: An unstaged change
 - **WHEN** a line was changed after the last commit and not staged, and the peek opens on it
 - **THEN** it shows the index's version of that line and the buttons Revert, Add Note… and Open in Review.
@@ -18,11 +18,20 @@ Wooloo SHALL show, in a popover anchored to the change, the lines the base had f
 - **WHEN** the person types or any edit happens while the peek is open
 - **THEN** the peek closes.
 #### Scenario: Typed just before the click
-- **WHEN** the person clicks a bar within the pause that the diff waits for after typing
-- **THEN** the peek shows the hunk of the buffer as it is now, so what it reverts is what it shows.
+- **WHEN** the person clicks a bar within the pause that the diff waits for after typing, in a large file
+- **THEN** the editor does not freeze, and the peek opens on the hunk of the buffer as it is now, so what it reverts is what it shows.
+#### Scenario: Typing again meanwhile
+- **WHEN** the person types again before that diff finishes
+- **THEN** nothing opens, and the next click asks again.
+#### Scenario: Add Note… cannot apply
+- **WHEN** Add Note… does not apply (for example the file has no worktree to note in)
+- **THEN** the button is shown disabled, with the reason as its help text.
+#### Scenario: Open in Review keeps the scope
+- **WHEN** Open in Review is chosen on a staged hunk and on an unstaged one
+- **THEN** the review opens at the change in the Staged scope and in the Unstaged scope respectively.
 
 ### Requirement: The peek opens from the gutter strip, the ruler and the palette
-Wooloo SHALL open the peek on a click in the gutter's leading 12 pt strip that hits a change, on a click on a marker of the changes ruler or a VoiceOver press on it (which also scrolls to the change), and with the palette command "Show Change", which has no default shortcut and shows the change the cursor is in, else the next. A click that lands on a note mark of the margin notes SHALL NOT open the peek, whatever change is under it; the line numbers, which start at 20 pt, SHALL NOT respond to clicks. Opened from the keyboard the peek SHALL take the focus and Esc SHALL close it and return the focus to the editor; opened with the mouse it SHALL NOT take the keyboard from the editor.
+Wooloo SHALL open the peek on a click in the gutter's leading 12 pt strip that hits a change, on a click on a marker of the changes ruler or a VoiceOver press on it (which also scrolls to the change), and with the palette command "Show Change", which has no default shortcut, is available only when the file has changes, and shows the change the cursor is in, else the next. A click that lands on a note mark of the margin notes SHALL NOT open the peek, whatever change is under it; the line numbers, which start at 20 pt, SHALL NOT respond to clicks. Opened from the keyboard (the palette command or a VoiceOver press on a marker) the peek SHALL take the focus and Esc SHALL close it and return the focus to the editor; opened with the mouse it SHALL NOT take the keyboard from the editor. No button of the peek SHALL be the default action of Return.
 #### Scenario: A click on a bar
 - **WHEN** the person clicks the strip next to a modified line
 - **THEN** the peek opens on that hunk.
@@ -47,6 +56,9 @@ Wooloo SHALL offer, for a hunk with unstaged changes in an editable source, Reve
 #### Scenario: The edge hunks
 - **WHEN** the first hunk, the last hunk and a deletion are reverted in turn in a text with CRLF line endings and no final newline
 - **THEN** each leaves exactly the text the base has for those lines, with every "\r" in place.
+#### Scenario: The status tells the buffer is not saved
+- **WHEN** a hunk is reverted, then ⌘Z brings the buffer back to the saved text
+- **THEN** the document status reads "Unsaved: ⌘S writes the file" after the revert and "Saved" after the undo; it also goes away on save and on reload, and "Saving…", a failed save and a conflict with the disk take its place while they last.
 #### Scenario: Saved afterwards
 - **WHEN** the file changed on disk after it was opened and the person saves the reverted buffer
 - **THEN** the existing check for a newer version applies.
