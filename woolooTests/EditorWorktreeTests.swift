@@ -123,3 +123,15 @@ final class EditorWorktreeTests: XCTestCase {
         XCTAssertNil(resolve("src/a.txt", in: space), "A reload reads again")
     }
 }
+
+final class EditorWorktreeAsyncTests: XCTestCase {
+    func testTheAsyncFormGivesTheSameAnswer() async throws {
+        let sandbox = try WorkspaceGitSandbox()
+        defer { sandbox.tearDown() }
+        let space = try sandbox.repository("r", files: ["src/a.txt": "one\n"])
+        let found = await EditorWorktree.worktree(ofFile: "src/a.txt", at: space)
+        XCTAssertEqual(found, .init(root: sandbox.path("r"), path: "src/a.txt"))
+        let outside = await EditorWorktree.worktree(ofFile: "x.txt", at: sandbox.location("nowhere"))
+        XCTAssertNil(outside)
+    }
+}

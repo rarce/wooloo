@@ -47,6 +47,11 @@ enum EditorWorktree {
                         path: found.prefix + name)
     }
 
+    /// `resolve(path:in:)` on the Space's machine's blocking queue, for callers that are not already on it.
+    static func worktree(ofFile path: String, at space: WorkspaceFileLocation) async -> Resolved? {
+        (try? await WorkspaceFiles.blocking(at: space, priority: .userInitiated) { resolve(path: path, in: space) }) ?? nil
+    }
+
     /// The Space's checkout and its listed worktrees (not bare, not prunable), in the order Review registers them.
     @available(*, noasync, message: "Blocks its thread: call it inside WorkspaceFiles.blocking")
     private static func worktrees(of space: WorkspaceFileLocation) -> [String] {
