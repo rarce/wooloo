@@ -135,6 +135,22 @@ final class EditorHunkPeekTests: XCTestCase {
         XCTAssertFalse(EditorHunkPeek.isWhitespaceOnly(old: ["a"], new: ["a"]), "nothing differs")
         XCTAssertFalse(EditorHunkPeek.isWhitespaceOnly(old: ["a"], new: ["b"]))
         XCTAssertFalse(EditorHunkPeek.isWhitespaceOnly(old: [], new: ["a"]), "an addition")
+        XCTAssertFalse(EditorHunkPeek.isWhitespaceOnly(old: [], new: ["  "]), "an addition of blank lines is not a whitespace change")
+        XCTAssertFalse(EditorHunkPeek.isWhitespaceOnly(old: ["  "], new: []), "nor is a removal")
+    }
+
+    func testTheTitlesAndLabels() {
+        func hunk(_ newLine: Int, _ newCount: Int, _ oldCount: Int, _ base: EditorHunk.Base = .index) -> EditorHunk {
+            EditorHunk(newLine: newLine, newCount: newCount, oldLine: newLine, oldCount: oldCount, base: base)
+        }
+        XCTAssertEqual(EditorHunkPeek.title(of: hunk(11, 7, 7)), "Lines 12–18")
+        XCTAssertEqual(EditorHunkPeek.title(of: hunk(29, 1, 1)), "Line 30")
+        XCTAssertEqual(EditorHunkPeek.title(of: hunk(39, 0, 2)), "Removed above line 40")
+        XCTAssertEqual(EditorHunkPeek.kind(of: hunk(0, 2, 2)), "Modified")
+        XCTAssertEqual(EditorHunkPeek.kind(of: hunk(0, 2, 0)), "Added")
+        XCTAssertEqual(EditorHunkPeek.kind(of: hunk(0, 0, 2, .head)), "Removed, staged")
+        XCTAssertEqual(EditorHunkPeek.baseName(of: hunk(0, 1, 1)), "Index")
+        XCTAssertEqual(EditorHunkPeek.baseName(of: hunk(0, 1, 1, .head)), "HEAD")
     }
 
     func testTheHunkForACursor() {

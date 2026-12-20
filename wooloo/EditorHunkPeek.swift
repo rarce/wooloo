@@ -19,10 +19,11 @@ enum EditorHunkPeek {
         return shown
     }
 
-    /// The two sides differ, but not once all whitespace is taken out.
+    /// The two sides differ, but not once all whitespace is taken out. Never for a pure addition or removal, where one
+    /// side has no lines.
     static func isWhitespaceOnly(old: [String], new: [String]) -> Bool {
         func stripped(_ lines: [String]) -> String { lines.joined(separator: "\n").filter { !$0.isWhitespace } }
-        return old != new && stripped(old) == stripped(new)
+        return !old.isEmpty && !new.isEmpty && old != new && stripped(old) == stripped(new)
     }
 
     /// The hunk the cursor's line is in, else the first that starts after it, else the first; nil with no hunks.
@@ -30,6 +31,21 @@ enum EditorHunkPeek {
         hunks.first { $0.newLine <= line && line < $0.newLine + max($0.newCount, 1) }
             ?? hunks.first { $0.newLine > line } ?? hunks.first
     }
+
+    /// "Lines 12–18", "Line 30" or, for a deletion, "Removed above line 40": 1-based lines.
+    static func title(of hunk: EditorHunk) -> String {
+        if hunk.isDeletion { return "Removed above line \(hunk.newLine + 1)" }
+        return hunk.newCount > 1 ? "Lines \(hunk.newLine + 1)–\(hunk.newLine + hunk.newCount)" : "Line \(hunk.newLine + 1)"
+    }
+
+    /// "Modified", "Added" or "Removed", with "staged" for a hunk that is only staged.
+    static func kind(of hunk: EditorHunk) -> String {
+        let word = hunk.isDeletion ? "Removed" : (hunk.isAddition ? "Added" : "Modified")
+        return hunk.isStaged ? "\(word), staged" : word
+    }
+
+    /// What the old lines are called: the index's for a hunk with unstaged changes, HEAD's for a staged one.
+    static func baseName(of hunk: EditorHunk) -> String { hunk.isStaged ? "HEAD" : "Index" }
 
     /// One edit of the buffer: replace `range` (UTF-16 offsets) with `replacement`.
     struct Edit: Equatable, Sendable {
