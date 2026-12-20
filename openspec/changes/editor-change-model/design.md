@@ -14,7 +14,7 @@ Lines are split on "\n" only, as `hunks()` does, so a hunk's line numbers are th
 
 ### 2. The coordinator publishes, and the view does not observe it
 
-`EditorLineChangeCoordinator` becomes an `ObservableObject` with `@Published private(set) var changes` and `hunks`. It sets them only when the new value differs (the diff reruns after every pause in typing and mostly finds the same bars), and calls `onChange` after. `WorkspaceDocumentView` keeps it in `@State`, not `@StateObject`: the whole editor view must not re-render on each publication. A feature that needs to react observes it in a small view of its own, as `EditorGitOverview` does now.
+`EditorLineChangeCoordinator` becomes an `ObservableObject` with `@Published private(set) var changes` and `hunks`. It sets them only when the new value differs (the diff reruns after every pause in typing and mostly finds the same bars), and calls `onChange` after. `WorkspaceDocumentView` keeps it in `@State`, not `@StateObject`: the whole editor view must not re-render on each publication. A view that shows something from it observes it itself: `EditorStatusBar` holds it as an `@ObservedObject` (from `EditorChromeContext.lineChanges`), so a status item that reads `hunks` or `changes` redraws when they are published and only the bar re-renders; `EditorGitOverview` does the same for the ruler.
 
 ### 3. Geometry
 

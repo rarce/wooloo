@@ -10,7 +10,7 @@
 
 ## 3. The coordinator
 
-- [ ] 3.1 `EditorLineChangeCoordinator` is an `ObservableObject` publishing `changes` and `hunks` only when they differ, with `onChange`. `WorkspaceDocumentView` keeps it in `@State`. _Tests: a coordinator test with a text view is Mac-only; the comparison is a pure function (`EditorLineChangeCoordinator.merged`), tested._
+- [ ] 3.1 `EditorLineChangeCoordinator` is an `ObservableObject` publishing `changes` and `hunks` only when they differ, with `onChange`. `WorkspaceDocumentView` keeps it in `@State`; `EditorStatusBar` observes it (`@ObservedObject`) so its items redraw on a publication. _Tests: a coordinator test with a text view is Mac-only; the comparison is a pure function (`EditorLineChangeCoordinator.differs`), tested._
 
 ## 4. The worktree of a file
 
