@@ -694,11 +694,13 @@ struct ContentCommands {
     }
 
     /// Opens, or shows, the review of the worktree at `root`, a tab per worktree.
-    func openReview(root: String, revealing target: (path: String, line: Int)? = nil) {
+    /// `showingNotes` also shows its notes tray, whether the review was open or opens now (#448).
+    func openReview(root: String, revealing target: (path: String, line: Int)? = nil, showingNotes: Bool = false) {
         guard let space = explorerLocation, acceptsFileAction(at: space) else { return }
         let location = reviewLocation(root: root, in: space)
         documents.open(.review, path: ".", at: location, focus: true)
         if let target { window.reviews.session(for: location, spaceRoot: space.root).requestReveal(path: target.path, line: target.line) }
+        if showingNotes { window.reviews.session(for: location, spaceRoot: space.root).showsNotesOnAppear = true }
     }
 
     /// Opens, or shows, the review of `root` from where changes are listed (the Changes tab's button, its rows, the Git

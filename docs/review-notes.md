@@ -26,6 +26,15 @@ In the file, `anchoring` is an optional key written only for these notes (a note
 
 > **Release note.** While a note on a file exists, `review-notes.json` is version 2 and a wooloo older than the one that introduced them (0.5.x) reads it as a newer file: it shows an empty inbox, for notes of diffs too, and does not write to it. Nothing is lost: the file goes back to version 1 as soon as the last note on a file is sent or deleted, and a wooloo that reads version 2 shows everything.
 
+## Notes from the editor
+
+With a saved file open in the editor, **Add Note…** (⌥⌘N, the Review menu, the command palette, or the right-click menu) writes a note on the selected lines (the caret's line when nothing is selected; with several cursors, the first selection; a selection that ends at the start of a line does not include it). It opens the same composer as Review, with the lines it will quote, and the note, anchored to the file as in "Notes on a file", goes to the inbox of the file's worktree: the one the Review tab of that worktree shows, found as Review spells the worktree, whichever way the file was opened. Its path is relative to the worktree, also when the Space's folder is a subfolder of it. Sending stays in Review's tray.
+
+- **Unsaved edits**: the command is off, and the right-click item says "Save first: the agent reads the file on disk". A file that changed on disk since the editor read it makes no note and says "Reload first: the file changed on disk".
+- **A file outside a Git repository** has no inbox: the command is **Copy as Note…**, the same composer with a Copy button, and the clipboard gets the text a send would paste. Nothing is stored.
+- The status bar says **"3 notes"** while the file's worktree has notes (all of its notes, not only this file's); pressing it opens, or shows, the Review tab of that worktree with the tray visible.
+- A right click outside the selection puts the caret where it landed first, and a control-click opens the menu; the editor's Copy and Paste items work (they used to undo the last edit).
+
 ## The inbox
 
 One inbox per worktree per process, shared by every window that shows it. It is saved in `review-notes.json` beside `review-viewed.json` (`WOOLOO_SESSION_STORAGE_ROOT` moves both), at most 200 notes, file mode 0600, written after a short pause and at quit. A file that cannot be decoded is moved aside to `review-notes.json.unreadable-<UTC time>` (three newest kept) before it is written over; a file from a newer wooloo is never written over; a file that cannot be read now (not "missing") keeps the notes in memory with saving off, and is read again when the tray opens or a note is added.

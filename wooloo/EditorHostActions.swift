@@ -24,4 +24,11 @@ struct EditorHostActions {
     var onReviewChange: ((Int) -> Void)?
     /// A change tab's link to Review Changes, at the selected change's new line (#417 N2); nil where no review opens.
     var onOpenInReview: ((Int?) -> Void)?
+    /// The worktree of a file of the Space, by its path in it: the root as the Space spells it and the file's path
+    /// in that worktree (`EditorWorktree.worktree(ofFile:at:)`); nil outside a Git repository.
+    var worktreeOfFile: (String) async -> EditorWorktree.Resolved? = { _ in nil }
+    /// The file as it is on disk now, by its path in the Space; nil when that cannot be told.
+    var diskVersion: (String) async -> WorkspaceDiskVersion? = { _ in nil }
+    /// Opens Review on the worktree at this root with its notes tray visible (#448); nil where no review opens.
+    var onOpenNotes: ((String) -> Void)?
 }

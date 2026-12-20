@@ -49,6 +49,7 @@ struct EditorStatusBar: View {
     private var leadingItems: some View {
         statusTextItem
         saveProgressItem
+        notesItem
     }
 
     /// The trailing items, in the order they appear. The two orders differ on purpose: the syntax picker follows

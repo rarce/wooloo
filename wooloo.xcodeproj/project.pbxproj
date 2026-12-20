@@ -7,6 +7,11 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		C9000000000000000000F711 /* EditorNotes.swift in Sources */ = {isa = PBXBuildFile; fileRef = C9000000000000000000F701 /* EditorNotes.swift */; };
+		C9000000000000000000F712 /* EditorNoteModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = C9000000000000000000F702 /* EditorNoteModel.swift */; };
+		C9000000000000000000F713 /* EditorNotesChrome.swift in Sources */ = {isa = PBXBuildFile; fileRef = C9000000000000000000F703 /* EditorNotesChrome.swift */; };
+		C9000000000000000000F714 /* EditorNotesMenu.swift in Sources */ = {isa = PBXBuildFile; fileRef = C9000000000000000000F704 /* EditorNotesMenu.swift */; };
+		C9000000000000000000F715 /* EditorNotesTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C9000000000000000000F705 /* EditorNotesTests.swift */; };
 		C4000000000000000000AA26 /* CrewLauncherSessionsTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C4000000000000000000AA06 /* CrewLauncherSessionsTests.swift */; };
 		C600000000000000000000B2 /* CrewAdoptionTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C600000000000000000000A2 /* CrewAdoptionTests.swift */; };
 		C4000000000000000000AA25 /* CrewLauncherTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C4000000000000000000AA05 /* CrewLauncherTests.swift */; };
@@ -455,6 +460,11 @@
 /* End PBXCopyFilesBuildPhase section */
 
 /* Begin PBXFileReference section */
+		C9000000000000000000F701 /* EditorNotes.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EditorNotes.swift; sourceTree = "<group>"; };
+		C9000000000000000000F702 /* EditorNoteModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EditorNoteModel.swift; sourceTree = "<group>"; };
+		C9000000000000000000F703 /* EditorNotesChrome.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EditorNotesChrome.swift; sourceTree = "<group>"; };
+		C9000000000000000000F704 /* EditorNotesMenu.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EditorNotesMenu.swift; sourceTree = "<group>"; };
+		C9000000000000000000F705 /* EditorNotesTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EditorNotesTests.swift; sourceTree = "<group>"; };
 		C4000000000000000000AA06 /* CrewLauncherSessionsTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CrewLauncherSessionsTests.swift; sourceTree = "<group>"; };
 		C600000000000000000000A2 /* CrewAdoptionTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CrewAdoptionTests.swift; sourceTree = "<group>"; };
 		C4000000000000000000AA05 /* CrewLauncherTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CrewLauncherTests.swift; sourceTree = "<group>"; };
@@ -1045,6 +1055,10 @@
 				C9EA00000000000000000011 /* EditorHunk.swift */,
 				C9EA00000000000000000013 /* EditorHunkGeometry.swift */,
 				C9EA00000000000000000015 /* EditorWorktree.swift */,
+				C9000000000000000000F701 /* EditorNotes.swift */,
+				C9000000000000000000F702 /* EditorNoteModel.swift */,
+				C9000000000000000000F703 /* EditorNotesChrome.swift */,
+				C9000000000000000000F704 /* EditorNotesMenu.swift */,
 				C9EA00000000000000000006 /* EditorStatusBar.swift */,
 				C9EA00000000000000000008 /* EditorDocumentMenu.swift */,
 				F18000000000000000000002 /* EditorStructure.swift */,
@@ -1218,6 +1232,7 @@
 				D91000000000000000000007 /* EditorSyntaxTests.swift */,
 				C9EA00000000000000000021 /* EditorHunkTests.swift */,
 				C9EA00000000000000000023 /* EditorWorktreeTests.swift */,
+				C9000000000000000000F705 /* EditorNotesTests.swift */,
 				C9EA0000000000000000000A /* EditorHostActionsTests.swift */,
 				F18000000000000000000004 /* EditorStructureTests.swift */,
 				C30000000000000000000041 /* WorkspaceTreeTests.swift */,
@@ -1643,6 +1658,10 @@
 				C9EA00000000000000000010 /* EditorHunk.swift in Sources */,
 				C9EA00000000000000000012 /* EditorHunkGeometry.swift in Sources */,
 				C9EA00000000000000000014 /* EditorWorktree.swift in Sources */,
+				C9000000000000000000F711 /* EditorNotes.swift in Sources */,
+				C9000000000000000000F712 /* EditorNoteModel.swift in Sources */,
+				C9000000000000000000F713 /* EditorNotesChrome.swift in Sources */,
+				C9000000000000000000F714 /* EditorNotesMenu.swift in Sources */,
 				C9EA00000000000000000005 /* EditorStatusBar.swift in Sources */,
 				C9EA00000000000000000007 /* EditorDocumentMenu.swift in Sources */,
 				F18000000000000000000001 /* EditorStructure.swift in Sources */,
@@ -1804,6 +1823,7 @@
 				D91000000000000000000006 /* EditorSyntaxTests.swift in Sources */,
 				C9EA00000000000000000020 /* EditorHunkTests.swift in Sources */,
 				C9EA00000000000000000022 /* EditorWorktreeTests.swift in Sources */,
+				C9000000000000000000F715 /* EditorNotesTests.swift in Sources */,
 				C9EA00000000000000000009 /* EditorHostActionsTests.swift in Sources */,
 				F18000000000000000000003 /* EditorStructureTests.swift in Sources */,
 				C30000000000000000000040 /* WorkspaceTreeTests.swift in Sources */,

@@ -126,6 +126,10 @@ public class TextView: NSView, NSTextContent {
         }
     }
 
+    /// wooloo patch: items the host adds to the context menu, after Cut, Copy and Paste, for the event that opened
+    /// it. Nil adds none.
+    public var additionalMenuItems: ((NSEvent) -> [NSMenuItem])?
+
     /// Determines if the text view's content can be edited.
     public var isEditable: Bool {
         didSet {

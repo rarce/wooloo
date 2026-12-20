@@ -428,6 +428,8 @@ struct ReviewNoteComposer: View {
     let draft: ReviewNoteDraft
     let place: String
     var error: String?
+    /// The confirming button; "Copy" where the note is not stored (the editor, outside Git).
+    var addTitle = "Add Note"
     var onAdd: (String) -> Void
     var onCancel: () -> Void
     @State private var text = ""
@@ -473,7 +475,7 @@ struct ReviewNoteComposer: View {
             HStack {
                 Spacer()
                 Button("Cancel", action: onCancel).keyboardShortcut(.cancelAction)
-                Button("Add Note") { onAdd(text) }
+                Button(addTitle) { onAdd(text) }
                     .keyboardShortcut(.return, modifiers: .command)
                     .disabled(text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                     .accessibilityIdentifier("review-note-add")
