@@ -54,6 +54,8 @@ struct EditorChromeContext {
     var markdownPreviewChanges = 0
     /// Switches the document to Split.
     var showMarkdownSplit: () -> Void = {}
+    /// Makes this document's indentation the default for the files that are not detected or chosen.
+    var makeIndentDefault: () -> Void = {}
 }
 
 /// What the two entries to Review do now.

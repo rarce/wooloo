@@ -185,6 +185,14 @@ struct WorkspaceDocument: Identifiable {
     /// Changes when the store replaces `text` with what is on disk, for a shown editor, which
     /// only reads its text binding when it is created, to take the new text.
     var diskReload: UUID?
+    /// How the file was indented when it was loaded, and whether the person chose an indentation for it since (#454). Neither
+    /// is saved: a session restores the text, and the next load detects again.
+    var detectedIndent: EditorIndentStyle?
+    /// What the person chose for this document in the indentation menu: it wins over the detection and the setting.
+    var chosenIndent: EditorIndentStyle?
+    var indentDetected = false
+    /// When Find was refused in a diff tab and told the person where to search (#454); the notice goes away after five seconds.
+    var findNoticeAt: Date?
 
     var isUntitled: Bool { untitledNumber != nil }
     var isDeletedOnDisk: Bool { diskState == .deleted }
@@ -331,6 +339,53 @@ struct WorkspaceDocumentView: View {
     @FocusState private var goToLineHasFocus: Bool
     @State private var confirmsDiscard = false
     private var indentWidth: Int { min(max(storedIndentWidth, 1), 8) }
+    /// This document's indentation: what the person chose for it, else what was detected in the file, else the setting (#454).
+    private var documentStyle: EditorIndentStyle? { document.chosenIndent ?? document.detectedIndent }
+    private var effectiveUsesTabs: Bool { documentStyle?.usesTabs ?? indentUsesTabs }
+    private var effectiveIndentWidth: Int { documentStyle?.width.map { min(max($0, 1), 8) } ?? indentWidth }
+
+    /// A choice in the indentation menu belongs to this document and changes no setting.
+    private var indentUsesTabsBinding: Binding<Bool> {
+        Binding(get: { effectiveUsesTabs }, set: { chooseIndent(usesTabs: $0, width: effectiveIndentWidth) })
+    }
+
+    private var indentWidthBinding: Binding<Int> {
+        Binding(get: { effectiveIndentWidth }, set: { chooseIndent(usesTabs: effectiveUsesTabs, width: $0) })
+    }
+
+    private func chooseIndent(usesTabs: Bool, width: Int) {
+        document.chosenIndent = EditorIndentStyle(usesTabs: usesTabs, width: width)
+    }
+
+    /// "Use as Default for Other Files": the setting that the documents with neither a detection nor a choice follow.
+    private func makeIndentDefault() {
+        indentUsesTabs = effectiveUsesTabs
+        storedIndentWidth = effectiveIndentWidth
+    }
+
+    /// Reads the file's indentation when it is first shown loaded, and again when it is reloaded from disk, never while the
+    /// person types or after they chose one.
+    private func detectIndentation(reloaded: Bool = false) {
+        guard document.kind == .file, !document.isLoading, document.version != nil, document.chosenIndent == nil,
+              reloaded || !document.indentDetected else { return }
+        document.detectedIndent = EditorIndentDetection.detect(document.text)
+        document.indentDetected = true
+    }
+
+    /// The comment syntax of the language shown; nil when it has none.
+    private var commentMarks: EditorLineComment.Marks? {
+        let language = syntax.language
+        if !language.lineCommentString.isEmpty { return .line(language.lineCommentString) }
+        if !language.rangeCommentStrings.0.isEmpty, !language.rangeCommentStrings.1.isEmpty {
+            return .range(language.rangeCommentStrings.0, language.rangeCommentStrings.1)
+        }
+        return nil
+    }
+
+    private func updateCommentMarks() {
+        multiCursorCoordinator.lineCommentMarks = commentMarks
+        commandTarget?.invalidate()
+    }
     /// Editable and with text to work on.
     private var showsTextControls: Bool { document.isEditable && !document.failedToOpen }
     private var showsSource: Bool {
@@ -374,6 +429,10 @@ struct WorkspaceDocumentView: View {
             }
             if let message = document.errorBannerMessage {
                 errorBanner(message)
+                Divider()
+            }
+            if document.findNoticeAt != nil, document.kind != .file {
+                findNotice
                 Divider()
             }
             if showsTextControls && find.isVisible {
@@ -427,11 +486,36 @@ struct WorkspaceDocumentView: View {
         // One group of hooks per feature, each a function of its own applied once here. A feature that adds modifiers
         // (the unseen change, the viewed mark, the kept edits) adds its own group, and does not extend one chain: a
         // long chain of `.onChange`/`.task`/`.sheet` is what the compiler cannot type-check in reasonable time.
-        reviewEntryHooks(peekHooks(viewedHooks(notesHooks(findHooks(documentColumn)))))
+        polishHooks(reviewEntryHooks(peekHooks(viewedHooks(notesHooks(findHooks(documentColumn))))))
         .onAppear { connectNoteMenu(); connectNoteMarks(); connectViewed(); if isFocused { registerTargets() } }
         .onDisappear { unregisterTargets() }
         .onChange(of: isFocused) { _, focused in
             if focused { registerTargets() } else { unregisterTargets() }
+        }
+    }
+
+    /// Changes when Find's match count settles on something to say; empty while the bar is closed or has no query.
+    private var findAnnouncementKey: String {
+        let isSearching = find.isVisible && !find.options.query.isEmpty
+        return isSearching ? find.matchStatus : ""
+    }
+
+    /// The editor's polish (#454): the comment syntax and the detected indentation follow the file and its language, the
+    /// blame's text size follows the typography, a Find notice goes with the focus, and Find's match count is announced.
+    private func polishHooks<Content: View>(_ content: Content) -> some View {
+        content
+        .onAppear { updateCommentMarks(); detectIndentation(); blameCoordinator.fontSize = typography.caption }
+        .onChange(of: document.isLoading) { _, _ in detectIndentation() }
+        .onChange(of: document.diskReload) { _, _ in detectIndentation(reloaded: true) }
+        .onChange(of: syntax.id) { _, _ in updateCommentMarks() }
+        .onChange(of: typography.caption) { _, size in blameCoordinator.fontSize = size; blameCoordinator.refresh() }
+        .onChange(of: isFocused) { _, focused in if !focused { document.findNoticeAt = nil } }
+        // The count is announced once it settles, not at every keystroke (#454).
+        .task(id: findAnnouncementKey) {
+            guard let text = EditorFindAnnouncement.text(forStatus: find.isVisible ? find.matchStatus : "") else { return }
+            try? await Task.sleep(nanoseconds: 400_000_000)
+            guard !Task.isCancelled else { return }
+            EditorAnnouncement.post(text)
         }
     }
 
@@ -695,6 +779,12 @@ struct WorkspaceDocumentView: View {
             actions.onGoBack()
         case .goForward:
             actions.onGoForward()
+        case .toggleOutline:
+            if showsOutlineButton { showsOutline.toggle() }
+        case .toggleBlame:
+            showsInlineGitBlame.toggle()
+        case .toggleLineComment, .indentLines, .outdentLines:
+            multiCursorCoordinator.perform(command)
         }
     }
 
@@ -771,6 +861,14 @@ struct WorkspaceDocumentView: View {
                     .font(.system(size: typography.body))
                     .foregroundStyle(.secondary)
                     .multilineTextAlignment(.center)
+                // The way out of a file that only exists over SSH: its path, to use in a terminal there (#454).
+                Button("Copy Path", systemImage: "doc.on.doc") {
+                    NSPasteboard.general.clearContents()
+                    NSPasteboard.general.setString(document.location.absolutePath(document.path), forType: .string)
+                }
+                .buttonStyle(.bordered)
+                .padding(.top, 4)
+                .accessibilityIdentifier("binary-copy-path")
             }
         }
         .padding(24)
@@ -1126,7 +1224,8 @@ struct WorkspaceDocumentView: View {
             showsTextControls: showsTextControls, documentStatus: documentStatus, detectedSyntax: detectedSyntax,
             highlightsSyntax: highlightsSyntax, structure: structure, lineChanges: lineChangeCoordinator,
             wrapsLines: $wrapsLines,
-            indentUsesTabs: $indentUsesTabs, storedIndentWidth: $storedIndentWidth, indentWidth: indentWidth,
+            indentUsesTabs: indentUsesTabsBinding, storedIndentWidth: indentWidthBinding,
+            indentWidth: effectiveIndentWidth,
             showsInlineGitBlame: $showsInlineGitBlame, syntaxAssociationsJSON: $syntaxAssociationsJSON,
             openGoToLine: { openGoToLine() }, navigateToSymbol: { navigateToSymbol($0) },
             walkChanges: { walkChanges(forward: $0) },
@@ -1136,14 +1235,15 @@ struct WorkspaceDocumentView: View {
             viewed: viewed, viewChanges: actions.onViewChanges, dismissChange: actions.onDismissChange,
             compareWithDisk: actions.onCompareDisk, reloadFromDisk: actions.onReload,
             review: reviewEntries, reviewFile: { reviewFile() }, reviewChange: { reviewChange() },
-            markdownPreviewChanges: previewChangeCount, showMarkdownSplit: { document.markdownMode = .split })
+            markdownPreviewChanges: previewChangeCount, showMarkdownSplit: { document.markdownMode = .split },
+            makeIndentDefault: { makeIndentDefault() })
     }
 
     private var statusBar: some View {
         EditorStatusBar(context: chrome)
         .popover(isPresented: $showsGoToLine) {
             VStack(alignment: .leading, spacing: 10) {
-                Text("Go to Line").font(.headline)
+                Text("Go to Line").font(.system(size: typography.heading, weight: .semibold))
                 TextField("Line number", text: $goToLineInput)
                     .textFieldStyle(.roundedBorder)
                     .focused($goToLineHasFocus)
@@ -1251,6 +1351,9 @@ struct WorkspaceDocumentView: View {
         // apply does not take the key (#453).
         case .goBack: return keyboard.hasKeyboard && actions.canGoBack()
         case .goForward: return keyboard.hasKeyboard && actions.canGoForward()
+        // The text commands apply while the text view has the keyboard; Comment also needs a language with comments.
+        case .toggleLineComment: return keyboard.hasKeyboard && showsSource && commentMarks != nil
+        case .indentLines, .outdentLines: return keyboard.hasKeyboard && showsSource
         default: return true
         }
     }
@@ -1402,13 +1505,14 @@ struct WorkspaceDocumentView: View {
             language: syntax.language,
             theme: editorTheme,
             font: typography.codeFont,
-            tabWidth: indentWidth,
-            indentOption: indentUsesTabs ? .tab : .spaces(count: indentWidth),
+            tabWidth: effectiveIndentWidth,
+            indentOption: effectiveUsesTabs ? .tab : .spaces(count: effectiveIndentWidth),
             lineHeight: 1.15,
             wrapLines: wrapsLines,
             cursorPositions: $document.cursorPositions,
             highlightProviders: plainText ? [] : syntax.isConfiguration ? [ConfigurationHighlightProvider()] : [TreeSitterClient()],
             highlightingID: plainText ? "plain" : syntax.isConfiguration ? "configuration" : nil,
+            bracketPairHighlight: EditorBracketHighlight.value(selectionCount: cursorPositions.count, accent: NSColor(theme.accent)),
             coordinators: [revealCoordinator, lineChangeCoordinator, blameCoordinator, multiCursorCoordinator,
                            sessionCoordinator, structure, noteMenuCoordinator, noteMarksCoordinator, unseenTint, keyboard,
                            peekCoordinator]
@@ -1532,7 +1636,7 @@ struct WorkspaceDocumentView: View {
             guard let value = try outcome.get() else { return false }
             (replacement, text) = value
         } catch {
-            notebookEditError = error.localizedDescription
+            notebookEditError = EditorNotebookMessage.text(for: error)
             return false
         }
         if document.markdownMode == .split, let shown = revealCoordinator.text {
@@ -1605,6 +1709,38 @@ struct WorkspaceDocumentView: View {
         }
     }
 
+    /// Find in a diff tab: where to search, for five seconds (#454).
+    private var findNotice: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "magnifyingglass").foregroundStyle(.secondary).accessibilityHidden(true)
+            Text(canOpenInReview ? EditorFindNotice.reviewText : EditorFindNotice.commitText)
+                .font(.system(size: typography.secondary))
+            if canOpenInReview {
+                Button("Open in Review") { document.findNoticeAt = nil; actions.onOpenInReview?(nil) }
+                    .controlSize(.small)
+            }
+            Spacer(minLength: 0)
+            Button { document.findNoticeAt = nil } label: { Image(systemName: "xmark") }
+                .buttonStyle(.plain).foregroundStyle(.secondary).accessibilityLabel("Dismiss")
+        }
+        .padding(.horizontal, 12).padding(.vertical, 6)
+        .background(theme.barBackground)
+        .task(id: document.findNoticeAt) {
+            guard let shown = document.findNoticeAt else { return }
+            // Esc clears the notice wherever the keyboard is in the tab (the diff table has it, and no SwiftUI view of the
+            // notice does), so it is caught for as long as the notice is shown; the key goes on to whoever wanted it.
+            let monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
+                if event.keyCode == 53 { Task { @MainActor in if document.findNoticeAt == shown { document.findNoticeAt = nil } } }
+                return event
+            }
+            defer { if let monitor { NSEvent.removeMonitor(monitor) } }
+            try? await Task.sleep(nanoseconds: UInt64(EditorFindNotice.duration * 1_000_000_000))
+            if document.findNoticeAt == shown { document.findNoticeAt = nil }
+        }
+    }
+
+    private var canOpenInReview: Bool { document.kind == .change && document.commit == nil && actions.onOpenInReview != nil }
+
     private func diskBanner(_ notice: String) -> some View {
         DocumentBanner(message: notice) {
             if case .changed = document.diskState {
@@ -1645,6 +1781,7 @@ struct WorkspaceDocumentView: View {
         lineChangeCoordinator.setColors(added: NSColor(theme.vcs(.added)), modified: NSColor(theme.vcs(.modified)),
                                         deleted: NSColor(theme.vcs(.deleted)))
         blameCoordinator.setColor(NSColor(theme.muted))
+        sessionCoordinator.setBackground(NSColor(theme.contentBackground))
     }
 
     private var gitLoadID: String {

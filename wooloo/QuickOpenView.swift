@@ -317,7 +317,7 @@ enum PickerHighlight {
             let length = character.utf8.count
             if (byte..<byte + length).contains(where: matched.contains) {
                 part.foregroundColor = color
-                part.font = .system(size: size, weight: .bold)
+                part.font = .system(size: size, weight: .semibold)
             }
             result += part
             byte += length

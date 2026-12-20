@@ -150,8 +150,12 @@ extension EditorStatusBar {
         } else if context.showsSource {
             indentationMenu
             Button { context.wrapsLines.wrappedValue.toggle() } label: {
-                Image(systemName: "arrow.turn.down.left")
-                    .foregroundStyle(context.wrapsLines.wrappedValue ? theme.accent : .secondary)
+                // A word with the glyph, which alone reads as Return (#454).
+                HStack(spacing: 3) {
+                    Image(systemName: "arrow.turn.down.left")
+                    Text("Wrap")
+                }
+                .foregroundStyle(context.wrapsLines.wrappedValue ? theme.accent : .secondary)
             }
             .help(context.wrapsLines.wrappedValue ? "Wrap Lines: On" : "Wrap Lines: Off")
             .accessibilityLabel("Wrap Lines")
@@ -168,7 +172,7 @@ extension EditorStatusBar {
             }
         }
         .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize()
-        .help("Indentation for all editors; existing text is preserved")
+        .help("Indentation for this file; existing text is preserved")
     }
 
     private var indentationControls: some View {
@@ -177,6 +181,8 @@ extension EditorStatusBar {
             Picker("Indent Width", selection: context.storedIndentWidth) {
                 ForEach(1...8, id: \.self) { Text(String($0)).tag($0) }
             }
+            Divider()
+            Button("Use as Default for Other Files", action: context.makeIndentDefault)
         }
     }
 }

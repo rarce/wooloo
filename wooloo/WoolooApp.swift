@@ -114,6 +114,13 @@ private struct WoolooCommands: Commands {
             Divider()
             item(EditorCommand.undoSelection.rawValue)
             item(EditorCommand.redoSelection.rawValue)
+            // A result builder takes at most ten children: the text commands are one `Group`.
+            Group {
+                Divider()
+                item(EditorCommand.toggleLineComment.rawValue)
+                item(EditorCommand.indentLines.rawValue)
+                item(EditorCommand.outdentLines.rawValue)
+            }
         }
 
         CommandGroup(after: .sidebar) {
@@ -125,6 +132,10 @@ private struct WoolooCommands: Commands {
             item("refresh_files")
             Divider()
             toggle("toggle_wrap_lines", title: "Wrap Lines", isOn: wrapsLines)
+            Group {
+                item(EditorCommand.toggleOutline.rawValue)
+                item(EditorCommand.toggleBlame.rawValue)
+            }
             Divider()
         }
 

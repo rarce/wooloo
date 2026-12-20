@@ -121,6 +121,8 @@ final class EditorGitBlameCoordinator: @preconcurrency TextViewCoordinator {
     private var lines: [EditorGitBlame.Line?] = []
     private var mapping: Task<Void, Never>?
     private var refreshPending = false
+    /// The annotation's size, from the type scale (`typography.caption`), set by the view.
+    var fontSize: CGFloat = 11
 
     private final class Label: NSTextField {
         override func hitTest(_ point: NSPoint) -> NSView? { nil }
@@ -218,11 +220,11 @@ final class EditorGitBlameCoordinator: @preconcurrency TextViewCoordinator {
             annotation.stringValue = "\(commit.author) · \(commit.relativeDate) · \(commit.subject)"
             annotation.toolTip = "\(commit.subject)\n\(commit.author) · \(commit.absoluteDate)\n\(commit.id)"
         case .uncommitted:
-            annotation.stringValue = "Uncommitted changes"
+            annotation.stringValue = "Not committed"
             annotation.toolTip = annotation.stringValue
         }
         annotation.setAccessibilityLabel(annotation.toolTip)
-        annotation.font = .systemFont(ofSize: max(9, textView.font.pointSize - 1))
+        annotation.font = .systemFont(ofSize: fontSize)
         let size = annotation.intrinsicContentSize
         annotation.frame = CGRect(x: x, y: y + (height - size.height) / 2,
                                   width: min(width, size.width), height: size.height)

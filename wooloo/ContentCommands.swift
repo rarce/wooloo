@@ -232,12 +232,13 @@ struct ContentCommands {
     var availability: WoolooCommandAvailability {
         let document = focusedDocumentID.flatMap(documents.document)
         let hasFileDocument = document.map { $0.kind == .file && !$0.isImage && !$0.isLoading && ($0.version != nil || $0.isUntitled) } ?? false
+        let hasDiffDocument = document.map { $0.kind == .change || $0.kind == .commit } ?? false
         let showsSource = document.map {
             $0.isEditable && (!$0.supportsPreview || $0.markdownMode != .preview)
         } ?? false
         var availability = WoolooCommandAvailability(isConnected: herdr.isConnected, hasSpace: herdr.selectedWorkspace != nil,
                                          tabCount: herdr.selectedTabs.count, hasPane: herdr.selectedPaneID != nil && herdr.surfaceLayout?.popupTerminalID == nil,
-                                         hasFiles: explorerLocation != nil && acceptsFileAction(at: explorerLocation), hasFileDocument: hasFileDocument,
+                                         hasFiles: explorerLocation != nil && acceptsFileAction(at: explorerLocation), hasFileDocument: hasFileDocument, hasDiffDocument: hasDiffDocument,
                                          hasReadOnlyDocument: document?.isReadOnly ?? false,
                                          showsSource: showsSource,
                                          editorActions: Set(EditorCommand.allCases.filter(\.editorDecides)
@@ -434,6 +435,12 @@ struct ContentCommands {
             var applicable: WoolooCommandAvailability = availability
             if window.commandPalette.isRunningSelection, let opened = window.commandPalette.openedWith { applicable = opened }
             guard WoolooCommandItem.named(command.rawValue)?.isAvailable(applicable) == true else { return }
+            // One path for the key, the menu and the palette: a diff tab is not searched, and says where to search.
+            if command.isFind, let id = focusedDocumentID, let document = documents.document(id),
+               document.kind == .change || document.kind == .commit {
+                documents.showFindNotice(id)
+                return
+            }
             window.editor.perform(command)
         // Listed only while the tree had focus; the explorer checks its selection again.
         case .explorer(let command):
