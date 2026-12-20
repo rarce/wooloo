@@ -4,7 +4,7 @@ import SwiftUI
 /// The editor's status bar, in two lists of items.
 ///
 /// - `leadingItems` are on the left, outside `ViewThatFits`, so nothing there can be dropped for lack of room:
-///   the document's status and the save progress, and where later features put their messages (a message that
+///   the document's status, the save progress and the cursor's place among the changes, and where later features put their messages (a message that
 ///   warns the person of something must not disappear when the window narrows). An item there defines its own
 ///   compaction by truncating, never by hiding.
 /// - `items(compact:)` are on the right, in three renderings (full, compact, compact and scrolling) that
@@ -50,6 +50,7 @@ struct EditorStatusBar: View {
         statusTextItem
         saveProgressItem
         notesItem
+        changesItem
     }
 
     /// The trailing items, in the order they appear. The two orders differ on purpose: the syntax picker follows

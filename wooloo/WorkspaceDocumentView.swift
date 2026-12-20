@@ -438,9 +438,7 @@ struct WorkspaceDocumentView: View {
         // The review commands the editor serves while it has the keyboard, in one registration: a target holds one
         // owner, one availability and one handler, so a feature adds a row to `reviewCommands`, not a second register.
         reviewTarget?.restoreFocus = nil
-        reviewTarget?.register(commandToken, available: { reviewCommands[$0]?.isAvailable() ?? false }) { command in
-            reviewCommands[command]?.perform()
-        }
+        if let reviewTarget { reviewCommands.register(on: reviewTarget, owner: commandToken) }
         // Read when Go to File opens, so the symbols and lines are those of the text then.
         let (structure, document) = (structure, $document)
         symbolTarget?.register(commandToken, symbols: {
@@ -455,17 +453,16 @@ struct WorkspaceDocumentView: View {
         reviewTarget?.unregister(commandToken)
     }
 
-    /// A review command the editor serves: when it applies and what it does.
-    private struct ReviewKeyCommand {
-        var isAvailable: () -> Bool
-        var perform: () -> Void
-    }
-
     /// The table behind the editor's one registration on the review target. Only while the editor's text view has
     /// the keyboard (`keyboard.hasKeyboard`), so a key never reaches two commands (the explorer has its own ⌥⌘N).
-    private var reviewCommands: [ReviewCommand: ReviewKeyCommand] {
-        [.addNote: ReviewKeyCommand(isAvailable: { noteAvailability.appliesToKeys(hasKeyboard: keyboard.hasKeyboard) },
-                                    perform: { beginNote() })]
+    private var reviewCommands: EditorReviewCommands {
+        let walks = { EditorChangeWalk.appliesToKeys(hasKeyboard: keyboard.hasKeyboard, changes: lineChangeCoordinator.changes.count) }
+        return EditorReviewCommands(rows: [
+            .addNote: .init(isAvailable: { noteAvailability.appliesToKeys(hasKeyboard: keyboard.hasKeyboard) },
+                            perform: { beginNote() }),
+            // Next and Previous Change (#445): the file has changes to walk.
+            .nextChange: .init(isAvailable: walks, perform: { walkChanges(forward: true) }),
+            .previousChange: .init(isAvailable: walks, perform: { walkChanges(forward: false) })])
     }
 
     // MARK: Notes for the agent (#448)
@@ -503,6 +500,9 @@ struct WorkspaceDocumentView: View {
         noteMenuCoordinator.availability = { noteAvailability }
         // The menu and the palette read what applies as a snapshot: tell them when the keyboard moves.
         keyboard.onChange = { _ in reviewTarget?.invalidate() }
+        // And when the file's changes appear or go (#445).
+        // `onChange` has one owner, this one: another feature that reacts to the text uses its own hook (`onText`).
+        lineChangeCoordinator.onChange = { reviewTarget?.invalidate() }
         noteMenuCoordinator.perform = { beginNote(selection: $0) }
     }
 
@@ -966,6 +966,7 @@ struct WorkspaceDocumentView: View {
             indentUsesTabs: $indentUsesTabs, storedIndentWidth: $storedIndentWidth, indentWidth: indentWidth,
             showsInlineGitBlame: $showsInlineGitBlame, syntaxAssociationsJSON: $syntaxAssociationsJSON,
             openGoToLine: { openGoToLine() }, navigateToSymbol: { navigateToSymbol($0) },
+            walkChanges: { walkChanges(forward: $0) },
             openInDefaultApp: { openInDefaultApp() }, defaultAppName: actions.defaultAppName,
             notes: notes.inbox(context: noteContext),
             openNotes: openNotes)
@@ -1008,6 +1009,24 @@ struct WorkspaceDocumentView: View {
     private func openGoToLine() {
         goToLineInput = String(document.metadata.position(at: cursorPositions.first?.range.location ?? 0).line)
         showsGoToLine = true
+    }
+
+    /// Next and Previous Change, and the status bar's item (#445): the cursor goes to the first line of the next or previous
+    /// uncommitted change of the gutter, wrapping around, and the move is announced.
+    func walkChanges(forward: Bool) {
+        guard showsSource else { return }
+        let lineCount = document.metadata.lineStarts.count
+        let stops = EditorChangeStop.stops(from: lineChangeCoordinator.changes, lineCount: lineCount)
+        let line = document.metadata.position(at: cursorPositions.first?.range.location ?? 0).line - 1
+        guard let index = (forward ? EditorChangeWalk.next : EditorChangeWalk.previous)(line, stops, lineCount) else { return }
+        let stop = stops[index]
+        // A deletion at the end of the text lands on the last line.
+        let target = stop.landing(lineCount: lineCount) + 1
+        guard let range = document.metadata.contentRange(ofLine: target, in: document.text as NSString) else { return }
+        document.reveal = WorkspaceDocumentReveal(line: target, range: nil,
+                                                  absoluteRange: NSRange(location: range.location, length: 0))
+        document.focusRequest = UUID()
+        EditorAnnouncement.post(EditorChangeWalk.announcement(index: index, of: stops.count, stop: stop, lineCount: lineCount))
     }
 
     private func goToLine() {
