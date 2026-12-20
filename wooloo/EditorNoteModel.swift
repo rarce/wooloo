@@ -1,5 +1,6 @@
 #if os(macOS)
 import AppKit
+import Combine
 import SwiftUI
 
 /// Adding a note from the editor (#448): finds the file's worktree, makes the note on the saved file's lines and
@@ -42,6 +43,101 @@ final class EditorNoteModel: ObservableObject {
     /// Why the last command made no note, for the person.
     @Published private(set) var problem: String?
     private(set) var mode = EditorNoteAvailability.addToInbox
+
+    // MARK: Marks in the margin (#449)
+
+    /// The lines of the buffer that carry a note, for the margin.
+    @Published private(set) var marks: [EditorNoteMark] = []
+    /// Some note is found in the saved file but not on a line of the buffer: unsaved edits hide it.
+    @Published private(set) var hiddenForEdits = false
+
+    /// What the notes item says while `hiddenForEdits`.
+    var notesHint: String? { hiddenForEdits ? EditorNotesItem.unsavedHint : nil }
+
+    /// What the marks are computed from, copied so the work can run off the main thread.
+    private struct MarkInput: Sendable {
+        var notes: [ReviewNote] = []
+        var path: String?
+        var saved = ""
+        /// The buffer's text while it has unsaved edits and the change bars' diff has handed it over.
+        var buffer: String?
+        var dirty = false
+    }
+
+    private var markInput = MarkInput()
+    private var markEpoch = 0
+    private var observedInbox: ReviewNoteInbox?
+    private var inboxSubscription: AnyCancellable?
+
+    /// Follows the inbox of the file's worktree: its notes are what is marked.
+    func setInbox(_ inbox: ReviewNoteInbox?) {
+        guard inbox !== observedInbox else { return }
+        observedInbox = inbox
+        inboxSubscription = inbox?.$list.sink { [weak self] list in
+            // Fires before the list is set: it comes with the new notes.
+            self?.markInput.notes = list.notes
+            self?.refreshMarks()
+        }
+        if inbox == nil {
+            markInput.notes = []
+            refreshMarks()
+        }
+    }
+
+    /// The document changed: its path in the worktree, its saved text, whether it has unsaved edits.
+    func setDocument(path: String?, saved: String, dirty: Bool) {
+        guard path != markInput.path || saved != markInput.saved || dirty != markInput.dirty else { return }
+        markInput.path = path
+        markInput.saved = saved
+        markInput.dirty = dirty
+        if !dirty { markInput.buffer = nil }
+        refreshMarks()
+    }
+
+    /// The text of the buffer with unsaved edits, from the diff of the change bars, which runs once typing paused.
+    func setBuffer(_ text: String) {
+        guard markInput.dirty, markInput.buffer != text else { return }
+        markInput.buffer = text
+        refreshMarks()
+    }
+
+    /// Computes the marks off the main thread; a result is applied only if nothing newer was asked since.
+    private func refreshMarks() {
+        markEpoch += 1
+        let epoch = markEpoch
+        let input = markInput
+        // Nothing to place: no note of this file, so the buffer is never diffed.
+        guard let path = input.path, input.notes.contains(where: { $0.path == path }) else {
+            apply(EditorNoteMarks.Result())
+            return
+        }
+        // Unsaved edits whose text has not arrived: the marks stay where they are until it does.
+        if input.dirty, input.buffer == nil { return }
+        Task.detached(priority: .utility) { [weak self] in
+            let result = Self.computeMarks(input, path: path)
+            await MainActor.run {
+                guard let self, self.markEpoch == epoch else { return }
+                self.apply(result)
+            }
+        }
+    }
+
+    private nonisolated static func computeMarks(_ input: MarkInput, path: String) -> EditorNoteMarks.Result {
+        let savedLines = ReviewNoteWorkTree.lines(of: input.saved)
+        var map: ((Int) -> Int?)?
+        if input.dirty, let buffer = input.buffer, buffer != input.saved {
+            let placed = EditorNoteProjection.map(saved: input.saved, buffer: buffer)
+            map = { line in line >= 1 && line <= placed.count ? placed[line - 1].map { $0 + 1 } : nil }
+        }
+        return EditorNoteMarks.compute(notes: input.notes, path: path, savedLines: savedLines, through: map)
+    }
+
+    /// Publishes only what differs from what is shown: a write per keystroke would redraw the editor.
+    private func apply(_ result: EditorNoteMarks.Result) {
+        if result.marks != marks { marks = result.marks }
+        let hidden = result.hiddenForEdits > 0
+        if hidden != hiddenForEdits { hiddenForEdits = hidden }
+    }
 
     private var dependencies: Dependencies
     private var target: (inbox: ReviewNoteInbox?, label: String)?

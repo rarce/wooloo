@@ -38,6 +38,8 @@ struct ReviewNoteDisplay: Equatable {
     var place: String
     var state: String?
     var located: ReviewNotePlace?
+    /// For a note on a file that is found in it: the 1-based number of its first line in the saved file (#449).
+    var fileLine: Int?
 }
 
 extension ReviewSession {
@@ -133,7 +135,7 @@ extension ReviewSession {
         switch noteResolutions[note.id] {
         case .inFile(let start, let end)?:
             return ReviewNoteDisplay(place: ReviewNoteFormat.place(of: note, start: (.new, start), end: (.new, end)),
-                                     state: Self.inFileState, located: nil)
+                                     state: Self.inFileState, located: nil, fileLine: start)
         case .outdated?: return ReviewNoteDisplay(place: place, state: "Not in the file", located: nil)
         case .pending?: return ReviewNoteDisplay(place: place, state: "Loading…", located: nil)
         // A file that is not read (binary, over the limit, unreadable) is neither found nor outdated: no state.
@@ -142,6 +144,13 @@ extension ReviewSession {
     }
 
     static let inFileState = "In the file"
+
+    /// Opens the editor on a note on a file at its line. The window lands on the line where the note's mark is when
+    /// the file is open with unsaved edits.
+    func goToLine(_ note: ReviewNote) {
+        guard let line = display(of: note).fileLine else { return }
+        openFileAtLine(note.path, line)
+    }
 
     func reveal(_ note: ReviewNote) {
         guard let place = display(of: note).located else { return }
@@ -365,6 +374,10 @@ struct ReviewNoteTray: View {
                 if let state = display.state { Text(state).font(.caption).foregroundStyle(.secondary) }
             }
             Spacer(minLength: 4)
+            if display.fileLine != nil {
+                Button { session.goToLine(note) } label: { Image(systemName: "text.line.first.and.arrowtriangle.forward") }
+                    .buttonStyle(.borderless).help("Go to Line").accessibilityLabel("Go to Line")
+            }
             if display.located != nil {
                 Button { session.reveal(note) } label: { Image(systemName: "arrow.right.circle") }
                     .buttonStyle(.borderless).help("Show in the diff")

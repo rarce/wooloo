@@ -723,7 +723,15 @@ struct ContentCommands {
     /// Opens a file of a reviewed worktree in an editor tab.
     func openReviewFile(_ path: String, line: Int? = nil, in worktree: WorkspaceFileLocation) {
         guard let space = explorerLocation, acceptsFileAction(at: space) else { return }
-        documents.open(.file, path: path, at: worktree, reveal: line.map { WorkspaceDocumentReveal(line: $0, range: nil) }, focus: true)
+        // The line is the saved file's. A tab with unsaved edits shows the line where a note's mark is: the saved
+        // line moved onto the buffer (a line the edits removed stays as it was, as nothing better is known).
+        var target = line
+        if let line, let open = documents.documents.first(where: {
+            $0.kind == .file && !$0.isUntitled && $0.path == path && $0.location.identity == worktree.identity
+        }), open.isDirty {
+            target = EditorNoteProjection.line(line, saved: open.savedText, buffer: open.text) ?? line
+        }
+        documents.open(.file, path: path, at: worktree, reveal: target.map { WorkspaceDocumentReveal(line: $0, range: nil) }, focus: true)
     }
 
     /// What a review's notes need from this window: who the send would go to, and the paste that shows the terminal
