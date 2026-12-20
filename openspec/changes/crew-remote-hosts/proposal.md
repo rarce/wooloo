@@ -9,14 +9,16 @@ the text was typed, and a remote role has no `wooloo-crew`.
 
 ## What Changes
 
-- A role can name a `machine` in `.herdr/wooloo-crew.toml` (never in `crew.toml`, which herdr-crew validates),
-  with a remote `root` per machine and an optional stable crew `id`.
+- A role can be placed on a machine, with a remote `root`, in per-checkout local state in Git's common
+  directory (`wooloo-crew-hosts.json`); no versioned file changes. One remote role per machine in v1.
 - Remote roles are launched with `terminal.run on:<machine>` and `caller` = the crew's hub terminal, with
   neither `parent` nor `no_parent`, so core grants them `hc send <hub>`.
 - `wooloo-crew send` accepts recipients on the crew's declared machines; a remote `cancelled` or timeout is
   `uncertain` and is resolved by looking for the message nonce with `terminal.read`.
-- Remote roles reach the hub with plain `hc send`; the hub verifies the origin with a new
-  `wooloo-crew whois`, and forwards between remote roles with `wooloo-crew send --relay-for`.
+- Remote roles reach the hub with plain `hc send`. Core attests the machine, not the terminal, so the machine
+  is the principal; the hub checks it with a new `wooloo-crew whois` and forwards between remote roles with
+  `wooloo-crew send --relay-for`. The risks of the grant (a process on the machine can type into the hub as the
+  person and read its screen, permanently until the hub terminal is restarted) are stated and consented to.
 - A hub that is replaced is detected and its remote roles are relaunched with resume by the Bring Up plan.
 - The board reads a remote role's memory with `file.read on:<machine>`; the Crew tab shows the machine and the
   new states.
