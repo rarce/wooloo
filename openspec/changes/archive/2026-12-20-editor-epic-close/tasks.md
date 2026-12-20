@@ -10,7 +10,7 @@
 
 - [x] 2.1 `openspec/changes/` holds only `archive/`; each of the thirteen changes of the epic is archived (E0a `editor-chrome-host-actions`, E0b `editor-change-model`, E1 `editor-changed-on-disk`, E2 `editor-walk-changes`, E3 `editor-hunk-peek`, E4a `review-notes-worktree-anchor`, E4b `editor-notes`, E5 `editor-margin-notes`, E6 `editor-viewed-marks`, E7 `editor-keep-mine`, E8 `editor-review-entry`, E9 `editor-jump-history`, E10 `editor-polish`).
 - [x] 2.2 Every archived delta is merged into `openspec/specs/`, and each editor spec agrees with the code; corrections go in this change's delta.
-- [ ] 2.3 Archive this change, merging its delta if it has one.
+- [x] 2.3 Archive this change, merging its delta if it has one.
 
 ## 3. Checks
 
