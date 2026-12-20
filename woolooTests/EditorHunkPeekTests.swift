@@ -1,4 +1,5 @@
 import XCTest
+import AppKit
 @testable import wooloo
 
 /// What the peek shows and the edit that reverts a hunk (#446). Foundation only: the hunks here are made by trimming the
@@ -170,5 +171,44 @@ final class EditorHunkPeekTests: XCTestCase {
         XCTAssertEqual(EditorHunkPeek.hunk(atCursor: 7, in: hunks), hunks[1], "between two: the next")
         XCTAssertEqual(EditorHunkPeek.hunk(atCursor: 30, in: hunks), hunks[0], "after the last: the first")
         XCTAssertNil(EditorHunkPeek.hunk(atCursor: 0, in: []))
+    }
+
+    /// Show Change is in the palette once, has no key, and applies only to a shown source whose file has changes (#446).
+    func testShowChangeIsInThePaletteAndNeedsAChange() throws {
+        let items = WoolooCommandItem.all.filter { $0.action == EditorCommand.showChange.rawValue }
+        XCTAssertEqual(items.count, 1)
+        let item = try XCTUnwrap(items.first)
+        XCTAssertEqual(item.label, "Editor: Show Change")
+        XCTAssertNil(item.shortcut, "⌥⌘↓ is taken twice already")
+        var state = WoolooCommandAvailability(isConnected: true, hasSpace: true, tabCount: 1, hasPane: true, hasFiles: true)
+        state.hasFileDocument = true
+        state.showsSource = true
+        XCTAssertFalse(item.isAvailable(state), "a file without changes has nothing to show")
+        state.editorHasChanges = true
+        XCTAssertTrue(item.isAvailable(state))
+        state.showsSource = false
+        XCTAssertFalse(item.isAvailable(state), "a preview has no gutter")
+    }
+}
+
+/// The click on the gutter's strip: a note mark of #449 takes it before anything asks what change is under it.
+@MainActor
+final class EditorHunkPeekClickTests: XCTestCase {
+    func testANoteMarkTakesTheClickBeforeTheChangeIsLookedUp() {
+        let coordinator = EditorHunkPeekCoordinator()
+        var asked: [CGPoint] = []
+        var looked = 0
+        coordinator.changes = { looked += 1; return [] }
+        coordinator.isNoteMark = { point, _ in asked.append(point); return true }
+        let gutter = NSView()
+        XCTAssertNil(coordinator.change(at: CGPoint(x: 4, y: 30), in: gutter))
+        XCTAssertEqual(asked, [CGPoint(x: 4, y: 30)])
+        XCTAssertEqual(looked, 0, "the changes are not even read")
+    }
+
+    func testWithoutAnEditorNothingIsHit() {
+        let coordinator = EditorHunkPeekCoordinator()
+        XCTAssertNil(coordinator.change(at: CGPoint(x: 4, y: 30), in: NSView()))
+        XCTAssertFalse(coordinator.isShown)
     }
 }
