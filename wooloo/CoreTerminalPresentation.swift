@@ -93,6 +93,8 @@ final class CoreTerminalPresentation: TerminalPresentation, @unchecked Sendable 
     private var cellWidth = 8
     private var cellHeight = 16
     private var theme: (foreground: TerminalRGB, background: TerminalRGB, cursor: TerminalRGB, ansi: [TerminalRGB])?
+    /// The colours of a search match and of the selected one, from the theme.
+    private var findColors = FindColors(nil)
     /// Nil until the window says whether it is active: nothing attaches before then, so a window
     /// restored behind others never takes the terminal's size, even for a moment.
     private var windowFocused: Bool?
@@ -459,6 +461,47 @@ final class CoreTerminalPresentation: TerminalPresentation, @unchecked Sendable 
         var images: [TerminalImage] = []
         /// The search match shown, in viewport cells (both ends included).
         var highlight: (start: (column: Int, row: Int), end: (column: Int, row: Int))?
+        /// Every match in the viewport, per row: sorted column ranges (both ends included), built after a
+        /// feed. Empty rows have none.
+        var matchSpans: [[ClosedRange<Int>]] = []
+        /// The emulator's feed count when `matchSpans` was built, and whether something since asks for a new list.
+        var matchesFeed = -1
+        var matchesStale = false
+
+        /// Builds `matchSpans` from the emulator's viewport matches and this attachment's grid: a match that
+        /// ends on a wide character also covers its second cell.
+        mutating func refreshMatches() {
+            matchesStale = false
+            guard emulator.isSearching else {
+                matchSpans = []
+                matchesFeed = -1
+                return
+            }
+            matchesFeed = emulator.searchFeedCount
+            var rows = [[ClosedRange<Int>]](repeating: [], count: grid.count)
+            let width = grid.first?.count ?? 0
+            for match in emulator.viewportMatches() where match.start.row < rows.count && width > 0 {
+                for row in match.start.row...min(match.end.row, rows.count - 1) {
+                    let from = row == match.start.row ? match.start.column : 0
+                    var to = row == match.end.row ? match.end.column : width - 1
+                    if row == match.end.row, to + 1 < width, grid[row][to + 1].skip { to += 1 }
+                    guard from <= to, from < width else { continue }
+                    rows[row].append(from...min(to, width - 1))
+                }
+            }
+            for row in rows.indices where rows[row].count > 1 {
+                var merged: [ClosedRange<Int>] = []
+                for span in rows[row].sorted(by: { $0.lowerBound < $1.lowerBound }) {
+                    if let last = merged.last, span.lowerBound <= last.upperBound + 1 {
+                        merged[merged.count - 1] = last.lowerBound...max(last.upperBound, span.upperBound)
+                    } else {
+                        merged.append(span)
+                    }
+                }
+                rows[row] = merged
+            }
+            matchSpans = rows
+        }
         var inbox = Data()
         var firstDataAt: UInt64?
         var measurementConnection: CoreConnection?
@@ -679,6 +722,7 @@ final class CoreTerminalPresentation: TerminalPresentation, @unchecked Sendable 
                       cursor: TerminalRGB(theme.cursor), ansi: theme.ansi.map(TerminalRGB.init))
         lock.withLock {
             self.theme = colors
+            self.findColors = FindColors(theme)
             if focused && windowFocused == false {
                 reassertSize = true
                 for terminal in attachments.keys { attachments[terminal]?.retryModeChangeAfter = 0 }
@@ -1055,6 +1099,7 @@ final class CoreTerminalPresentation: TerminalPresentation, @unchecked Sendable 
                 }
                 guard attachment.emulator.continueFind() else { return false }
                 dirty = true
+                attachments[paneID]?.matchesStale = true
                 let match = attachment.emulator.selectMatch(older: older)
                 if let match {
                     result = TerminalFindResult(index: match.index, total: match.total)
@@ -1737,7 +1782,9 @@ final class CoreTerminalPresentation: TerminalPresentation, @unchecked Sendable 
                         DispatchQueue.global(qos: .userInitiated).async { handler(active.paneID, active.query) }
                     }
                 }
+                var framed = false
                 if let frame = attachment.emulator.frame(), frame.full || !frame.rows.isEmpty || data.count > 0 {
+                    framed = true
                     dirtyRows += frame.rows.count
                     if attachment.grid.count != frame.rowCount || attachment.grid.first?.count != frame.cols {
                         attachment.grid = Self.blankGrid(cols: frame.cols, rows: frame.rowCount)
@@ -1754,6 +1801,17 @@ final class CoreTerminalPresentation: TerminalPresentation, @unchecked Sendable 
                 } else if attachment.emulator.isSearching, attachment.emulator.followIsDue {
                     // The terminal went quiet after a slow search feed was put off.
                     attachment.highlight = attachment.emulator.followWhenQuiet()
+                    changed = true
+                }
+                // The matches in view, rebuilt only when the list or the cells under it changed.
+                if attachment.emulator.isSearching {
+                    if framed || attachment.matchesStale || attachment.matchesFeed != attachment.emulator.searchFeedCount {
+                        attachment.refreshMatches()
+                        changed = true
+                    }
+                } else if !attachment.matchSpans.isEmpty {
+                    attachment.matchSpans = []
+                    attachment.matchesFeed = -1
                     changed = true
                 }
                 if attachment.emulator.followPending { needsFollowTimer = true }
@@ -1818,7 +1876,8 @@ final class CoreTerminalPresentation: TerminalPresentation, @unchecked Sendable 
             var surface = Self.compose(panes: panes, all: tab.root.terminals, splits: CoreLayout.splits(visible, in: area),
                                        attachments: attachments, mouseReporting: reporting,
                                        focused: focusedPane, area: area, bootID: tabBootID, revision: revision,
-                                       border: theme.map { Self.encode($0.ansi.count > 8 ? $0.ansi[8] : $0.foreground) } ?? 0)
+                                       border: theme.map { Self.encode($0.ansi.count > 8 ? $0.ansi[8] : $0.foreground) } ?? 0,
+                                       findColors: findColors)
             surface.visualGeneration = composingGeneration
             return (surface, totalBytes, dirtyRows, panes.count, earliestDataAt, isFirstForBoot)
         }
@@ -1876,7 +1935,8 @@ final class CoreTerminalPresentation: TerminalPresentation, @unchecked Sendable 
     /// and Herdr's split records so the window can drag them.
     private static func compose(panes: [(terminal: String, rect: HerdrRect)], all: [String], splits: [CoreLayout.Split],
                                 attachments: [String: Attachment], mouseReporting: Set<String>, focused: String?, area: HerdrRect,
-                                bootID: String, revision: UInt64, border: UInt32) -> HerdrSurface {
+                                bootID: String, revision: UInt64, border: UInt32,
+                                findColors: FindColors = FindColors(nil)) -> HerdrSurface {
         var grid = blankGrid(cols: area.width, rows: area.height)
         // Panes a zoom hides keep an empty place, so the surface still names every pane of the tab.
         var rects = Dictionary(all.map { ($0, HerdrRect(x: 0, y: 0, width: 0, height: 0)) }, uniquingKeysWith: { a, _ in a })
@@ -1884,10 +1944,30 @@ final class CoreTerminalPresentation: TerminalPresentation, @unchecked Sendable 
             rects[terminal] = rect
             guard let pane = attachments[terminal]?.grid else { continue }
             let highlight = attachments[terminal]?.highlight
+            let spans = attachments[terminal]?.matchSpans ?? []
             for (dy, row) in pane.prefix(rect.height).enumerated() where rect.y + dy < grid.count {
-                for (dx, cell) in row.prefix(rect.width).enumerated() where rect.x + dx < area.width {
-                    grid[rect.y + dy][rect.x + dx] = highlight.map { Self.contains($0, column: dx, row: dy) } == true
-                        ? Self.highlighted(cell) : cell
+                let width = min(row.count, rect.width, area.width - rect.x)
+                guard width > 0 else { continue }
+                for dx in 0..<width { grid[rect.y + dy][rect.x + dx] = row[dx] }
+                // Every match in view, then the selected one over it; only the cells of a match are touched.
+                if dy < spans.count {
+                    for span in spans[dy] where span.lowerBound < width {
+                        for dx in span.lowerBound...min(span.upperBound, width - 1) {
+                            grid[rect.y + dy][rect.x + dx] = Self.found(row[dx], foreground: findColors.matchForeground,
+                                                                        background: findColors.matchBackground)
+                        }
+                    }
+                }
+                if let highlight, dy >= highlight.start.row, dy <= highlight.end.row {
+                    let from = dy == highlight.start.row ? highlight.start.column : 0
+                    var to = dy == highlight.end.row ? highlight.end.column : width - 1
+                    if dy == highlight.end.row, to + 1 < width, row[to + 1].skip { to += 1 }
+                    if from <= to, from < width {
+                        for dx in from...min(to, width - 1) {
+                            grid[rect.y + dy][rect.x + dx] = Self.found(row[dx], foreground: findColors.selectedForeground,
+                                                                        background: findColors.selectedBackground)
+                        }
+                    }
                 }
             }
         }
@@ -2046,13 +2126,12 @@ final class CoreTerminalPresentation: TerminalPresentation, @unchecked Sendable 
         return true
     }
 
-    /// A cell of a search match: reverse video, and, where the text already is reversed (such
-    /// as a pager's own match highlight), bold and underlined too, so it never looks plain.
-    static func highlighted(_ cell: HerdrCell) -> HerdrCell {
-        let reverse: UInt16 = 64
-        let modifier = cell.modifier & reverse == 0 ? cell.modifier | reverse : cell.modifier | 1 | 8
-        return HerdrCell(symbol: cell.symbol, foreground: cell.foreground, background: cell.background,
-                         modifier: modifier, skip: cell.skip, hyperlink: cell.hyperlink)
+    /// A cell of a search match: the match colours replace the cell's own (and its reverse video, which would
+    /// swap them), and it keeps bold, italic and underline.
+    static func found(_ cell: HerdrCell, foreground: UInt32, background: UInt32) -> HerdrCell {
+        let reverse: UInt16 = 64, faint: UInt16 = 2
+        return HerdrCell(symbol: cell.symbol, foreground: foreground, background: background,
+                         modifier: cell.modifier & ~(reverse | faint), skip: cell.skip, hyperlink: cell.hyperlink)
     }
 
     static func encode(_ rgb: TerminalRGB) -> UInt32 {
@@ -2164,6 +2243,31 @@ struct CoreImageStore {
     mutating func drop(notIn terminals: Set<String>) { entries = entries.filter { terminals.contains($0.key.terminal) } }
     mutating func drop(coreOtherThan core: String) { entries = entries.filter { $0.key.core == core } }
     mutating func removeAll() { entries = [:] }
+}
+
+/// The cell colours (Herdr's encoding) of a search match and of the selected one: the theme's yellow
+/// softened into its background, and its peach with the background as text.
+struct FindColors: Equatable {
+    var matchForeground: UInt32
+    var matchBackground: UInt32
+    var selectedForeground: UInt32
+    var selectedBackground: UInt32
+
+    init(_ theme: WoolooTheme?) {
+        let theme = theme ?? WoolooTheme.named(WoolooTheme.fallbackID)!
+        func rgb(_ color: UInt32) -> UInt32 { 0x0200_0000 | (color & 0xff_ffff) }
+        func mixed(_ top: UInt32, over bottom: UInt32, _ share: Double) -> UInt32 {
+            func channel(_ shift: UInt32) -> UInt32 {
+                let t = Double((top >> shift) & 255), b = Double((bottom >> shift) & 255)
+                return UInt32((t * share + b * (1 - share)).rounded())
+            }
+            return channel(16) << 16 | channel(8) << 8 | channel(0)
+        }
+        matchForeground = rgb(theme.foreground)
+        matchBackground = rgb(mixed(theme.herdr.yellow, over: theme.background, 0.4))
+        selectedForeground = rgb(theme.background)
+        selectedBackground = rgb(theme.herdr.peach)
+    }
 }
 
 /// hc 0.1.23 has no explicit first-paint/overflow frame. Recognize its reset and

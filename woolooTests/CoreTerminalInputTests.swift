@@ -767,11 +767,53 @@ final class CoreTerminalInputTests: XCTestCase {
         XCTAssertTrue(CoreTerminalPresentation.contains(match, column: 70, row: 1), "A match can run onto the next line")
         XCTAssertTrue(CoreTerminalPresentation.contains(match, column: 0, row: 2))
         XCTAssertFalse(CoreTerminalPresentation.contains(match, column: 3, row: 2))
-        let cell = HerdrCell(symbol: "a", foreground: 1, background: 2, modifier: 1, skip: false)
-        XCTAssertEqual(CoreTerminalPresentation.highlighted(cell).modifier, 1 | 64)
-        let reversed = HerdrCell(symbol: "a", foreground: 1, background: 2, modifier: 64, skip: false)
-        XCTAssertEqual(CoreTerminalPresentation.highlighted(reversed).modifier, 64 | 1 | 8,
-                       "Text that is already reversed stays reversed, bold and underlined")
+        let cell = HerdrCell(symbol: "a", foreground: 1, background: 2, modifier: 1 | 64 | 2, skip: false)
+        let found = CoreTerminalPresentation.found(cell, foreground: 7, background: 9)
+        XCTAssertEqual([found.foreground, found.background], [7, 9])
+        XCTAssertEqual(found.modifier, 1, "Bold stays; reverse video and faint go, or they would swap the colours")
+    }
+
+    func testFindColorsComeFromTheTheme() {
+        let dark = FindColors(WoolooTheme.named(WoolooTheme.fallbackID))
+        XCTAssertNotEqual(dark.matchBackground, dark.selectedBackground)
+        XCTAssertNotEqual(dark.matchBackground, dark.matchForeground)
+        XCTAssertEqual(dark.selectedBackground, 0x0200_0000 | 0xFAB387)
+        let light = WoolooTheme.all.first { !$0.isDark }.map { FindColors($0) }
+        XCTAssertNotEqual(light, dark)
+    }
+
+    /// Every match in the viewport, in reading order and clipped: libghostty lists whole pages.
+    func testViewportMatchesAreClippedToTheVisibleRows() throws {
+        let terminal = try terminal((1...100).map { "line \($0)" }.joined(separator: "\r\n"))
+        XCTAssertTrue(terminal.viewportMatches().isEmpty, "No search, no matches")
+        XCTAssertTrue(terminal.beginFind("line 9"))
+        while !terminal.continueFind() {}
+        // line 9 and line 90 to 99 exist; the viewport shows lines 77 to 100.
+        let shown = terminal.viewportMatches()
+        XCTAssertEqual(shown.count, 10, "line 90 to 99, none of line 9 above the viewport")
+        XCTAssertEqual(shown.first?.start.row, 13)
+        XCTAssertTrue(shown.allSatisfy { $0.start.row < 24 && $0.end.row < 24 && $0.start.column == 0 && $0.end.column == 5 })
+        XCTAssertEqual(shown.map(\.start.row), shown.map(\.start.row).sorted())
+        // A scroll without output: the list is read after a feed that saw the new viewport.
+        terminal.scroll(by: -80)
+        _ = terminal.followMatch()
+        let scrolled = terminal.viewportMatches()
+        XCTAssertEqual(scrolled.count, 1, "Only line 9 shows now")
+        terminal.endSearch()
+    }
+
+    func testAMatchThatStartsAboveTheViewportIsClampedToItsFirstCell() throws {
+        let terminal = try VTTerminal(cols: 10, rows: 3)
+        terminal.write(Data("aaaaaaaaaaxyz\r\nline2\r\nline3\r\nline4".utf8))
+        // "aaaaaaaaaaxyz" wraps: "aaaaaaaaaa" / "xyz". Search for a word across the wrap, then scroll the first
+        // part out of view.
+        XCTAssertTrue(terminal.beginFind("axyz"))
+        while !terminal.continueFind() {}
+        terminal.scroll(by: -1)
+        _ = terminal.followMatch()
+        let all = terminal.viewportMatches()
+        XCTAssertTrue(all.allSatisfy { $0.start.row >= 0 && $0.end.row < 3 && $0.start.column >= 0 })
+        terminal.endSearch()
     }
 
     // MARK: Scrollback selection

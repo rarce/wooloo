@@ -763,11 +763,13 @@ final class HerdrStoreCoreTests: XCTestCase {
         XCTAssertTrue(store.findsInTerminal)
         let result = await store.findInTerminal("beta", older: true)
         XCTAssertEqual(result, TerminalFindResult(index: 1, total: 1))
-        await waitUntil("highlight") { (store.surface?.cells[0, 1].modifier ?? 0) & 64 != 0 }
-        XCTAssertEqual((store.surface?.cells[4, 1].modifier ?? 64) & 64, 0, "Only the match")
+        let colors = FindColors(WoolooTheme.named(WoolooTheme.fallbackID))
+        await waitUntil("highlight") { store.surface?.cells[0, 1].background == colors.selectedBackground }
+        XCTAssertEqual(store.surface?.cells[3, 1].background, colors.selectedBackground)
+        XCTAssertNotEqual(store.surface?.cells[4, 1].background, colors.selectedBackground, "Only the match")
         let missing = await store.findInTerminal("gamma", older: true)
         XCTAssertNil(missing)
-        await waitUntil("no highlight") { (store.surface?.cells[0, 1].modifier ?? 64) & 64 == 0 }
+        await waitUntil("no highlight") { store.surface?.cells[0, 1].background != colors.selectedBackground }
         store.endTerminalFind()
         // Closing the bar while a find is still queued: that find, if it begins afterwards,
         // leaves no highlight.
@@ -777,7 +779,81 @@ final class HerdrStoreCoreTests: XCTestCase {
         let late = await queued.value
         XCTAssertNil(late)
         try await Task.sleep(nanoseconds: 300_000_000)
-        XCTAssertEqual((store.surface?.cells[0, 1].modifier ?? 64) & 64, 0)
+        XCTAssertNotEqual(store.surface?.cells[0, 1].background, colors.selectedBackground)
+    }
+
+    /// A match that ends on a wide character covers its second cell too.
+    func testAMatchOnAWideCharacterCoversItsSecondCell() async throws {
+        store.updateTerminalHost(theme: WoolooTheme.named(WoolooTheme.fallbackID)!, focused: true)
+        store.connect(toCore: "wooloo-ui-test")
+        store.setPresentationActive(true)
+        await waitUntil("connected") { store.isConnected }
+        store.select(workspaceID: CoreStructure.unfiledID, tabID: "tab-t1", paneID: "t1")
+        await waitUntil("attached") { attachedServer() != nil }
+        let (server, channel) = try XCTUnwrap(attachedServer())
+        server.send(Data("x \u{65E5}\u{672C} y\r\n日 z".utf8), on: channel)
+        await waitUntil("output") { store.surface.map { $0.cells.row(0).prefix(2).map(\.symbol).joined() } == "x " }
+        let colors = FindColors(WoolooTheme.named(WoolooTheme.fallbackID))
+        _ = await store.findInTerminal("日", older: true)
+        await waitUntil("selected") { store.surface?.cells[0, 1].background == colors.selectedBackground }
+        XCTAssertEqual(store.surface?.cells[1, 1].background, colors.selectedBackground, "the spacer of the selected match")
+        XCTAssertEqual(store.surface?.cells[3, 0].background, colors.matchBackground, "and of the other")
+        XCTAssertNotEqual(store.surface?.cells[4, 0].background, colors.matchBackground, "but not the next character")
+    }
+
+    /// With the bar open, a wheel scroll that brings other matches into view changes what is drawn,
+    /// though no output arrived.
+    func testAWheelScrollWithTheBarOpenMovesTheHighlights() async throws {
+        store.updateTerminalHost(theme: WoolooTheme.named(WoolooTheme.fallbackID)!, focused: true)
+        store.connect(toCore: "wooloo-ui-test")
+        store.setPresentationActive(true)
+        await waitUntil("connected") { store.isConnected }
+        store.select(workspaceID: CoreStructure.unfiledID, tabID: "tab-t1", paneID: "t1")
+        await waitUntil("attached") { attachedServer() != nil }
+        let (server, channel) = try XCTUnwrap(attachedServer())
+        let text = (1...120).map { $0 % 40 == 0 ? "mark \($0)" : "line \($0)" }.joined(separator: "\r\n")
+        server.send(Data(text.utf8), on: channel)
+        await waitUntil("output") { (store.surface?.cells.rows ?? []).contains { $0.prefix(8).map(\.symbol).joined() == "mark 120" } }
+        let colors = FindColors(WoolooTheme.named(WoolooTheme.fallbackID))
+        _ = await store.findInTerminal("mark", older: true)
+        let marked = { () -> [Int] in
+            (self.store.surface?.cells.rows ?? []).indices.filter {
+                let background = self.store.surface?.cells.rows[$0][0].background
+                return background == colors.matchBackground || background == colors.selectedBackground
+            }
+        }
+        await waitUntil("the marks at 40, 80 and 120 are in view or not, drawn") { !marked().isEmpty }
+        let before = marked()
+        let stream = try XCTUnwrap(store.surfaceStream)
+        for _ in 0..<5 { _ = stream.sendInput(.mouse(.init(kind: .scrollUp, column: 0, row: 0, modifiers: 0, lines: 10)), to: "t1") }
+        await waitUntil("the highlights follow the scroll") { marked() != before }
+        XCTAssertNotEqual(marked(), before)
+    }
+
+    /// All matches in view are drawn in the match colour and the selected one in its own; ending the
+    /// search takes them away.
+    func testAllMatchesInViewAreHighlightedAndTheSelectedOneIsDistinct() async throws {
+        store.updateTerminalHost(theme: WoolooTheme.named(WoolooTheme.fallbackID)!, focused: true)
+        store.connect(toCore: "wooloo-ui-test")
+        store.setPresentationActive(true)
+        await waitUntil("connected") { store.isConnected }
+        store.select(workspaceID: CoreStructure.unfiledID, tabID: "tab-t1", paneID: "t1")
+        await waitUntil("attached") { attachedServer() != nil }
+        let (server, channel) = try XCTUnwrap(attachedServer())
+        server.send(Data("cat\r\ndog cat\r\n\u{1b}[7mcat\u{1b}[0m".utf8), on: channel)
+        await waitUntil("output") { store.surface.map { $0.cells.row(2).prefix(3).map(\.symbol).joined() } == "cat" }
+        let colors = FindColors(WoolooTheme.named(WoolooTheme.fallbackID))
+        _ = await store.findInTerminal("cat", older: true)
+        // Newest first: the third line is selected; the other two are plain matches.
+        await waitUntil("selected") { store.surface?.cells[0, 2].background == colors.selectedBackground }
+        let cells = try XCTUnwrap(store.surface?.cells)
+        XCTAssertEqual(cells[0, 0].background, colors.matchBackground)
+        XCTAssertEqual(cells[4, 1].background, colors.matchBackground)
+        XCTAssertEqual(cells[4, 1].foreground, colors.matchForeground)
+        XCTAssertNotEqual(cells[0, 1].background, colors.matchBackground, "dog is not a match")
+        XCTAssertEqual(cells[2, 2].modifier & 64, 0, "A reversed cell no longer swaps the colours")
+        store.endTerminalFind()
+        await waitUntil("plain again") { store.surface?.cells[0, 0].background != colors.matchBackground }
     }
 
     /// A find in one pane ends the search in the others, which would go on following output.

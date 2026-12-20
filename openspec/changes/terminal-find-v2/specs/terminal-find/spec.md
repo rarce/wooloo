@@ -17,3 +17,12 @@ A search the user has open SHALL continue when the pane's attachment is replaced
 #### Scenario: Reconnect
 - **WHEN** `presentationEstablished` goes from false to true with the bar open and a query typed
 - **THEN** the search runs again and the label follows the new search.
+
+### Requirement: Every match in view is highlighted
+While a search is open, the terminal SHALL draw every match in the visible rows with a match colour and the selected match with a second colour, both derived from the theme. A match that ends on a wide character SHALL cover its second cell. A match partly above or below the viewport SHALL be drawn only on its visible cells. Scrolling SHALL update the highlights without any output.
+#### Scenario: A one-letter query
+- **WHEN** a query matches many cells on screen
+- **THEN** each match cell has the match colours, the selected one the selected colours, and the cells of other rows are untouched.
+#### Scenario: A wheel scroll with the bar open
+- **WHEN** the user scrolls the scrollback and no output arrives
+- **THEN** the highlighted rows change with the text.
