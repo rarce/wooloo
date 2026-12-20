@@ -12,6 +12,39 @@ enum EditorStatusPriority {
     static let trailing: Double = 10
 }
 
+/// Whether the status bar's items take their short forms outright, for a pane too narrow for the long ones: the
+/// bar sets it in the renderings that have given up room, so an item need not guess from the width it is offered
+/// (a `ViewThatFits` compares ideal sizes and would keep the long form, to be cut).
+private struct EditorStatusShortFormsKey: EnvironmentKey { static let defaultValue = false }
+
+extension EnvironmentValues {
+    var editorStatusShortForms: Bool {
+        get { self[EditorStatusShortFormsKey.self] }
+        set { self[EditorStatusShortFormsKey.self] = newValue }
+    }
+}
+
+/// An item's long form with its short form after it: the long one when it fits, the short one outright where the bar
+/// has set `editorStatusShortForms`. (A method of the bar cannot read the flag, which is set below it.)
+struct EditorStatusLabel<Long: View, Short: View>: View {
+    @Environment(\.editorStatusShortForms) private var shortForms
+    let long: Long
+    let short: Short
+
+    init(@ViewBuilder long: () -> Long, @ViewBuilder short: () -> Short) {
+        self.long = long()
+        self.short = short()
+    }
+
+    var body: some View {
+        if shortForms {
+            short
+        } else {
+            ViewThatFits(in: .horizontal) { long; short }
+        }
+    }
+}
+
 /// The editor's status bar, in two lists of items.
 ///
 /// - `leadingItems` are on the left, in every rendering the width-dependent layout chooses between, so nothing there can be dropped for lack of room:
@@ -39,14 +72,14 @@ struct EditorStatusBar: View {
     }
 
     var body: some View {
-        // The row is chosen as a whole: everything at its natural size, or else the compact trailing items, which
-        // take the room first (a priority above every leading item's) so they keep their place and are never cut,
-        // and the leading items take their short forms or truncate in what remains.
+        // The row is chosen as a whole, by ideal size, from the least to the most given up:
+        // 1. everything, 2. the compact trailing items, 3. also the short forms of the leading items,
+        // 4. also the leading items scrolling (the trailing ones stay put, so nothing is unreachable).
+        // The compact trailing items have the top layout priority, so they are never cut.
         ViewThatFits(in: .horizontal) {
             row(trailing: items(compact: false))
             row(trailing: items(compact: true).layoutPriority(EditorStatusPriority.trailing))
-            // Last resort, for a pane narrower than the compact row: the leading items scroll and the trailing
-            // items stay where they are, so nothing is unreachable.
+            row(trailing: items(compact: true).layoutPriority(EditorStatusPriority.trailing)).environment(\.editorStatusShortForms, true)
             HStack(spacing: 8) {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 8) { leadingItems }.fixedSize(horizontal: true, vertical: false)
@@ -58,6 +91,7 @@ struct EditorStatusBar: View {
                 })
                 items(compact: true)
             }
+            .environment(\.editorStatusShortForms, true)
         }
         .font(.system(size: typography.secondary))
         .foregroundStyle(.secondary)

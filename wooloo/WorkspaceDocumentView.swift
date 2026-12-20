@@ -508,6 +508,8 @@ struct WorkspaceDocumentView: View {
         content
         .onAppear { updateCommentMarks(); detectIndentation(); blameCoordinator.fontSize = typography.caption }
         .onChange(of: document.isLoading) { _, _ in detectIndentation() }
+        // A question about edits that are no longer kept must not reopen by itself when they are kept again.
+        .onChange(of: document.kept == nil) { _, gone in if gone { asksToDiscardKeptEdits = false } }
         .onChange(of: document.diskReload) { _, _ in detectIndentation(reloaded: true) }
         .onChange(of: syntax.id) { _, _ in updateCommentMarks() }
         .onChange(of: typography.caption) { _, size in blameCoordinator.fontSize = size; blameCoordinator.refresh() }

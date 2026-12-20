@@ -36,6 +36,13 @@ final class ViewSnapshotTests: XCTestCase {
         let inlineBlame = defaults.object(forKey: EditorGitBlame.storageKey)
         defaults.set(false, forKey: EditorGitBlame.storageKey)
         defer { defaults.set(inlineBlame, forKey: EditorGitBlame.storageKey) }
+        // The snapshots must not read the developer's own editor preferences: line wrapping, indentation and the
+        // syntax associations all change what the editor and its status bar draw.
+        let pinned: [(String, Any)] = [(EditorLineWrapping.storageKey, false), ("EditorIndentUsesTabs", false),
+                                       ("EditorIndentWidth", 4), (SyntaxAssociation.storageKey, "[]")]
+        let kept = pinned.map { ($0.0, defaults.object(forKey: $0.0)) }
+        for (key, value) in pinned { defaults.set(value, forKey: key) }
+        defer { for (key, value) in kept { defaults.set(value, forKey: key) } }
         let host = NSHostingView(rootView: content
             .defaultAppStorage(defaults)
             .environment(\.woolooTheme, Self.theme)
@@ -462,8 +469,9 @@ final class ViewSnapshotTests: XCTestCase {
         try skipIfRecorded()
     }
 
-    /// The Git bar at the narrowest sidebar (200 pt) with the Review button: the button gives up its label first, and
-    /// a branch name of about 12 characters is shown whole, one of about 40 truncates in the middle, never to "…".
+    /// The Git bar at the narrowest sidebar (200 pt) with the Review button: the Review label goes first, then the
+    /// sync button's title (it keeps its icon and chevron), and only then does the branch name truncate, in the
+    /// middle. A name of 12 characters is shown whole; one of 49 truncates.
     func testGitBarBranchNamesAtMinimumWidth() throws {
         for (branch, name) in [("feature/abc1", "git-bar-branch-short"),
                                ("feature/a-branch-with-a-name-that-is-much-too-long", "git-bar-branch-long")] {

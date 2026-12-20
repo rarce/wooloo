@@ -2,6 +2,7 @@ import SwiftUI
 
 struct EditorSyntaxPicker: View {
     @Environment(\.woolooTypography) private var typography
+    @Environment(\.editorStatusShortForms) private var shortForms
     let detected: EditorSyntax
     let path: String
     /// False while the document has a line too long to highlight; the syntax still applies to the outline.
@@ -25,7 +26,7 @@ struct EditorSyntaxPicker: View {
     /// The picked syntax, or the detected one marked as such.
     private var buttonTitle: String {
         if let selected { return selected.name }
-        return "\(detected.name) (detected)"
+        return shortForms ? detected.name : "\(detected.name) (detected)"
     }
 
     var body: some View {

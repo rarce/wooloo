@@ -21,6 +21,7 @@ struct EditorChangedOnDiskItem: View {
     /// Read by the 5 s "Changing…" window; moved when it ends.
     @State private var now = Date()
     @Environment(\.woolooTheme) private var theme
+    @Environment(\.editorStatusShortForms) private var shortForms
 
     /// The clock time of this Mac, in the person's format.
     static func time(_ date: Date) -> String { date.formatted(date: .omitted, time: .shortened) }
@@ -29,9 +30,13 @@ struct EditorChangedOnDiskItem: View {
         HStack(spacing: 6) {
             Image(systemName: "arrow.triangle.2.circlepath").foregroundStyle(theme.warning)
             // The full text, and a short form when there is no room: the counts have taken theirs by then.
-            ViewThatFits(in: .horizontal) {
-                Text(EditorDiskChangeNotice.text(changedAt: unseen.changedAt, now: now, time: Self.time)).lineLimit(1)
+            if shortForms {
                 Text(EditorDiskChangeNotice.shortText(changedAt: unseen.changedAt, now: now, time: Self.time)).lineLimit(1)
+            } else {
+                ViewThatFits(in: .horizontal) {
+                    Text(EditorDiskChangeNotice.text(changedAt: unseen.changedAt, now: now, time: Self.time)).lineLimit(1)
+                    Text(EditorDiskChangeNotice.shortText(changedAt: unseen.changedAt, now: now, time: Self.time)).lineLimit(1)
+                }
             }
             Button("View Changes", action: viewChanges)
                 .fixedSize()

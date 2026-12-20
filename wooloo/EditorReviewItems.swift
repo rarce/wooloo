@@ -37,10 +37,8 @@ extension EditorStatusBar {
         if let text = EditorReviewEntry.previewHint(isMarkdown: isMarkdown, isPreview: isPreview, changes: count) {
             let short = EditorReviewEntry.previewHintShort(isMarkdown: isMarkdown, isPreview: isPreview, changes: count) ?? text
             Button { context.showMarkdownSplit() } label: {
-                ViewThatFits(in: .horizontal) {
-                    Text("\(text) · Split").lineLimit(1).fixedSize()
-                    Text(short).lineLimit(1).fixedSize()
-                }
+                EditorStatusLabel(long: { Text("\(text) · Split").lineLimit(1).fixedSize() },
+                                  short: { Text(short).lineLimit(1).fixedSize() })
             }
             .accessibilityLabel("\(text). Split")
             .accessibilityHint("Shows the source beside the preview")

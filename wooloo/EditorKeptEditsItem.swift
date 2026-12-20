@@ -23,14 +23,19 @@ struct EditorKeptEditsItem: View {
     let reload: () -> Void
     @Binding var confirmsDiscard: Bool
     @Environment(\.woolooTheme) private var theme
+    @Environment(\.editorStatusShortForms) private var shortForms
 
     var body: some View {
         HStack(spacing: 6) {
             Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(theme.warning)
             // The full text, and a short form when there is no room: the counts have taken theirs by then.
-            ViewThatFits(in: .horizontal) {
-                Text(EditorKeepMine.text(changedAt: changedAt, time: EditorChangedOnDiskItem.time)).lineLimit(1)
+            if shortForms {
                 Text(EditorKeepMine.shortText(changedAt: changedAt, time: EditorChangedOnDiskItem.time)).lineLimit(1)
+            } else {
+                ViewThatFits(in: .horizontal) {
+                    Text(EditorKeepMine.text(changedAt: changedAt, time: EditorChangedOnDiskItem.time)).lineLimit(1)
+                    Text(EditorKeepMine.shortText(changedAt: changedAt, time: EditorChangedOnDiskItem.time)).lineLimit(1)
+                }
             }
             Button("Compare", action: compare)
                 .fixedSize()

@@ -416,13 +416,13 @@ After a stage, unstage or discard that wrote something, the review SHALL show wh
 Checks. CI: `ReviewCritiqueFixesTests` (the text, Undo through the manager with and without the table's focus, the refusal, expiry of results and refusals, one grace at a time, replacement both ways, the announcer once, the file list's responder). Mac: the strip after ⌘⌫, Undo from it, ⌘Z and the keys after pressing it.
 
 ### Requirement: Review Changes has visible entry points
-Wooloo SHALL offer Review Changes where changes are listed: a "Review" button in the header of the Changes tab and one in the Git bar, each opening the review of that view's worktree (the Git bar's button SHALL give up its label and show its symbol alone before the branch name shortens at all, keeping its help and accessibility label), disabled with its reason (no repository, no changes) in its help and its accessibility hint; the key ⇧⌘R for Open Review Changes, in the Review menu and the command palette, available from any view of the window; and opening a file of the Changes list (double click, ⏎ or Open, ⌘↓) SHALL open the review revealed at that file, in a scope that holds it, while a single click and Space keep the preview diff tab and the context menu keeps "Open Diff in Tab". ⇧⌘R SHALL be shared by no other command.
+Wooloo SHALL offer Review Changes where changes are listed: a "Review" button in the header of the Changes tab and one in the Git bar, each opening the review of that view's worktree (the Git bar's button SHALL give up its label and show its symbol alone before the branch name shortens at all, and then the sync button SHALL show its icon and chevron alone, each keeping its help and accessibility label), disabled with its reason (no repository, no changes) in its help and its accessibility hint; the key ⇧⌘R for Open Review Changes, in the Review menu and the command palette, available from any view of the window; and opening a file of the Changes list (double click, ⏎ or Open, ⌘↓) SHALL open the review revealed at that file, in a scope that holds it, while a single click and Space keep the preview diff tab and the context menu keeps "Open Diff in Tab". ⇧⌘R SHALL be shared by no other command.
 #### Scenario: The button opens the worktree's review
 - **WHEN** the Changes tab lists changes and the person chooses Review in its header or in the Git bar
 - **THEN** the review tab of that worktree opens, or is shown if it is open.
 #### Scenario: Little room in the Git bar
 - **WHEN** the Git bar is too narrow for the worktree, the branch, the Review label and Sync
-- **THEN** the Review button shows its symbol alone and the branch name is still shown whole; the name truncates only when it does not fit even then.
+- **THEN** the Review button shows its symbol alone and, if that is not enough, the sync button shows its icon alone; the branch name is shown whole, and truncates only when it does not fit even then.
 #### Scenario: Nothing to review
 - **WHEN** the worktree is not a Git repository, or has no changes
 - **THEN** the buttons are disabled and say "Not a Git repository" or "No changes to review".

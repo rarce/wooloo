@@ -66,7 +66,7 @@ struct WorkspaceGitBar: View {
         }
     }
 
-    private func statusContent(_ status: WorkspaceBranchStatus, reviewLabel: Bool) -> some View {
+    private func statusContent(_ status: WorkspaceBranchStatus, reviewLabel: Bool, syncTitle: Bool) -> some View {
         HStack(spacing: 4) {
             worktreeMenu
             branchPicker(status)
@@ -75,18 +75,20 @@ struct WorkspaceGitBar: View {
                 ReviewEntryButton(availability: ReviewEntry.availability(hasGit: true, changeCount: changeCount, canOpen: canOpenReview),
                                   showsLabel: reviewLabel, action: onOpenReview)
             }
-            syncButton(status)
+            syncButton(status, showsTitle: syncTitle)
         }
     }
 
     private var statusRow: some View {
         HStack(spacing: 4) {
             if let status = model.status {
-                // The Review button gives up its label before the branch name gives up any of its own: the
-                // first row that fits at its ideal width wins, the last one truncates (the name, middle).
+                // What gives up room before the branch name gives up any of its own, in this order: the Review
+                // button's label, then the sync button's title. The first row that fits at its ideal width wins;
+                // the last one truncates (the name, in the middle).
                 ViewThatFits(in: .horizontal) {
-                    statusContent(status, reviewLabel: true)
-                    statusContent(status, reviewLabel: false)
+                    statusContent(status, reviewLabel: true, syncTitle: true)
+                    statusContent(status, reviewLabel: false, syncTitle: true)
+                    statusContent(status, reviewLabel: false, syncTitle: false)
                 }
             } else if let error = model.loadError {
                 loadFailure(error)
@@ -331,11 +333,11 @@ struct WorkspaceGitBar: View {
         model.perform(action, finished: finished(action.failureTitle))
     }
 
-    private func syncButton(_ status: WorkspaceBranchStatus) -> some View {
+    private func syncButton(_ status: WorkspaceBranchStatus, showsTitle: Bool = true) -> some View {
         let plan = WorkspaceSyncPlan(status: status)
         let action = plan.primaryAction
         let tracks = plan.tracksUpstream
-        return splitButton(title: running ?? plan.primaryTitle, icon: action.icon,
+        return splitButton(title: running ?? plan.primaryTitle, icon: action.icon, showsTitle: showsTitle,
                            enabled: plan.hasRemote, help: plan.primaryHelp,
                            action: { perform(action) }) {
             Button(WorkspaceGitSync.fetch.title, systemImage: WorkspaceGitSync.fetch.icon) { perform(.fetch) }
@@ -357,7 +359,7 @@ struct WorkspaceGitBar: View {
     }
 
     /// A primary action with a chevron menu of related actions, drawn as one bordered control.
-    private func splitButton<MenuContent: View>(title: String, icon: String?, enabled: Bool, help: String,
+    private func splitButton<MenuContent: View>(title: String, icon: String?, showsTitle: Bool = true, enabled: Bool, help: String,
                                                 action: @escaping () -> Void,
                                                 @ViewBuilder menu: () -> MenuContent) -> some View {
         HStack(spacing: 0) {
@@ -368,7 +370,7 @@ struct WorkspaceGitBar: View {
                     } else if let icon {
                         Image(systemName: icon).font(.system(size: typography.caption, weight: .semibold))
                     }
-                    Text(title).lineLimit(1)
+                    if showsTitle || icon == nil { Text(title).lineLimit(1) }
                 }
                 .font(.system(size: typography.secondary))
                 .padding(.horizontal, 6)
@@ -378,6 +380,7 @@ struct WorkspaceGitBar: View {
             .buttonStyle(.plain)
             .disabled(!enabled)
             .help(help)
+            .accessibilityLabel(title)
             .accessibilityHint(help)
 
             Rectangle()
