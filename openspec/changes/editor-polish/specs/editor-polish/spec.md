@@ -22,19 +22,28 @@ Show or hide the Outline, Inline Git Blame, Toggle Line Comment (⌘/), Indent (
 - **THEN** the five commands are not available.
 
 ### Requirement: Brackets are outlined, with a limit
-The editor SHALL outline the bracket at the cursor and its pair (`bracketPairHighlight: .bordered`), and SHALL NOT with more than 8 selections.
+The editor SHALL outline the bracket at the cursor and its pair (`bracketPairHighlight: .bordered`) in the theme's accent colour at 55 % opacity, and SHALL NOT with more than 8 selections.
 #### Scenario: One cursor and nine
 - **WHEN** there is one selection, then nine
 - **THEN** the pair is outlined with one, and not with nine.
+#### Scenario: The colour
+- **WHEN** the pair is outlined in a theme
+- **THEN** the outline is that theme's accent at 55 % opacity, so it follows the theme.
 
 ### Requirement: Indentation is detected for each file and used only for new text
-The editor SHALL detect the indentation of a file when it is loaded or reloaded from disk (tabs, or the width of spaces) from its first 200 lines, and use it for the indentation it inserts (Tab, Return's auto-indent, Indent and Outdent) in that file. When the file has no indented line the setting of the status bar applies. It SHALL NOT convert the file's existing text, change the setting, or detect again while the person types.
+The editor SHALL detect the indentation of a file when it is loaded or reloaded from disk (tabs, or the width of spaces) from its first 200 lines, and use it for the indentation it inserts (Tab, Return's auto-indent, Indent and Outdent) in that file. When the file has no indented line the setting of the status bar applies. It SHALL NOT convert the file's existing text, change the setting, or detect again while the person types. Choosing an indentation in the menu SHALL override the detection for that document (and sets the global setting, as it does today), and a document whose indentation was chosen is not detected again when it reloads.
 #### Scenario: A file indented with two spaces
 - **WHEN** a file whose indented lines use two spaces is opened while the setting is four spaces
 - **THEN** Tab inserts two, the status bar says "Spaces: 2", and the file is not modified.
 #### Scenario: A file indented with tabs
 - **WHEN** a file whose indented lines begin with tabs is opened
 - **THEN** it indents with tabs, and the status bar says "Tabs".
+#### Scenario: Choosing overrides the detection
+- **WHEN** a file detected as two spaces is open and the person picks "Tabs" in the indentation menu
+- **THEN** that document indents with tabs from then on, the setting is Tabs for the other documents, and reloading the file from disk does not detect again.
+#### Scenario: How the width is read
+- **WHEN** lines are measured
+- **THEN** each indented line's step is its distance from the previous non-blank line (a line with no indentation counts as 0), lines that begin with `*` after their indentation are ignored, only steps of 2 to 8 count, the most frequent step wins (the smaller on a tie), and tabs or spaces is the majority of the indented lines.
 #### Scenario: Nothing to detect
 - **WHEN** a file has no indented line
 - **THEN** the person's setting applies.
@@ -49,12 +58,12 @@ Return, and the commands of the editor that insert a line break, SHALL insert th
 - **THEN** only the comment marks change.
 
 ### Requirement: Find in a diff says where to search
-⌘F, ⌘⌥F, ⌘G and ⇧⌘G SHALL stay enabled in a Git or commit diff tab, and SHALL show a transient notice there, "Find works in Review", with an "Open in Review" button, that disappears after five seconds, on Esc, or when the tab loses the keyboard, and that is announced to VoiceOver. The tab SHALL show nothing of the kind otherwise.
+Find (⌘F, ⌘⌥F, ⌘G, ⇧⌘G) SHALL stay available in a Git or commit diff tab, and its action there SHALL be one path for the menu, the palette and the key: it shows a transient notice in that tab, "Find works in Review", with an "Open in Review" button (absent in a commit tab, which has no Review entry; its notice reads "A commit's diff cannot be searched here"), announced to VoiceOver, that disappears after five seconds, on Esc, or when the tab loses the keyboard. A diff tab SHALL show nothing of the kind otherwise.
 #### Scenario: ⌘F in a diff
-- **WHEN** a diff tab has the keyboard and the person presses ⌘F
+- **WHEN** a diff tab has the keyboard and the person presses ⌘F, or chooses Find in the menu or the palette
 - **THEN** the notice "Find works in Review · Open in Review" appears at the top of the tab and is announced, and it goes away after five seconds or on Esc; "Open in Review" opens the worktree's Review tab on that file.
 #### Scenario: A diff that is only read
-- **WHEN** a diff tab is shown and no Find key was pressed
+- **WHEN** a diff tab is shown and no Find command ran
 - **THEN** it has no extra line.
 
 ### Requirement: The number of matches is announced

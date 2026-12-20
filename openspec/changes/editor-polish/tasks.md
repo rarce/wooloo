@@ -6,7 +6,7 @@
 
 - [ ] 2.1 Commands: five `EditorCommand`s, the View and Edit menu items, `editorCommandApplies`, `run`; the vendor's ⌘/ case removed. _Tests (Mac): each listed once with its keys, available only for a source editor, no collision._
 - [ ] 2.2 Brackets, per-file indentation, Return in CRLF (verified), the find count announcement. _Tests (Mac): `EditorCrlfTests`, the bracket value for the selection count, the indentation of a loaded file._
-- [ ] 2.3 Find in a diff: the transient notice with "Open in Review". _Tests: Find is available in a diff tab; the notice's lifetime (a pure `EditorFindNotice`: shown at a time, expired after five seconds)._
+- [ ] 2.3 Find in a diff: the transient notice with "Open in Review", through one path in `ContentCommands`. _Tests: Find is available in a diff tab and shows the notice rather than the editor; the notice's lifetime (a pure `EditorFindNotice`: shown at a time, expired after five seconds)._
 
 ## 3. The details
 
@@ -16,6 +16,10 @@
 
 - [ ] 4.1 New files in `project.pbxproj`.
 
-## 5. Archive
+## 5. Integration
 
-- [ ] 5.1 Archive this change; merge `editor-polish` into `openspec/specs` and the modification into `editor-chrome`.
+- [ ] 5.1 At integration with #444 and the other chrome changes, the status bar's leading block is the union, in this order: status, progress, overwrite, notice, notes, changes, viewed, hint. The "…" menu is the union without the symbols.
+
+## 6. Archive
+
+- [ ] 6.1 Archive this change; merge `editor-polish` into `openspec/specs` and the modification into `editor-chrome`.
