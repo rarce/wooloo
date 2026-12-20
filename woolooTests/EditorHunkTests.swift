@@ -1,4 +1,5 @@
 import XCTest
+import CodeEditSourceEditor
 import CoreGraphics
 @testable import wooloo
 
