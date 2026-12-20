@@ -407,7 +407,7 @@ After a stage, unstage or discard that wrote something, the review SHALL show wh
 Checks. CI: `ReviewCritiqueFixesTests` (the text, Undo through the manager with and without the table's focus, the refusal, expiry of results and refusals, one grace at a time, replacement both ways, the announcer once, the file list's responder). Mac: the strip after ⌘⌫, Undo from it, ⌘Z and the keys after pressing it.
 
 ### Requirement: Review Changes has visible entry points
-Wooloo SHALL offer Review Changes where changes are listed: a "Review" button in the header of the Changes tab and one in the Git bar, each opening the review of that view's worktree, disabled with its reason (no repository, no changes) in its help and its accessibility hint; the key ⇧⌘R for Open Review Changes, in the Review menu and the command palette, available from any view of the window; and opening a file of the Changes list (double click or Open) SHALL open the review revealed at that file, in a scope that holds it, while a single click and Space keep the preview diff tab and the context menu keeps "Open Diff in Tab". ⇧⌘R SHALL be shared by no other command.
+Wooloo SHALL offer Review Changes where changes are listed: a "Review" button in the header of the Changes tab and one in the Git bar, each opening the review of that view's worktree, disabled with its reason (no repository, no changes) in its help and its accessibility hint; the key ⇧⌘R for Open Review Changes, in the Review menu and the command palette, available from any view of the window; and opening a file of the Changes list (double click, ⏎ or Open, ⌘↓) SHALL open the review revealed at that file, in a scope that holds it, while a single click and Space keep the preview diff tab and the context menu keeps "Open Diff in Tab". ⇧⌘R SHALL be shared by no other command.
 #### Scenario: The button opens the worktree's review
 - **WHEN** the Changes tab lists changes and the person chooses Review in its header or in the Git bar
 - **THEN** the review tab of that worktree opens, or is shown if it is open.
@@ -429,6 +429,12 @@ Wooloo SHALL offer Review Changes where changes are listed: a "Review" button in
 #### Scenario: A single click is unchanged
 - **WHEN** the person clicks a file of the Changes list once
 - **THEN** its diff opens in the preview tab, as before.
+#### Scenario: ⏎ in Changes is not taken by Rename
+- **WHEN** a file of the Changes list is selected, the list has the keyboard, and the person presses ⏎ or ⌘↓
+- **THEN** the review opens at that file; ⏎ still renames in the Files tab, and a file key that Changes does not offer (Rename, Copy, Trash) is not taken there.
+#### Scenario: The first entry after launch lands on the file
+- **WHEN** the review tab was restored but not yet shown, and the person opens a file of Changes from it
+- **THEN** the review shows that file at the top once the patches being read have arrived, though rows of files above it arrived after the first scroll.
 
 ### Requirement: File headers count only what there is to count
 A file header SHALL show the file's added and removed line counts from its hunks, or, while its patch is not read, the counts of the listing. It SHALL show no counts for a file with no lines to count (binary, too large, a submodule, a rename or mode change alone) rather than "+0 −0".
