@@ -23,7 +23,7 @@ Measure every change with `scripts/terminal-bench.sh` and `scripts/terminal-e2e.
 
 The [herdr-core migration status](docs/herdr-core.md#migration-status) tracks desktop validation, window attachment gaps and the Herdroid migration.
 
-- [ ] Drop the kitty image snapshot once herdr-core's first paint carries images (herdr-core#234). Until then wooloo keeps the images of terminals it leaves for 30 minutes and restores them where the paint ends (`CoreImageStore`, docs/proposals/herdr-core-backend.md, "Images kept across a re-attach"). Images that arrive while a terminal is not attached stay black until the image watcher lands.
+- [ ] Drop the kitty image snapshot and its watcher once herdr-core's first paint carries images (herdr-core#234). Until then wooloo keeps the images of terminals it leaves for 30 minutes and restores them where the paint ends (`CoreImageStore`, docs/proposals/herdr-core-backend.md, "Images kept across a re-attach"). Images that arrive while a terminal is not attached are kept by an observer watcher (`CoreImageWatcher`); drop it with the snapshot.
 
 ## Testing
 

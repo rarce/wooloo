@@ -56,6 +56,7 @@
 		C30000000000000000000070 /* HerdrSettingsModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = C30000000000000000000071 /* HerdrSettingsModel.swift */; };
 		A10000000000000000000014 /* HerdrConnection.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000000000000000000015 /* HerdrConnection.swift */; };
 		C3000000000000000000E203 /* TUISessionBackend.swift in Sources */ = {isa = PBXBuildFile; fileRef = C3000000000000000000E204 /* TUISessionBackend.swift */; };
+		C3000000000000000000E7A3 /* CoreImageWatcher.swift in Sources */ = {isa = PBXBuildFile; fileRef = C3000000000000000000E7A4 /* CoreImageWatcher.swift */; };
 		C3000000000000000000E604 /* CoreTerminalPresentation.swift in Sources */ = {isa = PBXBuildFile; fileRef = C3000000000000000000E605 /* CoreTerminalPresentation.swift */; };
 		C3000000000000000000E701 /* CoreStructure.swift in Sources */ = {isa = PBXBuildFile; fileRef = C3000000000000000000E702 /* CoreStructure.swift */; };
 		C3000000000000000000E711 /* TerminalFindBar.swift in Sources */ = {isa = PBXBuildFile; fileRef = C3000000000000000000E712 /* TerminalFindBar.swift */; };
@@ -492,6 +493,7 @@
 		C30000000000000000000071 /* HerdrSettingsModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HerdrSettingsModel.swift; sourceTree = "<group>"; };
 		A10000000000000000000015 /* HerdrConnection.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HerdrConnection.swift; sourceTree = "<group>"; };
 		C3000000000000000000E204 /* TUISessionBackend.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TUISessionBackend.swift; sourceTree = "<group>"; };
+		C3000000000000000000E7A4 /* CoreImageWatcher.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CoreImageWatcher.swift; sourceTree = "<group>"; };
 		C3000000000000000000E605 /* CoreTerminalPresentation.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CoreTerminalPresentation.swift; sourceTree = "<group>"; };
 		C3000000000000000000E702 /* CoreStructure.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CoreStructure.swift; sourceTree = "<group>"; };
 		C3000000000000000000E712 /* TerminalFindBar.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TerminalFindBar.swift; sourceTree = "<group>"; };
@@ -862,6 +864,7 @@
 				A10000000000000000000015 /* HerdrConnection.swift */,
 				C3000000000000000000E204 /* TUISessionBackend.swift */,
 				C3000000000000000000E605 /* CoreTerminalPresentation.swift */,
+				C3000000000000000000E7A4 /* CoreImageWatcher.swift */,
 				C3000000000000000000E702 /* CoreStructure.swift */,
 				C3000000000000000000E712 /* TerminalFindBar.swift */,
 				C3000000000000000000E706 /* HerdrCoreInstall.swift */,
@@ -1453,6 +1456,7 @@
 				A10000000000000000000014 /* HerdrConnection.swift in Sources */,
 				C3000000000000000000E203 /* TUISessionBackend.swift in Sources */,
 				C3000000000000000000E604 /* CoreTerminalPresentation.swift in Sources */,
+				C3000000000000000000E7A3 /* CoreImageWatcher.swift in Sources */,
 				C3000000000000000000E701 /* CoreStructure.swift in Sources */,
 				C3000000000000000000E711 /* TerminalFindBar.swift in Sources */,
 				C3000000000000000000E705 /* HerdrCoreInstall.swift in Sources */,

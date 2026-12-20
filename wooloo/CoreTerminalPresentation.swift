@@ -107,6 +107,13 @@ final class CoreTerminalPresentation: TerminalPresentation, @unchecked Sendable 
     private var lastImageExpiry: TimeInterval = -.infinity
     /// Identifies the core this connection talks to: images are never carried to another one.
     private var coreID = ""
+    /// Whether terminals the window left are watched for images (docs/proposals/herdr-core-backend.md).
+    var watchesImages = true
+    /// Tests hold the drain to leave output in the inbox, as a busy machine does.
+    var drainHeld: @Sendable () -> Bool = { false }
+    private var watchers: [String: Watch] = [:]
+    private var watchRequests: [WatchRequest] = []
+    private var terminalInfo: [String: CoreTerminal] = [:]
     /// The clock the image store ages by; tests replace it before `run`.
     var imageClock: @Sendable () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }
 
@@ -123,12 +130,149 @@ final class CoreTerminalPresentation: TerminalPresentation, @unchecked Sendable 
             retired.inbox = Data()
         }
         // Images still waiting for their restore are the terminal's images: its emulator has none yet.
-        let images = retired.pendingImages
-            ?? retired.emulator.snapshotImages().trimmed(toBytes: Int(KittyImageBudget.storageLimit))
+        var images = retired.pendingImages
+            ?? (retired.pendingWatcher == nil
+                ? retired.emulator.snapshotImages().trimmed(toBytes: Int(KittyImageBudget.storageLimit)) : TerminalImageSet(images: []))
+        if let watcher = retired.pendingWatcher { images = images.merging(watcher.images()) }
         pendingDrainClosed.append((retired, now + 0.5))
+        // While the window is away, a watcher keeps the terminal's images (the one that already
+        // does goes on). Its old stream stays open until the watcher is attached.
+        if !handingOff, watchesImages, connection != nil, retired.pendingWatcher == nil, watchers[retired.terminal] == nil,
+           !watchRequests.contains(where: { $0.terminal == retired.terminal }),
+           !images.isEmpty || isClaudeCode(retired.terminal) {
+            watchRequests.append(WatchRequest(terminal: retired.terminal, channel: retired.channel,
+                                              generation: retired.channelGeneration, seed: images,
+                                              cols: retired.rect.width, rows: retired.rect.height,
+                                              detachedAt: imageClock()))
+        }
         guard !images.isEmpty else { return nil }
         if !handingOff { imageStore { $0.put(images, core: coreID, terminal: retired.terminal, now: imageClock()) } }
         return images
+    }
+
+    // MARK: Image watchers
+
+    /// Whether a terminal is worth watching with nothing in its snapshot: Claude Code draws images.
+    private func isClaudeCode(_ terminal: String) -> Bool {
+        guard let info = terminalInfo[terminal] else { return false }
+        if let app = info.status?.app { return app == "claude-code" }
+        return info.foreground?.argv?.first.map { ($0 as NSString).lastPathComponent == "claude" } == true
+    }
+
+    private struct WatchRequest {
+        let terminal: String
+        /// The window's own stream, closed once the watcher is attached.
+        let channel: UInt32
+        let generation: UUID?
+        let seed: TerminalImageSet
+        let cols: Int
+        let rows: Int
+        let detachedAt: TimeInterval
+        /// What that stream still delivered meanwhile.
+        var tail = Data()
+    }
+
+    private struct Watch {
+        let watcher: CoreImageWatcher
+        let channel: UInt32
+        let generation: UUID?
+        /// The window's old stream, whose last output still feeds the watcher until it closes.
+        let tailChannel: UInt32
+    }
+
+    /// Called with `lock` held: nothing of this terminal's images is kept or restored.
+    private func dropWatching(_ terminal: String) {
+        attachments[terminal]?.pendingImages = nil
+        if let watcher = attachments[terminal]?.pendingWatcher { watcher.finish(handedOver: true) }
+        attachments[terminal]?.pendingWatcher = nil
+        watchers[terminal]?.watcher.finish(handedOver: true)
+        watchRequests.removeAll { $0.terminal == terminal }
+    }
+
+    private static let maximumWatchers = 8
+    private static let maximumTail = 8 << 20
+
+    /// Closes a retired stream, unless a watcher is still to attach: that closes it afterwards,
+    /// so no image drawn in between is missed by both.
+    private func discardStream(_ attachment: Attachment, on connection: CoreConnection?) {
+        let waiting = lock.withLock {
+            watchRequests.contains { $0.channel == attachment.channel && $0.generation == attachment.channelGeneration }
+        }
+        if waiting { wake.signal(); return }
+        connection?.discard(channel: attachment.channel, ifActiveGeneration: attachment.channelGeneration)
+    }
+
+    /// Starts the watchers asked for, then retires the ones that are over. Runs on the presentation's thread.
+    private func serviceWatchers(on connection: CoreConnection) {
+        let (requests, cell) = lock.withLock { () -> ([WatchRequest], (Int, Int)) in
+            defer { watchRequests = [] }
+            return (watchRequests, (cellWidth, cellHeight))
+        }
+        for request in requests { startWatcher(request, cell: cell, on: connection) }
+        let closing = lock.withLock { () -> [Watch] in
+            let now = imageClock()
+            var finished: [Watch] = []
+            for (terminal, watch) in watchers {
+                if !watch.watcher.isFinished {
+                    if now - watch.watcher.detachedAt >= CoreImageStore.retention { watch.watcher.finish(handedOver: true) }
+                    else if watch.watcher.isOverloaded { watch.watcher.finish() }
+                }
+                guard watch.watcher.isFinished else { continue }
+                watchers[terminal] = nil
+                finished.append(watch)
+                if !watch.watcher.isHandedOver {
+                    imageStore { $0.put(watch.watcher.images(), core: coreID, terminal: terminal, now: watch.watcher.detachedAt) }
+                }
+            }
+            let others = watchers.values.reduce(0) { $0 + $1.watcher.estimatedBytes }
+            imageStore { $0.evict(otherBytes: others) }
+            return finished
+        }
+        for watch in closing { connection.discard(channel: watch.channel, ifActiveGeneration: watch.generation) }
+    }
+
+    private func startWatcher(_ request: WatchRequest, cell: (Int, Int), on connection: CoreConnection) {
+        defer { connection.discard(channel: request.channel, ifActiveGeneration: request.generation) }
+        guard lock.withLock({ !cancelled && self.connection === connection && attachments[request.terminal] == nil }) else { return }
+        // An observer that never asks for resize notifications and sends nothing: the window's
+        // own stream, or whoever is active, keeps the terminal's size.
+        let params: [String: Any] = ["terminal": request.terminal, "cols": request.cols, "rows": request.rows,
+                                     "history": 0, "observe": true]
+        guard let result = try? connection.call("terminal.attach", params, as: CoreAttachResult.self) else { return }
+        let generation = connection.channelGeneration(result.channel)
+        guard let watcher = try? CoreImageWatcher(
+            terminal: request.terminal, core: coreID,
+            cols: min(max(result.terminal.cols, 1), Self.maxTerminalSide),
+            rows: min(max(result.terminal.rows, 1), Self.maxTerminalSide),
+            cellWidth: cell.0, cellHeight: cell.1, seed: request.seed,
+            detachedAt: request.detachedAt, clock: imageClock) else {
+            connection.discard(channel: result.channel)
+            return
+        }
+        let installed = lock.withLock { () -> Bool in
+            guard !cancelled, self.connection === connection, attachments[request.terminal] == nil else { return false }
+            while watchers.count >= Self.maximumWatchers,
+                  let oldest = watchers.min(by: { $0.value.watcher.detachedAt < $1.value.watcher.detachedAt }) {
+                // The oldest detach gives way.
+                oldest.value.watcher.finish(handedOver: true)
+                watchers[oldest.key] = nil
+                connection.discard(channel: oldest.value.channel, ifActiveGeneration: oldest.value.generation)
+            }
+            watcher.feedTail(request.tail)
+            watchers[request.terminal] = Watch(watcher: watcher, channel: result.channel, generation: generation,
+                                               tailChannel: request.channel)
+            // The watcher owns the images now.
+            imageStore { $0.drop(terminal: request.terminal) }
+            return true
+        }
+        guard installed else {
+            connection.discard(channel: result.channel)
+            return
+        }
+        // Only the watcher's own lock is taken from here on, and the bytes are credited back as
+        // soon as they are scanned.
+        connection.route(channel: result.channel, onData: { watcher.receive($0) },
+                         onClose: { watcher.finish() })
     }
     private var lastEventSeq: UInt64 = 0
     private var eventsOpen = true
@@ -197,6 +341,19 @@ final class CoreTerminalPresentation: TerminalPresentation, @unchecked Sendable 
         var remotelyClosed = false
         /// Kitty images of an earlier attach, restored where the new paint ends.
         var pendingImages: TerminalImageSet?
+        /// The watcher that kept this terminal's images while the window was away: it stays open
+        /// until this attachment's paint is over, then its images go in with `pendingImages`.
+        var pendingWatcher: CoreImageWatcher?
+        var hasPendingImages: Bool { pendingImages != nil || pendingWatcher != nil }
+
+        /// Takes the watcher's images in, once it is time to restore them.
+        private mutating func resolveWatcher() {
+            guard let watcher = pendingWatcher else { return }
+            pendingWatcher = nil
+            let set = watcher.finish(handedOver: true)
+            pendingImages = pendingImages.map { $0.merging(set) } ?? set
+            if pendingImages?.isEmpty == true { pendingImages = nil }
+        }
 
         func sent(_ size: (cols: Int, rows: Int)) -> Bool {
             sizesSent.contains { $0.cols == size.cols && $0.rows == size.rows }
@@ -233,12 +390,12 @@ final class CoreTerminalPresentation: TerminalPresentation, @unchecked Sendable 
             guard !data.isEmpty else {
                 // A paint that never ends (aborted, or past its deadline) and then goes quiet:
                 // the images wait for no byte, they go in at the next point between sequences.
-                if pendingImages != nil, initialPaintAborted || now >= paintDeadline {
+                if hasPendingImages, initialPaintAborted || now >= paintDeadline {
                     restoreImagesWhenBetweenSequences(data)
                 }
                 return
             }
-            guard pendingImages != nil else {
+            guard hasPendingImages else {
                 writePTY(data)
                 if !initialPaintAborted {
                     paint.append(data)
@@ -269,6 +426,7 @@ final class CoreTerminalPresentation: TerminalPresentation, @unchecked Sendable 
                 writePTY(data.dropFirst(consumed))
                 return
             }
+            resolveWatcher()
             if let images = pendingImages {
                 pendingImages = nil
                 emulator.restoreImages(images)
@@ -338,6 +496,15 @@ final class CoreTerminalPresentation: TerminalPresentation, @unchecked Sendable 
                 self.onClipboard = nil
                 // The connection is gone: what the window showed stays for the same core's next one.
                 for attachment in attachments.values { retire(attachment) }
+                // The watchers' streams went with the connection; what they saw stays for the next one.
+                for (terminal, watch) in watchers {
+                    watch.watcher.finish()
+                    if !watch.watcher.isHandedOver {
+                        imageStore { $0.put(watch.watcher.images(), core: coreID, terminal: terminal, now: watch.watcher.detachedAt) }
+                    }
+                }
+                watchers = [:]
+                watchRequests = []
                 for entry in pendingDrainClosed where !entry.attachment.inbox.isEmpty { entry.attachment.writePTY(entry.attachment.inbox) }
                 invalidateTree()
                 attachments = [:]
@@ -370,6 +537,7 @@ final class CoreTerminalPresentation: TerminalPresentation, @unchecked Sendable 
                 try arrange(on: connection)
                 if let surface = drain() { onSurface(surface) }
                 try recoverInitialPaint(on: connection)
+                serviceWatchers(on: connection)
                 let channels = lock.withLock { attachments.map { ($0.key, $0.value.channel) } }
                 for (terminal, channel) in channels { sendHeldInput(terminal, channel: channel, on: connection) }
                 TerminalPipelineMetrics.shared?.record("core-cpu", fields: [
@@ -456,7 +624,7 @@ final class CoreTerminalPresentation: TerminalPresentation, @unchecked Sendable 
         for attachment in retired {
             connection?.retireInput(generation: attachment.channelGeneration)
             attachment.send(CoreFrame(channel: attachment.channel, kind: .focus, payload: Data([0])), on: connection)
-            connection?.discard(channel: attachment.channel, ifActiveGeneration: attachment.channelGeneration)
+            discardStream(attachment, on: connection)
         }
         wake.signal()
     }
@@ -496,7 +664,7 @@ final class CoreTerminalPresentation: TerminalPresentation, @unchecked Sendable 
         for attachment in retired {
             connection?.retireInput(generation: attachment.channelGeneration)
             attachment.send(CoreFrame(channel: attachment.channel, kind: .focus, payload: Data([0])), on: connection)
-            connection?.discard(channel: attachment.channel, ifActiveGeneration: attachment.channelGeneration)
+            discardStream(attachment, on: connection)
         }
         sendFocusAndFacts()
         wake.signal()
@@ -875,11 +1043,12 @@ final class CoreTerminalPresentation: TerminalPresentation, @unchecked Sendable 
                         pendingInputByPane[terminal] = nil
                         // The program there is gone or changed: its images are not the next one's.
                         imageStore { $0.drop(terminal: terminal) }
-                        attachments[terminal]?.pendingImages = nil
+                        dropWatching(terminal)
                     }
                     if event.terminal == nil {
                         imageStore { $0.removeAll() }
-                        for terminal in Array(attachments.keys) { attachments[terminal]?.pendingImages = nil }
+                        for terminal in Array(attachments.keys) { dropWatching(terminal) }
+                        for terminal in Array(watchers.keys) { dropWatching(terminal) }
                     }
                 }
             }
@@ -959,6 +1128,7 @@ final class CoreTerminalPresentation: TerminalPresentation, @unchecked Sendable 
         let existing = Set(arrangement.terminals.map(\.address))
         pendingInputByPane = pendingInputByPane.filter { existing.contains($0.key) }
         imageStore { $0.drop(notIn: existing) }
+        terminalInfo = Dictionary(arrangement.terminals.map { ($0.address, $0) }, uniquingKeysWith: { first, _ in first })
         needsTree = false
         if let found {
             if tab?.id != wanted { tabBootID = "core-\(wanted)-\(UUID().uuidString)" }
@@ -1010,7 +1180,7 @@ final class CoreTerminalPresentation: TerminalPresentation, @unchecked Sendable 
             }
             connection.retireInput(generation: attachment.channelGeneration)
             attachment.send(CoreFrame(channel: attachment.channel, kind: .focus, payload: Data([0])), on: connection)
-            connection.discard(channel: attachment.channel, ifActiveGeneration: attachment.channelGeneration)
+            discardStream(attachment, on: connection)
         }
         // A window that becomes active types and sizes its terminals again: attach afresh.
         let (focused, typedInto, reported) = lock.withLock { () -> (Bool, Set<String>, [String: (cols: Int, rows: Int)]) in
@@ -1228,11 +1398,12 @@ final class CoreTerminalPresentation: TerminalPresentation, @unchecked Sendable 
             // when the window last showed it.
             var carried = previous.flatMap { retire($0, handingOff: true) }
             let stored = imageStore { $0.take(core: coreID, terminal: terminal, now: imageClock()) }
-            carried = carried ?? stored
+            carried = carried.map { $0.merging(stored ?? TerminalImageSet(images: [])) } ?? stored
+            let watched = watchers[terminal].flatMap { $0.watcher.isFinished ? nil : $0.watcher }
             attachments[terminal] = Attachment(id: nextAttachmentID, terminal: terminal, channel: channel,
                                                channelGeneration: connection.channelGeneration(channel), emulator: emulator, rect: rect, observing: observe,
                                                followsSizeEvents: followsSizeEvents, swallowsClick: swallowsClick,
-                                               history: history, pendingImages: carried,
+                                               history: history, pendingImages: carried, pendingWatcher: watched,
                                                grid: Self.blankGrid(cols: cols, rows: rows), measurementConnection: connection, measurementGeneration: generation)
             if !observe {
                 attachments[terminal]?.recordSent(rect)
@@ -1283,6 +1454,12 @@ final class CoreTerminalPresentation: TerminalPresentation, @unchecked Sendable 
                     self.attachments[terminal]?.inbox.append(data)
                 } else if let idx = self.pendingDrainClosed.firstIndex(where: { $0.attachment.channel == channel && $0.attachment.channelGeneration == channelGeneration }) {
                     self.pendingDrainClosed[idx].attachment.inbox.append(data)
+                    // What the closing stream still says is the watcher's to see, or its request's.
+                    if let request = self.watchRequests.firstIndex(where: { $0.channel == channel && $0.generation == channelGeneration }) {
+                        if self.watchRequests[request].tail.count < Self.maximumTail { self.watchRequests[request].tail.append(data) }
+                    } else if let watch = self.watchers[terminal], watch.tailChannel == channel {
+                        watch.watcher.feedTail(data)
+                    }
                 }
             }
             self.wake.signal()
@@ -1393,6 +1570,7 @@ final class CoreTerminalPresentation: TerminalPresentation, @unchecked Sendable 
 
     /// Feeds what arrived to each emulator and composes the next surface, when anything changed.
     private func drain() -> HerdrSurface? {
+        if drainHeld() { return nil }
         let drainStart = TerminalPipelineMetrics.now()
         let outcome = lock.withLock { () -> (surface: HerdrSurface, bytes: Int, rows: Int, panes: Int, firstDataAt: UInt64?, isFirstForBoot: Bool)? in
             let now = ProcessInfo.processInfo.systemUptime
@@ -1419,7 +1597,7 @@ final class CoreTerminalPresentation: TerminalPresentation, @unchecked Sendable 
                     attachment.firstDataAt = nil
                 }
                 totalBytes += data.count
-                if !data.isEmpty || attachment.pendingImages != nil { attachment.ingest(data, now: now) }
+                if !data.isEmpty || attachment.hasPendingImages { attachment.ingest(data, now: now) }
                 if let frame = attachment.emulator.frame(), frame.full || !frame.rows.isEmpty || data.count > 0 {
                     dirtyRows += frame.rows.count
                     if attachment.grid.count != frame.rowCount || attachment.grid.first?.count != frame.cols {
