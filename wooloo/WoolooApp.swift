@@ -88,6 +88,8 @@ private struct WoolooCommands: Commands {
                 item("go_to_symbol")
                 item("go_to_workspace_symbol")
                 item(EditorCommand.goToLine.rawValue)
+                item(EditorCommand.goBack.rawValue)
+                item(EditorCommand.goForward.rawValue)
             }
 
             // Command-W closes the tab in the main panel rather than the window.

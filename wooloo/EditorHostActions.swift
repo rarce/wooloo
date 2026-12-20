@@ -37,4 +37,14 @@ struct EditorHostActions {
     /// "View Changes" of a file that changed on disk, and dismissing its notice (#444).
     var onViewChanges: () -> Void = {}
     var onDismissChange: () -> Void = {}
+    /// Notes the place the person is at, just before the editor jumps within a tab (Go to Line, Go to Symbol, Next Change):
+    /// the jump history (#453). The store records the jumps that open a file.
+    var onJump: () -> Void = {}
+    /// A step of Next/Previous Change that lands on this 1-based line: consecutive steps are one jump, from where the walk began.
+    var onWalk: (_ landingLine: Int) -> Void = { _ in }
+    /// Go Back and Go Forward in the editor, and whether each has somewhere to go.
+    var onGoBack: () -> Void = {}
+    var onGoForward: () -> Void = {}
+    var canGoBack: () -> Bool = { false }
+    var canGoForward: () -> Bool = { false }
 }

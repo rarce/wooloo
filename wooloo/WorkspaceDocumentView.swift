@@ -647,7 +647,7 @@ struct WorkspaceDocumentView: View {
     private func connectNoteMenu() {
         noteMenuCoordinator.availability = { noteAvailability }
         // The menu and the palette read what applies as a snapshot: tell them when the keyboard moves.
-        keyboard.onChange = { _ in reviewTarget?.invalidate() }
+        keyboard.onChange = { _ in reviewTarget?.invalidate(); commandTarget?.invalidate() }
         // And when the file's changes appear or go (#445).
         // `onChange` has one owner, this one: another feature that reacts to the text uses its own hook (`onText`).
         lineChangeCoordinator.onChange = { reviewTarget?.invalidate(); commandTarget?.invalidate(); changesVersion += 1 }
@@ -691,6 +691,10 @@ struct WorkspaceDocumentView: View {
             reviewFile()
         case .reviewChange:
             reviewChange()
+        case .goBack:
+            actions.onGoBack()
+        case .goForward:
+            actions.onGoForward()
         }
     }
 
@@ -1107,6 +1111,7 @@ struct WorkspaceDocumentView: View {
     private func navigateToSymbol(_ symbol: SourceSymbol) {
         let range = symbol.selectionRange
         guard NSMaxRange(range) <= document.metadata.utf16Length else { return }
+        actions.onJump()
         if document.markdownMode == .preview { document.markdownMode = .source }
         // Existing reveal handling updates the primary selection and focuses the source editor.
         document.reveal = WorkspaceDocumentReveal(line: document.metadata.position(at: range.location).line,
@@ -1187,6 +1192,7 @@ struct WorkspaceDocumentView: View {
         // A deletion at the end of the text lands on the last line.
         let target = stop.landing(lineCount: lineCount) + 1
         guard let range = document.metadata.contentRange(ofLine: target, in: document.text as NSString) else { return }
+        actions.onWalk(target)
         document.reveal = WorkspaceDocumentReveal(line: target, range: nil,
                                                   absoluteRange: NSRange(location: range.location, length: 0))
         document.focusRequest = UUID()
@@ -1241,6 +1247,10 @@ struct WorkspaceDocumentView: View {
         case .showChange: return !lineChangeCoordinator.changes.isEmpty
         case .reviewFile: return reviewEntries?.file.isAvailable == true
         case .reviewChange: return reviewEntries?.change.isAvailable == true
+        // Only while the text view has the keyboard: with a terminal focused ⌃− is its C-_, and a menu item that does not
+        // apply does not take the key (#453).
+        case .goBack: return keyboard.hasKeyboard && actions.canGoBack()
+        case .goForward: return keyboard.hasKeyboard && actions.canGoForward()
         default: return true
         }
     }
@@ -1365,6 +1375,7 @@ struct WorkspaceDocumentView: View {
     private func goToLine() {
         guard let line = Int(goToLineInput),
               let target = document.metadata.contentRange(ofLine: line, in: document.text as NSString) else { return }
+        actions.onJump()
         document.reveal = WorkspaceDocumentReveal(line: line, range: nil,
                                                  absoluteRange: NSRange(location: target.location, length: 0))
         document.focusRequest = UUID()

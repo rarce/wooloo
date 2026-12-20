@@ -259,6 +259,7 @@ private struct DestinationContentView: View {
     private var windowBehavior: some View {
         followingPanels(windowContent)
         .onAppear { [destinations, documentStore, window] in
+            documentStore.jumpsChanged = { [weak window] in window?.editor.invalidate() }
             documentStore.permitsBackgroundAccess = { [weak destinations] location in
                 destinations?.canAccessFiles(at: location) == true
             }
@@ -1194,6 +1195,12 @@ private struct DestinationContentView: View {
         actions.onOpenFile = { [sourceID = document.backupID] path in
             commands.openRelatedDocument(.file, path: path, sourceID: sourceID)
         }
+        actions.onJump = { documentStore.recordJump() }
+        actions.onWalk = { documentStore.recordWalk(landingOn: $0) }
+        actions.onGoBack = { documentStore.goBackInHistory() }
+        actions.onGoForward = { documentStore.goForwardInHistory() }
+        actions.canGoBack = { documentStore.canGoBackInHistory }
+        actions.canGoForward = { documentStore.canGoForwardInHistory }
         actions.onScroll = { position, anchor in
             documentStore.recordScroll(id, position: position, anchor: anchor)
         }
