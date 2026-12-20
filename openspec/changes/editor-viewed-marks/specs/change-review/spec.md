@@ -5,6 +5,9 @@ The viewed marks of a worktree SHALL be kept in one object per file and root for
 #### Scenario: Two Review tabs of one worktree
 - **WHEN** a file is marked viewed in one Review tab of a worktree
 - **THEN** another Review tab of the same worktree shows it viewed without reopening, and neither tab's save drops the mark.
+#### Scenario: A tab opens before another's save
+- **WHEN** a mark is made in one tab, and a Review of the same worktree opens before the mark has been written
+- **THEN** the mark is still there in both, and it is written; opening a Review does not read the file over the marks in memory.
 #### Scenario: An unreadable marks file
 - **WHEN** the marks file cannot be read when a tab opens, and a file is marked
 - **THEN** the mark is in memory, nothing is written over the file, and it is saved once the file can be read.

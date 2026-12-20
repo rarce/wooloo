@@ -1,7 +1,7 @@
 ## ADDED Requirements
 
 ### Requirement: The editor marks a file viewed with Review's key
-The editor SHALL show whether the file it has open is viewed, and let the person mark it viewed and unmark it, with the same mark Review uses: the key SHALL be the worktree's root (as Review spells it), the file's path from that root, the path's blob in HEAD (the repository's empty blob when HEAD lacks it) and the hash of the working-tree file's bytes computed as the review listing computes it, so that a symbolic link is hashed by its link text and not by the target the editor opens, and no clean filter is run. The editor SHALL NOT take the hash from the version it read. The key SHALL be computed again when the file's version, its path or its worktree changes, off the main thread, and an answer for an older state SHALL be dropped. The mark SHALL be available only for a file with changes against HEAD, in a repository, with a known key.
+The editor SHALL show whether the file it has open is viewed, and let the person mark it viewed and unmark it, with the same mark Review uses: the key SHALL be the worktree's root (as Review spells it), the file's path from that root, the path's blob in HEAD, taken as Review's list takes it (the left side of the path's record in the work tree's and the index's `diff-index -M --raw` against HEAD, so a renamed file has the blob of its old path, and for any other path its blob in HEAD, the repository's empty blob when HEAD lacks it), and the hash of the working-tree file's bytes computed as the review listing computes it, so that a symbolic link is hashed by its link text and not by the target the editor opens, and no clean filter is run. The editor SHALL NOT take the hash from the version it read. The key SHALL be computed again when the file's version, its path or its worktree changes, off the main thread, and an answer for an older state SHALL be dropped. The mark SHALL be available for a file that Review lists in some scope, in a repository, with a known key: one whose work tree differs from HEAD, whose index differs from HEAD (also after the change was undone in the file), or whose mode changed. The read SHALL be the one batch that names the whole repository's changes, so its cost is that of Review's first batch and no second parser is written.
 #### Scenario: The same key as Review
 - **WHEN** a file is open in the editor and in a Review tab of its worktree
 - **THEN** the editor's key equals the Review entry's key, also when the file is a symbolic link.
@@ -14,9 +14,15 @@ The editor SHALL show whether the file it has open is viewed, and let the person
 #### Scenario: An edit
 - **WHEN** the file changes on disk after it was marked
 - **THEN** it is no longer viewed, in the editor and in Review.
-#### Scenario: A file that equals HEAD
-- **WHEN** the open file has no changes against HEAD
-- **THEN** it cannot be marked and the item says why.
+#### Scenario: A file Review lists nowhere
+- **WHEN** the open file's work tree and index are both its HEAD blob
+- **THEN** there is no viewed item and ⌥⌘V does not apply.
+#### Scenario: Staged and then undone in the file
+- **WHEN** a file was staged with another content and then returned to its HEAD content in the work tree
+- **THEN** it can be marked, as in Review, which lists it in Staged and Unstaged.
+#### Scenario: A renamed file
+- **WHEN** a file was renamed with Git, with or without changes
+- **THEN** the editor's key has the old path's blob as `headBlob`, as Review's has, and the mark made in one is seen in the other.
 #### Scenario: Outside a repository
 - **WHEN** the file is in no repository
 - **THEN** there is no viewed item and the command does not apply.
@@ -35,11 +41,14 @@ Wooloo SHALL mark the open file viewed with ⌥⌘V (Review's "Mark Viewed and G
 #### Scenario: Already viewed
 - **WHEN** the file is viewed and the person presses ⌥⌘V
 - **THEN** nothing changes and the menu item is disabled.
+#### Scenario: Two panes
+- **WHEN** two editors are shown and one has the keyboard
+- **THEN** ⌥⌘V is served by that one and by no other: only the editor that has the keyboard registers the row as available.
 
 ### Requirement: The viewed item is in the status bar
 The status bar SHALL show the viewed state of a markable file as a leading item after the counts: "Mark Viewed" with an empty circle when it is not viewed and "Viewed" with a filled one when it is, a button that marks or unmarks, disabled with its reason as help when it cannot. The item SHALL be one element for VoiceOver with its state as its value.
 #### Scenario: Toggling
-- **WHEN** the person presses the item twice on a saved file with changes
+- **WHEN** the person presses the item twice on a saved file that Review lists
 - **THEN** the file is viewed and then not viewed.
 
 ### Requirement: Marking a file advances the baseline of what changed on disk
