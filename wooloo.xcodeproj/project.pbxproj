@@ -459,6 +459,9 @@
 		C9EA00000000000000000048 /* EditorReviewItems.swift in Sources */ = {isa = PBXBuildFile; fileRef = C9EA00000000000000000049 /* EditorReviewItems.swift */; };
 		C9EA0000000000000000004A /* EditorReviewEntryTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C9EA0000000000000000004B /* EditorReviewEntryTests.swift */; };
 		C9EA0000000000000000004C /* EditorReviewEntryMacTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C9EA0000000000000000004D /* EditorReviewEntryMacTests.swift */; };
+		C9EA0000000000000000004E /* EditorJumpHistory.swift in Sources */ = {isa = PBXBuildFile; fileRef = C9EA0000000000000000004F /* EditorJumpHistory.swift */; };
+		C9EA00000000000000000050 /* EditorJumpHistoryTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C9EA00000000000000000051 /* EditorJumpHistoryTests.swift */; };
+		C9EA00000000000000000052 /* EditorJumpHistoryStoreTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C9EA00000000000000000053 /* EditorJumpHistoryStoreTests.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -933,6 +936,9 @@
 		C9EA00000000000000000049 /* EditorReviewItems.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EditorReviewItems.swift; sourceTree = "<group>"; };
 		C9EA0000000000000000004B /* EditorReviewEntryTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EditorReviewEntryTests.swift; sourceTree = "<group>"; };
 		C9EA0000000000000000004D /* EditorReviewEntryMacTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EditorReviewEntryMacTests.swift; sourceTree = "<group>"; };
+		C9EA0000000000000000004F /* EditorJumpHistory.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EditorJumpHistory.swift; sourceTree = "<group>"; };
+		C9EA00000000000000000051 /* EditorJumpHistoryTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EditorJumpHistoryTests.swift; sourceTree = "<group>"; };
+		C9EA00000000000000000053 /* EditorJumpHistoryStoreTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EditorJumpHistoryStoreTests.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXGroup section */
@@ -1126,6 +1132,7 @@
 				C9EA00000000000000000043 /* EditorHunkPeekCoordinator.swift */,
 				C9EA00000000000000000041 /* EditorHunkPeekView.swift */,
 				C9EA00000000000000000049 /* EditorReviewItems.swift */,
+				C9EA0000000000000000004F /* EditorJumpHistory.swift */,
 				C9EA00000000000000000047 /* EditorReviewEntry.swift */,
 				C9EA0000000000000000003F /* EditorHunkPeek.swift */,
 				C9EA0000000000000000003B /* EditorReviewCommands.swift */,
@@ -1324,6 +1331,8 @@
 				C9EA0000000000000000003D /* EditorReviewCommandsTests.swift */,
 				C9EA00000000000000000045 /* EditorHunkPeekTests.swift */,
 				C9EA0000000000000000004D /* EditorReviewEntryMacTests.swift */,
+				C9EA00000000000000000053 /* EditorJumpHistoryStoreTests.swift */,
+				C9EA00000000000000000051 /* EditorJumpHistoryTests.swift */,
 				C9EA0000000000000000004B /* EditorReviewEntryTests.swift */,
 				C9EA00000000000000000021 /* EditorHunkTests.swift */,
 				C9EA00000000000000000023 /* EditorWorktreeTests.swift */,
@@ -1760,6 +1769,7 @@
 				C9EA00000000000000000042 /* EditorHunkPeekCoordinator.swift in Sources */,
 				C9EA00000000000000000040 /* EditorHunkPeekView.swift in Sources */,
 				C9EA00000000000000000048 /* EditorReviewItems.swift in Sources */,
+				C9EA0000000000000000004E /* EditorJumpHistory.swift in Sources */,
 				C9EA00000000000000000046 /* EditorReviewEntry.swift in Sources */,
 				C9EA0000000000000000003E /* EditorHunkPeek.swift in Sources */,
 				C9EA00000000000000000032 /* EditorChangeItem.swift in Sources */,
@@ -1948,6 +1958,8 @@
 				C9EA0000000000000000003C /* EditorReviewCommandsTests.swift in Sources */,
 				C9EA00000000000000000044 /* EditorHunkPeekTests.swift in Sources */,
 				C9EA0000000000000000004C /* EditorReviewEntryMacTests.swift in Sources */,
+				C9EA00000000000000000052 /* EditorJumpHistoryStoreTests.swift in Sources */,
+				C9EA00000000000000000050 /* EditorJumpHistoryTests.swift in Sources */,
 				C9EA0000000000000000004A /* EditorReviewEntryTests.swift in Sources */,
 				C9EA00000000000000000020 /* EditorHunkTests.swift in Sources */,
 				C9EA00000000000000000022 /* EditorWorktreeTests.swift in Sources */,

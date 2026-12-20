@@ -67,6 +67,9 @@ enum EditorCommand: String, CaseIterable {
     case reviewFile = "editor_review_file"
     /// Review at the change the cursor is in, else the next one (#452). No default shortcut.
     case reviewChange = "editor_review_change"
+    /// Back and forward through the places the editor jumped from (#453). Named apart from Herdr's "Back to Previous Context".
+    case goBack = "editor_go_back"
+    case goForward = "editor_go_forward"
 
     var title: String {
         switch self {
@@ -86,6 +89,8 @@ enum EditorCommand: String, CaseIterable {
         case .showChange: return "Show Change"
         case .reviewFile: return "Review File"
         case .reviewChange: return "Review Change at Cursor"
+        case .goBack: return "Go Back in Editor"
+        case .goForward: return "Go Forward in Editor"
         }
     }
 
@@ -106,6 +111,8 @@ enum EditorCommand: String, CaseIterable {
         case .undoSelection: return KeyboardShortcut("u", modifiers: .command)
         case .redoSelection: return KeyboardShortcut("u", modifiers: [.command, .shift])
         case .showChange, .reviewFile, .reviewChange: return nil
+        case .goBack: return KeyboardShortcut("-", modifiers: .control)
+        case .goForward: return KeyboardShortcut("-", modifiers: [.control, .shift])
         }
     }
 
@@ -115,7 +122,7 @@ enum EditorCommand: String, CaseIterable {
     /// edits): the palette lists them as available only when the editor says so (`WoolooCommandAvailability.editorActions`).
     var editorDecides: Bool {
         switch self {
-        case .showChange, .reviewFile, .reviewChange: return true
+        case .showChange, .reviewFile, .reviewChange, .goBack, .goForward: return true
         default: return false
         }
     }

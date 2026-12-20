@@ -25,6 +25,7 @@ final class WorkspaceDocumentStore: ObservableObject {
     @Published var activeID: String? {
         didSet {
             if oldValue != activeID { navigationRevision &+= 1 }
+            if let activeID, document(activeID)?.kind == .file { lastActiveFileID = activeID }
             if let activeID, let document = document(activeID), document.kind == .file, !document.isUntitled {
                 remember(document)
             }
@@ -37,6 +38,12 @@ final class WorkspaceDocumentStore: ObservableObject {
             }
         }
     }
+    /// The jump history of each Space (#453), by `WorkspaceSessionPersistence.key`: not persisted, as a browser tab's isn't.
+    private var jumpHistories: [String: EditorJumpHistory] = [:]
+    /// The file tab that was active last, which is where the editing was while a terminal is shown.
+    private var lastActiveFileID: String?
+    /// Runs when a jump was recorded or the history moved, so the window asks again which editor commands apply.
+    var jumpsChanged: (() -> Void)?
     /// Files shown most recently first, for Go to File.
     private var recentFiles: [(space: String?, location: String, path: String)] = []
     /// The Space whose documents are shown and where new ones open.
@@ -447,6 +454,9 @@ final class WorkspaceDocumentStore: ObservableObject {
     func open(_ kind: WorkspaceDocumentKind, path: String, at location: WorkspaceFileLocation,
               reveal: WorkspaceDocumentReveal? = nil, commit: String? = nil, originalPath: String? = nil,
               scope: WorkspaceDiffScope? = nil, preview: Bool = false, focus: Bool = false) {
+        // A big jump to a file (Go to File, a symbol, a result, a click in the terminal, Review's open at line) leaves a
+        // place to come back to; opening from the explorer passes neither a focus nor a reveal and records nothing (#453).
+        if kind == .file, focus || reveal != nil { recordJump() }
         var document = WorkspaceDocument(space: space, location: location, path: path, kind: kind)
         document.reveal = reveal
         if focus { document.focusRequest = UUID() }
@@ -477,6 +487,68 @@ final class WorkspaceDocumentStore: ObservableObject {
         documents.append(document)
         activeID = document.id
         load(document.id)
+    }
+
+    // MARK: Jump history (#453)
+
+    private var jumpKey: String { WorkspaceSessionPersistence.key(for: space) }
+
+    /// Whether a place's tab is open in this Space.
+    private func isOpenInSpace(_ id: String) -> Bool {
+        document(id).map { $0.space == space && $0.kind == .file } ?? false
+    }
+
+    /// Where the person is: the active file tab's cursor, or, with a terminal shown, the last file tab that was active and
+    /// is still open, with the cursor it left.
+    func currentPlace() -> EditorJumpPlace? {
+        let id = activeID.flatMap { document($0)?.kind == .file ? $0 : nil } ?? lastActiveFileID
+        guard let id, isOpenInSpace(id), let document = document(id) else { return nil }
+        let position = document.metadata.position(at: document.cursorPositions.first?.range.location ?? 0)
+        return EditorJumpPlace(documentID: id, line: position.line, column: position.column)
+    }
+
+    /// Notes the place the person is at, just before a big jump.
+    func recordJump() {
+        guard let place = currentPlace() else { return }
+        jumpHistories[jumpKey, default: EditorJumpHistory()].record(origin: place)
+        jumpsChanged?()
+    }
+
+    var canGoBackInHistory: Bool {
+        guard let current = currentPlace() else { return false }
+        return jumpHistories[jumpKey]?.canGoBack(from: current, isOpen: { isOpenInSpace($0) }) == true
+    }
+
+    var canGoForwardInHistory: Bool {
+        guard let current = currentPlace() else { return false }
+        return jumpHistories[jumpKey]?.canGoForward(from: current, isOpen: { isOpenInSpace($0) }) == true
+    }
+
+    /// Shows the previous place of the Space's history: its tab, with the cursor at its line and column. Returns false when
+    /// there is none. The move is the history's own and records nothing.
+    @discardableResult
+    func goBackInHistory() -> Bool {
+        guard let current = currentPlace(), var history = jumpHistories[jumpKey],
+              let target = history.back(from: current, isOpen: { isOpenInSpace($0) }) else { return false }
+        return show(target, in: history)
+    }
+
+    @discardableResult
+    func goForwardInHistory() -> Bool {
+        guard let current = currentPlace(), var history = jumpHistories[jumpKey],
+              let target = history.forward(from: current, isOpen: { isOpenInSpace($0) }) else { return false }
+        return show(target, in: history)
+    }
+
+    private func show(_ target: EditorJumpPlace, in history: EditorJumpHistory) -> Bool {
+        guard let index = documents.firstIndex(where: { $0.id == target.documentID }) else { return false }
+        jumpHistories[jumpKey] = history
+        documents[index].reveal = WorkspaceDocumentReveal(line: target.line,
+                                                          range: NSRange(location: max(target.column - 1, 0), length: 0))
+        documents[index].focusRequest = UUID()
+        activeID = target.documentID
+        jumpsChanged?()
+        return true
     }
 
     /// Opens a new empty file, "Untitled-N", as a regular tab of the current Space and focuses

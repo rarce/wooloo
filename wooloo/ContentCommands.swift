@@ -429,7 +429,10 @@ struct ContentCommands {
                                          symbolSource: current.map { QuickOpenModel.SymbolSource(document: $0) }, query: "#")
             }
         case .editor(let command):
-            guard WoolooCommandItem.named(command.rawValue)?.isAvailable(availability) == true else { return }
+            // From the palette, what applied when it opened: its own field has the keyboard now, and Go Back applies only while
+            // the editor has it (#453).
+            let applicable = window.commandPalette.isRunningSelection ? window.commandPalette.openedWith ?? availability : availability
+            guard WoolooCommandItem.named(command.rawValue)?.isAvailable(applicable) == true else { return }
             window.editor.perform(command)
         // Listed only while the tree had focus; the explorer checks its selection again.
         case .explorer(let command):
