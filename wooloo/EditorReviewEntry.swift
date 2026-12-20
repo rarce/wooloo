@@ -9,11 +9,12 @@ enum EditorReviewEntry {
         let scope: ReviewScope
     }
 
-    /// Review File: at the file's first change, else its first line. The scope is Staged only when every change is
-    /// staged, since Review's default scope, Unstaged, would not list the file then.
+    /// Review File: at the file's first unstaged change in Unstaged, else, when every change is staged, at its first one in
+    /// Staged (Review's default scope would not list the file then), and at the first line when there is no change to name.
     static func file(hunks: [EditorHunk]) -> Target {
-        guard let first = hunks.first else { return Target(line: 1, scope: .unstaged) }
-        return Target(line: first.newLine + 1, scope: hunks.allSatisfy(\.isStaged) ? .staged : .unstaged)
+        if let unstaged = hunks.first(where: { !$0.isStaged }) { return Target(line: unstaged.newLine + 1, scope: .unstaged) }
+        if let first = hunks.first { return Target(line: first.newLine + 1, scope: .staged) }
+        return Target(line: 1, scope: .unstaged)
     }
 
     /// Review Change at Cursor: the change the 0-based cursor line is in, else the next, else the first (wrapping); nil
@@ -37,21 +38,39 @@ enum EditorReviewEntry {
 
     static let notInGit = "Not in a Git repository"
     static let noChanges = "No changes"
+    static let notTracked = "Not tracked"
     static let saveFirst = "Save first: Review reads the file on disk"
 
-    /// The state of the two entries. `inWorktree` is nil while the file's worktree is being looked up (the entries wait,
-    /// with no reason); `isFile` is false for anything but a saved file of a Space.
-    static func availability(isFile: Bool, inWorktree: Bool?, changes: Int, isDirty: Bool, showsSource: Bool)
-        -> (file: State, change: State) {
-        guard isFile else { return (.unavailable(reason: nil), .unavailable(reason: nil)) }
-        guard let inWorktree else { return (.unavailable(reason: nil), .unavailable(reason: nil)) }
-        guard inWorktree else { return (.unavailable(reason: notInGit), .unavailable(reason: notInGit)) }
+    /// Whether the file's worktree has been looked up, and what was found.
+    enum Resolution: Equatable, Sendable {
+        case pending, resolved, none
+    }
+
+    /// The state of the two entries (`changes` counts the file's changes, however the caller counts them).
+    /// - Nothing applies, with no reason, while the lookup of the worktree or of the Git state is pending, or for what is
+    ///   not a saved file of a Space; outside Git both say so.
+    /// - Review File needs the file to be in some scope: an untracked file, which Review lists as added, is, and a tracked
+    ///   file without changes is in none ("No changes").
+    /// - Review Change at Cursor needs a source with its cursor, a tracked file with changes, and no unsaved edits (a line of
+    ///   the buffer is not one of the file on disk).
+    static func availability(isFile: Bool, resolution: Resolution, tracking: EditorGitTracking, changes: Int,
+                             isDirty: Bool, showsSource: Bool) -> (file: State, change: State) {
+        let waiting = (State.unavailable(reason: nil), State.unavailable(reason: nil))
+        guard isFile else { return waiting }
+        switch resolution {
+        case .pending: return waiting
+        case .none: return (.unavailable(reason: notInGit), .unavailable(reason: notInGit))
+        case .resolved: break
+        }
+        guard tracking != .unknown else { return waiting }
+        let file: State = tracking == .untracked || changes > 0 ? .available : .unavailable(reason: noChanges)
         let change: State
         if !showsSource { change = .unavailable(reason: nil) }
+        else if tracking == .untracked { change = .unavailable(reason: notTracked) }
         else if changes == 0 { change = .unavailable(reason: noChanges) }
         else if isDirty { change = .unavailable(reason: saveFirst) }
         else { change = .available }
-        return (.available, change)
+        return (file, change)
     }
 
     /// The status bar's hint for a Markdown file shown as its preview: "4 changes · not visible in the preview"; nil when

@@ -20,6 +20,10 @@
 
 - [x] 5.1 New files in `project.pbxproj` (ids with the `C9` prefix).
 
+## 5b. Chrome spec
+
+- [x] 5b.1 The `editor-chrome` delta is written on #444's block; whoever of #444 and #452 is archived later merges the two blocks (the leading list: status, progress, notice, notes, changes, hint).
+
 ## 6. Archive
 
 - [x] 6.1 Archive this change; merge `editor-review-entry` into `openspec/specs`.

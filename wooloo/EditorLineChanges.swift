@@ -217,7 +217,10 @@ final class EditorLineChangeCoordinator: TextViewCoordinator, ObservableObject {
     func setBases(head: String?, index: String?) {
         bases = (head, index)
         let known: EditorGitTracking = index == nil ? .untracked : .tracked
-        if tracking != known { tracking = known }
+        if tracking != known {
+            tracking = known
+            onChange?()
+        }
         update(after: 0)
     }
 

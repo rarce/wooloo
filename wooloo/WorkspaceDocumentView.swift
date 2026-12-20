@@ -297,6 +297,8 @@ struct WorkspaceDocumentView: View {
     @State private var revertedUnsaved = false
     /// The changes of a file shown as its preview, where no source editor reads them (#452).
     @State private var previewHunks: [EditorHunk] = []
+    @State private var previewChanges: [GutterView.LineChange] = []
+    @State private var previewTracking = EditorGitTracking.unknown
     /// Bumped when the file's changes are published, so the "…" menu and the status bar read the entries of Review again.
     @State private var changesVersion = 0
     @StateObject private var notes = EditorNoteModel()
@@ -1125,7 +1127,7 @@ struct WorkspaceDocumentView: View {
             viewed: viewed, viewChanges: actions.onViewChanges, dismissChange: actions.onDismissChange,
             compareWithDisk: actions.onCompareDisk, reloadFromDisk: actions.onReload,
             review: reviewEntries, reviewFile: { reviewFile() }, reviewChange: { reviewChange() },
-            markdownPreviewChanges: previewHunks.count, showMarkdownSplit: { document.markdownMode = .split })
+            markdownPreviewChanges: previewChangeCount, showMarkdownSplit: { document.markdownMode = .split })
     }
 
     private var statusBar: some View {
@@ -1204,17 +1206,22 @@ struct WorkspaceDocumentView: View {
     private var reviewEntries: EditorReviewEntries? {
         _ = changesVersion
         guard actions.onReviewChange != nil, document.kind == .file, !document.isUntitled else { return nil }
-        let inWorktree: Bool? = notes.placement == .unknown ? nil : notes.resolved != nil
-        let states = EditorReviewEntry.availability(isFile: true, inWorktree: inWorktree, changes: reviewHunks.count,
-                                                    isDirty: document.isDirty, showsSource: showsSource)
+        // `placement` stays unknown until the worktree lookup has finished, so "Not in a Git repository" is only said once true.
+        let resolution: EditorReviewEntry.Resolution = switch notes.placement {
+        case .unknown: .pending
+        case .worktree: .resolved
+        case .outsideGit: .none
+        }
+        let states = EditorReviewEntry.availability(isFile: true, resolution: resolution,
+                                                    tracking: showsSource ? lineChangeCoordinator.tracking : previewTracking,
+                                                    changes: reviewHunks.count, isDirty: document.isDirty, showsSource: showsSource)
         return EditorReviewEntries(file: states.file, change: states.change)
     }
 
-    /// The editor's context menu entries to Review, read when the menu opens.
-    private var reviewMenuEntries: [EditorMenuEntry] {
-        guard let review = reviewEntries else { return [] }
-        return [EditorMenuEntry(title: "Review File", state: review.file, perform: { reviewFile() }),
-                EditorMenuEntry(title: "Review Change at Cursor", state: review.change, perform: { reviewChange() })]
+    /// How many changes the Markdown preview's hint says, counted as the changes item counts them (places, not hunks), so
+    /// the number is the one that shows when the person switches to Split.
+    private var previewChangeCount: Int {
+        EditorChangeStop.stops(from: previewChanges, lineCount: document.metadata.lineStarts.count).count
     }
 
     /// Whether a command that the editor decides applies now (the palette asks through the registered target).
@@ -1250,19 +1257,22 @@ struct WorkspaceDocumentView: View {
     private func loadPreviewHunks() async {
         guard countsPreviewChanges else {
             if !previewHunks.isEmpty { previewHunks = [] }
+            if !previewChanges.isEmpty { previewChanges = [] }
+            if previewTracking != .unknown { previewTracking = .unknown }
             return
         }
         let (path, location, text) = (document.path, document.location, document.text)
         guard let bases = await WorkspaceFiles.blocking(at: location, priority: .utility, {
             Optional(WorkspaceFiles.gitBases(path, at: location))
         }), !Task.isCancelled else { return }
-        let hunks = await withCheckedContinuation { (continuation: CheckedContinuation<[EditorHunk], Never>) in
+        let found = await withCheckedContinuation { (continuation: CheckedContinuation<(changes: [GutterView.LineChange], hunks: [EditorHunk]), Never>) in
             DispatchQueue.global(qos: .utility).async {
-                continuation.resume(returning: EditorLineChanges.analyse(text: text, head: bases.head, index: bases.index).hunks)
+                continuation.resume(returning: EditorLineChanges.analyse(text: text, head: bases.head, index: bases.index))
             }
         }
         guard !Task.isCancelled else { return }
-        previewHunks = hunks
+        (previewChanges, previewHunks) = (found.changes, found.hunks)
+        previewTracking = bases.index == nil ? .untracked : .tracked
     }
 
     // MARK: The peek at a change (#446)

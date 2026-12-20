@@ -10,9 +10,9 @@ The editor learns a file's changes in `EditorLineChangeCoordinator`, which exist
 
 ### 2. Rules in a Foundation-only `EditorReviewEntry`
 
-- `file(hunks:)`: the line is the first hunk's first line (1-based), else 1; the scope is Staged only when there are hunks and all of them are staged, else Unstaged (Review's default scope would not list a file that is only staged).
-- `change(atCursor:hunks:)`: `EditorHunkPeek.hunk(atCursor:in:)` (the hunk the cursor is in, else the next, else the first); nil without hunks; the scope is that hunk's (Staged for `base == .head`).
-- `availability(...)`: Review File needs a file document with a resolved worktree and a host that can open Review; Review Change at Cursor needs also at least one change and no unsaved edits. The reason for each missing condition is a string: "Not in a Git repository", "No changes", "Save first: Review reads the file on disk". When the host cannot open a review at all (a window without a Review surface) the items are absent, not disabled.
+- `file(hunks:)`: the line of the first **unstaged** change (1-based) in Unstaged; when every change is staged, the first one in Staged (Review's default scope would not list the file); without changes, line 1.
+- `change(atCursor:hunks:)`: `EditorHunkPeek.hunk(atCursor:in:)` (the hunk the cursor is in, else the next, else the first); nil without hunks; the scope is that hunk's.
+- `availability(...)`: nothing applies, with no reason, while the lookup of the worktree (`EditorNoteModel.placement == .unknown`, which is its "pending" and is set only when the lookup has finished) or the file's Git state is pending, so "Not in a Git repository" is said only once it is true. Review File applies when the file is in some scope: an **untracked** file, which Review lists as added, is, and a tracked file without changes is in none ("No changes"). Review Change at Cursor needs a source, a tracked file ("Not tracked", as #445's item says), at least one change ("No changes") and no unsaved edits ("Save first: Review reads the file on disk"). When the host cannot open a review at all the items are absent, not disabled.
 
 ### 3. Where the entries are
 
@@ -22,7 +22,7 @@ The editor learns a file's changes in `EditorLineChangeCoordinator`, which exist
 
 ### 4. The Markdown hint
 
-An item in `EditorStatusBar.leadingItems`, the last one, because it is the changes count of the Preview mode, where the changes item does not appear (the "warnings" items of #444 come earlier in the list). It has the changes item's `layoutPriority(1)`, so the document status truncates before it does. It reads `context.markdownPreviewChanges`, the number of hunks of the file counted for the preview, and shows only when the file is Markdown (`MarkdownDisplayMode.supports`, not a notebook), the mode is Preview and the count is above zero:
+An item in `EditorStatusBar.leadingItems`, the last one, because it is the changes count of the Preview mode, where the changes item does not appear (the "warnings" items of #444 come earlier in the list). It has the changes item's `layoutPriority(1)`, so the document status truncates before it does. It reads `context.markdownPreviewChanges`, the number of changes of the file counted for the preview, **places** as the changes item counts them (`EditorChangeStop.stops` over the gutter's changes), so the number is the one that shows when the person switches to Split, and shows only when the file is Markdown (`MarkdownDisplayMode.supports`, not a notebook), the mode is Preview and the count is above zero:
 
 `4 changes · not visible in the preview` (singular: `1 change · …`), as one button whose label ends with "· Split" and whose action sets `document.markdownMode = .split`. At a narrow width it is `4 ± hidden` (`ViewThatFits`, as the changes item), still the same button, and the full text is its help and accessibility label. It truncates, never hides, as the other leading items. Nothing changes the mode but that button.
 

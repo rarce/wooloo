@@ -4,7 +4,7 @@ Issue #452 (E8) of the editor epic (#441), decision D8 (F4, F6). Going from the 
 
 ## What Changes
 
-- **Two entries to Review, in the "…" menu, the command palette and the editor's context menu:** **Review File** (opens Review on the file's worktree at the file) and **Review Change at Cursor** (at the change the cursor is in, else the next, wrapping). Each says why it is disabled when it is: no Git repository, no change, unsaved edits (Review reads the disk, so a line of the buffer is not a line of the file).
+- **Two entries to Review, in the "…" menu, the command palette and the editor's context menu:** **Review File** (opens Review on the file's worktree at the file) and **Review Change at Cursor** (at the change the cursor is in, else the next, wrapping). Each says why it is disabled when it is: no Git repository, no change, an untracked file (for the change entry), unsaved edits (Review reads the disk, so a line of the buffer is not a line of the file).
 - **Also over SSH.** `onReviewChange` is no longer nil for a file on another machine. The editor gives Review the worktree's **root and the file's path from `EditorWorktree` (#443)**, not `document.location.root` and `document.path`, so a Space whose checkout is a subfolder, or a file of another worktree, opens the right review at the right file. `onOpenInReview` of change tabs already works over SSH and keeps working.
 - **One Review tab per worktree.** The entries open the same tab the Changes tab and the Git bar open (`openReview(root:)` keys it by the worktree's root as the Space spells it), never a second one.
 - **A hint for a Markdown file shown as its preview:** when the file has uncommitted changes and the mode is Preview, the leading side of the status bar says "4 changes · not visible in the preview" with a **Split** button that switches the document to Split. The mode never changes by itself.
@@ -17,7 +17,9 @@ Issue #452 (E8) of the editor epic (#441), decision D8 (F4, F6). Going from the 
 
 ### Modified Capabilities
 
-None. (`editor-hunk-peek`'s "Open in Review" and the ruler's ⌥-click use the same host action, so they work over SSH too without a change to their requirements.)
+- `editor-chrome`: the hint is the last leading item of the status bar (short form, the counts' priority), and the "…" menu has the two entries to Review. The requirement is written on the block of #444 (status, progress, changed-on-disk notice, notes, changes): whoever of #444 and #452 is archived later merges the two blocks.
+
+(`editor-hunk-peek`'s "Open in Review" and the ruler's ⌥-click use the same host action, so they work over SSH too without a change to their requirements.)
 
 ## Impact
 
