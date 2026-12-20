@@ -555,7 +555,7 @@ struct WorkspaceDocumentView: View {
         // Another application is the way out of a file too large; anything else is worth retrying.
         let opensFiles = document.kind == .file && document.location.isLocal
         let opensElsewhere = opensFiles && document.oversizedFile != nil && defaultApp != nil
-        let actions = Group {
+        let buttons = Group {
             if opensFiles {
                 localFileButtons(defaultApp: defaultApp, prominent: opensElsewhere, identifier: "failed")
             }
@@ -580,8 +580,8 @@ struct WorkspaceDocumentView: View {
                     .textSelection(.enabled)
             }
             ViewThatFits(in: .horizontal) {
-                HStack(spacing: 8) { actions }.fixedSize()
-                VStack(spacing: 8) { actions }
+                HStack(spacing: 8) { buttons }.fixedSize()
+                VStack(spacing: 8) { buttons }
             }
             .padding(.top, 4)
         }
@@ -996,11 +996,11 @@ struct WorkspaceDocumentView: View {
         previewActions.openFile = actions.onOpenFile
         previewActions.toggleTask = toggleTask
         previewActions.revealLine = revealSource
-        let actions = previewActions
+        let preview = previewActions
         return MarkdownPreviewView(text: document.text, path: document.path, location: document.location,
-                                   onOpenFile: { actions.openFile($0) }, highlight: previewHighlight,
-                                   focus: previewFocus, onToggleTask: { actions.toggleTask($0, $1) },
-                                   onRevealLine: { actions.revealLine($0) },
+                                   onOpenFile: { preview.openFile($0) }, highlight: previewHighlight,
+                                   focus: previewFocus, onToggleTask: { preview.toggleTask($0, $1) },
+                                   onRevealLine: { preview.revealLine($0) },
                                    scroll: previewScroll)
             .equatable()
             .focusable()
