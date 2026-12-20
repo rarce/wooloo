@@ -206,6 +206,20 @@ final class EditorHunkPeekClickTests: XCTestCase {
         XCTAssertEqual(looked, 0, "the changes are not even read")
     }
 
+    func testByDefaultTheMarkViewsOwnHitTestDecides() {
+        let coordinator = EditorHunkPeekCoordinator()
+        let gutter = NSView(frame: NSRect(x: 0, y: 0, width: 60, height: 200))
+        let mark = EditorNoteMarkView(mark: EditorNoteMark(line: 3, noteIDs: [UUID()]))
+        mark.frame = NSRect(x: EditorNoteMarksGeometry.leading, y: 40, width: EditorNoteMarksGeometry.size, height: EditorNoteMarksGeometry.size)
+        gutter.addSubview(mark)
+        XCTAssertTrue(coordinator.isNoteMark(CGPoint(x: 10, y: 45), gutter), "on the mark: the click is the mark's")
+        XCTAssertFalse(coordinator.isNoteMark(CGPoint(x: 10, y: 100), gutter), "beside it: the peek may take the click")
+        XCTAssertFalse(coordinator.isNoteMark(CGPoint(x: 2, y: 45), gutter), "on the change bars, left of the mark")
+        mark.isHidden = true
+        XCTAssertFalse(coordinator.isNoteMark(CGPoint(x: 10, y: 45), gutter), "a hidden mark takes nothing")
+        XCTAssertNil(coordinator.change(at: CGPoint(x: 10, y: 100), in: gutter), "no editor: nothing is hit")
+    }
+
     func testWithoutAnEditorNothingIsHit() {
         let coordinator = EditorHunkPeekCoordinator()
         XCTAssertNil(coordinator.change(at: CGPoint(x: 4, y: 30), in: NSView()))

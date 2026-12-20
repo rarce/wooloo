@@ -23,8 +23,9 @@ final class EditorHunkPeekCoordinator: NSObject, @preconcurrency TextViewCoordin
 
     /// The changes the gutter draws, to find what a click hit.
     var changes: () -> [GutterView.LineChange] = { [] }
-    /// Whether the point (in the gutter) is on a note mark of #449, which takes the click: `EditorNoteMarkView.isMark(at:in:)`.
-    var isNoteMark: (_ point: CGPoint, _ gutter: NSView) -> Bool = { _, _ in false }
+    /// Whether the point (in the gutter) is on a note mark of #449, which takes the click. It is the mark view's own hit
+    /// test by default, so a recogniser on the gutter never begins over a mark and the wiring cannot be forgotten.
+    var isNoteMark: (_ point: CGPoint, _ gutter: NSView) -> Bool = { EditorNoteMarkView.isMark(at: $0, in: $1) }
     /// A click hit this change: open its peek (without the focus: the keyboard stays in the editor).
     var onClick: ((GutterView.LineChange) -> Void)?
     /// The peek closed: give the keyboard back to the editor when it had taken it.

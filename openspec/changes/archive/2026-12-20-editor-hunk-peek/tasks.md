@@ -6,7 +6,7 @@
 ## 2. The popover
 
 - [x] 2.1 `EditorHunkPeekView` (SwiftUI) and `EditorHunkPeekCoordinator` (the popover, closing on edits, focus and Esc).
-- [x] 2.2 The gutter recognizer with the note-mark seam (`isNoteMark`) and `EditorGutterHit`; the seam `isNoteMark` is ready and defaults to no mark; wiring `EditorNoteMarksView.isMark(at:in:)` waits for #449 on the epic. _Tests: the mark is asked first and the changes are not read; the strip's geometry is `EditorGutterHit`'s (#443)._
+- [x] 2.2 The gutter recognizer with the note-mark seam (`isNoteMark`) and `EditorGutterHit`; `isNoteMark` defaults to `EditorNoteMarkView.isMark(at:in:)` of #449, so the gutter's recogniser never begins over a mark. _Tests: the mark is asked first and the changes are not read; the default is the mark view's own hit test (on the mark, beside it, left of it, hidden); the strip's geometry is `EditorGutterHit`'s (#443)._
 - [x] 2.3 The ruler's `onPeek` for a click and for the accessibility press.
 - [x] 2.4 `EditorCommand.showChange` ("Show Change", no key, available only with changes) in the palette and in `WorkspaceDocumentView.run`; `EditorCommand.shortcut` becomes optional.
 
