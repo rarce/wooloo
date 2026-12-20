@@ -82,6 +82,12 @@ struct EditorChangeAnnouncer {
     static let interval: TimeInterval = 10
     private var last: Date?
 
+    /// Whether the tab is one the person is working in: the focused tab of the window that has the keyboard, in the
+    /// active app. Another window of the app that is key does not make this editor's tab one.
+    static func hears(tabIsFocused: Bool, appIsActive: Bool, windowIsKey: Bool) -> Bool {
+        tabIsFocused && appIsActive && windowIsKey
+    }
+
     /// Whether to announce now. A tab that is not focused announces nothing and does not use up the window.
     mutating func shouldAnnounce(at now: Date, isFocused: Bool) -> Bool {
         guard isFocused else { return false }

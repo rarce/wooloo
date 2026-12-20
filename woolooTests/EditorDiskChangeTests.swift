@@ -82,6 +82,14 @@ final class EditorChangeAnnouncerTests: XCTestCase {
         XCTAssertTrue(announcer.shouldAnnounce(at: t0.addingTimeInterval(10), isFocused: true))
     }
 
+    func testOnlyTheFocusedTabOfTheKeyWindowOfTheActiveAppIsTold() {
+        XCTAssertTrue(EditorChangeAnnouncer.hears(tabIsFocused: true, appIsActive: true, windowIsKey: true))
+        XCTAssertFalse(EditorChangeAnnouncer.hears(tabIsFocused: true, appIsActive: true, windowIsKey: false),
+                       "the focused tab of a window at the back, while another window of the app is key")
+        XCTAssertFalse(EditorChangeAnnouncer.hears(tabIsFocused: true, appIsActive: false, windowIsKey: true))
+        XCTAssertFalse(EditorChangeAnnouncer.hears(tabIsFocused: false, appIsActive: true, windowIsKey: true))
+    }
+
     func testATabThatIsNotFocusedAnnouncesNothingAndKeepsTheWindowFree() {
         var announcer = EditorChangeAnnouncer()
         XCTAssertFalse(announcer.shouldAnnounce(at: t0, isFocused: false))

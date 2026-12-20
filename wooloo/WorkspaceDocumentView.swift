@@ -1292,8 +1292,10 @@ struct WorkspaceDocumentView: View {
         if !document.isDirty {
             unseenTint.tint(unseen.hunks, color: NSColor(theme.accent), reduceMotion: reduceMotion)
         }
-        let isKey = NSApp.isActive && NSApp.keyWindow != nil
-        if announce, changeAnnouncer.shouldAnnounce(at: Date(), isFocused: isFocused && isKey), let app = NSApp {
+        // This editor's own window, not any key window: the focused tab of a window at the back stays silent.
+        let hears = EditorChangeAnnouncer.hears(tabIsFocused: isFocused, appIsActive: NSApp.isActive,
+                                                windowIsKey: unseenTint.isInKeyWindow)
+        if announce, changeAnnouncer.shouldAnnounce(at: Date(), isFocused: hears), let app = NSApp {
             NSAccessibility.post(element: app, notification: .announcementRequested, userInfo: [
                 .announcement: EditorDiskChangeNotice.announcement(changes: unseen.hunks.count),
                 .priority: NSAccessibilityPriorityLevel.medium.rawValue])

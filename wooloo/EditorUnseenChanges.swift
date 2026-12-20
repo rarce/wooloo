@@ -73,12 +73,6 @@ extension WorkspaceDocumentStore {
         documents[index].unseen = nil
     }
 
-    /// The shown editor drew the tint of the latest reload.
-    func consumeUnseenTint(_ id: String) {
-        guard let index = documents.firstIndex(where: { $0.id == id }), documents[index].unseen?.tint != nil else { return }
-        documents[index].unseen?.tint = nil
-    }
-
     /// Opens "View Changes": the baseline against the saved text, which is the file as read from disk, never the
     /// buffer, so unsaved edits are not in it.
     func compareUnseen(_ id: String) {

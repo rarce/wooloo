@@ -14,10 +14,15 @@ private final class EditorTintLayer: NSView {
 final class EditorUnseenTintCoordinator: NSObject, TextViewCoordinator {
     static let fadeDuration: TimeInterval = 2
     private weak var controller: TextViewController?
-    private var views: [NSView] = []
+    /// A view per hunk, with the hunk it covers, so a reflow can place it again.
+    private var views: [(view: NSView, hunk: GutterView.LineChange)] = []
+    private var observers: [NSObjectProtocol] = []
     /// Where the cursor was when the tint was drawn: with Reduce Motion the tint stays until it moves from there. The
     /// selection a reload resets is made before the tint is drawn, so it does not end it.
     private var staysWhileCursorAt: [NSRange]?
+
+    /// This editor's own window is the key window (not merely some window of the app).
+    var isInKeyWindow: Bool { controller?.textView?.window?.isKeyWindow == true }
 
     func prepareCoordinator(controller: TextViewController) { self.controller = controller }
 
@@ -30,6 +35,7 @@ final class EditorUnseenTintCoordinator: NSObject, TextViewCoordinator {
 
     func destroy() {
         clear()
+        removeObservers()
         controller = nil
     }
 
@@ -43,24 +49,16 @@ final class EditorUnseenTintCoordinator: NSObject, TextViewCoordinator {
 
     private func show(_ hunks: [GutterView.LineChange], color: NSColor, reduceMotion: Bool) {
         clear()
-        guard let textView = controller?.textView, let layout = textView.layoutManager else { return }
+        guard let textView = controller?.textView else { return }
         for hunk in hunks {
-            guard hunk.line >= 0, hunk.line < layout.lineCount, let first = layout.textLineForIndex(hunk.line) else { continue }
-            var frame: NSRect
-            if hunk.kind == .deleted || hunk.count == 0 {
-                // Lines removed above this one: a rule on its top edge.
-                frame = NSRect(x: 0, y: first.yPos - 1, width: textView.bounds.width, height: 2)
-            } else {
-                let lastIndex = min(hunk.line + hunk.count - 1, layout.lineCount - 1)
-                let last = layout.textLineForIndex(lastIndex) ?? first
-                frame = NSRect(x: 0, y: first.yPos, width: textView.bounds.width, height: last.yPos + last.height - first.yPos)
-            }
-            let view = EditorTintLayer(frame: frame)
+            let view = EditorTintLayer(frame: .zero)
             view.wantsLayer = true
             view.layer?.backgroundColor = color.withAlphaComponent(hunk.kind == .deleted ? 0.5 : 0.18).cgColor
             textView.addSubview(view)
-            views.append(view)
+            views.append((view, hunk))
         }
+        observe(textView)
+        layout()
         if reduceMotion {
             staysWhileCursorAt = controller?.cursorPositions.map(\.range) ?? []
         } else {
@@ -68,9 +66,44 @@ final class EditorUnseenTintCoordinator: NSObject, TextViewCoordinator {
         }
     }
 
+    /// A resize or a change of wrap moves the lines under the tint: it follows the text view's frame, as the margin's
+    /// marks do (#449).
+    private func observe(_ textView: NSView) {
+        guard observers.isEmpty else { return }
+        textView.postsFrameChangedNotifications = true
+        observers = [NotificationCenter.default.addObserver(forName: NSView.frameDidChangeNotification, object: textView,
+                                                             queue: .main) { [weak self] _ in self?.layout() }]
+    }
+
+    private func removeObservers() {
+        observers.forEach { NotificationCenter.default.removeObserver($0) }
+        observers = []
+    }
+
+    /// Places each view over the lines of its hunk as the text is laid out now; one whose lines are gone is hidden.
+    func layout() {
+        guard let textView = controller?.textView, let lines = textView.layoutManager else { return }
+        for (view, hunk) in views {
+            guard hunk.line >= 0, hunk.line < lines.lineCount, let first = lines.textLineForIndex(hunk.line) else {
+                view.isHidden = true
+                continue
+            }
+            if hunk.kind == .deleted || hunk.count == 0 {
+                // Lines removed above this one: a rule on its top edge.
+                view.frame = NSRect(x: 0, y: first.yPos - 1, width: textView.bounds.width, height: 2)
+            } else {
+                let lastIndex = min(hunk.line + hunk.count - 1, lines.lineCount - 1)
+                let last = lines.textLineForIndex(lastIndex) ?? first
+                view.frame = NSRect(x: 0, y: first.yPos, width: textView.bounds.width, height: last.yPos + last.height - first.yPos)
+            }
+            view.isHidden = false
+        }
+    }
+
     private func fadeOut(duration: TimeInterval) {
-        let fading = views
+        let fading = views.map(\.view)
         views = []
+        removeObservers()
         staysWhileCursorAt = nil
         NSAnimationContext.runAnimationGroup({ context in
             context.duration = duration
@@ -79,8 +112,9 @@ final class EditorUnseenTintCoordinator: NSObject, TextViewCoordinator {
     }
 
     private func clear() {
-        views.forEach { $0.removeFromSuperview() }
+        views.forEach { $0.view.removeFromSuperview() }
         views = []
+        removeObservers()
         staysWhileCursorAt = nil
     }
 }

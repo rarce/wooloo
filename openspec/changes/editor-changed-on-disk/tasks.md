@@ -31,6 +31,7 @@
 
 - [ ] 5.1 An agent writes to the open file: the notice, the tint per hunk and "Changing…" appear.
 - [ ] 5.2 A tab in the background: its marker; the notice and the tint when it is shown.
-- [ ] 5.3 Reduce Motion: the tint stays until the cursor moves from where it was when the tint was drawn, and a reload's own cursor reset does not end it.
+- [ ] 5.3 Resize the window and turn wrap on and off while the tint is on screen (Reduce Motion keeps it): it stays over its lines. If it is still fragile, the fallback is the text view's superview with converted frames.
 - [ ] 5.4 VoiceOver announcements, once in 10 s, none in the background.
 - [ ] 5.5 Over SSH, with the 3 s poll.
+- [ ] 5.6 Reduce Motion: the tint stays until the cursor moves from where it was when the tint was drawn, and a reload's own cursor reset does not end it.
