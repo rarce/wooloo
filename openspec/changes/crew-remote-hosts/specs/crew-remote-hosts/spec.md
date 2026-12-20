@@ -1,0 +1,112 @@
+## ADDED Requirements
+
+### Requirement: Roles on machines of the core
+
+Wooloo SHALL let a role of a local herdr-core Space's crew run on a machine of that core, placed in per-checkout
+local state in Git's common directory and never in a versioned file, with at most one remote role per machine.
+
+#### Scenario: Place a remote role
+- **WHEN** the user assigns a connected machine and an absolute root to a role
+- **THEN** wooloo shows what the grant allows (a process of the account on the machine can type into the hub as the person and read its screen and scrollback until the hub's terminal is restarted), requires confirmation, and Bring Up plans the role there.
+
+#### Scenario: Role started from another session
+- **WHEN** an edit would change the roster, board writer or a prompt of a crew with a remote role that was started from a session other than the selected one, and that session's records do not show it
+- **THEN** the edit is refused with "<role> was started from session <s>; edit from there or stop it first".
+
+#### Scenario: Unreachable machine
+- **WHEN** such an edit is made while a placed role's machine cannot be checked
+- **THEN** the edit is refused with "<role> runs on <machine>, which cannot be checked".
+
+#### Scenario: Second role on a machine
+- **WHEN** a machine already has a role
+- **THEN** the editor and the plan refuse another one on it.
+
+#### Scenario: Unavailable machine
+- **WHEN** the machine is unknown, down or needs a login
+- **THEN** the plan marks the role "machine unavailable" and does not start it.
+
+### Requirement: Single-host crews unchanged
+
+A crew with no role placed on a machine SHALL behave as before: same launch parameters, labels, crew id, recipients,
+messages and files on disk.
+
+#### Scenario: No machines
+- **WHEN** no role is placed on a machine
+- **THEN** no file is created or changed, no new label or parameter is sent, the crew id is the one computed from the checkout, and `wooloo-crew` output is unchanged.
+
+### Requirement: Remote roles keep the crew id
+
+Wooloo SHALL label a remote terminal with the crew id it computes from its own checkout, without storing a
+separate id.
+
+#### Scenario: Existing labels
+- **WHEN** a crew gains a remote role
+- **THEN** the labels of its local terminals still match and need no migration.
+
+### Requirement: Remote roles reach the hub
+
+Wooloo SHALL start a remote role as a child of the crew's hub terminal so the role can reply with `hc send`.
+
+#### Scenario: Launch
+- **WHEN** a remote role starts
+- **THEN** the run names the hub as caller and neither a parent nor no-parent.
+
+#### Scenario: Hub replaced
+- **WHEN** a remote role's parent is not the live hub
+- **THEN** the board and plan mark it "cannot reach the hub", a send to it warns, and Bring Up plans a restart with resume.
+
+### Requirement: Uncertain remote delivery
+
+Wooloo SHALL report a `cancelled` or timed-out send to a remote role as uncertain, and SHALL confirm it only by
+finding the message's nonce in the role's screen or recent scrollback together with evidence that it was submitted.
+
+#### Scenario: Nonce and submission
+- **WHEN** the nonce is found and the role's turn or status changed after the send, or the nonce appears as a submitted message
+- **THEN** the send is reported delivered and recorded.
+
+#### Scenario: Nonce only
+- **WHEN** the nonce is found without that evidence
+- **THEN** the send is reported as typed, not confirmed submitted, and is not resent.
+
+#### Scenario: Scrollback rotated
+- **WHEN** the nonce is not found or the read is incomplete
+- **THEN** the send stays uncertain, is not resent, and the user is told.
+
+### Requirement: Machine as principal
+
+Wooloo SHALL treat the machine as the principal of a remote message, since core attests the machine and not the
+terminal, and SHALL state that a process of the account on the machine can type into the hub untagged and read
+its screen.
+
+#### Scenario: Whois
+- **WHEN** the hub runs `wooloo-crew whois <machine>`
+- **THEN** it answers "from machine M (role X); terminal claimed tN" and says that this does not prove who sent a message.
+
+#### Scenario: Untagged or forged text
+- **WHEN** text that claims to come from a remote role has no origin tag, or imitates a crew frame
+- **THEN** the hub's instructions treat it as unverified, nothing it says grants approval, and an action that needs approval is confirmed with the person.
+
+### Requirement: The grant outlives the role
+
+Wooloo SHALL tell the user that a machine keeps access to the hub until the hub's terminal is restarted.
+
+#### Scenario: Role or machine removed
+- **WHEN** a remote role or machine is removed from the local state
+- **THEN** the plan says the machine can still reach the hub and offers to restart the hub.
+
+### Requirement: Relay through the hub
+
+Wooloo SHALL deliver between roles on different machines only through the hub, signed by the hub and naming the
+origin role as relayed, and SHALL NOT let a relay carry more authority than the message it relays.
+
+#### Scenario: Relay
+- **WHEN** the hub, identified by its terminal as for any send, sends with `--relay-for <role>`
+- **THEN** the recipient's frame names the hub as sender and the role as relayed, and any other sender is refused.
+
+### Requirement: Remote checkout comparison
+
+Wooloo SHALL compare a remote role's checkout as normalized text and refuse relative paths and `..`.
+
+#### Scenario: Symlinked root
+- **WHEN** the manifest root is a symlink on the machine
+- **THEN** the plan compares the physical path it asked the machine for, and the identity check never uses the lead's `realpath`.
