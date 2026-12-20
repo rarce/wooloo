@@ -4,7 +4,7 @@
 
 ## 2. Registration (after #448)
 
-- [ ] 2.1 The editor's registration on `window.review` answers for `.nextChange` and `.previousChange` with `hasKeyboard && !changes.isEmpty`, runs them, and invalidates on the keyboard signal of #448 and on the coordinator's `onChange`. No new `EditorCommand` and no new availability field. _Tests (`ReviewShortcutsTests`, `CommandPaletteTests`): availability with an editor with changes and the keyboard, the editor panel without the keyboard (explorer or field), an editor without changes, the review's table and a terminal; no key twice at once; the palette lists Next Change once; a run reaches the editor and not another review view; restoring focus does not use a review view's closure._
+- [ ] 2.1 The editor registers once on `window.review` (the slot holds one registration) with a table of the commands it serves (`.addNote` from #448, and these two), and answers for `.nextChange` and `.previousChange` with `hasKeyboard && !changes.isEmpty`, runs them, and invalidates on the keyboard signal of #448 and on the coordinator's `onChange`. No new `EditorCommand` and no new availability field. _Tests (`ReviewShortcutsTests`, `CommandPaletteTests`): all three commands available at once, none for another command; availability with an editor with changes and the keyboard, the editor panel without the keyboard (explorer or field), an editor without changes, the review's table and a terminal; no key twice at once; the palette lists Next Change once; a run reaches the editor and not another review view; restoring focus does not use a review view's closure._
 
 ## 3. The editor
 
