@@ -204,7 +204,8 @@ final class CoreImageWatcher: @unchecked Sendable {
     func receive(_ data: Data) {
         guard !data.isEmpty else { return }
         let schedule = lock.withLock { () -> Bool in
-            guard !isClosed else { return false }
+            // Over its limits (the rate guard, or too far behind): nothing more is kept.
+            guard !isClosed, !tooBusy else { return false }
             let now = clock()
             var forwarded: [UInt8] = []
             if paint.isComplete {
@@ -241,7 +242,7 @@ final class CoreImageWatcher: @unchecked Sendable {
 
     /// Called with `lock` held; whether the queue has to be started.
     private func enqueue(_ bytes: [UInt8]) -> Bool {
-        guard !bytes.isEmpty else { return false }
+        guard !bytes.isEmpty, !tooBusy else { return false }
         pending.append(contentsOf: bytes)
         if pending.count > Self.maximumPending { tooBusy = true }
         guard !applying else { return false }
@@ -316,11 +317,14 @@ final class CoreImageWatcher: @unchecked Sendable {
 
     /// Ends the watch and returns the images, as of the bytes scanned so far. Later bytes are
     /// ignored. `handedOver` says the images go elsewhere (or nowhere): they are not stored again.
+    /// What is queued is applied first, unless `discardBacklog`: the images already applied stay,
+    /// and a caller that must not wait for a long decode does not.
     @discardableResult
-    func finish(handedOver: Bool = false) -> TerminalImageSet {
+    func finish(handedOver: Bool = false, discardBacklog: Bool = false) -> TerminalImageSet {
         Self.queue.sync {
             if let done = lock.withLock({ () -> TerminalImageSet? in
                 if handedOver { givenAway = true }
+                if discardBacklog { pending = Data() }
                 return finishedImages
             }) { return done }
             applyNow()
@@ -330,7 +334,30 @@ final class CoreImageWatcher: @unchecked Sendable {
         }
     }
 
+    /// Ends the watch for good without waiting for anything: its images go nowhere. Safe from any
+    /// thread and under any lock; the emulator is released with the watcher.
+    func abandon() {
+        lock.withLock {
+            givenAway = true
+            isClosed = true
+            pending = Data()
+            if finishedImages == nil { finishedImages = TerminalImageSet(images: []) }
+        }
+    }
+
+    /// The watched stream ended. Only a flag: `finish` collects the images later, on a thread that may wait.
+    func markEnded() { lock.withLock { streamEnded = true } }
+
     var isHandedOver: Bool { lock.withLock { givenAway } }
 
-    var isFinished: Bool { lock.withLock { isClosed } }
+    /// Whether the watch is over, closed or with its stream ended and not yet collected.
+    var isFinished: Bool { lock.withLock { isClosed || streamEnded } }
+
+    /// Whether `finish` has run (or `abandon`): the images are final.
+    var isCollected: Bool { lock.withLock { isClosed } }
+
+    private var streamEnded = false
+
+    /// Tests keep the shared queue busy to check what does not wait for it.
+    static func occupyQueueForTesting(_ body: @escaping @Sendable () -> Void) { queue.async(execute: body) }
 }

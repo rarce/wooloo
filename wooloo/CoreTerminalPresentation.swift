@@ -192,9 +192,10 @@ final class CoreTerminalPresentation: TerminalPresentation, @unchecked Sendable 
     /// Called with `lock` held: nothing of this terminal's images is kept or restored.
     private func dropWatching(_ terminal: String) {
         attachments[terminal]?.pendingImages = nil
-        if let watcher = attachments[terminal]?.pendingWatcher { watcher.finish(handedOver: true) }
+        // Nothing of it is wanted: abandoning does not wait for the watcher's queue.
+        attachments[terminal]?.pendingWatcher?.abandon()
         attachments[terminal]?.pendingWatcher = nil
-        watchers[terminal]?.watcher.finish(handedOver: true)
+        watchers[terminal]?.watcher.abandon()
         watchRequests.removeAll { $0.terminal == terminal }
     }
 
@@ -223,33 +224,50 @@ final class CoreTerminalPresentation: TerminalPresentation, @unchecked Sendable 
             return (due, (cellWidth, cellHeight))
         }
         for request in requests { startWatcher(request, cell: cell, on: connection) }
-        let closing = lock.withLock { () -> [Watch] in
+        // Which watchers are over is decided under the lock; collecting their images (which may wait
+        // for the watchers' queue) is not.
+        enum End { case expired, overloaded, ended }
+        let ending = lock.withLock { () -> [(terminal: String, watch: Watch, end: End)] in
             let now = imageClock()
-            var finished: [Watch] = []
+            var found: [(String, Watch, End)] = []
             for (terminal, watch) in watchers {
-                if !watch.watcher.isFinished {
-                    if now - watch.watcher.detachedAt >= CoreImageStore.retention { watch.watcher.finish(handedOver: true) }
-                    else if watch.watcher.isOverloaded { watch.watcher.finish() }
-                }
-                guard watch.watcher.isFinished else { continue }
+                let watcher = watch.watcher
+                if now - watcher.detachedAt >= CoreImageStore.retention { found.append((terminal, watch, .expired)) }
+                else if watcher.isOverloaded { found.append((terminal, watch, .overloaded)) }
+                else if watcher.isFinished { found.append((terminal, watch, .ended)) }
+            }
+            return found
+        }
+        for (terminal, watch, end) in ending {
+            switch end {
+            case .expired:
+                // Too old to restore: no snapshot, and no wait for the queue.
+                watch.watcher.abandon()
+            case .overloaded, .ended:
+                // Its backlog is dropped: what it applied so far is kept.
+                watch.watcher.finish(discardBacklog: true)
+            }
+            lock.withLock {
+                guard watchers[terminal]?.watcher === watch.watcher else { return }
                 watchers[terminal] = nil
-                finished.append(watch)
+                // A terminal that returned meanwhile took the watcher over (handed over): nothing to store.
                 if !watch.watcher.isHandedOver {
                     imageStore { $0.put(watch.watcher.images(), core: coreID, terminal: terminal, now: watch.watcher.detachedAt) }
                 }
             }
+            connection.discard(channel: watch.channel, ifActiveGeneration: watch.generation)
+        }
+        lock.withLock {
             let others = watchers.values.reduce(0) { $0 + $1.watcher.estimatedBytes }
             imageStore { $0.evict(otherBytes: others) }
-            return finished
         }
-        for watch in closing { connection.discard(channel: watch.channel, ifActiveGeneration: watch.generation) }
     }
 
-    private func deliverTail(of request: WatchRequest) {
+    private func deliverTail(of request: WatchRequest, cell: (Int, Int)) {
         let tail = lock.withLock { self.tail(of: request) }
         guard !tail.isEmpty,
               let transient = try? CoreImageWatcher(terminal: request.terminal, core: coreID, cols: request.cols, rows: request.rows,
-                                                    cellWidth: max(cellWidth, 1), cellHeight: max(cellHeight, 1),
+                                                    cellWidth: max(cell.0, 1), cellHeight: max(cell.1, 1),
                                                     seed: request.seed, detachedAt: request.detachedAt, clock: imageClock)
         else { return }
         transient.feedTail(tail)
@@ -277,7 +295,7 @@ final class CoreTerminalPresentation: TerminalPresentation, @unchecked Sendable 
         if state.returned {
             // The terminal came back before the watcher started: what its old stream still said
             // after the snapshot goes to its new attachment, which restores it with the rest.
-            deliverTail(of: request)
+            deliverTail(of: request, cell: cell)
             return
         }
         // An observer that never asks for resize notifications and sends nothing: the window's
@@ -295,15 +313,14 @@ final class CoreTerminalPresentation: TerminalPresentation, @unchecked Sendable 
             connection.discard(channel: result.channel)
             return
         }
+        var evicted: [(terminal: String, watch: Watch)] = []
         let installed = lock.withLock { () -> Bool in
             guard !cancelled, self.connection === connection, attachments[request.terminal] == nil else { return false }
             while watchers.count >= Self.maximumWatchers,
                   let oldest = watchers.min(by: { $0.value.watcher.detachedAt < $1.value.watcher.detachedAt }) {
-                // The oldest detach gives way; what it kept goes to the store, whose budget decides.
-                let kept = oldest.value.watcher.finish(handedOver: true)
-                imageStore { $0.put(kept, core: coreID, terminal: oldest.key, now: oldest.value.watcher.detachedAt) }
+                // The oldest detach gives way; it is finished below, once the lock is free.
+                evicted.append((oldest.key, oldest.value))
                 watchers[oldest.key] = nil
-                connection.discard(channel: oldest.value.channel, ifActiveGeneration: oldest.value.generation)
             }
             watcher.feedTail(tail(of: request))
             watchers[request.terminal] = Watch(watcher: watcher, channel: result.channel, generation: generation,
@@ -312,6 +329,12 @@ final class CoreTerminalPresentation: TerminalPresentation, @unchecked Sendable 
             imageStore { $0.drop(terminal: request.terminal) }
             return true
         }
+        for (terminal, watch) in evicted {
+            // What it kept goes to the store, whose budget decides.
+            let kept = watch.watcher.finish(handedOver: true, discardBacklog: true)
+            lock.withLock { imageStore { $0.put(kept, core: coreID, terminal: terminal, now: watch.watcher.detachedAt) } }
+            connection.discard(channel: watch.channel, ifActiveGeneration: watch.generation)
+        }
         guard installed else {
             connection.discard(channel: result.channel)
             return
@@ -319,7 +342,7 @@ final class CoreTerminalPresentation: TerminalPresentation, @unchecked Sendable 
         // Only the watcher's own lock is taken from here on, and the bytes are credited back as
         // soon as they are scanned.
         connection.route(channel: result.channel, onData: { watcher.receive($0) },
-                         onClose: { watcher.finish() })
+                         onClose: { watcher.markEnded() })
     }
     private var lastEventSeq: UInt64 = 0
     private var eventsOpen = true
@@ -538,18 +561,13 @@ final class CoreTerminalPresentation: TerminalPresentation, @unchecked Sendable 
         guard proceed else { connection.close(); return }
         defer {
             connection.close()
+            var ended: [String: Watch] = [:]
             lock.withLock {
                 self.connection = nil
                 self.onClipboard = nil
                 // The connection is gone: what the window showed stays for the same core's next one.
                 for attachment in attachments.values { retire(attachment) }
-                // The watchers' streams went with the connection; what they saw stays for the next one.
-                for (terminal, watch) in watchers {
-                    watch.watcher.finish()
-                    if !watch.watcher.isHandedOver {
-                        imageStore { $0.put(watch.watcher.images(), core: coreID, terminal: terminal, now: watch.watcher.detachedAt) }
-                    }
-                }
+                ended = watchers
                 watchers = [:]
                 watchRequests = []
                 for entry in pendingDrainClosed where !entry.attachment.inbox.isEmpty { entry.attachment.writePTY(entry.attachment.inbox) }
@@ -558,6 +576,15 @@ final class CoreTerminalPresentation: TerminalPresentation, @unchecked Sendable 
                 pendingDrainClosed = []
                 tab = nil
                 updateFocusedViewers()
+            }
+            // The watchers' streams went with the connection; what they saw stays for the next one.
+            // Collected here, with no lock held, since it may wait for the watchers' queue.
+            for (terminal, watch) in ended {
+                watch.watcher.finish()
+                if !watch.watcher.isHandedOver {
+                    let images = watch.watcher.images()
+                    lock.withLock { imageStore { $0.put(images, core: coreID, terminal: terminal, now: watch.watcher.detachedAt) } }
+                }
             }
         }
         try subscribe(on: connection)
@@ -1452,11 +1479,11 @@ final class CoreTerminalPresentation: TerminalPresentation, @unchecked Sendable 
             carried = carried.map { (stored ?? TerminalImageSet(images: [])).merging($0) } ?? stored
             var watched: CoreImageWatcher?
             if let watcher = watchers[terminal]?.watcher {
-                if !watcher.isFinished {
+                if !watcher.isFinished && !watcher.isOverloaded {
                     watched = watcher
                 } else if !watcher.isHandedOver {
-                    // Finished (its stream ended, or the rate guard) but not yet closed by the service pass.
-                    let kept = watcher.finish(handedOver: true)
+                    // Over (its stream ended, or the rate guard) but not yet closed by the service pass.
+                    let kept = watcher.finish(handedOver: true, discardBacklog: watcher.isOverloaded)
                     carried = carried.map { $0.merging(kept) } ?? kept
                 }
             }

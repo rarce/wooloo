@@ -1016,23 +1016,23 @@ final class CoreKittyImageTests: XCTestCase {
         XCTAssertLessThan(snapshotTime, .seconds(2))
     }
 
-    /// W2: what `receive` costs on the connection's reader thread for a real image.
-    func testCostOfAWatcherReceivingAnImage() throws {
-        func chunks(_ body: String, header: String) -> [Data] {
-            var out: [Data] = []
-            var offset = body.startIndex
-            var first = true
-            while offset < body.endIndex {
-                let end = body.index(offset, offsetBy: 4096, limitedBy: body.endIndex) ?? body.endIndex
-                let more = end < body.endIndex ? 1 : 0
-                let head = first ? "\(header),q=2,m=\(more)" : "q=2,m=\(more)"
-                out.append(Data("\(Self.esc)_G\(head);\(body[offset..<end])\(Self.esc)\\".utf8))
-                first = false
-                offset = end
-            }
-            return out
+    private func kittyChunks(_ body: String, header: String) -> [Data] {
+        var out: [Data] = []
+        var offset = body.startIndex
+        var first = true
+        while offset < body.endIndex {
+            let end = body.index(offset, offsetBy: 4096, limitedBy: body.endIndex) ?? body.endIndex
+            let more = end < body.endIndex ? 1 : 0
+            let head = first ? "\(header),q=2,m=\(more)" : "q=2,m=\(more)"
+            out.append(Data("\(Self.esc)_G\(head);\(body[offset..<end])\(Self.esc)\\".utf8))
+            first = false
+            offset = end
         }
-        // A 1920 × 1080 PNG of a gradient with some noise (about what a screenshot weighs).
+        return out
+    }
+
+    /// A 1920 × 1080 PNG of a gradient with some noise (about what a screenshot weighs), as kitty chunks.
+    private func screenshotChunks(id: Int) -> [Data] {
         let width = 1920, height = 1080
         var rgba = [UInt8](repeating: 255, count: width * height * 4)
         var seed: UInt32 = 1
@@ -1044,10 +1044,14 @@ final class CoreKittyImageTests: XCTestCase {
         let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: width, pixelsHigh: height, bitsPerSample: 8, samplesPerPixel: 4,
                                    hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: width * 4, bitsPerPixel: 32)!
         rgba.withUnsafeBufferPointer { rep.bitmapData!.update(from: $0.baseAddress!, count: rgba.count) }
-        let png = rep.representation(using: .png, properties: [:])!
-        let pngChunks = chunks(png.base64EncodedString(), header: "a=t,f=100,i=1")
+        return kittyChunks(rep.representation(using: .png, properties: [:])!.base64EncodedString(), header: "a=t,f=100,i=\(id)")
+    }
+
+    /// W2: what `receive` costs on the connection's reader thread for a real image.
+    func testCostOfAWatcherReceivingAnImage() throws {
+        let pngChunks = screenshotChunks(id: 1)
         let rgb = Data((0..<(1826 * 1826 * 3)).map { UInt8(truncatingIfNeeded: $0 &* 7) })
-        let rgbChunks = chunks(rgb.base64EncodedString(), header: "a=t,f=24,s=1826,v=1826,i=2")
+        let rgbChunks = kittyChunks(rgb.base64EncodedString(), header: "a=t,f=24,s=1826,v=1826,i=2")
         for (name, list, place) in [("png", pngChunks, 1), ("rgb10MB", rgbChunks, 2)] {
             let watcher = try CoreImageWatcher(terminal: "t", core: "c", cols: 100, rows: 30, cellWidth: 8, cellHeight: 16,
                                                seed: TerminalImageSet(images: []), detachedAt: 0)
@@ -1211,5 +1215,73 @@ final class CoreKittyImageTests: XCTestCase {
         try await Task.sleep(for: .milliseconds(200))
         XCTAssertTrue(rig.backend.imageBox.withStore { $0.isEmpty }, "Nothing of a terminal that is gone")
         await rig.stop()
+    }
+
+    // MARK: Corrections (Q1 to Q4)
+
+    func testEndingOrAbandoningAWatcherDoesNotWaitForItsQueue() throws {
+        let watcher = try CoreImageWatcher(terminal: "t", core: "c", cols: 80, rows: 24, cellWidth: 8, cellHeight: 16,
+                                           seed: TerminalImageSet(images: []), detachedAt: 0)
+        let started = DispatchSemaphore(value: 0), gate = DispatchSemaphore(value: 0)
+        CoreImageWatcher.occupyQueueForTesting { started.signal(); gate.wait() }
+        started.wait()
+        let took = ContinuousClock().measure {
+            watcher.receive(Data("text".utf8) + transmit(5) + place(5))
+            watcher.markEnded()
+            watcher.abandon()
+        }
+        XCTAssertLessThan(took, .milliseconds(100), "The reader thread's calls never wait behind a decode")
+        XCTAssertTrue(watcher.isFinished)
+        gate.signal()
+    }
+
+    @MainActor
+    func testAnExpiredWatcherIsClosedWhileTheQueueIsBusy() async throws {
+        let rig = Rig(focused: true, owner: self, watches: true)
+        defer { Task { await rig.stop() } }
+        let watcher = try await leaveWatched(rig)
+        let started = DispatchSemaphore(value: 0), gate = DispatchSemaphore(value: 0)
+        CoreImageWatcher.occupyQueueForTesting { started.signal(); gate.wait() }
+        await Task.detached { started.wait() }.value
+        rig.clock.withLock { $0 += CoreImageStore.retention + 1 }
+        rig.presentation.resize(cols: 80, rows: 24, cellWidth: 8, cellHeight: 16)
+        try await rig.wait("the watcher closed with the queue busy") { !rig.frames(on: watcher, .close).isEmpty }
+        gate.signal()
+        await rig.stop()
+    }
+
+    /// Typing in the visible pane while a hidden terminal's watcher decodes screenshots: the latency
+    /// of the visible pane's surface after each key, without and with the watcher's load.
+    @MainActor
+    func testTypingLatencyWhileAHiddenWatcherDecodes() async throws {
+        func run(load: Bool) async throws -> (median: Double, worst: Double) {
+            let rig = Rig(focused: true, owner: self, watches: true)
+            defer { Task { await rig.stop() } }
+            let watcher = try await leaveWatched(rig)
+            let visible = rig.channels()[1]
+            let shots = (1...4).map { screenshotChunks(id: 100 + $0) }
+            let sender = Task.detached { [server = rig.server] in
+                guard load else { return }
+                for shot in shots { for chunk in shot { server?.send(chunk, on: watcher) }; try? await Task.sleep(for: .milliseconds(20)) }
+            }
+            var latencies: [Double] = []
+            for index in 0..<25 {
+                let mark = rig.surfaces(of: "t2").count
+                let start = ContinuousClock.now
+                rig.server?.send(Data("k\(index)".utf8), on: visible)
+                try await rig.wait("an echo") { rig.surfaces(of: "t2").count > mark }
+                latencies.append(Double((ContinuousClock.now - start).components.attoseconds) / 1e15)
+                try await Task.sleep(for: .milliseconds(40))
+            }
+            _ = await sender.result
+            await rig.stop()
+            latencies.sort()
+            return (latencies[latencies.count / 2], latencies.last ?? 0)
+        }
+        let idle = try await run(load: false)
+        let busy = try await run(load: true)
+        print(String(format: "TYPINGBENCH without watcher load: median %.1f ms, worst %.1f ms; while it decodes 4 screenshots: median %.1f ms, worst %.1f ms",
+                     idle.median, idle.worst, busy.median, busy.worst))
+        XCTAssertLessThan(busy.worst, 500)
     }
 }
