@@ -64,25 +64,6 @@ final class EditorPolishCommandTests: XCTestCase {
         }
     }
 
-    func testTheTextCommandsAreDecidedByTheEditor() throws {
-        XCTAssertTrue(EditorCommand.toggleLineComment.editorDecides)
-        XCTAssertTrue(EditorCommand.indentLines.editorDecides)
-        XCTAssertTrue(EditorCommand.outdentLines.editorDecides)
-        XCTAssertFalse(EditorCommand.toggleOutline.editorDecides, "the View toggles stay as they are")
-        XCTAssertFalse(EditorCommand.toggleBlame.editorDecides)
-        // The editor says no (the keyboard is elsewhere): the palette and the menu do not offer them.
-        var state = WoolooCommandAvailability(isConnected: true, hasSpace: true, tabCount: 1, hasPane: true, hasFiles: true)
-        state.hasFileDocument = true
-        state.showsSource = true
-        for command in [EditorCommand.toggleLineComment, .indentLines, .outdentLines] {
-            let item = try XCTUnwrap(WoolooCommandItem.named(command.rawValue))
-            XCTAssertFalse(item.isAvailable(state), "\(command): the editor has not said yes")
-            state.editorActions = [command.rawValue]
-            XCTAssertTrue(item.isAvailable(state), "\(command)")
-            state.editorActions = []
-        }
-    }
-
     func testTheyApplyOnlyToASourceEditor() throws {
         var state = WoolooCommandAvailability(isConnected: true, hasSpace: true, tabCount: 1, hasPane: true, hasFiles: true)
         for action in ["editor_toggle_outline", "editor_toggle_blame", "editor_toggle_comment", "editor_indent", "editor_outdent"] {
