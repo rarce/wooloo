@@ -477,6 +477,9 @@ struct WorkspaceDocumentView: View {
                     gitBasesVersion += 1
                 }
             }
+        // Watches the repository's index and HEAD for the source editor and the Markdown preview alike: a file opened
+        // directly in Preview has no source editor to own the watcher, and its hint must hear a commit made in a terminal.
+        .task(id: document.location.identity) { await watchGitDirectory() }
         .task(id: "\(gitLoadID)|\(document.textRevision)|\(countsPreviewChanges)") { await loadPreviewHunks() }
         .onChange(of: document.markdownMode) { _, _ in commandTarget?.invalidate() }
     }
@@ -1224,6 +1227,13 @@ struct WorkspaceDocumentView: View {
         EditorChangeStop.stops(from: previewChanges, lineCount: document.metadata.lineStarts.count).count
     }
 
+    /// The editor's context menu entries to Review, read when the menu opens.
+    private var reviewMenuEntries: [EditorMenuEntry] {
+        guard let review = reviewEntries else { return [] }
+        return [EditorMenuEntry(title: "Review File", state: review.file, perform: { reviewFile() }),
+                EditorMenuEntry(title: "Review Change at Cursor", state: review.change, perform: { reviewChange() })]
+    }
+
     /// Whether a command that the editor decides applies now (the palette asks through the registered target).
     private func editorCommandApplies(_ command: EditorCommand) -> Bool {
         switch command {
@@ -1248,9 +1258,12 @@ struct WorkspaceDocumentView: View {
     }
 
     /// A file shown as a preview whose changes the status bar and Review File need.
+    /// Review File needs the changes of any previewed file (a notebook too), so they are read for it; but nothing is read
+    /// unless a review can open from here, since neither the hint nor the entry would be shown.
     private var countsPreviewChanges: Bool {
-        document.kind == .file && !document.isUntitled && document.supportsPreview && document.markdownMode == .preview
-            && !document.isLoading && document.version != nil
+        guard document.kind == .file, !document.isUntitled, document.markdownMode == .preview, !document.isLoading,
+              document.version != nil else { return false }
+        return MarkdownDisplayMode.supports(document.path) || (document.supportsPreview && actions.onReviewChange != nil)
     }
 
     /// Reads the file's Git bases and diffs the text against them off the main thread, as the source editor does.
@@ -1422,7 +1435,6 @@ struct WorkspaceDocumentView: View {
         .onChange(of: typography.codeFont) { _, _ in blameCoordinator.refresh() }
         .task(id: gitLoadID) { await loadGitBases() }
         .task(id: "\(gitLoadID)|\(showsInlineGitBlame && isFocused)") { await loadGitBlame() }
-        .task(id: document.location.identity) { await watchGitDirectory() }
     }
 
     private var preview: some View {
