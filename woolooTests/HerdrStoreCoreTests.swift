@@ -940,6 +940,43 @@ final class HerdrStoreCoreTests: XCTestCase {
                                                 fromRow: 1, column: 0, toRow: 2, column: 6))
     }
 
+    /// The wheel, Copy and Select All read what the emulator keeps: with libghostty's own default of
+    /// 10,000 bytes that was about 250 lines at 200 columns, not the 2,000 replayed.
+    func testTheWheelCopyAndSelectAllReachTheOldLines() async throws {
+        store.updateTerminalHost(theme: WoolooTheme.named(WoolooTheme.fallbackID)!, focused: false)
+        store.connect(toCore: "wooloo-ui-test")
+        store.setPresentationActive(true)
+        await waitUntil("connected") { store.isConnected }
+        store.select(workspaceID: CoreStructure.unfiledID, tabID: "tab-t1", paneID: "t1")
+        await waitUntil("attached") { attachedServer() != nil }
+        let (server, channel) = try XCTUnwrap(attachedServer())
+        let lines = (1...2500).map { index in
+            let label = String(format: "old %05d ", index)
+            return "\u{1b}[3\(1 + index % 6);1m\(label)\u{1b}[0;48;5;\(17 + index % 200)m\(String(repeating: "y", count: 190))\u{1b}[0m"
+        }.joined(separator: "\r\n")
+        var rest = Data(lines.utf8)
+        while !rest.isEmpty {
+            let chunk = rest.prefix(32 * 1024)
+            rest = rest.dropFirst(chunk.count)
+            server.send(Data(chunk), on: channel)
+        }
+        // The fake core's terminal is 100 columns wide, so each 200-column line takes two rows.
+        await waitUntil("5,000 rows") { (store.surface?.paneScrollback["t1"]?.totalRows ?? 0) >= 5000 }
+        let state = try XCTUnwrap(store.surface?.paneScrollback["t1"])
+        XCTAssertEqual(state.minRow, 0, "Nothing the replay carries is pruned")
+        // The wheel goes all the way up.
+        store.sendMouse(HerdrMouseEvent(kind: .scrollUp, column: 0, row: 0, modifiers: 0, lines: 6000), to: "t1")
+        await waitUntil("at the top") { self.store.surface?.paneScrollback["t1"]?.topRow == 0 }
+        // Select All reads from its first row to its last.
+        let all = try XCTUnwrap(store.selectedTerminalText(in: "t1", generation: state.generation,
+                                                           fromRow: state.minRow, column: 0,
+                                                           toRow: state.minRow + state.totalRows - 1,
+                                                           column: max(state.cols, 200)))
+        XCTAssertTrue(all.hasPrefix("old 00001 "), "The oldest line is there")
+        XCTAssertTrue(all.contains("old 02500 "))
+        XCTAssertEqual(all.components(separatedBy: "\n").filter { $0.hasPrefix("old ") }.count, 2500)
+    }
+
     func testALockedLayoutDisablesActionsThatWouldChangeIt() async throws {
         core.documents[HerdrAppStructure.documentName] = ("no", 3)
         store.connect(toCore: "wooloo-ui-test")

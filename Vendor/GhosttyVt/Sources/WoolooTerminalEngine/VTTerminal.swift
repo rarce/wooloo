@@ -227,7 +227,14 @@ public final class VTTerminal {
     public private(set) var prunedRows: Int = 0
     private var historyAnchor: GhosttyTrackedGridRef?
 
-    public init(cols: Int, rows: Int) throws {
+    /// What an emulator that shows a terminal keeps of its history: the cap herdr-app uses. libghostty's
+    /// own default is 10,000 bytes, which is one page: about 1,000 lines at 80 columns and 250 at 200.
+    public static let defaultScrollbackBytes = 10 << 20
+
+    /// `scrollbackBytes` caps the history kept above the screen (libghostty keeps whole pages, so it
+    /// is a little over). With 0 it keeps at most the page libghostty always holds (the header says 0
+    /// disables scrollback; what we observe is about one page), for emulators nobody scrolls.
+    public init(cols: Int, rows: Int, scrollbackBytes: Int = VTTerminal.defaultScrollbackBytes) throws {
         _ = VTSystem.installed
         self.cols = max(cols, 1)
         self.rows = max(rows, 1)
@@ -273,6 +280,10 @@ public final class VTTerminal {
         }
         _ = ghostty_terminal_set(terminal, GHOSTTY_TERMINAL_OPT_CLIPBOARD_WRITE,
                                  unsafeBitCast(clipboardWrite, to: UnsafeRawPointer.self))
+        var scrollbackLimit = scrollbackBytes
+        _ = withUnsafePointer(to: &scrollbackLimit) {
+            ghostty_terminal_set(terminal, GHOSTTY_TERMINAL_OPT_SCROLLBACK_MAX_BYTES, UnsafeRawPointer($0))
+        }
         var imageLimit = KittyImageBudget.storageLimit
         _ = withUnsafePointer(to: &imageLimit) {
             ghostty_terminal_set(terminal, GHOSTTY_TERMINAL_OPT_KITTY_IMAGE_STORAGE_LIMIT, UnsafeRawPointer($0))
@@ -650,12 +661,41 @@ public final class VTTerminal {
     /// chunk. True once it has caught up with the terminal.
     public func continueFind() -> Bool {
         guard let search else { return true }
-        guard ghostty_search_feed(search) == GHOSTTY_SUCCESS else { return true }
+        let started = searchClock()
+        defer { lastFindStepNanoseconds = searchClock() &- started }
+        guard timedFeed(search) else { return true }
         var status = GHOSTTY_SEARCH_STATUS_RUNNING
         repeat {
             guard ghostty_search_tick(search, &status) == GHOSTTY_SUCCESS else { return true }
         } while status == GHOSTTY_SEARCH_STATUS_RUNNING
         return status == GHOSTTY_SEARCH_STATUS_COMPLETE
+    }
+
+    /// The clock the search's pacing reads (nanoseconds); tests replace it.
+    public var searchClock: () -> UInt64 = { DispatchTime.now().uptimeNanoseconds }
+    /// How long the last `continueFind` step took: a caller that holds a lock around it sleeps
+    /// a multiple of this between steps to keep the lock's duty low.
+    public private(set) var lastFindStepNanoseconds: UInt64 = 0
+    /// After a feed slower than this, `followMatch` waits for the terminal to be quiet.
+    public static let slowFeedNanoseconds: UInt64 = 3_000_000
+    /// How long the terminal must be quiet before a put-off feed runs.
+    public static let quietNanoseconds: UInt64 = 250_000_000
+    private var lastChangeAt: UInt64?
+    private var firstPendingAt: UInt64?
+    /// The longest a put-off feed waits while the terminal keeps changing.
+    public static let maximumStalenessNanoseconds: UInt64 = 1_000_000_000
+    /// How many times the search was fed, for tests of the pacing.
+    public private(set) var searchFeedCount = 0
+    private var lastFeedNanoseconds: UInt64 = 0
+
+    private func timedFeed(_ search: GhosttySearch) -> Bool {
+        let started = searchClock()
+        let result = ghostty_search_feed(search)
+        searchFeedCount += 1
+        followPending = false
+        firstPendingAt = nil
+        lastFeedNanoseconds = searchClock() &- started
+        return result == GHOSTTY_SUCCESS
     }
 
     /// Selects the next older or newer match, wrapping around, and scrolls to show it.
@@ -686,9 +726,43 @@ public final class VTTerminal {
 
     /// The selected match's place after the terminal changed: the search first catches up
     /// (one bounded step), which also drops a match that left the scrollback.
+    ///
+    /// With a long history a feed takes tens of milliseconds, under the lock a frame holds. After a
+    /// slow one, frames that keep changing do not feed: the match keeps its place and the feed
+    /// follows once the terminal has been quiet (`followIsDue`, then `followWhenQuiet`).
     public func followMatch() -> (start: (column: Int, row: Int), end: (column: Int, row: Int))? {
         guard let search else { return nil }
-        _ = ghostty_search_feed(search)
+        if lastFeedNanoseconds > Self.slowFeedNanoseconds {
+            let now = searchClock()
+            lastChangeAt = now
+            if !followPending { firstPendingAt = now }
+            followPending = true
+            // Output that never pauses still catches the search up once its staleness bound is reached.
+            if followIsDue { _ = timedFeed(search) }
+            return selectedMatchInViewport()
+        }
+        _ = timedFeed(search)
+        return selectedMatchInViewport()
+    }
+
+    /// Whether a feed was put off and the terminal has been quiet long enough for it.
+    public var followIsDue: Bool {
+        guard followPending, let last = lastChangeAt else { return false }
+        let now = searchClock()
+        if now &- last >= Self.quietNanoseconds { return true }
+        // A terminal that never goes quiet (an agent redrawing its status line) still catches up:
+        // at most one feed per max(1 s, 10 × a feed), so about 10% of the lock at the worst.
+        if let first = firstPendingAt, now &- first >= max(Self.maximumStalenessNanoseconds, lastFeedNanoseconds &* 10) { return true }
+        return false
+    }
+
+    /// Whether a feed is waiting for the terminal to be quiet (the caller should look again later).
+    public private(set) var followPending = false
+
+    /// The trailing feed: catches the search up after the terminal went quiet.
+    public func followWhenQuiet() -> (start: (column: Int, row: Int), end: (column: Int, row: Int))? {
+        guard let search else { followPending = false; return nil }
+        _ = timedFeed(search)
         return selectedMatchInViewport()
     }
 
@@ -700,6 +774,8 @@ public final class VTTerminal {
         ghostty_search_free(search)
         search = nil
         searchNeedle = nil
+        lastFeedNanoseconds = 0
+        followPending = false
     }
 
     // MARK: Images

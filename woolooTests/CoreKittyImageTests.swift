@@ -1238,6 +1238,177 @@ final class CoreKittyImageTests: XCTestCase {
         await rig.stop()
     }
 
+    private static func residentBytes() -> Int {
+        var info = mach_task_basic_info()
+        var count = mach_msg_type_number_t(MemoryLayout<mach_task_basic_info>.size / MemoryLayout<natural_t>.size)
+        let result = withUnsafeMutablePointer(to: &info) {
+            $0.withMemoryRebound(to: integer_t.self, capacity: Int(count)) { task_info(mach_task_self_, task_flavor_t(MACH_TASK_BASIC_INFO), $0, &count) }
+        }
+        return result == KERN_SUCCESS ? Int(info.resident_size) : 0
+    }
+
+    /// Four panes with a full history, each with a 10 MB image whose snapshot is kept as retire() does.
+    private func fourFullPanes(scrollbackBytes bytes: Int, textBytes: Int = 25 << 20, image: Bool = true) throws -> (emulators: [VTTerminal], snapshots: [TerminalImageSet]) {
+        var emulators: [VTTerminal] = []
+        var snapshots: [TerminalImageSet] = []
+        let rgb = image ? Data((0..<(1826 * 1826 * 3)).map { UInt8(truncatingIfNeeded: $0 &* 7) }) : Data()
+        let imageChunks = image ? kittyChunks(rgb.base64EncodedString(), header: "a=t,f=24,s=1826,v=1826,i=1") : []
+        for pane in 0..<4 {
+            let vt = try VTTerminal(cols: 200, rows: 50, scrollbackBytes: bytes)
+            var written = 0
+            var index = 0
+            while written < textBytes {
+                var block = ""
+                for _ in 0..<200 {
+                    index += 1
+                    let label = String(format: "p%d %07d ", pane, index)
+                    let words = (0..<14).map { w in "\u{1b}[\(31 + (index + w) % 7);\(w % 3 == 0 ? 1 : 0)m" + String(repeating: Character(UnicodeScalar(97 + UInt8((index + w) % 26))), count: 6) }
+                    block += label + words.joined(separator: " ") + "\u{1b}[0m\r\n"
+                }
+                let data = Data(block.utf8)
+                vt.write(data)
+                written += data.count
+            }
+            if image {
+                for chunk in imageChunks { vt.write(chunk) }
+                vt.write(Data("\u{1b}_Ga=p,U=1,i=1,c=20,r=10,q=2\u{1b}\\".utf8))
+                snapshots.append(vt.snapshotImages())
+            }
+            emulators.append(vt)
+        }
+        return (emulators, snapshots)
+    }
+
+    /// Each of four full panes keeps more than 5,000 rows at the default cap: a structural check, not memory.
+    func testFourFullPanesEachKeepMoreThanFiveThousandRows() throws {
+        let (emulators, _) = try fourFullPanes(scrollbackBytes: VTTerminal.defaultScrollbackBytes, textBytes: 3 << 20, image: false)
+        let rows = emulators.map { $0.scrollPosition.total }
+        XCTAssertTrue(rows.allSatisfy { $0 > 5000 }, "10 MB holds thousands of lines: \(rows)")
+    }
+
+    /// Memory with real content: the same panes, RSS before and after (about 100 MB transient, so only on request).
+    /// `WOOLOO_MEMBENCH=<scrollback bytes>` (TEST_RUNNER_ prefix under xcodebuild; 10000 is libghostty's default,
+    /// the cap before 10 MB) runs it and prints MEMBENCH.
+    func testMemoryOfFourFullPanes() throws {
+        guard let value = ProcessInfo.processInfo.environment["WOOLOO_MEMBENCH"], let bytes = Int(value) else {
+            throw XCTSkip("set WOOLOO_MEMBENCH=<scrollback bytes>")
+        }
+        let before = Self.residentBytes()
+        let (emulators, snapshots) = try fourFullPanes(scrollbackBytes: bytes)
+        let after = Self.residentBytes()
+        print("MEMBENCH scrollbackBytes=\(bytes) rss=\((after - before) >> 20) MB rows=\(emulators.map { $0.scrollPosition.total }) snapshotBytes=\(snapshots.map(\.byteCount))")
+    }
+
+    /// A watcher's emulator holds no history: only the attachments' emulators show a terminal.
+    func testTheWatcherEmulatorKeepsNoScrollback() throws {
+        XCTAssertEqual(CoreImageWatcher.emulatorScrollbackBytes, 0)
+        XCTAssertGreaterThan(VTTerminal.defaultScrollbackBytes, 0)
+        let vt = try VTTerminal(cols: 200, rows: 24, scrollbackBytes: CoreImageWatcher.emulatorScrollbackBytes)
+        let line = String(repeating: "z", count: 200)
+        vt.write(Data((1...3000).map { _ in line }.joined(separator: "\r\n").utf8))
+        XCTAssertLessThan(vt.scrollPosition.total, 400)
+    }
+
+    /// After a slow search feed was put off, the presentation looks again once output stops, with
+    /// nothing else to wake it.
+    @MainActor
+    func testAPutOffSearchFeedRunsOnceTheOutputStops() async throws {
+        let rig = Rig(focused: true, owner: self, watches: true)
+        defer { Task { await rig.stop() } }
+        _ = try await leaveWatched(rig)
+        let visible = rig.channels()[1]
+        rig.server?.send(Data((1...300).map { "needle \($0)" }.joined(separator: "\r\n").utf8), on: visible)
+        try await rig.wait("output in") { rig.surfaces(of: "t2").count > 1 }
+        let presentation = rig.presentation
+        // Make every feed look slow: each clock reading moves 10 ms.
+        final class Clock: @unchecked Sendable { var now: UInt64 = 1_000_000_000 }
+        let clock = Clock()
+        _ = presentation.withEmulator("t2") { $0.searchClock = { clock.now += 10_000_000; return clock.now } }
+        let found: TerminalFindResult? = await withCheckedContinuation { continuation in
+            Thread.detachNewThread { continuation.resume(returning: presentation.find("needle", in: "t2", older: true, request: 1)) }
+        }
+        XCTAssertNotNil(found)
+        let feeds = presentation.withEmulator("t2") { $0.searchFeedCount } ?? 0
+        let wakes = presentation.withEmulator("t2") { _ in presentation.followTimerWakes } ?? 0
+        // Real time passes for the quiet period, the fake clock only for the feed's own duration.
+        _ = presentation.withEmulator("t2") { $0.searchClock = { DispatchTime.now().uptimeNanoseconds } }
+        // Wait out the find's own wake-ups, then send the output that puts a feed off.
+        try await Task.sleep(for: .milliseconds(100))
+        let sentAt = ContinuousClock.now
+        rig.server?.send(Data("\r\nmore output".utf8), on: visible)
+        try await rig.wait("a follow is put off, with no feed yet") {
+            presentation.withEmulator("t2") { $0.followPending && $0.searchFeedCount == feeds } == true
+        }
+        try await rig.wait("the put-off feed ran once the output stopped") {
+            presentation.withEmulator("t2") { !$0.followPending && $0.searchFeedCount > feeds } == true
+        }
+        let waited = ContinuousClock.now - sentAt
+        XCTAssertGreaterThanOrEqual(waited, .milliseconds(250), "The feed waited for the quiet interval")
+        XCTAssertGreaterThan(presentation.followTimerWakes, wakes, "and the scheduled wake-up is what ran it")
+    }
+
+    /// Typing in the visible pane with Find open (a one-letter query) over a full 10 MB history, against no search.
+    /// Heavy (about 10 s a run), so only with `WOOLOO_FINDBENCH=1` (TEST_RUNNER_ prefix under xcodebuild).
+    @MainActor
+    func testTypingLatencyWithFindOpenOverAFullHistory() async throws {
+        guard ProcessInfo.processInfo.environment["WOOLOO_FINDBENCH"] != nil else { throw XCTSkip("set WOOLOO_FINDBENCH=1") }
+        func run(search: Bool, settled: Bool = false, pauses: Bool = false, noisy: Bool = false) async throws -> [Double] {
+            let rig = Rig(focused: true, owner: self, watches: true)
+            defer { Task { await rig.stop() } }
+            _ = try await leaveWatched(rig)
+            let visible = rig.channels()[1]
+            var written = 0, index = 0
+            while written < 12 << 20 {
+                var block = ""
+                for _ in 0..<200 {
+                    index += 1
+                    block += String(format: "e %07d ", index) + (0..<14).map { w in "\u{1b}[\(31 + (index + w) % 7)m" + String(repeating: "eab", count: 2) }.joined(separator: " ") + "\u{1b}[0m\r\n"
+                }
+                let data = Data(block.utf8)
+                rig.server?.send(data, on: visible)
+                written += data.count
+            }
+            try await rig.wait("history in") { rig.surfaces(of: "t2").count > 20 }
+            try await Task.sleep(for: .seconds(3))
+            let presentation = rig.presentation
+            if search {
+                let done = DispatchSemaphore(value: 0)
+                Thread.detachNewThread { _ = presentation.find("e", in: "t2", older: true, request: 1); done.signal() }
+                if settled { await Self.awaiting(done); try await Task.sleep(for: .milliseconds(300)) }
+            }
+            // A status line redrawn every 100 ms, as an agent's TUI does: the terminal is never quiet.
+            let redraw = Task.detached {
+                guard noisy else { return }
+                var n = 0
+                while !Task.isCancelled {
+                    n += 1
+                    rig.server?.send(Data("\u{1b}7\u{1b}[1;1Hstatus \(n)\u{1b}8".utf8), on: visible)
+                    try? await Task.sleep(for: .milliseconds(100))
+                }
+            }
+            defer { redraw.cancel() }
+            var latencies: [Double] = []
+            for index in 0..<60 {
+                let mark = rig.surfaces(of: "t2").count
+                let start = ContinuousClock.now
+                rig.server?.send(Data("k\(index)".utf8), on: visible)
+                try await rig.wait("an echo") { rig.surfaces(of: "t2").count > mark }
+                latencies.append(Double((ContinuousClock.now - start).components.attoseconds) / 1e15)
+                try await Task.sleep(for: .milliseconds(pauses && index % 10 == 9 ? 262 : 40))
+            }
+            await rig.stop()
+            return latencies.sorted()
+        }
+        for (search, settled, pauses, noisy) in [(false, false, false, false), (true, true, false, false), (true, true, false, true)] {
+            var lines: [String] = []
+            for _ in 0..<3 {
+                let l = try await run(search: search, settled: settled, pauses: pauses, noisy: noisy)
+                lines.append(String(format: "median %.1f p95 %.1f worst %.1f slow(>20ms) %d/%d", l[l.count / 2], l[Int(Double(l.count) * 0.95)], l.last ?? 0, l.filter { $0 > 20 }.count, l.count))
+            }
+            print("FINDBENCH \(!search ? "no search" : settled ? (noisy ? "find open, search finished, status line redrawn every 100 ms" : "find open, search finished") : "find open, while it searches"): " + lines.joined(separator: " | "))
+        }
+    }
+
     /// Typing in the visible pane while a hidden terminal's watcher takes in screenshots: the latency
     /// of the visible pane's surface after each key, for the runs that tell the transport, the scanner
     /// and the decoding apart (3 runs each).

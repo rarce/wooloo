@@ -69,6 +69,10 @@ final class CoreTerminalPresentation: TerminalPresentation, @unchecked Sendable 
     private var visualRevision: UInt64 = 0
     var visualGeneration: UInt64 { lock.withLock { visualRevision } }
     private var dirty = false
+    /// A trailing search feed is waiting for the terminal to go quiet, and a wake-up is scheduled for it.
+    private var followTimerScheduled = false
+    /// How many times that wake-up fired (tests).
+    private(set) var followTimerWakes = 0
     private var nextComposeDeadline: TimeInterval?
     private var pendingPriorityPane: String?
     private var priorityExpiresAt: TimeInterval = 0
@@ -1046,11 +1050,18 @@ final class CoreTerminalPresentation: TerminalPresentation, @unchecked Sendable 
                 return true
             }
             if finished { break }
-            // Give input and rendering threads a turn between bounded searches.
-            Thread.sleep(forTimeInterval: 0.001)
+            // Give input and rendering threads a turn between bounded searches: at least three times
+            // the step, so the lock is held a quarter of the time at most.
+            let step = lock.withLock { attachments[paneID]?.emulator.lastFindStepNanoseconds ?? 0 }
+            Thread.sleep(forTimeInterval: max(0.001, Double(step) * 3 / 1e9))
         }
         wake.signal()
         return result
+    }
+
+    /// Runs `body` on `paneID`'s emulator under the lock (tests only).
+    func withEmulator<T>(_ paneID: String, _ body: (VTTerminal) -> T) -> T? {
+        lock.withLock { attachments[paneID].map { body($0.emulator) } }
     }
 
     /// Whether `paneID`'s emulator has a search open.
@@ -1677,6 +1688,7 @@ final class CoreTerminalPresentation: TerminalPresentation, @unchecked Sendable 
             }
             pendingDrainClosed.removeAll { $0.attachment.inbox.isEmpty && now >= $0.discardAt }
             var changed = dirty
+            var needsFollowTimer = false
             var totalBytes = 0
             var dirtyRows = 0
             var earliestDataAt: UInt64?
@@ -1704,7 +1716,12 @@ final class CoreTerminalPresentation: TerminalPresentation, @unchecked Sendable 
                     // a scroll or a resize moved, and goes once the match is out of view.
                     if attachment.emulator.isSearching { attachment.highlight = attachment.emulator.followMatch() }
                     changed = true
+                } else if attachment.emulator.isSearching, attachment.emulator.followIsDue {
+                    // The terminal went quiet after a slow search feed was put off.
+                    attachment.highlight = attachment.emulator.followWhenQuiet()
+                    changed = true
                 }
+                if attachment.emulator.followPending { needsFollowTimer = true }
                 if let images = attachment.emulator.imagesIfChanged() {
                     attachment.images = images
                     changed = true
@@ -1714,6 +1731,15 @@ final class CoreTerminalPresentation: TerminalPresentation, @unchecked Sendable 
                     changed = true
                 }
                 attachments[terminal] = attachment
+            }
+            if needsFollowTimer, !followTimerScheduled {
+                // Nothing else wakes the drain when the output stops: look again once it has been quiet.
+                followTimerScheduled = true
+                DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + .nanoseconds(Int(VTTerminal.quietNanoseconds) + 10_000_000)) { [weak self] in
+                    guard let self else { return }
+                    self.lock.withLock { self.followTimerScheduled = false; self.followTimerWakes += 1 }
+                    self.wake.signal()
+                }
             }
             guard let tab, tab.id == wantedTab else { return nil }
             let reporting = Set(attachments.filter { $0.value.emulator.reportsMouse }.keys)

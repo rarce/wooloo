@@ -400,6 +400,117 @@ final class CoreTerminalInputTests: XCTestCase {
         XCTAssertFalse(wheel.scrolled, "A program that takes the mouse gets the wheel too")
     }
 
+    /// 2,500 lines of 200 columns of styled text: what the replay of 2,000 lines can carry.
+    private func styledLines(_ count: Int, columns: Int = 200) -> Data {
+        let lines = (1...count).map { index -> String in
+            let label = String(format: "row %05d ", index)
+            let body = String(repeating: "x", count: columns - label.count)
+            return "\u{1b}[\(31 + index % 6);1m\(label)\u{1b}[0;48;5;\(17 + index % 200)m\(body)\u{1b}[0m"
+        }
+        return Data(lines.joined(separator: "\r\n").utf8)
+    }
+
+    func testAnAttachmentEmulatorKeepsTheReplayedHistory() throws {
+        let vt = try VTTerminal(cols: 200, rows: 24)
+        vt.write(styledLines(2500))
+        // libghostty's own default (10,000 bytes) kept about 250 lines at this width.
+        XCTAssertEqual(vt.scrollPosition.total, 2500, "Every line stays: 2,500 × 200 columns is well under 10 MB")
+        XCTAssertGreaterThanOrEqual(vt.scrollPosition.total - 24, 2000)
+        let state = vt.scrollbackState
+        XCTAssertEqual(state.minRow, 0, "Nothing was pruned")
+        XCTAssertEqual(vt.text(fromRow: 0, column: 0, toRow: 0, column: 9, generation: state.generation), "row 00001")
+    }
+
+    func testTheCapIsTenMegabytesOfHistoryNotMoreRows() throws {
+        let vt = try VTTerminal(cols: 200, rows: 24)
+        var rest = styledLines(30000)
+        while !rest.isEmpty {
+            let chunk = rest.prefix(16 * 1024)
+            rest = rest.dropFirst(chunk.count)
+            vt.write(Data(chunk))
+        }
+        let total = vt.scrollPosition.total
+        XCTAssertLessThan(total, 30000, "The cap prunes the oldest lines")
+        XCTAssertGreaterThan(total, 5000, "10 MB holds thousands of 200-column lines")
+        XCTAssertGreaterThan(vt.scrollbackState.minRow, 0)
+    }
+
+    /// With a long history one feed of the search takes tens of milliseconds, under the presentation's lock:
+    /// after a slow one, frames that keep changing do not feed, and a quiet 250 ms does, once.
+    func testASlowSearchFeedWaitsForTheTerminalToBeQuiet() throws {
+        let vt = try VTTerminal(cols: 100, rows: 24)
+        vt.write(Data((1...500).map { "needle \($0)" }.joined(separator: "\r\n").utf8))
+        final class Clock: @unchecked Sendable { var now: UInt64 = 1_000_000_000; var tick: UInt64 = 10_000_000 }
+        let clock = Clock()
+        vt.searchClock = { clock.now += clock.tick; return clock.now }
+        // An explicit find feeds at once, and times its feed.
+        XCTAssertNotNil(vt.find("needle 4"))
+        let feeds = vt.searchFeedCount
+        XCTAssertGreaterThan(vt.lastFindStepNanoseconds, VTTerminal.slowFeedNanoseconds, "A step is timed")
+        let place = vt.selectedMatchInViewport()
+        // Frames that keep changing do not feed, however long they go on.
+        clock.tick = 1_000_000
+        for _ in 0..<40 { _ = vt.followMatch() }
+        XCTAssertEqual(vt.searchFeedCount, feeds, "No feed while the terminal keeps changing")
+        XCTAssertTrue(vt.followPending)
+        XCTAssertFalse(vt.followIsDue, "Not quiet yet")
+        XCTAssertEqual(vt.selectedMatchInViewport()?.start.row, place?.start.row, "The highlight keeps its place")
+        // Quiet for 250 ms: one feed.
+        clock.now += VTTerminal.quietNanoseconds
+        XCTAssertTrue(vt.followIsDue)
+        clock.tick = 10_000_000
+        _ = vt.followWhenQuiet()
+        XCTAssertEqual(vt.searchFeedCount, feeds + 1, "The quiet feed runs once")
+        XCTAssertFalse(vt.followPending)
+        XCTAssertFalse(vt.followIsDue)
+        // Another explicit find feeds at once, with a change pending.
+        _ = vt.followMatch()
+        XCTAssertTrue(vt.followPending)
+        XCTAssertNotNil(vt.find("needle 4", older: false))
+        XCTAssertGreaterThan(vt.searchFeedCount, feeds + 1, "An explicit find feeds")
+        XCTAssertFalse(vt.followPending, "and settles what was waiting")
+    }
+
+    /// A terminal that redraws every 100 ms is never quiet for 250 ms: its search still catches up, at most
+    /// about once per max(1 s, 10 × a feed).
+    func testASearchOnATerminalThatNeverGoesQuietStillCatchesUp() throws {
+        let vt = try VTTerminal(cols: 100, rows: 24)
+        vt.write(Data((1...500).map { "needle \($0)" }.joined(separator: "\r\n").utf8))
+        final class Clock: @unchecked Sendable { var now: UInt64 = 1_000_000_000; var tick: UInt64 = 10_000_000 }
+        let clock = Clock()
+        vt.searchClock = { clock.now += clock.tick; return clock.now }
+        XCTAssertNotNil(vt.find("needle 4"))
+        let feeds = vt.searchFeedCount
+        // 40 frames over 3 s, one every 75 ms, the feed itself 20 ms.
+        clock.tick = 10_000_000
+        for _ in 0..<40 {
+            clock.now += 75_000_000
+            _ = vt.followMatch()
+        }
+        let fed = vt.searchFeedCount - feeds
+        XCTAssertGreaterThanOrEqual(fed, 1, "It catches up although it was never quiet")
+        XCTAssertLessThanOrEqual(fed, 4, "but about once a second at most: \(fed)")
+    }
+
+    func testFastSearchFeedsFollowEveryFrame() throws {
+        let vt = try VTTerminal(cols: 100, rows: 24)
+        vt.write(Data((1...50).map { "needle \($0)" }.joined(separator: "\r\n").utf8))
+        final class Clock: @unchecked Sendable { var now: UInt64 = 1_000_000_000 }
+        let clock = Clock()
+        vt.searchClock = { clock.now += 1_000; return clock.now }
+        XCTAssertNotNil(vt.find("needle 4"))
+        let feeds = vt.searchFeedCount
+        for _ in 0..<5 { _ = vt.followMatch() }
+        XCTAssertEqual(vt.searchFeedCount, feeds + 5, "A feed of 3 ms or less follows every frame")
+        XCTAssertFalse(vt.followPending)
+    }
+
+    func testAnEmulatorWithoutHistoryKeepsAlmostNone() throws {
+        let vt = try VTTerminal(cols: 200, rows: 24, scrollbackBytes: 0)
+        vt.write(styledLines(2500))
+        XCTAssertLessThan(vt.scrollPosition.total, 400, "One page of history at most, not 2,500 lines")
+    }
+
     func testTheWheelMovesTheScrollbackAndTypingReturns() throws {
         let terminal = try terminal((1...100).map { "line \($0)" }.joined(separator: "\r\n"))
         XCTAssertTrue(terminal.isAtBottom)
