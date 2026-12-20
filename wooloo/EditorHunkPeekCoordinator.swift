@@ -18,6 +18,8 @@ final class EditorHunkPeekCoordinator: NSObject, @preconcurrency TextViewCoordin
     private var recognizer: NSClickGestureRecognizer?
     private var popover: NSPopover?
     private var pending: DispatchWorkItem?
+    /// The popover was opened with the focus, so whoever closes it gives the keyboard back to the editor.
+    private var restoresFocus = false
 
     /// The changes the gutter draws, to find what a click hit.
     var changes: () -> [GutterView.LineChange] = { [] }
@@ -102,16 +104,24 @@ final class EditorHunkPeekCoordinator: NSObject, @preconcurrency TextViewCoordin
         let anchor = CGRect(x: 0, y: rect.minY, width: EditorGutterHit.stripWidth, height: max(rect.height, 12))
         popover.show(relativeTo: anchor, of: textView, preferredEdge: .maxX)
         self.popover = popover
+        restoresFocus = takesFocus
         if takesFocus { host.view.window?.makeKey() }
     }
 
     func close(restoringFocus: Bool = false) {
         guard let popover else { return }
         self.popover = nil
+        restoresFocus = false
         popover.delegate = nil
         popover.close()
         if restoringFocus { onClose?() }
     }
 
-    func popoverDidClose(_ notification: Notification) { popover = nil }
+    /// AppKit closed it (Esc, a click outside): a peek that had the keyboard hands it back to the editor.
+    func popoverDidClose(_ notification: Notification) {
+        let restores = restoresFocus
+        popover = nil
+        restoresFocus = false
+        if restores { onClose?() }
+    }
 }

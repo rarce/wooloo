@@ -243,7 +243,8 @@ final class EditorLineChangeCoordinator: TextViewCoordinator, ObservableObject {
 
     /// The hunks of the buffer as it is now, with the text they are for, for the peek (#446). The published hunks when they
     /// were computed for the current generation (no diff); else a diff on this coordinator's queue, called back on the main
-    /// queue only if the text and the bases did not change meanwhile (otherwise nothing is called, and the caller asks again).
+    /// queue only if the text and the bases did not change meanwhile; otherwise the result is dropped and nothing is called
+    /// (there is no retry: the person opens the change again).
     func currentHunks(_ completion: @escaping (_ hunks: [EditorHunk], _ text: String) -> Void) {
         guard let controller, let bases else { return }
         let text = controller.textView.string

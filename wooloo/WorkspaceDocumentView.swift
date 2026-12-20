@@ -1212,9 +1212,15 @@ struct WorkspaceDocumentView: View {
     /// Puts the hunk's old lines back as a buffer edit: ⌘Z undoes it and nothing is written to disk.
     private func revert(_ hunk: EditorHunk, base: String, text: String, generation: Int) {
         peekCoordinator.close(restoringFocus: true)
-        guard lineChangeCoordinator.generation == generation, document.text == text,
-              let edit = EditorHunkPeek.revertEdit(text: text, base: base, hunk: hunk),
-              revealCoordinator.replace([(edit.range, edit.replacement)]) else { return }
+        // The text view's own string, which is what the edit is applied to (the document's copy may lag it).
+        guard lineChangeCoordinator.generation == generation, revealCoordinator.text == text,
+              let edit = EditorHunkPeek.revertEdit(text: text, base: base, hunk: hunk) else {
+            // Refused: the buffer is not the one the peek showed. Say so rather than do nothing.
+            NSSound.beep()
+            EditorAnnouncement.post("The text changed; open the change again")
+            return
+        }
+        guard revealCoordinator.replace([(edit.range, edit.replacement)]) else { return }
         revertedUnsaved = true
     }
 
