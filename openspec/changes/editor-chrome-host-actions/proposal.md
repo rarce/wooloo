@@ -6,9 +6,9 @@ This change moves them apart first, without changing anything a person sees, so 
 
 ## What Changes
 
-- **The status bar** moves to `EditorStatusBar.swift`. It is composed from items, each a small method on `EditorStatusBar` in its own extension (cursor position, file facts, syntax, indentation and wrapping, the compact options menu), in one list that fixes their order.
+- **The status bar** moves to `EditorStatusBar.swift`. It is composed from items, each a small method on `EditorStatusBar` in its own extension, in two lists that fix their order: the **leading items** on the left, outside `ViewThatFits` (the document's status and the save progress), where later features put their messages, and the **trailing items** on the right, which `ViewThatFits` compacts (cursor position, file facts, syntax, indentation and wrapping, the compact options menu).
 - **The "…" menu** moves to `EditorDocumentMenu.swift`, composed the same way (location, path actions, commit, inline blame, symbols).
-- **`EditorChromeContext`** is the value both read: the document binding, the cursor, what applies (`showsSource`, `showsTextControls`), the settings as bindings and the few actions they call. It lets the new files reach what is private to `WorkspaceDocumentView` without making it internal.
+- **`EditorChromeContext`** is the value both read: the document binding, the cursor, what applies (`showsSource`, `showsTextControls`), the settings as bindings, the few actions they call, and the models the editor owns (`structure`, `lineChanges`) rather than copies of their values. It lets the new files reach what is private to `WorkspaceDocumentView` without making it internal.
 - **`EditorHostActions`** replaces the closures `ContentView` passes to the editor (`onSave`, `onReload`, `onKeepEdits`, `onCompareDisk`, `onOpenFile`, `onOpenInDefaultApp`, `defaultAppName`, `onScroll`, `onReplaceText`, `onReviewChange`, `onOpenInReview`). A later issue that adds an action adds one field.
 - No visible or behavioural change: the same items in the same order, the same `ViewThatFits` compaction, the same accessibility labels, identifiers and help texts, the same shortcuts.
 
