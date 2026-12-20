@@ -7,7 +7,7 @@ fails when they drift apart.
 | Key | Command |
 | --- | --- |
 | ⇧⌘R | Open Review Changes (the focused pane's worktree; works wherever the keyboard is, not only in the review) |
-| ⌃⌘↓ / ⌃⌘↑ | Next / Previous Change (selects the changed lines of the hunk, across files) |
+| ⌃⌘↓ / ⌃⌘↑ | Next / Previous Change (selects the changed lines of the hunk, across files; in the editor, goes to the next or previous uncommitted change of the file, wrapping around, while the editor's text has the keyboard) |
 | ⌃⌘⇧↓ / ⌃⌘⇧↑ | Next / Previous File (Previous File inside a file goes to that file's first change first) |
 | ⌘Y | Stage the selection and go to the next change |
 | ⇧⌘Y | Unstage the selection and go to the next change |
@@ -21,7 +21,9 @@ fails when they drift apart.
 
 ## Where a key applies
 
-- The keyed commands fire only while the diff table is the first responder of the key window. In a terminal, an
+- The keyed commands fire only while the diff table is the first responder of the key window, except Next and Previous
+  Change, which also fire in the editor of a file with uncommitted changes while its text is the first responder (not
+  merely the panel shown: with the explorer or a field focused they are off). In a terminal, an
   editor, the explorer or a text field of the review (the find bar) the same key does what it always did there:
   ⌘⌫ deletes the line in a terminal and trashes in the explorer.
 - ⌘F belongs to one view at a time: the editor with a file document in focus, a terminal when no document is, and

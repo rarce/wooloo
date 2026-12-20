@@ -166,6 +166,8 @@ enum EditorLineChanges {
 final class EditorLineChangeCoordinator: TextViewCoordinator, ObservableObject {
     @Published private(set) var changes: [GutterView.LineChange] = []
     @Published private(set) var hunks: [EditorHunk] = []
+    /// Whether Git has a version of the file in its index, once its bases were read (#445).
+    @Published private(set) var tracking: EditorGitTracking = .unknown
     /// Runs on the main queue after `changes` or `hunks` took a new value.
     var onChange: (() -> Void)?
 
@@ -205,6 +207,8 @@ final class EditorLineChangeCoordinator: TextViewCoordinator, ObservableObject {
 
     func setBases(head: String?, index: String?) {
         bases = (head, index)
+        let known: EditorGitTracking = index == nil ? .untracked : .tracked
+        if tracking != known { tracking = known }
         update(after: 0)
     }
 
@@ -283,6 +287,21 @@ final class GitDirectoryWatcher {
     }
 }
 
+extension EditorChangeStop {
+    init(_ change: GutterView.LineChange) {
+        switch change.kind {
+        case .added: self.init(line: change.line, count: change.count, kind: .added)
+        case .modified: self.init(line: change.line, count: change.count, kind: .modified)
+        case .deleted: self.init(line: change.line, count: 0, kind: .deleted)
+        }
+    }
+
+    /// The gutter's changes as the keyboard walks them, in the order of the walk.
+    static func stops(from changes: [GutterView.LineChange], lineCount: Int) -> [EditorChangeStop] {
+        EditorChangeWalk.normalized(changes.map(EditorChangeStop.init), lineCount: lineCount)
+    }
+}
+
 /// A separate rail leaves the native scroller usable with both overlay and legacy scrollbars.
 struct EditorGitOverview: NSViewRepresentable {
     let coordinator: EditorLineChangeCoordinator
@@ -323,7 +342,12 @@ final class EditorGitOverviewView: NSView {
             needsDisplay = true
         }
     }
-    var changes: [GutterView.LineChange] = [] { didSet { needsDisplay = true } }
+    var changes: [GutterView.LineChange] = [] {
+        didSet {
+            needsDisplay = true
+            if changes != oldValue { NSAccessibility.post(element: self, notification: .valueChanged) }
+        }
+    }
     var colors: (added: NSColor, modified: NSColor, deleted: NSColor)
         = (.systemGreen, .systemYellow, .systemRed) { didSet { needsDisplay = true } }
     private var observers: [NSObjectProtocol] = []
@@ -338,6 +362,32 @@ final class EditorGitOverviewView: NSView {
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    // MARK: Accessibility (#445)
+
+    private var lineCount: Int { textView?.layoutManager?.lineCount ?? 0 }
+
+    override func accessibilityValue() -> Any? {
+        EditorChangeWalk.rulerValue(stops: EditorChangeStop.stops(from: changes, lineCount: lineCount), lineCount: lineCount)
+    }
+
+    /// One button for each marker, made when asked so they follow the ruler's changes and layout.
+    override func accessibilityChildren() -> [Any]? {
+        let lineCount = lineCount
+        let stops = EditorChangeStop.stops(from: changes, lineCount: lineCount)
+        return markers().compactMap { marker -> EditorChangeMarkerElement? in
+            let change = marker.change
+            // A change that shares its first line with another was folded into it: it has no button of its own.
+            guard let index = stops.firstIndex(of: EditorChangeStop(change)) else { return nil }
+            let element = EditorChangeMarkerElement()
+            element.setAccessibilityParent(self)
+            element.setAccessibilityFrame(window?.convertToScreen(convert(marker.rect, to: nil)) ?? .zero)
+            element.setAccessibilityRole(.button)
+            element.setAccessibilityLabel(EditorChangeWalk.announcement(index: index, of: stops.count, stop: stops[index], lineCount: lineCount))
+            element.onPress = { [weak self] in self?.revealMarker(marker) }
+            return element
+        }
+    }
 
     /// Minimum height keeps single-line changes and deletions visible, including at EOF.
     static func markerRect(top: CGFloat, bottom: CGFloat, documentHeight: CGFloat,
@@ -416,9 +466,14 @@ final class EditorGitOverviewView: NSView {
     }
 
     func revealMarker(at point: CGPoint) {
+        guard let marker = markers().filter({ $0.rect.insetBy(dx: -2, dy: -3).contains(point) })
+            .min(by: { abs($0.rect.midY - point.y) < abs($1.rect.midY - point.y) }) else { return }
+        revealMarker(marker)
+    }
+
+    /// Scrolls the marker's change to the middle of the editor; what a click and an accessibility press do.
+    func revealMarker(_ marker: (change: GutterView.LineChange, rect: CGRect)) {
         guard let textView, let scrollView = textView.enclosingScrollView,
-              let marker = markers().filter({ $0.rect.insetBy(dx: -2, dy: -3).contains(point) })
-                .min(by: { abs($0.rect.midY - point.y) < abs($1.rect.midY - point.y) }),
               let line = textView.layoutManager.textLineForIndex(
                 min(max(marker.change.line, 0), textView.layoutManager.lineCount - 1)) else { return }
         let offset = marker.change.line >= textView.layoutManager.lineCount ? textView.length : line.range.location
@@ -433,4 +488,15 @@ final class EditorGitOverviewView: NSView {
     override func scrollWheel(with event: NSEvent) { textView?.scrollWheel(with: event) }
 
     deinit { observers.forEach { NotificationCenter.default.removeObserver($0) } }
+}
+
+/// A marker of the changes ruler as VoiceOver sees it: a button that does what a click on the marker does.
+final class EditorChangeMarkerElement: NSAccessibilityElement {
+    var onPress: (() -> Void)?
+
+    override func accessibilityPerformPress() -> Bool {
+        guard let onPress else { return false }
+        onPress()
+        return true
+    }
 }

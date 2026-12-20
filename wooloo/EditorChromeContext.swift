@@ -26,6 +26,8 @@ struct EditorChromeContext {
     var syntaxAssociationsJSON: Binding<String>
     var openGoToLine: () -> Void
     var navigateToSymbol: (SourceSymbol) -> Void
+    /// Goes to the next (`true`) or previous uncommitted change of the file (#445).
+    var walkChanges: (_ forward: Bool) -> Void
     var openInDefaultApp: () -> Void
     var defaultAppName: (String) -> String?
     /// The inbox of the file's worktree, whose waiting notes the status bar counts; nil while the worktree is not

@@ -131,7 +131,8 @@ enum ReviewCommand: String, CaseIterable, Sendable {
 
     /// The key of the command, or nil when it has none. The table is the one in the design of #394: arrows and
     /// letters only, so it reads the same on every keyboard layout, and none of it is a key of the app's other
-    /// menus, of the editor, of Herdr's defaults or of VoiceOver (⌃⌥).
+    /// menus, of Herdr's defaults or of VoiceOver (⌃⌥), or of the editor's own commands, except that Next and Previous
+    /// Change are the editor's as well: it serves them on `window.review` while it has the keyboard (#445).
     var shortcut: ReviewKey? {
         switch self {
         case .openReviewChanges: ReviewKey(.character("r"), [.command, .shift])
@@ -151,7 +152,8 @@ enum ReviewCommand: String, CaseIterable, Sendable {
         }
     }
 
-    /// Whether the key fires only while the diff table has the keyboard. Find needs only the review to be the
+    /// Whether the key fires only while the diff table has the keyboard (Next and Previous Change also fire in an editor
+    /// with changes: it registers on the review target and answers for them itself). Find needs only the review to be the
     /// focused document: it moves the keyboard into its bar.
     /// Open Review Changes has a key too, and works from anywhere: it needs no review view, so no table.
     var needsTableKeyboard: Bool { shortcut != nil && self != .find && requirement == .reviewView }

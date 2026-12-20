@@ -966,6 +966,7 @@ struct WorkspaceDocumentView: View {
             indentUsesTabs: $indentUsesTabs, storedIndentWidth: $storedIndentWidth, indentWidth: indentWidth,
             showsInlineGitBlame: $showsInlineGitBlame, syntaxAssociationsJSON: $syntaxAssociationsJSON,
             openGoToLine: { openGoToLine() }, navigateToSymbol: { navigateToSymbol($0) },
+            walkChanges: { walkChanges(forward: $0) },
             openInDefaultApp: { openInDefaultApp() }, defaultAppName: actions.defaultAppName,
             notes: notes.inbox(context: noteContext),
             openNotes: openNotes)
@@ -1008,6 +1009,24 @@ struct WorkspaceDocumentView: View {
     private func openGoToLine() {
         goToLineInput = String(document.metadata.position(at: cursorPositions.first?.range.location ?? 0).line)
         showsGoToLine = true
+    }
+
+    /// Next and Previous Change, and the status bar's item (#445): the cursor goes to the first line of the next or previous
+    /// uncommitted change of the gutter, wrapping around, and the move is announced.
+    func walkChanges(forward: Bool) {
+        guard showsSource else { return }
+        let lineCount = document.metadata.lineStarts.count
+        let stops = EditorChangeStop.stops(from: lineChangeCoordinator.changes, lineCount: lineCount)
+        let line = document.metadata.position(at: cursorPositions.first?.range.location ?? 0).line - 1
+        guard let index = (forward ? EditorChangeWalk.next : EditorChangeWalk.previous)(line, stops, lineCount) else { return }
+        let stop = stops[index]
+        // A deletion at the end of the text lands on the last line.
+        let target = stop.landing(lineCount: lineCount) + 1
+        guard let range = document.metadata.contentRange(ofLine: target, in: document.text as NSString) else { return }
+        document.reveal = WorkspaceDocumentReveal(line: target, range: nil,
+                                                  absoluteRange: NSRange(location: range.location, length: 0))
+        document.focusRequest = UUID()
+        EditorAnnouncement.post(EditorChangeWalk.announcement(index: index, of: stops.count, stop: stop, lineCount: lineCount))
     }
 
     private func goToLine() {
