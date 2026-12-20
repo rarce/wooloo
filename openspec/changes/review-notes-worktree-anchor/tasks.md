@@ -17,13 +17,13 @@
 
 ## 3. Tests (CI, macOS; the pure ones also on Linux)
 
-- [ ] 3.1 Coding: a diff note encodes with no `anchoring`; a work-tree note encodes with it and round-trips; a file with no key decodes as `.diff`.
+- [ ] 3.1 Coding: a diff note decodes to the same value and its JSON has no `anchoring` key; a work-tree note encodes with it and round-trips; a file with no key decodes as `.diff`.
 - [ ] 3.2 The file's version: no work-tree note → version 1 and no key `anchoring` in the bytes; one in worktree A → version 2; B saves only diff notes → still 2; the last one leaves A → 1; a version-1 reader (`supportedVersion` of 1) sees version 2 as `.newer` and does not write; a version 3 file is `.newer` here and is not written over.
 - [ ] 3.3 Relocation: same number and text; moved by edits above (step 2); the start of the file (fewer than two lines before) is never relocated by text alone; a repeated `}` is not another `}`; the text deleted → outdated; the file deleted → outdated; a file that cannot be read → unchecked; a range whose end moved before its start → outdated.
 - [ ] 3.4 Readers: a work-tree note never displays "Written in All", in any scope shown; `resolve` against a diff claims nothing; `resolveForSend` makes no listing for work-tree notes and resolves them against the file; the marks of a work-tree note appear in Unstaged, All and Branch and not in Staged.
 - [ ] 3.5 Review (CI): a noted file with no changes is not in `state.files`, the counts or the viewed summary, yet its note is located; the text is read once per hash (a counting reader) and again after an edit; the extra hashes are not in `entries`.
 - [ ] 3.6 Message: "1. src/a.swift, line 42"; an outdated one says it is not in the file any more.
-- [ ] 3.7 `make`: line, range, quote marks `" "`, the two lines before, a selection past the end of the file, a very long line.
+- [ ] 3.7 `make`: line, range, quote marks `" "`, the two lines before, a selection past the end of the file, a very long noted line (refused) and a very long line before one (fewer `before` lines).
 
 ## 4. Docs
 

@@ -612,7 +612,7 @@ final class ReviewNotesFileTests: XCTestCase {
     }
 
     func testAFileFromANewerVersionIsReadAsEmptyAndNeverWrittenOver() throws {
-        let newer = #"{"version": 2, "worktrees": {"k": []}, "extra": true}"#
+        let newer = #"{"version": 3, "worktrees": {"k": []}, "extra": true}"#
         try Data(newer.utf8).write(to: file.url)
         let key = ReviewNotesFile.key(context: nil, root: "/r")
         let loaded = file.load(key: key)

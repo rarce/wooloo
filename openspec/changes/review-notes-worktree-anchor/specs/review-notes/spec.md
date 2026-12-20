@@ -24,8 +24,11 @@ Wooloo SHALL keep, with each review note, the worktree, the path, how it is anch
 - **WHEN** a note is anchored to the work tree
 - **THEN** the scope picker, the scopes and what each side of each scope means do not change.
 #### Scenario: A line that is too long
-- **WHEN** a note is made on a line, or beside a line, of more than 4 KiB
+- **WHEN** a note is made whose first or last line is of more than 4 KiB
 - **THEN** no note is made.
+#### Scenario: A long line before the note
+- **WHEN** a line before the note's first or last line is of more than 4 KiB
+- **THEN** the note is made, and keeps fewer than two lines before that end, so it is not moved by text alone.
 
 ### Requirement: Notes find their lines again and say when they cannot
 Wooloo SHALL find the lines of a note of a diff only in a diff of the scope the note was written in, and the lines of a note anchored to the work tree only in the text of its file on disk, in both cases by their number and text or by their text and the lines before them and never by their text alone; SHALL call a note of a diff outdated when its lines are not in such a diff whose patch for that file is loaded, and a note on the file outdated only when its text is not in the file or the file is gone, never because the lines are not in a diff; and SHALL say which scope a note of a diff was written in when another scope is shown, and never name a scope for a note on the file.
@@ -160,7 +163,7 @@ Wooloo SHALL build the message from the chosen notes in order, each with its pla
 - **THEN** the place is the original one and the message says nothing about whether the lines remain.
 
 ### Requirement: Notes are marked in the diff
-A note of the scope shown SHALL be marked by a bar in the margin of its last line, in the accent colour; an outdated note whose file is still in the diff SHALL be marked on the line of its side nearest where it was, in the warning colour. A note anchored to the work tree SHALL be marked the same way only in Unstaged, All and Branch, whose new side is the work tree, on the hunk line of the new side that has its number, and SHALL NOT be marked in Staged or when outdated. The tray SHALL list a note on a file in every scope, as in the file. The review's notes button SHALL always be in the header, with the count.
+A note of the scope shown SHALL be marked by a bar in the margin of its last line, in the accent colour; an outdated note whose file is still in the diff SHALL be marked on the line of its side nearest where it was, in the warning colour. A note anchored to the work tree SHALL be marked the same way only in Unstaged, All and Branch, whose new side is the work tree, on the hunk line of the new side that has the number where its last line is located now, and SHALL NOT be marked in Staged or when outdated. The tray SHALL list a note on a file in every scope, as in the file. The review's notes button SHALL always be in the header, with the count.
 #### Scenario: Two notes on a line
 - **WHEN** two notes are located on the same line
 - **THEN** that line has one bar and counts two notes.
@@ -171,7 +174,7 @@ A note of the scope shown SHALL be marked by a bar in the margin of its last lin
 - **WHEN** the review has no notes
 - **THEN** the header shows the notes button with 0, and Show Notes opens the empty tray.
 #### Scenario: A note on a file, in a scope of the work tree
-- **WHEN** a note on line 42 of a file is located and the Unstaged, All or Branch view has a hunk with a line whose new number is 42 in that file
+- **WHEN** a note on a file is located at line 42 and the Unstaged, All or Branch view has a hunk with a line whose new number is 42 in that file
 - **THEN** that line has the bar.
 #### Scenario: A note on a file, in Staged
 - **WHEN** the Staged view is shown

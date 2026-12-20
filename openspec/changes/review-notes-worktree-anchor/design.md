@@ -8,7 +8,7 @@ The editor epic (#441, D4) needs a note on lines of a file, written where there 
 
 ### 1. One optional key, not a new scope and not an enum with a payload
 
-`ReviewNote` keeps `scope` and gains `anchoring: Anchoring`, `enum Anchoring: String { case diff, workTree }`, default `.diff`. The coding is written by hand: `encode` writes the key only for `.workTree`; `decode` reads it with `decodeIfPresent` and an absent key is `.diff`. A diff note therefore encodes byte for byte as before, and a note of version 1 decodes unchanged. An unknown value of the key fails the decode, as any malformed note does; only a newer wooloo would write one, and it would write a newer file version too.
+`ReviewNote` keeps `scope` and gains `anchoring: Anchoring`, `enum Anchoring: String { case diff, workTree }`, default `.diff`. The coding is written by hand: `encode` writes the key only for `.workTree`; `decode` reads it with `decodeIfPresent` and an absent key is `.diff`. A diff note therefore has no `anchoring` key and decodes to the same value as before, and a note of version 1 decodes unchanged. An unknown value of the key fails the decode, as any malformed note does; only a newer wooloo would write one, and it would write a newer file version too.
 
 A work-tree note stores:
 
@@ -77,7 +77,7 @@ The same `sendNotes`, `ReviewNoteDelivery`, target and rules. `resolveForSend` r
 
 ### 8. The API for the editor
 
-`ReviewNoteWorkTree.make(path:firstLine:lastLine:in:text:id:created:)` builds a note from a file's text and a 1-based line range, with the two lines before each end and the quotation; it returns nil for a range outside the text, or for a line over 4 KiB (the anchors keep whole lines and a minified file would fill the notes file). The editor adds it with `ReviewNoteInbox.add`, which already refuses a full inbox and a text over 8 KiB. The caller decides when a note may be written (the buffer is clean); this layer only reads the file on disk.
+`ReviewNoteWorkTree.make(path:firstLine:lastLine:in:text:id:created:)` builds a note from a file's text and a 1-based line range, with the two lines before each end and the quotation; it returns nil for a range outside the text, or when the first or last noted line is over 4 KiB (the anchors keep those lines whole and a minified file would fill the notes file). A line before an end that is over 4 KiB is not refused: the `before` lines are cut there (fewer than two are stored), so step 2 of 4 does not apply to that end, as at the start of a file. The editor adds it with `ReviewNoteInbox.add`, which already refuses a full inbox and a text over 8 KiB. The caller decides when a note may be written (the buffer is clean); this layer only reads the file on disk.
 
 ## Risks and limits
 
@@ -85,5 +85,5 @@ The same `sendNotes`, `ReviewNoteDelivery`, target and rules. `resolveForSend` r
 - **The wording of "In the file".** The issue writes it in Spanish; every string in the tray is English, so it is "In the file".
 - **Line endings and splitting.** Lines are split at `"\n"`, as the editor's change model does, so a `"\r"` or U+2028 is part of a line. A CRLF file keeps `\r` at the end of each anchor text, consistently between writing and finding.
 - **SHA-256 repositories.** The hash is the repository's; the cache only compares hashes for equality, so it works with either.
-- **A mark is by line number.** A work-tree note on a line that is outside every hunk of the diff shown has no mark there.
+- **A mark is by line number.** It goes on the new-side line whose number is the note's **located** last line (where the file has it now, not the stored number). A work-tree note on a line that is outside every hunk of the diff shown has no mark there.
 - **Many noted files.** The refresh hashes the unchanged noted files each time (one `hash-object` over a few paths) and reads those whose hash changed, bounded by the inbox's 200 notes and `maximumFileBytes` each.
