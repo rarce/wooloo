@@ -1183,33 +1183,35 @@ private struct DestinationContentView: View {
 
     private func editorView(at index: Int, focused: Bool) -> some View {
         let id = documentStore.documents[index].id
-        return WorkspaceDocumentView(document: $documentStore.documents[index], onSave: {
-            saveDocument(id)
-        }, onReload: {
-            documentStore.revert(id)
-        }, onKeepEdits: {
-            documentStore.keepEdits(id)
-        }, onCompareDisk: {
-            documentStore.compareWithDisk(id)
-        }, onOpenFile: { [sourceID = documentStore.documents[index].backupID] path in
+        let document = documentStore.documents[index]
+        var actions = EditorHostActions()
+        actions.onSave = { saveDocument(id) }
+        actions.onReload = { documentStore.revert(id) }
+        actions.onKeepEdits = { documentStore.keepEdits(id) }
+        actions.onCompareDisk = { documentStore.compareWithDisk(id) }
+        actions.onOpenFile = { [sourceID = document.backupID] path in
             commands.openRelatedDocument(.file, path: path, sourceID: sourceID)
-        }, onScroll: { position, anchor in
+        }
+        actions.onScroll = { position, anchor in
             documentStore.recordScroll(id, position: position, anchor: anchor)
-        }, onReplaceText: { revision, range, text in
+        }
+        actions.onReplaceText = { revision, range, text in
             documentStore.replaceText(id, in: range, with: text, ifRevision: revision)
-        }, previewScroll: documentStore.documents[index].supportsPreview
-            ? documentStore.previewScroll(for: documentStore.documents[index].backupID) : nil,
-        commandTarget: window.editor, symbolTarget: window.symbols, isFocused: focused,
-        onReviewChange: documentStore.documents[index].kind == .file && documentStore.documents[index].location.isLocal
-            ? { [document = documentStore.documents[index]] line in
+        }
+        actions.onReviewChange = document.kind == .file && document.location.isLocal
+            ? { [document] line in
                 commands.openReview(root: document.location.root, revealing: (document.path, line))
-            } : nil,
-        onOpenInReview: documentStore.documents[index].kind == .change
-            ? { [document = documentStore.documents[index]] line in
+            } : nil
+        actions.onOpenInReview = document.kind == .change
+            ? { [document] line in
                 commands.openReview(root: document.location.root,
                                     entering: ReviewEntry.Target(path: document.path, stagedOnly: document.diffScope == .staged),
                                     line: line ?? 0)
-            } : nil)
+            } : nil
+        return WorkspaceDocumentView(
+            document: $documentStore.documents[index], actions: actions,
+            previewScroll: document.supportsPreview ? documentStore.previewScroll(for: document.backupID) : nil,
+            commandTarget: window.editor, symbolTarget: window.symbols, isFocused: focused)
         .id(id)
     }
 

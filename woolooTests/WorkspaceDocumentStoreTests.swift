@@ -743,7 +743,7 @@ final class WorkspaceDocumentStoreTests: XCTestCase {
     func testAShownEditorTakesTheTextFromDiskOnlyWhenClean() async throws {
         struct Shown: View {
             @ObservedObject var store: WorkspaceDocumentStore
-            var body: some View { WorkspaceDocumentView(document: $store.documents[0], onSave: {}) }
+            var body: some View { WorkspaceDocumentView(document: $store.documents[0]) }
         }
         let opened = await open("a.txt")
         XCTAssertNotNil(opened)

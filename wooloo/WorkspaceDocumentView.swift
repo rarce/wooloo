@@ -242,22 +242,7 @@ struct WorkspaceDocumentView: View {
     @Environment(\.woolooTypography) private var typography
     @Environment(\.woolooTheme) private var theme
     @Binding var document: WorkspaceDocument
-    let onSave: () -> Void
-    var onReload: () -> Void = {}
-    /// The file changed on disk under unsaved edits: keep them, so the next save overwrites it.
-    var onKeepEdits: () -> Void = {}
-    var onCompareDisk: () -> Void = {}
-    var onOpenFile: (String) -> Void = { _ in }
-    var onOpenInDefaultApp: (String) -> Void = { NSWorkspace.shared.open(URL(fileURLWithPath: $0)) }
-    var defaultAppName: (String) -> String? = WorkspaceDocumentView.defaultApplicationName(for:)
-    /// Records where the editor is scrolled. The document store looks the document up by id:
-    /// `document`, a binding to its index, can outlive that index when a tab before it closes.
-    var onScroll: (CGPoint, EditorScrollAnchor?) -> Void = { _, _ in }
-    /// Replaces a range of the document's text while its `textRevision` is still the one given,
-    /// by id like `onScroll`, and returns the new revision; nil when the text changed since. Undo
-    /// of a cell edit made in a notebook preview goes through it, so it never overwrites other
-    /// changes.
-    var onReplaceText: (Int, NSRange, String) -> Int? = { _, _, _ in nil }
+    var actions = EditorHostActions()
     /// Where the document's Markdown or notebook preview is scrolled, kept by the document store.
     var previewScroll: PreviewScrollMemory?
     /// Receives the command palette's editor commands while this document is shown.
@@ -267,10 +252,6 @@ struct WorkspaceDocumentView: View {
     /// Whether this document's panel has focus. With split panels several documents show at
     /// once; only the focused one takes the editor commands and ⌘S, ⌘F and ⌘G.
     var isFocused = true
-    /// Opens the review of this file's worktree at a line, when a review can open here.
-    var onReviewChange: ((Int) -> Void)?
-    /// A change tab's link to Review Changes, at the selected change's new line (#417 N2); nil where no review opens.
-    var onOpenInReview: ((Int?) -> Void)? = nil
     @State private var commandToken = UUID()
     private var cursorPositions: [CursorPosition] {
         get { document.cursorPositions }
@@ -460,7 +441,7 @@ struct WorkspaceDocumentView: View {
         }
         switch command {
         case .save:
-            if document.canSave && !document.isSaving { onSave() }
+            if document.canSave && !document.isSaving { actions.onSave() }
         case .find: openFind(replace: false)
         case .findAndReplace: openFind(replace: true)
         case .findNext: find.isVisible ? find.move(1) : openFind(replace: false)
@@ -515,11 +496,11 @@ struct WorkspaceDocumentView: View {
 
     private func openInDefaultApp() {
         guard let validatedPath = Self.validatedLocalFilePath(for: document) else { return }
-        onOpenInDefaultApp(validatedPath)
+        actions.onOpenInDefaultApp(validatedPath)
     }
 
     private var binaryFileView: some View {
-        let defaultApp = Self.validatedLocalFilePath(for: document).flatMap(defaultAppName)
+        let defaultApp = Self.validatedLocalFilePath(for: document).flatMap(actions.defaultAppName)
         return VStack(spacing: 12) {
             Image(systemName: document.icon)
                 .font(.system(size: typography.metric(28), weight: .light))
@@ -570,15 +551,15 @@ struct WorkspaceDocumentView: View {
     }
 
     private var loadFailureView: some View {
-        let defaultApp = Self.validatedLocalFilePath(for: document).flatMap(defaultAppName)
+        let defaultApp = Self.validatedLocalFilePath(for: document).flatMap(actions.defaultAppName)
         // Another application is the way out of a file too large; anything else is worth retrying.
         let opensFiles = document.kind == .file && document.location.isLocal
         let opensElsewhere = opensFiles && document.oversizedFile != nil && defaultApp != nil
-        let actions = Group {
+        let buttons = Group {
             if opensFiles {
                 localFileButtons(defaultApp: defaultApp, prominent: opensElsewhere, identifier: "failed")
             }
-            let retry = Button("Try Again", systemImage: "arrow.clockwise", action: onReload)
+            let retry = Button("Try Again", systemImage: "arrow.clockwise", action: actions.onReload)
                 .accessibilityIdentifier("failed-try-again")
             if opensElsewhere { retry.buttonStyle(.bordered) } else { retry.buttonStyle(.borderedProminent) }
         }
@@ -599,8 +580,8 @@ struct WorkspaceDocumentView: View {
                     .textSelection(.enabled)
             }
             ViewThatFits(in: .horizontal) {
-                HStack(spacing: 8) { actions }.fixedSize()
-                VStack(spacing: 8) { actions }
+                HStack(spacing: 8) { buttons }.fixedSize()
+                VStack(spacing: 8) { buttons }
             }
             .padding(.top, 4)
         }
@@ -651,7 +632,7 @@ struct WorkspaceDocumentView: View {
                     Label("Tools", systemImage: "slider.horizontal.3")
                 }
                 .fixedSize()
-                documentMenu
+                EditorDocumentMenu(context: chrome)
             }
         }
         .font(.system(size: typography.secondary))
@@ -689,7 +670,7 @@ struct WorkspaceDocumentView: View {
                     .accessibilityLabel("Find in Document")
                     .help("Find in document (⌘F)")
             }
-            documentMenu
+            EditorDocumentMenu(context: chrome)
         }
     }
 
@@ -747,51 +728,16 @@ struct WorkspaceDocumentView: View {
             DiffNarrowHint(preferred: diffMode, effective: diffEffectiveMode)
         }
         if document.isReadOnly {
-            Button("Reload", action: onReload)
+            Button("Reload", action: actions.onReload)
                 .disabled(document.isLoading)
                 .help("Reload the preview from its local or SSH Space")
         }
     }
 
     private var saveButton: some View {
-        Button(document.isUntitled ? "Save As…" : "Save") { onSave() }
+        Button(document.isUntitled ? "Save As…" : "Save") { actions.onSave() }
             .keyboardShortcut(isFocused ? KeyboardShortcut("s", modifiers: .command) : nil)
             .disabled(document.isLoading || document.isSaving || !document.canSave)
-    }
-
-    private var documentMenu: some View {
-        Menu {
-            Text("\(document.location.machineLabel) · \(document.location.workspaceLabel)")
-            if !document.isUntitled {
-                Text(document.location.absolutePath(document.path))
-                Button("Copy Path") {
-                    NSPasteboard.general.clearContents()
-                    NSPasteboard.general.setString(document.location.absolutePath(document.path), forType: .string)
-                }
-                if document.location.isLocal {
-                    Button("Reveal in Finder") { AppActions.reveal(document.location.absolutePath(document.path)) }
-                    if let defaultApp = Self.validatedLocalFilePath(for: document).flatMap(defaultAppName) {
-                        Button("Open in \(defaultApp)") { openInDefaultApp() }
-                    }
-                }
-            }
-            if let commit = document.commit { Text("Commit \(commit)") }
-            if showsSource { Toggle("Inline Git Blame", isOn: $showsInlineGitBlame) }
-            if document.isEditable && !structure.symbols.isEmpty {
-                Divider()
-                ForEach(structure.symbols) { symbol in
-                    Button(symbol.name) { navigateToSymbol(symbol) }
-                }
-            }
-        } label: {
-            Image(systemName: "ellipsis")
-        }
-        .menuStyle(.borderlessButton)
-        .menuIndicator(.hidden)
-        .fixedSize()
-        .accessibilityLabel("Document Actions")
-        .help(document.isUntitled ? "\(document.title) · not saved yet"
-              : "\(document.location.machineLabel) · \(document.location.workspaceLabel) · \(document.location.absolutePath(document.path))")
     }
 
     private var showsOutlineButton: Bool { document.isEditable && !document.isLoading }
@@ -930,22 +876,21 @@ struct WorkspaceDocumentView: View {
         document.focusRequest = UUID()
     }
 
+    /// What the status bar and the "…" menu (`EditorStatusBar`, `EditorDocumentMenu`) read and call.
+    private var chrome: EditorChromeContext {
+        EditorChromeContext(
+            document: $document, cursorPositions: cursorPositions, showsSource: showsSource,
+            showsTextControls: showsTextControls, documentStatus: documentStatus, detectedSyntax: detectedSyntax,
+            highlightsSyntax: highlightsSyntax, structure: structure, lineChanges: lineChangeCoordinator,
+            wrapsLines: $wrapsLines,
+            indentUsesTabs: $indentUsesTabs, storedIndentWidth: $storedIndentWidth, indentWidth: indentWidth,
+            showsInlineGitBlame: $showsInlineGitBlame, syntaxAssociationsJSON: $syntaxAssociationsJSON,
+            openGoToLine: { openGoToLine() }, navigateToSymbol: { navigateToSymbol($0) },
+            openInDefaultApp: { openInDefaultApp() }, defaultAppName: actions.defaultAppName)
+    }
+
     private var statusBar: some View {
-        HStack(spacing: 8) {
-            Text(documentStatus).lineLimit(1).help(documentStatus)
-            if document.isSaving { ProgressView().controlSize(.mini) }
-            Spacer(minLength: 4)
-            ViewThatFits(in: .horizontal) {
-                statusContents(compact: false)
-                statusContents(compact: true)
-                ScrollView(.horizontal, showsIndicators: false) { statusContents(compact: true) }
-            }
-        }
-        .font(.system(size: typography.secondary))
-        .foregroundStyle(.secondary)
-        .buttonStyle(.plain)
-        .padding(.horizontal, 11)
-        .frame(height: 25)
+        EditorStatusBar(context: chrome)
         .popover(isPresented: $showsGoToLine) {
             VStack(alignment: .leading, spacing: 10) {
                 Text("Go to Line").font(.headline)
@@ -977,82 +922,6 @@ struct WorkspaceDocumentView: View {
         return document.saveStatus
     }
 
-    private func statusContents(compact: Bool) -> some View {
-        HStack(spacing: 12) {
-            if showsSource {
-                let position = document.metadata.position(at: cursorPositions.first?.range.location ?? 0)
-                let selected = EditorDocumentMetadata.selectedCharacters(in: document.text, ranges: cursorPositions.map(\.range))
-                Button(action: openGoToLine) {
-                    Text(compact ? "\(position.line):\(position.column)" : "Ln \(position.line), Col \(position.column)")
-                }
-                .help("Go to Line (⌘L)")
-                .accessibilityIdentifier("editor-cursor-position")
-                if !compact, selected > 0 { Text("\(selected) selected") }
-                if !compact, cursorPositions.count > 1 { Text("\(cursorPositions.count) cursors") }
-            }
-            if !compact, showsTextControls {
-                // Facts about the file, not controls: one label, a step smaller than the controls.
-                Text("UTF-8 · \(document.metadata.lineEndings)")
-                    .font(.system(size: typography.caption))
-                    .help("Files are read and saved as UTF-8. Detected line endings; content is preserved")
-            }
-            if !compact, !document.isReadOnly, !document.failedToOpen { syntaxPicker }
-            if compact, showsTextControls {
-                Menu {
-                    Text("UTF-8 · \(document.metadata.lineEndings)")
-                    if showsSource {
-                        Text("\(EditorDocumentMetadata.selectedCharacters(in: document.text, ranges: cursorPositions.map(\.range))) selected · \(cursorPositions.count) cursors")
-                        Toggle("Wrap Lines", isOn: $wrapsLines)
-                        indentationControls
-                    }
-                } label: { Image(systemName: "ellipsis.circle") }
-                .menuStyle(.borderlessButton).fixedSize()
-                .help("Encoding, line endings and editing options")
-                .accessibilityLabel("Editor Options")
-            } else if showsSource {
-                indentationMenu
-                Button { wrapsLines.toggle() } label: {
-                    Image(systemName: "arrow.turn.down.left")
-                        .foregroundStyle(wrapsLines ? theme.accent : .secondary)
-                }
-                .help(wrapsLines ? "Wrap Lines: On" : "Wrap Lines: Off")
-                .accessibilityLabel("Wrap Lines")
-                .accessibilityValue(wrapsLines ? "On" : "Off")
-            }
-            if compact, !document.isReadOnly, !document.failedToOpen { syntaxPicker }
-        }
-        .fixedSize(horizontal: true, vertical: false)
-    }
-
-    private var syntaxPicker: some View {
-        EditorSyntaxPicker(detected: detectedSyntax, path: document.path, highlights: highlightsSyntax,
-                           selection: Binding(get: { document.syntaxOverride }, set: {
-                               document.syntaxOverride = $0
-                               document.isPreview = false
-                           }), associationsJSON: $syntaxAssociationsJSON)
-    }
-
-    private var indentationMenu: some View {
-        // Plain like the syntax picker beside it: a setting, not a state, so no accent.
-        Menu { indentationControls } label: {
-            HStack(spacing: 4) {
-                Text("\(indentUsesTabs ? "Tabs" : "Spaces"): \(indentWidth)")
-                Image(systemName: "chevron.down").font(.system(size: typography.tiny, weight: .semibold))
-            }
-        }
-        .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize()
-        .help("Indentation for all editors; existing text is preserved")
-    }
-
-    private var indentationControls: some View {
-        Group {
-            Toggle("Indent Using Tabs", isOn: $indentUsesTabs)
-            Picker("Indent Width", selection: $storedIndentWidth) {
-                ForEach(1...8, id: \.self) { Text(String($0)).tag($0) }
-            }
-        }
-    }
-
     /// The Go to Line popover, with the cursor's line there to type over.
     private func openGoToLine() {
         goToLineInput = String(document.metadata.position(at: cursorPositions.first?.range.location ?? 0).line)
@@ -1071,7 +940,7 @@ struct WorkspaceDocumentView: View {
     private var editor: some View {
         HStack(spacing: 0) {
             sourceEditor
-            EditorGitOverview(coordinator: lineChangeCoordinator, onReview: onReviewChange)
+            EditorGitOverview(coordinator: lineChangeCoordinator, onReview: actions.onReviewChange)
                 .frame(width: 10)
         }
     }
@@ -1098,7 +967,7 @@ struct WorkspaceDocumentView: View {
         )
         .onAppear {
             sessionCoordinator.restore(document.reveal == nil ? document.scrollPosition : nil,
-                                       anchor: document.scrollAnchor, onScroll: onScroll)
+                                       anchor: document.scrollAnchor, onScroll: actions.onScroll)
         }
         .onAppear { applyReveal() }
         .onChange(of: document.reveal) { _, _ in applyReveal() }
@@ -1124,14 +993,14 @@ struct WorkspaceDocumentView: View {
     }
 
     private var preview: some View {
-        previewActions.openFile = onOpenFile
+        previewActions.openFile = actions.onOpenFile
         previewActions.toggleTask = toggleTask
         previewActions.revealLine = revealSource
-        let actions = previewActions
+        let preview = previewActions
         return MarkdownPreviewView(text: document.text, path: document.path, location: document.location,
-                                   onOpenFile: { actions.openFile($0) }, highlight: previewHighlight,
-                                   focus: previewFocus, onToggleTask: { actions.toggleTask($0, $1) },
-                                   onRevealLine: { actions.revealLine($0) },
+                                   onOpenFile: { preview.openFile($0) }, highlight: previewHighlight,
+                                   focus: previewFocus, onToggleTask: { preview.toggleTask($0, $1) },
+                                   onRevealLine: { preview.revealLine($0) },
                                    scroll: previewScroll)
             .equatable()
             .focusable()
@@ -1143,7 +1012,7 @@ struct WorkspaceDocumentView: View {
     private var documentPreview: some View {
         if NotebookDocument.supports(document.path) {
             NotebookPreviewView(text: document.text, path: document.path, location: document.location,
-                                onOpenFile: onOpenFile, style: previewStyle,
+                                onOpenFile: actions.onOpenFile, style: previewStyle,
                                 scroll: previewScroll,
                                 matches: find.isVisible && findTarget == .preview ? find.previewMatches : [],
                                 currentMatch: find.current, revealRequest: find.revealRequest,
@@ -1182,7 +1051,7 @@ struct WorkspaceDocumentView: View {
         WorkspaceDiffView(text: document.patch, source: document.diffSource, mode: diffMode,
                           placeholder: document.diffPlaceholder,
                           onEffectiveMode: { diffEffectiveMode = $0 },
-                          onOpenInReview: document.kind == .change && document.commit == nil ? onOpenInReview : nil,
+                          onOpenInReview: document.kind == .change && document.commit == nil ? actions.onOpenInReview : nil,
                           syntaxOverride: document.syntaxOverride, associations: syntaxAssociations,
                           onDetectedSyntax: {
                               diffDetectedSyntax = $0
@@ -1219,7 +1088,7 @@ struct WorkspaceDocumentView: View {
             NotebookUndo.register(undoManager, revision: document.textRevision,
                                   range: NSRange(location: replacement.range.location, length: (replacement.text as NSString).length),
                                   current: replacement.text, previous: (base as NSString).substring(with: replacement.range),
-                                  name: edit.actionName, replace: onReplaceText)
+                                  name: edit.actionName, replace: actions.onReplaceText)
         }
         return true
     }
@@ -1259,18 +1128,18 @@ struct WorkspaceDocumentView: View {
     private func diskBanner(_ notice: String) -> some View {
         DocumentBanner(message: notice) {
             if case .changed = document.diskState {
-                Button("Compare", action: onCompareDisk)
+                Button("Compare", action: actions.onCompareDisk)
                     .buttonStyle(.borderedProminent)
                     .help("Compare a snapshot of your buffer with the file on disk")
                 Button("Discard Mine and Reload", role: .destructive) { confirmsDiscard = true }
                     .help("Read the file again, discarding your unsaved edits")
-                Button("Keep Mine", action: onKeepEdits)
+                Button("Keep Mine", action: actions.onKeepEdits)
                     .help("Keep your edits; saving overwrites the file on disk")
             }
         }
         .confirmationDialog("Discard your edits to \(document.title)?", isPresented: $confirmsDiscard,
                             titleVisibility: .visible) {
-            Button("Discard Mine and Reload", role: .destructive, action: onReload)
+            Button("Discard Mine and Reload", role: .destructive, action: actions.onReload)
             Button("Cancel", role: .cancel) {}
         } message: {
             Text("The file is read again from disk, replacing your unsaved edits.")
@@ -1282,8 +1151,8 @@ struct WorkspaceDocumentView: View {
             if let action = document.errorAction {
                 Button(action.title) {
                     switch action {
-                    case .saveAgain: onSave()
-                    case .tryAgain: onReload()
+                    case .saveAgain: actions.onSave()
+                    case .tryAgain: actions.onReload()
                     }
                 }
             }
