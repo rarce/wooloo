@@ -1192,7 +1192,7 @@ struct WorkspaceDocumentView: View {
         // A deletion at the end of the text lands on the last line.
         let target = stop.landing(lineCount: lineCount) + 1
         guard let range = document.metadata.contentRange(ofLine: target, in: document.text as NSString) else { return }
-        actions.onJump()
+        actions.onWalk(target)
         document.reveal = WorkspaceDocumentReveal(line: target, range: nil,
                                                   absoluteRange: NSRange(location: range.location, length: 0))
         document.focusRequest = UUID()

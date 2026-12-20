@@ -50,6 +50,32 @@ final class TerminalShortcutRoutingTests: XCTestCase {
         XCTAssertEqual(fired, ["zoom"], "the person's own binding wins in the terminal")
     }
 
+    /// ⌃− is Go Back in Editor (#453), enabled when another pane's editor has history; with the terminal focused the
+    /// key is still the terminal's (C-_, readline's undo), and nothing in the menu takes it first.
+    func testAControlKeyIsTheFocusedTerminalsNotAMenuItems() {
+        var fired: [String] = []
+        let view = terminal("ctrl+minus", fired: { fired.append($0) })
+        let window = window(with: [view])
+        XCTAssertTrue(window.makeFirstResponder(view))
+        XCTAssertTrue(view.performKeyEquivalent(with: key("-", .control, window: window)), "taken here, before any menu item")
+        XCTAssertEqual(fired, ["zoom"], "a Herdr direct binding on it runs in the terminal")
+        let plain = terminal("cmd+shift+x", fired: { fired.append($0) })
+        let other = self.window(with: [plain])
+        XCTAssertTrue(other.makeFirstResponder(plain))
+        XCTAssertTrue(plain.performKeyEquivalent(with: key("a", .control, window: other)), "C-a goes to the terminal")
+        XCTAssertEqual(fired, ["zoom"])
+    }
+
+    func testAControlKeyOfATerminalWithoutTheKeyboardIsNotTaken() {
+        var fired: [String] = []
+        let terminalView = terminal("ctrl+minus", fired: { fired.append($0) })
+        let editor = NSView()
+        let window = window(with: [terminalView, editor])
+        XCTAssertTrue(window.makeFirstResponder(editor))
+        XCTAssertFalse(terminalView.performKeyEquivalent(with: key("-", .control, window: window)))
+        XCTAssertEqual(fired, [], "the editor's Go Back is the menu's, not the unfocused terminal's binding")
+    }
+
     func testCopyAndSelectAllStillReachSuper() {
         var fired: [String] = []
         let view = terminal("cmd+shift+x", fired: { fired.append($0) })

@@ -12,7 +12,7 @@ final class EditorJumpHistoryStoreTests: XCTestCase {
 
     override func setUp() async throws {
         sandbox = try WorkspaceGitSandbox()
-        repo = try sandbox.repository("repo", files: ["a.txt": lines, "b.txt": lines, "c.txt": lines])
+        repo = try sandbox.repository("repo", files: ["a.txt": lines, "b.txt": lines, "c.txt": lines, "n.md": "# Notes\n"])
         store = WorkspaceDocumentStore()
     }
 
@@ -102,6 +102,86 @@ final class EditorJumpHistoryStoreTests: XCTestCase {
         XCTAssertTrue(store.goBackInHistory())
         XCTAssertEqual(store.activeID, id("a.txt"))
         XCTAssertEqual(store.document(id("a.txt"))?.reveal?.line, 12)
+    }
+
+    /// Review → a file at a line → ⌃− → Review again. Forward from Review is not offered: the editor has no keyboard there.
+    func testAReviewTabIsAPlaceWithNoLine() async throws {
+        await open("a.txt")
+        store.open(.review, path: ".", at: repo, focus: true)
+        await settle()
+        let review = try XCTUnwrap(store.documents.first { $0.kind == .review }).id
+        XCTAssertEqual(store.activeID, review)
+        XCTAssertNil(store.currentPlace()?.line)
+        await open("b.txt", reveal: 6, focus: true)
+        place("b.txt", line: 6)
+        XCTAssertTrue(store.goBackInHistory())
+        XCTAssertEqual(store.activeID, review, "the Review tab is shown")
+        XCTAssertNil(store.document(review)?.reveal, "a tab with no line is only activated")
+        XCTAssertTrue(store.goForwardInHistory(), "the store can go forward; the view offers it only with the editor focused")
+        XCTAssertEqual(store.activeID, id("b.txt"))
+    }
+
+    /// Three steps of Next Change are one entry, from where the walk began.
+    func testAWalkOfChangesIsOneEntry() async throws {
+        await open("a.txt")
+        place("a.txt", line: 5)
+        store.recordWalk(landingOn: 10)
+        place("a.txt", line: 10)
+        store.recordWalk(landingOn: 20)
+        place("a.txt", line: 20)
+        store.recordWalk(landingOn: 30)
+        place("a.txt", line: 30)
+        XCTAssertTrue(store.goBackInHistory())
+        XCTAssertEqual(store.document(id("a.txt"))?.reveal?.line, 5, "the origin of the walk")
+        place("a.txt", line: 5)
+        XCTAssertFalse(store.canGoBackInHistory, "one entry, not three")
+        // The cursor moved away from where the walk landed: the next step is a new walk.
+        place("a.txt", line: 40)
+        store.recordWalk(landingOn: 45)
+        place("a.txt", line: 45)
+        XCTAssertTrue(store.goBackInHistory())
+        XCTAssertEqual(store.document(id("a.txt"))?.reveal?.line, 40)
+    }
+
+    /// Back to a Markdown tab shown as a preview activates it as it is and leaves no reveal pending.
+    func testBackToAMarkdownPreviewKeepsItsMode() async throws {
+        await open("n.md")
+        XCTAssertEqual(store.document(id("n.md"))?.markdownMode, .preview)
+        await open("a.txt", reveal: 3, focus: true)
+        place("a.txt", line: 3)
+        XCTAssertTrue(store.goBackInHistory())
+        XCTAssertEqual(store.activeID, id("n.md"))
+        XCTAssertEqual(store.document(id("n.md"))?.markdownMode, .preview, "the mode is not changed")
+        XCTAssertNil(store.document(id("n.md"))?.reveal, "the cursor is placed only where the source is visible")
+    }
+
+    /// With a terminal shown, the place is the last tab of this Space, not of another one.
+    func testTheTerminalsOriginIsPerSpace() async throws {
+        store.showSpace("one")
+        await open("a.txt")
+        place("a.txt", line: 9)
+        store.showSpace("two")
+        XCTAssertNil(store.currentPlace(), "Space two has no tab of its own to come from")
+        store.activeID = nil
+        XCTAssertNil(store.currentPlace())
+        XCTAssertFalse(store.canGoBackInHistory)
+        store.showSpace("one")
+        store.activeID = nil
+        XCTAssertEqual(store.currentPlace()?.documentID, id("a.txt"))
+        XCTAssertEqual(store.currentPlace()?.line, 9)
+    }
+
+    /// A place goes by absolute range, like Go to Line, so a CRLF file's lines are the editor's.
+    func testBackRevealsByTheEditorsLineAndColumn() async throws {
+        await open("a.txt")
+        place("a.txt", line: 12)
+        let index = try XCTUnwrap(store.documents.firstIndex { $0.path == "a.txt" })
+        store.documents[index].cursorPositions = [CursorPosition(range: NSRange(location: store.documents[index].metadata.lineStarts[11] + 3, length: 0))]
+        await open("b.txt", reveal: 2, focus: true)
+        place("b.txt", line: 2)
+        XCTAssertTrue(store.goBackInHistory())
+        let reveal = try XCTUnwrap(store.document(id("a.txt"))?.reveal)
+        XCTAssertEqual(reveal.absoluteRange, NSRange(location: store.document(id("a.txt"))!.metadata.lineStarts[11] + 3, length: 0))
     }
 
     func testEachSpaceHasItsOwnHistory() async throws {

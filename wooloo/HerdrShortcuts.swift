@@ -308,7 +308,9 @@ struct HerdrMenuShortcuts {
 
     /// Items without ⌘, ⌃ or ⌥ are skipped, except function keys: wooloo binds other such keys
     /// only after the prefix. AppKit can also drop the Globe flag from an item, as with
-    /// Dictation, leaving a bare letter.
+    /// Dictation, leaving a bare letter. Items with ⌃ and no ⌘ are skipped too: the focused terminal takes a ⌃ key before
+    /// any menu item (`HerdrTerminalTextView.performKeyEquivalent`), and such an item (Go Back in Editor, ⌃−) applies only
+    /// with the editor focused, so a direct binding on the same keys does not collide with it (#453).
     @MainActor
     private mutating func add(_ menu: NSMenu) {
         for item in menu.items {
@@ -316,7 +318,8 @@ struct HerdrMenuShortcuts {
                 add(submenu)
             } else if !item.isHidden || item.allowsKeyEquivalentWhenHidden,
                       let chord = HerdrKeyChord(menuKey: item.keyEquivalent, mask: item.keyEquivalentModifierMask)?.canonical,
-                      chord.hasCommandModifier || chord.isFunctionKey, titles[chord] == nil {
+                      chord.hasCommandModifier || chord.isFunctionKey, !(chord.modifiers & 1 != 0 && chord.modifiers & 8 == 0),
+                      titles[chord] == nil {
                 titles[chord] = item.title
             }
         }

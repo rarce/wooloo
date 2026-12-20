@@ -25,7 +25,9 @@ final class WorkspaceDocumentStore: ObservableObject {
     @Published var activeID: String? {
         didSet {
             if oldValue != activeID { navigationRevision &+= 1 }
-            if let activeID, document(activeID)?.kind == .file { lastActiveFileID = activeID }
+            if let activeID, let document = document(activeID), Self.jumpKinds.contains(document.kind) {
+                lastActiveDocumentIDs[WorkspaceSessionPersistence.key(for: document.space)] = activeID
+            }
             if let activeID, let document = document(activeID), document.kind == .file, !document.isUntitled {
                 remember(document)
             }
@@ -40,8 +42,12 @@ final class WorkspaceDocumentStore: ObservableObject {
     }
     /// The jump history of each Space (#453), by `WorkspaceSessionPersistence.key`: not persisted, as a browser tab's isn't.
     private var jumpHistories: [String: EditorJumpHistory] = [:]
-    /// The file tab that was active last, which is where the editing was while a terminal is shown.
-    private var lastActiveFileID: String?
+    /// The tab that was active last in each Space, which is where the person was while a terminal is shown.
+    private var lastActiveDocumentIDs: [String: String] = [:]
+    /// The tabs that are places to come back to: files, and the review and change tabs that lead to them.
+    private static let jumpKinds: Set<WorkspaceDocumentKind> = [.file, .change, .commit, .review]
+    /// Where the last Next/Previous Change step landed: the next step from there is the same walk, not a new jump.
+    private var walkLanding: EditorJumpPlace?
     /// Runs when a jump was recorded or the history moved, so the window asks again which editor commands apply.
     var jumpsChanged: (() -> Void)?
     /// Files shown most recently first, for Go to File.
@@ -495,23 +501,37 @@ final class WorkspaceDocumentStore: ObservableObject {
 
     /// Whether a place's tab is open in this Space.
     private func isOpenInSpace(_ id: String) -> Bool {
-        document(id).map { $0.space == space && $0.kind == .file } ?? false
+        document(id).map { $0.space == space && Self.jumpKinds.contains($0.kind) } ?? false
     }
 
-    /// Where the person is: the active file tab's cursor, or, with a terminal shown, the last file tab that was active and
-    /// is still open, with the cursor it left.
+    /// Where the person is: the active tab, or, with a terminal shown, the last tab that was active and is still open, with
+    /// the cursor it left. A file has a line and a column; a review, change or commit tab has none.
     func currentPlace() -> EditorJumpPlace? {
-        let id = activeID.flatMap { document($0)?.kind == .file ? $0 : nil } ?? lastActiveFileID
+        let id = activeID.flatMap { document($0).map { Self.jumpKinds.contains($0.kind) } == true ? $0 : nil } ?? lastActiveDocumentIDs[jumpKey]
         guard let id, isOpenInSpace(id), let document = document(id) else { return nil }
+        guard document.kind == .file else { return EditorJumpPlace(documentID: id, line: nil, column: nil) }
         let position = document.metadata.position(at: document.cursorPositions.first?.range.location ?? 0)
         return EditorJumpPlace(documentID: id, line: position.line, column: position.column)
     }
 
     /// Notes the place the person is at, just before a big jump.
     func recordJump() {
+        walkLanding = nil
         guard let place = currentPlace() else { return }
         jumpHistories[jumpKey, default: EditorJumpHistory()].record(origin: place)
         jumpsChanged?()
+    }
+
+    /// One step of Next/Previous Change, which lands on `line`: the first step of a walk records where it started, and the
+    /// steps that follow from where the last one landed do not add entries of their own.
+    func recordWalk(landingOn line: Int) {
+        let landing = currentPlace().map { EditorJumpPlace(documentID: $0.documentID, line: line, column: 1) }
+        if let walkLanding, let current = currentPlace(), walkLanding.isSame(as: current) {
+            self.walkLanding = landing
+            return
+        }
+        recordJump()
+        walkLanding = landing
     }
 
     var canGoBackInHistory: Bool {
@@ -543,9 +563,22 @@ final class WorkspaceDocumentStore: ObservableObject {
     private func show(_ target: EditorJumpPlace, in history: EditorJumpHistory) -> Bool {
         guard let index = documents.firstIndex(where: { $0.id == target.documentID }) else { return false }
         jumpHistories[jumpKey] = history
-        documents[index].reveal = WorkspaceDocumentReveal(line: target.line,
-                                                          range: NSRange(location: max(target.column - 1, 0), length: 0))
-        documents[index].focusRequest = UUID()
+        walkLanding = nil
+        // A tab with no line is only shown. A Markdown file in its preview is shown as it is, its mode unchanged, and the
+        // cursor is placed only where the source is (a reveal left pending would move it later, out of the blue).
+        if let line = target.line, !(documents[index].supportsPreview && documents[index].markdownMode == .preview) {
+            // By absolute range, as Go to Line does: `WorkspaceDocumentReveal.line` counts LF lines only. A line the text no
+            // longer has goes to the last one, a column past its end to its end.
+            let metadata = documents[index].metadata
+            let text = documents[index].text as NSString
+            let lineNumber = min(max(line, 1), max(metadata.lineStarts.count, 1))
+            if let range = metadata.contentRange(ofLine: lineNumber, in: text) {
+                let location = range.location + min(max((target.column ?? 1) - 1, 0), range.length)
+                documents[index].reveal = WorkspaceDocumentReveal(line: lineNumber, range: nil,
+                                                                  absoluteRange: NSRange(location: location, length: 0))
+                documents[index].focusRequest = UUID()
+            }
+        }
         activeID = target.documentID
         jumpsChanged?()
         return true

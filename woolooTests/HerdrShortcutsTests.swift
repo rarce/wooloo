@@ -373,6 +373,24 @@ final class HerdrShortcutsTests: XCTestCase {
                        .refused("⌘F7 is “Run” in wooloo’s menu."))
     }
 
+    /// ⌃− is Go Back in Editor, which applies only with the editor focused; a direct `ctrl+minus` runs in the terminal
+    /// (which takes ⌃ keys before any menu item), so Settings reports nothing against it (#453).
+    @MainActor
+    func testAControlKeyMenuItemIsNotAConflictForADirectBinding() {
+        let bar = NSMenu()
+        let parent = NSMenuItem(title: "File", action: nil, keyEquivalent: "")
+        let submenu = NSMenu(title: "File")
+        submenu.addItem(withTitle: "Go Back in Editor", action: nil, keyEquivalent: "-").keyEquivalentModifierMask = .control
+        submenu.addItem(withTitle: "Go to Line…", action: nil, keyEquivalent: "l").keyEquivalentModifierMask = .command
+        parent.submenu = submenu
+        bar.addItem(parent)
+        let menu = HerdrMenuShortcuts(menu: bar)
+        XCTAssertNil(HerdrShortcutMap.problems(prefix: "ctrl+a", bindings: ["zoom": ["ctrl+minus"]], menu: menu)["zoom"])
+        XCTAssertEqual(record(key("-", .control), menu: menu), .recorded("ctrl+minus"), "recording it in Settings is accepted too")
+        XCTAssertEqual(HerdrShortcutMap.problems(prefix: "ctrl+a", bindings: ["zoom": ["cmd+l"]], menu: menu)["zoom"],
+                       "“cmd+l” would take the keys of “Go to Line…” in wooloo’s menu.", "a ⌘ item still collides")
+    }
+
     func testDisplayLabelsUseMacSymbols() {
         XCTAssertEqual(defaults.displayLabel(for: "split_horizontal"), "⌃⌘B -")
         XCTAssertEqual(defaults.displayLabel(for: "new_workspace"), "⌃⌘B ⇧N")

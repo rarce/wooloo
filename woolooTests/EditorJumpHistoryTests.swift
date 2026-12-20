@@ -3,8 +3,8 @@ import XCTest
 
 /// The jump history's stack: jumps, back, forward, a new branch, a closed tab (#453). Foundation only.
 final class EditorJumpHistoryTests: XCTestCase {
-    private func place(_ id: String, _ line: Int, _ column: Int = 1) -> EditorJumpPlace {
-        EditorJumpPlace(documentID: id, line: line, column: column)
+    private func place(_ id: String, _ line: Int?, _ column: Int? = 1) -> EditorJumpPlace {
+        EditorJumpPlace(documentID: id, line: line, column: line == nil ? nil : column)
     }
     private let open: (String) -> Bool = { _ in true }
 
@@ -61,6 +61,22 @@ final class EditorJumpHistoryTests: XCTestCase {
         XCTAssertFalse(history.entries.contains { $0.documentID == "gone" })
     }
 
+    /// Back, then the tab under the cursor closes: Forward still has the place that was ahead.
+    func testClosingTheTabOfTheCurrentEntryDoesNotLoseTheNextOne() {
+        var history = EditorJumpHistory()
+        history.record(origin: place("a", 1))
+        history.record(origin: place("b", 2))
+        history.record(origin: place("c", 3))
+        XCTAssertEqual(history.back(from: place("d", 4), isOpen: open), place("c", 3))
+        XCTAssertEqual(history.back(from: place("c", 3), isOpen: open), place("b", 2))
+        let withoutB: (String) -> Bool = { $0 != "b" }
+        // The person is "at" b, which closes; they are shown a:1 now.
+        XCTAssertEqual(history.forward(from: place("a", 1), isOpen: withoutB), place("c", 3), "c was ahead and is kept")
+        XCTAssertEqual(history.forward(from: place("c", 3), isOpen: withoutB), place("d", 4))
+        XCTAssertEqual(history.back(from: place("d", 4), isOpen: withoutB), place("c", 3))
+        XCTAssertEqual(history.back(from: place("c", 3), isOpen: withoutB), place("a", 1), "the place that was shown instead of b")
+    }
+
     func testNothingChangesWhenThereIsNowhereToGo() {
         var history = EditorJumpHistory()
         XCTAssertNil(history.back(from: place("a", 1), isOpen: open))
@@ -70,6 +86,19 @@ final class EditorJumpHistoryTests: XCTestCase {
         let before = history
         XCTAssertNil(history.back(from: place("a", 3), isOpen: open))
         XCTAssertEqual(history, before, "a refused back leaves the history as it was")
+    }
+
+    /// A review is a place with no line: file → ⌃− → Review.
+    func testATabWithNoLineIsAPlace() {
+        var history = EditorJumpHistory()
+        history.record(origin: place("review", nil))
+        XCTAssertEqual(history.back(from: place("a", 12), isOpen: open), place("review", nil))
+        XCTAssertNil(history.back(from: place("review", nil), isOpen: open))
+        XCTAssertEqual(history.forward(from: place("review", nil), isOpen: open), place("a", 12))
+        var again = EditorJumpHistory()
+        again.record(origin: place("review", nil))
+        again.record(origin: place("review", nil))
+        XCTAssertEqual(again.entries.count, 1, "the same tab with no line twice is one place")
     }
 
     func testItKeepsTheLastHundred() {

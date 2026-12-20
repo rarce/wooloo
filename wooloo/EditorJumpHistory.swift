@@ -1,13 +1,14 @@
 import Foundation
 
-/// A place the editor jumped from (#453): a tab, and a 1-based line and column in it.
+/// A place the editor jumped from (#453): a tab, and a 1-based line and column in it. A tab that is not a file (a review,
+/// a change, a commit) is a place too, with no line.
 struct EditorJumpPlace: Equatable, Sendable {
     var documentID: String
-    var line: Int
-    var column: Int
+    var line: Int?
+    var column: Int?
 
-    /// Two places are the same when they are on the same line of the same tab: a column that moved on the line is not
-    /// another place.
+    /// Two places are the same when they are on the same line of the same tab (or both in a tab with no line): a column
+    /// that moved on the line is not another place.
     func isSame(as other: EditorJumpPlace) -> Bool { documentID == other.documentID && line == other.line }
 }
 
@@ -38,9 +39,13 @@ struct EditorJumpHistory: Equatable, Sendable {
     /// is no longer open (`isOpen`) are forgotten.
     mutating func back(from current: EditorJumpPlace, isOpen: (String) -> Bool) -> EditorJumpPlace? {
         var copy = self
-        copy.forget(isOpen)
+        let leftGone = copy.forget(isOpen)
         var here: Int
-        if copy.cursor >= copy.entries.count {
+        if leftGone, copy.cursor < copy.entries.count {
+            // The place the person was "at" is a closed tab: the current place is inserted before the next entry, which keeps.
+            copy.entries.insert(current, at: copy.cursor)
+            here = copy.cursor
+        } else if copy.cursor >= copy.entries.count {
             // At the live position: the current place becomes the end of the list, unless it already is.
             if let last = copy.entries.last, last.isSame(as: current) {
                 copy.entries[copy.entries.count - 1] = current
@@ -63,9 +68,9 @@ struct EditorJumpHistory: Equatable, Sendable {
     /// The place after `current`, the counterpart of `back`.
     mutating func forward(from current: EditorJumpPlace, isOpen: (String) -> Bool) -> EditorJumpPlace? {
         var copy = self
-        copy.forget(isOpen)
+        let leftGone = copy.forget(isOpen)
         guard copy.cursor < copy.entries.count else { return nil }
-        copy.entries[copy.cursor] = current
+        if leftGone { copy.entries.insert(current, at: copy.cursor) } else { copy.entries[copy.cursor] = current }
         var target = copy.cursor + 1
         while target < copy.entries.count, copy.entries[target].isSame(as: current) { target += 1 }
         guard target < copy.entries.count else { return nil }
@@ -84,16 +89,20 @@ struct EditorJumpHistory: Equatable, Sendable {
         return copy.forward(from: current, isOpen: isOpen) != nil
     }
 
-    /// Drops the places of tabs that are not open, keeping the cursor on the same place (or the next one).
-    private mutating func forget(_ isOpen: (String) -> Bool) {
+    /// Drops the places of tabs that are not open, keeping the cursor on the same place (or the next one). True when the
+    /// place at the cursor was one of them: the person is no longer "at" an entry, and the one now at the cursor is ahead.
+    @discardableResult
+    private mutating func forget(_ isOpen: (String) -> Bool) -> Bool {
+        var cursorGone = false
         var kept: [EditorJumpPlace] = []
         var newCursor = 0
         for (index, place) in entries.enumerated() {
             if index == cursor { newCursor = kept.count }
-            if isOpen(place.documentID) { kept.append(place) }
+            if isOpen(place.documentID) { kept.append(place) } else if index == cursor { cursorGone = true }
         }
         if cursor >= entries.count { newCursor = kept.count }
         entries = kept
         cursor = newCursor
+        return cursorGone
     }
 }

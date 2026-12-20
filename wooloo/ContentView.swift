@@ -1196,6 +1196,7 @@ private struct DestinationContentView: View {
             commands.openRelatedDocument(.file, path: path, sourceID: sourceID)
         }
         actions.onJump = { documentStore.recordJump() }
+        actions.onWalk = { documentStore.recordWalk(landingOn: $0) }
         actions.onGoBack = { documentStore.goBackInHistory() }
         actions.onGoForward = { documentStore.goForwardInHistory() }
         actions.canGoBack = { documentStore.canGoBackInHistory }
