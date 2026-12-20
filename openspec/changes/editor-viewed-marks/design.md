@@ -49,6 +49,8 @@ Decided with the lead: the baseline is dropped by marking and is not kept, so un
 
 - The mark is of the content the editor read when it asked: a file that changes between the question and the mark leaves a stale mark, which Review's next read prunes.
 - A file renamed in Review's list but not in Git (a new untracked path and a deleted old one) is two entries, as there; only a staged rename has the old blob.
+- A tracked file that is only stat-dirty and has a clean filter or an eol conversion: the editor offers the item (its content and index differ from HEAD only through the conversion) and the listing drops it. Rare, and harmless: the mark is of a key the listing computes the same way.
+- The editor marks only files with uncommitted changes (work tree, index or untracked). A file committed on the branch is not listed by `status`, so it is marked from Review's Branch scope.
 - Another process writing the marks file (two wooloo builds sharing Application Support) is not re-read while a holder is alive: the shared object is the truth of its process, as the notes inboxes are. Only a failed load reads the file again.
 - Two machines: the root is the key's first part as it already is; the marks of an SSH worktree and a local one with the same path text are the same entry, as today.
 - `hashScript` takes paths relative to the root it runs in; whether that is right for a Space that is a subfolder of its worktree is #458, not changed here.

@@ -8,4 +8,9 @@ Review's "viewed" mark answers "have I read this file as it is now?". The editor
 - **⌥⌘V** is Review's "Mark Viewed and Go to Next File"; in the editor it only marks, and only the editor that has the keyboard serves it.
 - **Marking** drops the baseline of what changed on disk (`docs/editor-disk-changes.md`); unmarking does not bring it back.
 
-The rules are `EditorViewed.swift` (Foundation only) and `ReviewViewedMarks.swift`; the model is `EditorViewedModel`; the design is `openspec/changes/editor-viewed-marks`. Not fixed here: `hashScript` takes root-relative paths (#458).
+The rules are `EditorViewed.swift` (Foundation only) and `ReviewViewedMarks.swift`; the model is `EditorViewedModel`; the design is `openspec/changes/editor-viewed-marks`. Limits:
+- The editor only marks files with uncommitted changes. A file committed on the branch is marked from Review's Branch scope.
+- A stat-dirty tracked file with a clean filter or an eol conversion: the editor offers it and the listing drops it. Rare.
+- Another process writing the marks file (two wooloo builds sharing Application Support) is not re-read while a holder is alive.
+
+Not fixed here: `hashScript` takes root-relative paths (#458).
