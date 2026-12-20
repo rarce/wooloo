@@ -1189,6 +1189,8 @@ private struct DestinationContentView: View {
         actions.onReload = { documentStore.revert(id) }
         actions.onKeepEdits = { documentStore.keepEdits(id) }
         actions.onCompareDisk = { documentStore.compareWithDisk(id) }
+        actions.onViewChanges = { documentStore.compareUnseen(id) }
+        actions.onDismissChange = { documentStore.clearUnseen(id) }
         actions.onOpenFile = { [sourceID = document.backupID] path in
             commands.openRelatedDocument(.file, path: path, sourceID: sourceID)
         }
@@ -1469,7 +1471,8 @@ private struct DestinationContentView: View {
                 Section("Documents") {
                     ForEach(documents) { document in
                         Button { commands.selectTab(document.id) } label: {
-                            Label(tabMenuTitle(document.tabTitle(among: documents), id: document.id) + (document.isDirty ? " • Unsaved" : ""),
+                            Label(tabMenuTitle(document.tabTitle(among: documents), id: document.id) + (document.isDirty ? " • Unsaved" : "")
+                                  + (changedOnDisk(document) ? " • \(EditorDiskChangeNotice.tabLabel)" : ""),
                                   systemImage: tabIsFocused(document.id) ? "checkmark" : document.icon)
                         }
                     }
@@ -1631,6 +1634,11 @@ private struct DestinationContentView: View {
         }
     }
 
+    /// Whether a tab that is not the one shown has a file that changed on disk since the person last looked.
+    private func changedOnDisk(_ document: WorkspaceDocument) -> Bool {
+        document.unseen != nil && !tabIsVisible(document.id)
+    }
+
     private func documentTab(_ document: WorkspaceDocument, index: Int) -> some View {
         HStack(spacing: 0) {
             Button { commands.selectTab(document.id) } label: {
@@ -1641,6 +1649,10 @@ private struct DestinationContentView: View {
                         .italic(document.isPreview).strikethrough(document.isDeletedOnDisk)
                         .frame(maxWidth: textScale.base * 12)
                     if document.isDirty { Circle().fill(theme.warning).frame(width: 5, height: 5) }
+                    // A tab that is not shown and whose file changed on disk (#444): a ring, not the unsaved dot.
+                    if changedOnDisk(document) {
+                        Circle().strokeBorder(theme.accent, lineWidth: 1.5).frame(width: 6, height: 6)
+                    }
                 }
                 .font(.system(size: textScale.body))
                 .padding(.leading, 8)
@@ -1651,7 +1663,8 @@ private struct DestinationContentView: View {
             .accessibilityLabel("Document: \(document.tabTitle(among: documents))" +
                                 (document.isDirty ? ", unsaved changes" : "") +
                                 (document.isPreview ? ", preview" : "") +
-                                (document.isDeletedOnDisk ? ", deleted on disk" : ""))
+                                (document.isDeletedOnDisk ? ", deleted on disk" : "") +
+                                (changedOnDisk(document) ? ", \(EditorDiskChangeNotice.tabLabel.lowercased())" : ""))
             .accessibilityValue(tabAccessibilityState(document.id))
             .accessibilityAddTraits(tabIsFocused(document.id) ? .isSelected : [])
             .simultaneousGesture(TapGesture(count: 2).onEnded { keepDocumentOpen(document.id) })

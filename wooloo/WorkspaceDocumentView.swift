@@ -161,6 +161,8 @@ struct WorkspaceDocument: Identifiable {
     var untitledNumber: Int?
     /// Whether the file on disk still matches `version`; see `WorkspaceDocumentStore.checkDisk`.
     var diskState = WorkspaceDiskState.current
+    /// What changed on disk since the person last looked (#444); nil when nothing is unseen.
+    var unseen: UnseenChange?
     /// Set when saving would overwrite a newer file on disk, to ask first.
     var asksToOverwrite = false
     /// The version on disk that the question asked about: Overwrite replaces only that one, so a
@@ -269,6 +271,10 @@ struct WorkspaceDocumentView: View {
     @State private var multiCursorCoordinator = EditorMultiCursorCoordinator()
     @State private var noteMenuCoordinator = EditorNotesMenuCoordinator()
     @State private var noteMarksCoordinator = EditorNoteMarksCoordinator()
+    /// Tints the lines a reload changed (#444), and paces what VoiceOver is told of it.
+    @State private var unseenTint = EditorUnseenTintCoordinator()
+    @State private var changeAnnouncer = EditorChangeAnnouncer()
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     /// Whether the editor's text view has the keyboard: what makes a key (⌥⌘N) the editor's (#448; #445 reuses it).
     @State private var keyboard = EditorKeyboardFocus()
     @StateObject private var notes = EditorNoteModel()
@@ -1027,7 +1033,8 @@ struct WorkspaceDocumentView: View {
             walkChanges: { walkChanges(forward: $0) },
             openInDefaultApp: { openInDefaultApp() }, defaultAppName: actions.defaultAppName,
             notes: notes.inbox(context: noteContext),
-            openNotes: openNotes, notesHint: notes.notesHint)
+            openNotes: openNotes, notesHint: notes.notesHint,
+            viewChanges: actions.onViewChanges, dismissChange: actions.onDismissChange)
     }
 
     private var statusBar: some View {
@@ -1122,7 +1129,7 @@ struct WorkspaceDocumentView: View {
             highlightProviders: plainText ? [] : syntax.isConfiguration ? [ConfigurationHighlightProvider()] : [TreeSitterClient()],
             highlightingID: plainText ? "plain" : syntax.isConfiguration ? "configuration" : nil,
             coordinators: [revealCoordinator, lineChangeCoordinator, blameCoordinator, multiCursorCoordinator,
-                           sessionCoordinator, structure, noteMenuCoordinator, noteMarksCoordinator, keyboard]
+                           sessionCoordinator, structure, noteMenuCoordinator, noteMarksCoordinator, unseenTint, keyboard]
         )
         .onAppear {
             sessionCoordinator.restore(document.reveal == nil ? document.scrollPosition : nil,
@@ -1133,6 +1140,10 @@ struct WorkspaceDocumentView: View {
         .onAppear { applyFocusRequest() }
         .onChange(of: document.focusRequest) { _, _ in applyFocusRequest() }
         .onChange(of: document.diskReload) { _, _ in revealCoordinator.showText(document.text) }
+        // A reload's hunks are ready: tint them once (a tab that was not shown does it when it is), and tell VoiceOver.
+        .onAppear { showUnseenTint(announce: false) }
+        .onChange(of: document.unseen?.tint) { _, tint in if tint != nil { showUnseenTint(announce: true) } }
+        .onChange(of: isFocused) { _, focused in if focused { showUnseenTint(announce: false) } }
         .onAppear { updateLineChangeColors() }
         .onChange(of: theme.id) { _, _ in updateLineChangeColors() }
         .onChange(of: wrapsLines) { _, _ in blameCoordinator.refresh() }
@@ -1269,6 +1280,25 @@ struct WorkspaceDocumentView: View {
     }
 
     // MARK: Changes on disk
+
+    /// Tints the unseen hunks of a reload that has not been shown yet, and consumes it. The hunks are lines of the
+    /// saved text, so a buffer with edits is not tinted. VoiceOver is told only for the focused tab of the key
+    /// window, at most once in 10 s.
+    private func showUnseenTint(announce: Bool) {
+        // Only the editor of the focused tab tints: another pane that shows the same tab draws nothing, and a tab
+        // that is not focused waits (the tint is consumed when it is drawn, so it comes when the tab is).
+        guard isFocused, let unseen = document.unseen, unseen.tint != nil else { return }
+        document.unseen?.tint = nil
+        if !document.isDirty {
+            unseenTint.tint(unseen.hunks, color: NSColor(theme.accent), reduceMotion: reduceMotion)
+        }
+        let isKey = NSApp.isActive && NSApp.keyWindow != nil
+        if announce, changeAnnouncer.shouldAnnounce(at: Date(), isFocused: isFocused && isKey), let app = NSApp {
+            NSAccessibility.post(element: app, notification: .announcementRequested, userInfo: [
+                .announcement: EditorDiskChangeNotice.announcement(changes: unseen.hunks.count),
+                .priority: NSAccessibilityPriorityLevel.medium.rawValue])
+        }
+    }
 
     /// What the banner under the header says about the file on disk, if anything.
     private var diskNotice: String? {

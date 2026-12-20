@@ -49,6 +49,8 @@ struct EditorStatusBar: View {
     private var leadingItems: some View {
         statusTextItem
         saveProgressItem
+        // A warning goes before the counts: it truncates, never hides.
+        changedOnDiskItem
         notesItem
         changesItem
     }

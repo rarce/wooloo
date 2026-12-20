@@ -7,12 +7,16 @@ struct DiffSnapshotSides: Equatable {
 }
 
 struct WorkspaceDiskComparison: Identifiable {
+    /// What the two sides are: the file on disk against the buffer, or what the file was against what it is.
+    enum Mode: Equatable { case diskAgainstBuffer, sinceLastSeen }
+
     let id = UUID()
     let documentID: String
     let location: WorkspaceFileLocation
     let path: String
     let buffer: String
     let syntaxOverride: String?
+    var mode = Mode.diskAgainstBuffer
     var disk: String?
     var diskVersion: String?
     var patch = ""
@@ -54,9 +58,9 @@ struct WorkspaceDiskComparisonView: View {
         VStack(spacing: 0) {
             HStack {
                 VStack(alignment: .leading, spacing: 4) {
-                    Text("Compare with Disk").font(.headline)
+                    Text(comparison.mode == .sinceLastSeen ? "Changes since you last looked" : "Compare with Disk").font(.headline)
                     Text(comparison.path).font(.caption).textSelection(.enabled)
-                    Text("Disk → Your Buffer · Read-only snapshots")
+                    Text(comparison.mode == .sinceLastSeen ? "Before → Now · Read-only snapshots" : "Disk → Your Buffer · Read-only snapshots")
                         .font(.caption).foregroundStyle(.secondary)
                 }
                 Spacer()
@@ -64,7 +68,10 @@ struct WorkspaceDiskComparisonView: View {
                     ForEach(DiffDisplayMode.allCases) { Text($0.rawValue).tag($0) }
                 }.frame(width: 170)
                 DiffNarrowHint(preferred: mode, effective: effectiveMode)
-                Button("Refresh") { store.compareWithDisk(comparison.documentID) }.disabled(comparison.isLoading)
+                // A snapshot of what the file was and is, not a read of the disk: nothing to refresh.
+                if comparison.mode == .diskAgainstBuffer {
+                    Button("Refresh") { store.compareWithDisk(comparison.documentID) }.disabled(comparison.isLoading)
+                }
                 Button("Done") { store.diskComparison = nil }.keyboardShortcut(.cancelAction)
             }.padding(16)
             Divider()
@@ -74,7 +81,8 @@ struct WorkspaceDiskComparisonView: View {
                 Text(error).foregroundStyle(theme.warning).padding()
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if comparison.patch.isEmpty {
-                Text("No differences between disk and your buffer.")
+                Text(comparison.mode == .sinceLastSeen ? "No differences since you last looked."
+                     : "No differences between disk and your buffer.")
                     .foregroundStyle(.secondary).frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 // The heading above names the file: the table draws no header row of its own.
