@@ -2009,14 +2009,14 @@ final class HerdrStore: ObservableObject {
     /// off the main thread, since a long scrollback takes a while.
     func findInTerminal(_ query: String, older: Bool) async -> TerminalFindResult? {
         guard findsInTerminal, let paneID = selectedPaneID else { return nil }
-        return await findInTerminal(query, in: paneID, older: older)
+        return await findInTerminal(query, in: paneID, older: older, restart: false)
     }
 
     /// Runs the search again where it was, on a pane whose stream was replaced; nothing if the bar ended
     /// the search or moved to another pane since.
     func restartTerminalFind(paneID: String, query: String) async {
         guard findsInTerminal, selectedPaneID == paneID else { return }
-        _ = await findInTerminal(query, in: paneID, older: true)
+        _ = await findInTerminal(query, in: paneID, older: true, restart: true)
     }
 
     /// Where the selected pane's search stands, for the bar's label.
@@ -2025,11 +2025,14 @@ final class HerdrStore: ObservableObject {
         return surfaceStream?.findStatus(in: paneID)
     }
 
-    private func findInTerminal(_ query: String, in paneID: String, older: Bool) async -> TerminalFindResult? {
+    private func findInTerminal(_ query: String, in paneID: String, older: Bool, restart: Bool) async -> TerminalFindResult? {
         guard let stream = surfaceStream else { return nil }
         terminalFinds &+= 1
         let (request, ended) = (terminalFinds, terminalFindsEnded)
-        let result = await BlockingWork.run(priority: .userInitiated) { stream.find(query, in: paneID, older: older, request: UInt64(request)) }
+        let result = await BlockingWork.run(priority: .userInitiated) {
+            restart ? stream.restartFind(query, in: paneID, request: UInt64(request))
+                : stream.find(query, in: paneID, older: older, request: UInt64(request))
+        }
         guard terminalFinds == request else { return nil }
         // The search ended while this find was queued: it may have begun after `endFind`, so
         // its highlight and scroll go again.

@@ -38,6 +38,10 @@ protocol TerminalSurfaceConnection: AnyObject, Sendable {
     func find(_ query: String, in paneID: String, older: Bool, request: UInt64) -> TerminalFindResult?
     /// Ends a search and removes its highlight.
     func endFind()
+    /// Runs the search again after its pane was attached again; nil, doing nothing, unless the
+    /// window's search is still that query on that pane.
+    @available(*, noasync, message: "Blocks its thread: call it inside BlockingWork.run")
+    func restartFind(_ query: String, in paneID: String, request: UInt64) -> TerminalFindResult?
     /// Where the search in `paneID` stands, read without touching the terminal; nil when it has none.
     func findStatus(in paneID: String) -> TerminalFindStatus?
     /// Reads the text of a pane's selection in absolute scrollback coordinates (start inclusive,
@@ -91,6 +95,8 @@ extension TerminalSurfaceConnection {
     @available(*, noasync, message: "Blocks its thread: call it inside BlockingWork.run")
     func find(_ query: String, in paneID: String, older: Bool, request: UInt64) -> TerminalFindResult? { nil }
     func endFind() {}
+    @available(*, noasync, message: "Blocks its thread: call it inside BlockingWork.run")
+    func restartFind(_ query: String, in paneID: String, request: UInt64) -> TerminalFindResult? { nil }
     func findStatus(in paneID: String) -> TerminalFindStatus? { nil }
     func selectedText(in paneID: String, generation: UInt64,
                       fromRow startRow: Int, column startColumn: Int,

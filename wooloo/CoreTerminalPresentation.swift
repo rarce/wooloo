@@ -144,9 +144,11 @@ final class CoreTerminalPresentation: TerminalPresentation, @unchecked Sendable 
         if let watcher = retired.pendingWatcher { images = images.merging(watcher.images()) }
         pendingDrainClosed.append((retired, now + 0.5))
         // The search lives in the emulator: the replacement starts it again after its paint.
-        if retired.emulator.isSearching {
-            retired.emulator.endSearch()
-            if activeFind?.paneID == retired.terminal, handingOff { findRestartPane = retired.terminal }
+        if retired.emulator.isSearching { retired.emulator.endSearch() }
+        if activeFind?.paneID == retired.terminal {
+            // A replacement of the same terminal carries the search on; leaving it (another tab, a closed
+            // pane) ends the window's search there.
+            if handingOff { findRestartPane = retired.terminal } else { activeFind = nil; findRestartPane = nil }
         }
         // While the window is away, a watcher keeps the terminal's images (the one that already
         // does goes on). Its old stream stays open until the watcher is attached.
@@ -1065,9 +1067,25 @@ final class CoreTerminalPresentation: TerminalPresentation, @unchecked Sendable 
     /// input go on during a long scrollback search. A newer find or `endFind` stops it.
     @available(*, noasync, message: "Blocks its thread: call it inside BlockingWork.run")
     func find(_ query: String, in paneID: String, older: Bool, request: UInt64) -> TerminalFindResult? {
+        search(query, in: paneID, older: older, request: request, restart: false)
+    }
+
+    /// Runs the search again where it was, after its pane was attached again: nothing unless the window's
+    /// active search is still this query on this pane when it begins, so a search the bar ended, or a newer
+    /// query, is never overtaken by a restart that was put off on its way here.
+    @available(*, noasync, message: "Blocks its thread: call it inside BlockingWork.run")
+    func restartFind(_ query: String, in paneID: String, request: UInt64) -> TerminalFindResult? {
+        search(query, in: paneID, older: true, request: request, restart: true)
+    }
+
+    @available(*, noasync, message: "Blocks its thread: call it inside BlockingWork.run")
+    private func search(_ query: String, in paneID: String, older: Bool, request: UInt64, restart: Bool) -> TerminalFindResult? {
         let begun = lock.withLock { () -> UInt64? in
             // Finds run on worker threads, which may begin them out of order.
             guard request >= newestFindRequest else { return nil }
+            if restart {
+                guard let active = activeFind, active.paneID == paneID, active.query == query else { return nil }
+            }
             newestFindRequest = request
             findGeneration &+= 1
             activeFind = (paneID, query)
@@ -1092,6 +1110,7 @@ final class CoreTerminalPresentation: TerminalPresentation, @unchecked Sendable 
                 if searchingChannel != attachment.channel {
                     searchingChannel = attachment.channel
                     guard attachment.emulator.beginFind(query) else {
+                        if activeFind?.paneID == paneID { activeFind = nil }
                         attachments[paneID]?.highlight = nil
                         dirty = true
                         return true
@@ -1133,9 +1152,14 @@ final class CoreTerminalPresentation: TerminalPresentation, @unchecked Sendable 
 
     func findStatus(in paneID: String) -> TerminalFindStatus? {
         lock.withLock {
-            attachments[paneID]?.emulator.searchStatus().map {
-                TerminalFindStatus(total: $0.total, index: $0.selected, complete: $0.complete)
+            guard let attachment = attachments[paneID] else { return nil }
+            if let status = attachment.emulator.searchStatus() {
+                return TerminalFindStatus(total: status.total, index: status.selected, complete: status.complete)
             }
+            // The window's search is on this pane but has not started on this attachment yet (between the
+            // attach and the end of its paint): in progress, not "No results".
+            if activeFind?.paneID == paneID { return TerminalFindStatus(total: 0, index: nil, complete: false) }
+            return nil
         }
     }
 

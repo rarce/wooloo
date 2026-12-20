@@ -75,7 +75,8 @@ struct TerminalFindBar: View, FindNavigation {
         .task(id: PollKey(active: isPresented && established && !query.isEmpty, paneID: paneID)) {
             guard isPresented, established, !query.isEmpty else { return }
             while !Task.isCancelled {
-                status = await BlockingWork.run(priority: .userInitiated) { store.terminalFindStatus() }
+                let next = await BlockingWork.run(priority: .userInitiated) { store.terminalFindStatus() }
+                if next != status { status = next }
                 try? await Task.sleep(for: .milliseconds(Self.pollMilliseconds))
             }
         }

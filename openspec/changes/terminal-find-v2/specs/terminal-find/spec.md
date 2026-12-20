@@ -1,7 +1,7 @@
 ## ADDED Requirements
 
 ### Requirement: The find bar shows the search's progress
-While the bar is open with a query, it SHALL read the search's own status about every 200 ms and show "Searching…" while the search is incomplete and has found nothing, "N+" while it is incomplete and has N matches, "No results" once it is complete with none, and "i of N" otherwise. It SHALL never say "No results" while the search's total is above zero.
+While the bar is open with a query, it SHALL read the search's own status about every 200 ms and show "Searching…" while the search is incomplete and has found nothing, "N+" while it is incomplete and has N matches, "No results" once it is complete with none, "i of N" when complete with a selected match, and "N results" when complete with no selection yet. With no search left after a find finished, it SHALL show "No results". It SHALL never say "No results" while the search's total is above zero, nor between an attach and the end of its paint, while the window's search is waiting to start again (that reads "Searching…").
 #### Scenario: A long scrollback
 - **WHEN** the query matches in a scrollback that takes several steps to search
 - **THEN** the label reads "Searching…" or "N+" first and "i of N" once the search is complete.

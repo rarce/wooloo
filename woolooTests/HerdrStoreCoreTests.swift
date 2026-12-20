@@ -901,6 +901,103 @@ final class HerdrStoreCoreTests: XCTestCase {
         XCTAssertNil(presentation.findStatus(in: "t1"))
     }
 
+    /// A restart that was put off on its way (the bar closed, or the query changed) does nothing when it
+    /// finally runs.
+    func testAPutOffRestartNeverOvertakesTheBarsSearch() async throws {
+        store.updateTerminalHost(theme: WoolooTheme.named(WoolooTheme.fallbackID)!, focused: true)
+        store.connect(toCore: "wooloo-ui-test")
+        store.setPresentationActive(true)
+        await waitUntil("connected") { store.isConnected }
+        store.select(workspaceID: CoreStructure.unfiledID, tabID: "tab-t1", paneID: "t1")
+        await waitUntil("attached") { attachedServer() != nil }
+        let (server, channel) = try XCTUnwrap(attachedServer())
+        server.send(Data("foo\r\nfoob\r\n".utf8), on: channel)
+        await waitUntil("output") { store.surface.map { $0.cells.row(1).prefix(4).map(\.symbol).joined() } == "foob" }
+        let presentation = try XCTUnwrap(store.surfaceStream as? CoreTerminalPresentation)
+        let run = { (query: String, request: UInt64) async -> TerminalFindResult? in
+            await BlockingWork.run { presentation.restartFind(query, in: "t1", request: request) }
+        }
+        // Query changed: the restart asks for "foo" after the bar moved on to "foob".
+        _ = await store.findInTerminal("foob", older: true)
+        let late = await run("foo", 1_000)
+        XCTAssertNil(late)
+        XCTAssertEqual(presentation.findStatus(in: "t1")?.total, 1, "Still the bar's search for foob")
+        // Ended: the restart begins no search.
+        store.endTerminalFind()
+        let after = await run("foob", 1_001)
+        XCTAssertNil(after)
+        XCTAssertFalse(presentation.isSearching(in: "t1"))
+        XCTAssertNil(presentation.findStatus(in: "t1"))
+    }
+
+    /// Between the attach and the end of its paint the window's search is in progress, never "No results".
+    /// Two attaches in a row (focus lost and back) still end in one finished search.
+    func testTheSearchReadsAsInProgressUntilTheNewPaintEnds() async throws {
+        core.initialPaint = Data("\u{18}\u{1b}[!p\u{1b}[?2004l needle one\u{1b}[?9001l".utf8)
+        let theme = WoolooTheme.named(WoolooTheme.fallbackID)!
+        store.updateTerminalHost(theme: theme, focused: false)
+        store.connect(toCore: "wooloo-ui-test")
+        store.setPresentationActive(true)
+        await waitUntil("connected") { store.isConnected }
+        store.select(workspaceID: CoreStructure.unfiledID, tabID: "tab-t1", paneID: "t1")
+        await waitUntil("painted") { store.surface.map { $0.cells.row(0).map(\.symbol).joined().contains("needle") } == true }
+        _ = await store.findInTerminal("needle", older: true)
+        let presentation = try XCTUnwrap(store.surfaceStream as? CoreTerminalPresentation)
+        // The next paint never ends.
+        core.initialPaint = Data("\u{1b}[!p needle".utf8)
+        store.updateTerminalHost(theme: theme, focused: true)
+        await waitUntil("attached again") { core.callsTo("terminal.attach").count == 2 }
+        await waitUntil("in progress") {
+            presentation.findStatus(in: "t1") == TerminalFindStatus(total: 0, index: nil, complete: false)
+        }
+        XCTAssertEqual(TerminalFindStatus.label(presentation.findStatus(in: "t1"), searched: true), "Searching…")
+        store.endTerminalFind()
+        XCTAssertNil(presentation.findStatus(in: "t1"), "Ending the search ends the wait")
+    }
+
+    func testTwoReattachesInARowEndInOneFinishedSearch() async throws {
+        core.initialPaint = Data("\u{18}\u{1b}[!p\u{1b}[?2004l needle one\u{1b}[?9001l".utf8)
+        let theme = WoolooTheme.named(WoolooTheme.fallbackID)!
+        store.updateTerminalHost(theme: theme, focused: false)
+        store.connect(toCore: "wooloo-ui-test")
+        store.setPresentationActive(true)
+        await waitUntil("connected") { store.isConnected }
+        store.select(workspaceID: CoreStructure.unfiledID, tabID: "tab-t1", paneID: "t1")
+        await waitUntil("painted") { store.surface.map { $0.cells.row(0).map(\.symbol).joined().contains("needle") } == true }
+        _ = await store.findInTerminal("needle", older: true)
+        let presentation = try XCTUnwrap(store.surfaceStream as? CoreTerminalPresentation)
+        store.updateTerminalHost(theme: theme, focused: true)
+        await waitUntil("attached again") { core.callsTo("terminal.attach").count == 2 }
+        store.updateTerminalHost(theme: theme, focused: false)
+        store.updateTerminalHost(theme: theme, focused: true)
+        await waitUntil("finished") {
+            presentation.findStatus(in: "t1") == TerminalFindStatus(total: 1, index: 1, complete: true)
+        }
+    }
+
+    /// Leaving the tab ends the search with its attachment and nothing restarts it: only a replacement of
+    /// the same terminal does, and the bar's own pane change searches the new pane.
+    func testLeavingTheTabEndsTheSearchAndStartsNoRestart() async throws {
+        store.updateTerminalHost(theme: WoolooTheme.named(WoolooTheme.fallbackID)!, focused: true)
+        store.connect(toCore: "wooloo-ui-test")
+        store.setPresentationActive(true)
+        await waitUntil("connected") { store.isConnected }
+        store.select(workspaceID: CoreStructure.unfiledID, tabID: "tab-t1", paneID: "t1")
+        await waitUntil("first pane") { store.surface?.paneIDs == ["t1"] }
+        _ = await store.findInTerminal("prompt", older: true)
+        let presentation = try XCTUnwrap(store.surfaceStream as? CoreTerminalPresentation)
+        final class Count: @unchecked Sendable { var restarts = 0 }
+        let count = Count()
+        presentation.onFindRestart = { _, _ in count.restarts += 1 }
+        store.createTab()
+        await waitUntil("another tab shown") { store.surface?.paneIDs.contains("t1") == false }
+        store.select(tabID: "tab-t1")
+        await waitUntil("back on the first tab") { store.surface?.paneIDs == ["t1"] }
+        try await Task.sleep(for: .milliseconds(300))
+        XCTAssertEqual(count.restarts, 0)
+        XCTAssertNil(presentation.findStatus(in: "t1"))
+    }
+
     func testAnInactiveWindowWatchesUntilItIsActive() async throws {
         let theme = WoolooTheme.named(WoolooTheme.fallbackID)!
         store.requiresSurfaceForInput = true
