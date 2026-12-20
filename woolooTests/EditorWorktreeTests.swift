@@ -26,7 +26,10 @@ final class EditorWorktreeTests: XCTestCase {
 
     // MARK: Pure matching
 
-    private let privateTmp: (String) -> String = { $0.replacingOccurrences(of: "/tmp/", with: "/private/tmp/") }
+    /// macOS's `realpath` of a path under /tmp, idempotent: a path that is already /private/tmp stays as it is.
+    private let privateTmp: (String) -> String = { path in
+        path == "/tmp" || path.hasPrefix("/tmp/") ? "/private" + path : path
+    }
 
     func testTheToplevelTakesTheSpellingOfTheKnownPlace() {
         XCTAssertEqual(EditorWorktree.root(forToplevel: "/private/tmp/r", directory: "/tmp/r/src",
