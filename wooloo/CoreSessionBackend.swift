@@ -26,6 +26,9 @@ final class CoreSessionBackend: SessionBackend, @unchecked Sendable {
         opensWorktrees: true, serverAgentViews: false, reloadsConfig: false, serverScrollback: false)
 
     let target: CoreTarget
+    /// Kitty images of terminals a window left, kept here because presentations are rebuilt on every
+    /// reconnect and this object is not. Memory only; see `CoreImageStore`.
+    let imageBox = CoreImageStoreBox()
     private let layoutStoreProvider: @Sendable () -> CoreLayoutStore
     private let makeTransport: @Sendable (CoreTarget) throws -> CoreTransport
     private let now: @Sendable () -> Date

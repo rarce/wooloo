@@ -345,26 +345,42 @@ final class CoreKittyImageTests: XCTestCase {
 
     /// A presentation on two terminals whose first paint, from the second attach of `t1` on, holds the
     /// placeholder cells of image 31 (what Core's text-only paint of the screen looks like).
+    private struct TimedOut: Error {}
+
     private final class Rig: @unchecked Sendable {
-        let core = FakeCore()
+        let core: FakeCore
+        let backend: CoreSessionBackend
         let presentation: CoreTerminalPresentation
         let surfaces = OSAllocatedUnfairLock(initialState: [HerdrSurface]())
         let clock = OSAllocatedUnfairLock(initialState: TimeInterval(1000))
-        let attaches = OSAllocatedUnfairLock(initialState: [String: Int]())
+        let attaches: OSAllocatedUnfairLock<[String: Int]>
+        /// While set, a returning `t1`'s paint has its placeholders but never its `?9001` end.
+        let unfinishedPaint: OSAllocatedUnfairLock<Bool>
         var worker: Task<Void, Error>?
 
-        init(focused: Bool, owner: CoreKittyImageTests) {
+        /// A new presentation of the same backend and core, as a reconnect makes.
+        convenience init(backendOf other: Rig, owner: CoreKittyImageTests) {
+            self.init(focused: true, owner: owner, sharing: other)
+        }
+
+        init(focused: Bool, owner: CoreKittyImageTests, sharing other: Rig? = nil) {
+            core = other?.core ?? FakeCore()
+            attaches = other?.attaches ?? OSAllocatedUnfairLock(initialState: [String: Int]())
+            unfinishedPaint = other?.unfinishedPaint ?? OSAllocatedUnfairLock(initialState: false)
             core.terminals = [CoreTerminal(address: "t1"), CoreTerminal(address: "t2")]
-            let backend = CoreSessionBackend(target: .local(hc: "/fake/hc", session: "kitty"),
-                                             makeTransport: { [core] _ in core.connect() })
+            let core = core
+            backend = other?.backend ?? CoreSessionBackend(target: .local(hc: "/fake/hc", session: "kitty"),
+                                                           makeTransport: { _ in core.connect() })
             presentation = CoreTerminalPresentation(backend: backend)
             let paintWithImage = Data("\(CoreKittyImageTests.esc)[!p".utf8) + owner.placeholders(31)
                 + Data("\(CoreKittyImageTests.esc)[?9001l".utf8)
+            let unfinished = Data("\(CoreKittyImageTests.esc)[!p".utf8) + owner.placeholders(31)
             let plain = Data("\(CoreKittyImageTests.esc)[!p\(CoreKittyImageTests.esc)[?9001l".utf8)
-            core.initialPaintForAttach = { [attaches] params in
+            core.initialPaintForAttach = { [attaches, unfinishedPaint] params in
                 let terminal = params["terminal"] as? String ?? ""
                 let count = attaches.withLock { counts -> Int in counts[terminal, default: 0] += 1; return counts[terminal]! }
-                return terminal == "t1" && count > 1 ? paintWithImage : plain
+                guard terminal == "t1", count > 1 else { return plain }
+                return unfinishedPaint.withLock { $0 } ? unfinished : paintWithImage
             }
             presentation.imageClock = { [clock] in clock.withLock { $0 } }
             presentation.updateHost(theme: WoolooTheme.named(WoolooTheme.fallbackID)!, focused: focused)
@@ -385,7 +401,7 @@ final class CoreKittyImageTests: XCTestCase {
             _ = try? await worker?.value
         }
 
-        var server: FakeCoreServer? { core.lock.withLock { core.connections.first } }
+        var server: FakeCoreServer? { core.lock.withLock { core.connections.last } }
         func channels() -> [UInt32] {
             let server = server
             return core.lock.withLock { server?.attachChannels ?? [] }
@@ -394,7 +410,10 @@ final class CoreKittyImageTests: XCTestCase {
         func wait(_ what: String, timeout: TimeInterval = 5, until condition: @Sendable () -> Bool) async throws {
             let deadline = Date().addingTimeInterval(timeout)
             while !condition() {
-                guard Date() < deadline else { throw XCTSkip("timed out waiting for \(what)") }
+                guard Date() < deadline else {
+                    XCTFail("timed out waiting for \(what)")
+                    throw TimedOut()
+                }
                 try await Task.sleep(for: .milliseconds(5))
             }
         }
@@ -487,5 +506,146 @@ final class CoreKittyImageTests: XCTestCase {
         XCTAssertFalse(after.isEmpty)
         XCTAssertTrue(after.allSatisfy { $0.graphics.count == 2 }, "No surface without the image across the handoff")
         await rig.stop()
+    }
+
+    // MARK: Corrections (review of e8e5f50)
+
+    @MainActor
+    func testAPaintThatNeverEndsStillGetsItsImagesOnceItsDeadlinePassed() async throws {
+        let rig = Rig(focused: true, owner: self)
+        defer { Task { await rig.stop() } }
+        rig.unfinishedPaint.withLock { $0 = true }
+        _ = try await leaveAndReturn(rig)
+        try await rig.wait("the restore after the deadline") { rig.surfaces(of: "t1").last?.graphics.count == 2 }
+        let replies = (rig.server?.recordedFrames() ?? []).filter { $0.kind == .automaticInput || ($0.kind == .data && $0.channel != 0) }
+        XCTAssertTrue(replies.isEmpty)
+        await rig.stop()
+    }
+
+    /// The image is on screen, the connection ends, and a new presentation of the same backend
+    /// (as the store's reconnect loop makes) connects to a core with `coreID`.
+    @MainActor
+    private func reconnect(_ rig: Rig, coreID: String, cancelFirst: Bool = false) async throws -> [HerdrSurface] {
+        rig.start()
+        try await rig.wait("first attach") { rig.channels().count == 1 }
+        rig.server?.send(transmit(31) + place(31) + placeholders(31), on: rig.channels()[0])
+        try await rig.wait("the image on screen") { rig.surfaces(of: "t1").contains { $0.graphics.count == 2 } }
+        if cancelFirst { rig.presentation.cancel() } else { rig.server?.close() }
+        _ = try? await rig.worker?.value
+        rig.core.coreID = coreID
+        let next = Rig(backendOf: rig, owner: self)
+        defer { Task { await next.stop() } }
+        next.start()
+        try await next.wait("the attach after reconnecting") { !next.surfaces(of: "t1").isEmpty }
+        try await Task.sleep(for: .milliseconds(150))
+        return next.surfaces(of: "t1")
+    }
+
+    @MainActor
+    func testTheImagesSurviveALostConnectionToTheSameCore() async throws {
+        let rig = Rig(focused: true, owner: self)
+        defer { Task { await rig.stop() } }
+        let again = try await reconnect(rig, coreID: "0123456789abcdef")
+        XCTAssertEqual(again.first?.graphics.count, 2)
+    }
+
+    @MainActor
+    func testTheImagesDoNotGoToAnotherCore() async throws {
+        let rig = Rig(focused: true, owner: self)
+        defer { Task { await rig.stop() } }
+        let again = try await reconnect(rig, coreID: "fedcba9876543210")
+        XCTAssertFalse(again.isEmpty)
+        XCTAssertTrue(again.allSatisfy { $0.graphics.isEmpty })
+    }
+
+    @MainActor
+    func testCancellingTheWindowClearsTheImages() async throws {
+        let rig = Rig(focused: true, owner: self)
+        defer { Task { await rig.stop() } }
+        let again = try await reconnect(rig, coreID: "0123456789abcdef", cancelFirst: true)
+        XCTAssertFalse(again.isEmpty)
+        XCTAssertTrue(again.allSatisfy { $0.graphics.isEmpty })
+    }
+
+    @MainActor
+    func testHidingAndShowingTheTerminalPanelKeepsTheImages() async throws {
+        let rig = Rig(focused: true, owner: self)
+        defer { Task { await rig.stop() } }
+        rig.start()
+        try await rig.wait("first attach") { rig.channels().count == 1 }
+        rig.server?.send(transmit(31) + place(31) + placeholders(31), on: rig.channels()[0])
+        try await rig.wait("the image on screen") { rig.surfaces(of: "t1").contains { $0.graphics.count == 2 } }
+        rig.presentation.setTerminalPanelVisible(false)
+        try await Task.sleep(for: .milliseconds(100))
+        let mark = rig.surfaces.withLock { $0.count }
+        rig.presentation.setTerminalPanelVisible(true)
+        try await rig.wait("the panel back") { !rig.surfaces(of: "t1", after: mark).isEmpty }
+        try await Task.sleep(for: .milliseconds(100))
+        let after = rig.surfaces(of: "t1", after: mark)
+        XCTAssertEqual(after.first?.graphics.count, 2)
+        await rig.stop()
+    }
+
+    @MainActor
+    func testAnImageStillInTheInboxWhenTheWindowLeavesIsKept() async throws {
+        let rig = Rig(focused: true, owner: self)
+        defer { Task { await rig.stop() } }
+        rig.start()
+        try await rig.wait("first attach") { rig.channels().count == 1 }
+        // Left as soon as it arrived: the drain may not have seen it yet.
+        let before = rig.presentation.ptyByteCounts.received
+        rig.server?.send(transmit(31) + place(31) + placeholders(31), on: rig.channels()[0])
+        try await rig.wait("the bytes") { rig.presentation.ptyByteCounts.received > before }
+        rig.presentation.focus(tabID: "tab-t2")
+        try await rig.wait("t2") { rig.channels().count == 2 && !rig.surfaces(of: "t2").isEmpty }
+        let mark = rig.surfaces.withLock { $0.count }
+        rig.presentation.focus(tabID: "tab-t1")
+        try await rig.wait("t1 again") { rig.channels().count == 3 && !rig.surfaces(of: "t1", after: mark).isEmpty }
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertEqual(rig.surfaces(of: "t1", after: mark).first?.graphics.count, 2)
+        await rig.stop()
+    }
+
+    @MainActor
+    func testARestartedEventClearsImagesThatWereNotYetRestored() async throws {
+        let rig = Rig(focused: true, owner: self)
+        defer { Task { await rig.stop() } }
+        rig.unfinishedPaint.withLock { $0 = true }
+        rig.start()
+        try await rig.wait("first attach") { rig.channels().count == 1 }
+        rig.server?.send(transmit(31) + place(31) + placeholders(31), on: rig.channels()[0])
+        try await rig.wait("the image on screen") { rig.surfaces(of: "t1").contains { $0.graphics.count == 2 } }
+        rig.presentation.focus(tabID: "tab-t2")
+        try await rig.wait("t2") { rig.channels().count == 2 && !rig.surfaces(of: "t2").isEmpty }
+        let mark = rig.surfaces.withLock { $0.count }
+        rig.presentation.focus(tabID: "tab-t1")
+        // The attach's paint has no end: its images wait for the deadline, and the event comes first.
+        try await rig.wait("t1 again") { rig.channels().count >= 3 }
+        rig.server?.emit(type: "restarted", terminal: "t1")
+        try await Task.sleep(for: .milliseconds(800))
+        let after = rig.surfaces(of: "t1", after: mark)
+        XCTAssertFalse(after.isEmpty)
+        XCTAssertTrue(after.allSatisfy { $0.graphics.isEmpty }, "Images of the program that is gone are never restored")
+        await rig.stop()
+    }
+
+    func testReadingThePrimaryScreenLeavesTheCursorAndPendingWrapAlone() throws {
+        func scene() throws -> VTTerminal {
+            let emulator = try terminal()
+            emulator.write(transmit(31)); emulator.write(place(31)); emulator.write(placeholders(31))
+            emulator.write(Data("\(Self.esc)[?1049h".utf8))
+            emulator.write(transmit(41)); emulator.write(place(41)); emulator.write(placeholders(41))
+            // On the last column with a wrap pending.
+            emulator.write(Data("\(Self.esc)[5;1H".utf8 + Array(repeating: UInt8(ascii: "a"), count: 80)))
+            return emulator
+        }
+        let reference = try scene(), snapshotted = try scene()
+        XCTAssertEqual(snapshotted.frame()?.cursor, reference.frame()?.cursor)
+        _ = snapshotted.snapshotImages()
+        XCTAssertEqual(snapshotted.frame()?.cursor, reference.frame()?.cursor)
+        // The next character shows whether a wrap was still pending: it lands on the next line.
+        reference.write(Data("Z".utf8)); snapshotted.write(Data("Z".utf8))
+        XCTAssertEqual(snapshotted.frame()?.cursor, reference.frame()?.cursor)
+        XCTAssertTrue(snapshotted.isAlternateScreen)
     }
 }

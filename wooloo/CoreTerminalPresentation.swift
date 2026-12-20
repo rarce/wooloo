@@ -101,7 +101,12 @@ final class CoreTerminalPresentation: TerminalPresentation, @unchecked Sendable 
     private var pendingDrainClosed: [(attachment: Attachment, discardAt: TimeInterval)] = []
     /// Kitty images of the terminals this window left, kept to restore at the next attach. Memory
     /// only (they are screenshots): never persisted, never traced, cleared when the window closes.
-    private var imageStore = CoreImageStore()
+    /// Held by the backend: a lost connection leaves it for the next presentation of the same core,
+    /// and only `cancel()` clears it.
+    private var imageStore: CoreImageStore {
+        get { backend.imageBox.withStore { $0 } }
+        set { backend.imageBox.withStore { $0 = newValue } }
+    }
     /// Identifies the core this connection talks to: images are never carried to another one.
     private var coreID = ""
     /// The clock the image store ages by; tests replace it before `run`.
@@ -114,6 +119,11 @@ final class CoreTerminalPresentation: TerminalPresentation, @unchecked Sendable 
     @discardableResult
     private func retire(_ attachment: Attachment, handingOff: Bool = false) -> TerminalImageSet? {
         let now = ProcessInfo.processInfo.systemUptime
+        // A closing window keeps nothing: no snapshot is worth copying up to 32 MB for.
+        if cancelled && !handingOff {
+            pendingDrainClosed.append((attachments[attachment.terminal].flatMap { $0.id == attachment.id ? $0 : nil } ?? attachment, now + 0.5))
+            return nil
+        }
         var retired = attachments[attachment.terminal].flatMap { $0.id == attachment.id ? $0 : nil } ?? attachment
         if !retired.inbox.isEmpty {
             retired.ingest(retired.inbox, now: now)
@@ -227,7 +237,14 @@ final class CoreTerminalPresentation: TerminalPresentation, @unchecked Sendable 
         /// in at the end of the paint, before anything the terminal prints after it: the parser is
         /// between sequences there, and the same pass draws the frame.
         mutating func ingest(_ data: Data, now: TimeInterval) {
-            guard !data.isEmpty else { return }
+            guard !data.isEmpty else {
+                // A paint that never ends (aborted, or past its deadline) and then goes quiet:
+                // the images wait for no byte, they go in at the next point between sequences.
+                if pendingImages != nil, initialPaintAborted || now >= paintDeadline {
+                    restoreImagesWhenBetweenSequences(data)
+                }
+                return
+            }
             guard pendingImages != nil else {
                 writePTY(data)
                 if !initialPaintAborted {
@@ -868,7 +885,10 @@ final class CoreTerminalPresentation: TerminalPresentation, @unchecked Sendable 
                         imageStore.drop(terminal: terminal)
                         attachments[terminal]?.pendingImages = nil
                     }
-                    if event.terminal == nil { imageStore.removeAll() }
+                    if event.terminal == nil {
+                        imageStore.removeAll()
+                        for terminal in Array(attachments.keys) { attachments[terminal]?.pendingImages = nil }
+                    }
                 }
             }
             for event in events where event.type == "size" {
@@ -1403,7 +1423,7 @@ final class CoreTerminalPresentation: TerminalPresentation, @unchecked Sendable 
                     attachment.firstDataAt = nil
                 }
                 totalBytes += data.count
-                if !data.isEmpty { attachment.ingest(data, now: now) }
+                if !data.isEmpty || attachment.pendingImages != nil { attachment.ingest(data, now: now) }
                 if let frame = attachment.emulator.frame(), frame.full || !frame.rows.isEmpty || data.count > 0 {
                     dirtyRows += frame.rows.count
                     if attachment.grid.count != frame.rowCount || attachment.grid.first?.count != frame.cols {
@@ -1762,6 +1782,12 @@ private extension TerminalRGB {
 /// The kitty images of terminals a window left (`CoreTerminalPresentation.retire`), by core and
 /// terminal: what the next attach restores. Not thread-safe (the presentation's lock guards it)
 /// and memory only: the images are screenshots. The clock is passed in so tests can age it.
+final class CoreImageStoreBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var store = CoreImageStore()
+    func withStore<R>(_ body: (inout CoreImageStore) -> R) -> R { lock.withLock { body(&store) } }
+}
+
 struct CoreImageStore {
     struct Key: Hashable { let core: String; let terminal: String }
     private struct Entry { var set: TerminalImageSet; let detachedAt: TimeInterval }

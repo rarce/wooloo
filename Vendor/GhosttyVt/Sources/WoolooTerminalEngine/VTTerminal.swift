@@ -334,6 +334,7 @@ public final class VTTerminal {
                 }
             }
         }
+        // NO_VALUE: the whole input was consumed without reaching a boundary.
         guard result == GHOSTTY_SUCCESS else { return (result == GHOSTTY_NO_VALUE ? data.count : 0, false) }
         return (stop.consumed, true)
     }
@@ -874,7 +875,8 @@ public final class VTTerminal {
         func emit(_ records: [TerminalImageRecord]) {
             for record in records {
                 let code = record.format == .rgb ? 24 : 32
-                let encoded = Array(record.pixels.base64EncodedString().utf8)
+                // Encoded straight to bytes: no String in between, which would hold the data twice more.
+                let encoded = ContiguousArray(record.pixels.base64EncodedData())
                 var offset = 0
                 var first = true
                 repeat {
