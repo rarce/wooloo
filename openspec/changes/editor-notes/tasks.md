@@ -33,7 +33,7 @@
 ## 5. Checks on a Mac (collected in #455)
 
 - [ ] 5.1 ⌥⌘N in the editor opens the composer and types nothing; in Review it still adds a note; the Review menu item is enabled with an editor focused.
-- [ ] 5.2 The right-click menu has the item, disabled with a dirty buffer and the reason as its tooltip, and "Copy as Note…" outside Git. Right-clicking a line away from the caret notes that line; a click inside the selection keeps it; Control-click opens the menu; right-click Copy copies and Paste pastes (and neither undoes).
+- [ ] 5.2 The right-click menu has the item, disabled with a dirty buffer and the reason as its tooltip, and "Copy as Note…" outside Git. Right-clicking a line away from the caret notes that line; a click inside the selection keeps it; Control-click opens the menu; the note is on the line clicked even when the editor's own cursor binding has not caught up yet; right-click Copy copies and Paste pastes (and neither undoes).
 - [ ] 5.4 A file edited by something else after the editor read it: Add Note… says "Reload first: the file changed on disk" and adds nothing.
 - [ ] 5.5 A Space whose root is a subfolder of its worktree: a note from the editor is in the Review tab's tray with its path relative to the worktree.
 - [ ] 5.3 "3 notes" opens the Review tab of that worktree, not a second one, with the tray visible; a note written in the editor is in it and is sent to the agent of that worktree, locally and over SSH.

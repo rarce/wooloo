@@ -311,20 +311,34 @@ final class EditorNoteModelTests: XCTestCase {
 
     func testTheContextMenuItemFollowsTheCommand() {
         let coordinator = EditorNotesMenuCoordinator()
-        var performed = 0
-        coordinator.perform = { performed += 1 }
+        var performed: [NSRange?] = []
+        coordinator.perform = { performed.append($0) }
         coordinator.availability = { .unavailable(reason: EditorNoteAvailability.saveFirst) }
         var item = coordinator.items()[0]
         XCTAssertEqual(item.title, "Add Note…")
-        XCTAssertFalse(item.isEnabled)
         XCTAssertEqual(item.toolTip, "Save first: the agent reads the file on disk")
         coordinator.availability = { .copy }
         item = coordinator.items()[0]
         XCTAssertEqual(item.title, "Copy as Note…")
-        XCTAssertTrue(item.isEnabled)
         XCTAssertNil(item.toolTip)
         _ = (item.target as? NSObject)?.perform(item.action, with: item)
-        XCTAssertEqual(performed, 1)
+        XCTAssertEqual(performed.count, 1)
+    }
+
+    /// A menu enables whatever answers its action, so the item is disabled by validation and not by `isEnabled`.
+    func testTheMenuValidatesTheItemAgainstTheCommand() {
+        let coordinator = EditorNotesMenuCoordinator()
+        coordinator.availability = { .unavailable(reason: EditorNoteAvailability.saveFirst) }
+        let menu = NSMenu()
+        menu.addItem(coordinator.items()[0])
+        menu.update()
+        XCTAssertFalse(menu.items[0].isEnabled, "the buffer has unsaved edits")
+        coordinator.availability = { .addToInbox }
+        menu.update()
+        XCTAssertTrue(menu.items[0].isEnabled)
+        coordinator.availability = { .unavailable(reason: nil) }
+        menu.update()
+        XCTAssertFalse(menu.items[0].isEnabled)
     }
 }
 #endif

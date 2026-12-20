@@ -472,8 +472,9 @@ struct WorkspaceDocumentView: View {
     private var noteContext: String? { document.location.machine?.contextID(session: document.location.session) }
 
     /// ⌥⌘N, the menu, the palette and the context menu: a note on the selected lines of the file as it is on disk.
-    private func beginNote() {
-        guard noteAvailability.isAvailable, let selection = cursorPositions.first?.range else { return }
+    /// `selection` is where the context menu was opened, read from the text view; the keys and the palette use the cursor.
+    private func beginNote(selection chosen: NSRange? = nil) {
+        guard noteAvailability.isAvailable, let selection = chosen ?? cursorPositions.first?.range else { return }
         let request = EditorNoteModel.Request(path: document.path, savedText: document.savedText, selection: selection,
                                               version: document.version, source: noteSource, context: noteContext,
                                               label: document.location.workspaceLabel)
@@ -484,7 +485,7 @@ struct WorkspaceDocumentView: View {
     /// The editor's right-click item reads the command as it is when the menu opens.
     private func connectNoteMenu() {
         noteMenuCoordinator.availability = { noteAvailability }
-        noteMenuCoordinator.perform = { beginNote() }
+        noteMenuCoordinator.perform = { beginNote(selection: $0) }
     }
 
     /// An editor command from the command palette.

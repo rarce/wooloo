@@ -8,6 +8,7 @@ import SwiftUI
 @MainActor
 final class EditorNoteModel: ObservableObject {
     /// What the model reaches outside itself, replaced in tests.
+    @MainActor
     struct Dependencies {
         /// The inbox Review shows for a worktree.
         var inbox: (_ context: String?, _ root: String) -> ReviewNoteInbox = { ReviewNoteInboxes.shared.inbox(context: $0, root: $1) }
