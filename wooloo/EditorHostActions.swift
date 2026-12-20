@@ -31,4 +31,7 @@ struct EditorHostActions {
     var diskVersion: (String) async -> WorkspaceDiskVersion? = { _ in nil }
     /// Opens Review on the worktree at this root with its notes tray visible (#448); nil where no review opens.
     var onOpenNotes: ((String) -> Void)?
+    /// "View Changes" of a file that changed on disk, and dismissing its notice (#444).
+    var onViewChanges: () -> Void = {}
+    var onDismissChange: () -> Void = {}
 }

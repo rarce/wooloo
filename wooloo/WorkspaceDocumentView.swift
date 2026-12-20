@@ -161,6 +161,8 @@ struct WorkspaceDocument: Identifiable {
     var untitledNumber: Int?
     /// Whether the file on disk still matches `version`; see `WorkspaceDocumentStore.checkDisk`.
     var diskState = WorkspaceDiskState.current
+    /// What changed on disk since the person last looked (#444); nil when nothing is unseen.
+    var unseen: UnseenChange?
     /// Set when saving would overwrite a newer file on disk, to ask first.
     var asksToOverwrite = false
     /// The version on disk that the question asked about: Overwrite replaces only that one, so a
@@ -269,6 +271,10 @@ struct WorkspaceDocumentView: View {
     @State private var multiCursorCoordinator = EditorMultiCursorCoordinator()
     @State private var noteMenuCoordinator = EditorNotesMenuCoordinator()
     @State private var noteMarksCoordinator = EditorNoteMarksCoordinator()
+    /// Tints the lines a reload changed (#444), and paces what VoiceOver is told of it.
+    @State private var unseenTint = EditorUnseenTintCoordinator()
+    @State private var changeAnnouncer = EditorChangeAnnouncer()
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     /// Whether the editor's text view has the keyboard: what makes a key (⌥⌘N) the editor's (#448; #445 reuses it).
     @State private var keyboard = EditorKeyboardFocus()
     @StateObject private var notes = EditorNoteModel()
@@ -1027,7 +1033,8 @@ struct WorkspaceDocumentView: View {
             walkChanges: { walkChanges(forward: $0) },
             openInDefaultApp: { openInDefaultApp() }, defaultAppName: actions.defaultAppName,
             notes: notes.inbox(context: noteContext),
-            openNotes: openNotes, notesHint: notes.notesHint)
+            openNotes: openNotes, notesHint: notes.notesHint,
+            viewChanges: actions.onViewChanges, dismissChange: actions.onDismissChange)
     }
 
     private var statusBar: some View {
@@ -1107,7 +1114,8 @@ struct WorkspaceDocumentView: View {
     /// Highlighting is off while a line is longer than `EditorSyntaxLimit.maximumLineLength`.
     private var highlightsSyntax: Bool { !EditorSyntaxLimit.hasLongLine(document.text) }
 
-    private var sourceEditor: some View {
+    /// The editor itself, with the view's own hooks: the other features' hooks are groups of their own below.
+    private var editorCore: some View {
         let plainText = !highlightsSyntax
         return CodeEditSourceEditor(
             $document.text,
@@ -1122,7 +1130,7 @@ struct WorkspaceDocumentView: View {
             highlightProviders: plainText ? [] : syntax.isConfiguration ? [ConfigurationHighlightProvider()] : [TreeSitterClient()],
             highlightingID: plainText ? "plain" : syntax.isConfiguration ? "configuration" : nil,
             coordinators: [revealCoordinator, lineChangeCoordinator, blameCoordinator, multiCursorCoordinator,
-                           sessionCoordinator, structure, noteMenuCoordinator, noteMarksCoordinator, keyboard]
+                           sessionCoordinator, structure, noteMenuCoordinator, noteMarksCoordinator, unseenTint, keyboard]
         )
         .onAppear {
             sessionCoordinator.restore(document.reveal == nil ? document.scrollPosition : nil,
@@ -1133,6 +1141,25 @@ struct WorkspaceDocumentView: View {
         .onAppear { applyFocusRequest() }
         .onChange(of: document.focusRequest) { _, _ in applyFocusRequest() }
         .onChange(of: document.diskReload) { _, _ in revealCoordinator.showText(document.text) }
+    }
+
+    private var sourceEditor: some View {
+        // One group of hooks per feature, as in `body`: a feature adds its own, and does not extend `editorCore`'s chain.
+        gitHooks(unseenHooks(editorCore))
+            .frame(minWidth: 200)
+    }
+
+    /// A reload's hunks are ready: tint them once (a tab that was not shown does it when it is), and tell VoiceOver (#444).
+    private func unseenHooks<Content: View>(_ content: Content) -> some View {
+        content
+        .onAppear { showUnseenTint(announce: false) }
+        .onChange(of: document.unseen?.tint) { _, tint in if tint != nil { showUnseenTint(announce: true) } }
+        .onChange(of: isFocused) { _, focused in if focused { showUnseenTint(announce: false) } }
+    }
+
+    /// Git's state for the editor: the bases of the changes, the blame and the watch of the repository.
+    private func gitHooks<Content: View>(_ content: Content) -> some View {
+        content
         .onAppear { updateLineChangeColors() }
         .onChange(of: theme.id) { _, _ in updateLineChangeColors() }
         .onChange(of: wrapsLines) { _, _ in blameCoordinator.refresh() }
@@ -1148,7 +1175,6 @@ struct WorkspaceDocumentView: View {
                     gitBasesVersion += 1
                 }
             }
-        .frame(minWidth: 200)
     }
 
     private var preview: some View {
@@ -1269,6 +1295,27 @@ struct WorkspaceDocumentView: View {
     }
 
     // MARK: Changes on disk
+
+    /// Tints the unseen hunks of a reload that has not been shown yet, and consumes it. The hunks are lines of the
+    /// saved text, so a buffer with edits is not tinted. VoiceOver is told only for the focused tab of the key
+    /// window, at most once in 10 s.
+    private func showUnseenTint(announce: Bool) {
+        // Only the editor of the focused tab tints: another pane that shows the same tab draws nothing, and a tab
+        // that is not focused waits (the tint is consumed when it is drawn, so it comes when the tab is).
+        guard isFocused, let unseen = document.unseen, unseen.tint != nil else { return }
+        document.unseen?.tint = nil
+        if !document.isDirty {
+            unseenTint.tint(unseen.hunks, color: NSColor(theme.accent), reduceMotion: reduceMotion)
+        }
+        // This editor's own window, not any key window: the focused tab of a window at the back stays silent.
+        let hears = EditorChangeAnnouncer.hears(tabIsFocused: isFocused, appIsActive: NSApp.isActive,
+                                                windowIsKey: unseenTint.isInKeyWindow)
+        if announce, changeAnnouncer.shouldAnnounce(at: Date(), isFocused: hears), let app = NSApp {
+            NSAccessibility.post(element: app, notification: .announcementRequested, userInfo: [
+                .announcement: EditorDiskChangeNotice.announcement(changes: unseen.hunks.count),
+                .priority: NSAccessibilityPriorityLevel.medium.rawValue])
+        }
+    }
 
     /// What the banner under the header says about the file on disk, if anything.
     private var diskNotice: String? {

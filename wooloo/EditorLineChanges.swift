@@ -190,7 +190,8 @@ final class EditorLineChangeCoordinator: TextViewCoordinator, ObservableObject {
         overview?.changes = controller?.gutterView?.lineChanges ?? []
         if let colors { overview?.colors = colors }
     }
-    private static let queue = DispatchQueue(label: "dev.wooloo.line-changes", qos: .userInitiated)
+    /// Shared with `EditorLineChanges.unseenHunks` (#444): one queue for the diffs of the editor.
+    static let queue = DispatchQueue(label: "dev.wooloo.line-changes", qos: .userInitiated)
 
     func prepareCoordinator(controller: TextViewController) {
         self.controller = controller

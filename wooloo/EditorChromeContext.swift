@@ -37,4 +37,7 @@ struct EditorChromeContext {
     var openNotes: (() -> Void)?
     /// Said by the notes item while the margin hides notes for unsaved edits (#449); nil otherwise.
     var notesHint: String?
+    /// "View Changes" and the notice's close button (#444).
+    var viewChanges: () -> Void = {}
+    var dismissChange: () -> Void = {}
 }

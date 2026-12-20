@@ -128,7 +128,12 @@ final class WorkspaceDocumentStore: ObservableObject {
         return try recovered.document()
     }
 
-    @Published var diskComparison: WorkspaceDiskComparison?
+    @Published var diskComparison: WorkspaceDiskComparison? {
+        // "View Changes" closed or replaced: the change it showed has been seen.
+        didSet { acknowledge(oldValue) }
+    }
+    /// The clock of "Changed on disk", replaced by tests.
+    var clock: () -> Date = Date.init
 
     /// Capture the buffer now; a late read or a refreshed comparison cannot replace edits or
     /// change the version that Save/Overwrite protects.
@@ -705,13 +710,19 @@ final class WorkspaceDocumentStore: ObservableObject {
                     // asks before overwriting the newer file.
                     documents[index].diskState = .changed(version: content.version)
                 } else {
+                    var replaced: String?
                     if documents[index].text == document.text, documents[index].text != content.text,
                        !(resuming && document.isDirty) {
+                        replaced = documents[index].savedText
                         documents[index].text = content.text
                         documents[index].diskReload = UUID()
                     }
                     documents[index].savedText = content.text
                     documents[index].version = content.version
+                    // What the person last saw is the text this read replaced: the baseline of "Changed on disk".
+                    if let replaced {
+                        recordReload(id, backupID: document.backupID, previous: replaced, isFirstRead: document.version == nil)
+                    }
                 }
                 documents[index].diffPatches = content.patches
                 documents[index].error = nil
@@ -812,6 +823,8 @@ final class WorkspaceDocumentStore: ObservableObject {
             case .success(let nextVersion):
                 documents[currentIndex].version = nextVersion
                 documents[currentIndex].savedText = document.text
+                // Saving is the person's own write: whatever changed on disk before it has been dealt with.
+                documents[currentIndex].unseen = nil
                 documents[currentIndex].error = nil
                 documents[currentIndex].diskState = .current
                 documents[currentIndex].asksToOverwrite = false
