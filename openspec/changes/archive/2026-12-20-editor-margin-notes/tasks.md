@@ -17,7 +17,7 @@
 - [x] 3.7 `EditorLineChangeCoordinator.onText`: the text it diffs, which the model uses instead of a second copy of the buffer; no projection while the inbox has no notes for the path.
 - [x] 3.5 The tray's Go to Line button, `ReviewSession.goToLine(_:)`.
 - [x] 3.6 `docs/review-notes.md`.
-- [ ] 3.8 Archive the change, merging its deltas, once #448's is archived: this one MODIFIES the editor-chrome block #448 changes, so it goes second.
+- [x] 3.8 Archive the change, merging its deltas, once #448's is archived: this one MODIFIES the editor-chrome block #448 changes, so it goes second.
 
 ## 4. Tests (CI, macOS; the pure ones also on Linux)
 
