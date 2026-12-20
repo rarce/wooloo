@@ -31,13 +31,16 @@ Choosing an entry, or the peek's Open in Review or the ruler's ⌥-click, SHALL 
 - **THEN** that tab is shown and no other is opened.
 
 ### Requirement: A Markdown file shown as its preview says that its changes are not visible
-When a Markdown file with uncommitted changes is shown in the Preview mode, the editor's status bar SHALL say, on its leading side, "n changes · not visible in the preview" ("1 change" for one) with a Split button that switches the document to Split. It SHALL not appear in Source or Split, for a file without changes, or for a file that is not Markdown, and the display mode SHALL never change except by that button or the person's own choice of mode.
+When a Markdown file with uncommitted changes is shown in the Preview mode, the editor's status bar SHALL say, on its leading side, "n changes · not visible in the preview" ("1 change" for one) as one button, ending with "· Split", that switches the document to Split; at a narrow width it takes a short form that stays a button, and it has the layout priority of the changes count. It SHALL not appear in Source or Split, for a file without changes, or for a file that is not Markdown, and the display mode SHALL never change except by that button or the person's own choice of mode.
 #### Scenario: Preview with changes
 - **WHEN** a Markdown file with four changes is shown as its preview
 - **THEN** the status bar says "4 changes · not visible in the preview" and offers Split.
 #### Scenario: Split
-- **WHEN** the person presses Split
+- **WHEN** the person presses the hint (it ends with "· Split")
 - **THEN** the document is shown in Split and the hint is gone.
+#### Scenario: A narrow window
+- **WHEN** the status bar is too narrow for the full hint
+- **THEN** the hint takes its short form ("4 ± hidden"), which is still a button that switches to Split, with the full text as its help and accessibility label, and the document status truncates before the hint does.
 #### Scenario: No changes or no preview
 - **WHEN** the file has no changes, or is shown in Source or Split, or is not Markdown
 - **THEN** there is no hint.
