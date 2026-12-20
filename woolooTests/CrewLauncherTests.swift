@@ -265,9 +265,10 @@ final class CrewLauncherTests: XCTestCase {
             let golden = try String(contentsOf: Self.fixtures.appendingPathComponent("start/files-end/.herdr/prompts/\(role).txt"),
                                     encoding: .utf8)
                 .replacingOccurrences(of: "{HELPER}", with: installed.path).replacingOccurrences(of: "{ROOT}", with: h.root)
-            // The messaging block is wooloo's: its native skill looks for "Crew command:" and sends a
-            // message natively only when the recipient's `nativeName` is unique. Everything else is
-            // the helper's, byte for byte.
+            // The messaging block is wooloo's (#439): its native skill looks for "Crew command:", a role
+            // identifies a peer with `wooloo-peer` and then prefers `SendMessage` (the pure tests of
+            // CrewMessagingOrderTests pin the whole text), and each peer's line carries both channels.
+            // Everything else is the helper's, byte for byte.
             let written = try XCTUnwrap(read(h.root + "/.herdr/prompts/\(role).txt"))
             let cli = installed.path + " --root " + h.root
             let have = written.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
@@ -277,10 +278,17 @@ final class CrewLauncherTests: XCTestCase {
                 if expected.hasPrefix("Crew role: ") {
                     XCTAssertEqual(line, expected.replacingOccurrences(of: "Helper command:", with: "Crew command:"), role)
                 } else if expected.hasPrefix("You are \(role). Before messaging a peer") {
-                    XCTAssertEqual(line, "You are \(role). Before messaging a peer, run \(cli) wooloo-peer ROLE from this role terminal. "
-                        + "Use SendMessage only when the recipient's nativeName appears exactly once in ListAgents; "
-                        + "otherwise use \(cli) wooloo-send ROLE TOKEN with the body on stdin and the token from discovery. "
-                        + "Ask the peer to acknowledge the assignment. A role name or directory alone cannot distinguish two cores.", role)
+                    XCTAssertTrue(line.hasPrefix("You are \(role). Before messaging a peer, run \(cli) wooloo-peer ROLE from this role terminal: "
+                        + "it verifies the peer and gives its nativeName. Prefer SendMessage: "), line)
+                    XCTAssertTrue(line.contains("(select:SendMessage,ListAgents)"), line)
+                    XCTAssertTrue(line.contains("Use \(cli) wooloo-send ROLE TOKEN, with the body on stdin"), line)
+                } else if expected.hasPrefix("- ") {
+                    // A peer of a new crew is named after its role, so its line gives the native name.
+                    let peer = role == "fx-lead" ? "fx-dev" : "fx-lead"
+                    let native = "SendMessage to @\(peer) after wooloo-peer confirms it "
+                        + "(the nativeName wooloo-peer returns wins if it differs)"
+                    let fallback = "if SendMessage sends nothing: \(cli) wooloo-send \(peer) TOKEN"
+                    XCTAssertEqual(line, "- \(peer) in \(h.root): \(native); \(fallback)", role)
                 } else if expected.hasPrefix("Missing tools alone") {
                     XCTAssertTrue(line.hasPrefix("Missing tools alone may indicate a permission denial. Use the actual instance name"), line)
                     XCTAssertFalse(line.contains("wooloo-send"), line)
@@ -297,8 +305,8 @@ final class CrewLauncherTests: XCTestCase {
         let h = try harness(manifest: worktreeManifest(), remote: true)
         _ = try h.previewAndStart()
         let prompt = try XCTUnwrap(read(h.root + "/.herdr/prompts/wt-lead.txt"))
-        XCTAssertTrue(prompt.contains("- wt-dev in \(h.root)/.worktrees/wt-dev\n"), prompt)
-        XCTAssertTrue(try XCTUnwrap(read(h.root + "/.herdr/prompts/wt-dev.txt")).contains("- wt-lead in \(h.root)\n"))
+        XCTAssertTrue(prompt.contains("- wt-dev in \(h.root)/.worktrees/wt-dev: SendMessage to "), prompt)
+        XCTAssertTrue(try XCTUnwrap(read(h.root + "/.herdr/prompts/wt-dev.txt")).contains("- wt-lead in \(h.root): SendMessage to "))
     }
 
     func testStartingAgainStartsNothing() throws {
@@ -345,6 +353,24 @@ final class CrewLauncherTests: XCTestCase {
         XCTAssertEqual(h.terminals().count, 2)
         XCTAssertEqual(reply.warnings, [])
         XCTAssertEqual(CrewPlanSessions.read(path: h.common + "/" + CrewPlanSessions.file)["fx-lead"]?.session, session)
+    }
+
+    func testAResumedRoleReadsTheCurrentMessagingBlock() throws {
+        let h = try harness()
+        _ = try h.previewAndStart()
+        // A prompt written by an earlier wooloo, before the native channel came first.
+        let path = h.root + "/.herdr/prompts/fx-lead.txt"
+        try "Use SendMessage only when the recipient's nativeName appears exactly once in ListAgents.\n"
+            .write(toFile: path, atomically: true, encoding: .utf8)
+        gone(h)
+        let plan = try h.plan()
+        XCTAssertEqual(plan.actions.map(\.action), ["resume", "resume"])
+        // Only the text of the block changed: the manifest's did not, so the plan has no warning about it.
+        XCTAssertFalse(plan.warnings.contains { $0.contains("earlier prompt") }, "\(plan.warnings)")
+        _ = try h.start(preview: plan.preview)
+        let written = try XCTUnwrap(read(path))
+        XCTAssertTrue(written.contains("Prefer SendMessage: it delivers natively"), written)
+        XCTAssertFalse(written.contains("Use SendMessage only when"), written)
     }
 
     func testAConversationThatWasNeverSavedStartsAnewUnderTheSameId() throws {
