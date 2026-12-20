@@ -28,4 +28,9 @@ struct EditorChromeContext {
     var navigateToSymbol: (SourceSymbol) -> Void
     var openInDefaultApp: () -> Void
     var defaultAppName: (String) -> String?
+    /// The inbox of the file's worktree, whose waiting notes the status bar counts; nil while the worktree is not
+    /// known, and outside Git.
+    var notes: ReviewNoteInbox?
+    /// Opens Review on that worktree with its notes tray; nil where no review can open.
+    var openNotes: (() -> Void)?
 }

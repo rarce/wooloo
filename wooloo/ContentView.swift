@@ -1202,6 +1202,15 @@ private struct DestinationContentView: View {
             ? { [document] line in
                 commands.openReview(root: document.location.root, revealing: (document.path, line))
             } : nil
+        if document.kind == .file && !document.isUntitled {
+            let location = document.location
+            // The worktree as Review spells it and the file's path in it, so a note is in Review's inbox (#448).
+            actions.worktreeOfFile = { await EditorWorktree.worktree(ofFile: $0, at: location) }
+            actions.diskVersion = { path in
+                (try? await WorkspaceFiles.blocking(at: location) { WorkspaceFiles.diskVersions([path], at: location)[path] }) ?? nil
+            }
+            actions.onOpenNotes = { commands.openReview(root: $0, showingNotes: true) }
+        }
         actions.onOpenInReview = document.kind == .change
             ? { [document] line in
                 commands.openReview(root: document.location.root,
@@ -1211,7 +1220,7 @@ private struct DestinationContentView: View {
         return WorkspaceDocumentView(
             document: $documentStore.documents[index], actions: actions,
             previewScroll: document.supportsPreview ? documentStore.previewScroll(for: document.backupID) : nil,
-            commandTarget: window.editor, symbolTarget: window.symbols, isFocused: focused)
+            commandTarget: window.editor, symbolTarget: window.symbols, reviewTarget: window.review, isFocused: focused)
         .id(id)
     }
 

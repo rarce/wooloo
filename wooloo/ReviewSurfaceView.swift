@@ -54,6 +54,9 @@ final class ReviewSession: ObservableObject {
     @Published var composer: ReviewNoteDraft?
     @Published var composerError: String?
     @Published var notesShown = false
+    /// The notes tray is to be shown as soon as this review's surface is: set by the editor's count of waiting notes
+    /// (#448), which opens a review that may not be on screen yet. The surface clears it when it honours it.
+    @Published var showsNotesOnAppear = false
     /// What the diff shown says about each note of this scope; empty while whitespace is ignored.
     @Published var noteResolutions: [UUID: ReviewNoteResolution] = [:]
     @Published var noteTarget: ReviewNoteTargets.Choice?
@@ -946,7 +949,10 @@ struct ReviewSurfaceView: View {
             session.live.isVisible = true
             session.live.windowIsActive = controlActive != .inactive
             register()
+            showNotesIfAsked()
         }
+        // Asked while the surface is already shown.
+        .onChange(of: session.showsNotesOnAppear) { _, _ in showNotesIfAsked() }
         .onDisappear {
             session.live.isVisible = false
             commandTarget?.unregister(commandToken)
@@ -1169,6 +1175,12 @@ struct ReviewSurfaceView: View {
         case .stageFile, .unstageFile, .discardFile: session.fileCommands.contains(command)
         default: false
         }
+    }
+
+    private func showNotesIfAsked() {
+        guard session.showsNotesOnAppear else { return }
+        session.showsNotesOnAppear = false
+        session.notesShown = true
     }
 
     private func register() {

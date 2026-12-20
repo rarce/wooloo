@@ -249,6 +249,9 @@ struct WorkspaceDocumentView: View {
     var commandTarget: EditorCommandTarget?
     /// Receives Go to File's symbol search (⇧⌘O) while this document is focused.
     var symbolTarget: EditorSymbolTarget?
+    /// Receives Review's Add Note… (⌥⌘N, the menu, the palette) while this document is focused, so it notes the
+    /// editor's selection (#448).
+    var reviewTarget: ReviewCommandTarget?
     /// Whether this document's panel has focus. With split panels several documents show at
     /// once; only the focused one takes the editor commands and ⌘S, ⌘F and ⌘G.
     var isFocused = true
@@ -264,6 +267,10 @@ struct WorkspaceDocumentView: View {
     @State private var lineChangeCoordinator = EditorLineChangeCoordinator()
     @State private var blameCoordinator = EditorGitBlameCoordinator()
     @State private var multiCursorCoordinator = EditorMultiCursorCoordinator()
+    @State private var noteMenuCoordinator = EditorNotesMenuCoordinator()
+    /// Whether the editor's text view has the keyboard: what makes a key (⌥⌘N) the editor's (#448; #445 reuses it).
+    @State private var keyboard = EditorKeyboardFocus()
+    @StateObject private var notes = EditorNoteModel()
     /// Bumped when the repository may have changed, to reload the editor’s Git information.
     @State private var gitBasesVersion = 0
     @State private var gitDirectoryWatcher: GitDirectoryWatcher?
@@ -404,7 +411,22 @@ struct WorkspaceDocumentView: View {
             find.selection = { coordinator.newestSelection }
         }
         .onChange(of: find.revealRequest) { _, _ in revealFindMatch() }
-        .onAppear { if isFocused { registerTargets() } }
+        .onAppear { connectNoteMenu(); if isFocused { registerTargets() } }
+        // Where the file is, for the availability of Add Note… and the count of waiting notes.
+        .task(id: "\(document.location.identity)|\(document.path)|\(document.kind == .file && !document.isUntitled)") {
+            notes.reset()
+            guard document.kind == .file, !document.isUntitled else { return }
+            await notes.resolve(path: document.path, using: actions)
+        }
+        .onChange(of: noteSource) { _, _ in if isFocused { reviewTarget?.invalidate() } }
+        .sheet(item: $notes.draft) { draft in
+            ReviewNoteComposer(draft: draft, place: notes.place(of: draft), error: notes.composerError,
+                               addTitle: notes.mode.confirmTitle, onAdd: { notes.confirm(text: $0) },
+                               onCancel: { notes.cancel() })
+        }
+        .alert("Can't Add a Note", isPresented: Binding(get: { notes.problem != nil }, set: { if !$0 { notes.dismissProblem() } })) {
+            Button("OK", role: .cancel) {}
+        } message: { Text(notes.problem ?? "") }
         .onDisappear { unregisterTargets() }
         .onChange(of: isFocused) { _, focused in
             if focused { registerTargets() } else { unregisterTargets() }
@@ -413,6 +435,12 @@ struct WorkspaceDocumentView: View {
 
     private func registerTargets() {
         commandTarget?.register(commandToken) { run($0) }
+        // The review commands the editor serves while it has the keyboard, in one registration: a target holds one
+        // owner, one availability and one handler, so a feature adds a row to `reviewCommands`, not a second register.
+        reviewTarget?.restoreFocus = nil
+        reviewTarget?.register(commandToken, available: { reviewCommands[$0]?.isAvailable() ?? false }) { command in
+            reviewCommands[command]?.perform()
+        }
         // Read when Go to File opens, so the symbols and lines are those of the text then.
         let (structure, document) = (structure, $document)
         symbolTarget?.register(commandToken, symbols: {
@@ -424,6 +452,58 @@ struct WorkspaceDocumentView: View {
     private func unregisterTargets() {
         commandTarget?.unregister(commandToken)
         symbolTarget?.unregister(commandToken)
+        reviewTarget?.unregister(commandToken)
+    }
+
+    /// A review command the editor serves: when it applies and what it does.
+    private struct ReviewKeyCommand {
+        var isAvailable: () -> Bool
+        var perform: () -> Void
+    }
+
+    /// The table behind the editor's one registration on the review target. Only while the editor's text view has
+    /// the keyboard (`keyboard.hasKeyboard`), so a key never reaches two commands (the explorer has its own ⌥⌘N).
+    private var reviewCommands: [ReviewCommand: ReviewKeyCommand] {
+        [.addNote: ReviewKeyCommand(isAvailable: { noteAvailability.appliesToKeys(hasKeyboard: keyboard.hasKeyboard) },
+                                    perform: { beginNote() })]
+    }
+
+    // MARK: Notes for the agent (#448)
+
+    /// What Add Note… needs to know of this editor.
+    private var noteSource: EditorNoteSource {
+        EditorNoteSource(isTextFile: document.kind == .file, showsSource: showsSource,
+                         isUntitled: document.isUntitled, isDirty: document.isDirty, isEmpty: document.savedText.isEmpty,
+                         placement: notes.placement)
+    }
+
+    private var noteAvailability: EditorNoteAvailability { EditorNoteAvailability.of(noteSource) }
+
+    /// The count's button: Review on this file's worktree with its tray; nil until the worktree is known.
+    private var openNotes: (() -> Void)? {
+        guard let open = actions.onOpenNotes, let root = notes.resolved?.root else { return nil }
+        return { open(root) }
+    }
+
+    private var noteContext: String? { document.location.machine?.contextID(session: document.location.session) }
+
+    /// ⌥⌘N, the menu, the palette and the context menu: a note on the selected lines of the file as it is on disk.
+    /// `selection` is where the context menu was opened, read from the text view; the keys and the palette use the cursor.
+    private func beginNote(selection chosen: NSRange? = nil) {
+        guard noteAvailability.isAvailable, let selection = chosen ?? cursorPositions.first?.range else { return }
+        let request = EditorNoteModel.Request(path: document.path, savedText: document.savedText, selection: selection,
+                                              version: document.version, source: noteSource, context: noteContext,
+                                              label: document.location.workspaceLabel)
+        let (model, host) = (notes, actions)
+        Task { @MainActor in await model.begin(request, using: host) }
+    }
+
+    /// The editor's right-click item reads the command as it is when the menu opens.
+    private func connectNoteMenu() {
+        noteMenuCoordinator.availability = { noteAvailability }
+        // The menu and the palette read what applies as a snapshot: tell them when the keyboard moves.
+        keyboard.onChange = { _ in reviewTarget?.invalidate() }
+        noteMenuCoordinator.perform = { beginNote(selection: $0) }
     }
 
     /// An editor command from the command palette.
@@ -886,7 +966,9 @@ struct WorkspaceDocumentView: View {
             indentUsesTabs: $indentUsesTabs, storedIndentWidth: $storedIndentWidth, indentWidth: indentWidth,
             showsInlineGitBlame: $showsInlineGitBlame, syntaxAssociationsJSON: $syntaxAssociationsJSON,
             openGoToLine: { openGoToLine() }, navigateToSymbol: { navigateToSymbol($0) },
-            openInDefaultApp: { openInDefaultApp() }, defaultAppName: actions.defaultAppName)
+            openInDefaultApp: { openInDefaultApp() }, defaultAppName: actions.defaultAppName,
+            notes: notes.inbox(context: noteContext),
+            openNotes: openNotes)
     }
 
     private var statusBar: some View {
@@ -963,7 +1045,7 @@ struct WorkspaceDocumentView: View {
             highlightProviders: plainText ? [] : syntax.isConfiguration ? [ConfigurationHighlightProvider()] : [TreeSitterClient()],
             highlightingID: plainText ? "plain" : syntax.isConfiguration ? "configuration" : nil,
             coordinators: [revealCoordinator, lineChangeCoordinator, blameCoordinator, multiCursorCoordinator,
-                           sessionCoordinator, structure]
+                           sessionCoordinator, structure, noteMenuCoordinator, keyboard]
         )
         .onAppear {
             sessionCoordinator.restore(document.reveal == nil ? document.scrollPosition : nil,
