@@ -16,7 +16,9 @@ final class ReviewSession: ObservableObject {
     /// A base branch to use in place of the crew's (tests).
     let crewBase: String?
     let live: ReviewLiveUpdates
-    private let viewedFile: ReviewViewedFile
+    /// The viewed marks of this worktree, shared with every other review and editor of it in the process (#450).
+    let marks: ReviewViewedMarks
+    private var marksObservation: ReviewViewedObservation?
 
     @Published private(set) var scope = ReviewScope.unstaged
     /// What the Branch scope compares with, once a read has looked (on open, on a manual refresh and when Branch is read).
@@ -24,9 +26,9 @@ final class ReviewSession: ObservableObject {
     @Published private(set) var state = ReviewState()
     @Published private(set) var isLoading = true
     @Published private(set) var error: String?
-    @Published private(set) var viewed: ReviewViewedStore
+    var viewed: ReviewViewedStore { marks.store }
     /// The viewed file could not be read (anything but "not there"): marks are not saved until it can.
-    var viewedLoadFailed = false
+    var viewedLoadFailed: Bool { marks.loadFailed }
     @Published private(set) var diff = ParsedDiff("")
     /// Changes only for another diff: a scope change. A refresh or a lazy load changes `diffRevision`, and a viewed
     /// mark `inputsRevision`, so the table keeps its revealed gaps and sides (design 5).
@@ -201,20 +203,13 @@ final class ReviewSession: ObservableObject {
 
     init(location: WorkspaceFileLocation, spaceRoot: String? = nil, crewBase: String? = nil,
          viewedFile: ReviewViewedFile = .standard, notesFile: ReviewNotesFile = .standard,
-         inboxes: ReviewNoteInboxes = .shared) {
+         inboxes: ReviewNoteInboxes = .shared, viewedBoard: ReviewViewedBoard = .shared) {
         self.location = location
         self.spaceRoot = spaceRoot
         self.crewBase = crewBase
-        self.viewedFile = viewedFile
         live = ReviewLiveUpdates(location: location)
-        switch viewedFile.loadResult() {
-        case .store(let found): viewed = found
-        case .missing: viewed = ReviewViewedStore()
-        case .unreadable:
-            // Not "no marks": marks made now are kept in memory and saved once the file can be read (m2 of #394).
-            viewed = ReviewViewedStore()
-            viewedLoadFailed = true
-        }
+        // An unreadable file is not "no marks": marks made now are kept in memory and saved once the file can be read.
+        marks = viewedBoard.marks(root: location.root, file: viewedFile)
         notes = inboxes.inbox(context: location.machine?.contextID(session: location.session),
                               root: ReviewWorktrees.normalized(location.root), file: notesFile)
         noteSubscription = notes.$list.sink { [weak self] list in
@@ -222,6 +217,12 @@ final class ReviewSession: ObservableObject {
             self?.refreshWorkTreeFiles(for: list.notes, afterRead: false)
             // `$list` fires before the list is set: the marks are made again once it is.
             Task { @MainActor [weak self] in self?.refreshDecorations() }
+        }
+        // A mark made elsewhere (another review, an editor) shows here at once; one made here is drawn by its own path.
+        marksObservation = marks.observe { [weak self] origin in
+            guard let self else { return }
+            objectWillChange.send()
+            if origin !== self { viewedMarksChangedElsewhere() }
         }
         live.onChange = { [weak self] paths in self?.submit(Request(paths: paths)) }
         live.onPoll = { [weak self] in await self?.pollOnce() ?? false }
@@ -249,15 +250,7 @@ final class ReviewSession: ObservableObject {
     func open() {
         guard !hasOpened else { return }
         hasOpened = true
-        if viewedLoadFailed {
-            if viewedFile.recover(root: root, into: &viewed) { viewedLoadFailed = false }
-        } else {
-            switch viewedFile.loadResult() {
-            case .store(let found): viewed.adopt(root: root, from: found)
-            case .missing: viewed.adopt(root: root, from: ReviewViewedStore())
-            case .unreadable: viewedLoadFailed = true
-            }
-        }
+        marks.reloadForOpen(from: self)
         live.start()
         submit(Request(initial: true, manual: true))
     }
@@ -471,8 +464,7 @@ final class ReviewSession: ObservableObject {
     private func pruneViewed(_ listing: WorkspaceFiles.ReviewListing) {
         let computed = listing.entries.compactMap { $0.viewedKey(root: root) }
         let present = listing.statusPaths.union(listing.entries.map(\.path))
-        viewed.prune(root: root, computed: computed, absent: scope == .branch ? { !present.contains($0) } : nil)
-        saveViewed()
+        marks.prune(computed: computed, absent: scope == .branch ? { !present.contains($0) } : nil, from: self)
     }
 
     private func refreshQuietFolders() {
@@ -684,13 +676,7 @@ final class ReviewSession: ObservableObject {
 
     /// Saves this worktree's marks. After a load that failed it first tries the file again; while it cannot be read,
     /// nothing is written, so no other worktree's marks are lost, and the marks stay in memory.
-    func saveViewed() {
-        if viewedLoadFailed {
-            guard viewedFile.recover(root: root, into: &viewed) else { return }
-            viewedLoadFailed = false
-        }
-        viewedFile.saveLater(root: root, from: viewed)
-    }
+    func saveViewed() { marks.save(from: self) }
 
     /// The files the list and the diff show: all of them, or those not viewed while the filter is on.
     var listedFiles: [ReviewFileEntry] {
@@ -705,8 +691,13 @@ final class ReviewSession: ObservableObject {
 
     /// A mark changed: the decorations follow it, and, while only files not viewed are shown, the diff too.
     private func viewedChanged() {
-        saveViewed()
         if showsOnlyNotViewed { rebuild() } else { refreshDecorations() }
+    }
+
+    /// Another review or an editor changed this worktree's marks: this review draws them (its own save is theirs).
+    private func viewedMarksChangedElsewhere() {
+        guard hasOpened else { return }
+        viewedChanged()
     }
 
     /// The table's top row moved to another file or hunk.
@@ -731,7 +722,7 @@ final class ReviewSession: ObservableObject {
     /// Marks the file viewed (never unmarks it), for the commands that go on to the next file.
     func markViewed(_ path: String) {
         guard let key = state.entry(path)?.viewedKey(root: root) else { return }
-        viewed.mark(key)
+        marks.mark(key, from: self)
         viewedChanged()
     }
 
@@ -763,7 +754,7 @@ final class ReviewSession: ObservableObject {
 
     func toggleViewed(_ path: String) {
         guard let key = state.entry(path)?.viewedKey(root: root) else { return }
-        _ = viewed.toggle(key)
+        marks.toggle(key, from: self)
         viewedChanged()
     }
 

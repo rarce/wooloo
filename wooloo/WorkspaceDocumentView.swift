@@ -278,6 +278,8 @@ struct WorkspaceDocumentView: View {
     /// Whether the editor's text view has the keyboard: what makes a key (⌥⌘N) the editor's (#448; #445 reuses it).
     @State private var keyboard = EditorKeyboardFocus()
     @StateObject private var notes = EditorNoteModel()
+    /// The viewed state of the file, with the marks Review shares (#450).
+    @StateObject private var viewed = EditorViewedModel()
     /// Bumped when the repository may have changed, to reload the editor’s Git information.
     @State private var gitBasesVersion = 0
     @State private var gitDirectoryWatcher: GitDirectoryWatcher?
@@ -401,8 +403,8 @@ struct WorkspaceDocumentView: View {
         // One group of hooks per feature, each a function of its own applied once here. A feature that adds modifiers
         // (the unseen change, the viewed mark, the kept edits) adds its own group, and does not extend one chain: a
         // long chain of `.onChange`/`.task`/`.sheet` is what the compiler cannot type-check in reasonable time.
-        notesHooks(findHooks(documentColumn))
-        .onAppear { connectNoteMenu(); connectNoteMarks(); if isFocused { registerTargets() } }
+        viewedHooks(notesHooks(findHooks(documentColumn)))
+        .onAppear { connectNoteMenu(); connectNoteMarks(); connectViewed(); if isFocused { registerTargets() } }
         .onDisappear { unregisterTargets() }
         .onChange(of: isFocused) { _, focused in
             if focused { registerTargets() } else { unregisterTargets() }
@@ -465,6 +467,20 @@ struct WorkspaceDocumentView: View {
         } message: { Text(notes.problem ?? "") }
     }
 
+    /// Which file the viewed mark is of, and what it is read from (#450).
+    private func viewedHooks<Content: View>(_ content: Content) -> some View {
+        content
+        .onChange(of: notes.resolved) { _, _ in updateViewed() }
+        // The viewed key is of the file on disk: a new version of it, or a change of what the buffer holds, asks again.
+        .onChange(of: document.version) { _, _ in updateViewed() }
+        .onChange(of: document.isDirty) { _, _ in updateViewed(); if isFocused { reviewTarget?.invalidate() } }
+        // The command's availability is read as a snapshot: it follows the item (a key arriving, a mark, a dirty buffer).
+        .onChange(of: viewed.item) { _, _ in if isFocused { reviewTarget?.invalidate() } }
+        // A commit, a stage or an unstage moves the HEAD blob and what Review lists. NOTE for #452: `gitBasesVersion` is
+        // the document view's counter the watcher, `repositoryDidChange` and activation bump; if it moves, so does this.
+        .onChange(of: gitBasesVersion) { _, _ in updateViewed() }
+    }
+
     private var noteProblemShown: Binding<Bool> {
         Binding(get: { notes.problem != nil }, set: { if !$0 { notes.dismissProblem() } })
     }
@@ -498,7 +514,11 @@ struct WorkspaceDocumentView: View {
                             perform: { beginNote() }),
             // Next and Previous Change (#445): the file has changes to walk.
             .nextChange: .init(isAvailable: walks, perform: { walkChanges(forward: true) }),
-            .previousChange: .init(isAvailable: walks, perform: { walkChanges(forward: false) })])
+            .previousChange: .init(isAvailable: walks, perform: { walkChanges(forward: false) }),
+            // Only the editor that has the keyboard serves it, which also settles split panes. In the editor it only marks (#450).
+            .markViewedAndNextFile: .init(
+                isAvailable: { EditorViewedItem.commandApplies(viewed.item, hasKeyboard: keyboard.hasKeyboard) },
+                perform: { viewed.mark() })])
     }
 
     // MARK: Notes for the agent (#448)
@@ -529,6 +549,20 @@ struct WorkspaceDocumentView: View {
                                               label: document.location.workspaceLabel)
         let (model, host) = (notes, actions)
         Task { @MainActor in await model.begin(request, using: host) }
+    }
+
+    // MARK: Viewed (#450)
+
+    private func connectViewed() {
+        // Viewed, here or in Review, is the person having seen what changed on disk.
+        viewed.onBecameViewed = { [onDismiss = actions.onDismissChange] in onDismiss() }
+        updateViewed()
+    }
+
+    private func updateViewed() {
+        guard document.kind == .file, !document.isUntitled else { return viewed.forget() }
+        viewed.update(location: document.location, resolved: notes.resolved, version: document.version, isDirty: document.isDirty,
+                      repository: gitBasesVersion)
     }
 
     /// The margin's marks: the buffer's text comes from the change bars' diff, and a press shows the notes.
@@ -1034,7 +1068,7 @@ struct WorkspaceDocumentView: View {
             openInDefaultApp: { openInDefaultApp() }, defaultAppName: actions.defaultAppName,
             notes: notes.inbox(context: noteContext),
             openNotes: openNotes, notesHint: notes.notesHint,
-            viewChanges: actions.onViewChanges, dismissChange: actions.onDismissChange)
+            viewed: viewed, viewChanges: actions.onViewChanges, dismissChange: actions.onDismissChange)
     }
 
     private var statusBar: some View {
