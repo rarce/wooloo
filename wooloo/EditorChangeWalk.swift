@@ -29,52 +29,58 @@ enum EditorChangeWalk {
     /// The ruler lists up to this many changes in its value; beyond it, it says how many and where the first is.
     static let rulerListLimit = 10
 
-    // MARK: Stops
+    // MARK: Places
 
-    /// `stops` in the order of the walk: by landing line and, where two land on the same one, the one with lines last, so
-    /// that it is the current one there. Every stop stays: all of them count in "m".
+    /// The places the keyboard goes to, in line order: one for each landing line. Where two changes land on the same line
+    /// (a deletion at the end of the file and the change on the last line, or a deletion and the change that starts where it
+    /// is) they are one place, represented by the one with lines, so a place that nobody can reach is never counted. "m" in
+    /// "Change n of m", the announcement and the ruler all count these.
     static func normalized(_ stops: [EditorChangeStop], lineCount: Int) -> [EditorChangeStop] {
-        stops.sorted {
-            let (a, b) = ($0.landing(lineCount: lineCount), $1.landing(lineCount: lineCount))
-            return a != b ? a < b : ($0.count == 0 && $1.count > 0)
+        var result: [EditorChangeStop] = []
+        for stop in stops.sorted(by: { $0.landing(lineCount: lineCount) < $1.landing(lineCount: lineCount) }) {
+            if let last = result.last, last.landing(lineCount: lineCount) == stop.landing(lineCount: lineCount) {
+                if last.count < stop.count { result[result.count - 1] = stop }
+            } else {
+                result.append(stop)
+            }
         }
+        return result
     }
 
     // MARK: Walking
     //
-    // `stops` are in the order `normalized` gives, `line` is the cursor's 0-based line, and `lineCount` the text's. A move
-    // goes to the last stop of the ones that land on one line (the one with lines) and the cursor goes to that landing line,
-    // so the stop the cursor is on afterwards is the one walked to: a move never stays in place or loops between two.
+    // `stops` are the places `normalized` gives, `line` is the cursor's 0-based line, and `lineCount` the text's. A move puts
+    // the cursor on the place's landing line, which is the place the cursor is then on: a move never stays in place or loops
+    // between two.
 
-    /// The stop the cursor's line is on: the last that lands at or before it, if it covers it.
+    /// The place the cursor's line is on: the last that lands at or before it, if it covers it.
     static func current(line: Int, in stops: [EditorChangeStop], lineCount: Int) -> Int? {
         guard let index = stops.lastIndex(where: { $0.landing(lineCount: lineCount) <= line }),
               line <= stops[index].lastLanding(lineCount: lineCount) else { return nil }
         return index
     }
 
-    /// The stop after the cursor: the first that lands on a later line than the current one (or than the cursor); the
-    /// first one past the last.
+    /// The place after the cursor: after the current one, or the first that lands after the cursor's line; the first one
+    /// past the last.
     static func next(from line: Int, in stops: [EditorChangeStop], lineCount: Int) -> Int? {
         guard !stops.isEmpty else { return nil }
-        let from = current(line: line, in: stops, lineCount: lineCount).map { stops[$0].landing(lineCount: lineCount) } ?? line
-        let first = stops.firstIndex { $0.landing(lineCount: lineCount) > from } ?? 0
-        return groupLast(first, in: stops, lineCount: lineCount)
+        if let current = current(line: line, in: stops, lineCount: lineCount) { return (current + 1) % stops.count }
+        return stops.firstIndex { $0.landing(lineCount: lineCount) > line } ?? 0
     }
 
-    /// The stop before the cursor: the last that lands on an earlier line than the current one, even from the middle of the
-    /// current one (or than the cursor); the last one before the first.
+    /// The place before the cursor: before the current one even from its middle, or the last that lands before the line; the
+    /// last one before the first.
     static func previous(from line: Int, in stops: [EditorChangeStop], lineCount: Int) -> Int? {
         guard !stops.isEmpty else { return nil }
-        let from = current(line: line, in: stops, lineCount: lineCount).map { stops[$0].landing(lineCount: lineCount) } ?? line
-        return stops.lastIndex { $0.landing(lineCount: lineCount) < from } ?? stops.count - 1
+        if let current = current(line: line, in: stops, lineCount: lineCount) { return (current + stops.count - 1) % stops.count }
+        return stops.lastIndex { $0.landing(lineCount: lineCount) < line } ?? stops.count - 1
     }
 
-    private static func groupLast(_ index: Int, in stops: [EditorChangeStop], lineCount: Int) -> Int {
-        var last = index
-        while last + 1 < stops.count, stops[last + 1].landing(lineCount: lineCount) == stops[index].landing(lineCount: lineCount) { last += 1 }
-        return last
-    }
+    // MARK: Keys
+
+    /// Whether Next and Previous Change apply: the editor's text has the keyboard (not merely the panel the window shows,
+    /// so the explorer's or a field's keys are left to them) and the file has changes to walk.
+    static func appliesToKeys(hasKeyboard: Bool, changes: Int) -> Bool { hasKeyboard && changes > 0 }
 
     // MARK: Texts
 

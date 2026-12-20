@@ -78,25 +78,34 @@ final class EditorChangeWalkTests: XCTestCase {
         XCTAssertEqual(EditorChangeWalk.previous(from: 12, in: deletion, lineCount: lines), 0)
     }
 
-    func testStopsAreSortedAndStopsOnTheSameLandingLineKeepTheOneWithLinesLast() {
-        let sorted = EditorChangeWalk.normalized([stop(9), stop(4, 2, .added), stop(4, 0, .deleted), stop(1)], lineCount: lines)
-        XCTAssertEqual(sorted, [stop(1), stop(4, 0, .deleted), stop(4, 2, .added), stop(9)], "all of them stay")
+    func testChangesOnTheSameLandingLineAreOnePlaceRepresentedByTheOneWithLines() {
+        let places = EditorChangeWalk.normalized([stop(9), stop(4, 2, .added), stop(4, 0, .deleted), stop(1)], lineCount: lines)
+        XCTAssertEqual(places, [stop(1), stop(4, 2, .added), stop(9)])
+        XCTAssertEqual(EditorChangeWalk.normalized([stop(9, 0, .deleted), stop(9)], lineCount: lines), [stop(9)], "whichever order")
     }
 
-    func testADeletionAtTheEndAndAChangeOnTheLastLineNeverLoop() {
+    func testADeletionAtTheEndAndAChangeOnTheLastLineAreOnePlace() {
         // 10 lines (0...9): the last line is changed and lines were removed after it, so the deletion's anchor is 10, past the end.
         let end = EditorChangeWalk.normalized([stop(2), stop(9), stop(10, 0, .deleted)], lineCount: 10)
-        XCTAssertEqual(end.count, 3, "both count")
-        XCTAssertEqual(EditorChangeWalk.current(line: 9, in: end, lineCount: 10), 2, "on the last line the current one is the last of the group")
-        // Whichever way, a move from the last line goes elsewhere and then comes back to it, never staying.
-        XCTAssertEqual(EditorChangeWalk.next(from: 9, in: end, lineCount: 10), 0, "wraps to the first")
-        XCTAssertEqual(EditorChangeWalk.previous(from: 9, in: end, lineCount: 10), 0, "the stop on line 2, not the same line")
-        XCTAssertEqual(EditorChangeWalk.next(from: 5, in: end, lineCount: 10), 2, "lands on the last of the group on line 9")
-        XCTAssertEqual(end[2].landing(lineCount: 10), 9)
-        // A deletion alone at the end lands on the last line and is the current stop there.
+        XCTAssertEqual(end, [stop(2), stop(9)], "no place nobody can reach")
+        XCTAssertEqual(EditorChangeWalk.next(from: 9, in: end, lineCount: 10), 0, "goes elsewhere, never to the same line")
+        XCTAssertEqual(EditorChangeWalk.previous(from: 9, in: end, lineCount: 10), 0)
+        XCTAssertEqual(EditorChangeWalk.next(from: 5, in: end, lineCount: 10), 1)
+        // The only place stays put, as with one change.
+        let only = EditorChangeWalk.normalized([stop(9), stop(10, 0, .deleted)], lineCount: 10)
+        XCTAssertEqual(only.count, 1)
+        XCTAssertEqual(EditorChangeWalk.next(from: 9, in: only, lineCount: 10), 0)
+        XCTAssertEqual(EditorChangeWalk.previous(from: 9, in: only, lineCount: 10), 0)
+        // A deletion alone at the end lands on the last line and is the current place there.
         let alone = EditorChangeWalk.normalized([stop(10, 0, .deleted)], lineCount: 10)
         XCTAssertEqual(EditorChangeWalk.current(line: 9, in: alone, lineCount: 10), 0)
         XCTAssertEqual(EditorChangeWalk.next(from: 9, in: alone, lineCount: 10), 0)
+    }
+
+    func testTheKeysApplyOnlyWithTheKeyboardAndChanges() {
+        XCTAssertTrue(EditorChangeWalk.appliesToKeys(hasKeyboard: true, changes: 1))
+        XCTAssertFalse(EditorChangeWalk.appliesToKeys(hasKeyboard: false, changes: 5), "the explorer or a field has the keyboard")
+        XCTAssertFalse(EditorChangeWalk.appliesToKeys(hasKeyboard: true, changes: 0))
     }
 
     // MARK: Status
