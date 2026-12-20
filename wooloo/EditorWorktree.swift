@@ -63,8 +63,9 @@ enum EditorWorktree {
         guard let found = location(of: directory, in: space) else { return nil }
         let canonical: (String) -> String = { space.isLocal ? WorkspaceFileWatcher.canonicalPath($0) : $0 }
         var matched = match(toplevel: found.toplevel, directory: directory, known: worktrees(of: space), canonical: canonical)
-        if matched == nil, cache.claimRefresh(of: found.toplevel, in: space.identity) {
-            matched = match(toplevel: found.toplevel, directory: directory, known: freshWorktrees(of: space), canonical: canonical)
+        if matched == nil, !cache.hasRefreshed(found.toplevel, in: space.identity), let fresh = freshWorktrees(of: space) {
+            cache.markRefreshed(found.toplevel, in: space.identity)
+            matched = match(toplevel: found.toplevel, directory: directory, known: fresh, canonical: canonical)
         }
         return Resolved(root: matched ?? ReviewWorktrees.normalized(found.toplevel), path: found.prefix + name)
     }
@@ -86,10 +87,11 @@ enum EditorWorktree {
     }
 
     /// The worktree list read now, not from `repository(at:)`'s shared load, and kept in place of the cached one.
+    /// Nil when Git fails: the cached list stays, and the read can be tried again.
     @available(*, noasync, message: "Blocks its thread: call it inside WorkspaceFiles.blocking")
-    private static func freshWorktrees(of space: WorkspaceFileLocation) -> [String] {
+    private static func freshWorktrees(of space: WorkspaceFileLocation) -> [String]? {
         let generation = cache.generation
-        let output = (try? WorkspaceFiles.git(space, ["worktree", "list", "--porcelain", "-z"], limit: 200_000)) ?? Data()
+        guard let output = try? WorkspaceFiles.git(space, ["worktree", "list", "--porcelain", "-z"], limit: 200_000) else { return nil }
         let result = candidates(space, WorkspaceFiles.parseWorktrees(output))
         cache.store(worktrees: result, for: space.identity, ifGeneration: generation)
         return result
@@ -143,10 +145,14 @@ enum EditorWorktree {
             lock.withLock { directories[identity]?[directory] }
         }
 
-        /// Whether this is the first time `toplevel` found no known worktree since the repository reloaded: the
-        /// list is re-read once for it, not on every resolution of a file in a repository that is not a worktree.
-        func claimRefresh(of toplevel: String, in identity: String) -> Bool {
-            lock.withLock { refreshed.insert(identity + "\u{0}" + toplevel).inserted }
+        /// Whether the list was already re-read for `toplevel` since the repository reloaded: it is read once for it,
+        /// not on every resolution of a file in a repository that is not a worktree.
+        func hasRefreshed(_ toplevel: String, in identity: String) -> Bool {
+            lock.withLock { refreshed.contains(identity + "\u{0}" + toplevel) }
+        }
+
+        func markRefreshed(_ toplevel: String, in identity: String) {
+            lock.withLock { _ = refreshed.insert(identity + "\u{0}" + toplevel) }
         }
 
         func store(worktrees: [String], for identity: String, ifGeneration generation: Int) {
