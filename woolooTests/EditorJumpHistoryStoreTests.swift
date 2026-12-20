@@ -40,7 +40,7 @@ final class EditorJumpHistoryStoreTests: XCTestCase {
         await settle()
     }
 
-    private var here: (String, Int)? { store.currentPlace().map { ($0.documentID, $0.line) } }
+    private var here: (String, Int?)? { store.currentPlace().map { ($0.documentID, $0.line) } }
 
     func testAJumpThatOpensAFileRecordsTheOriginAndBackReturnsToIt() async throws {
         await open("a.txt")
