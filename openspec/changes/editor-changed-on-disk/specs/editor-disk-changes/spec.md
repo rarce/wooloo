@@ -43,19 +43,22 @@ A tab's baseline SHALL be dropped when, and only when: the person closes the not
 - **THEN** the baseline is dropped.
 
 ### Requirement: The notice says what changed and when
-While a tab has a baseline its status bar SHALL show one notice, "Changed on disk · 12:03", with a "View Changes" button and a close button, updated in place by each reload. The time SHALL be this Mac's clock when wooloo detected the change, not the file's modification time. While the last reload was less than 5 s ago the notice SHALL say "Changing…" in place of the time. The notice SHALL NOT say who wrote the file. It SHALL be a leading item, after the save progress and before the waiting notes, so it is truncated, never hidden, and it SHALL be one element for VoiceOver with the buttons as its actions.
+While a tab has a baseline its status bar SHALL show one notice, "Changed on disk · 12:03", with a "View Changes" button and a close button, updated in place by each reload. The time SHALL be this Mac's clock when wooloo detected the change, not the file's modification time. While the last reload was less than 5 s ago the notice SHALL say "Changing…" in place of the time. The notice SHALL NOT say who wrote the file. It SHALL be a leading item, after the save progress and before the waiting notes, with a higher layout priority than the counts, so the document status truncates first, then the counts take their short forms, then the notice takes its own ("Changed · 12:03", with the full text in its help and its accessibility label); it is never hidden. It SHALL be one element for VoiceOver with the buttons as its actions. A later, more serious message (a file with edits that was overwritten, #451) SHALL have a higher priority still.
 #### Scenario: A rewrite
 - **WHEN** an agent rewrites the open file at 12:03
 - **THEN** the status bar says "Changing…" for 5 s and then "Changed on disk · 12:03" with "View Changes".
+#### Scenario: Still writing
+- **WHEN** the file is rewritten again 3 s after the first rewrite
+- **THEN** "Changing…" stays, because each reload moves the time the 5 s start from, and the time shown is that of the latest.
 #### Scenario: Narrow window
 - **WHEN** the window is narrow
-- **THEN** the notice is truncated like the status text and the trailing items compact, and the notice is still there.
+- **THEN** the document status truncates first and the counts take their short forms, and then the notice reads "Changed · 12:03" with the full text in its help; the notice is still there.
 #### Scenario: Over SSH
 - **WHEN** the file changes on a remote machine
 - **THEN** the notice shows this Mac's time of the poll that saw it.
 
 ### Requirement: The changed hunks are tinted right after a reload
-Right after a reload that started or updated a baseline, an editor showing the tab with a clean buffer SHALL tint the unseen hunks, one layer per hunk, fading over about 2 s; with Reduce Motion the tint SHALL stay until the next cursor movement. The tint SHALL follow the unseen hunks and not the reload counter, so it is not drawn for an undo made outside the editor or any other replacement of the text, and not for a buffer with edits. A tab that was not shown SHALL be tinted once, when it is shown. The tint SHALL NOT take clicks.
+Right after a reload that started or updated a baseline, an editor showing the tab with a clean buffer SHALL tint the unseen hunks, one layer per hunk, fading over about 2 s; with Reduce Motion the tint SHALL stay until the cursor moves from where it was when the tint was drawn (the selection recorded then; the movement a reload makes itself does not count). Only the editor of the focused tab SHALL tint: another pane that shows the same tab does not. The tint SHALL follow the unseen hunks and not the reload counter, so it is not drawn for an undo made outside the editor or any other replacement of the text, and not for a buffer with edits. A tab that was not shown SHALL be tinted once, when it is shown. The tint SHALL NOT take clicks.
 #### Scenario: A visible tab
 - **WHEN** the open file is rewritten while its tab is shown
 - **THEN** the changed lines are tinted and the tint fades.
@@ -64,7 +67,10 @@ Right after a reload that started or updated a baseline, an editor showing the t
 - **THEN** the notice is there and the changed lines are tinted once.
 #### Scenario: Reduce Motion
 - **WHEN** Reduce Motion is on
-- **THEN** the tint does not fade until the cursor moves.
+- **THEN** the tint does not fade until the cursor moves from the place it had when the tint was drawn.
+#### Scenario: Two panes
+- **WHEN** the same file is shown in two panes and is rewritten
+- **THEN** only the pane of the focused tab is tinted.
 #### Scenario: Not a reload
 - **WHEN** an undo made outside the editor replaces text
 - **THEN** nothing is tinted.

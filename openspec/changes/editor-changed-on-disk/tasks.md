@@ -1,4 +1,4 @@
-## 1. Pure rules (Foundation only, also tested on Linux)
+## 1. Pure rules (Foundation only)
 
 - [ ] 1.1 `EditorUnseenBaseline.starts(...)`: whether a reload starts a baseline (a file tab, not the first read, the text replaced, no baseline yet, both texts and the path within the limits, not a notebook).
 - [ ] 1.2 `EditorDiskChangeNotice`: the text "Changed on disk · 12:03" and "Changing…" with a formatter and a clock passed in, `isChanging(changedAt:now:)` with the 5 s window, the VoiceOver text, the tab's label.
@@ -13,11 +13,11 @@
 
 ## 3. The views
 
-- [ ] 3.1 The status bar item `EditorChangedOnDiskItem` in its own file, a leading item after the save progress: text, "View Changes", close, "Changing…" for 5 s, one VoiceOver element with actions; `EditorChromeContext` and `EditorHostActions` carry what it needs (the baseline's state, the two actions).
-- [ ] 3.2 The tint coordinator: a layer per unseen hunk over the text view, fading in about 2 s, static with Reduce Motion until the cursor moves, consumed once, not for a dirty buffer, not hit-testable.
+- [ ] 3.1 The status bar item `EditorChangedOnDiskItem` in its own file, a leading item after the save progress with `layoutPriority(2)` and the short form "Changed · 12:03": text, "View Changes", close, "Changing…" for 5 s, one VoiceOver element with actions; `EditorChromeContext` and `EditorHostActions` carry what it needs (the baseline's state, the two actions).
+- [ ] 3.2 The tint coordinator: a layer per unseen hunk over the text view, fading in about 2 s, static with Reduce Motion until the cursor moves from the selection recorded when it was drawn, consumed once, only by the editor of the focused tab, not for a dirty buffer, not hit-testable.
 - [ ] 3.3 The tab row's marker, its accessibility label and its menu title.
 - [ ] 3.4 The announcements, through the pure announcer, from the focused tab only.
-- [ ] 3.5 `docs/` note; archive the change, merging its deltas.
+- [ ] 3.5 `docs/` note; archive the change, merging its deltas. This change's editor-chrome delta restates the block as #445's archive leaves it; whichever of #444, #445 and #449 is archived later merges the block that is in `openspec/specs` by then, keeping the other's items (the changes item and its short forms, the notes hint's icon).
 
 ## 4. Tests (CI, macOS; the pure ones also on Linux)
 
@@ -30,6 +30,6 @@
 
 - [ ] 5.1 An agent writes to the open file: the notice, the tint per hunk and "Changing…" appear.
 - [ ] 5.2 A tab in the background: its marker; the notice and the tint when it is shown.
-- [ ] 5.3 Reduce Motion.
+- [ ] 5.3 Reduce Motion: the tint stays until the cursor moves from where it was when the tint was drawn, and a reload's own cursor reset does not end it.
 - [ ] 5.4 VoiceOver announcements, once in 10 s, none in the background.
 - [ ] 5.5 Over SSH, with the 3 s poll.
