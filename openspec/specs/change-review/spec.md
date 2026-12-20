@@ -432,6 +432,9 @@ Wooloo SHALL offer Review Changes where changes are listed: a "Review" button in
 #### Scenario: ⏎ in Changes is not taken by Rename
 - **WHEN** a file of the Changes list is selected, the list has the keyboard, and the person presses ⏎ or ⌘↓
 - **THEN** the review opens at that file; ⏎ still renames in the Files tab, and a file key that Changes does not offer (Rename, Copy, Trash) is not taken there.
+#### Scenario: The first entry after launch lands on the file
+- **WHEN** the review tab was restored but not yet shown, and the person opens a file of Changes from it
+- **THEN** the review shows that file at the top once the patches being read have arrived, though rows of files above it arrived after the first scroll.
 
 ### Requirement: File headers count only what there is to count
 A file header SHALL show the file's added and removed line counts from its hunks, or, while its patch is not read, the counts of the listing. It SHALL show no counts for a file with no lines to count (binary, too large, a submodule, a rename or mode change alone) rather than "+0 −0".

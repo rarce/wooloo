@@ -798,15 +798,19 @@ final class ReviewSession: ObservableObject {
 
     /// Applies the reveal asked for, once the table has its rows. A review tab that was not shown has no table yet: the
     /// reveal waits for the table's first content (`onContentChanged`), so a link from another tab lands (#417 N2).
+    /// It is kept, and applied again, while patches are being read: a patch that arrives for a file above it adds rows
+    /// that would push it down, as on a review's first read (#435).
     func applyPendingReveal() {
         guard let (path, line) = pendingReveal, let file = diff.files.first(where: { $0.path == path }) else { return }
         updateVisible(visiblePaths.union([path]))
         guard let hunk = file.hunks.first(where: { $0.newFirst <= line && line < max($0.newNext, $0.newFirst + 1) }) else {
             // Loaded and without that line, or not loaded yet: the header stands in until the patch arrives.
-            if reveal(path), state.load(path) == .loaded { pendingReveal = nil }
+            if reveal(path), state.load(path) == .loaded, !state.isReading { pendingReveal = nil }
             return
         }
-        if controller.scroll(to: DiffRowID(file: file.key, kind: .hunkHeader, hunk: hunk.id), align: .top) { pendingReveal = nil }
+        if controller.scroll(to: DiffRowID(file: file.key, kind: .hunkHeader, hunk: hunk.id), align: .top), !state.isReading {
+            pendingReveal = nil
+        }
     }
 
     @discardableResult

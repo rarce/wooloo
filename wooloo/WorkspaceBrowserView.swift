@@ -40,6 +40,9 @@ struct WorkspaceBrowserView: View {
     /// Whether the Files tree has keyboard focus, so file shortcuts apply to its selection.
     @FocusState private var treeFocused: Bool
     @State private var keyMonitor: Any?
+    /// The key monitor and the palette are registered once, on appear; they reach this render's view through the
+    /// route, since a closure kept from the first render would act with that render's callbacks (#435).
+    @State private var shortcutRoute = ExplorerShortcutRoute()
     @State private var windowBox = WindowBox()
     @AppStorage("GitHubCollapsed") private var githubCollapsed = false
     @State var explorerTab = "files"
@@ -58,6 +61,7 @@ struct WorkspaceBrowserView: View {
     @State private var rowsOffset: CGFloat = 0
 
     var body: some View {
+        let _ = shortcutRoute.update(handle: handleFileShortcut, perform: performFileCommand)
         Group {
             // A collapsed GitHub panel, or one that does not apply to this Space, leaves the
             // available height to Explorer.
@@ -96,11 +100,12 @@ struct WorkspaceBrowserView: View {
         .background(WindowReader(box: windowBox))
         .onAppear {
             model.setApplicationActive(NSApplication.shared.isActive)
+            let route = shortcutRoute
             keyMonitor = keyMonitor ?? NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
-                handleFileShortcut(event) ? nil : event
+                route.handle(event) ? nil : event
             }
             commandTarget?.register(commandToken, available: { treeFocused && (explorerTab == "files" || explorerTab == "changes") && model.canPerform($0) }) {
-                _ = performFileCommand($0)
+                _ = route.perform($0)
             }
         }
         .onDisappear {
@@ -1344,6 +1349,18 @@ final class WorkspaceTreeBuilderNode {
     init(name: String, path: String) {
         self.name = name
         self.path = path
+    }
+}
+
+/// The explorer's current handlers for the key monitor and the palette, set on every render (#435).
+@MainActor
+private final class ExplorerShortcutRoute {
+    private(set) var handle: (NSEvent) -> Bool = { _ in false }
+    private(set) var perform: (ExplorerFileCommand) -> Bool = { _ in false }
+
+    func update(handle: @escaping (NSEvent) -> Bool, perform: @escaping (ExplorerFileCommand) -> Bool) {
+        self.handle = handle
+        self.perform = perform
     }
 }
 
