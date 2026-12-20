@@ -422,6 +422,7 @@ struct WorkspaceDocumentView: View {
         .onChange(of: noteSource) { _, _ in if isFocused { reviewTarget?.invalidate() } }
         // The margin's marks: what they are computed from, and what they are.
         .onChange(of: notes.resolved) { _, _ in updateNoteMarks() }
+        .onChange(of: noteContext) { _, _ in updateNoteMarks() }
         .onChange(of: document.savedText) { _, _ in updateNoteMarks() }
         .onChange(of: document.isDirty) { _, _ in updateNoteMarks() }
         .onChange(of: notes.marks) { _, marks in noteMarksCoordinator.marks = marks }

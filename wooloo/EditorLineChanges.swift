@@ -172,7 +172,8 @@ final class EditorLineChangeCoordinator: TextViewCoordinator, ObservableObject {
     /// it to tell the menu that availability changed; a feature that reacts to the text uses its own hook.
     var onChange: (() -> Void)?
     /// Runs on the main queue with the text this coordinator is about to diff, once typing paused (#449): others that
-    /// need the buffer's text take it from here instead of copying it again.
+    /// need the buffer's text take it from here instead of copying it again. It has one owner (`EditorNoteModel`,
+    /// through the editor), so assign it only from there.
     var onText: ((String) -> Void)?
 
     private weak var controller: TextViewController?

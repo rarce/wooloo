@@ -726,9 +726,8 @@ struct ContentCommands {
         // The line is the saved file's. A tab with unsaved edits shows the line where a note's mark is: the saved
         // line moved onto the buffer (a line the edits removed stays as it was, as nothing better is known).
         var target = line
-        if let line, let open = documents.documents.first(where: {
-            $0.kind == .file && !$0.isUntitled && $0.path == path && $0.location.identity == worktree.identity
-        }), open.isDirty {
+        let id = WorkspaceDocument(space: documents.space, location: worktree, path: path, kind: .file).id
+        if let line, let open = documents.documents.first(where: { $0.id == id }), open.isDirty {
             target = EditorNoteProjection.line(line, saved: open.savedText, buffer: open.text) ?? line
         }
         documents.open(.file, path: path, at: worktree, reveal: target.map { WorkspaceDocumentReveal(line: $0, range: nil) }, focus: true)

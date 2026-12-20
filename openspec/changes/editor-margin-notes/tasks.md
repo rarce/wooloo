@@ -32,6 +32,7 @@
 ## 5. Checks on a Mac (collected in #455)
 
 - [ ] 5.1 The marks follow scrolling, wrapping, typing above, on and below a noted line, undo and save.
+- [ ] 5.5 Return above a mark: the mark is back on its line after the recompute (about a quarter of a second after typing stops).
 - [ ] 5.2 VoiceOver reads "Note on line 42" and presses the mark; the popover and its button are reachable by keyboard.
 - [ ] 5.3 A click on a mark opens the notes and never the change peek (#446); a click on the change bar next to it still opens the peek.
 - [ ] 5.4 "Go to Line" in the tray opens the editor at the line of a note on a file, also after the file changed.
