@@ -14,7 +14,7 @@
 - [x] 3.3 The status bar item in its own file (`viewedItem`), a leading item after the counts; `EditorChromeContext` carries the model.
 - [x] 3.4 A row in the editor's one registration on the review target for `.markViewedAndNextFile` (only marks; only with the keyboard and a markable file).
 - [x] 3.5 Marking, or Review marking the open file, drops #444's baseline (`onDismissChange`).
-- [ ] 3.6 `docs/editor-viewed-marks.md`; archive the change, merging its deltas (the editor-chrome block that is in specs by then, keeping the other items).
+- [x] 3.6 `docs/editor-viewed-marks.md`; archive the change, merging its deltas (the editor-chrome block that is in specs by then, keeping the other items).
 
 ## 4. Tests (CI, macOS; the pure ones Foundation only)
 
