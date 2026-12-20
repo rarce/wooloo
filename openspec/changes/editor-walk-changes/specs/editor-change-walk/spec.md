@@ -1,9 +1,9 @@
 ## ADDED Requirements
 
 ### Requirement: Next and Previous Change walk the editor's uncommitted changes
-Wooloo SHALL make the review's Next Change and Previous Change commands (⌃⌘↓ and ⌃⌘↑, in the Review menu and in the command palette, each listed once) available while the editor has the keyboard and its file has at least one change in the gutter, and SHALL make them move the cursor to the first line of the next or previous change, scrolling it into view and wrapping around at the ends. The changes SHALL be those of the gutter, the text against the index and what is staged against HEAD, each changed line once, in line order, whether staged or not. A deletion's place SHALL be the line after the removed lines, the last line at the end of the text. From a change, next SHALL go to the following change and previous to the one before it, whatever line of the change the cursor is on; from between changes, to the first that starts after the cursor and to the last that starts before it. They SHALL be unavailable in the editor of a file with no changes. These changes include the person's own edits and SHALL be called "uncommitted changes", never the agent's.
+Wooloo SHALL make the review's Next Change and Previous Change commands (⌃⌘↓ and ⌃⌘↑, in the Review menu and in the command palette, each listed once) available while the editor's text has the keyboard (it is the first responder of the key window, not merely the panel the window shows) and its file has at least one change in the gutter, and SHALL make them move the cursor to the first line of the next or previous change, scrolling it into view and wrapping around at the ends. The changes SHALL be those of the gutter, the text against the index and what is staged against HEAD, each changed line once, in line order, whether staged or not. A deletion's place SHALL be the line after the removed lines, the last line at the end of the text; when a deletion and another change are on the same line there, the change with lines is the current one, and both count. Lines SHALL be counted from 1 in what the person reads (the code counts from 0). From a change, next SHALL go to the following change and previous to the one before it, whatever line of the change the cursor is on; from between changes, to the first that starts after the cursor and to the last that starts before it. They SHALL be unavailable in the editor of a file with no changes. These changes include the person's own edits and SHALL be called "uncommitted changes", never the agent's.
 #### Scenario: Next from between changes
-- **WHEN** the cursor is on line 5 and changes start at lines 2, 10 and 20
+- **WHEN** the cursor is on line 5 and one-line changes are at lines 2, 10 and 20 (1, 9 and 19 in the code, which counts from 0)
 - **THEN** next goes to line 10, and previous goes to line 2.
 #### Scenario: Wrapping around
 - **WHEN** the cursor is on the first line of the last change and the person goes to the next change, and then to the previous one
@@ -17,12 +17,21 @@ Wooloo SHALL make the review's Next Change and Previous Change commands (⌃⌘�
 #### Scenario: A deletion
 - **WHEN** lines were removed after line 7
 - **THEN** the change is at line 8, one stop, and going to it puts the cursor on line 8 and not twice in a row on the same stop.
+#### Scenario: A deletion and a change on the last line
+- **WHEN** lines were removed at the end of the file and the last line is also changed
+- **THEN** with the cursor on the last line the current change is the one with lines, both count in the total, and next and previous from there go to another place, never to the same line.
 #### Scenario: One change only
 - **WHEN** the file has one change and the cursor is on it
 - **THEN** next and previous stay on it.
 #### Scenario: No changes
 - **WHEN** the file has no changes, or is not tracked
 - **THEN** the two commands are unavailable in the menu and the palette.
+#### Scenario: The explorer or a field has the keyboard
+- **WHEN** an editor with changes is the focused panel but the explorer, a sidebar field, Go to Line or Find has the keyboard
+- **THEN** ⌃⌘↓ and ⌃⌘↑ are unavailable and the editor's cursor does not move.
+#### Scenario: The keyboard returns to the editor
+- **WHEN** the person clicks into the text after typing in a sidebar field
+- **THEN** the commands become available again without any other action.
 
 ### Requirement: The status bar says where the cursor is among the changes
 The editor's status bar SHALL have a leading item, after the document status and the save progress, that reads "Change n of m" while the cursor is on a change, "m uncommitted changes" (or "1 uncommitted change") while it is not, "No changes" when the file is tracked and has none, and "Not tracked" when Git has no version of the file in the index (untracked, ignored, outside a repository). It SHALL show nothing while the file's Git bases are not known (loading, untitled), SHALL redraw when the changes or the cursor change, and SHALL go to the next change when clicked, except when there are none.
@@ -35,6 +44,9 @@ The editor's status bar SHALL have a leading item, after the document status and
 #### Scenario: Not in Git
 - **WHEN** the file is untracked
 - **THEN** the item reads "Not tracked" and does nothing when clicked.
+#### Scenario: A narrow window
+- **WHEN** the editor is 360 pt wide and the cursor is on the second of five changes
+- **THEN** the item is still there, reading "2/5", the document status truncates before it does, and it never leaves the bar.
 #### Scenario: Typing makes a change
 - **WHEN** a tracked file has no changes and the person types
 - **THEN** the item changes from "No changes" to "Change 1 of 1" once the gutter's changes are recomputed.

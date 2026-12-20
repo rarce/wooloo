@@ -4,24 +4,28 @@
 
 ## Decisions
 
-### 1. One command, routed
+### 1. One command: the editor registers it on the review target
 
-The menu and the palette list `ReviewCommand`s. A second pair of items for the editor would show the same key twice, and the key table must have no two commands available at once with a key (`ReviewShortcutsTests`). So the command stays one, and `WoolooCommandAvailability` gets `editorChanges`: the editor that has the keyboard (the one registered on the window's editor target) has changes to walk. `WoolooCommandItem.isAvailable` for a review command is `reviewActions.contains(action)`, or `editorChanges` for the two that `ReviewCommand.worksInEditor` names. They are never both true: a review is a document of its own kind, and the editor target is registered only by a file document's editor.
+The menu and the palette list `ReviewCommand`s, and the key table must have no two commands available at once with a key (`ReviewShortcutsTests`). So the command stays one, and the editor carries it out the way #448 carries out Add Note: while the editor has the keyboard it registers on `window.review` (`ReviewCommandTarget`), answers true for `.nextChange` and `.previousChange` when its file has changes (and for `.addNote` when #448 says so), and runs them. `reviewActions`, `ContentCommands.perform`, the menu and the palette need no change; no `EditorCommand` and no `WoolooCommandAvailability` field are added. The target has one owner: when an editor has the keyboard no review view does.
 
-`ContentCommands.perform(.review(command))` sends the command to the editor when it does not apply to a review but `editorChanges` does: it calls `window.editor.perform(.nextChange)`. `EditorCommand` gets those two cases because that is the type the editor's target takes; they are not in the palette (`EditorCommand.listed`) and not in the menu, so the review's entries are the only ones. After a palette run the review's table is not given the keyboard back (it is not where the keyboard was).
+**The keyboard, not the panel.** `focusedDocumentID` says which document the main panel shows, not who has the keyboard: with the explorer, a sidebar field, Go to Line or Find focused, the editor would still answer, and ⌃⌘↓ would move its cursor. So the editor answers only while its text view is the first responder of the key window, as the review's `tableHasKeyboard` does for its table. #448 has the same need (⌥⌘N is also the explorer's New Folder), and its signal is the one used here: the editor's registration answers `hasKeyboard && …`, and the same signal calls `invalidate()` when it changes, because availability is a snapshot. Nothing second is built. Until #448 is on the epic, this change uses #448's through a local merge.
 
-The editor target already supports an availability closure (`register(_:available:_:)`); the editor passes one that answers for the two commands from the coordinator's `changes`, and the coordinator's `onChange` calls `commandTarget.invalidate()` so the menu re-evaluates when changes appear or go. The menu's availability is a snapshot taken then, as for the review's.
+The availability closure also reads the coordinator's `changes`, and the coordinator's `onChange` calls `invalidate()` so the menu re-evaluates when changes appear or go.
+
+**Focus after a palette run.** The editor's registration sets `restoreFocus` to its own (give the keyboard back to the text view); it does not leave the review's, which belongs to a review tab that may not be shown. A walk never calls `window.review.restoreFocus` of another view.
 
 ### 2. What the walk is (pure)
 
-`EditorChangeStop` (`line` 0-based, `count`, `kind`) is one change of the gutter; `EditorChangeStop.stops(from:)` in `EditorLineChanges.swift` maps `GutterView.LineChange` to it and, where two share a first line (a deletion and a change that starts on the line after it), keeps the one that has lines, so starts increase strictly.
+`EditorChangeStop` (`line` 0-based, `count`, `kind`) is one change of the gutter; `EditorChangeStop.stops(from:)` in `EditorLineChanges.swift` maps `GutterView.LineChange` to it, in line order. Lines in the code are 0-based; the scenarios and everything the person reads count from 1.
 
-A stop **contains** the cursor's line when `start <= line < start + max(count, 1)`; a deletion has no lines of its own, and its anchor is the line after the removed ones (the last line, at the end of the text). The current stop is the last stop that starts at or before the line and contains it. Going to a stop puts the cursor on its first line, so the stop that the cursor is then on is that stop: the walk cannot stay in place or loop between two.
+A deletion has no lines of its own: its anchor is the line after the removed ones, and at the end of the text that is past the last line, so the **landing line** of a stop is its `line` clamped to the last line. A stop **covers** a line when `landing <= line <= landing + max(count, 1) - 1`. Stops are ordered by landing line and, where two land on the same line (a deletion at the end of the file and a change on the last line, or a deletion and the change that starts where it is), the one with lines comes last. The **current** stop is the last that lands at or before the cursor's line and covers it, so on a shared line it is the one with lines. Every stop counts in "m".
 
-- Next: from a current stop, the following one; from between stops, the first that starts after the cursor's line. After the last, the first.
-- Previous: from a current stop, the one before it, even if the cursor is in the middle of the current one; from between stops, the last that starts before the line. Before the first, the last.
+A move goes to the **last stop of a group** that lands on one line, and puts the cursor on that landing line, so the stop the cursor is then on is the one that was walked to: the walk cannot stay in place or loop.
 
-A file with one change goes to it again. Staged and unstaged changes are walked in line order alike: the walk reads `changes`, which has every changed line, not `hunks` (see the note in #443's design: `hunks` leaves out the lines of a staged hunk that an unstaged one touches in part).
+- Next: from a current stop, the first stop that lands on a later line; from between stops, the first that lands after the cursor's line. After the last, the first.
+- Previous: from a current stop, the last stop that lands on an earlier line, even if the cursor is in the middle of the current one; from between stops, the last that lands before the line. Before the first, the last.
+
+A file with one change goes to it again. The functions take the text's line count for the clamp. Staged and unstaged changes are walked in line order alike: the walk reads `changes`, which has every changed line, not `hunks` (see the note in #443's design: `hunks` leaves out the lines of a staged hunk that an unstaged one touches in part).
 
 ### 3. The status item
 
@@ -29,19 +33,21 @@ A file with one change goes to it again. Staged and unstaged changes are walked 
 
 The text is in English like the rest of the app, and "Change 2 of 5" is what the review's header already says (`ReviewPosition`).
 
+**Narrow widths.** The leading items sit outside `ViewThatFits`, so none disappears for lack of room, and this one has a higher layout priority than the status text, so the status text truncates first. When even the full text does not fit, the counts take a short form instead of going away: "Change 2 of 5" becomes "2/5" and "4 uncommitted changes" "4 ±" (the notes item's "3 notes" takes its own short form, as #448 decides). It is a `ViewThatFits` of the long and the short text inside the item, so its width is the item's. The save-failure or safety message that #451 will add to the leading list must never be hidden by any of this: it goes before the counts and has the highest priority; this change leaves that note for it.
+
 ### 4. Moving
 
 Going to a change sets `document.reveal` with the range of the change's first line, as Go to Line does, and asks for focus; the existing reveal scrolls the selection into view. The move is announced through `NSAccessibility` (`announcementRequested`, high priority), as the review does. The announcement is "Change 2 of 5, lines 12–18, modified" (added: "line 30, added"; a deletion: "lines removed above line 40", or "at the end of the file").
 
 ### 5. The ruler
 
-`EditorGitOverviewView` is one group today. It gets an accessibility value from `EditorChangeWalk.rulerValue(stops:)`, capped: up to 10 changes are listed ("5 changes: lines 12–18 modified, line 30 added, …"), beyond that "38 changes; the first at line 12"; "No changes" for none. It also has one child per marker: an `NSAccessibilityElement` subclass with the marker's frame in the ruler, role button, the marker's label ("Change 2 of 5, lines 12–18, modified") and a press that calls `revealMarker`, the function a click calls (it takes the marker, not a point, now). Children are made when asked from `markers()`, so they follow the ruler's changes and layout; a change in `changes` posts `valueChanged`.
+`EditorGitOverviewView` is one group today. It gets an accessibility value from `EditorChangeWalk.rulerValue(stops:)`, capped: up to 10 changes are listed ("5 changes: lines 12–18 modified, line 30 added, …"), beyond that "38 changes; the first at line 12"; "No changes" for none. It also has one child per marker: an `NSAccessibilityElement` subclass with the marker's frame in the ruler, role button, the marker's label ("Change 2 of 5, lines 12–18, modified") and a press that calls `revealMarker`, the function a click calls (it takes the marker, not a point, now). Children are built in `accessibilityChildren()` from `markers()`, each with its frame converted to screen coordinates at that moment, so they follow the ruler's changes and layout; a change in `changes` posts `valueChanged`. A marker folded into another (equal first line) has no child of its own.
 
 ### 6. Texts and docs
 
-`ReviewCommand.shortcut`'s comment, `docs/review-shortcuts.md` and CLAUDE.md say where the keys apply; they now say that Next and Previous Change apply in the editor too, and the rest still only with the diff table focused. `needsTableKeyboard` stays true for them (the review's own path, and what the palette does after), since the editor route is decided before it is asked.
+`ReviewCommand.shortcut`'s comment, `docs/review-shortcuts.md` and CLAUDE.md say where the keys apply; they now say that Next and Previous Change apply in the editor too, and the rest still only with the diff table focused. `needsTableKeyboard` stays true for them: it is about the review's table, and the editor's registration replaces `restoreFocus` (see 1).
 
 ## Risks
 
 - ⌃⌘↓/↑ may be taken by the text view or the system before the menu: a Mac check for #455 (⌃⌘↓ in the editor, in the review and in a terminal).
-- `window.editor.isAvailable` is a snapshot when the window re-evaluates; a change that appears while the menu is open shows at the next evaluation, as the review's commands do.
+- The target's availability is a snapshot when the window re-evaluates; a change that appears while the menu is open shows at the next evaluation, as the review's commands do, which is why the keyboard signal and the coordinator call `invalidate()`.
