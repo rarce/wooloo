@@ -525,8 +525,9 @@ struct WorkspaceDocumentView: View {
         .onChange(of: document.isDirty) { _, _ in updateViewed(); if isFocused { reviewTarget?.invalidate() } }
         // The command's availability is read as a snapshot: it follows the item (a key arriving, a mark, a dirty buffer).
         .onChange(of: viewed.item) { _, _ in if isFocused { reviewTarget?.invalidate() } }
-        // A commit, a stage or an unstage moves the HEAD blob and what Review lists. NOTE for #452: `gitBasesVersion` is
-        // the document view's counter the watcher, `repositoryDidChange` and activation bump; if it moves, so does this.
+        // A commit, a stage or an unstage moves the HEAD blob and what Review lists. `gitBasesVersion` is the document view's
+        // counter that the watcher, `repositoryDidChange` and activation bump (in `reviewEntryHooks`, so also in the Markdown
+        // preview, which has no source editor); when it moves, so does this.
         .onChange(of: gitBasesVersion) { _, _ in updateViewed() }
     }
 
