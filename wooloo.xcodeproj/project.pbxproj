@@ -105,6 +105,7 @@
 		C50000000000000000000012 /* CrewNative.swift in Sources */ = {isa = PBXBuildFile; fileRef = C50000000000000000000011 /* CrewNative.swift */; };
 		C3000000000000000000CC16 /* CrewPlannerTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C3000000000000000000CC06 /* CrewPlannerTests.swift */; };
 		C50000000000000000000032 /* CrewNativeTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C50000000000000000000031 /* CrewNativeTests.swift */; };
+		D43900000000000000000F02 /* CrewMessagingOrderTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = D43900000000000000000F01 /* CrewMessagingOrderTests.swift */; };
 		C70000000000000000000008 /* CrewClaudeAcceptanceTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C70000000000000000000007 /* CrewClaudeAcceptanceTests.swift */; };
 		C9000000000000000000CA04 /* CrewClaudeAvailabilityTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C9000000000000000000CA03 /* CrewClaudeAvailabilityTests.swift */; };
 		C80000000000000000000012 /* CrewClaudeOptionsEditorTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C80000000000000000000011 /* CrewClaudeOptionsEditorTests.swift */; };
@@ -540,6 +541,7 @@
 		C50000000000000000000011 /* CrewNative.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CrewNative.swift; sourceTree = "<group>"; };
 		C3000000000000000000CC06 /* CrewPlannerTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CrewPlannerTests.swift; sourceTree = "<group>"; };
 		C50000000000000000000031 /* CrewNativeTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CrewNativeTests.swift; sourceTree = "<group>"; };
+		D43900000000000000000F01 /* CrewMessagingOrderTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CrewMessagingOrderTests.swift; sourceTree = "<group>"; };
 		C70000000000000000000007 /* CrewClaudeAcceptanceTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CrewClaudeAcceptanceTests.swift; sourceTree = "<group>"; };
 		C9000000000000000000CA03 /* CrewClaudeAvailabilityTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CrewClaudeAvailabilityTests.swift; sourceTree = "<group>"; };
 		C80000000000000000000011 /* CrewClaudeOptionsEditorTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CrewClaudeOptionsEditorTests.swift; sourceTree = "<group>"; };
@@ -1213,6 +1215,7 @@
 				C600000000000000000000A2 /* CrewAdoptionTests.swift */,
 				C3000000000000000000CC06 /* CrewPlannerTests.swift */,
 				C50000000000000000000031 /* CrewNativeTests.swift */,
+				D43900000000000000000F01 /* CrewMessagingOrderTests.swift */,
 				C70000000000000000000007 /* CrewClaudeAcceptanceTests.swift */,
 				C9000000000000000000CA03 /* CrewClaudeAvailabilityTests.swift */,
 				C80000000000000000000011 /* CrewClaudeOptionsEditorTests.swift */,
@@ -1786,6 +1789,7 @@
 				C600000000000000000000B2 /* CrewAdoptionTests.swift in Sources */,
 				C3000000000000000000CC16 /* CrewPlannerTests.swift in Sources */,
 				C50000000000000000000032 /* CrewNativeTests.swift in Sources */,
+				D43900000000000000000F02 /* CrewMessagingOrderTests.swift in Sources */,
 				C70000000000000000000008 /* CrewClaudeAcceptanceTests.swift in Sources */,
 				C9000000000000000000CA04 /* CrewClaudeAvailabilityTests.swift in Sources */,
 				C80000000000000000000012 /* CrewClaudeOptionsEditorTests.swift in Sources */,

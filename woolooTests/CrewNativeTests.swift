@@ -155,6 +155,10 @@ final class CrewNativeTests: XCTestCase {
         for command in ["wooloo-crew", "wooloo-peer ROLE", "wooloo-send ROLE TOKEN"] {
             XCTAssertTrue(CrewNativeSkill.template.contains(command), command)
         }
+        // The text of before #439 (SendMessage "only when") is another revision: a project that has it is
+        // shown the new copy as different, and may install it.
+        let before = CrewNativeSkill.template.replacingOccurrences(of: "Prefer SendMessage", with: "Use SendMessage only when")
+        XCTAssertNotEqual(CrewManifestStore.revision(of: before), CrewManifestStore.revision(of: CrewNativeSkill.template))
 
         skill = try await native(.installSkill, revision: "missing").skill
         XCTAssertEqual(skill?.existing, CrewNativeSkill.template)

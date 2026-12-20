@@ -112,7 +112,7 @@ extension CrewLauncher {
                     panes[label] = try createTerminal(in: workspace, label: label, cwd: cwd)
                 case .writePrompt(let name, let path):
                     try write(path, CrewLauncherPrompt.render(manifest, name: name, launcher: launcher,
-                                                              skillInstalled: skillInstalled))
+                                                              skillInstalled: skillInstalled, readable: readable))
                 case .startAgent(let args, let name, let pane, let prompt, let message):
                     try startAgent(name: name, pane: try address(of: pane), prompt: prompt, args: args, message: message)
                 case .resumeAgent(let args, let name, let pane, let prompt, let session):
