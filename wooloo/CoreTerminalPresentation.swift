@@ -464,14 +464,13 @@ final class CoreTerminalPresentation: TerminalPresentation, @unchecked Sendable 
         /// Every match in the viewport, per row: sorted column ranges (both ends included), built after a
         /// feed. Empty rows have none.
         var matchSpans: [[ClosedRange<Int>]] = []
-        /// The emulator's feed count when `matchSpans` was built, and whether something since asks for a new list.
+        /// The emulator's feed count when `matchSpans` was built. Spans change only with a feed: the list is
+        /// read right after one and never while one is pending.
         var matchesFeed = -1
-        var matchesStale = false
 
         /// Builds `matchSpans` from the emulator's viewport matches and this attachment's grid: a match that
         /// ends on a wide character also covers its second cell.
         mutating func refreshMatches() {
-            matchesStale = false
             guard emulator.isSearching else {
                 matchSpans = []
                 matchesFeed = -1
@@ -1116,7 +1115,6 @@ final class CoreTerminalPresentation: TerminalPresentation, @unchecked Sendable 
                 }
                 guard attachment.emulator.continueFind() else { return false }
                 dirty = true
-                attachments[paneID]?.matchesStale = true
                 let match = attachment.emulator.selectMatch(older: older)
                 if let match {
                     result = TerminalFindResult(index: match.index, total: match.total)
@@ -1843,8 +1841,7 @@ final class CoreTerminalPresentation: TerminalPresentation, @unchecked Sendable 
                 }
                 // The matches in view, rebuilt only when the list or the cells under it changed.
                 if attachment.emulator.isSearching {
-                    if attachment.matchesStale || attachment.matchesFeed != attachment.emulator.searchFeedCount
-                        || attachment.matchSpans.count != attachment.grid.count {
+                    if attachment.matchesFeed != attachment.emulator.searchFeedCount {
                         attachment.refreshMatches()
                         changed = true
                     }

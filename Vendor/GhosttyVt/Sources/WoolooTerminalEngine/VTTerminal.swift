@@ -703,6 +703,7 @@ public final class VTTerminal {
         let started = searchClock()
         let result = ghostty_search_feed(search)
         searchFeedCount += 1
+        cachedViewportMatches = result == GHOSTTY_SUCCESS ? readViewportMatches() : []
         followPending = false
         firstPendingAt = nil
         lastFeedNanoseconds = searchClock() &- started
@@ -781,7 +782,20 @@ public final class VTTerminal {
     /// The matches in the viewport after the last feed, in viewport cells (both ends included), clipped to the
     /// visible rows: libghostty lists whole pages, so a match above or below is dropped, and one that starts
     /// above (or ends below) is clamped to the first (or last) cell. In reading order.
+    ///
+    /// The list is read from libghostty only right after a feed, when its page references are fresh, and kept
+    /// here: reading it later, with the terminal changed and a feed pending, could follow stale references.
+    /// So this returns that copy, in the viewport as it was at the feed.
     public func viewportMatches() -> [(start: (column: Int, row: Int), end: (column: Int, row: Int))] {
+        search == nil ? [] : cachedViewportMatches
+    }
+
+    /// How many times the list was read from libghostty: once per feed, never between feeds.
+    public private(set) var viewportMatchReads = 0
+    private var cachedViewportMatches: [(start: (column: Int, row: Int), end: (column: Int, row: Int))] = []
+
+    private func readViewportMatches() -> [(start: (column: Int, row: Int), end: (column: Int, row: Int))] {
+        viewportMatchReads += 1
         guard let search else { return [] }
         var probe = GhosttySelectionBuffer(ptr: nil, cap: 0, len: 0)
         let asked = ghostty_search_get(search, GHOSTTY_SEARCH_DATA_VIEWPORT_MATCHES, &probe)

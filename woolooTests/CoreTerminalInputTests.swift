@@ -745,15 +745,16 @@ final class CoreTerminalInputTests: XCTestCase {
             terminal.write(Data("every line has several e letters here \(frames)\r\n".utf8))
             let fedBefore = terminal.searchFeedCount
             _ = terminal.followMatch()
-            let fed = terminal.searchFeedCount != fedBefore
             if frames % 7 == 0 { terminal.scroll(by: -3) }
             if frames % 11 == 0 { terminal.scrollToBottom() }
+            // A scroll forces a feed even while feeds are put off, so the list read after it is fresh.
             if frames % 7 == 0 || frames % 11 == 0 { _ = terminal.followMatch() }
+            let fed = terminal.searchFeedCount != fedBefore
             let state = terminal.scrollbackState
             for match in terminal.viewportMatches() {
                 XCTAssertTrue((0..<10).contains(match.start.row) && (0..<10).contains(match.end.row), "rows \(match)")
                 XCTAssertTrue((0..<40).contains(match.start.column) && (0..<40).contains(match.end.column), "columns \(match)")
-                if fed, frames % 7 != 0, frames % 11 != 0, match.start.row == match.end.row {
+                if fed, match.start.row == match.end.row {
                     // Right after a feed the list is the grid's: each range is an "e".
                     let row = state.topRow + match.start.row
                     let text = terminal.text(fromRow: row, column: match.start.column, toRow: row,
@@ -761,6 +762,8 @@ final class CoreTerminalInputTests: XCTestCase {
                     XCTAssertEqual(text?.lowercased(), "e", "match \(match) after a feed")
                 }
             }
+            XCTAssertEqual(terminal.viewportMatchReads, terminal.searchFeedCount,
+                           "libghostty's list is read once per feed and never between feeds")
             if fed { fresh += 1 } else { deferred += 1 }
             frames += 1
         }
