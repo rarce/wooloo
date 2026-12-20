@@ -27,6 +27,14 @@ final class EditorNoteSelectionTests: XCTestCase {
         XCTAssertEqual(lines(2, 10), [1, 3])
     }
 
+    func testACRLFFileCountsItsLinesAtTheLineFeed() {
+        let crlf = "alpha\r\nbeta\r\ngamma\r\n"
+        XCTAssertEqual(lines(0, 0, in: crlf), [1, 1])
+        XCTAssertEqual(lines(8, 0, in: crlf), [2, 2])
+        XCTAssertEqual(lines(2, 14, in: crlf), [1, 3])
+        XCTAssertEqual(lines(7, 6, in: crlf), [2, 2], "the whole second line with its CRLF")
+    }
+
     func testASelectionThatEndsAtTheStartOfALineDoesNotIncludeIt() {
         // "beta\n": the whole second line, as a triple click or Shift-Down selects it.
         XCTAssertEqual(lines(6, 5), [2, 2])

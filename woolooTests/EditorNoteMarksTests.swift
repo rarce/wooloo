@@ -117,6 +117,15 @@ final class EditorNoteProjectionTests: XCTestCase {
         XCTAssertEqual(EditorNoteProjection.line(6, saved: text(saved), buffer: text(buffer)), 6)
     }
 
+    func testACRLFFileKeepsItsLinesWhenTheFirstOneIsEdited() {
+        func crlf(_ lines: [String]) -> String { lines.joined(separator: "\r\n") + "\r\n" }
+        var buffer = saved
+        buffer[0] = "edited"
+        XCTAssertEqual(EditorNoteProjection.line(5, saved: crlf(saved), buffer: crlf(buffer)), 5, "the mark stays on line 5")
+        XCTAssertNil(EditorNoteProjection.line(1, saved: crlf(saved), buffer: crlf(buffer)))
+        XCTAssertEqual(EditorNoteProjection.line(5, saved: crlf(saved), buffer: crlf(["new"] + saved)), 6)
+    }
+
     func testALineOutsideTheFileHasNoPlace() {
         XCTAssertNil(EditorNoteProjection.line(0, saved: text(saved), buffer: text(saved)))
         XCTAssertNil(EditorNoteProjection.line(99, saved: text(saved), buffer: text(["a"])))
@@ -165,6 +174,24 @@ final class EditorNoteMarksModelTests: XCTestCase {
 
     private func waitUntil(_ condition: @MainActor () -> Bool) async {
         for _ in 0..<200 where !condition() { try? await Task.sleep(nanoseconds: 10_000_000) }
+    }
+
+    func testACRLFFileKeepsItsMarksWhileTheBufferIsEdited() async throws {
+        let crlf = (1...10).map { "line \($0)" }.joined(separator: "\r\n") + "\r\n"
+        let model = EditorNoteModel()
+        let inbox = makeInbox()
+        try inbox.add(try XCTUnwrap(ReviewNoteWorkTree.make(path: "a.swift", firstLine: 5, lastLine: 5, in: crlf, text: "check")))
+        model.setInbox(inbox)
+        model.setDocument(path: "a.swift", saved: crlf, dirty: false)
+        await waitUntil { !model.marks.isEmpty }
+        XCTAssertEqual(model.marks.map(\.line), [5])
+
+        model.setDocument(path: "a.swift", saved: crlf, dirty: true)
+        model.setBuffer(crlf.replacingOccurrences(of: "line 1\r\n", with: "edited\r\n"))
+        await waitUntil { !model.marks.isEmpty }
+        try await Task.sleep(nanoseconds: 100_000_000)
+        XCTAssertEqual(model.marks.map(\.line), [5], "the first line's edit does not move or hide the mark")
+        XCTAssertFalse(model.hiddenForEdits)
     }
 
     func testTheModelMarksSavedNotesAndHidesThemForUnsavedEdits() async throws {

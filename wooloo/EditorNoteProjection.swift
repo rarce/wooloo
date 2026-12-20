@@ -8,9 +8,11 @@ enum EditorNoteProjection {
     /// For each line of `saved` (0-based) its 0-based line in `buffer`, nil when it was removed or replaced or when
     /// the diff gave up on the stretch it is in. The common prefix and suffix are always placed.
     static func map(saved: String, buffer: String) -> [Int?] {
-        let old = saved.split(separator: "\n", omittingEmptySubsequences: false)
+        // `EditorLineChanges.lines(of:)`, not `String.split`: Swift reads "\r\n" as one `Character` that is not "\n", so a
+        // CRLF file would be a single line and every mark would go with the first edit.
+        let old = EditorLineChanges.lines(of: saved)
         guard saved != buffer else { return Array(0..<old.count) }
-        let new = buffer.split(separator: "\n", omittingEmptySubsequences: false)
+        let new = EditorLineChanges.lines(of: buffer)
         let edits = EditorLineChanges.lineEdits(from: old, to: new)
         var result = [Int?](repeating: nil, count: old.count)
         for index in 0..<edits.prefix { result[index] = index }
