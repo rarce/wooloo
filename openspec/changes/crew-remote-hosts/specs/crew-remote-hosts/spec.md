@@ -9,6 +9,14 @@ local state in Git's common directory and never in a versioned file, with at mos
 - **WHEN** the user assigns a connected machine and an absolute root to a role
 - **THEN** wooloo shows what the grant allows (a process of the account on the machine can type into the hub as the person and read its screen and scrollback until the hub's terminal is restarted), requires confirmation, and Bring Up plans the role there.
 
+#### Scenario: Role started from another session
+- **WHEN** an edit would change the roster, board writer or a prompt of a crew with a remote role that was started from a session other than the selected one, and that session's records do not show it
+- **THEN** the edit is refused with "<role> was started from session <s>; edit from there or stop it first".
+
+#### Scenario: Unreachable machine
+- **WHEN** such an edit is made while a placed role's machine cannot be checked
+- **THEN** the edit is refused with "<role> runs on <machine>, which cannot be checked".
+
 #### Scenario: Second role on a machine
 - **WHEN** a machine already has a role
 - **THEN** the editor and the plan refuse another one on it.

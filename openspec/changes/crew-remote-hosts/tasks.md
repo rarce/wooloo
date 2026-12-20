@@ -8,7 +8,7 @@
 
 ## 1. Local state and identity (pure, testable without a Mac)
 
-- [ ] 1.1 `wooloo-crew-hosts.json` in the Git common directory (format 1, hub, machine → role + root): read and
+- [ ] 1.1 `wooloo-crew-hosts.json` in the Git common directory (format 1, hub, machine → role + root + launching session): read and
   write under the project lock, atomic, size limit, **unreadable counts as absent**; reject relative roots and
   `..`; **refuse a second role on one machine**. No versioned file is read or written for this.
 - [ ] 1.2 The consent text (a process of the account on the machine can type into the hub as the person and read
@@ -59,8 +59,10 @@
 - [ ] 4.2 `CrewManifestTransition` (`validate_transition`): live remote roles of the local state, read through
   the mirror, block a roster, board-writer or prompt change like local ones; an unreachable machine refuses the
   edit with "<role> runs on <machine>, which cannot be checked"; a crew with no placed role gets exactly the
-  old result. Tests with a fake terminal list for: live remote role, machine down, machine absent from the
-  list, and no remote roles. Extend `stateLimit` with the other-session limit.
+  old result. A placed role whose recorded launching `session` is not the selected one, and whose records do not
+  show the mirror, refuses the edit: "<role> was started from session <s>; edit from there or stop it first".
+  Tests with a fake terminal list for: live remote role, machine down, machine absent from the list, started
+  from another session (shown and not shown), and no remote roles.
 
 ## 5. Board and UI
 
@@ -73,10 +75,10 @@
 - [ ] 5.3 Machine picker and root in the manifest editor and setup, shown only when `hc machine ls` has
   machines, saving to the local state with the consent text.
 
-- [ ] 5.4 **The Space stays local:** with a remote role's record in the terminal list (labels `crew.core`,
-  crew id, address `M/tN`), the Space structure, sidebar, layout and `CoreSessionBackend` placement are
-  identical to the list without it; add the `/` exclusion at `CoreStructure.swift:331` and `:644` if their
-  inputs are not already filtered.
+- [ ] 5.4 **The Space stays local (regression test):** with a remote role's record in the terminal list (labels
+  `crew.core`, crew id, address `M/tN`), the Space structure, sidebar, layout and `CoreSessionBackend` placement
+  are identical to the list without it. No code change is expected: `CoreStructure.swift:331` and `:644` are
+  already protected by the local-only reconciliation at `:167` and `:229`.
 
 ## 6. Validation
 

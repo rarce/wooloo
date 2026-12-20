@@ -147,7 +147,7 @@ live in **per-checkout local state in Git's common directory**, `wooloo-crew-hos
 ```json
 { "format": 1,
   "hub": "lead",
-  "machines": { "build-box": { "role": "dev-2", "root": "/home/ci/wooloo" } } }
+  "machines": { "build-box": { "role": "dev-2", "root": "/home/ci/wooloo", "session": "wooloo" } } }
 ```
 
 - Written under the project lock (`CrewProjectLock`), atomically, with the same size limit and the same rule:
@@ -155,6 +155,8 @@ live in **per-checkout local state in Git's common directory**, `wooloo-crew-hos
 - **One remote role per machine in v1.** The plan and the editor refuse a second role on the same machine
   (§6 explains why: the machine is the only principal core attests). A role that runs on a machine must
   exist in `crew.toml`; the file can only place it.
+- Each placed role also records the **session that launched it** (`"session": "<name>"`), used by the
+  transition check (§9).
 - `hub` is optional; default: the board writer role if it is local, else the first local role.
 - `root` is absolute with no `..`; the machine must be in `hc machine ls` and connected, or the plan marks the
   role "machine unavailable" and does not start it.
@@ -341,7 +343,7 @@ supports worktree roles remotely or refuses them in the plan.
 | Site | Decision | Reason |
 |---|---|---|
 | `CrewManifestTransition.swift:58` (herdr-crew's `validate_transition`: which live roles block a roster, board-writer or prompt change) | declared machine | A live remote role must block the change like a local one, or the edit lands under a running role. **Remote roles placed in the local state count as live through the mirror. If their machine is unreachable, the edit is refused: "<role> runs on <machine>, which cannot be checked".** Only edits that would block a local role are refused. |
-| `CrewManifestTransition.checkOtherSessions` (reads other sessions' `terminals.json`, no address filter) | stays as is; limit added | It sees only what other sessions persisted; whether a core saves the mirror of a machine's terminals is a live check. A remote role launched from another session is a stated limit, added to `stateLimit`. |
+| `CrewManifestTransition.checkOtherSessions` (reads other sessions' `terminals.json`, no address filter) | stays as is; the gap becomes a check | It sees only what other sessions persisted; whether a core saves the mirror of a machine's terminals is a live check. The hosts file records the session that launched each remote role (§4), and the transition refuses an edit for a placed role started from a session that is not the selected one while that session's records do not show the mirror: "<role> was started from session <s>; edit from there or stop it first". |
 | `CrewPlanLive.swift:22` (completing a terminal's record with `terminal.get`) | declared machine | The plan needs `foreground.argv` of a remote role as of a local one; `terminal.get machine/tN` works. |
 | `CrewPlanner.swift:72` (`crewTerminals`: the live terminals a plan reads) | declared machine | A remote role is part of the crew's state and plan. |
 | `CrewPlanner.swift:482` (warning that another live Claude is named like the role) | stays local | The warning is about `SendMessage` finding peers by name on this host; a session on another host is not a peer there. |
@@ -351,7 +353,7 @@ supports worktree roles remotely or refuses them in the plan.
 | `CoreSessionBackend.swift:106` (`cachedLiveCrewTerminals`, feeds the Crew board and tab; only consumer `ContentView.swift:2127`) | declared machine | Crew tab input, not Space layout. |
 | `CoreSessionBackend.swift:414` (placing live terminals in the Space layout) | stays local | The Space stays local. |
 | `CoreStructure.swift:167, 229, 758, 959, 1373` (Space layout) | stays local | Same. |
-| `CoreStructure.swift:331, 644` (crew members and claimed crew terminals, by `crew.core` and crew id, with **no** `/` filter) | add the exclusion if the input is not already filtered | A remote role's record carries `crew.core` and the crew's id, so without a filter these would claim it into the Space's layout. Tested (tasks 5.4). |
+| `CoreStructure.swift:331, 644` (crew members and claimed crew terminals, by `crew.core` and crew id) | stays local; already filtered upstream; no change | Both only use their set to test membership against tabs in `structure.spaces` and create no tabs. That structure is reconciled with local terminals only: `:167` (`!contains("/")`, with `tab.root.filtered(alive.contains)`) and `:229` (`filtered { alive.contains($0) && !held.contains($0) }`), so no tab has an `M/tN` root. Leftovers placed by another client stay in the document (`:758`) and wooloo does not show them. A regression test keeps it so (task 5.4). |
 - **Setup and manifest editor.** A role gets a *Machine* picker from `hc machine ls` (and root), saved to the
   local state (§4), with the consent text; the picker refuses a machine that already has a role. No versioned
   file changes, so the existing "herdr-crew ignores `.herdr/wooloo-crew.toml`" warning is unaffected.
