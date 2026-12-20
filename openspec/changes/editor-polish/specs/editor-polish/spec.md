@@ -48,11 +48,14 @@ Return, and the commands of the editor that insert a line break, SHALL insert th
 - **WHEN** Toggle Line Comment runs on lines of a CRLF file
 - **THEN** only the comment marks change.
 
-### Requirement: Find is disabled in a diff, with the reason
-⌘F and the Find commands SHALL be unavailable in a Git or commit diff tab, and the tab SHALL say why ("A diff is read in Review: ⌘F does not search it") with an "Open in Review" button.
+### Requirement: Find in a diff says where to search
+⌘F, ⌘⌥F, ⌘G and ⇧⌘G SHALL stay enabled in a Git or commit diff tab, and SHALL show a transient notice there, "Find works in Review", with an "Open in Review" button, that disappears after five seconds, on Esc, or when the tab loses the keyboard, and that is announced to VoiceOver. The tab SHALL show nothing of the kind otherwise.
 #### Scenario: ⌘F in a diff
-- **WHEN** a diff tab is focused
-- **THEN** the Find commands are disabled in the palette and the menu, and the tab shows the reason and "Open in Review".
+- **WHEN** a diff tab has the keyboard and the person presses ⌘F
+- **THEN** the notice "Find works in Review · Open in Review" appears at the top of the tab and is announced, and it goes away after five seconds or on Esc; "Open in Review" opens the worktree's Review tab on that file.
+#### Scenario: A diff that is only read
+- **WHEN** a diff tab is shown and no Find key was pressed
+- **THEN** it has no extra line.
 
 ### Requirement: The number of matches is announced
 When the number of matches of Find changes after the person typed or moved, it SHALL be announced to VoiceOver ("3 of 12 matches", "No matches").

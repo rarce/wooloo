@@ -33,7 +33,7 @@ Five `EditorCommand` cases: `toggleOutline`, `toggleBlame`, `toggleLineComment`,
 
 ### 7. F10 Find in diffs
 
-`findShortcuts` is attached for `.file` documents only (it already is: the keys do nothing in a diff tab because no shortcut is there). What is missing is the reason. `WoolooCommandAvailability.hasFileDocument` is false for a diff, so Find is already unavailable in the menu; the tab shows a one-line `DocumentBanner` "A diff is read in Review: ⌘F does not search it" with "Open in Review" (`actions.onOpenInReview`, which exists for change tabs), shown when the tab has the keyboard and the person presses ⌘F: a local key monitor is not needed, the banner is part of the diff tab permanently (a quiet secondary line), not a reaction.
+Find stays enabled in a diff tab (the lead's decision: a permanent line would be chrome on every diff): `findShortcuts` is attached to `.change` and `.commit` documents too, and `WoolooCommandAvailability` lets the Find commands apply to them, so the menu item does not fall through. In a diff its action is `showsFindNotice()`: it sets `findNotice` (a `@State` flag with the time it was shown), announces "Find works in Review" through `EditorAnnouncement.post`, and a `.task(id:)` clears it after five seconds. The notice is a `DocumentBanner` at the top of the tab, "Find works in Review", with the button "Open in Review" (`actions.onOpenInReview`, which exists for change tabs; for a commit tab, which has no Review entry, the button is absent and the notice reads "A commit's diff cannot be searched here"). Esc clears it (an `.onExitCommand`), as does losing the keyboard.
 
 ### 8. Find count
 

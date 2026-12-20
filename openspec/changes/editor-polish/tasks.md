@@ -6,7 +6,7 @@
 
 - [ ] 2.1 Commands: five `EditorCommand`s, the View and Edit menu items, `editorCommandApplies`, `run`; the vendor's ⌘/ case removed. _Tests (Mac): each listed once with its keys, available only for a source editor, no collision._
 - [ ] 2.2 Brackets, per-file indentation, Return in CRLF (verified), the find count announcement. _Tests (Mac): `EditorCrlfTests`, the bracket value for the selection count, the indentation of a loaded file._
-- [ ] 2.3 Find in a diff: the reason and "Open in Review". _Test: availability of Find in a diff tab._
+- [ ] 2.3 Find in a diff: the transient notice with "Open in Review". _Tests: Find is available in a diff tab; the notice's lifetime (a pure `EditorFindNotice`: shown at a time, expired after five seconds)._
 
 ## 3. The details
 

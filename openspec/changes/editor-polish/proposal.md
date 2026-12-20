@@ -14,7 +14,7 @@ Findings F1 to F9 are not here: F1 (reloads) and F8 (Keep Mine) are #450 and #45
 - **F16** The wrap toggle in the status bar reads "Wrap" (an icon and a word), the syntax picker "Swift (detected)", and the find bar's Select All Matches has a clearer icon.
 - **F17** An SSH binary file offers "Copy Path", and a notebook that cannot be edited says why in plain words.
 - **F18** The gray square of the corner goes and Compare in the conflict banner is prominent. Both are verified on a Mac (#455).
-- **F10** ⌘F in a diff or commit tab is disabled, with the reason ("A diff is read in Review: ⌘F does not search it") and an "Open in Review" button.
+- **F10** ⌘F in a diff or commit tab stays enabled and shows a transient notice, "Find works in Review", with an "Open in Review" button, that goes away after five seconds or on Esc and is announced to VoiceOver. A diff tab has no permanent line.
 - **Brackets** The pair of the bracket at the cursor is outlined (`bracketPairHighlight: .bordered`), and not with more than 8 selections.
 - **Indentation** is detected for each file, and used only for what is typed new. A file is never converted.
 - **CRLF** Return in a CRLF file inserts CRLF, and the commands below never mix endings. Verified in the code; a test records it.
