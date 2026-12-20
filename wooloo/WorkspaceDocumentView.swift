@@ -482,12 +482,12 @@ struct WorkspaceDocumentView: View {
     }
 
     /// Validates that a local document's path resolves to a regular file inside its Space.
-    static func validatedLocalFilePath(for document: WorkspaceDocument) -> String? {
+    nonisolated static func validatedLocalFilePath(for document: WorkspaceDocument) -> String? {
         guard document.location.isLocal, !document.isUntitled else { return nil }
         return try? WorkspaceFiles.localFileURL(document.path, root: document.location.root).path
     }
 
-    static func defaultApplicationName(for path: String) -> String? {
+    nonisolated static func defaultApplicationName(for path: String) -> String? {
         let url = URL(fileURLWithPath: path)
         guard let appURL = NSWorkspace.shared.urlForApplication(toOpen: url) else { return nil }
         let name = FileManager.default.displayName(atPath: appURL.path)

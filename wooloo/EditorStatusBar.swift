@@ -18,6 +18,14 @@ struct EditorStatusBar: View {
     @Environment(\.woolooTypography) var typography
     @Environment(\.woolooTheme) var theme
     let context: EditorChromeContext
+    /// The bar redraws when the Git changes are published (`context.lineChanges`), so an item that shows
+    /// them, such as a hunk count, stays current without the whole editor view observing the coordinator.
+    @ObservedObject private var lineChanges: EditorLineChangeCoordinator
+
+    init(context: EditorChromeContext) {
+        self.context = context
+        _lineChanges = ObservedObject(wrappedValue: context.lineChanges)
+    }
 
     var body: some View {
         HStack(spacing: 8) {

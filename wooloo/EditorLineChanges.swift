@@ -35,14 +35,22 @@ enum EditorLineChanges {
 
     /// Line hunks turning `base` into `text`, positioned in `text`'s lines.
     static func hunks(from base: String, to text: String) -> [GutterView.LineChange] {
+        spans(from: base, to: text, base: .index).map {
+            .init(line: $0.newLine, count: $0.newCount,
+                  kind: $0.isDeletion ? .deleted : ($0.isAddition ? .added : .modified), isStaged: false)
+        }
+    }
+
+    /// The same hunks with both sides, tagged with the base they were made against.
+    static func spans(from base: String, to text: String, base tag: EditorHunk.Base) -> [EditorHunk] {
         let old = base.split(separator: "\n", omittingEmptySubsequences: false)
         let new = text.split(separator: "\n", omittingEmptySubsequences: false)
         let edits = lineEdits(from: old, to: new)
         let (prefix, removed, inserted) = (edits.prefix, edits.removed, edits.inserted)
-        var result: [GutterView.LineChange] = []
+        var result: [EditorHunk] = []
         var i = 0, j = 0
         while i < removed.count || j < inserted.count {
-            let start = j
+            let (oldStart, start) = (i, j)
             var removedCount = 0, insertedCount = 0
             while (i < removed.count && removed[i]) || (j < inserted.count && inserted[j]) {
                 if i < removed.count && removed[i] { i += 1; removedCount += 1 } else { j += 1; insertedCount += 1 }
@@ -51,8 +59,8 @@ enum EditorLineChanges {
                 i += 1; j += 1
                 continue
             }
-            let kind: GutterView.LineChange.Kind = insertedCount == 0 ? .deleted : (removedCount == 0 ? .added : .modified)
-            result.append(.init(line: prefix + start, count: insertedCount, kind: kind, isStaged: false))
+            result.append(EditorHunk(newLine: prefix + start, newCount: insertedCount,
+                                     oldLine: prefix + oldStart, oldCount: removedCount, base: tag))
         }
         return result
     }
@@ -134,7 +142,17 @@ enum EditorLineChanges {
 
 /// Keeps the editor's gutter change bars current: the diff runs off the main thread shortly after
 /// typing pauses, and again when the Git bases are reloaded.
-final class EditorLineChangeCoordinator: TextViewCoordinator {
+///
+/// What it finds is published: `changes` (the gutter's bars) and `hunks` (with their base, `EditorHunk`), only
+/// when they differ from the last ones, then `onChange` runs. The editor view holds it in `@State`, not as an
+/// observed object, so a publication does not redraw the whole editor; a view that shows something from it
+/// observes it itself (`@ObservedObject`), as `EditorStatusBar` does.
+final class EditorLineChangeCoordinator: TextViewCoordinator, ObservableObject {
+    @Published private(set) var changes: [GutterView.LineChange] = []
+    @Published private(set) var hunks: [EditorHunk] = []
+    /// Runs on the main queue after `changes` or `hunks` took a new value.
+    var onChange: (() -> Void)?
+
     private weak var controller: TextViewController?
     private var bases: (head: String?, index: String?)?
     private var colors: (added: NSColor, modified: NSColor, deleted: NSColor)?
@@ -180,6 +198,20 @@ final class EditorLineChangeCoordinator: TextViewCoordinator {
         refreshOverview()
     }
 
+    /// Publishes what the diff found when it is not what was last published, and then calls `onChange`.
+    private func publish(changes newChanges: [GutterView.LineChange], hunks newHunks: [EditorHunk]) {
+        guard Self.differs(changes, newChanges, hunks, newHunks) else { return }
+        changes = newChanges
+        hunks = newHunks
+        onChange?()
+    }
+
+    /// Whether a diff's result is news.
+    static func differs(_ changes: [GutterView.LineChange], _ next: [GutterView.LineChange],
+                        _ hunks: [EditorHunk], _ nextHunks: [EditorHunk]) -> Bool {
+        changes != next || hunks != nextHunks
+    }
+
     private func update(after delay: TimeInterval) {
         pending?.cancel()
         generation += 1
@@ -193,10 +225,12 @@ final class EditorLineChangeCoordinator: TextViewCoordinator {
             let text = controller.textView.string
             Self.queue.async {
                 let changes = EditorLineChanges.changes(text: text, head: bases.head, index: bases.index)
+                let hunks = EditorHunk.hunks(text: text, head: bases.head, index: bases.index)
                 DispatchQueue.main.async { [weak self] in
                     guard let self, self.generation == generation else { return }
                     self.controller?.gutterView?.lineChanges = changes
                     self.refreshOverview()
+                    self.publish(changes: changes, hunks: hunks)
                 }
             }
         }
