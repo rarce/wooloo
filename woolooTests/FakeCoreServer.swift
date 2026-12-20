@@ -9,6 +9,8 @@ final class FakeCore: @unchecked Sendable {
 
     let lock = NSLock()
     var version = "0.1.21"
+    /// The core id `hello` reports.
+    var coreID = "0123456789abcdef"
     /// What `hello` advertises; without `resize_notifications`, observers get no RESIZE frames.
     var features = ["framed", "automatic_input", "resize_notifications"]
     var methods: [String] = Array(CoreProtocol.requiredMethods) + ["hello", "rpc.discover"]
@@ -250,7 +252,7 @@ final class FakeCoreServer: CoreTransport, @unchecked Sendable {
             let request = try JSONSerialization.jsonObject(with: line) as? [String: Any] ?? [:]
             core.calls.append(FakeCore.Call(method: request["method"] as? String ?? "", params: request["params"] as? [String: Any] ?? [:]))
             let hello: [String: Any] = [
-                "core": ["id": "0123456789abcdef", "name": "box"], "features": core.features,
+                "core": ["id": core.coreID, "name": "box"], "features": core.features,
                 "framed": true, "generation": 1, "methods": core.methods, "version": core.version,
             ]
             enqueue(try JSONSerialization.data(withJSONObject: ["jsonrpc": "2.0", "id": request["id"] ?? 0,

@@ -32,6 +32,25 @@ final class HerdrStoreCoreTests: XCTestCase {
         XCTAssertTrue(condition(), description)
     }
 
+    /// The images a backend keeps (`imageBox`) go with it: nothing else discards them, so a stopped
+    /// store must let its backend go once its event and surface tasks end.
+    func testAStoppedCoreStoreReleasesItsBackend() async throws {
+        final class Weak { weak var backend: CoreSessionBackend? }
+        let seen = Weak()
+        HerdrStore.makeCoreBackend = { [core] session, _ in
+            let backend = CoreSessionBackend(target: .local(hc: "/fake/hc", session: session), makeTransport: { _ in core!.connect() })
+            seen.backend = backend
+            return backend
+        }
+        var local: HerdrStore? = HerdrStore()
+        local?.connect(toCore: "wooloo-ui-test")
+        await waitUntil("connected") { local?.isConnected == true }
+        XCTAssertNotNil(seen.backend)
+        local?.stop()
+        local = nil
+        await waitUntil("the backend is released") { seen.backend == nil }
+    }
+
     func testACoreConnectionShowsItsTerminalsAsTabs() async throws {
         store.connect(toCore: "wooloo-ui-test")
         await waitUntil("connected") { store.isConnected }

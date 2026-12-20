@@ -42,6 +42,7 @@
 		C3000000000000000000E403 /* CoreConnectionTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C3000000000000000000E404 /* CoreConnectionTests.swift */; };
 		C3000000000000000000E703 /* CoreStructureTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C3000000000000000000E704 /* CoreStructureTests.swift */; };
 		C3000000000000000000E709 /* CoreTerminalInputTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C3000000000000000000E710 /* CoreTerminalInputTests.swift */; };
+		C3000000000000000000E7A1 /* CoreKittyImageTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C3000000000000000000E7A2 /* CoreKittyImageTests.swift */; };
 		C3000000000000000000E707 /* HerdrCoreInstallTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C3000000000000000000E708 /* HerdrCoreInstallTests.swift */; };
 		C3000000000000000000E401 /* FakeCoreServer.swift in Sources */ = {isa = PBXBuildFile; fileRef = C3000000000000000000E402 /* FakeCoreServer.swift */; };
 		A1000000000000000000AF01 /* WorkspaceSessionPersistence.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1000000000000000000AF02 /* WorkspaceSessionPersistence.swift */; };
@@ -55,6 +56,7 @@
 		C30000000000000000000070 /* HerdrSettingsModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = C30000000000000000000071 /* HerdrSettingsModel.swift */; };
 		A10000000000000000000014 /* HerdrConnection.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000000000000000000015 /* HerdrConnection.swift */; };
 		C3000000000000000000E203 /* TUISessionBackend.swift in Sources */ = {isa = PBXBuildFile; fileRef = C3000000000000000000E204 /* TUISessionBackend.swift */; };
+		C3000000000000000000E7A3 /* CoreImageWatcher.swift in Sources */ = {isa = PBXBuildFile; fileRef = C3000000000000000000E7A4 /* CoreImageWatcher.swift */; };
 		C3000000000000000000E604 /* CoreTerminalPresentation.swift in Sources */ = {isa = PBXBuildFile; fileRef = C3000000000000000000E605 /* CoreTerminalPresentation.swift */; };
 		C3000000000000000000E701 /* CoreStructure.swift in Sources */ = {isa = PBXBuildFile; fileRef = C3000000000000000000E702 /* CoreStructure.swift */; };
 		C3000000000000000000E711 /* TerminalFindBar.swift in Sources */ = {isa = PBXBuildFile; fileRef = C3000000000000000000E712 /* TerminalFindBar.swift */; };
@@ -478,6 +480,7 @@
 		C3000000000000000000E404 /* CoreConnectionTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CoreConnectionTests.swift; sourceTree = "<group>"; };
 		C3000000000000000000E704 /* CoreStructureTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CoreStructureTests.swift; sourceTree = "<group>"; };
 		C3000000000000000000E710 /* CoreTerminalInputTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CoreTerminalInputTests.swift; sourceTree = "<group>"; };
+		C3000000000000000000E7A2 /* CoreKittyImageTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CoreKittyImageTests.swift; sourceTree = "<group>"; };
 		C3000000000000000000E708 /* HerdrCoreInstallTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HerdrCoreInstallTests.swift; sourceTree = "<group>"; };
 		C3000000000000000000E402 /* FakeCoreServer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FakeCoreServer.swift; sourceTree = "<group>"; };
 		A1000000000000000000AF02 /* WorkspaceSessionPersistence.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WorkspaceSessionPersistence.swift; sourceTree = "<group>"; };
@@ -491,6 +494,7 @@
 		C30000000000000000000071 /* HerdrSettingsModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HerdrSettingsModel.swift; sourceTree = "<group>"; };
 		A10000000000000000000015 /* HerdrConnection.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HerdrConnection.swift; sourceTree = "<group>"; };
 		C3000000000000000000E204 /* TUISessionBackend.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TUISessionBackend.swift; sourceTree = "<group>"; };
+		C3000000000000000000E7A4 /* CoreImageWatcher.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CoreImageWatcher.swift; sourceTree = "<group>"; };
 		C3000000000000000000E605 /* CoreTerminalPresentation.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CoreTerminalPresentation.swift; sourceTree = "<group>"; };
 		C3000000000000000000E702 /* CoreStructure.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CoreStructure.swift; sourceTree = "<group>"; };
 		C3000000000000000000E712 /* TerminalFindBar.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TerminalFindBar.swift; sourceTree = "<group>"; };
@@ -862,6 +866,7 @@
 				A10000000000000000000015 /* HerdrConnection.swift */,
 				C3000000000000000000E204 /* TUISessionBackend.swift */,
 				C3000000000000000000E605 /* CoreTerminalPresentation.swift */,
+				C3000000000000000000E7A4 /* CoreImageWatcher.swift */,
 				C3000000000000000000E702 /* CoreStructure.swift */,
 				C3000000000000000000E712 /* TerminalFindBar.swift */,
 				C3000000000000000000E706 /* HerdrCoreInstall.swift */,
@@ -1238,6 +1243,7 @@
 				C3000000000000000000C81A /* CrewManifestEditorSaveTests.swift */,
 				C3000000000000000000E704 /* CoreStructureTests.swift */,
 				C3000000000000000000E710 /* CoreTerminalInputTests.swift */,
+				C3000000000000000000E7A2 /* CoreKittyImageTests.swift */,
 				C3000000000000000000E708 /* HerdrCoreInstallTests.swift */,
 				C3000000000000000000E402 /* FakeCoreServer.swift */,
 				C3000000000000000000CA16 /* CrewMessagingTests.swift */,
@@ -1453,6 +1459,7 @@
 				A10000000000000000000014 /* HerdrConnection.swift in Sources */,
 				C3000000000000000000E203 /* TUISessionBackend.swift in Sources */,
 				C3000000000000000000E604 /* CoreTerminalPresentation.swift in Sources */,
+				C3000000000000000000E7A3 /* CoreImageWatcher.swift in Sources */,
 				C3000000000000000000E701 /* CoreStructure.swift in Sources */,
 				C3000000000000000000E711 /* TerminalFindBar.swift in Sources */,
 				C3000000000000000000E705 /* HerdrCoreInstall.swift in Sources */,
@@ -1812,6 +1819,7 @@
 				C3000000000000000000C819 /* CrewManifestEditorSaveTests.swift in Sources */,
 				C3000000000000000000E703 /* CoreStructureTests.swift in Sources */,
 				C3000000000000000000E709 /* CoreTerminalInputTests.swift in Sources */,
+				C3000000000000000000E7A1 /* CoreKittyImageTests.swift in Sources */,
 				C3000000000000000000E707 /* HerdrCoreInstallTests.swift in Sources */,
 				C3000000000000000000E401 /* FakeCoreServer.swift in Sources */,
 				C3000000000000000000AD01 /* NotebookTests.swift in Sources */,
