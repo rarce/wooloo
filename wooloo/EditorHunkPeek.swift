@@ -47,6 +47,14 @@ enum EditorHunkPeek {
     /// What the old lines are called: the index's for a hunk with unstaged changes, HEAD's for a staged one.
     static func baseName(of hunk: EditorHunk) -> String { hunk.isStaged ? "HEAD" : "Index" }
 
+    /// The document status after a revert: "Unsaved: ⌘S writes the file" instead of "Unsaved" while the buffer the revert
+    /// made dirty is still dirty. "Saving…", a failed save and a conflict with the disk (and a file deleted on disk) keep
+    /// their own words, and "Saved" comes back when undo restores the saved text. `base` is `saveStatus`.
+    static func status(_ base: String, afterRevert: Bool, isPrioritised: Bool) -> String {
+        guard afterRevert, !isPrioritised, base == "Unsaved" else { return base }
+        return "Unsaved: ⌘S writes the file"
+    }
+
     /// One edit of the buffer: replace `range` (UTF-16 offsets) with `replacement`.
     struct Edit: Equatable, Sendable {
         var range: NSRange

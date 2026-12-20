@@ -153,6 +153,14 @@ final class EditorHunkPeekTests: XCTestCase {
         XCTAssertEqual(EditorHunkPeek.baseName(of: hunk(0, 1, 1, .head)), "HEAD")
     }
 
+    func testTheStatusAfterARevert() {
+        XCTAssertEqual(EditorHunkPeek.status("Unsaved", afterRevert: true, isPrioritised: false), "Unsaved: ⌘S writes the file")
+        XCTAssertEqual(EditorHunkPeek.status("Unsaved", afterRevert: false, isPrioritised: false), "Unsaved")
+        XCTAssertEqual(EditorHunkPeek.status("Saved", afterRevert: true, isPrioritised: false), "Saved", "undo back to the saved text")
+        XCTAssertEqual(EditorHunkPeek.status("Saving…", afterRevert: true, isPrioritised: false), "Saving…")
+        XCTAssertEqual(EditorHunkPeek.status("Unsaved", afterRevert: true, isPrioritised: true), "Unsaved", "a conflict or a failed save wins")
+    }
+
     func testTheHunkForACursor() {
         let hunks = [EditorHunk(newLine: 2, newCount: 3, oldLine: 2, oldCount: 3, base: .index),
                      EditorHunk(newLine: 10, newCount: 0, oldLine: 10, oldCount: 2, base: .index),

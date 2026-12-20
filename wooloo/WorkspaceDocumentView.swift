@@ -291,6 +291,10 @@ struct WorkspaceDocumentView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     /// Whether the editor's text view has the keyboard: what makes a key (⌥⌘N) the editor's (#448; #445 reuses it).
     @State private var keyboard = EditorKeyboardFocus()
+    /// The peek at a change and the click on the gutter's strip that opens it (#446).
+    @State private var peekCoordinator = EditorHunkPeekCoordinator()
+    /// A revert made the buffer dirty and it has not been saved or brought back since: the status says how to save (#446).
+    @State private var revertedUnsaved = false
     @StateObject private var notes = EditorNoteModel()
     /// The viewed state of the file, with the marks Review shares (#450).
     @StateObject private var viewed = EditorViewedModel()
@@ -417,7 +421,7 @@ struct WorkspaceDocumentView: View {
         // One group of hooks per feature, each a function of its own applied once here. A feature that adds modifiers
         // (the unseen change, the viewed mark, the kept edits) adds its own group, and does not extend one chain: a
         // long chain of `.onChange`/`.task`/`.sheet` is what the compiler cannot type-check in reasonable time.
-        viewedHooks(notesHooks(findHooks(documentColumn)))
+        peekHooks(viewedHooks(notesHooks(findHooks(documentColumn))))
         .onAppear { connectNoteMenu(); connectNoteMarks(); connectViewed(); if isFocused { registerTargets() } }
         .onDisappear { unregisterTargets() }
         .onChange(of: isFocused) { _, focused in
@@ -453,6 +457,12 @@ struct WorkspaceDocumentView: View {
             find.selection = { coordinator.newestSelection }
         }
         .onChange(of: find.revealRequest) { _, _ in revealFindMatch() }
+    }
+
+    /// The change peek's: the revert's hint goes with the unsaved state it explained (saved, reloaded or undone back) (#446).
+    private func peekHooks<Content: View>(_ content: Content) -> some View {
+        content
+        .onChange(of: document.isDirty) { _, dirty in if !dirty { revertedUnsaved = false } }
     }
 
     /// Where the file is, the margin's marks, the composer and the problem alert of the notes (#448, #449).
@@ -500,7 +510,7 @@ struct WorkspaceDocumentView: View {
     }
 
     private func registerTargets() {
-        commandTarget?.register(commandToken) { run($0) }
+        commandTarget?.register(commandToken, available: { $0 != .showChange || !lineChangeCoordinator.changes.isEmpty }) { run($0) }
         // The review commands the editor serves while it has the keyboard, in one registration: a target holds one
         // owner, one availability and one handler, so a feature adds a row to `reviewCommands`, not a second register.
         reviewTarget?.restoreFocus = nil
@@ -614,8 +624,11 @@ struct WorkspaceDocumentView: View {
         keyboard.onChange = { _ in reviewTarget?.invalidate() }
         // And when the file's changes appear or go (#445).
         // `onChange` has one owner, this one: another feature that reacts to the text uses its own hook (`onText`).
-        lineChangeCoordinator.onChange = { reviewTarget?.invalidate() }
+        lineChangeCoordinator.onChange = { reviewTarget?.invalidate(); commandTarget?.invalidate() }
         noteMenuCoordinator.perform = { beginNote(selection: $0) }
+        peekCoordinator.changes = { lineChangeCoordinator.changes }
+        peekCoordinator.onClick = { peek(change: $0, takesFocus: false) }
+        peekCoordinator.onClose = { document.focusRequest = UUID() }
     }
 
     /// An editor command from the command palette.
@@ -645,6 +658,8 @@ struct WorkspaceDocumentView: View {
             multiCursorCoordinator.perform(command)
         case .undoSelection, .redoSelection:
             stepSelectionHistory(command)
+        case .showChange:
+            showChange()
         }
     }
 
@@ -1116,7 +1131,9 @@ struct WorkspaceDocumentView: View {
         if document.isPDF { return "PDF · Read only" }
         if document.isBinary { return "Binary · Read only" }
         if document.isLoading { return "Loading…" }
-        return document.saveStatus
+        // A failed save, a conflict with the disk and a deleted file keep their words over the revert's hint (#446).
+        let hasConflict = (document.error != nil && !document.isErrorDismissed) || document.asksToOverwrite || document.diskState != .current
+        return EditorHunkPeek.status(document.saveStatus, afterRevert: revertedUnsaved && document.isDirty, isPrioritised: hasConflict)
     }
 
     /// The Go to Line popover, with the cursor's line there to type over.
@@ -1143,6 +1160,73 @@ struct WorkspaceDocumentView: View {
         EditorAnnouncement.post(EditorChangeWalk.announcement(index: index, of: stops.count, stop: stop, lineCount: lineCount))
     }
 
+    // MARK: The peek at a change (#446)
+
+    /// The peek at the change the cursor is in, else the next one, else the first: the palette's Show Change.
+    private func showChange() {
+        guard showsSource, !lineChangeCoordinator.changes.isEmpty else { return }
+        let line = document.metadata.position(at: cursorPositions.first?.range.location ?? 0).line - 1
+        lineChangeCoordinator.currentHunks { hunks, text in
+            let hunk = EditorHunkPeek.hunk(atCursor: line, in: hunks)
+                ?? hunks.first { $0.newLine > line } ?? hunks.first
+            guard let hunk else { return }
+            openPeek(on: hunk, in: hunks, text: text, takesFocus: true)
+        }
+    }
+
+    /// A click on a gutter bar or a ruler marker: the peek of the hunk for that change, in the buffer as it is now.
+    private func peek(change: GutterView.LineChange, takesFocus: Bool) {
+        guard showsSource else { return }
+        lineChangeCoordinator.currentHunks { hunks, text in
+            guard let hunk = EditorHunk.hunk(touching: change.line, count: change.kind == .deleted ? 0 : change.count, in: hunks)
+            else { return }
+            openPeek(on: hunk, in: hunks, text: text, takesFocus: takesFocus)
+        }
+    }
+
+    /// Builds the peek's content for `hunk` of `text` and shows it. The generation is checked again at Revert, since an edit
+    /// closes the peek but the check is what keeps a late callback from writing into a changed buffer.
+    private func openPeek(on hunk: EditorHunk, in hunks: [EditorHunk], text: String, takesFocus: Bool) {
+        guard let bases = lineChangeCoordinator.bases else { return }
+        let base = (hunk.isStaged ? bases.head : bases.index) ?? ""
+        let old = EditorHunkPeek.oldLines(of: hunk, base: base)
+        let new = EditorLineChanges.lines(of: text).map(String.init)
+        let newLines = hunk.newCount > 0 ? Array(new[min(hunk.newLine, new.count)..<min(hunk.newLine + hunk.newCount, new.count)]) : []
+        let generation = lineChangeCoordinator.generation
+        let availability = noteAvailability
+        let (canRevert, canReview) = (!hunk.isStaged && document.isEditable, actions.onReviewChange != nil)
+        peekCoordinator.show(
+            EditorHunkPeekContent(
+                title: EditorHunkPeek.title(of: hunk), kind: EditorHunkPeek.kind(of: hunk), baseName: EditorHunkPeek.baseName(of: hunk),
+                oldLines: old.map(EditorHunkPeek.visible),
+                isWhitespaceOnly: EditorHunkPeek.isWhitespaceOnly(old: old, new: newLines),
+                canRevert: canRevert, offersNote: !hunk.isStaged, noteTitle: availability.commandTitle,
+                noteEnabled: availability.isAvailable, noteReason: availability.reason, canReview: canReview,
+                revert: { revert(hunk, base: base, text: text, generation: generation) },
+                addNote: { addNote(for: hunk) },
+                openInReview: { actions.onReviewChange?(hunk.newLine + 1, hunk.isStaged ? .staged : .unstaged) },
+                close: {}),
+            at: hunk, takesFocus: takesFocus)
+    }
+
+    /// Puts the hunk's old lines back as a buffer edit: ⌘Z undoes it and nothing is written to disk.
+    private func revert(_ hunk: EditorHunk, base: String, text: String, generation: Int) {
+        peekCoordinator.close(restoringFocus: true)
+        guard lineChangeCoordinator.generation == generation, document.text == text,
+              let edit = EditorHunkPeek.revertEdit(text: text, base: base, hunk: hunk),
+              revealCoordinator.replace([(edit.range, edit.replacement)]) else { return }
+        revertedUnsaved = true
+    }
+
+    private func addNote(for hunk: EditorHunk) {
+        peekCoordinator.close()
+        guard let range = document.metadata.contentRange(ofLine: min(hunk.newLine, max(document.metadata.lineStarts.count - 1, 0)) + 1,
+                                                         in: document.text as NSString) else { return }
+        let last = hunk.newCount > 1 ? document.metadata.contentRange(ofLine: hunk.newLine + hunk.newCount, in: document.text as NSString) : nil
+        let end = last.map { $0.location + $0.length } ?? range.location + range.length
+        beginNote(selection: NSRange(location: range.location, length: end - range.location))
+    }
+
     private func goToLine() {
         guard let line = Int(goToLineInput),
               let target = document.metadata.contentRange(ofLine: line, in: document.text as NSString) else { return }
@@ -1155,7 +1239,8 @@ struct WorkspaceDocumentView: View {
     private var editor: some View {
         HStack(spacing: 0) {
             sourceEditor
-            EditorGitOverview(coordinator: lineChangeCoordinator, onReview: actions.onReviewChange)
+            EditorGitOverview(coordinator: lineChangeCoordinator, onReview: actions.onReviewChange,
+                              onPeek: { change, takesFocus in peek(change: change, takesFocus: takesFocus) })
                 .frame(width: 10)
         }
     }
@@ -1179,7 +1264,8 @@ struct WorkspaceDocumentView: View {
             highlightProviders: plainText ? [] : syntax.isConfiguration ? [ConfigurationHighlightProvider()] : [TreeSitterClient()],
             highlightingID: plainText ? "plain" : syntax.isConfiguration ? "configuration" : nil,
             coordinators: [revealCoordinator, lineChangeCoordinator, blameCoordinator, multiCursorCoordinator,
-                           sessionCoordinator, structure, noteMenuCoordinator, noteMarksCoordinator, unseenTint, keyboard]
+                           sessionCoordinator, structure, noteMenuCoordinator, noteMarksCoordinator, unseenTint, keyboard,
+                           peekCoordinator]
         )
         .onAppear {
             sessionCoordinator.restore(document.reveal == nil ? document.scrollPosition : nil,

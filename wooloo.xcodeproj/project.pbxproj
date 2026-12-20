@@ -451,6 +451,10 @@
 		C3000000000000000000CA28 /* CoreConnection.swift in Sources */ = {isa = PBXBuildFile; fileRef = C3000000000000000000E304 /* CoreConnection.swift */; };
 		C3000000000000000000CA07 /* wooloo-crew in Embed Tools */ = {isa = PBXBuildFile; fileRef = C3000000000000000000CA01 /* wooloo-crew */; settings = {ATTRIBUTES = (CodeSignOnCopy, ); }; };
 		C3000000000000000000CA30 /* CrewBoardJSON.swift in Sources */ = {isa = PBXBuildFile; fileRef = C3000000000000000000CB01 /* CrewBoardJSON.swift */; };
+		C9EA0000000000000000003E /* EditorHunkPeek.swift in Sources */ = {isa = PBXBuildFile; fileRef = C9EA0000000000000000003F /* EditorHunkPeek.swift */; };
+		C9EA00000000000000000040 /* EditorHunkPeekView.swift in Sources */ = {isa = PBXBuildFile; fileRef = C9EA00000000000000000041 /* EditorHunkPeekView.swift */; };
+		C9EA00000000000000000042 /* EditorHunkPeekCoordinator.swift in Sources */ = {isa = PBXBuildFile; fileRef = C9EA00000000000000000043 /* EditorHunkPeekCoordinator.swift */; };
+		C9EA00000000000000000044 /* EditorHunkPeekTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C9EA00000000000000000045 /* EditorHunkPeekTests.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -917,6 +921,10 @@
 		C3000000000000000000CA17 /* main.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = main.swift; sourceTree = "<group>"; };
 		C3000000000000000000CA18 /* TerminalPipelineMetrics.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TerminalPipelineMetrics.swift; sourceTree = "<group>"; };
 		C3000000000000000000CA01 /* wooloo-crew */ = {isa = PBXFileReference; explicitFileType = "compiled.mach-o.executable"; includeInIndex = 0; path = "wooloo-crew"; sourceTree = BUILT_PRODUCTS_DIR; };
+		C9EA0000000000000000003F /* EditorHunkPeek.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EditorHunkPeek.swift; sourceTree = "<group>"; };
+		C9EA00000000000000000041 /* EditorHunkPeekView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EditorHunkPeekView.swift; sourceTree = "<group>"; };
+		C9EA00000000000000000043 /* EditorHunkPeekCoordinator.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EditorHunkPeekCoordinator.swift; sourceTree = "<group>"; };
+		C9EA00000000000000000045 /* EditorHunkPeekTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EditorHunkPeekTests.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXGroup section */
@@ -1107,6 +1115,9 @@
 				C9EA00000000000000000031 /* EditorChangeWalk.swift */,
 				C9EA00000000000000000033 /* EditorChangeItem.swift */,
 				C9EA00000000000000000035 /* EditorAnnouncement.swift */,
+				C9EA00000000000000000043 /* EditorHunkPeekCoordinator.swift */,
+				C9EA00000000000000000041 /* EditorHunkPeekView.swift */,
+				C9EA0000000000000000003F /* EditorHunkPeek.swift */,
 				C9EA0000000000000000003B /* EditorReviewCommands.swift */,
 				C9EA00000000000000000015 /* EditorWorktree.swift */,
 				C9000000000000000000F701 /* EditorNotes.swift */,
@@ -1301,6 +1312,7 @@
 				C9EA00000000000000000037 /* EditorChangeWalkTests.swift */,
 				C9EA00000000000000000039 /* EditorChangeStopTests.swift */,
 				C9EA0000000000000000003D /* EditorReviewCommandsTests.swift */,
+				C9EA00000000000000000045 /* EditorHunkPeekTests.swift */,
 				C9EA00000000000000000021 /* EditorHunkTests.swift */,
 				C9EA00000000000000000023 /* EditorWorktreeTests.swift */,
 				C9000000000000000000F705 /* EditorNotesTests.swift */,
@@ -1733,6 +1745,9 @@
 				C9EA00000000000000000010 /* EditorHunk.swift in Sources */,
 				C9EA00000000000000000012 /* EditorHunkGeometry.swift in Sources */,
 				C9EA00000000000000000030 /* EditorChangeWalk.swift in Sources */,
+				C9EA00000000000000000042 /* EditorHunkPeekCoordinator.swift in Sources */,
+				C9EA00000000000000000040 /* EditorHunkPeekView.swift in Sources */,
+				C9EA0000000000000000003E /* EditorHunkPeek.swift in Sources */,
 				C9EA00000000000000000032 /* EditorChangeItem.swift in Sources */,
 				C9EA00000000000000000034 /* EditorAnnouncement.swift in Sources */,
 				C9EA0000000000000000003A /* EditorReviewCommands.swift in Sources */,
@@ -1917,6 +1932,7 @@
 				C9EA00000000000000000036 /* EditorChangeWalkTests.swift in Sources */,
 				C9EA00000000000000000038 /* EditorChangeStopTests.swift in Sources */,
 				C9EA0000000000000000003C /* EditorReviewCommandsTests.swift in Sources */,
+				C9EA00000000000000000044 /* EditorHunkPeekTests.swift in Sources */,
 				C9EA00000000000000000020 /* EditorHunkTests.swift in Sources */,
 				C9EA00000000000000000022 /* EditorWorktreeTests.swift in Sources */,
 				C9000000000000000000F715 /* EditorNotesTests.swift in Sources */,
