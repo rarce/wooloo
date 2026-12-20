@@ -21,7 +21,7 @@ board, UI, limits and live checks. This file records the decisions and trade-off
 - **Way back and trust.** Core attests the machine, not the terminal (`from_machine` forwards the sender's
   `caller`; no caller means bare text). The machine is the principal, one role per machine; untagged text is
   treated as the person's and a process on the machine can forge it: a stated limit, consented to, with the same
-  trust domain as local. The grant lets the machine read the hub's screen and persists until the hub terminal is
+  it extends the trust domain to that account on the machine. The grant lets the machine read the hub's screen and persists until the hub terminal is
   restarted. No per-launch token. A dedicated relay role is the alternative, not in v1. Between remote roles the
   hub relays and signs; `--relay-for` is accepted only from the verified hub and never carries authority.
 - **No change for single-host crews**, tested explicitly (tasks 1.4, 6.3).

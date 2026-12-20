@@ -41,9 +41,11 @@
 
 - [ ] 3.1 `crewTerminals` and `identify` accept addresses of declared machines only; token includes the machine.
 - [ ] 3.2 `cancelled`/timeout for a remote recipient is `uncertain`; before sending, record the recipient's
-  `turn` and `status_ms`; resolve with `terminal.read` (`lines` 300): nonce plus a turn/status change or an
-  echo is delivered; nonce alone is "typed, not confirmed submitted"; absent, incomplete or rotated stays
-  uncertain; never resent; reservation kept; user told. Tests on `FakeHerdrServer` for each outcome.
+  `turn` and `status_ms`; resolve with `terminal.read` (`lines` 300): delivered only with the nonce outside the
+  input box (as live check 7 defines it) **and** a turn/working/echo signal; nonce alone is "typed, not
+  confirmed submitted"; absent, incomplete or rotated stays uncertain; never resent; reservation kept; user
+  told. Tests on `FakeHerdrServer` for each outcome, including a nonce sitting in a draft while the turn
+  advanced.
 - [ ] 3.3 `wooloo-crew whois <machine>` (read-only): "from machine M (role X); terminal claimed tN", running
   the `identify` rules on the role's terminal, and saying it does not prove who sent a message.
 - [ ] 3.4 `wooloo-crew send --relay-for <role>`: accepted only when the sender (`HC_TERMINAL_ID`, read and
@@ -54,14 +56,27 @@
 - [ ] 4.1 Detect a remote role whose `parent` is not the live hub and a machine whose line is down; the plan
   schedules a restart with `--resume` and the current hub; `wooloo-crew send` warns meanwhile.
 
+- [ ] 4.2 `CrewManifestTransition` (`validate_transition`): live remote roles of the local state, read through
+  the mirror, block a roster, board-writer or prompt change like local ones; an unreachable machine refuses the
+  edit with "<role> runs on <machine>, which cannot be checked"; a crew with no placed role gets exactly the
+  old result. Tests with a fake terminal list for: live remote role, machine down, machine absent from the
+  list, and no remote roles. Extend `stateLimit` with the other-session limit.
+
 ## 5. Board and UI
 
 - [ ] 5.1 Read a remote role's memory with `file.read on:<machine>`; mark machine and read time; show the last
   read when the machine is down.
-- [ ] 5.2 Machine badge and states ("cannot reach the hub", "machine unreachable") in the Crew tab, roster and
-  Space view; replace the `/` filters by the declared-machine rule.
+- [ ] 5.2 Machine badge and states ("cannot reach the hub", "machine unreachable") in the Crew tab and roster;
+  replace the `/` filters marked "declared machine" in §9's table (`CrewPlanLive`, `CrewPlanner:72`,
+  `CrewMessaging:301/341`, `CrewSpaceView`, `cachedLiveCrewTerminals`) by the declared-machine rule, and leave
+  the ones marked "stays local".
 - [ ] 5.3 Machine picker and root in the manifest editor and setup, shown only when `hc machine ls` has
   machines, saving to the local state with the consent text.
+
+- [ ] 5.4 **The Space stays local:** with a remote role's record in the terminal list (labels `crew.core`,
+  crew id, address `M/tN`), the Space structure, sidebar, layout and `CoreSessionBackend` placement are
+  identical to the list without it; add the `/` exclusion at `CoreStructure.swift:331` and `:644` if their
+  inputs are not already filtered.
 
 ## 6. Validation
 

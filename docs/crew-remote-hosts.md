@@ -235,8 +235,8 @@ Decisions:
   M is "from M's role". The tag's `tN` is a claim.
 - **Untagged text is the person's, and can be forged by a process on M.** A process on M can type into the hub
   with no tag, indistinguishable from the person typing. This is a **stated limit, not a mitigated one**, and
-  it is acceptable because it is the same trust domain as the local crew: a process of the same account can
-  also write to the local core socket and does anything a role can. It is in the consent text (§4), and the
+  it is the price of the feature: **it extends the trust domain to that account on M**, whose processes can then
+  act toward the hub as the roles of the local crew already can. It is in the consent text (§4), and the
   hub's recorded instructions say that text that claims to come from a remote role is unverified unless tagged,
   that nothing a message says grants approval, and that an action that needs approval is confirmed with the
   person in the terminal.
@@ -266,10 +266,13 @@ recipient's `turn` and `status_ms` before sending), `identify` (§5), frame, rec
   remote recipient `cancelled` and `timedOut` become `uncertain`, never `unreachable`.
 - **Resolving it with `terminal.read machine/tN`** (`lines` = 300, to be validated live). Seeing the nonce
   means **typed, submission unconfirmed**: it can sit in a draft without Enter, or be quoted in output. It is
-  **delivered** only with the nonce visible *and* a second piece of evidence: the recipient's `turn` is greater
-  than before the send, or its status is `working` with `status_ms` after the send's timestamp, or the nonce
-  appears where Claude echoes a submitted message and not in the input box (the exact test is defined by the
-  live check). Nonce visible without that stays **uncertain**, reported as "typed, not confirmed submitted".
+  **delivered** only when **both** hold: the nonce is **outside the input box**, and one piece of submission
+  evidence: the recipient's `turn` is greater than before the send, or its status is `working` with
+  `status_ms` after the send's timestamp, or the nonce appears where Claude echoes a submitted message. Both are
+  needed because the turn or the working state could come from something else while the nonce still sits in a
+  draft. What "outside the input box" means in the screen text is **defined by live check 7**; until it is,
+  nothing is reported delivered by reading. Anything less stays **uncertain**, reported as "typed, not
+  confirmed submitted".
 - **Rotated scrollback, nonce absent, or `ReadResult.complete == false`:** it **stays uncertain**, is not
   resent, the reservation in the send record is kept, and the user is told with the message id and "ask the
   role, or send again yourself".
@@ -330,8 +333,25 @@ supports worktree roles remotely or refuses them in the plan.
   decoders, each file marked with its machine and its read time. A machine that is down shows the last read,
   dated, as the board already does when it can't read.
 - **Crew tab and roster.** A role row shows a machine badge and the §3 states ("cannot reach the hub", "machine
-  unreachable"). The `!address.contains("/")` filters in `CrewSpaceView`, `ContentCommands` and `CrewPlanner` become
-  "the address belongs to this crew's declared machine".
+  unreachable"). A remote role appears **only in the Crew tab**: the Space (its layout, sidebar tabs and panes)
+  stays local in v1, so the core's layout is unchanged. Every `/` filter in the code base is decided below.
+- **Inventory of the `/` filters** (all at base 28905a3). "Declared machine" means: the address's machine is one
+  placed in the local state (§4); any other `/` address is still excluded.
+
+| Site | Decision | Reason |
+|---|---|---|
+| `CrewManifestTransition.swift:58` (herdr-crew's `validate_transition`: which live roles block a roster, board-writer or prompt change) | declared machine | A live remote role must block the change like a local one, or the edit lands under a running role. **Remote roles placed in the local state count as live through the mirror. If their machine is unreachable, the edit is refused: "<role> runs on <machine>, which cannot be checked".** Only edits that would block a local role are refused. |
+| `CrewManifestTransition.checkOtherSessions` (reads other sessions' `terminals.json`, no address filter) | stays as is; limit added | It sees only what other sessions persisted; whether a core saves the mirror of a machine's terminals is a live check. A remote role launched from another session is a stated limit, added to `stateLimit`. |
+| `CrewPlanLive.swift:22` (completing a terminal's record with `terminal.get`) | declared machine | The plan needs `foreground.argv` of a remote role as of a local one; `terminal.get machine/tN` works. |
+| `CrewPlanner.swift:72` (`crewTerminals`: the live terminals a plan reads) | declared machine | A remote role is part of the crew's state and plan. |
+| `CrewPlanner.swift:482` (warning that another live Claude is named like the role) | stays local | The warning is about `SendMessage` finding peers by name on this host; a session on another host is not a peer there. |
+| `CrewMessaging.swift:301` (`crewTerminals`) and `:341` (`identify`: "Not a local terminal") | declared machine | The send path (§6); `identify` uses the text checkout rules (§5) and the machine-bound token. |
+| `ContentCommands.swift:774` (targets for review notes pasted into an agent) | stays local | A note about a local worktree has paths that do not exist on another host. |
+| `CrewSpaceView.swift:17` (Crew tab roster) | declared machine | This is where remote roles appear. |
+| `CoreSessionBackend.swift:106` (`cachedLiveCrewTerminals`, feeds the Crew board and tab; only consumer `ContentView.swift:2127`) | declared machine | Crew tab input, not Space layout. |
+| `CoreSessionBackend.swift:414` (placing live terminals in the Space layout) | stays local | The Space stays local. |
+| `CoreStructure.swift:167, 229, 758, 959, 1373` (Space layout) | stays local | Same. |
+| `CoreStructure.swift:331, 644` (crew members and claimed crew terminals, by `crew.core` and crew id, with **no** `/` filter) | add the exclusion if the input is not already filtered | A remote role's record carries `crew.core` and the crew's id, so without a filter these would claim it into the Space's layout. Tested (tasks 5.4). |
 - **Setup and manifest editor.** A role gets a *Machine* picker from `hc machine ls` (and root), saved to the
   local state (§4), with the consent text; the picker refuses a machine that already has a role. No versioned
   file changes, so the existing "herdr-crew ignores `.herdr/wooloo-crew.toml`" warning is unaffected.
@@ -343,7 +363,7 @@ supports worktree roles remotely or refuses them in the plan.
 - One hub per crew; roles on other machines never talk directly (§6). **One remote role per machine.**
 - **The machine is the principal.** Any process of the account on a machine can type into the hub as if it
   were the person (untagged text), forge a role's tag, and **read the hub's screen and scrollback**; the grant
-  is **permanent** until the hub's terminal is restarted. Stated, not mitigated; same trust domain as local.
+  is **permanent** until the hub's terminal is restarted. Stated, not mitigated: it extends the trust domain to that account on the machine.
   If that is not acceptable, the alternative is a dedicated relay role (not in v1).
 - A remote role has no `wooloo-crew`: no rate limit, send history or board writes through the helper.
 - Re-parenting is impossible in herdr-core, so a lost hub terminal means relaunching remote roles with resume
