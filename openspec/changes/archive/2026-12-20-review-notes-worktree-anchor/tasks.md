@@ -32,5 +32,5 @@
 
 ## 5. Checks on a Mac (collected in #455)
 
-- [ ] 5.1 A work-tree note added through the API (a debug call or #448) shows in the tray in all four scopes, is marked in Unstaged, All and Branch and not in Staged, and is sent as "line 42".
+- [ ] 5.1 Only possible once #448 can write one (nothing in the app calls `ReviewNoteWorkTree.make` before it): a work-tree note shows in the tray in all four scopes, is marked in Unstaged, All and Branch and not in Staged, and is sent as "line 42".
 - [ ] 5.2 `review-notes.json` is version 1 with no `anchoring` after the last work-tree note is deleted, and a 0.5.x build shows an empty inbox while it is version 2.

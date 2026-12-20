@@ -260,6 +260,8 @@ extension WorkspaceFiles {
     /// stable and not the blob git stores for it: only equality with an earlier hash matters; an absent path
     /// is `-`. `hashSection` hashes many regular files with one `hash-object --stdin-paths` process, which gives
     /// the same hash as this function for each of them.
+    /// A noted file that is a symlink is hashed by its link text but read through the link (`reviewWorkTreeFiles`):
+    /// when only the target changes, the hash does not, and the cached text is kept until the link changes (rare).
     static let workTreeHashFunction = #"""
         wthash() {
             if [ -L "$1" ]; then readlink "$1" | git hash-object --stdin

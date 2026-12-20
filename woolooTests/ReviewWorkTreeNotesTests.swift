@@ -459,6 +459,20 @@ final class ReviewWorkTreeNoteSessionTests: XCTestCase {
         session.close()
     }
 
+    func testANoteOnAFileThatIsNotReadShowsNoStateAndIsNeitherLocatedNorOutdated() async throws {
+        // b.txt becomes binary after the note was made on it: it cannot be read as text.
+        try sandbox.write(["b.txt": "a\u{0}b\n"], in: "repo")
+        let session = await openSession()
+        let note = try noteOnB(3)
+        try session.notes.add(note)
+        await waitUntil("unchecked") { session.noteResolutions[note.id] == .unchecked }
+        let display = session.display(of: note)
+        XCTAssertNil(display.state, "not in the file and not outdated: nothing is claimed")
+        XCTAssertNil(display.located)
+        XCTAssertEqual(display.place, "line 3")
+        session.close()
+    }
+
     func testTheNoteFollowsTheFileAndIsOutdatedOnlyWhenItsTextIsGone() async throws {
         let session = await openSession()
         let note = try noteOnB(5)

@@ -136,7 +136,8 @@ extension ReviewSession {
                                      state: Self.inFileState, located: nil)
         case .outdated?: return ReviewNoteDisplay(place: place, state: "Not in the file", located: nil)
         case .pending?: return ReviewNoteDisplay(place: place, state: "Loading…", located: nil)
-        default: return ReviewNoteDisplay(place: place, state: Self.inFileState, located: nil)
+        // A file that is not read (binary, over the limit, unreadable) is neither found nor outdated: no state.
+        case .unchecked?, .located?, nil: return ReviewNoteDisplay(place: place, state: nil, located: nil)
         }
     }
 
