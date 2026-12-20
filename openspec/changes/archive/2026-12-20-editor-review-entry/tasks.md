@@ -22,7 +22,7 @@
 
 ## 5b. Chrome spec
 
-- [x] 5b.1 The `editor-chrome` delta is written on #444's block; whoever of #444 and #452 is archived later merges the two blocks (the leading list: status, progress, notice, notes, changes, hint).
+- [x] 5b.1 The `editor-chrome` delta is written on #444's block; whoever of #444 and #452 is archived later merges the two blocks (the leading list: status, progress, notice, notes, changes, viewed of #450, hint: the hint goes after "viewed" when #450 is already there, last otherwise).
 
 ## 6. Archive
 
