@@ -35,4 +35,6 @@ struct EditorChromeContext {
     var notes: ReviewNoteInbox?
     /// Opens Review on that worktree with its notes tray; nil where no review can open.
     var openNotes: (() -> Void)?
+    /// Said by the notes item while the margin hides notes for unsaved edits (#449); nil otherwise.
+    var notesHint: String?
 }

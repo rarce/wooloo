@@ -268,6 +268,7 @@ struct WorkspaceDocumentView: View {
     @State private var blameCoordinator = EditorGitBlameCoordinator()
     @State private var multiCursorCoordinator = EditorMultiCursorCoordinator()
     @State private var noteMenuCoordinator = EditorNotesMenuCoordinator()
+    @State private var noteMarksCoordinator = EditorNoteMarksCoordinator()
     /// Whether the editor's text view has the keyboard: what makes a key (⌥⌘N) the editor's (#448; #445 reuses it).
     @State private var keyboard = EditorKeyboardFocus()
     @StateObject private var notes = EditorNoteModel()
@@ -329,7 +330,9 @@ struct WorkspaceDocumentView: View {
         document.supportsPreview && document.markdownMode == .preview ? .preview : .source
     }
 
-    var body: some View {
+    /// The editor's column, with no hooks: they are grouped below, so that no one modifier chain grows long enough
+    /// that the compiler cannot type-check it (#449: #442, #445, #448 and #449 together did not).
+    private var documentColumn: some View {
         VStack(spacing: 0) {
             documentToolbar
             Divider()
@@ -386,6 +389,23 @@ struct WorkspaceDocumentView: View {
         .background {
             if isFocused && document.kind == .file && !document.isImage && !document.isBinary { findShortcuts }
         }
+    }
+
+    var body: some View {
+        // One group of hooks per feature, each a function of its own applied once here. A feature that adds modifiers
+        // (the unseen change, the viewed mark, the kept edits) adds its own group, and does not extend one chain: a
+        // long chain of `.onChange`/`.task`/`.sheet` is what the compiler cannot type-check in reasonable time.
+        notesHooks(findHooks(documentColumn))
+        .onAppear { connectNoteMenu(); connectNoteMarks(); if isFocused { registerTargets() } }
+        .onDisappear { unregisterTargets() }
+        .onChange(of: isFocused) { _, focused in
+            if focused { registerTargets() } else { unregisterTargets() }
+        }
+    }
+
+    /// What follows the document's text, the structure and the find bar.
+    private func findHooks<Content: View>(_ content: Content) -> some View {
+        content
         .onAppear { updateStructure() }
         .onChange(of: document.text) { _, _ in updateStructure() }
         .onChange(of: syntax.id) { _, _ in updateStructure() }
@@ -411,7 +431,11 @@ struct WorkspaceDocumentView: View {
             find.selection = { coordinator.newestSelection }
         }
         .onChange(of: find.revealRequest) { _, _ in revealFindMatch() }
-        .onAppear { connectNoteMenu(); if isFocused { registerTargets() } }
+    }
+
+    /// Where the file is, the margin's marks, the composer and the problem alert of the notes (#448, #449).
+    private func notesHooks<Content: View>(_ content: Content) -> some View {
+        content
         // Where the file is, for the availability of Add Note… and the count of waiting notes.
         .task(id: "\(document.location.identity)|\(document.path)|\(document.kind == .file && !document.isUntitled)") {
             notes.reset()
@@ -419,18 +443,24 @@ struct WorkspaceDocumentView: View {
             await notes.resolve(path: document.path, using: actions)
         }
         .onChange(of: noteSource) { _, _ in if isFocused { reviewTarget?.invalidate() } }
+        // The margin's marks: what they are computed from, and what they are.
+        .onChange(of: notes.resolved) { _, _ in updateNoteMarks() }
+        .onChange(of: noteContext) { _, _ in updateNoteMarks() }
+        .onChange(of: document.savedText) { _, _ in updateNoteMarks() }
+        .onChange(of: document.isDirty) { _, _ in updateNoteMarks() }
+        .onChange(of: notes.marks) { _, marks in noteMarksCoordinator.marks = marks }
         .sheet(item: $notes.draft) { draft in
             ReviewNoteComposer(draft: draft, place: notes.place(of: draft), error: notes.composerError,
                                addTitle: notes.mode.confirmTitle, onAdd: { notes.confirm(text: $0) },
                                onCancel: { notes.cancel() })
         }
-        .alert("Can't Add a Note", isPresented: Binding(get: { notes.problem != nil }, set: { if !$0 { notes.dismissProblem() } })) {
+        .alert("Can't Add a Note", isPresented: noteProblemShown) {
             Button("OK", role: .cancel) {}
         } message: { Text(notes.problem ?? "") }
-        .onDisappear { unregisterTargets() }
-        .onChange(of: isFocused) { _, focused in
-            if focused { registerTargets() } else { unregisterTargets() }
-        }
+    }
+
+    private var noteProblemShown: Binding<Bool> {
+        Binding(get: { notes.problem != nil }, set: { if !$0 { notes.dismissProblem() } })
     }
 
     private func registerTargets() {
@@ -493,6 +523,34 @@ struct WorkspaceDocumentView: View {
                                               label: document.location.workspaceLabel)
         let (model, host) = (notes, actions)
         Task { @MainActor in await model.begin(request, using: host) }
+    }
+
+    /// The margin's marks: the buffer's text comes from the change bars' diff, and a press shows the notes.
+    private func connectNoteMarks() {
+        lineChangeCoordinator.onText = { [notes] text in notes.setBuffer(text) }
+        noteMarksCoordinator.onPress = { mark, view in showNoteMark(mark, from: view) }
+        noteMarksCoordinator.marks = notes.marks
+        updateNoteMarks()
+    }
+
+    private func updateNoteMarks() {
+        notes.setInbox(notes.inbox(context: noteContext))
+        notes.setDocument(path: notes.resolved?.path, saved: document.savedText, dirty: document.isDirty)
+    }
+
+    /// The notes on a marked line, with the way to the tray.
+    private func showNoteMark(_ mark: EditorNoteMark, from view: NSView) {
+        guard let inbox = notes.inbox(context: noteContext) else { return }
+        let summary = EditorNoteMarks.summary(of: inbox.notes.filter { mark.noteIDs.contains($0.id) })
+        let open = openNotes
+        let popover = NSPopover()
+        popover.behavior = .transient
+        popover.contentViewController = NSHostingController(rootView: EditorNoteMarkPopover(
+            texts: summary.texts, more: summary.more, openInTray: { [weak popover] in
+                popover?.close()
+                open?()
+            }))
+        popover.show(relativeTo: view.bounds, of: view, preferredEdge: .maxX)
     }
 
     /// The editor's right-click item reads the command as it is when the menu opens.
@@ -969,7 +1027,7 @@ struct WorkspaceDocumentView: View {
             walkChanges: { walkChanges(forward: $0) },
             openInDefaultApp: { openInDefaultApp() }, defaultAppName: actions.defaultAppName,
             notes: notes.inbox(context: noteContext),
-            openNotes: openNotes)
+            openNotes: openNotes, notesHint: notes.notesHint)
     }
 
     private var statusBar: some View {
@@ -1064,7 +1122,7 @@ struct WorkspaceDocumentView: View {
             highlightProviders: plainText ? [] : syntax.isConfiguration ? [ConfigurationHighlightProvider()] : [TreeSitterClient()],
             highlightingID: plainText ? "plain" : syntax.isConfiguration ? "configuration" : nil,
             coordinators: [revealCoordinator, lineChangeCoordinator, blameCoordinator, multiCursorCoordinator,
-                           sessionCoordinator, structure, noteMenuCoordinator, keyboard]
+                           sessionCoordinator, structure, noteMenuCoordinator, noteMarksCoordinator, keyboard]
         )
         .onAppear {
             sessionCoordinator.restore(document.reveal == nil ? document.scrollPosition : nil,

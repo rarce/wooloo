@@ -473,6 +473,31 @@ final class ReviewWorkTreeNoteSessionTests: XCTestCase {
         session.close()
     }
 
+    func testGoToLineOpensTheFileAtTheLineWhereTheNoteIsNow() async throws {
+        let session = await openSession()
+        var opened: [(String, Int)] = []
+        session.openFileAtLine = { opened.append(($0, $1)) }
+        let note = try noteOnB(5)
+        try session.notes.add(note)
+        await waitUntil("located") { session.noteResolutions[note.id] == .inFile(start: 5, end: 5) }
+        XCTAssertEqual(session.display(of: note).fileLine, 5)
+
+        try sandbox.write(["b.txt": fileText(["h1", "h2"] + b)], in: "repo")
+        session.refresh(manual: true)
+        await waitUntil("moved") { session.noteResolutions[note.id] == .inFile(start: 7, end: 7) }
+        session.goToLine(note)
+        XCTAssertEqual(opened.map(\.0), ["b.txt"])
+        XCTAssertEqual(opened.map(\.1), [7])
+
+        try sandbox.write(["b.txt": fileText(b.filter { $0 != "b line 5" })], in: "repo")
+        session.refresh(manual: true)
+        await waitUntil("outdated") { session.noteResolutions[note.id] == .outdated }
+        XCTAssertNil(session.display(of: note).fileLine, "an outdated note has no line to go to")
+        session.goToLine(note)
+        XCTAssertEqual(opened.count, 1)
+        session.close()
+    }
+
     func testTheNoteFollowsTheFileAndIsOutdatedOnlyWhenItsTextIsGone() async throws {
         let session = await openSession()
         let note = try noteOnB(5)

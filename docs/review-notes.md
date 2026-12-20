@@ -35,6 +35,14 @@ With a saved file open in the editor, **Add Note…** (⌥⌘N, the Review menu,
 - The status bar says **"3 notes"** while the file's worktree has notes (all of its notes, not only this file's); pressing it opens, or shows, the Review tab of that worktree with the tray visible.
 - A right click outside the selection puts the caret where it landed first, and a control-click opens the menu; the editor's Copy and Paste items work (they used to undo the last edit).
 
+## Notes in the editor's margin
+
+An editor tab marks the lines its worktree's notes are on: a small note icon in the gutter, left of the line numbers, one per line (a digit when several notes end there). A note counts when it is in the file as saved: a note on the file that resolves (see "Notes on a file"), or a note of a diff whose scope's new side is the work tree (Unstaged, All, Branch) and whose last line is a new-side line found in the file. A note of the Staged scope, on a removed line, outdated or unread is not marked.
+
+With unsaved edits the saved line is moved onto the buffer with the line diff the change bars use: lines the diff kept keep their mark, a line the edits removed or replaced has none and the notes item in the status bar adds an icon, "Save to see the notes on their lines". The marks follow the text about a quarter of a second after typing stops, and never run while the file has no notes.
+
+Pressing a mark opens a popover with the text of its notes (the first three) and "Open in Tray". In the tray a note on a file has a "Go to Line" button that opens the editor at its line; when that file is open with unsaved edits the editor shows the line where the mark is.
+
 ## The inbox
 
 One inbox per worktree per process, shared by every window that shows it. It is saved in `review-notes.json` beside `review-viewed.json` (`WOOLOO_SESSION_STORAGE_ROOT` moves both), at most 200 notes, file mode 0600, written after a short pause and at quit. A file that cannot be decoded is moved aside to `review-notes.json.unreadable-<UTC time>` (three newest kept) before it is written over; a file from a newer wooloo is never written over; a file that cannot be read now (not "missing") keeps the notes in memory with saving off, and is read again when the tray opens or a note is added.

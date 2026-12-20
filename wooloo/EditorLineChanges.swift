@@ -171,6 +171,10 @@ final class EditorLineChangeCoordinator: TextViewCoordinator, ObservableObject {
     /// Runs on the main queue after `changes` or `hunks` took a new value. It has one owner, the editor view, which uses
     /// it to tell the menu that availability changed; a feature that reacts to the text uses its own hook.
     var onChange: (() -> Void)?
+    /// Runs on the main queue with the text this coordinator is about to diff, once typing paused (#449): others that
+    /// need the buffer's text take it from here instead of copying it again. It has one owner (`EditorNoteModel`,
+    /// through the editor), so assign it only from there.
+    var onText: ((String) -> Void)?
 
     private weak var controller: TextViewController?
     private var bases: (head: String?, index: String?)?
@@ -244,6 +248,7 @@ final class EditorLineChangeCoordinator: TextViewCoordinator, ObservableObject {
             refreshOverview()
             guard let bases else { return }
             let text = controller.textView.string
+            onText?(text)
             Self.queue.async {
                 let (changes, hunks) = EditorLineChanges.analyse(text: text, head: bases.head, index: bases.index)
                 DispatchQueue.main.async { [weak self] in
