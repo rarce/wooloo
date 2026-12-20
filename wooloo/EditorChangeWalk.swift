@@ -123,7 +123,8 @@ enum EditorChangeWalk {
 
     private static func place(of stop: EditorChangeStop, lineCount: Int) -> String {
         switch stop.kind {
-        case .deleted: return stop.line >= lineCount ? "lines removed at the end of the file" : "lines removed above line \(stop.line + 1)"
+        // A text that ends with a newline has an empty last line, which is where a deletion at the end lands.
+        case .deleted: return stop.line >= lineCount - 1 ? "lines removed at the end of the file" : "lines removed above line \(stop.line + 1)"
         default: return stop.count > 1 ? "lines \(stop.line + 1)–\(stop.line + stop.count)" : "line \(stop.line + 1)"
         }
     }

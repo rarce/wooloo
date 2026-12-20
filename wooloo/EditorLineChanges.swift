@@ -168,7 +168,8 @@ final class EditorLineChangeCoordinator: TextViewCoordinator, ObservableObject {
     @Published private(set) var hunks: [EditorHunk] = []
     /// Whether Git has a version of the file in its index, once its bases were read (#445).
     @Published private(set) var tracking: EditorGitTracking = .unknown
-    /// Runs on the main queue after `changes` or `hunks` took a new value.
+    /// Runs on the main queue after `changes` or `hunks` took a new value. It has one owner, the editor view, which uses
+    /// it to tell the menu that availability changed; a feature that reacts to the text uses its own hook.
     var onChange: (() -> Void)?
 
     private weak var controller: TextViewController?

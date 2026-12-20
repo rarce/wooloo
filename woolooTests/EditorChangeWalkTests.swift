@@ -133,6 +133,10 @@ final class EditorChangeWalkTests: XCTestCase {
                        "Change 4 of 5, lines removed above line 40")
         XCTAssertEqual(EditorChangeWalk.announcement(index: 4, of: 5, stop: stop(100, 0, .deleted), lineCount: lines),
                        "Change 5 of 5, lines removed at the end of the file")
+        XCTAssertEqual(EditorChangeWalk.announcement(index: 4, of: 5, stop: stop(99, 0, .deleted), lineCount: lines),
+                       "Change 5 of 5, lines removed at the end of the file", "the empty last line of a text that ends with a newline")
+        XCTAssertEqual(EditorChangeWalk.announcement(index: 4, of: 5, stop: stop(98, 0, .deleted), lineCount: lines),
+                       "Change 5 of 5, lines removed above line 99")
     }
 
     // MARK: The ruler's value

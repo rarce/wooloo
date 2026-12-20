@@ -6,8 +6,13 @@ extension EditorStatusBar {
     /// the bar observes, so it redraws when the changes are recomputed, and shows nothing while the bases are unknown.
     /// It is a leading item, so it never goes away for lack of room: at a narrow width it takes a short form ("2/5"),
     /// and the document status, which has a lower layout priority, truncates before it does.
-    @ViewBuilder
     var changesItem: some View {
+        // The priority is on the outermost view, which is what the bar's `HStack` sees; inside a `Button` it would not be.
+        Group { changesContent }.layoutPriority(1)
+    }
+
+    @ViewBuilder
+    private var changesContent: some View {
         if context.showsSource {
             let lineCount = document.metadata.lineStarts.count
             let stops = EditorChangeStop.stops(from: context.lineChanges.changes, lineCount: lineCount)
@@ -19,7 +24,6 @@ extension EditorStatusBar {
                     Text(text).lineLimit(1).fixedSize()
                     Text(short).lineLimit(1).fixedSize()
                 }
-                .layoutPriority(1)
                 if stops.isEmpty {
                     label.accessibilityLabel(text).accessibilityIdentifier("editor-change-position")
                 } else {
