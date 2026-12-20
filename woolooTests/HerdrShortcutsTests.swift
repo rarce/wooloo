@@ -382,6 +382,7 @@ final class HerdrShortcutsTests: XCTestCase {
         let submenu = NSMenu(title: "File")
         submenu.addItem(withTitle: "Go Back in Editor", action: nil, keyEquivalent: "-").keyEquivalentModifierMask = .control
         submenu.addItem(withTitle: "Go to Line…", action: nil, keyEquivalent: "l").keyEquivalentModifierMask = .command
+        submenu.addItem(withTitle: "Show Next Tab", action: nil, keyEquivalent: "\t").keyEquivalentModifierMask = .control
         parent.submenu = submenu
         bar.addItem(parent)
         let menu = HerdrMenuShortcuts(menu: bar)
@@ -389,6 +390,8 @@ final class HerdrShortcutsTests: XCTestCase {
         XCTAssertEqual(record(key("-", .control), menu: menu), .recorded("ctrl+minus"), "recording it in Settings is accepted too")
         XCTAssertEqual(HerdrShortcutMap.problems(prefix: "ctrl+a", bindings: ["zoom": ["cmd+l"]], menu: menu)["zoom"],
                        "“cmd+l” would take the keys of “Go to Line…” in wooloo’s menu.", "a ⌘ item still collides")
+        XCTAssertEqual(HerdrShortcutMap.problems(prefix: "ctrl+a", bindings: ["zoom": ["ctrl+tab"]], menu: menu)["zoom"],
+                       "“ctrl+tab” would take the keys of “Show Next Tab” in wooloo’s menu.", "another ⌃ item still collides")
     }
 
     func testDisplayLabelsUseMacSymbols() {

@@ -210,6 +210,22 @@ private struct HerdrKeyChord: Hashable {
 
     var hasCommandModifier: Bool { modifiers & ~4 != 0 }
 
+    /// The ⌃ chords without ⌘ that a menu item takes only while the editor has the keyboard (`EditorCommand.editorDecides`
+    /// with such a shortcut: Go Back and Go Forward in Editor, #453), from the commands themselves. A focused terminal keeps
+    /// every other ⌃ chord to AppKit (⌃Tab of window tabs) and takes these itself, and these are no conflict for a direct
+    /// binding, because the terminal and the editor never have the keyboard together.
+    static let editorOwned: Set<HerdrKeyChord> = Set(EditorCommand.allCases.compactMap { command -> HerdrKeyChord? in
+        guard command.editorDecides, let shortcut = command.shortcut,
+              shortcut.modifiers.contains(.control), !shortcut.modifiers.contains(.command) else { return nil }
+        let modifiers = 1 | (shortcut.modifiers.contains(.option) ? 2 : 0) | (shortcut.modifiers.contains(.shift) ? 4 : 0)
+        return HerdrKeyChord(key: String(shortcut.key.character).lowercased(), modifiers: modifiers).canonical
+    })
+
+    /// Whether `event` is one of those chords.
+    static func isEditorOwned(_ event: NSEvent) -> Bool {
+        candidates(for: event).contains { editorOwned.contains($0.canonical) }
+    }
+
     private static let functionKeyName = "^f([1-9]|1[0-9]|2[0-4])$"
     var isFunctionKey: Bool { key.range(of: Self.functionKeyName, options: .regularExpression) != nil }
 
@@ -308,9 +324,9 @@ struct HerdrMenuShortcuts {
 
     /// Items without ⌘, ⌃ or ⌥ are skipped, except function keys: wooloo binds other such keys
     /// only after the prefix. AppKit can also drop the Globe flag from an item, as with
-    /// Dictation, leaving a bare letter. Items with ⌃ and no ⌘ are skipped too: the focused terminal takes a ⌃ key before
-    /// any menu item (`HerdrTerminalTextView.performKeyEquivalent`), and such an item (Go Back in Editor, ⌃−) applies only
-    /// with the editor focused, so a direct binding on the same keys does not collide with it (#453).
+    /// Dictation, leaving a bare letter. The editor's own ⌃ items (`HerdrKeyChord.editorOwned`: Go Back and Go Forward in Editor) are skipped
+    /// too: they apply only with the editor focused and the focused terminal takes their keys first, so a direct binding on
+    /// the same keys does not collide with them. Other ⌃ items (⌃Tab) still do (#453).
     @MainActor
     private mutating func add(_ menu: NSMenu) {
         for item in menu.items {
@@ -318,7 +334,7 @@ struct HerdrMenuShortcuts {
                 add(submenu)
             } else if !item.isHidden || item.allowsKeyEquivalentWhenHidden,
                       let chord = HerdrKeyChord(menuKey: item.keyEquivalent, mask: item.keyEquivalentModifierMask)?.canonical,
-                      chord.hasCommandModifier || chord.isFunctionKey, !(chord.modifiers & 1 != 0 && chord.modifiers & 8 == 0),
+                      chord.hasCommandModifier || chord.isFunctionKey, !editorOwned.contains(chord),
                       titles[chord] == nil {
                 titles[chord] = item.title
             }

@@ -40,10 +40,13 @@ Go Back and Go Forward SHALL be available, and their keys SHALL take effect, onl
 - **THEN** ⌃− is not taken by wooloo and reaches the terminal as C-_.
 #### Scenario: The terminal keeps its ⌃ keys even when Go Back is enabled
 - **WHEN** an editor in another pane has history, so Go Back in Editor is enabled, and a terminal has the keyboard
-- **THEN** ⌃− still reaches the terminal, because a terminal that has the keyboard takes a key with ⌃ and without ⌘ itself (Herdr's direct binding if there is one, else its input) before any menu item sees it.
+- **THEN** ⌃− still reaches the terminal, because a terminal that has the keyboard takes the chords of the editor's own ⌃ commands itself (Herdr's direct binding if there is one, else its input) before any menu item sees them.
+#### Scenario: Other ⌃ chords stay AppKit's
+- **WHEN** a terminal has the keyboard and ⌃Tab or ⌃⇧Tab is pressed in a window with merged tabs
+- **THEN** the terminal does not take it, and AppKit shows the next or previous window tab.
 #### Scenario: A direct binding on the same keys
 - **WHEN** `config.toml` binds `ctrl+minus`
-- **THEN** in the terminal that binding runs, in the editor Go Back runs, and Settings reports no conflict, because a menu item with ⌃ and without ⌘ is not a place the terminal's keys are taken.
+- **THEN** in the terminal that binding runs, in the editor Go Back runs, and Settings reports no conflict, because the editor's own ⌃ items are not a place where the terminal's keys are taken; another ⌃ item (⌃Tab) would still be reported.
 #### Scenario: The palette
 - **WHEN** the editor has the keyboard, the palette is opened and Go Back in Editor is chosen
 - **THEN** it goes back, although the palette's field has the keyboard when it runs.

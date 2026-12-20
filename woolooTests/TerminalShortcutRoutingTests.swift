@@ -4,9 +4,9 @@ import XCTest
 /// Which terminal acts on a ⌘ chord (design 2b of #394): only the one that has the keyboard.
 @MainActor
 final class TerminalShortcutRoutingTests: XCTestCase {
-    private func key(_ characters: String, _ flags: NSEvent.ModifierFlags, window: NSWindow) -> NSEvent {
+    private func key(_ characters: String, _ flags: NSEvent.ModifierFlags, window: NSWindow, keyCode: UInt16 = 0) -> NSEvent {
         NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: flags, timestamp: 0, windowNumber: window.windowNumber,
-                         context: nil, characters: characters, charactersIgnoringModifiers: characters, isARepeat: false, keyCode: 0)!
+                         context: nil, characters: characters, charactersIgnoringModifiers: characters, isARepeat: false, keyCode: keyCode)!
     }
 
     private func terminal(_ binding: String, fired: @escaping (String) -> Void) -> HerdrTerminalTextView {
@@ -59,11 +59,28 @@ final class TerminalShortcutRoutingTests: XCTestCase {
         XCTAssertTrue(window.makeFirstResponder(view))
         XCTAssertTrue(view.performKeyEquivalent(with: key("-", .control, window: window)), "taken here, before any menu item")
         XCTAssertEqual(fired, ["zoom"], "a Herdr direct binding on it runs in the terminal")
-        let plain = terminal("cmd+shift+x", fired: { fired.append($0) })
-        let other = self.window(with: [plain])
-        XCTAssertTrue(other.makeFirstResponder(plain))
-        XCTAssertTrue(plain.performKeyEquivalent(with: key("a", .control, window: other)), "C-a goes to the terminal")
-        XCTAssertEqual(fired, ["zoom"])
+        XCTAssertTrue(view.performKeyEquivalent(with: key("_", [.control, .shift], window: window)),
+                      "⌃⇧− is Go Forward in Editor's key, and the terminal's while it has the keyboard")
+    }
+
+    /// Only the chords of the editor's own commands are taken: ⌃Tab and ⌃⇧Tab are AppKit's, for tabs of merged windows, and
+    /// C-a and the like reach the terminal through `keyDown` as before.
+    func testOtherControlChordsAreLeftToAppKit() {
+        var fired: [String] = []
+        let view = terminal("cmd+shift+x", fired: { fired.append($0) })
+        let window = window(with: [view])
+        XCTAssertTrue(window.makeFirstResponder(view))
+        XCTAssertFalse(view.performKeyEquivalent(with: key("\t", .control, window: window, keyCode: 48)), "⌃Tab")
+        XCTAssertFalse(view.performKeyEquivalent(with: key("\t", [.control, .shift], window: window, keyCode: 48)), "⌃⇧Tab")
+        XCTAssertFalse(view.performKeyEquivalent(with: key("a", .control, window: window)), "C-a is not a menu key")
+        XCTAssertEqual(fired, [])
+    }
+
+    func testTheEditorsControlChordsAreComputedFromItsCommands() {
+        let owned = HerdrKeyChord.editorOwned
+        XCTAssertEqual(owned, [HerdrKeyChord(key: "-", modifiers: 1).canonical,
+                               HerdrKeyChord(key: "-", modifiers: 5).canonical])
+        XCTAssertEqual(owned.count, 2)
     }
 
     func testAControlKeyOfATerminalWithoutTheKeyboardIsNotTaken() {

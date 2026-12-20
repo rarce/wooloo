@@ -18,7 +18,7 @@
 ## 5. Review fixes
 
 - [x] 5.1 Non-file tabs are places (`line: nil`), Next/Previous Change walks are one entry, a Markdown tab in its preview is activated without changing its mode. _Tests: the pure list with no-line places; Mac store tests for a review tab, a walk and a preview._
-- [x] 5.2 A focused terminal takes ⌃ keys itself in `performKeyEquivalent`; `HerdrMenuShortcuts` skips ⌃-without-⌘ items. _Tests (Mac): ⌃− reaches the focused terminal and its Herdr binding; an unfocused terminal does not take it; Settings reports no conflict for `ctrl+minus`._
+- [x] 5.2 A focused terminal takes ⌃ keys itself in `performKeyEquivalent`; `HerdrMenuShortcuts` skips the editor's own ⌃ items (computed from the commands, so ⌃Tab is not taken). _Tests (Mac): ⌃− reaches the focused terminal and its Herdr binding; an unfocused terminal does not take it; Settings reports no conflict for `ctrl+minus`._
 
 - [x] 5.3 The terminal's origin is per Space; a place is revealed by absolute range; closing the current entry's tab inserts the current place. _Tests: the pure list; Mac store tests with a Space switch and a reveal by range._
 
