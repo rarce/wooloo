@@ -63,7 +63,7 @@ After the editor goes to a change, Wooloo SHALL tell assistive technology its po
 - **THEN** VoiceOver hears "Change 2 of 5, lines 12–18, modified".
 
 ### Requirement: The changes ruler is accessible
-The editor's changes ruler SHALL have an accessibility value that lists the changes when there are at most ten ("5 changes: lines 12–18 modified, line 30 added, …"), says "m changes; the first at line n" when there are more, and "No changes" when there are none, and SHALL have one accessibility child per marker, a button labelled with the change's position and kind, whose press does what clicking the marker does: scrolls the change to the middle of the editor.
+The editor's changes ruler SHALL have an accessibility value that lists the changes when there are at most ten ("5 changes: lines 12–18 modified, line 30 added, …"), says "m changes; the first at line n" when there are more, and "No changes" when there are none, and SHALL have one accessibility child per marker, a button labelled with the change's position and kind, whose press does what clicking the marker does: scrolls the change to the middle of the editor and opens its peek, with the focus when it is a VoiceOver press and without it for a mouse click.
 #### Scenario: Few changes
 - **WHEN** the ruler has one change, a modified line 12
 - **THEN** its value is "1 change: line 12 modified".
@@ -75,4 +75,4 @@ The editor's changes ruler SHALL have an accessibility value that lists the chan
 - **THEN** the value is "38 changes; the first at line 12", and there are 38 children.
 #### Scenario: Pressing a marker
 - **WHEN** VoiceOver presses the child of the third marker
-- **THEN** the editor scrolls to that change, as clicking the marker does.
+- **THEN** the editor scrolls to that change, as clicking the marker does, and its peek opens.

@@ -1201,8 +1201,12 @@ private struct DestinationContentView: View {
             documentStore.replaceText(id, in: range, with: text, ifRevision: revision)
         }
         actions.onReviewChange = document.kind == .file && document.location.isLocal
-            ? { [document] line in
-                commands.openReview(root: document.location.root, revealing: (document.path, line))
+            ? { [document] line, scope in
+                if scope == .staged {
+                    commands.openReview(root: document.location.root, entering: ReviewEntry.Target(path: document.path, stagedOnly: true), line: line)
+                } else {
+                    commands.openReview(root: document.location.root, revealing: (document.path, line))
+                }
             } : nil
         if document.kind == .file && !document.isUntitled {
             let location = document.location

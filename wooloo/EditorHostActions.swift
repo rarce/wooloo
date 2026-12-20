@@ -20,8 +20,9 @@ struct EditorHostActions {
     /// of a cell edit made in a notebook preview goes through it, so it never overwrites other
     /// changes.
     var onReplaceText: (Int, NSRange, String) -> Int? = { _, _, _ in nil }
-    /// Opens the review of this file's worktree at a line, when a review can open here.
-    var onReviewChange: ((Int) -> Void)?
+    /// Opens the review of this file's worktree at a line, in the scope the change is in (Staged for a change that is only
+    /// staged, else Unstaged), when a review can open here.
+    var onReviewChange: ((Int, ReviewScope) -> Void)?
     /// A change tab's link to Review Changes, at the selected change's new line (#417 N2); nil where no review opens.
     var onOpenInReview: ((Int?) -> Void)?
     /// The worktree of a file of the Space, by its path in it: the root as the Space spells it and the file's path

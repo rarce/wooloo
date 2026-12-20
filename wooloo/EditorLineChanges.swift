@@ -177,10 +177,13 @@ final class EditorLineChangeCoordinator: TextViewCoordinator, ObservableObject {
     var onText: ((String) -> Void)?
 
     private weak var controller: TextViewController?
-    private var bases: (head: String?, index: String?)?
+    /// The texts the changes are against; nil until they are read.
+    private(set) var bases: (head: String?, index: String?)?
     private var colors: (added: NSColor, modified: NSColor, deleted: NSColor)?
     private var pending: DispatchWorkItem?
-    private var generation = 0
+    /// Incremented whenever the text or the bases change; a result is for the generation it was computed in (#446).
+    private(set) var generation = 0
+    private var publishedGeneration = -1
     weak var overview: EditorGitOverviewView? {
         didSet { refreshOverview() }
     }
@@ -238,6 +241,24 @@ final class EditorLineChangeCoordinator: TextViewCoordinator, ObservableObject {
         changes != next || hunks != nextHunks
     }
 
+    /// The hunks of the buffer as it is now, with the text they are for, for the peek (#446). The published hunks when they
+    /// were computed for the current generation (no diff); else a diff on this coordinator's queue, called back on the main
+    /// queue only if the text and the bases did not change meanwhile; otherwise the result is dropped and nothing is called
+    /// (there is no retry: the person opens the change again).
+    func currentHunks(_ completion: @escaping (_ hunks: [EditorHunk], _ text: String) -> Void) {
+        guard let controller, let bases else { return }
+        let text = controller.textView.string
+        if publishedGeneration == generation { return completion(hunks, text) }
+        let generation = generation
+        Self.queue.async {
+            let hunks = EditorLineChanges.analyse(text: text, head: bases.head, index: bases.index).hunks
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.generation == generation else { return }
+                completion(hunks, text)
+            }
+        }
+    }
+
     private func update(after delay: TimeInterval) {
         pending?.cancel()
         generation += 1
@@ -257,6 +278,8 @@ final class EditorLineChangeCoordinator: TextViewCoordinator, ObservableObject {
                     self.controller?.gutterView?.lineChanges = changes
                     self.refreshOverview()
                     self.publish(changes: changes, hunks: hunks)
+                    // Current even when nothing changed, so a peek can use the hunks without a diff.
+                    self.publishedGeneration = generation
                 }
             }
         }
@@ -312,18 +335,22 @@ extension EditorChangeStop {
 /// A separate rail leaves the native scroller usable with both overlay and legacy scrollbars.
 struct EditorGitOverview: NSViewRepresentable {
     let coordinator: EditorLineChangeCoordinator
-    /// Opens the review at a change, by its 1-based line; nil while no review can open.
-    var onReview: ((Int) -> Void)?
+    /// Opens the review at a change, by its 1-based line and the scope it is in; nil while no review can open.
+    var onReview: ((Int, ReviewScope) -> Void)?
+    /// Opens the peek at a change of the ruler (#446): with the focus for a VoiceOver press, without it for a click.
+    var onPeek: ((GutterView.LineChange, _ takesFocus: Bool) -> Void)?
 
     func makeNSView(context: Context) -> EditorGitOverviewView {
         let view = EditorGitOverviewView()
         view.onReview = onReview
+        view.onPeek = onPeek
         coordinator.overview = view
         return view
     }
 
     func updateNSView(_ view: EditorGitOverviewView, context: Context) {
         view.onReview = onReview
+        view.onPeek = onPeek
         coordinator.overview = view
     }
 }
@@ -391,7 +418,7 @@ final class EditorGitOverviewView: NSView {
             element.setAccessibilityFrame(window?.convertToScreen(convert(marker.rect, to: nil)) ?? .zero)
             element.setAccessibilityRole(.button)
             element.setAccessibilityLabel(EditorChangeWalk.announcement(index: index, of: stops.count, stop: stops[index], lineCount: total))
-            element.onPress = { [weak self] in self?.revealMarker(marker) }
+            element.onPress = { [weak self] in self?.revealMarker(marker, peeking: true) }
             return element
         }
     }
@@ -440,13 +467,15 @@ final class EditorGitOverviewView: NSView {
         }
     }
 
-    /// Opens the review at a change (⌥-click or the menu); a plain click reveals the marker.
-    var onReview: ((Int) -> Void)?
+    /// Opens the review at a change (⌥-click or the menu); a plain click reveals the marker and opens its peek.
+    var onReview: ((Int, ReviewScope) -> Void)?
+    /// Opens the peek at a change, once it is scrolled into view (#446).
+    var onPeek: ((GutterView.LineChange, _ takesFocus: Bool) -> Void)?
 
     override func mouseDown(with event: NSEvent) {
         let point = convert(event.locationInWindow, from: nil)
         if event.modifierFlags.contains(.option), let onReview, let marker = marker(at: point) {
-            onReview(marker.change.line + 1)
+            onReview(marker.change.line + 1, marker.change.isStaged ? .staged : .unstaged)
             return
         }
         revealMarker(at: point)
@@ -454,17 +483,16 @@ final class EditorGitOverviewView: NSView {
 
     override func menu(for event: NSEvent) -> NSMenu? {
         guard onReview != nil, let marker = marker(at: convert(event.locationInWindow, from: nil)) else { return nil }
-        let line = marker.change.line + 1
         let menu = NSMenu()
         let item = NSMenuItem(title: "Review This Change", action: #selector(reviewChange(_:)), keyEquivalent: "")
         item.target = self
-        item.representedObject = line
+        item.representedObject = marker.change
         menu.addItem(item)
         return menu
     }
 
     @objc private func reviewChange(_ item: NSMenuItem) {
-        if let line = item.representedObject as? Int { onReview?(line) }
+        if let change = item.representedObject as? GutterView.LineChange { onReview?(change.line + 1, change.isStaged ? .staged : .unstaged) }
     }
 
     private func marker(at point: CGPoint) -> (change: GutterView.LineChange, rect: CGRect)? {
@@ -475,11 +503,12 @@ final class EditorGitOverviewView: NSView {
     func revealMarker(at point: CGPoint) {
         guard let marker = markers().filter({ $0.rect.insetBy(dx: -2, dy: -3).contains(point) })
             .min(by: { abs($0.rect.midY - point.y) < abs($1.rect.midY - point.y) }) else { return }
-        revealMarker(marker)
+        revealMarker(marker, peeking: false)
     }
 
-    /// Scrolls the marker's change to the middle of the editor; what a click and an accessibility press do.
-    func revealMarker(_ marker: (change: GutterView.LineChange, rect: CGRect)) {
+    /// Scrolls the marker's change to the middle of the editor, and opens its peek once it is there (#446): `peeking` says
+    /// whether the peek takes the focus (a VoiceOver press) or not (a click); nil opens none.
+    func revealMarker(_ marker: (change: GutterView.LineChange, rect: CGRect), peeking takesFocus: Bool? = nil) {
         guard let textView, let scrollView = textView.enclosingScrollView,
               let line = textView.layoutManager.textLineForIndex(
                 min(max(marker.change.line, 0), textView.layoutManager.lineCount - 1)) else { return }
@@ -490,6 +519,8 @@ final class EditorGitOverviewView: NSView {
             clip.scroll(to: clip.constrainBoundsRect(CGRect(origin: origin, size: clip.bounds.size)).origin)
             scrollView.reflectScrolledClipView(clip)
         }
+        // On the next main turn, once the scroll has settled, so the peek is anchored to the rect the change has after it.
+        if let takesFocus { DispatchQueue.main.async { [weak self] in self?.onPeek?(marker.change, takesFocus) } }
     }
 
     override func scrollWheel(with event: NSEvent) { textView?.scrollWheel(with: event) }
