@@ -26,7 +26,7 @@ extension EditorStatusBar {
     /// going away: the document status truncates before it does. The mode never changes but by that button.
     var markdownHintItem: some View {
         // The priority is on the outermost view, which is what the bar's `HStack` sees; inside a `Button` it would not be.
-        Group { markdownHintContent }.layoutPriority(1)
+        Group { markdownHintContent }.layoutPriority(EditorStatusPriority.counts)
     }
 
     @ViewBuilder

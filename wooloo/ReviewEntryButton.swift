@@ -7,6 +7,9 @@ struct ReviewEntryButton: View {
     @Environment(\.woolooTypography) private var typography
     @Environment(\.woolooTheme) private var theme
     let availability: ReviewEntry.Availability
+    /// False where the row has already decided there is no room for the label (the Git bar); the button still falls
+    /// back to its symbol by itself where it is given too little.
+    var showsLabel = true
     let action: () -> Void
 
     static let title = "Review"
@@ -15,9 +18,11 @@ struct ReviewEntryButton: View {
     var body: some View {
         Button(action: action) {
             ViewThatFits(in: .horizontal) {
-                HStack(spacing: 3) {
-                    Image(systemName: Self.symbol)
-                    Text(Self.title).lineLimit(1).fixedSize()
+                if showsLabel {
+                    HStack(spacing: 3) {
+                        Image(systemName: Self.symbol)
+                        Text(Self.title).lineLimit(1).fixedSize()
+                    }
                 }
                 Image(systemName: Self.symbol)
             }

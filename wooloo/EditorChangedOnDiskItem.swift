@@ -50,7 +50,7 @@ struct EditorChangedOnDiskItem: View {
             now = Date()
         }
         .help(EditorDiskChangeNotice.text(changedAt: unseen.changedAt, now: now, time: Self.time))
-        .layoutPriority(2)
+        .layoutPriority(EditorStatusPriority.changedOnDisk)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(EditorDiskChangeNotice.accessibilityLabel(changedAt: unseen.changedAt, changes: unseen.hunks.count,
                                                                        time: Self.time))

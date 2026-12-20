@@ -66,17 +66,28 @@ struct WorkspaceGitBar: View {
         }
     }
 
+    private func statusContent(_ status: WorkspaceBranchStatus, reviewLabel: Bool) -> some View {
+        HStack(spacing: 4) {
+            worktreeMenu
+            branchPicker(status)
+            Spacer(minLength: 6)
+            if let onOpenReview {
+                ReviewEntryButton(availability: ReviewEntry.availability(hasGit: true, changeCount: changeCount, canOpen: canOpenReview),
+                                  showsLabel: reviewLabel, action: onOpenReview)
+            }
+            syncButton(status)
+        }
+    }
+
     private var statusRow: some View {
         HStack(spacing: 4) {
             if let status = model.status {
-                worktreeMenu
-                branchPicker(status)
-                Spacer(minLength: 6)
-                if let onOpenReview {
-                    ReviewEntryButton(availability: ReviewEntry.availability(hasGit: true, changeCount: changeCount, canOpen: canOpenReview),
-                                      action: onOpenReview)
+                // The Review button gives up its label before the branch name gives up any of its own: the
+                // first row that fits at its ideal width wins, the last one truncates (the name, middle).
+                ViewThatFits(in: .horizontal) {
+                    statusContent(status, reviewLabel: true)
+                    statusContent(status, reviewLabel: false)
                 }
-                syncButton(status)
             } else if let error = model.loadError {
                 loadFailure(error)
             } else {

@@ -50,7 +50,7 @@ struct EditorKeptEditsItem: View {
         }
         .help(EditorKeepMine.text(changedAt: changedAt, time: EditorChangedOnDiskItem.time))
         // Above the changed-on-disk notice (2), the counts and the viewed item (1).
-        .layoutPriority(3)
+        .layoutPriority(EditorStatusPriority.keptEdits)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(EditorKeepMine.accessibilityLabel(changedAt: changedAt, time: EditorChangedOnDiskItem.time))
         .accessibilityAction(named: "Compare", compare)

@@ -27,7 +27,7 @@ struct EditorViewedStatusItem: View {
                 .foregroundStyle(item.isViewed ? theme.accent : .secondary)
             }
             .disabled(!item.isEnabled)
-            .layoutPriority(1)
+            .layoutPriority(EditorStatusPriority.counts)
             .help(item.help)
             .accessibilityElement(children: .ignore)
             .accessibilityLabel("Viewed state")

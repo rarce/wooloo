@@ -8,7 +8,7 @@ extension EditorStatusBar {
     /// and the document status, which has a lower layout priority, truncates before it does.
     var changesItem: some View {
         // The priority is on the outermost view, which is what the bar's `HStack` sees; inside a `Button` it would not be.
-        Group { changesContent }.layoutPriority(1)
+        Group { changesContent }.layoutPriority(EditorStatusPriority.counts)
     }
 
     @ViewBuilder
