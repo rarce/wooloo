@@ -22,13 +22,19 @@ struct EditorSyntaxPicker: View {
         EditorSyntax.all.filter { query.isEmpty || $0.name.localizedCaseInsensitiveContains(query) }
     }
 
+    /// The picked syntax, or the detected one marked as such.
+    private var buttonTitle: String {
+        if let selected { return selected.name }
+        return "\(detected.name) (detected)"
+    }
+
     var body: some View {
         Button {
             query = ""
             isPresented.toggle()
         } label: {
             HStack(spacing: 4) {
-                Text(selected?.name ?? "\(detected.name) (detected)")
+                Text(buttonTitle)
                 if !highlights { Text("· No Highlighting") }
                 Image(systemName: "chevron.down").font(.system(size: typography.tiny, weight: .semibold))
             }

@@ -345,6 +345,14 @@ struct WorkspaceDocumentView: View {
     private var effectiveIndentWidth: Int { documentStyle?.width.map { min(max($0, 1), 8) } ?? indentWidth }
 
     /// A choice in the indentation menu belongs to this document and changes no setting.
+    private var indentUsesTabsBinding: Binding<Bool> {
+        Binding(get: { effectiveUsesTabs }, set: { chooseIndent(usesTabs: $0, width: effectiveIndentWidth) })
+    }
+
+    private var indentWidthBinding: Binding<Int> {
+        Binding(get: { effectiveIndentWidth }, set: { chooseIndent(usesTabs: effectiveUsesTabs, width: $0) })
+    }
+
     private func chooseIndent(usesTabs: Bool, width: Int) {
         document.chosenIndent = EditorIndentStyle(usesTabs: usesTabs, width: width)
     }
@@ -478,11 +486,36 @@ struct WorkspaceDocumentView: View {
         // One group of hooks per feature, each a function of its own applied once here. A feature that adds modifiers
         // (the unseen change, the viewed mark, the kept edits) adds its own group, and does not extend one chain: a
         // long chain of `.onChange`/`.task`/`.sheet` is what the compiler cannot type-check in reasonable time.
-        reviewEntryHooks(peekHooks(viewedHooks(notesHooks(findHooks(documentColumn)))))
+        polishHooks(reviewEntryHooks(peekHooks(viewedHooks(notesHooks(findHooks(documentColumn))))))
         .onAppear { connectNoteMenu(); connectNoteMarks(); connectViewed(); if isFocused { registerTargets() } }
         .onDisappear { unregisterTargets() }
         .onChange(of: isFocused) { _, focused in
             if focused { registerTargets() } else { unregisterTargets() }
+        }
+    }
+
+    /// Changes when Find's match count settles on something to say; empty while the bar is closed or has no query.
+    private var findAnnouncementKey: String {
+        let isSearching = find.isVisible && !find.options.query.isEmpty
+        return isSearching ? find.matchStatus : ""
+    }
+
+    /// The editor's polish (#454): the comment syntax and the detected indentation follow the file and its language, the
+    /// blame's text size follows the typography, a Find notice goes with the focus, and Find's match count is announced.
+    private func polishHooks<Content: View>(_ content: Content) -> some View {
+        content
+        .onAppear { updateCommentMarks(); detectIndentation(); blameCoordinator.fontSize = typography.caption }
+        .onChange(of: document.isLoading) { _, _ in detectIndentation() }
+        .onChange(of: document.diskReload) { _, _ in detectIndentation(reloaded: true) }
+        .onChange(of: syntax.id) { _, _ in updateCommentMarks() }
+        .onChange(of: typography.caption) { _, size in blameCoordinator.fontSize = size; blameCoordinator.refresh() }
+        .onChange(of: isFocused) { _, focused in if !focused { document.findNoticeAt = nil } }
+        // The count is announced once it settles, not at every keystroke (#454).
+        .task(id: findAnnouncementKey) {
+            guard let text = EditorFindAnnouncement.text(forStatus: find.isVisible ? find.matchStatus : "") else { return }
+            try? await Task.sleep(nanoseconds: 400_000_000)
+            guard !Task.isCancelled else { return }
+            EditorAnnouncement.post(text)
         }
     }
 
@@ -491,15 +524,8 @@ struct WorkspaceDocumentView: View {
         content
         .onAppear { updateStructure() }
         .onChange(of: document.text) { _, _ in updateStructure() }
-        .onChange(of: syntax.id) { _, _ in updateStructure(); updateCommentMarks() }
+        .onChange(of: syntax.id) { _, _ in updateStructure() }
         .onChange(of: find.isVisible) { _, _ in updateFind(anchor: cursorPositions.first?.range.location) }
-        // The count is announced once it settles, not at every keystroke (#454).
-        .task(id: find.isVisible && find.options.query.isEmpty == false ? find.matchStatus : "") {
-            guard let text = EditorFindAnnouncement.text(forStatus: find.isVisible ? find.matchStatus : "") else { return }
-            try? await Task.sleep(nanoseconds: 400_000_000)
-            guard !Task.isCancelled else { return }
-            EditorAnnouncement.post(text)
-        }
         .onChange(of: find.options) { _, _ in
             updateFind(anchor: cursorPositions.first?.range.location)
             if find.current != nil { find.reveal() }
@@ -1198,10 +1224,7 @@ struct WorkspaceDocumentView: View {
             showsTextControls: showsTextControls, documentStatus: documentStatus, detectedSyntax: detectedSyntax,
             highlightsSyntax: highlightsSyntax, structure: structure, lineChanges: lineChangeCoordinator,
             wrapsLines: $wrapsLines,
-            indentUsesTabs: Binding(get: { effectiveUsesTabs },
-                                    set: { chooseIndent(usesTabs: $0, width: effectiveIndentWidth) }),
-            storedIndentWidth: Binding(get: { effectiveIndentWidth },
-                                       set: { chooseIndent(usesTabs: effectiveUsesTabs, width: $0) }),
+            indentUsesTabs: indentUsesTabsBinding, storedIndentWidth: indentWidthBinding,
             indentWidth: effectiveIndentWidth,
             showsInlineGitBlame: $showsInlineGitBlame, syntaxAssociationsJSON: $syntaxAssociationsJSON,
             openGoToLine: { openGoToLine() }, navigateToSymbol: { navigateToSymbol($0) },
@@ -1525,7 +1548,6 @@ struct WorkspaceDocumentView: View {
         .onAppear { updateLineChangeColors() }
         .onChange(of: theme.id) { _, _ in updateLineChangeColors() }
         .onChange(of: wrapsLines) { _, _ in blameCoordinator.refresh() }
-        .onChange(of: typography.caption) { _, size in blameCoordinator.fontSize = size; blameCoordinator.refresh() }
         .onChange(of: typography.codeFont) { _, _ in blameCoordinator.refresh() }
         .task(id: gitLoadID) { await loadGitBases() }
         .task(id: "\(gitLoadID)|\(showsInlineGitBlame && isFocused)") { await loadGitBlame() }

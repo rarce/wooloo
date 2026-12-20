@@ -42,8 +42,9 @@ enum EditorLineComment {
             let at = line.location + leading
             if isBlank(content) {
                 // Only when every selected line is blank: one insertion, the marks around a space, so the cursor goes between.
-                edits.append(Replacement(range: NSRange(location: at, length: 0),
-                                         string: end.map { start + "  " + $0 } ?? start + " "))
+                var blank: String = start + " "
+                if let end { blank = start + "  " + end }
+                edits.append(Replacement(range: NSRange(location: at, length: 0), string: blank))
                 continue
             }
             let contentEnd = line.location + trimmedLength(of: content)
