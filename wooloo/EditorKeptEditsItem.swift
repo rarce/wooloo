@@ -10,14 +10,18 @@ extension EditorStatusBar {
     var keptEditsItem: some View {
         let document = context.document.wrappedValue
         if EditorKeepMine.shows(kept: document.kept, isDirty: document.isDirty), let kept = document.kept {
-            EditorKeptEditsItem(changedAt: kept.changedAt, compare: context.compareWithDisk)
+            EditorKeptEditsItem(title: document.title, changedAt: kept.changedAt, compare: context.compareWithDisk,
+                                reload: context.reloadFromDisk)
         }
     }
 }
 
 struct EditorKeptEditsItem: View {
+    let title: String
     let changedAt: Date
     let compare: () -> Void
+    let reload: () -> Void
+    @State private var confirmsDiscard = false
     @Environment(\.woolooTheme) private var theme
 
     var body: some View {
@@ -32,6 +36,17 @@ struct EditorKeptEditsItem: View {
                 .fixedSize()
                 .help("Compare a snapshot of your buffer with the file on disk")
                 .accessibilityIdentifier("editor-kept-compare")
+            // The comparison only reads: the way back to the file on disk is here, after a question.
+            Button("Reload…") { confirmsDiscard = true }
+                .fixedSize()
+                .help("Read the file again, discarding your unsaved edits")
+                .accessibilityIdentifier("editor-kept-reload")
+        }
+        .confirmationDialog("Discard your edits to \(title)?", isPresented: $confirmsDiscard, titleVisibility: .visible) {
+            Button("Discard Mine and Reload", role: .destructive, action: reload)
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("The file is read again from disk, replacing your unsaved edits.")
         }
         .help(EditorKeepMine.text(changedAt: changedAt, time: EditorChangedOnDiskItem.time))
         // Above the changed-on-disk notice (2), the counts and the viewed item (1).
@@ -39,6 +54,7 @@ struct EditorKeptEditsItem: View {
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(EditorKeepMine.accessibilityLabel(changedAt: changedAt, time: EditorChangedOnDiskItem.time))
         .accessibilityAction(named: "Compare", compare)
+        .accessibilityAction(named: "Discard Mine and Reload") { confirmsDiscard = true }
         .accessibilityIdentifier("editor-kept-edits")
     }
 }

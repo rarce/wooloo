@@ -23,6 +23,10 @@ Saving a tab that kept its edits SHALL go through the existing overwrite questio
 
 ### Requirement: The status bar says the save will overwrite the disk version
 While a tab keeps its edits over a version on disk and still has edits, the status bar SHALL say "Unsaved · will overwrite the disk version from 12:03", with a Compare button that opens the comparison of the buffer with the disk. The time SHALL be this Mac's clock when the change was detected, not the file's modification time, and the message SHALL NOT name who wrote the file. It SHALL be the highest-priority warning of the leading items: it SHALL come before the changed-on-disk notice, SHALL never be hidden, and at a narrow width SHALL take a short form ("Overwrites disk · 12:03"), with the full text in its help and its accessibility label.
+While the banner is hidden, the message SHALL also offer Reload…, which asks whether to discard the edits and, if confirmed, reads the file again; it SHALL be a second accessibility action of the same element, since the comparison is read-only and is no way back to the file on disk.
+#### Scenario: Reload from the message
+- **WHEN** the person keeps their edits, presses Reload… and confirms
+- **THEN** the file is read again, the edits are discarded and the message is gone; if they cancel, nothing changes.
 #### Scenario: The message
 - **WHEN** the person keeps their edits over a version detected at 12:03
 - **THEN** the status bar says "Unsaved · will overwrite the disk version from 12:03" with Compare.

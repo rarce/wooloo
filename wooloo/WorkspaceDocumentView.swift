@@ -1083,7 +1083,7 @@ struct WorkspaceDocumentView: View {
             notes: notes.inbox(context: noteContext),
             openNotes: openNotes, notesHint: notes.notesHint,
             viewed: viewed, viewChanges: actions.onViewChanges, dismissChange: actions.onDismissChange,
-            compareWithDisk: actions.onCompareDisk)
+            compareWithDisk: actions.onCompareDisk, reloadFromDisk: actions.onReload)
     }
 
     private var statusBar: some View {

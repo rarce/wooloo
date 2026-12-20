@@ -18,6 +18,10 @@
 
 `diskNotice` returns nil for a changed, dirty tab while `kept != nil`. A status bar leading item shows, while `kept != nil` and the buffer has edits: "Unsaved · will overwrite the disk version from 12:03" and a Compare button (the banner's: a snapshot of the buffer against the disk). Its layout priority is higher than the notice's and the counts' and it has a short form ("Overwrites disk · 12:03"); it never hides. One accessibility element with the Compare action.
 
+### 3b. Compare is not a way out, so the message has Reload…
+
+The comparison view (`WorkspaceDiskComparisonView`) only reads: it has Refresh and Done, not "Discard Mine and Reload". Once Keep Mine hides the banner, its Reload and Discard buttons are gone, so the message carries a "Reload…" next to Compare. It asks the banner's question ("Discard your edits to <file>?", "The file is read again from disk, replacing your unsaved edits.") and then reads the file again (`revert`), which drops the kept version. It is a second accessibility action on the same element, "Discard Mine and Reload", which asks the same question.
+
 ### 4. ⌘S asks, through the flow that exists
 
 `save` with `.changed` already sets `asksToOverwrite` and `overwriteVersion = current`; the alert is the one that exists, and `overwrite` replaces only the version it was asked about (a later change shows "changed again" and asks about the newer one). Keep Mine changes nothing there: it only stops pretending the disk is current.
