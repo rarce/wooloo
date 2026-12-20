@@ -816,18 +816,24 @@ final class HerdrStoreCoreTests: XCTestCase {
         await waitUntil("output") { (store.surface?.cells.rows ?? []).contains { $0.prefix(8).map(\.symbol).joined() == "mark 120" } }
         let colors = FindColors(WoolooTheme.named(WoolooTheme.fallbackID))
         _ = await store.findInTerminal("mark", older: true)
-        let marked = { () -> [Int] in
+        let rowsMarked = { () -> [Int] in
             (self.store.surface?.cells.rows ?? []).indices.filter {
                 let background = self.store.surface?.cells.rows[$0][0].background
                 return background == colors.matchBackground || background == colors.selectedBackground
             }
         }
-        await waitUntil("the marks at 40, 80 and 120 are in view or not, drawn") { !marked().isEmpty }
-        let before = marked()
+        let rowsWithTheQuery = { () -> [Int] in
+            (self.store.surface?.cells.rows ?? []).indices.filter {
+                self.store.surface?.cells.rows[$0].prefix(4).map(\.symbol).joined() == "mark"
+            }
+        }
+        await waitUntil("the rows with the query are the rows drawn") { !rowsMarked().isEmpty && rowsMarked() == rowsWithTheQuery() }
+        let before = rowsWithTheQuery()
         let stream = try XCTUnwrap(store.surfaceStream)
-        for _ in 0..<5 { _ = stream.sendInput(.mouse(.init(kind: .scrollUp, column: 0, row: 0, modifiers: 0, lines: 10)), to: "t1") }
-        await waitUntil("the highlights follow the scroll") { marked() != before }
-        XCTAssertNotEqual(marked(), before)
+        for _ in 0..<3 { _ = stream.sendInput(.mouse(.init(kind: .scrollUp, column: 0, row: 0, modifiers: 0, lines: 10)), to: "t1") }
+        await waitUntil("the highlights follow the scroll") { rowsWithTheQuery() != before && rowsMarked() == rowsWithTheQuery() }
+        XCTAssertEqual(rowsMarked(), rowsWithTheQuery())
+        XCTAssertFalse(rowsMarked().isEmpty)
     }
 
     /// All matches in view are drawn in the match colour and the selected one in its own; ending the
@@ -975,27 +981,65 @@ final class HerdrStoreCoreTests: XCTestCase {
         }
     }
 
-    /// Leaving the tab ends the search with its attachment and nothing restarts it: only a replacement of
-    /// the same terminal does, and the bar's own pane change searches the new pane.
-    func testLeavingTheTabEndsTheSearchAndStartsNoRestart() async throws {
+    /// Hiding the pane (another tab, a zoom, the panel toggled) keeps the window's search, which reads as in
+    /// progress, and starts again at the next attach; a pane that leaves the tree ends it.
+    func testHidingThePaneKeepsTheSearchAndTheNextAttachStartsItAgain() async throws {
+        core.initialPaint = Data("\u{18}\u{1b}[!p\u{1b}[?2004l needle one\u{1b}[?9001l".utf8)
+        store.updateTerminalHost(theme: WoolooTheme.named(WoolooTheme.fallbackID)!, focused: true)
+        store.connect(toCore: "wooloo-ui-test")
+        store.setPresentationActive(true)
+        await waitUntil("connected") { store.isConnected }
+        store.select(workspaceID: CoreStructure.unfiledID, tabID: "tab-t1", paneID: "t1")
+        await waitUntil("painted") { store.surface.map { $0.cells.row(0).map(\.symbol).joined().contains("needle") } == true }
+        _ = await store.findInTerminal("needle", older: true)
+        let presentation = try XCTUnwrap(store.surfaceStream as? CoreTerminalPresentation)
+        let finished = TerminalFindStatus(total: 1, index: 1, complete: true)
+        // The panel toggled.
+        let window = ObjectIdentifier(self)
+        store.setTerminalPanelVisible(false, in: window)
+        await waitUntil("hidden, nothing attached") { presentation.withEmulator("t1") { _ in 0 } == nil }
+        XCTAssertEqual(presentation.findStatus(in: "t1"), TerminalFindStatus(total: 0, index: nil, complete: false), "in progress, not No results")
+        store.setTerminalPanelVisible(true, in: window)
+        await waitUntil("searched again after the panel returned") { presentation.findStatus(in: "t1") == finished }
+        // Another tab, and back.
+        store.createTab()
+        await waitUntil("another tab shown") { store.surface?.paneIDs.contains("t1") == false }
+        store.select(tabID: "tab-t1")
+        await waitUntil("searched again after the tab returned") { presentation.findStatus(in: "t1") == finished }
+        store.endTerminalFind()
+        XCTAssertNil(presentation.findStatus(in: "t1"))
+    }
+
+    func testAZoomThatHidesThePaneKeepsItsSearchUntilTheBarMovesOn() async throws {
+        core.initialPaint = Data("\u{18}\u{1b}[!p\u{1b}[?2004l needle one\u{1b}[?9001l".utf8)
         store.updateTerminalHost(theme: WoolooTheme.named(WoolooTheme.fallbackID)!, focused: true)
         store.connect(toCore: "wooloo-ui-test")
         store.setPresentationActive(true)
         await waitUntil("connected") { store.isConnected }
         store.select(workspaceID: CoreStructure.unfiledID, tabID: "tab-t1", paneID: "t1")
         await waitUntil("first pane") { store.surface?.paneIDs == ["t1"] }
-        _ = await store.findInTerminal("prompt", older: true)
+        store.splitPane("right")
+        await waitUntil("second pane focused") { store.surface?.paneIDs == ["t1", "t2"] && store.selectedPaneID == "t2" }
+        store.select(paneID: "t1")
+        await waitUntil("first pane selected") { store.selectedPaneID == "t1" }
+        let found = await store.findInTerminal("needle", older: true)
+        XCTAssertNotNil(found)
         let presentation = try XCTUnwrap(store.surfaceStream as? CoreTerminalPresentation)
-        final class Count: @unchecked Sendable { var restarts = 0 }
-        let count = Count()
-        presentation.onFindRestart = { _, _ in count.restarts += 1 }
-        store.createTab()
-        await waitUntil("another tab shown") { store.surface?.paneIDs.contains("t1") == false }
-        store.select(tabID: "tab-t1")
-        await waitUntil("back on the first tab") { store.surface?.paneIDs == ["t1"] }
+        let finished = TerminalFindStatus(total: 1, index: 1, complete: true)
+        // The zoom of the other pane hides this one, whose search is kept, and reads as in progress.
+        store.select(paneID: "t2")
+        store.zoomPane()
+        await waitUntil("t1 hidden") { presentation.withEmulator("t1") { _ in 0 } == nil }
+        XCTAssertEqual(presentation.findStatus(in: "t1"), TerminalFindStatus(total: 0, index: nil, complete: false))
+        // The bar moves to the selected pane, as its onChange(paneID) does: that is a new search there.
+        _ = await store.findInTerminal("needle", older: true)
+        XCTAssertNil(presentation.findStatus(in: "t1"), "The window's search is on t2 now")
+        XCTAssertTrue(presentation.isSearching(in: "t2"))
+        store.zoomPane()
+        await waitUntil("t1 shown again") { presentation.withEmulator("t1") { _ in 0 } != nil }
         try await Task.sleep(for: .milliseconds(300))
-        XCTAssertEqual(count.restarts, 0)
-        XCTAssertNil(presentation.findStatus(in: "t1"))
+        XCTAssertNil(presentation.findStatus(in: "t1"), "and t1 starts nothing")
+        _ = finished
     }
 
     func testAnInactiveWindowWatchesUntilItIsActive() async throws {

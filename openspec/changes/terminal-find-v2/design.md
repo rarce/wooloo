@@ -16,7 +16,15 @@ Spans are built once per frame per attachment, sorted per row, and applied to th
 ### D4. Pacing
 A feed under the lock costs 18–20 ms with 10 MB and a hot one-letter query. After a feed slower than 3 ms, frames feed at most every ~100 ms and reuse the list in between (`followMatch` already does this, with a staleness bound); `find()` sleeps at least 3× a step between steps.
 
+### D5. The colours read in every theme
+`FindColors` picks each text colour from the actual background (the theme's foreground or background, black or white, whichever reads best: 4.5:1 is always reachable with black or white), raises the yellow share of the match background until it stands out from the plain background (1.5:1), picks the selected background as the theme colour furthest from the match background, and gives the selected match bold and underline so colour is not the only cue. A test loops over every bundled theme.
+
+### D6. The window's search stays on a pane that is hidden
+A retire without hand-off (another tab, a zoom, the panel toggled) keeps `activeFind` and arms the restart for the pane's next attach; the status of a hidden pane with the window's search reads as in progress. The search ends with the bar, with a find in another pane, or when the terminal leaves the tree.
+
 ## Risks
+
+- Between feeds the highlights can lag: while a slow feed is put off (up to max(1 s, 10× a feed) with output flowing) the match list is the one of the last feed, so text that output scrolled meanwhile is highlighted where it was. The selected match always behaved so. A scroll feeds at once. libghostty says grid references are valid until the terminal changes; `testReadingTheViewportMatchesWhileOutputFlowsAndFeedsArePutOff` reads the list every frame for 3 s with a 20 KB scrollback, a hot query and put-off feeds, and every match stays inside the viewport without a crash.
 
 - The poll takes the presentation lock for a read: it can wait for a feed. It runs off the main thread.
 - A restart after a re-attach selects the newest match again and scrolls to it.

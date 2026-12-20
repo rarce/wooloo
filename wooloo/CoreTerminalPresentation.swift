@@ -145,11 +145,9 @@ final class CoreTerminalPresentation: TerminalPresentation, @unchecked Sendable 
         pendingDrainClosed.append((retired, now + 0.5))
         // The search lives in the emulator: the replacement starts it again after its paint.
         if retired.emulator.isSearching { retired.emulator.endSearch() }
-        if activeFind?.paneID == retired.terminal {
-            // A replacement of the same terminal carries the search on; leaving it (another tab, a closed
-            // pane) ends the window's search there.
-            if handingOff { findRestartPane = retired.terminal } else { activeFind = nil; findRestartPane = nil }
-        }
+        // The window's search stays on the pane (a zoom that hides it, the panel toggled, another tab) and starts
+        // again at its next attach; it ends with the bar, a find in another pane, or the terminal leaving the tree.
+        if activeFind?.paneID == retired.terminal { findRestartPane = retired.terminal }
         // While the window is away, a watcher keeps the terminal's images (the one that already
         // does goes on). Its old stream stays open until the watcher is attached.
         if !handingOff, watchesImages, connection != nil, retired.pendingWatcher == nil, watchers[retired.terminal] == nil,
@@ -1160,7 +1158,10 @@ final class CoreTerminalPresentation: TerminalPresentation, @unchecked Sendable 
 
     func findStatus(in paneID: String) -> TerminalFindStatus? {
         lock.withLock {
-            guard let attachment = attachments[paneID] else { return nil }
+            // A pane that is not shown now (hidden by a zoom, the panel or another tab) keeps the window's search.
+            guard let attachment = attachments[paneID] else {
+                return activeFind?.paneID == paneID ? TerminalFindStatus(total: 0, index: nil, complete: false) : nil
+            }
             if let status = attachment.emulator.searchStatus() {
                 return TerminalFindStatus(total: status.total, index: status.selected, complete: status.complete)
             }
@@ -1319,6 +1320,10 @@ final class CoreTerminalPresentation: TerminalPresentation, @unchecked Sendable 
         let found = arrangement.structure.tab(wanted).map { arrangement.structure.spaces[$0.space].tabs[$0.tab].root }
         let existing = Set(arrangement.terminals.map(\.address))
         pendingInputByPane = pendingInputByPane.filter { existing.contains($0.key) }
+        if let active = activeFind, !existing.contains(active.paneID) {
+            activeFind = nil
+            findRestartPane = nil
+        }
         imageStore { $0.drop(notIn: existing) }
         // Terminals no longer in the tree are not watched, and nothing of theirs is restored.
         for terminal in Set(watchers.keys).union(watchRequests.map(\.terminal)).union(attachments.keys) where !existing.contains(terminal) {
@@ -1996,7 +2001,8 @@ final class CoreTerminalPresentation: TerminalPresentation, @unchecked Sendable 
                     if from <= to, from < width {
                         for dx in from...min(to, width - 1) {
                             grid[rect.y + dy][rect.x + dx] = Self.found(row[dx], foreground: findColors.selectedForeground,
-                                                                        background: findColors.selectedBackground)
+                                                                        background: findColors.selectedBackground,
+                                                                        adding: findColors.selectedModifier)
                         }
                     }
                 }
@@ -2161,10 +2167,10 @@ final class CoreTerminalPresentation: TerminalPresentation, @unchecked Sendable 
 
     /// A cell of a search match: the match colours replace the cell's own (and its reverse video, which would
     /// swap them), and it keeps bold, italic and underline.
-    static func found(_ cell: HerdrCell, foreground: UInt32, background: UInt32) -> HerdrCell {
+    static func found(_ cell: HerdrCell, foreground: UInt32, background: UInt32, adding extra: UInt16 = 0) -> HerdrCell {
         let reverse: UInt16 = 64, faint: UInt16 = 2
         return HerdrCell(symbol: cell.symbol, foreground: foreground, background: background,
-                         modifier: cell.modifier & ~(reverse | faint), skip: cell.skip, hyperlink: cell.hyperlink)
+                         modifier: cell.modifier & ~(reverse | faint) | extra, skip: cell.skip, hyperlink: cell.hyperlink)
     }
 
     static func encode(_ rgb: TerminalRGB) -> UInt32 {
@@ -2278,13 +2284,18 @@ struct CoreImageStore {
     mutating func removeAll() { entries = [:] }
 }
 
-/// The cell colours (Herdr's encoding) of a search match and of the selected one: the theme's yellow
-/// softened into its background, and its peach with the background as text.
+/// The cell colours (Herdr's encoding) of a search match and of the selected one, from the theme. The text of each
+/// is whichever of the theme's foreground and background, black and white reads best on that background (4.5:1 or
+/// better, always reachable with black or white); the match background is the theme's yellow mixed into the
+/// background until it stands out from it, and the selected one is the theme colour furthest from the match
+/// background, with bold and underline besides so colour is not the only cue.
 struct FindColors: Equatable {
     var matchForeground: UInt32
     var matchBackground: UInt32
     var selectedForeground: UInt32
     var selectedBackground: UInt32
+    /// Added to the modifiers of the selected match's cells: bold and underline.
+    var selectedModifier: UInt16 = 1 | 8
 
     init(_ theme: WoolooTheme?) {
         let theme = theme ?? WoolooTheme.named(WoolooTheme.fallbackID)!
@@ -2296,10 +2307,36 @@ struct FindColors: Equatable {
             }
             return channel(16) << 16 | channel(8) << 8 | channel(0)
         }
-        matchForeground = rgb(theme.foreground)
-        matchBackground = rgb(mixed(theme.herdr.yellow, over: theme.background, 0.4))
-        selectedForeground = rgb(theme.background)
-        selectedBackground = rgb(theme.herdr.peach)
+        func text(on background: UInt32) -> UInt32 {
+            [theme.foreground, theme.background, 0x000000, 0xffffff].max {
+                Self.contrast($0, background) < Self.contrast($1, background)
+            }!
+        }
+        var share = 0.4
+        var match = mixed(theme.herdr.yellow, over: theme.background, share)
+        while Self.contrast(match, theme.background) < 1.5, share < 0.95 {
+            share += 0.1
+            match = mixed(theme.herdr.yellow, over: theme.background, share)
+        }
+        let selected = [theme.herdr.peach, theme.herdr.red, theme.herdr.blue, theme.herdr.mauve, theme.herdr.green,
+                        theme.herdr.teal].max { Self.contrast($0, match) < Self.contrast($1, match) }!
+        matchBackground = rgb(match)
+        matchForeground = rgb(text(on: match))
+        selectedBackground = rgb(selected)
+        selectedForeground = rgb(text(on: selected))
+    }
+
+    /// WCAG contrast ratio between two 0xRRGGBB colours.
+    static func contrast(_ a: UInt32, _ b: UInt32) -> Double {
+        func luminance(_ color: UInt32) -> Double {
+            func channel(_ shift: UInt32) -> Double {
+                let v = Double((color >> shift) & 255) / 255
+                return v <= 0.03928 ? v / 12.92 : pow((v + 0.055) / 1.055, 2.4)
+            }
+            return 0.2126 * channel(16) + 0.7152 * channel(8) + 0.0722 * channel(0)
+        }
+        let (high, low) = (max(luminance(a), luminance(b)), min(luminance(a), luminance(b)))
+        return (high + 0.05) / (low + 0.05)
     }
 }
 

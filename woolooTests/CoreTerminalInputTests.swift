@@ -728,6 +728,35 @@ final class CoreTerminalInputTests: XCTestCase {
         XCTAssertEqual(CoreTerminalPresentation.findPause(afterStepNanoseconds: 0), 0.001, "A floor for a step too fast to time")
     }
 
+    /// libghostty's grid references are valid until the terminal changes; the match list is read after
+    /// feeds that are put off while output keeps coming and a small scrollback keeps pruning pages. It must
+    /// not crash, and every match must lie inside the viewport.
+    func testReadingTheViewportMatchesWhileOutputFlowsAndFeedsArePutOff() throws {
+        let terminal = try VTTerminal(cols: 40, rows: 10, scrollbackBytes: 20_000)
+        final class Clock: @unchecked Sendable { var now: UInt64 = 1_000_000_000 }
+        let clock = Clock()
+        // Every reading of the clock moves 10 ms: each feed looks slow, so later ones are put off.
+        terminal.searchClock = { clock.now += 10_000_000; return clock.now }
+        XCTAssertTrue(terminal.beginFind("e"))
+        while !terminal.continueFind() {}
+        var frames = 0, scrolls = 0
+        let end = Date().addingTimeInterval(3)
+        while Date() < end {
+            terminal.write(Data("every line has several e letters here \(frames)\r\n".utf8))
+            _ = terminal.followMatch()
+            if frames % 7 == 0 { terminal.scroll(by: -3); scrolls += 1 }
+            if frames % 11 == 0 { terminal.scrollToBottom() }
+            for match in terminal.viewportMatches() {
+                XCTAssertTrue((0..<10).contains(match.start.row) && (0..<10).contains(match.end.row), "rows \(match)")
+                XCTAssertTrue((0..<40).contains(match.start.column) && (0..<40).contains(match.end.column), "columns \(match)")
+            }
+            frames += 1
+        }
+        XCTAssertGreaterThan(frames, 500)
+        XCTAssertGreaterThan(terminal.scrollPosition.total, 10)
+        terminal.endSearch()
+    }
+
     func testTheFindLabelFollowsTheSearchStatus() {
         typealias S = TerminalFindStatus
         XCTAssertEqual(S.label(nil, searched: false), "")
@@ -783,13 +812,19 @@ final class CoreTerminalInputTests: XCTestCase {
         XCTAssertEqual(found.modifier, 1, "Bold stays; reverse video and faint go, or they would swap the colours")
     }
 
-    func testFindColorsComeFromTheTheme() {
-        let dark = FindColors(WoolooTheme.named(WoolooTheme.fallbackID))
-        XCTAssertNotEqual(dark.matchBackground, dark.selectedBackground)
-        XCTAssertNotEqual(dark.matchBackground, dark.matchForeground)
-        XCTAssertEqual(dark.selectedBackground, 0x0200_0000 | 0xFAB387)
-        let light = WoolooTheme.all.first { !$0.isDark }.map { FindColors($0) }
-        XCTAssertNotEqual(light, dark)
+    /// Every bundled theme: the text of a match and of the selected match reads at 4.5:1, a match stands out
+    /// from the plain background, and the selected one from a plain match, besides its bold and underline.
+    func testFindColorsReadInEveryTheme() {
+        func hex(_ color: UInt32) -> UInt32 { color & 0xff_ffff }
+        for theme in WoolooTheme.all {
+            let colors = FindColors(theme)
+            let name = theme.id
+            XCTAssertGreaterThanOrEqual(FindColors.contrast(hex(colors.matchForeground), hex(colors.matchBackground)), 4.5, "match text, \(name)")
+            XCTAssertGreaterThanOrEqual(FindColors.contrast(hex(colors.selectedForeground), hex(colors.selectedBackground)), 4.5, "selected text, \(name)")
+            XCTAssertGreaterThanOrEqual(FindColors.contrast(hex(colors.matchBackground), theme.background), 1.5, "match against the plain background, \(name)")
+            XCTAssertGreaterThanOrEqual(FindColors.contrast(hex(colors.selectedBackground), hex(colors.matchBackground)), 1.5, "selected against a match, \(name)")
+            XCTAssertEqual(colors.selectedModifier & (1 | 8), 1 | 8, "a cue besides colour")
+        }
     }
 
     /// Every match in the viewport, in reading order and clipped: libghostty lists whole pages.
