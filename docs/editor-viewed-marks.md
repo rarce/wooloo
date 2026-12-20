@@ -11,6 +11,8 @@ Review's "viewed" mark answers "have I read this file as it is now?". The editor
 The rules are `EditorViewed.swift` (Foundation only) and `ReviewViewedMarks.swift`; the model is `EditorViewedModel`; the design is `openspec/changes/editor-viewed-marks`. Limits:
 - The editor only marks files with uncommitted changes. A file committed on the branch is marked from Review's Branch scope.
 - A stat-dirty tracked file with a clean filter or an eol conversion: the editor offers it and the listing drops it. Rare.
+- A symbolic link's key is the hash of what `readlink` prints, which includes a trailing newline, as Review's listing has done since #385. The editor matches it; the hash is not of the bare link text, and changing it would invalidate saved marks.
+- Reading a file's key runs `status` and `diff-index` as the listing does, so a clean filter configured for the path may run, as it does for Review. It writes no object and does not touch the index.
 - Another process writing the marks file (two wooloo builds sharing Application Support) is not re-read while a holder is alive.
 
 Not fixed here: `hashScript` takes root-relative paths (#458).
