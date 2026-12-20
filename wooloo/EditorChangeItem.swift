@@ -8,7 +8,7 @@ extension EditorStatusBar {
     /// and the document status, which has a lower layout priority, truncates before it does.
     var changesItem: some View {
         // The priority is on the outermost view, which is what the bar's `HStack` sees; inside a `Button` it would not be.
-        Group { changesContent }.layoutPriority(1)
+        Group { changesContent }.layoutPriority(EditorStatusPriority.counts)
     }
 
     @ViewBuilder
@@ -20,10 +20,8 @@ extension EditorStatusBar {
             let tracking = context.lineChanges.tracking
             if let text = EditorChangeWalk.status(line: line, stops: stops, lineCount: lineCount, tracking: tracking) {
                 let short = EditorChangeWalk.shortStatus(line: line, stops: stops, lineCount: lineCount, tracking: tracking) ?? text
-                let label = ViewThatFits(in: .horizontal) {
-                    Text(text).lineLimit(1).fixedSize()
-                    Text(short).lineLimit(1).fixedSize()
-                }
+                let label = EditorStatusLabel(long: { Text(text).lineLimit(1).fixedSize() },
+                                              short: { Text(short).lineLimit(1).fixedSize() })
                 if stops.isEmpty {
                     label.accessibilityLabel(text).accessibilityIdentifier("editor-change-position")
                 } else {

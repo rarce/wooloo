@@ -21,17 +21,26 @@ struct EditorChangedOnDiskItem: View {
     /// Read by the 5 s "Changing…" window; moved when it ends.
     @State private var now = Date()
     @Environment(\.woolooTheme) private var theme
+    @Environment(\.editorStatusShortForms) private var shortForms
 
     /// The clock time of this Mac, in the person's format.
-    static func time(_ date: Date) -> String { date.formatted(date: .omitted, time: .shortened) }
+    static func time(_ date: Date) -> String { clockFormat?(date) ?? date.formatted(date: .omitted, time: .shortened) }
+
+    /// Replaces that format, for the snapshots: their images must not depend on the zone or the 12/24-hour setting of
+    /// the Mac that records them. The Keep Mine text formats its clock time through `time` as well.
+    nonisolated(unsafe) static var clockFormat: ((Date) -> String)?
 
     var body: some View {
         HStack(spacing: 6) {
             Image(systemName: "arrow.triangle.2.circlepath").foregroundStyle(theme.warning)
             // The full text, and a short form when there is no room: the counts have taken theirs by then.
-            ViewThatFits(in: .horizontal) {
-                Text(EditorDiskChangeNotice.text(changedAt: unseen.changedAt, now: now, time: Self.time)).lineLimit(1)
+            if shortForms {
                 Text(EditorDiskChangeNotice.shortText(changedAt: unseen.changedAt, now: now, time: Self.time)).lineLimit(1)
+            } else {
+                ViewThatFits(in: .horizontal) {
+                    Text(EditorDiskChangeNotice.text(changedAt: unseen.changedAt, now: now, time: Self.time)).lineLimit(1)
+                    Text(EditorDiskChangeNotice.shortText(changedAt: unseen.changedAt, now: now, time: Self.time)).lineLimit(1)
+                }
             }
             Button("View Changes", action: viewChanges)
                 .fixedSize()
@@ -50,7 +59,7 @@ struct EditorChangedOnDiskItem: View {
             now = Date()
         }
         .help(EditorDiskChangeNotice.text(changedAt: unseen.changedAt, now: now, time: Self.time))
-        .layoutPriority(2)
+        .layoutPriority(EditorStatusPriority.changedOnDisk)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(EditorDiskChangeNotice.accessibilityLabel(changedAt: unseen.changedAt, changes: unseen.hunks.count,
                                                                        time: Self.time))

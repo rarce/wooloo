@@ -11,7 +11,7 @@ extension EditorStatusBar {
         let document = context.document.wrappedValue
         if EditorKeepMine.shows(kept: document.kept, isDirty: document.isDirty), let kept = document.kept {
             EditorKeptEditsItem(title: document.title, changedAt: kept.changedAt, compare: context.compareWithDisk,
-                                reload: context.reloadFromDisk)
+                                reload: context.reloadFromDisk, confirmsDiscard: context.asksToDiscardKeptEdits)
         }
     }
 }
@@ -21,16 +21,21 @@ struct EditorKeptEditsItem: View {
     let changedAt: Date
     let compare: () -> Void
     let reload: () -> Void
-    @State private var confirmsDiscard = false
+    @Binding var confirmsDiscard: Bool
     @Environment(\.woolooTheme) private var theme
+    @Environment(\.editorStatusShortForms) private var shortForms
 
     var body: some View {
         HStack(spacing: 6) {
             Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(theme.warning)
             // The full text, and a short form when there is no room: the counts have taken theirs by then.
-            ViewThatFits(in: .horizontal) {
-                Text(EditorKeepMine.text(changedAt: changedAt, time: EditorChangedOnDiskItem.time)).lineLimit(1)
+            if shortForms {
                 Text(EditorKeepMine.shortText(changedAt: changedAt, time: EditorChangedOnDiskItem.time)).lineLimit(1)
+            } else {
+                ViewThatFits(in: .horizontal) {
+                    Text(EditorKeepMine.text(changedAt: changedAt, time: EditorChangedOnDiskItem.time)).lineLimit(1)
+                    Text(EditorKeepMine.shortText(changedAt: changedAt, time: EditorChangedOnDiskItem.time)).lineLimit(1)
+                }
             }
             Button("Compare", action: compare)
                 .fixedSize()
@@ -50,7 +55,7 @@ struct EditorKeptEditsItem: View {
         }
         .help(EditorKeepMine.text(changedAt: changedAt, time: EditorChangedOnDiskItem.time))
         // Above the changed-on-disk notice (2), the counts and the viewed item (1).
-        .layoutPriority(3)
+        .layoutPriority(EditorStatusPriority.keptEdits)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(EditorKeepMine.accessibilityLabel(changedAt: changedAt, time: EditorChangedOnDiskItem.time))
         .accessibilityAction(named: "Compare", compare)

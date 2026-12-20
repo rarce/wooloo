@@ -16,18 +16,19 @@ extension EditorStatusBar {
 struct EditorViewedStatusItem: View {
     @ObservedObject var model: EditorViewedModel
     @Environment(\.woolooTheme) private var theme
+    @Environment(\.editorStatusShortForms) private var shortForms
 
     var body: some View {
         if let item = model.item {
             Button(action: model.toggle) {
                 ViewThatFits(in: .horizontal) {
-                    Label(item.title, systemImage: item.symbol).lineLimit(1)
+                    if !shortForms { Label(item.title, systemImage: item.symbol).lineLimit(1) }
                     Image(systemName: item.symbol)
                 }
                 .foregroundStyle(item.isViewed ? theme.accent : .secondary)
             }
             .disabled(!item.isEnabled)
-            .layoutPriority(1)
+            .layoutPriority(EditorStatusPriority.counts)
             .help(item.help)
             .accessibilityElement(children: .ignore)
             .accessibilityLabel("Viewed state")

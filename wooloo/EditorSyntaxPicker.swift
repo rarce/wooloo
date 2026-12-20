@@ -2,6 +2,7 @@ import SwiftUI
 
 struct EditorSyntaxPicker: View {
     @Environment(\.woolooTypography) private var typography
+    @Environment(\.editorStatusShortForms) private var shortForms
     let detected: EditorSyntax
     let path: String
     /// False while the document has a line too long to highlight; the syntax still applies to the outline.
@@ -25,7 +26,14 @@ struct EditorSyntaxPicker: View {
     /// The picked syntax, or the detected one marked as such.
     private var buttonTitle: String {
         if let selected { return selected.name }
-        return "\(detected.name) (detected)"
+        return shortForms ? detected.name : "\(detected.name) (detected)"
+    }
+
+    /// What VoiceOver reads: the title as the long form has it, so the short form, which drops "(detected)" for room,
+    /// still says that the syntax was detected.
+    private var accessibleTitle: String {
+        let title = selected?.name ?? "\(detected.name) (detected)"
+        return highlights ? title : "\(title), no highlighting"
     }
 
     var body: some View {
@@ -41,6 +49,7 @@ struct EditorSyntaxPicker: View {
         }
         .buttonStyle(.plain)
         .help(highlights ? "Select the file's syntax or configure file associations" : Self.longLineNote)
+        .accessibilityLabel(accessibleTitle)
         .accessibilityIdentifier("editor-syntax-picker")
         .popover(isPresented: $isPresented) {
             VStack(alignment: .leading, spacing: 10) {

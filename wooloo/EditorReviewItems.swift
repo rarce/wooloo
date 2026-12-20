@@ -26,7 +26,7 @@ extension EditorStatusBar {
     /// going away: the document status truncates before it does. The mode never changes but by that button.
     var markdownHintItem: some View {
         // The priority is on the outermost view, which is what the bar's `HStack` sees; inside a `Button` it would not be.
-        Group { markdownHintContent }.layoutPriority(1)
+        Group { markdownHintContent }.layoutPriority(EditorStatusPriority.counts)
     }
 
     @ViewBuilder
@@ -37,10 +37,8 @@ extension EditorStatusBar {
         if let text = EditorReviewEntry.previewHint(isMarkdown: isMarkdown, isPreview: isPreview, changes: count) {
             let short = EditorReviewEntry.previewHintShort(isMarkdown: isMarkdown, isPreview: isPreview, changes: count) ?? text
             Button { context.showMarkdownSplit() } label: {
-                ViewThatFits(in: .horizontal) {
-                    Text("\(text) · Split").lineLimit(1).fixedSize()
-                    Text(short).lineLimit(1).fixedSize()
-                }
+                EditorStatusLabel(long: { Text("\(text) · Split").lineLimit(1).fixedSize() },
+                                  short: { Text(short).lineLimit(1).fixedSize() })
             }
             .accessibilityLabel("\(text). Split")
             .accessibilityHint("Shows the source beside the preview")
