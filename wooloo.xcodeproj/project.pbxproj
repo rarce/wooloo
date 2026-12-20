@@ -604,7 +604,7 @@
 		C9000000000000000000D126 /* ReviewNoteTray.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReviewNoteTray.swift; sourceTree = "<group>"; };
 		C9000000000000000000D125 /* ReviewNoteDelivery.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReviewNoteDelivery.swift; sourceTree = "<group>"; };
 		C9000000000000000000D124 /* ReviewNoteAnchors.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReviewNoteAnchors.swift; sourceTree = "<group>"; };
-		C9000000000000000000E402 /* ReviewSession+WorkTreeNotes.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReviewSession+WorkTreeNotes.swift; sourceTree = "<group>"; };
+		C9000000000000000000E402 /* ReviewSession+WorkTreeNotes.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "ReviewSession+WorkTreeNotes.swift"; sourceTree = "<group>"; };
 		C9000000000000000000E401 /* ReviewNoteWorkTree.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReviewNoteWorkTree.swift; sourceTree = "<group>"; };
 		C9000000000000000000D123 /* ReviewNoteFormat.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReviewNoteFormat.swift; sourceTree = "<group>"; };
 		C9000000000000000000D122 /* ReviewNoteModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReviewNoteModel.swift; sourceTree = "<group>"; };
