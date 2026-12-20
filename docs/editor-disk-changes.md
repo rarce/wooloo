@@ -12,17 +12,17 @@ When an agent (or anything else) rewrites a file that is open in an editor tab w
 
 It starts when a read replaces the text of a tab (not the first read of a tab), also after **Discard Mine and Reload** and **Try Again**. Reloads in a row keep the first baseline. It is kept in memory only, and not for a file over 1 MB or a notebook.
 
-It goes when you close the notice, close View Changes (unless a newer reload came meanwhile), mark the file viewed in Review, save, the file returns to the text you saw, or the tab closes. Showing the tab, typing and undoing the reload with ⌘Z do not end it: the change on disk is still unseen.
+It goes when you close the notice, close View Changes (unless a newer reload came meanwhile), mark the file viewed (in Review, in the editor with ⌥⌘V or its status item, or in another tab of the same worktree), save, the file returns to the text you saw, or the tab closes. Showing the tab, typing and undoing the reload with ⌘Z do not end it: the change on disk is still unseen.
 
-The rules are `EditorDiskChange.swift` (Foundation only), the store's part is `EditorUnseenChanges.swift`, and the design is `openspec/changes/editor-changed-on-disk`.
+The rules are `EditorDiskChange.swift` (Foundation only), the store's part is `EditorUnseenChanges.swift`, and the design is `openspec/changes/archive/2026-12-20-editor-changed-on-disk/design.md`.
 
 ## A tab with edits: Keep Mine
 
 A tab with unsaved edits is not reloaded when its file changes: the banner says so, with Compare, Discard Mine and Reload, and Keep Mine. **Keep Mine** hides the banner but does not make the tab believe the disk is what it read: the tab stays marked as changed, remembers the disk version it kept over (`keptOverVersion`), when (`keptAt`) and when that version was detected (`changedAt`), and the status bar says "Unsaved · will overwrite the disk version from 12:03", with Compare. It is the first of the leading warnings and is never hidden.
 
-- The message has **Compare** and **Reload…** (the banner's buttons are hidden; the comparison only reads and has no way back). Reload… asks "Discard your edits…?" and then reads the file again; VoiceOver has both as actions of the one element.
+- The message has **Compare** and **Reload…** (the banner's buttons are hidden; the comparison only reads and has no way back). Reload… asks "Discard your edits to <file>?" and, on **Discard Mine and Reload**, reads the file again; VoiceOver has both as actions of the one element.
 - ⌘S goes through the overwrite question that exists, and Overwrite writes only the version it asked about. A save that finds another version asks again.
 - If the file changes again, the banner returns and the message goes: the kept version is not the disk's any more (`WorkspaceDocument.diskState`'s `didSet` forgets it, as a reload or a save does).
 - Undoing every edit reloads the file, as for any clean tab.
 
-The rules are `EditorKeepMine.swift`; the design is `openspec/changes/editor-keep-mine`.
+The rules are `EditorKeepMine.swift`; the design is `openspec/changes/archive/2026-12-20-editor-keep-mine/design.md`.

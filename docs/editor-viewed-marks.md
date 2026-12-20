@@ -8,7 +8,7 @@ Review's "viewed" mark answers "have I read this file as it is now?". The editor
 - **⌥⌘V** is Review's "Mark Viewed and Go to Next File"; in the editor it only marks, and only the editor that has the keyboard serves it.
 - **Marking** drops the baseline of what changed on disk (`docs/editor-disk-changes.md`); unmarking does not bring it back.
 
-The rules are `EditorViewed.swift` (Foundation only) and `ReviewViewedMarks.swift`; the model is `EditorViewedModel`; the design is `openspec/changes/editor-viewed-marks`. Limits:
+The rules are `EditorViewed.swift` (Foundation only) and `ReviewViewedMarks.swift`; the model is `EditorViewedModel`; the design is `openspec/changes/archive/2026-12-20-editor-viewed-marks/design.md`. Limits:
 - The editor only marks files with uncommitted changes. A file committed on the branch is marked from Review's Branch scope.
 - A stat-dirty tracked file with a clean filter or an eol conversion: the editor offers it and the listing drops it. Rare.
 - A symbolic link's key is the hash of what `readlink` prints, which includes a trailing newline, as Review's listing has done since #385. The editor matches it; the hash is not of the bare link text, and changing it would invalidate saved marks.

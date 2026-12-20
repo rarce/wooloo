@@ -14,7 +14,7 @@ A note keeps, for each end, the side, the line number, the line's text and up to
 
 ## Notes on a file
 
-A note can also be on lines of a **file in the work tree** rather than on a diff (editor epic #441, issue #447; nothing in the app writes one until #448, the editor's interface for it). It has no scope: the tray says **In the file** whichever scope is shown, never "Written in". Its place is the file's own line number, written "src/a.swift, line 42" in a message. It keeps the two lines before each end, taken from the file, and is found again in the file as it is on disk, in the same two steps as above. It is "Not in the file" only when its text is gone or the file is, never because the lines are not in a diff, and a start-of-file line is not found by its text alone. A file that is not text, is over 1,000,000 bytes or cannot be read claims nothing.
+A note can also be on lines of a **file in the work tree** rather than on a diff (editor epic #441, issue #447; the editor writes them from #448, see "Notes from the editor" below). It has no scope: the tray says **In the file** whichever scope is shown, never "Written in". Its place is the file's own line number, written "src/a.swift, line 42" in a message. It keeps the two lines before each end, taken from the file, and is found again in the file as it is on disk, in the same two steps as above. It is "Not in the file" only when its text is gone or the file is, never because the lines are not in a diff, and a start-of-file line is not found by its text alone. A file that is not text, is over 1,000,000 bytes or cannot be read claims nothing.
 
 Review marks such a note in the margin only in Unstaged, All and Branch, whose new side is the work tree, on the hunk line that has the number where its last line is now (none if no hunk shows it); Staged's new side is the index, so it has no mark. The tray lists it in every scope.
 
@@ -33,13 +33,14 @@ With a saved file open in the editor, **Add Note…** (⌥⌘N, the Review menu,
 - **Unsaved edits**: the command is off, and the right-click item says "Save first: the agent reads the file on disk". A file that changed on disk since the editor read it makes no note and says "Reload first: the file changed on disk".
 - **A file outside a Git repository** has no inbox: the command is **Copy as Note…**, the same composer with a Copy button, and the clipboard gets the text a send would paste. Nothing is stored.
 - The status bar says **"3 notes"** while the file's worktree has notes (all of its notes, not only this file's); pressing it opens, or shows, the Review tab of that worktree with the tray visible.
-- A right click outside the selection puts the caret where it landed first, and a control-click opens the menu; the editor's Copy and Paste items work (they used to undo the last edit).
+- A right click outside the selection puts the caret where it landed first, and a control-click opens the menu; the editor's Copy and Paste items work.
+- The command is titled **Add Note…** in the Review menu, the command palette and the right-click menu, and only the right-click menu says **Copy as Note…** outside a Git repository. ⌥⌘N is the editor's only while its text has the keyboard; it is the explorer's New Folder when the explorer has it (see `review-shortcuts.md`).
 
 ## Notes in the editor's margin
 
 An editor tab marks the lines its worktree's notes are on: a small note icon in the gutter, left of the line numbers, one per line (a digit when several notes end there). A note counts when it is in the file as saved: a note on the file that resolves (see "Notes on a file"), or a note of a diff whose scope's new side is the work tree (Unstaged, All, Branch) and whose last line is a new-side line found in the file. A note of the Staged scope, on a removed line, outdated or unread is not marked.
 
-With unsaved edits the saved line is moved onto the buffer with the line diff the change bars use: lines the diff kept keep their mark, a line the edits removed or replaced has none and the notes item in the status bar adds an icon, "Save to see the notes on their lines". The marks follow the text about a quarter of a second after typing stops, and never run while the file has no notes.
+With unsaved edits the saved line is moved onto the buffer with the line diff the change bars use: lines the diff kept keep their mark, a line the edits removed or replaced has none and the notes item in the status bar adds an icon, "Save to see the notes on their lines". The marks follow the text 0.2 s after typing stops (the pause of the change bars' diff), and never run while the file has no notes.
 
 Pressing a mark opens a popover with the text of its notes (the first three) and "Open in Tray". In the tray a note on a file has a "Go to Line" button that opens the editor at its line; when that file is open with unsaved edits the editor shows the line where the mark is.
 
