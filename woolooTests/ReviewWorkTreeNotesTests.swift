@@ -525,8 +525,12 @@ final class ReviewWorkTreeNoteSessionTests: XCTestCase {
         XCTAssertFalse(marked(), "the staged side is the index")
         session.select(.all)
         await waitUntil("all shown") { session.scope == .all && !session.isLoading }
-        session.visibleFilesChanged(Set(session.diff.files.map(\.key)))
-        await waitUntil("marked in All") { marked() }
+        // The listing of All arrives after the scope changes, and a patch is read only for files that are visible:
+        // tell the session which ones are, again on every wait, until the patch of this scope has been read.
+        await waitUntil("marked in All") {
+            session.visibleFilesChanged(Set(session.diff.files.map(\.key)))
+            return marked()
+        }
         XCTAssertEqual(session.display(of: note).state, "In the file")
         session.close()
     }
