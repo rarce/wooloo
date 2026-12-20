@@ -76,11 +76,14 @@ final class TerminalShortcutRoutingTests: XCTestCase {
         XCTAssertEqual(fired, [])
     }
 
-    func testTheEditorsControlChordsAreComputedFromItsCommands() {
-        let owned = HerdrKeyChord.editorOwned
-        XCTAssertEqual(owned, [HerdrKeyChord(key: "-", modifiers: 1).canonical,
-                               HerdrKeyChord(key: "-", modifiers: 5).canonical])
-        XCTAssertEqual(owned.count, 2)
+    /// Which chords are the editor's comes from its commands, not from a list: ⌃− and ⌃⇧− today.
+    func testTheEditorsControlChordsComeFromItsCommands() {
+        let window = NSWindow(contentRect: .zero, styleMask: [.titled], backing: .buffered, defer: true)
+        XCTAssertTrue(HerdrShortcutMap.isEditorOwned(key("-", .control, window: window)))
+        XCTAssertTrue(HerdrShortcutMap.isEditorOwned(key("_", [.control, .shift], window: window)))
+        XCTAssertFalse(HerdrShortcutMap.isEditorOwned(key("\t", .control, window: window, keyCode: 48)))
+        XCTAssertFalse(HerdrShortcutMap.isEditorOwned(key("a", .control, window: window)))
+        XCTAssertFalse(HerdrShortcutMap.isEditorOwned(key("-", .command, window: window)), "⌘− is not a ⌃ chord")
     }
 
     func testAControlKeyOfATerminalWithoutTheKeyboardIsNotTaken() {

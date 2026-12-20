@@ -2683,7 +2683,7 @@ final class HerdrTerminalTextView: NSTextView {
         // itself, as `keyDown` does (C-_ is readline's undo). Every other ⌃ chord stays AppKit's: ⌃Tab switches window tabs.
         let modifiers = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
         if modifiers.contains(.control), !modifiers.contains(.command), window?.firstResponder === self,
-           HerdrKeyChord.isEditorOwned(event) {
+           HerdrShortcutMap.isEditorOwned(event) {
             keyDown(with: event)
             return true
         }

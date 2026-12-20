@@ -348,6 +348,10 @@ struct HerdrMenuShortcuts {
 }
 
 struct HerdrShortcutMap {
+    /// Whether `event` is a ⌃ chord that only the editor's own commands take (Go Back and Go Forward in Editor, #453): a focused
+    /// terminal takes it itself. `HerdrKeyChord` is private to this file, so the terminal and the tests ask here.
+    static func isEditorOwned(_ event: NSEvent) -> Bool { HerdrKeyChord.isEditorOwned(event) }
+
     enum Match {
         case pass
         case prefix
