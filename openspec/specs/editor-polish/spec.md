@@ -48,7 +48,7 @@ The editor SHALL outline the bracket at the cursor and its pair (`bracketPairHig
 - **THEN** the outline is that theme's accent at 55 % opacity, so it follows the theme.
 
 ### Requirement: Indentation is detected for each file and used only for new text
-The editor SHALL detect the indentation of a file when it is loaded or reloaded from disk (tabs, or the width of spaces) from its first 200 lines or 64 Ki UTF-16 units, whichever comes first (a file of one huge line is not scanned), and use it for the indentation it inserts (Tab, Return's auto-indent, Indent and Outdent) in that file. When the file has no indented line the setting of the status bar applies. It SHALL NOT convert the file's existing text, change the setting, or detect again while the person types. Choosing an indentation in the menu SHALL be a choice for that document only: it wins over the detection and the setting, changes no setting, and a document with a choice is not detected again when it reloads. "Use as Default for Other Files" in the same menu sets the setting, which the documents with neither a detection nor a choice follow, and is how the setting is changed.
+The editor SHALL detect the indentation of a file when it is loaded or reloaded from disk (tabs, or the width of spaces) from its first 200 lines or 64 Ki UTF-16 units, whichever comes first (a file of one huge line is not scanned), and use it for the indentation it inserts (Tab, Return's auto-indent, Indent and Outdent) in that file. When the file has fewer than two indented lines, or tabs do not win and none of its space-indented lines gives a step of 2 to 8, the setting of the status bar applies. It SHALL NOT convert the file's existing text, change the setting, or detect again while the person types. Choosing an indentation in the menu SHALL be a choice for that document only: it wins over the detection and the setting, changes no setting, and a document with a choice is not detected again when it reloads. "Use as Default for Other Files" in the same menu sets the setting, which the documents with neither a detection nor a choice follow, and is how the setting is changed.
 #### Scenario: A file indented with two spaces
 - **WHEN** a file whose indented lines use two spaces is opened while the setting is four spaces
 - **THEN** Tab inserts two, the status bar says "Spaces: 2", and the file is not modified.
@@ -62,7 +62,7 @@ The editor SHALL detect the indentation of a file when it is loaded or reloaded 
 - **WHEN** lines are measured
 - **THEN** each indented line's step is its distance from the previous non-blank line (a line with no indentation counts as 0), lines that begin with `*` after their indentation are ignored, only steps of 2 to 8 count, the most frequent step wins (the smaller on a tie), and tabs or spaces is the majority of the indented lines.
 #### Scenario: Nothing to detect
-- **WHEN** a file has no indented line
+- **WHEN** a file has fewer than two indented lines (or tabs do not win and no step of 2 to 8 was counted)
 - **THEN** the person's setting applies.
 
 ### Requirement: Return in a CRLF file keeps the line endings

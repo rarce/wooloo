@@ -50,7 +50,7 @@ final class EditorViewedModel: ObservableObject {
     private var epoch = 0
     private var computing: Task<Void, Never>?
 
-    init(_ dependencies: Dependencies = Dependencies()) { self.dependencies = dependencies }
+    init(_ dependencies: Dependencies? = nil) { self.dependencies = dependencies ?? Dependencies() }
 
     /// What the item shows now; nil when there is none.
     var item: EditorViewedItem? {
