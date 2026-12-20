@@ -13,7 +13,8 @@
 - [ ] 3.1 `EditorNoteModel`: `marks` and `hiddenForEdits`, applied at once for the inbox, the saved text, the path and the worktree, with a 250 ms debounce for the buffer, off the main thread, newest result wins, published only when changed.
 - [ ] 3.2 `EditorNoteMarkView`, `EditorNoteMarksCoordinator`: the views in the gutter's 20 pt, laid out on scroll, resize and text changes; `isMark(at:in:)`; the popover with "Open in Tray".
 - [ ] 3.3 `WorkspaceDocumentView`: the coordinator joins the editor's, the model is told the buffer, saved text and path.
-- [ ] 3.4 `EditorChromeContext.notesHint` and the leading item.
+- [ ] 3.4 `EditorChromeContext.notesHint` and the icon of the notes item (no new item). Whichever of #445 and #449 is archived second merges its delta into the editor-chrome block already in `openspec/specs`, keeping the other's items.
+- [ ] 3.7 `EditorLineChangeCoordinator.onText`: the text it diffs, which the model uses instead of a second copy of the buffer; no projection while the inbox has no notes for the path.
 - [ ] 3.5 The tray's Go to Line button, `ReviewSession.goToLine(_:)`.
 - [ ] 3.6 `docs/review-notes.md`; archive the change, merging its deltas.
 
@@ -24,7 +25,8 @@
 - [ ] 4.3 The model: `hiddenForEdits` while a note is hidden by an edit and not otherwise; nothing is published for an edit that changes nothing; a slow older result does not overwrite a newer one.
 - [ ] 4.4 Go to line: the display's `fileLine` of a note that moved, none for an outdated, unread or diff note; `goToLine` calls `openFileAtLine` with the path and the line.
 - [ ] 4.5 The gutter's recogniser: with a mark under the point it does not begin, beside it does; a click on a mark presses it and shows the popover's notes.
-- [ ] 4.6 The mark fits the gutter's inset (x + width within 20 pt).
+- [ ] 4.6 The mark fits the gutter's inset: x = 7, width 12, ends before 20.
+- [ ] 4.7 Go to Line on an open tab with unsaved edits lands on the projected line.
 
 ## 5. Checks on a Mac (collected in #455)
 

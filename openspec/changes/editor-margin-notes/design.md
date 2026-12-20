@@ -32,20 +32,20 @@ The lines the compute reads are those of the **saved** text (`ReviewNoteWorkTree
 
 With a clean buffer the saved line is the buffer's line. With unsaved edits, `EditorNoteProjection.project(saved:buffer:)` maps each saved line to a buffer line with `EditorLineChanges.lineEdits` on the two texts split at `"\n"` (the split the change bars use): lines in the common prefix keep their index, lines in the common suffix keep their distance from the end, and a line the middle diff kept maps to its place in the buffer. A line that was removed or replaced has no place (`nil`), and when the middle exceeded the diff budget (`isExact == false`) nothing in it is matched, so every note in it has none. A note with no place is not marked, and `hiddenForEdits` is true: the status bar says "Save to see the notes on their lines" for as long as it is. A projection never guesses: a mark is on a line whose text is the saved line's text, or it is not shown.
 
-The projection runs only when the buffer differs from the saved text, and off the main thread with the compute.
+The projection runs only when the buffer differs from the saved text, and off the main thread with the compute. It is skipped altogether while the inbox has no note for this path, so a file with no notes costs nothing per keystroke.
 
 ### 3. When it is recomputed
 
 `EditorNoteModel` owns the marks: `marks` and `hiddenForEdits` are what it publishes, only when they differ from the last ones, so a keystroke that changes nothing publishes nothing (a redundant `@Published` write per keystroke is a measured cost in this app). Inputs, and when each is applied:
 
 - the inbox (`$list`), the saved text, the document's path and the resolved worktree: at once;
-- the buffer's text: after 250 ms without an edit (the debounce of the change bars is the same order), the earlier pending run cancelled.
+- the buffer's text: after 250 ms without an edit (the debounce of the change bars is the same order), the earlier pending run cancelled. The text is not copied a second time: `EditorLineChangeCoordinator` already reads the buffer when it diffs it for the change bars, and gains a callback (`onText`) that hands over the text it diffs; the model takes it from there.
 
 The work is `Task.detached(priority: .utility)` over value copies (notes, two strings); a result is applied only if its epoch is still the latest, so a slow run never overwrites a newer one. Nothing in it touches the main actor.
 
 ### 4. Drawing: our own views in the gutter's 20 pt, no edit of `GutterView`
 
-`EditorNoteMarkView` is an `NSView` of wooloo, a subview of `controller.gutterView`, 12 × 12 pt at x = 5 (the change bars use x 0–3; the line numbers start at 20), with a `note.text` symbol in the accent colour (and a small count when there are several notes). `EditorNoteMarksCoordinator`, a text-view coordinator like the editor's others, owns the views (one per mark, reused), and `layout()` sets each one's frame from `layoutManager.textLineForIndex(line).yPos` (the gutter and the text view share y), hidden when that line does not exist. `layout()` runs when the marks change, on a text change, and on the notifications that move or resize the text (`frameDidChange` of the text view, `boundsDidChange` and `frameDidChange` of the clip view), as the overview ruler does; it only moves at most 200 views, found by index, so it is cheap on a scroll. A wrapped line has its mark on its first row.
+`EditorNoteMarkView` is an `NSView` of wooloo, a subview of `controller.gutterView`, 12 × 12 pt at x = 7 (the change bars use x 0–3 and the deletion wedge reaches 6; the mark ends at 19 and the line numbers start at 20), with a `note.text` symbol in the accent colour (and a small count when there are several notes). `EditorNoteMarksCoordinator`, a text-view coordinator like the editor's others, owns the views (one per mark, reused), and `layout()` sets each one's frame from `layoutManager.textLineForIndex(line).yPos` (the gutter and the text view share y), hidden when that line does not exist. `layout()` runs when the marks change, on a text change, and when the text is laid out again or resized (`frameDidChange` of the text view and of the clip view). It does not run on the clip view's `boundsDidChange`: the gutter is a floating subview that scrolls with the text, so a mark keeps its place in it while scrolling, and moves only when line heights change (wrapping, a font, an estimate replaced by a measured height). It moves at most 200 views, found by index. A wrapped line has its mark on its first row.
 
 `GutterView.swift` is not touched: subviews are drawn above its own drawing, and its `isFlipped` is true, as the coordinates here assume.
 
@@ -57,15 +57,15 @@ The click shows an `NSPopover` of the notes on that line: the text of each (the 
 
 ### 6. Go to Line in the tray
 
-`ReviewNoteDisplay` gains `fileLine: Int?`, the first line a note on the file is at now (`.inFile(start:end:)`), nil for everything else. The tray's row shows a **Go to Line** button for such a note, beside Delete and instead of "Show in the diff", which a note of a diff keeps (`located`). It calls `session.openFileAtLine(note.path, fileLine)`, which the window turns into an editor tab at the line (`openReviewFile`), the same path "Open at Line" in the diff takes. A note that is outdated or not read has neither button.
+`ReviewNoteDisplay` gains `fileLine: Int?`, the 1-based number of the first line a note on the file is at now (`.inFile(start:end:)`), in the saved file; nil for everything else. The tray's row shows a **Go to Line** button for such a note, beside Delete and instead of "Show in the diff", which a note of a diff keeps (`located`). It calls `session.openFileAtLine(note.path, fileLine)`, which the window turns into an editor tab at the line (`openReviewFile`), the same path "Open at Line" in the diff takes. When that file is already open with unsaved edits, the window lands on the line where the mark is: the saved line projected onto the buffer with `EditorNoteProjection` (the line itself when it has no place, as nothing better is known). A note that is outdated or not read has neither button.
 
-### 7. The status message
+### 7. The status message is part of the notes item
 
-`EditorChromeContext` gains `notesHint: String?`, "Save to see the notes on their lines" while `hiddenForEdits`. It is a leading status item next to the count (#448), truncating like the status text and never hidden by the width; nothing when nil.
+There is no fifth leading item: the order stays status, progress, notes, changes (#445). The notes item of #448 shows "3 notes"; while some note is hidden for unsaved edits (`hiddenForEdits`) it adds an icon (`exclamationmark.circle`) with "Save to see the notes on their lines" as its help and its accessibility label. The icon is the item's short form, so the item does not grow and push the trailing items out; it truncates like the rest and is never hidden by the width. `EditorChromeContext` carries `notesHint: String?`, set while `hiddenForEdits`.
 
 ## Risks and limits
 
-- **The gutter keeps its geometry.** If the vendored gutter's inset changes, the marks overlap the numbers; a test pins `x + width <= 20` against the constant the gutter exposes the width of (`GutterView` keeps `edgeInsets` internal, so the mark's x and width are constants of ours, recorded in PATCHES.md's note on the gutter).
+- **The gutter keeps its geometry.** If the vendored gutter's inset changes, the marks overlap the numbers; a test pins `x + width < 20` for the mark's constants (`GutterView` keeps `edgeInsets` internal, so they are ours).
 - **Wrapped lines.** The mark is on the first row; a note on a long wrapped line is not on the row its text is in. Acceptable: the line is marked.
 - **A projection is line-based.** An edit inside a noted line hides its mark (the line was replaced) rather than moving it; saving shows it again.
 - **Large files.** `locate` is linear per note; with at most 200 notes and files up to 1 MB it runs off the main thread. A file over the limit has no saved text read for notes, and no marks.

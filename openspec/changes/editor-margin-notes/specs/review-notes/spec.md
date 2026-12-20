@@ -19,10 +19,10 @@ The editor SHALL mark, in the margin to the left of the line numbers, the lines 
 - **THEN** the mark is on the same text two lines lower.
 #### Scenario: Unsaved edits on the note
 - **WHEN** the noted line is edited and not saved
-- **THEN** it has no mark and the status bar says "Save to see the notes on their lines".
+- **THEN** it has no mark and the notes item of the status bar shows its icon, with "Save to see the notes on their lines".
 #### Scenario: Edits that cannot be followed
 - **WHEN** the unsaved edits are too many to be followed line by line
-- **THEN** the notes between the first and the last changed line are not marked, those above and below are, and the status bar says so.
+- **THEN** the notes between the first and the last changed line are not marked, those above and below are, and the notes item says so.
 #### Scenario: Kept current
 - **WHEN** a note is added, deleted or sent, the file is saved, or the person types
 - **THEN** the marks follow after a short pause when typing and at once otherwise, without work on the main thread.
@@ -32,6 +32,9 @@ The tray SHALL offer, for a note on a file that is found in it, a Go to Line but
 #### Scenario: A note that moved
 - **WHEN** a note made on line 42 is now at line 47 and Go to Line is pressed
 - **THEN** the editor opens the file at line 47.
+#### Scenario: An open tab with unsaved edits
+- **WHEN** Go to Line is pressed for a note on a file that is open with unsaved edits above the note
+- **THEN** the editor shows the line where the note's mark is, not the saved file's number.
 #### Scenario: The other notes
 - **WHEN** a note of a diff, an outdated note and a note on a file that is not read are listed
 - **THEN** the first has "Show in the diff" and the others have no line button.
