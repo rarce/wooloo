@@ -227,7 +227,13 @@ public final class VTTerminal {
     public private(set) var prunedRows: Int = 0
     private var historyAnchor: GhosttyTrackedGridRef?
 
-    public init(cols: Int, rows: Int) throws {
+    /// What an emulator that shows a terminal keeps of its history: the cap herdr-app uses. libghostty's
+    /// own default is 10,000 bytes, which is one page: about 1,000 lines at 80 columns and 250 at 200.
+    public static let defaultScrollbackBytes = 10 << 20
+
+    /// `scrollbackBytes` caps the history kept above the screen (libghostty keeps whole pages, so it
+    /// is a little over); 0 keeps one page at most, for emulators nobody scrolls.
+    public init(cols: Int, rows: Int, scrollbackBytes: Int = VTTerminal.defaultScrollbackBytes) throws {
         _ = VTSystem.installed
         self.cols = max(cols, 1)
         self.rows = max(rows, 1)
@@ -273,6 +279,10 @@ public final class VTTerminal {
         }
         _ = ghostty_terminal_set(terminal, GHOSTTY_TERMINAL_OPT_CLIPBOARD_WRITE,
                                  unsafeBitCast(clipboardWrite, to: UnsafeRawPointer.self))
+        var scrollbackLimit = scrollbackBytes
+        _ = withUnsafePointer(to: &scrollbackLimit) {
+            ghostty_terminal_set(terminal, GHOSTTY_TERMINAL_OPT_SCROLLBACK_MAX_BYTES, UnsafeRawPointer($0))
+        }
         var imageLimit = KittyImageBudget.storageLimit
         _ = withUnsafePointer(to: &imageLimit) {
             ghostty_terminal_set(terminal, GHOSTTY_TERMINAL_OPT_KITTY_IMAGE_STORAGE_LIMIT, UnsafeRawPointer($0))

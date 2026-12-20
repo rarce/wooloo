@@ -400,6 +400,47 @@ final class CoreTerminalInputTests: XCTestCase {
         XCTAssertFalse(wheel.scrolled, "A program that takes the mouse gets the wheel too")
     }
 
+    /// 2,500 lines of 200 columns of styled text: what the replay of 2,000 lines can carry.
+    private func styledLines(_ count: Int, columns: Int = 200) -> Data {
+        let lines = (1...count).map { index -> String in
+            let label = String(format: "row %05d ", index)
+            let body = String(repeating: "x", count: columns - label.count)
+            return "\u{1b}[\(31 + index % 6);1m\(label)\u{1b}[0;48;5;\(17 + index % 200)m\(body)\u{1b}[0m"
+        }
+        return Data(lines.joined(separator: "\r\n").utf8)
+    }
+
+    func testAnAttachmentEmulatorKeepsTheReplayedHistory() throws {
+        let vt = try VTTerminal(cols: 200, rows: 24)
+        vt.write(styledLines(2500))
+        // libghostty's own default (10,000 bytes) kept about 250 lines at this width.
+        XCTAssertEqual(vt.scrollPosition.total, 2500, "Every line stays: 2,500 × 200 columns is well under 10 MB")
+        XCTAssertGreaterThanOrEqual(vt.scrollPosition.total - 24, 2000)
+        let state = vt.scrollbackState
+        XCTAssertEqual(state.minRow, 0, "Nothing was pruned")
+        XCTAssertEqual(vt.text(fromRow: 0, column: 0, toRow: 0, column: 9, generation: state.generation), "row 00001")
+    }
+
+    func testTheCapIsTenMegabytesOfHistoryNotMoreRows() throws {
+        let vt = try VTTerminal(cols: 200, rows: 24)
+        var rest = styledLines(30000)
+        while !rest.isEmpty {
+            let chunk = rest.prefix(16 * 1024)
+            rest = rest.dropFirst(chunk.count)
+            vt.write(Data(chunk))
+        }
+        let total = vt.scrollPosition.total
+        XCTAssertLessThan(total, 30000, "The cap prunes the oldest lines")
+        XCTAssertGreaterThan(total, 5000, "10 MB holds thousands of 200-column lines")
+        XCTAssertGreaterThan(vt.scrollbackState.minRow, 0)
+    }
+
+    func testAnEmulatorWithoutHistoryKeepsAlmostNone() throws {
+        let vt = try VTTerminal(cols: 200, rows: 24, scrollbackBytes: 0)
+        vt.write(styledLines(2500))
+        XCTAssertLessThan(vt.scrollPosition.total, 400, "One page of history at most, not 2,500 lines")
+    }
+
     func testTheWheelMovesTheScrollbackAndTypingReturns() throws {
         let terminal = try terminal((1...100).map { "line \($0)" }.joined(separator: "\r\n"))
         XCTAssertTrue(terminal.isAtBottom)

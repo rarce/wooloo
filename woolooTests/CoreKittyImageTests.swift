@@ -1238,6 +1238,63 @@ final class CoreKittyImageTests: XCTestCase {
         await rig.stop()
     }
 
+    private static func residentBytes() -> Int {
+        var info = mach_task_basic_info()
+        var count = mach_msg_type_number_t(MemoryLayout<mach_task_basic_info>.size / MemoryLayout<natural_t>.size)
+        let result = withUnsafeMutablePointer(to: &info) {
+            $0.withMemoryRebound(to: integer_t.self, capacity: Int(count)) { task_info(mach_task_self_, task_flavor_t(MACH_TASK_BASIC_INFO), $0, &count) }
+        }
+        return result == KERN_SUCCESS ? Int(info.resident_size) : 0
+    }
+
+    /// Memory with real content: 4 panes whose history is full (about 25 MB of mixed styled text each),
+    /// each with a 10 MB image, the images also taken as the snapshot a retired attachment keeps.
+    /// `WOOLOO_MEMBENCH=<scrollback bytes>` (TEST_RUNNER_ prefix under xcodebuild) overrides the cap (10000 is libghostty's default, the cap before this change).
+    func testMemoryOfFourFullPanes() throws {
+        let bytes = ProcessInfo.processInfo.environment["WOOLOO_MEMBENCH"].flatMap { Int($0) } ?? VTTerminal.defaultScrollbackBytes
+        let before = Self.residentBytes()
+        var emulators: [VTTerminal] = []
+        var snapshots: [TerminalImageSet] = []
+        let rgb = Data((0..<(1826 * 1826 * 3)).map { UInt8(truncatingIfNeeded: $0 &* 7) })
+        let imageChunks = kittyChunks(rgb.base64EncodedString(), header: "a=t,f=24,s=1826,v=1826,i=1")
+        for pane in 0..<4 {
+            let vt = try VTTerminal(cols: 200, rows: 50, scrollbackBytes: bytes)
+            var written = 0
+            var index = 0
+            while written < 25 << 20 {
+                var block = ""
+                for _ in 0..<200 {
+                    index += 1
+                    let label = String(format: "p%d %07d ", pane, index)
+                    let words = (0..<14).map { w in "\u{1b}[\(31 + (index + w) % 7);\(w % 3 == 0 ? 1 : 0)m" + String(repeating: Character(UnicodeScalar(97 + UInt8((index + w) % 26))), count: 6) }
+                    block += label + words.joined(separator: " ") + "\u{1b}[0m\r\n"
+                }
+                let data = Data(block.utf8)
+                vt.write(data)
+                written += data.count
+            }
+            for chunk in imageChunks { vt.write(chunk) }
+            vt.write(Data("\u{1b}_Ga=p,U=1,i=1,c=20,r=10,q=2\u{1b}\\".utf8))
+            snapshots.append(vt.snapshotImages())
+            emulators.append(vt)
+        }
+        let after = Self.residentBytes()
+        let rows = emulators.map { $0.scrollPosition.total }
+        print("MEMBENCH scrollbackBytes=\(bytes) rss=\((after - before) >> 20) MB rows=\(rows) snapshotBytes=\(snapshots.map(\.byteCount))")
+        XCTAssertEqual(snapshots.count, 4)
+        if bytes == VTTerminal.defaultScrollbackBytes { XCTAssertTrue(rows.allSatisfy { $0 > 5000 }, "10 MB holds thousands of lines: \(rows)") }
+    }
+
+    /// A watcher's emulator holds no history: only the attachments' emulators show a terminal.
+    func testTheWatcherEmulatorKeepsNoScrollback() throws {
+        XCTAssertEqual(CoreImageWatcher.emulatorScrollbackBytes, 0)
+        XCTAssertGreaterThan(VTTerminal.defaultScrollbackBytes, 0)
+        let vt = try VTTerminal(cols: 200, rows: 24, scrollbackBytes: CoreImageWatcher.emulatorScrollbackBytes)
+        let line = String(repeating: "z", count: 200)
+        vt.write(Data((1...3000).map { _ in line }.joined(separator: "\r\n").utf8))
+        XCTAssertLessThan(vt.scrollPosition.total, 400)
+    }
+
     /// Typing in the visible pane while a hidden terminal's watcher takes in screenshots: the latency
     /// of the visible pane's surface after each key, for the runs that tell the transport, the scanner
     /// and the decoding apart (3 runs each).

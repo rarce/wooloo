@@ -199,7 +199,7 @@ final class CoreImageWatcher: @unchecked Sendable {
         self.core = core
         self.detachedAt = detachedAt
         self.clock = clock
-        let emulator = try VTTerminal(cols: cols, rows: rows)
+        let emulator = try VTTerminal(cols: cols, rows: rows, scrollbackBytes: Self.emulatorScrollbackBytes)
         try emulator.resize(cols: cols, rows: rows, cellWidth: cellWidth, cellHeight: cellHeight)
         // The primary screen first, then the alternate one: `?47` keeps the images of the screen
         // it leaves, and the paint's own screen switches are not applied (the scanner ignores them).
@@ -213,6 +213,10 @@ final class CoreImageWatcher: @unchecked Sendable {
         self.emulator = emulator
         self.seededBytes = seed.byteCount
     }
+
+    /// Nobody scrolls the headless emulator and it only ever gets graphics commands, so it keeps no
+    /// history beyond the page libghostty always holds (8 watchers at the attachments' 10 MB would be 80 MB).
+    static let emulatorScrollbackBytes = 0
 
     /// For measurements only: what `receive` does with the bytes, to tell the cost of the transport,
     /// the scanner and the decoding apart.
