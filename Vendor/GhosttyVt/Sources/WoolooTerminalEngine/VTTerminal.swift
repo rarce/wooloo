@@ -676,19 +676,20 @@ public final class VTTerminal {
     /// How long the last `continueFind` step took: a caller that holds a lock around it sleeps
     /// a multiple of this between steps to keep the lock's duty low.
     public private(set) var lastFindStepNanoseconds: UInt64 = 0
-    /// A feed slower than this makes `followMatch` feed at most every `followInterval`.
+    /// After a feed slower than this, `followMatch` waits for the terminal to be quiet.
     public static let slowFeedNanoseconds: UInt64 = 3_000_000
-    public static let followIntervalNanoseconds: UInt64 = 100_000_000
+    /// How long the terminal must be quiet before a put-off feed runs.
+    public static let quietNanoseconds: UInt64 = 250_000_000
+    private var lastChangeAt: UInt64?
     /// How many times the search was fed, for tests of the pacing.
     public private(set) var searchFeedCount = 0
     private var lastFeedNanoseconds: UInt64 = 0
-    private var lastFeedAt: UInt64?
 
     private func timedFeed(_ search: GhosttySearch) -> Bool {
         let started = searchClock()
         let result = ghostty_search_feed(search)
         searchFeedCount += 1
-        lastFeedAt = started
+        followPending = false
         lastFeedNanoseconds = searchClock() &- started
         return result == GHOSTTY_SUCCESS
     }
@@ -721,15 +722,33 @@ public final class VTTerminal {
 
     /// The selected match's place after the terminal changed: the search first catches up
     /// (one bounded step), which also drops a match that left the scrollback.
+    ///
+    /// With a long history a feed takes tens of milliseconds, under the lock a frame holds. After a
+    /// slow one, frames that keep changing do not feed: the match keeps its place and the feed
+    /// follows once the terminal has been quiet (`followIsDue`, then `followWhenQuiet`).
     public func followMatch() -> (start: (column: Int, row: Int), end: (column: Int, row: Int))? {
         guard let search else { return nil }
-        // With a long history a feed takes tens of milliseconds, under the lock a frame holds:
-        // after a slow one, the next waits for the interval (at least three times that feed, so the lock
-        // is held a quarter of the time at most) and the match keeps its place.
-        if lastFeedNanoseconds > Self.slowFeedNanoseconds, let last = lastFeedAt,
-           searchClock() &- last < max(Self.followIntervalNanoseconds, lastFeedNanoseconds &* 3) {
+        if lastFeedNanoseconds > Self.slowFeedNanoseconds {
+            lastChangeAt = searchClock()
+            followPending = true
             return selectedMatchInViewport()
         }
+        _ = timedFeed(search)
+        return selectedMatchInViewport()
+    }
+
+    /// Whether a feed was put off and the terminal has been quiet long enough for it.
+    public var followIsDue: Bool {
+        guard followPending, let last = lastChangeAt else { return false }
+        return searchClock() &- last >= Self.quietNanoseconds
+    }
+
+    /// Whether a feed is waiting for the terminal to be quiet (the caller should look again later).
+    public private(set) var followPending = false
+
+    /// The trailing feed: catches the search up after the terminal went quiet.
+    public func followWhenQuiet() -> (start: (column: Int, row: Int), end: (column: Int, row: Int))? {
+        guard let search else { followPending = false; return nil }
         _ = timedFeed(search)
         return selectedMatchInViewport()
     }
@@ -743,7 +762,7 @@ public final class VTTerminal {
         search = nil
         searchNeedle = nil
         lastFeedNanoseconds = 0
-        lastFeedAt = nil
+        followPending = false
     }
 
     // MARK: Images

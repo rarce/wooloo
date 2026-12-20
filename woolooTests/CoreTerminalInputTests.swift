@@ -436,34 +436,51 @@ final class CoreTerminalInputTests: XCTestCase {
     }
 
     /// With a long history one feed of the search takes tens of milliseconds, under the presentation's lock:
-    /// after a slow one the next waits for the interval and the match keeps its place.
-    func testASlowSearchFeedIsNotRepeatedInsideTheInterval() throws {
+    /// after a slow one, frames that keep changing do not feed, and a quiet 250 ms does, once.
+    func testASlowSearchFeedWaitsForTheTerminalToBeQuiet() throws {
         let vt = try VTTerminal(cols: 100, rows: 24)
         vt.write(Data((1...500).map { "needle \($0)" }.joined(separator: "\r\n").utf8))
         final class Clock: @unchecked Sendable { var now: UInt64 = 1_000_000_000; var tick: UInt64 = 10_000_000 }
         let clock = Clock()
         vt.searchClock = { clock.now += clock.tick; return clock.now }
+        // An explicit find feeds at once, and times its feed.
         XCTAssertNotNil(vt.find("needle 4"))
         let feeds = vt.searchFeedCount
         XCTAssertGreaterThan(vt.lastFindStepNanoseconds, VTTerminal.slowFeedNanoseconds, "A step is timed")
-        clock.now += VTTerminal.followIntervalNanoseconds
-        _ = vt.followMatch()
-        XCTAssertEqual(vt.searchFeedCount, feeds + 1, "The first follow feeds")
         let place = vt.selectedMatchInViewport()
+        // Frames that keep changing do not feed, however long they go on.
+        clock.tick = 20_000_000
+        for _ in 0..<40 { _ = vt.followMatch() }
+        XCTAssertEqual(vt.searchFeedCount, feeds, "No feed while the terminal keeps changing")
+        XCTAssertTrue(vt.followPending)
+        XCTAssertFalse(vt.followIsDue, "Not quiet yet")
+        XCTAssertEqual(vt.selectedMatchInViewport()?.start.row, place?.start.row, "The highlight keeps its place")
+        // Quiet for 250 ms: one feed.
+        clock.now += VTTerminal.quietNanoseconds
+        XCTAssertTrue(vt.followIsDue)
+        _ = vt.followWhenQuiet()
+        XCTAssertEqual(vt.searchFeedCount, feeds + 1, "The quiet feed runs once")
+        XCTAssertFalse(vt.followPending)
+        XCTAssertFalse(vt.followIsDue)
+        // Another explicit find feeds at once, with a change pending.
         _ = vt.followMatch()
-        _ = vt.followMatch()
-        XCTAssertEqual(vt.searchFeedCount, feeds + 1, "Inside the interval after a slow feed, nothing is fed")
-        XCTAssertEqual(vt.selectedMatchInViewport()?.start.row, place?.start.row)
-        clock.now += VTTerminal.followIntervalNanoseconds
-        _ = vt.followMatch()
-        XCTAssertEqual(vt.searchFeedCount, feeds + 2, "After the interval it feeds again")
-        // A fast feed is not throttled.
-        clock.tick = 1_000
-        clock.now += VTTerminal.followIntervalNanoseconds
-        _ = vt.followMatch()
-        _ = vt.followMatch()
-        _ = vt.followMatch()
-        XCTAssertGreaterThanOrEqual(vt.searchFeedCount, feeds + 5, "Fast feeds follow every call")
+        XCTAssertTrue(vt.followPending)
+        XCTAssertNotNil(vt.find("needle 4", older: false))
+        XCTAssertGreaterThan(vt.searchFeedCount, feeds + 1, "An explicit find feeds")
+        XCTAssertFalse(vt.followPending, "and settles what was waiting")
+    }
+
+    func testFastSearchFeedsFollowEveryFrame() throws {
+        let vt = try VTTerminal(cols: 100, rows: 24)
+        vt.write(Data((1...50).map { "needle \($0)" }.joined(separator: "\r\n").utf8))
+        final class Clock: @unchecked Sendable { var now: UInt64 = 1_000_000_000 }
+        let clock = Clock()
+        vt.searchClock = { clock.now += 1_000; return clock.now }
+        XCTAssertNotNil(vt.find("needle 4"))
+        let feeds = vt.searchFeedCount
+        for _ in 0..<5 { _ = vt.followMatch() }
+        XCTAssertEqual(vt.searchFeedCount, feeds + 5, "A feed of 3 ms or less follows every frame")
+        XCTAssertFalse(vt.followPending)
     }
 
     func testAnEmulatorWithoutHistoryKeepsAlmostNone() throws {

@@ -1309,12 +1309,41 @@ final class CoreKittyImageTests: XCTestCase {
         XCTAssertLessThan(vt.scrollPosition.total, 400)
     }
 
+    /// After a slow search feed was put off, the presentation looks again once output stops, with
+    /// nothing else to wake it.
+    @MainActor
+    func testAPutOffSearchFeedRunsOnceTheOutputStops() async throws {
+        let rig = Rig(focused: true, owner: self, watches: true)
+        defer { Task { await rig.stop() } }
+        _ = try await leaveWatched(rig)
+        let visible = rig.channels()[1]
+        rig.server?.send(Data((1...300).map { "needle \($0)" }.joined(separator: "\r\n").utf8), on: visible)
+        try await rig.wait("output in") { rig.surfaces(of: "t2").count > 1 }
+        let presentation = rig.presentation
+        // Make every feed look slow: each clock reading moves 10 ms.
+        final class Clock: @unchecked Sendable { var now: UInt64 = 1_000_000_000 }
+        let clock = Clock()
+        _ = presentation.withEmulator("t2") { $0.searchClock = { clock.now += 10_000_000; return clock.now } }
+        let found: TerminalFindResult? = await withCheckedContinuation { continuation in
+            Thread.detachNewThread { continuation.resume(returning: presentation.find("needle", in: "t2", older: true, request: 1)) }
+        }
+        XCTAssertNotNil(found)
+        let feeds = presentation.withEmulator("t2") { $0.searchFeedCount } ?? 0
+        // Real time passes for the quiet period, the fake clock only for the feed's own duration.
+        _ = presentation.withEmulator("t2") { $0.searchClock = { DispatchTime.now().uptimeNanoseconds } }
+        rig.server?.send(Data("\r\nmore output".utf8), on: visible)
+        try await rig.wait("a follow is put off") { presentation.withEmulator("t2") { $0.followPending } == true || (presentation.withEmulator("t2") { $0.searchFeedCount } ?? 0) > feeds }
+        try await rig.wait("the put-off feed ran once the output stopped") {
+            presentation.withEmulator("t2") { !$0.followPending && $0.searchFeedCount > feeds } == true
+        }
+    }
+
     /// Typing in the visible pane with Find open (a one-letter query) over a full 10 MB history, against no search.
     /// Heavy (about 10 s a run), so only with `WOOLOO_FINDBENCH=1` (TEST_RUNNER_ prefix under xcodebuild).
     @MainActor
     func testTypingLatencyWithFindOpenOverAFullHistory() async throws {
         guard ProcessInfo.processInfo.environment["WOOLOO_FINDBENCH"] != nil else { throw XCTSkip("set WOOLOO_FINDBENCH=1") }
-        func run(search: Bool, settled: Bool = false) async throws -> [Double] {
+        func run(search: Bool, settled: Bool = false, pauses: Bool = false) async throws -> [Double] {
             let rig = Rig(focused: true, owner: self, watches: true)
             defer { Task { await rig.stop() } }
             _ = try await leaveWatched(rig)
@@ -1345,18 +1374,18 @@ final class CoreKittyImageTests: XCTestCase {
                 rig.server?.send(Data("k\(index)".utf8), on: visible)
                 try await rig.wait("an echo") { rig.surfaces(of: "t2").count > mark }
                 latencies.append(Double((ContinuousClock.now - start).components.attoseconds) / 1e15)
-                try await Task.sleep(for: .milliseconds(40))
+                try await Task.sleep(for: .milliseconds(pauses && index % 10 == 9 ? 262 : 40))
             }
             await rig.stop()
             return latencies.sorted()
         }
-        for (search, settled) in [(false, false), (true, false), (true, true)] {
+        for (search, settled, pauses) in [(false, false, false), (true, false, false), (true, true, false), (true, true, true)] {
             var lines: [String] = []
             for _ in 0..<3 {
-                let l = try await run(search: search, settled: settled)
-                lines.append(String(format: "median %.1f p95 %.1f worst %.1f", l[l.count / 2], l[Int(Double(l.count) * 0.95)], l.last ?? 0))
+                let l = try await run(search: search, settled: settled, pauses: pauses)
+                lines.append(String(format: "median %.1f p95 %.1f worst %.1f slow(>20ms) %d/%d", l[l.count / 2], l[Int(Double(l.count) * 0.95)], l.last ?? 0, l.filter { $0 > 20 }.count, l.count))
             }
-            print("FINDBENCH \(!search ? "no search" : settled ? "find open, search finished" : "find open, while it searches"): " + lines.joined(separator: " | "))
+            print("FINDBENCH \(!search ? "no search" : settled ? (pauses ? "find open, search finished, typing in bursts (262 ms pauses)" : "find open, search finished") : "find open, while it searches"): " + lines.joined(separator: " | "))
         }
     }
 
