@@ -18,7 +18,7 @@
 - [x] 3.3 The tab row's marker, its accessibility label and its menu title.
 - [x] 3.4 The announcements, through the pure announcer, from the focused tab only.
 - [x] 3.5 `docs/editor-disk-changes.md`.
-- [ ] 3.6 Archive the change, merging its deltas, in its own PR. This change's editor-chrome delta restates the block as #445's archive leaves it; whichever of #444, #445 and #449 is archived later merges the block that is in `openspec/specs` by then, keeping the other's items (the changes item and its short forms, the notes hint's icon).
+- [x] 3.6 Archive the change, merging its deltas, in its own PR. This change's editor-chrome delta restates the block as #445's archive leaves it; whichever of #444, #445 and #449 is archived later merges the block that is in `openspec/specs` by then, keeping the other's items (the changes item and its short forms, the notes hint's icon).
 
 ## 4. Tests (CI, macOS; the pure ones also on Linux)
 
