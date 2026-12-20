@@ -156,7 +156,7 @@ final class EditorStructureTests: XCTestCase {
                 for isEdited in [false, true] {
                     document.savedText = isEdited ? "" : document.text
                     document.markdownMode = mode
-                    let view = WorkspaceDocumentView(document: Binding(get: { document }, set: { document = $0 }), onSave: {})
+                    let view = WorkspaceDocumentView(document: Binding(get: { document }, set: { document = $0 }))
                     let host = NSHostingView(rootView: view.environment(\.colorScheme, .dark))
                     host.frame = NSRect(x: 0, y: 0, width: width, height: 480)
                     let window = NSWindow(contentRect: host.frame, styleMask: .borderless, backing: .buffered, defer: false)
@@ -200,7 +200,7 @@ final class EditorStructureTests: XCTestCase {
             workspaceID: "toolbar", workspaceLabel: "Toolbar", root: "/private/tmp"), path: "analysis.ipynb", kind: .change)
         document.isLoading = false
         document.diffPatches = [.all: "", .staged: "", .unstaged: ""]
-        let view = WorkspaceDocumentView(document: Binding(get: { document }, set: { document = $0 }), onSave: {})
+        let view = WorkspaceDocumentView(document: Binding(get: { document }, set: { document = $0 }))
         let host = NSHostingView(rootView: view.defaultAppStorage(defaults).environment(\.colorScheme, .dark))
         host.frame = NSRect(x: 0, y: 0, width: 200, height: 480)
         let window = NSWindow(contentRect: host.frame, styleMask: .borderless, backing: .buffered, defer: false)
@@ -245,7 +245,7 @@ final class EditorStructureTests: XCTestCase {
         document.cursorPositions = [CursorPosition(range: (document.text as NSString).range(of: "return"))]
         for (width, outline) in [(900, false), (900, true), (360, true)] {
             let view = WorkspaceDocumentView(document: Binding(get: { document }, set: { document = $0 }),
-                                             onSave: {}, showsOutline: outline)
+                                             showsOutline: outline)
             let host = NSHostingView(rootView: view.environment(\.colorScheme, .dark))
             host.frame = NSRect(x: 0, y: 0, width: width, height: 480)
             let window = NSWindow(contentRect: host.frame, styleMask: .borderless, backing: .buffered, defer: false)

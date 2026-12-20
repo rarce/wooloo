@@ -1,0 +1,27 @@
+import AppKit
+
+/// What the window lets the editor do. One value instead of a closure per action, so a feature that needs
+/// another action adds one field here and the editor's call sites do not change; every field has a default,
+/// so tests and previews set only what they check.
+struct EditorHostActions {
+    var onSave: () -> Void = {}
+    var onReload: () -> Void = {}
+    /// The file changed on disk under unsaved edits: keep them, so the next save overwrites it.
+    var onKeepEdits: () -> Void = {}
+    var onCompareDisk: () -> Void = {}
+    var onOpenFile: (String) -> Void = { _ in }
+    var onOpenInDefaultApp: (String) -> Void = { NSWorkspace.shared.open(URL(fileURLWithPath: $0)) }
+    var defaultAppName: (String) -> String? = WorkspaceDocumentView.defaultApplicationName(for:)
+    /// Records where the editor is scrolled. The document store looks the document up by id:
+    /// the editor's `document`, a binding to its index, can outlive that index when a tab before it closes.
+    var onScroll: (CGPoint, EditorScrollAnchor?) -> Void = { _, _ in }
+    /// Replaces a range of the document's text while its `textRevision` is still the one given,
+    /// by id like `onScroll`, and returns the new revision; nil when the text changed since. Undo
+    /// of a cell edit made in a notebook preview goes through it, so it never overwrites other
+    /// changes.
+    var onReplaceText: (Int, NSRange, String) -> Int? = { _, _, _ in nil }
+    /// Opens the review of this file's worktree at a line, when a review can open here.
+    var onReviewChange: ((Int) -> Void)?
+    /// A change tab's link to Review Changes, at the selected change's new line (#417 N2); nil where no review opens.
+    var onOpenInReview: ((Int?) -> Void)?
+}

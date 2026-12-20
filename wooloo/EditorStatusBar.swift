@@ -1,0 +1,165 @@
+import SwiftUI
+
+/// The editor's status bar, in two lists of items.
+///
+/// - `leadingItems` are on the left, outside `ViewThatFits`, so nothing there can be dropped for lack of room:
+///   the document's status and the save progress, and where later features put their messages (a message that
+///   warns the person of something must not disappear when the window narrows). An item there defines its own
+///   compaction by truncating, never by hiding.
+/// - `items(compact:)` are on the right, in three renderings (full, compact, compact and scrolling) that
+///   `ViewThatFits` chooses between.
+///
+/// An item is a `@ViewBuilder` method that returns what it shows, with its own conditions, in an extension in
+/// the file of the feature that owns it; adding one is a new method and one line in its list. It is a method
+/// rather than a closure over `AnyView` so that the stack has the same children, spacing and VoiceOver order
+/// as an inline `if` would give.
+struct EditorStatusBar: View {
+    @Environment(\.woolooTypography) var typography
+    @Environment(\.woolooTheme) var theme
+    let context: EditorChromeContext
+
+    var body: some View {
+        HStack(spacing: 8) {
+            leadingItems
+            Spacer(minLength: 4)
+            ViewThatFits(in: .horizontal) {
+                items(compact: false)
+                items(compact: true)
+                ScrollView(.horizontal, showsIndicators: false) { items(compact: true) }
+            }
+        }
+        .font(.system(size: typography.secondary))
+        .foregroundStyle(.secondary)
+        .buttonStyle(.plain)
+        .padding(.horizontal, 11)
+        .frame(height: 25)
+    }
+
+    /// The leading items, in the order they appear.
+    @ViewBuilder
+    private var leadingItems: some View {
+        statusTextItem
+        saveProgressItem
+    }
+
+    /// The trailing items, in the order they appear. The two orders differ on purpose: the syntax picker follows
+    /// the file facts when there is room and goes last when compact, where the facts are not shown.
+    private func items(compact: Bool) -> some View {
+        HStack(spacing: 12) {
+            if compact {
+                cursorItem(compact: true)
+                optionsItems(compact: true)
+                syntaxItem
+            } else {
+                cursorItem(compact: false)
+                fileFactsItem(compact: false)
+                syntaxItem
+                optionsItems(compact: false)
+            }
+        }
+        .fixedSize(horizontal: true, vertical: false)
+    }
+
+    var document: WorkspaceDocument { context.document.wrappedValue }
+}
+
+// MARK: Items
+
+extension EditorStatusBar {
+    /// What the document is: "Saved", "Unsaved changes", "Loading…", "Binary · Read only"…; it truncates.
+    @ViewBuilder
+    var statusTextItem: some View {
+        Text(context.documentStatus).lineLimit(1).help(context.documentStatus)
+    }
+
+    @ViewBuilder
+    var saveProgressItem: some View {
+        if document.isSaving { ProgressView().controlSize(.mini) }
+    }
+
+    /// "Ln 3, Col 5", Go to Line on click, and the selection and cursor counts when there is room.
+    @ViewBuilder
+    func cursorItem(compact: Bool) -> some View {
+        if context.showsSource {
+            let position = document.metadata.position(at: context.cursorPositions.first?.range.location ?? 0)
+            let selected = EditorDocumentMetadata.selectedCharacters(in: document.text, ranges: context.cursorPositions.map(\.range))
+            Button(action: context.openGoToLine) {
+                Text(compact ? "\(position.line):\(position.column)" : "Ln \(position.line), Col \(position.column)")
+            }
+            .help("Go to Line (⌘L)")
+            .accessibilityIdentifier("editor-cursor-position")
+            if !compact, selected > 0 { Text("\(selected) selected") }
+            if !compact, context.cursorPositions.count > 1 { Text("\(context.cursorPositions.count) cursors") }
+        }
+    }
+
+    /// Facts about the file, not controls: one label, a step smaller than the controls.
+    @ViewBuilder
+    func fileFactsItem(compact: Bool) -> some View {
+        if !compact, context.showsTextControls {
+            Text("UTF-8 · \(document.metadata.lineEndings)")
+                .font(.system(size: typography.caption))
+                .help("Files are read and saved as UTF-8. Detected line endings; content is preserved")
+        }
+    }
+
+    /// The syntax picker, for a document that can be written.
+    @ViewBuilder
+    var syntaxItem: some View {
+        if !document.isReadOnly, !document.failedToOpen {
+            EditorSyntaxPicker(detected: context.detectedSyntax, path: document.path, highlights: context.highlightsSyntax,
+                               selection: Binding(get: { context.document.wrappedValue.syntaxOverride }, set: {
+                                   context.document.wrappedValue.syntaxOverride = $0
+                                   context.document.wrappedValue.isPreview = false
+                               }), associationsJSON: context.syntaxAssociationsJSON)
+        }
+    }
+
+    /// Encoding, line endings, wrapping and indentation: one menu when compact, the controls themselves otherwise.
+    @ViewBuilder
+    func optionsItems(compact: Bool) -> some View {
+        if compact, context.showsTextControls {
+            Menu {
+                Text("UTF-8 · \(document.metadata.lineEndings)")
+                if context.showsSource {
+                    Text("\(EditorDocumentMetadata.selectedCharacters(in: document.text, ranges: context.cursorPositions.map(\.range))) selected · \(context.cursorPositions.count) cursors")
+                    Toggle("Wrap Lines", isOn: context.wrapsLines)
+                    indentationControls
+                }
+            } label: { Image(systemName: "ellipsis.circle") }
+            .menuStyle(.borderlessButton).fixedSize()
+            .help("Encoding, line endings and editing options")
+            .accessibilityLabel("Editor Options")
+        } else if context.showsSource {
+            indentationMenu
+            Button { context.wrapsLines.wrappedValue.toggle() } label: {
+                Image(systemName: "arrow.turn.down.left")
+                    .foregroundStyle(context.wrapsLines.wrappedValue ? theme.accent : .secondary)
+            }
+            .help(context.wrapsLines.wrappedValue ? "Wrap Lines: On" : "Wrap Lines: Off")
+            .accessibilityLabel("Wrap Lines")
+            .accessibilityValue(context.wrapsLines.wrappedValue ? "On" : "Off")
+        }
+    }
+
+    private var indentationMenu: some View {
+        // Plain like the syntax picker beside it: a setting, not a state, so no accent.
+        Menu { indentationControls } label: {
+            HStack(spacing: 4) {
+                Text("\(context.indentUsesTabs.wrappedValue ? "Tabs" : "Spaces"): \(context.indentWidth)")
+                Image(systemName: "chevron.down").font(.system(size: typography.tiny, weight: .semibold))
+            }
+        }
+        .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize()
+        .help("Indentation for all editors; existing text is preserved")
+    }
+
+    private var indentationControls: some View {
+        Group {
+            Toggle("Indent Using Tabs", isOn: context.indentUsesTabs)
+            Picker("Indent Width", selection: context.storedIndentWidth) {
+                ForEach(1...8, id: \.self) { Text(String($0)).tag($0) }
+            }
+        }
+    }
+}

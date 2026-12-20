@@ -910,7 +910,7 @@ final class ViewSnapshotTests: XCTestCase {
         level = "info"
         path = /var/log/app.log
         """])
-        let view = WorkspaceDocumentView(document: try loadedDocument("server.conf", at: repo), onSave: {})
+        let view = WorkspaceDocumentView(document: try loadedDocument("server.conf", at: repo))
         try assertSnapshot(render(view, size: NSSize(width: 820, height: 420), settle: 3) {
             highlightedEditor() != nil
         }, named: "editor-configuration")
@@ -923,14 +923,14 @@ final class ViewSnapshotTests: XCTestCase {
         let size = NSSize(width: 820, height: 560)
         let path = "Sources/App/Greeter.swift"
 
-        let plain = WorkspaceDocumentView(document: try loadedDocument(path, at: repo), onSave: {})
+        let plain = WorkspaceDocumentView(document: try loadedDocument(path, at: repo))
         try assertSnapshot(render(plain, size: size, settle: 3) { highlightedEditor() != nil },
                            named: "editor-swift")
 
         // The find bar is opened once the view is up, as ⌘F does, so it searches the loaded text.
         let find = DocumentFindModel()
         find.options.query = "greet"
-        let searching = WorkspaceDocumentView(document: try loadedDocument(path, at: repo), onSave: {}, find: find)
+        let searching = WorkspaceDocumentView(document: try loadedDocument(path, at: repo), find: find)
         DispatchQueue.main.async { find.open(replace: false, query: nil) }
         try assertSnapshot(render(searching, size: size, settle: 3) {
             guard let textView = highlightedEditor(), find.current == 0 else { return false }
@@ -948,7 +948,7 @@ final class ViewSnapshotTests: XCTestCase {
         let binding = try loadedDocument("Sources/App/Greeter.swift", at: repo)
         binding.wrappedValue.text += "// mine\n"
         binding.wrappedValue.diskState = .changed(version: WorkspaceFiles.gitBlobHash(Data("theirs".utf8)))
-        let view = WorkspaceDocumentView(document: binding, onSave: {})
+        let view = WorkspaceDocumentView(document: binding)
         try assertSnapshot(render(view, size: NSSize(width: 820, height: 300), settle: 3) { highlightedEditor() != nil },
                            named: "editor-changed-on-disk")
         try skipIfRecorded()
@@ -959,7 +959,7 @@ final class ViewSnapshotTests: XCTestCase {
         let (sandbox, repo) = try snapshotSources()
         defer { sandbox.tearDown() }
         try withPreviewStyle(.theme) {
-            let view = WorkspaceDocumentView(document: try loadedDocument("README.md", at: repo), onSave: {})
+            let view = WorkspaceDocumentView(document: try loadedDocument("README.md", at: repo))
             try assertSnapshot(render(view, size: NSSize(width: 820, height: 560), settle: 3), named: "markdown-preview")
         }
         try skipIfRecorded()
@@ -970,7 +970,7 @@ final class ViewSnapshotTests: XCTestCase {
         let (sandbox, repo) = try snapshotSources()
         defer { sandbox.tearDown() }
         try withPreviewStyle(.document) {
-            let view = WorkspaceDocumentView(document: try loadedDocument("README.md", at: repo), onSave: {})
+            let view = WorkspaceDocumentView(document: try loadedDocument("README.md", at: repo))
             try assertSnapshot(render(view, size: NSSize(width: 820, height: 560), settle: 3),
                                named: "markdown-preview-document")
         }

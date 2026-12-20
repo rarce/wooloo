@@ -331,7 +331,7 @@ final class EditorDocumentMetadataTests: XCTestCase {
             document.reveal = WorkspaceDocumentReveal(line: target, range: NSRange(location: 0, length: 1),
                                                      absoluteRange: editorLines ? editorRange : nil)
             let binding = Binding(get: { document }, set: { document = $0 })
-            let host = NSHostingView(rootView: WorkspaceDocumentView(document: binding, onSave: {}))
+            let host = NSHostingView(rootView: WorkspaceDocumentView(document: binding))
             host.frame = NSRect(x: 0, y: 0, width: 700, height: 300)
             let window = NSWindow(contentRect: host.frame, styleMask: .borderless, backing: .buffered, defer: false)
             window.isReleasedWhenClosed = false
@@ -387,7 +387,7 @@ final class EditorDocumentMetadataTests: XCTestCase {
         document.isLoading = false
         document.cursorPositions = [CursorPosition(range: NSRange(location: 0, length: 6))]
         for width in [900, 360] {
-            let view = WorkspaceDocumentView(document: .constant(document), onSave: {})
+            let view = WorkspaceDocumentView(document: .constant(document))
             let host = NSHostingView(rootView: view.environment(\.colorScheme, .dark))
             host.frame = NSRect(x: 0, y: 0, width: width, height: 400)
             let window = NSWindow(contentRect: host.frame, styleMask: .borderless, backing: .buffered, defer: false)
