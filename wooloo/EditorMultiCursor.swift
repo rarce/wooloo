@@ -860,7 +860,7 @@ final class EditorMultiCursorCoordinator: TextViewCoordinator {
             return undoSelection()
         case .redoSelection:
             return redoSelection()
-        case .save, .find, .findAndReplace, .findNext, .findPrevious, .goToLine, .showChange:
+        case .save, .find, .findAndReplace, .findNext, .findPrevious, .goToLine, .showChange, .reviewFile, .reviewChange:
             return false
         }
         return true

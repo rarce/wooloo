@@ -56,6 +56,7 @@ struct EditorStatusBar: View {
         notesItem
         changesItem
         viewedItem
+        markdownHintItem
     }
 
     /// The trailing items, in the order they appear. The two orders differ on purpose: the syntax picker follows

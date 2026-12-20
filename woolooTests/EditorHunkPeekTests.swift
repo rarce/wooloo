@@ -184,7 +184,7 @@ final class EditorHunkPeekTests: XCTestCase {
         state.hasFileDocument = true
         state.showsSource = true
         XCTAssertFalse(item.isAvailable(state), "a file without changes has nothing to show")
-        state.editorHasChanges = true
+        state.editorActions = [EditorCommand.showChange.rawValue]
         XCTAssertTrue(item.isAvailable(state))
         state.showsSource = false
         XCTAssertFalse(item.isAvailable(state), "a preview has no gutter")

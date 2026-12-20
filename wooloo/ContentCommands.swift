@@ -240,7 +240,8 @@ struct ContentCommands {
                                          hasFiles: explorerLocation != nil && acceptsFileAction(at: explorerLocation), hasFileDocument: hasFileDocument,
                                          hasReadOnlyDocument: document?.isReadOnly ?? false,
                                          showsSource: showsSource,
-                                         editorHasChanges: window.editor.isAvailable(.showChange),
+                                         editorActions: Set(EditorCommand.allCases.filter(\.editorDecides)
+                                             .filter(window.editor.isAvailable).map(\.rawValue)),
                                          explorerActions: Set(ExplorerFileCommand.paletteCommands
                                              .filter(window.explorer.isAvailable).map(\.paletteAction)),
                                          reviewActions: Set(ReviewCommand.allCases.filter(window.review.isAvailable).map(\.rawValue)),
@@ -702,6 +703,17 @@ struct ContentCommands {
         documents.open(.review, path: ".", at: location, focus: true)
         if let target { window.reviews.session(for: location, spaceRoot: space.root).requestReveal(path: target.path, line: target.line) }
         if showingNotes { window.reviews.session(for: location, spaceRoot: space.root).showsNotesOnAppear = true }
+    }
+
+    /// Opens, or shows, the review of the worktree of a file the editor has open, at a 1-based line of that file (#452). The
+    /// root and the path are the worktree helper's, so the tab is the one `openReview(root:)` gives the worktree; a change
+    /// that is only staged enters the Staged scope, which lists it, instead of Review's default.
+    func openReview(from worktree: EditorWorktree.Resolved, line: Int, scope: ReviewScope) {
+        if scope == .staged {
+            openReview(root: worktree.root, entering: ReviewEntry.Target(path: worktree.path, stagedOnly: true), line: line)
+        } else {
+            openReview(root: worktree.root, revealing: (worktree.path, line))
+        }
     }
 
     /// Opens, or shows, the review of `root` from where changes are listed (the Changes tab's button, its rows, the Git
