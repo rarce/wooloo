@@ -29,7 +29,7 @@
 ## 4. Docs
 
 - [x] 4.1 `docs/review-notes.md`: writing a note from the editor, Copy as Note, the count.
-- [x] 4.2 Archive the change; its delta is merged into `review-notes` and `editor-chrome`.
+- [x] 4.2 Archive the change; its delta is merged into `review-notes`, `editor-chrome` and `change-review` (the key's requirement).
 
 ## 5. Checks on a Mac (collected in #455)
 
