@@ -18,10 +18,15 @@
 		D02200000000000000000001 /* HerdrConnections.swift in Sources */ = {isa = PBXBuildFile; fileRef = D02200000000000000000002 /* HerdrConnections.swift */; };
 		DA6400000000000000000001 /* SpaceDrag.swift in Sources */ = {isa = PBXBuildFile; fileRef = DA6400000000000000000002 /* SpaceDrag.swift */; };
 		D02100000000000000000001 /* HerdrDestinations.swift in Sources */ = {isa = PBXBuildFile; fileRef = D02100000000000000000002 /* HerdrDestinations.swift */; };
+		C9EA00000000000000000020 /* EditorHunkTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C9EA00000000000000000021 /* EditorHunkTests.swift */; };
+		C9EA00000000000000000022 /* EditorWorktreeTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C9EA00000000000000000023 /* EditorWorktreeTests.swift */; };
 		C9EA00000000000000000009 /* EditorHostActionsTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C9EA0000000000000000000A /* EditorHostActionsTests.swift */; };
 		F18000000000000000000003 /* EditorStructureTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = F18000000000000000000004 /* EditorStructureTests.swift */; };
 		C9EA00000000000000000001 /* EditorHostActions.swift in Sources */ = {isa = PBXBuildFile; fileRef = C9EA00000000000000000002 /* EditorHostActions.swift */; };
 		C9EA00000000000000000003 /* EditorChromeContext.swift in Sources */ = {isa = PBXBuildFile; fileRef = C9EA00000000000000000004 /* EditorChromeContext.swift */; };
+		C9EA00000000000000000010 /* EditorHunk.swift in Sources */ = {isa = PBXBuildFile; fileRef = C9EA00000000000000000011 /* EditorHunk.swift */; };
+		C9EA00000000000000000012 /* EditorHunkGeometry.swift in Sources */ = {isa = PBXBuildFile; fileRef = C9EA00000000000000000013 /* EditorHunkGeometry.swift */; };
+		C9EA00000000000000000014 /* EditorWorktree.swift in Sources */ = {isa = PBXBuildFile; fileRef = C9EA00000000000000000015 /* EditorWorktree.swift */; };
 		C9EA00000000000000000005 /* EditorStatusBar.swift in Sources */ = {isa = PBXBuildFile; fileRef = C9EA00000000000000000006 /* EditorStatusBar.swift */; };
 		C9EA00000000000000000007 /* EditorDocumentMenu.swift in Sources */ = {isa = PBXBuildFile; fileRef = C9EA00000000000000000008 /* EditorDocumentMenu.swift */; };
 		F18000000000000000000001 /* EditorStructure.swift in Sources */ = {isa = PBXBuildFile; fileRef = F18000000000000000000002 /* EditorStructure.swift */; };
@@ -461,10 +466,15 @@
 		D02200000000000000000002 /* HerdrConnections.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HerdrConnections.swift; sourceTree = "<group>"; };
 		DA6400000000000000000002 /* SpaceDrag.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SpaceDrag.swift; sourceTree = "<group>"; };
 		D02100000000000000000002 /* HerdrDestinations.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HerdrDestinations.swift; sourceTree = "<group>"; };
+		C9EA00000000000000000021 /* EditorHunkTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EditorHunkTests.swift; sourceTree = "<group>"; };
+		C9EA00000000000000000023 /* EditorWorktreeTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EditorWorktreeTests.swift; sourceTree = "<group>"; };
 		C9EA0000000000000000000A /* EditorHostActionsTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EditorHostActionsTests.swift; sourceTree = "<group>"; };
 		F18000000000000000000004 /* EditorStructureTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EditorStructureTests.swift; sourceTree = "<group>"; };
 		C9EA00000000000000000002 /* EditorHostActions.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EditorHostActions.swift; sourceTree = "<group>"; };
 		C9EA00000000000000000004 /* EditorChromeContext.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EditorChromeContext.swift; sourceTree = "<group>"; };
+		C9EA00000000000000000011 /* EditorHunk.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EditorHunk.swift; sourceTree = "<group>"; };
+		C9EA00000000000000000013 /* EditorHunkGeometry.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EditorHunkGeometry.swift; sourceTree = "<group>"; };
+		C9EA00000000000000000015 /* EditorWorktree.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EditorWorktree.swift; sourceTree = "<group>"; };
 		C9EA00000000000000000006 /* EditorStatusBar.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EditorStatusBar.swift; sourceTree = "<group>"; };
 		C9EA00000000000000000008 /* EditorDocumentMenu.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EditorDocumentMenu.swift; sourceTree = "<group>"; };
 		F18000000000000000000002 /* EditorStructure.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EditorStructure.swift; sourceTree = "<group>"; };
@@ -1032,6 +1042,9 @@
 				A10000000000000000000031 /* WorkspaceDocumentView.swift */,
 				C9EA00000000000000000002 /* EditorHostActions.swift */,
 				C9EA00000000000000000004 /* EditorChromeContext.swift */,
+				C9EA00000000000000000011 /* EditorHunk.swift */,
+				C9EA00000000000000000013 /* EditorHunkGeometry.swift */,
+				C9EA00000000000000000015 /* EditorWorktree.swift */,
 				C9EA00000000000000000006 /* EditorStatusBar.swift */,
 				C9EA00000000000000000008 /* EditorDocumentMenu.swift */,
 				F18000000000000000000002 /* EditorStructure.swift */,
@@ -1203,6 +1216,8 @@
 				C30000000000000000000073 /* HerdrSettingsModelTests.swift */,
 				C30000000000000000000075 /* EditorFindHighlightTests.swift */,
 				D91000000000000000000007 /* EditorSyntaxTests.swift */,
+				C9EA00000000000000000021 /* EditorHunkTests.swift */,
+				C9EA00000000000000000023 /* EditorWorktreeTests.swift */,
 				C9EA0000000000000000000A /* EditorHostActionsTests.swift */,
 				F18000000000000000000004 /* EditorStructureTests.swift */,
 				C30000000000000000000041 /* WorkspaceTreeTests.swift */,
@@ -1625,6 +1640,9 @@
 				A10000000000000000000030 /* WorkspaceDocumentView.swift in Sources */,
 				C9EA00000000000000000001 /* EditorHostActions.swift in Sources */,
 				C9EA00000000000000000003 /* EditorChromeContext.swift in Sources */,
+				C9EA00000000000000000010 /* EditorHunk.swift in Sources */,
+				C9EA00000000000000000012 /* EditorHunkGeometry.swift in Sources */,
+				C9EA00000000000000000014 /* EditorWorktree.swift in Sources */,
 				C9EA00000000000000000005 /* EditorStatusBar.swift in Sources */,
 				C9EA00000000000000000007 /* EditorDocumentMenu.swift in Sources */,
 				F18000000000000000000001 /* EditorStructure.swift in Sources */,
@@ -1784,6 +1802,8 @@
 				C30000000000000000000072 /* HerdrSettingsModelTests.swift in Sources */,
 				C30000000000000000000074 /* EditorFindHighlightTests.swift in Sources */,
 				D91000000000000000000006 /* EditorSyntaxTests.swift in Sources */,
+				C9EA00000000000000000020 /* EditorHunkTests.swift in Sources */,
+				C9EA00000000000000000022 /* EditorWorktreeTests.swift in Sources */,
 				C9EA00000000000000000009 /* EditorHostActionsTests.swift in Sources */,
 				F18000000000000000000003 /* EditorStructureTests.swift in Sources */,
 				C30000000000000000000040 /* WorkspaceTreeTests.swift in Sources */,
