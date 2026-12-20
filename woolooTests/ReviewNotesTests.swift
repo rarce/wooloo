@@ -612,7 +612,7 @@ final class ReviewNotesFileTests: XCTestCase {
     }
 
     func testAFileFromANewerVersionIsReadAsEmptyAndNeverWrittenOver() throws {
-        let newer = #"{"version": 2, "worktrees": {"k": []}, "extra": true}"#
+        let newer = #"{"version": 3, "worktrees": {"k": []}, "extra": true}"#
         try Data(newer.utf8).write(to: file.url)
         let key = ReviewNotesFile.key(context: nil, root: "/r")
         let loaded = file.load(key: key)
@@ -903,7 +903,7 @@ final class ReviewNoteInboxTests: XCTestCase {
     }
 
     func testAFileFromANewerVersionKeepsTheInboxInMemoryOnly() throws {
-        let newer = #"{"version": 2, "worktrees": {}}"#
+        let newer = #"{"version": 3, "worktrees": {}}"#
         try Data(newer.utf8).write(to: file.url)
         let inbox = ReviewNoteInboxes().inbox(context: nil, root: "/r", file: file)
         XCTAssertTrue(inbox.savingDisabled)
@@ -941,12 +941,12 @@ final class ReviewNoteInboxTests: XCTestCase {
         let inbox = ReviewNoteInboxes().inbox(context: nil, root: "/r", file: file)
         XCTAssertEqual(inbox.savingProblem, ReviewNotesFile.unreadableMessage)
         XCTAssertEqual(chmod(file.url.path, 0o600), 0)
-        try Data(#"{"version": 2, "worktrees": {}}"#.utf8).write(to: file.url)
+        try Data(#"{"version": 3, "worktrees": {}}"#.utf8).write(to: file.url)
         inbox.retryLoad()
         XCTAssertEqual(inbox.savingProblem, ReviewNotesFile.newerMessage)
         try inbox.add(NoteFixture.note("kept in memory"))
         ReviewNotesFile.flush()
-        XCTAssertEqual(try String(contentsOf: file.url, encoding: .utf8), #"{"version": 2, "worktrees": {}}"#)
+        XCTAssertEqual(try String(contentsOf: file.url, encoding: .utf8), #"{"version": 3, "worktrees": {}}"#)
     }
 
     func testARefusedChangePublishesNothing() throws {

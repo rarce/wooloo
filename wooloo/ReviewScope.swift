@@ -18,6 +18,10 @@ enum ReviewScope: String, CaseIterable, Identifiable, Sendable {
     /// All and Branch only show; stage, unstage and discard are offered in the other two.
     var isReadOnly: Bool { self == .all || self == .branch }
 
+    /// Whether the diff's new side is the file in the work tree (not the index), so a note on the file has its
+    /// line number there.
+    var newSideIsWorkTree: Bool { self != .staged }
+
     /// Untracked files are additions of every scope but Staged (they are not in the index).
     var includesUntracked: Bool { self != .staged }
 

@@ -10,7 +10,21 @@ A note belongs to the scope it was written in (Unstaged, Staged, All, Branch), a
 
 ## Finding the lines again
 
-A note keeps, for each end, the side, the line number, the line's text and up to two lines before it in the hunk. When the diff changes it is looked for in two steps: the same side, number and text; then the nearest line with the same text and the same two lines before it (only when two lines before were kept, so a note at the start of a hunk never lands on another hunk that starts the same). No match is "Not in this diff": the note stays, and is sent with its quotation as it was and that remark. A note that was written in another scope than the one shown says "Written in <scope>" and is not judged.
+A note keeps, for each end, the side, the line number, the line's text and up to two lines before it in the hunk. When the diff changes it is looked for in two steps: the same side, number and text; then the nearest line with the same text and the same two lines before it (only when two lines before were kept, so a note at the start of a hunk never lands on another hunk that starts the same). No match is "Not in this diff": the note stays, and is sent with its quotation as it was and that remark. A note that was written in another scope than the one shown says "Written in <scope>" and is not judged (notes on a file are different, see below).
+
+## Notes on a file
+
+A note can also be on lines of a **file in the work tree** rather than on a diff (editor epic #441, issue #447; nothing in the app writes one until #448, the editor's interface for it). It has no scope: the tray says **In the file** whichever scope is shown, never "Written in". Its place is the file's own line number, written "src/a.swift, line 42" in a message. It keeps the two lines before each end, taken from the file, and is found again in the file as it is on disk, in the same two steps as above. It is "Not in the file" only when its text is gone or the file is, never because the lines are not in a diff, and a start-of-file line is not found by its text alone. A file that is not text, is over 1,000,000 bytes or cannot be read claims nothing.
+
+Review marks such a note in the margin only in Unstaged, All and Branch, whose new side is the work tree, on the hunk line that has the number where its last line is now (none if no hunk shows it); Staged's new side is the index, so it has no mark. The tray lists it in every scope.
+
+The text of each noted file is read off the main thread (up to `maximumFileBytes`), kept by its content hash and read again only when the hash changes. A noted file with no change is not in the list, so its path is hashed in the same batch as the refresh and the hash comes back apart (`ReviewListing.extraHashes`); it never joins the entries, so the list, its counts and the viewed marks do not see it. At send time each such note is resolved against the file as it is then.
+
+A noted file that is a symlink is hashed by its link text, as every work-tree hash is, but read by following the link: when only the target changes, the hash does not, and the note is not read again until the link or a refresh of the listing changes it. This is rare and left as it is.
+
+In the file, `anchoring` is an optional key written only for these notes (a note without it is a note of a diff, as every note written by 0.5.x). The file's `version` is decided at every save over **all** worktrees' notes: 2 while any worktree has a note on a file, 1 otherwise, and `anchoring` appears only in a version 2 file.
+
+> **Release note.** While a note on a file exists, `review-notes.json` is version 2 and a wooloo older than the one that introduced them (0.5.x) reads it as a newer file: it shows an empty inbox, for notes of diffs too, and does not write to it. Nothing is lost: the file goes back to version 1 as soon as the last note on a file is sent or deleted, and a wooloo that reads version 2 shows everything.
 
 ## The inbox
 

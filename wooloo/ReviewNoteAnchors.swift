@@ -21,8 +21,12 @@ struct ReviewNoteQuotedLine: Codable, Hashable, Sendable {
 }
 
 /// What a person wrote about some lines of a review (epic #385, issue #393).
-struct ReviewNote: Codable, Identifiable, Equatable, Sendable {
+struct ReviewNote: Identifiable, Equatable, Sendable {
     enum Kind: String, Codable, Sendable { case line, range, hunk }
+
+    /// What the note's lines are looked for in (editor epic #441, issue #447): a diff of its `scope`, or the file in
+    /// the work tree. Only `.workTree` is written to the notes file; a note with no key is a note of a diff.
+    enum Anchoring: String, Codable, Sendable { case diff, workTree }
 
     static let maximumTextBytes = 8 * 1024
     static let maximumQuoteLines = 40
@@ -43,6 +47,46 @@ struct ReviewNote: Codable, Identifiable, Equatable, Sendable {
     var quote: [ReviewNoteQuotedLine]
     /// Lines of the selection the quotation does not hold (it is cut at `maximumQuoteLines`).
     var omittedQuoteLines: Int
+    /// Whether the lines are those of a diff of `scope`, or of the file as it is in the work tree. Every reader of
+    /// `scope` looks at this first: a work-tree note's scope is `.all` only so that its wording is "line 42".
+    var anchoring: Anchoring = .diff
+}
+
+extension ReviewNote: Codable {
+    private enum CodingKeys: String, CodingKey {
+        case id, created, text, path, scope, kind, start, end, quote, omittedQuoteLines, anchoring
+    }
+
+    init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        id = try values.decode(UUID.self, forKey: .id)
+        created = try values.decode(Date.self, forKey: .created)
+        text = try values.decode(String.self, forKey: .text)
+        path = try values.decode(String.self, forKey: .path)
+        scope = try values.decode(ReviewScope.self, forKey: .scope)
+        kind = try values.decode(Kind.self, forKey: .kind)
+        start = try values.decode(ReviewNoteAnchor.self, forKey: .start)
+        end = try values.decode(ReviewNoteAnchor.self, forKey: .end)
+        quote = try values.decode([ReviewNoteQuotedLine].self, forKey: .quote)
+        omittedQuoteLines = try values.decode(Int.self, forKey: .omittedQuoteLines)
+        anchoring = try values.decodeIfPresent(Anchoring.self, forKey: .anchoring) ?? .diff
+    }
+
+    /// The key `anchoring` is written only for a work-tree note, so a file with none is version 1 as before.
+    func encode(to encoder: Encoder) throws {
+        var values = encoder.container(keyedBy: CodingKeys.self)
+        try values.encode(id, forKey: .id)
+        try values.encode(created, forKey: .created)
+        try values.encode(text, forKey: .text)
+        try values.encode(path, forKey: .path)
+        try values.encode(scope, forKey: .scope)
+        try values.encode(kind, forKey: .kind)
+        try values.encode(start, forKey: .start)
+        try values.encode(end, forKey: .end)
+        try values.encode(quote, forKey: .quote)
+        try values.encode(omittedQuoteLines, forKey: .omittedQuoteLines)
+        if anchoring == .workTree { try values.encode(anchoring, forKey: .anchoring) }
+    }
 }
 
 /// Where a note's end is in the diff now.
@@ -62,6 +106,8 @@ enum ReviewNoteResolution: Equatable, Sendable {
     case pending
     /// Nothing is claimed: the note's scope could not be read.
     case unchecked
+    /// A note on the file: both ends were found in its text, as file line numbers, the end not before the start.
+    case inFile(start: Int, end: Int)
 }
 
 enum ReviewNoteAnchors {
@@ -111,6 +157,8 @@ enum ReviewNoteAnchors {
     /// What `diff` says about `note`. `loadedPaths` holds the paths whose patch the diff has read: a file with
     /// no hunks that is not in it is pending, not outdated.
     static func resolve(_ note: ReviewNote, in diff: ParsedDiff, loadedPaths: Set<String>) -> ReviewNoteResolution {
+        // A note on the file is not judged by a diff: `ReviewNoteWorkTree.resolve` reads the file.
+        guard note.anchoring == .diff else { return .unchecked }
         guard let file = diff.files.first(where: { $0.path == note.path }), !file.hunks.isEmpty else {
             return loadedPaths.contains(note.path) ? .outdated : .pending
         }
@@ -122,10 +170,21 @@ enum ReviewNoteAnchors {
 
     /// The margin marks of `notes` in `diff` (#417 N4): a located note on its last line; an outdated one whose file
     /// still has hunks, on the line of its side nearest where it was, marked outdated. Other notes have no line.
-    static func markers(_ notes: [ReviewNote], resolutions: [UUID: ReviewNoteResolution],
+    ///
+    /// A note on the file is marked only where the diff's new side is the work tree (`scope`), on the new-side line
+    /// with its number, and never when outdated: it is not tied to a diff line. `notes` holds the notes of `scope`
+    /// and the notes on the file; this decides which of them are marked.
+    static func markers(_ notes: [ReviewNote], resolutions: [UUID: ReviewNoteResolution], scope: ReviewScope? = nil,
                         in diff: ParsedDiff) -> [DiffLineID: DiffLineDecoration] {
         var marks: [DiffLineID: DiffLineDecoration] = [:]
         for note in notes {
+            if note.anchoring == .workTree {
+                guard let scope, scope.newSideIsWorkTree, case .inFile(_, let end)? = resolutions[note.id],
+                      let file = diff.files.first(where: { $0.path == note.path }),
+                      let line = candidates(in: file, side: .new).first(where: { $0.number == end }) else { continue }
+                marks[line.id, default: DiffLineDecoration()].noteCount += 1
+                continue
+            }
             switch resolutions[note.id] {
             case .located(_, let end)?:
                 marks[end.id, default: DiffLineDecoration()].noteCount += 1
