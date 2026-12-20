@@ -35,6 +35,10 @@ After a mark made in the editor, the editor tells its store that the change has 
 
 Unchanged: the key holds the content hash, so an edit or a reload gives another key and the file is not viewed any more. `ReviewViewedStore.prune` still decides what a Review read drops. The editor never prunes.
 
+### 7. Unmarking does not bring the notice back
+
+Decided with the lead: the baseline is dropped by marking and is not kept, so unmarking leaves the file as it is, without a notice.
+
 ## Risks and limits
 
 - The mark is of the content the editor read when it asked: a file that changes between the question and the mark leaves a stale mark, which Review's next read prunes.

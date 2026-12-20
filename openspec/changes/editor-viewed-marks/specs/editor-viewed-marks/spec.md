@@ -44,6 +44,10 @@ The status bar SHALL show the viewed state of a markable file as a leading item 
 
 ### Requirement: Marking a file advances the baseline of what changed on disk
 When the open file becomes viewed, whether the mark was made in the editor or in Review, the tab's baseline of changes on disk (the unseen change) SHALL be dropped, with its notice, tint and marker.
+Unmarking SHALL NOT bring the notice or the baseline back: the baseline is not kept once dropped.
 #### Scenario: Marking after a reload
 - **WHEN** a file was rewritten on disk, its notice says "Changed on disk", and the person marks it viewed
 - **THEN** the notice is gone.
+#### Scenario: Unmarking
+- **WHEN** the person marks that file viewed and then unmarks it
+- **THEN** the notice does not come back.
