@@ -1,4 +1,5 @@
 import AppKit
+import CodeEditSourceEditor
 import SwiftUI
 
 /// The "…" menu of the editor's header. Like the status bar, it is a list of items, each a `@ViewBuilder`

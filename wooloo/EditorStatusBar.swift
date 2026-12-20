@@ -1,3 +1,4 @@
+import CodeEditSourceEditor
 import SwiftUI
 
 /// The editor's status bar, in two lists of items.

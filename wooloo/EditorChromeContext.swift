@@ -1,3 +1,4 @@
+import CodeEditSourceEditor
 import SwiftUI
 
 /// What the editor's status bar and document menu read and call, handed over by `WorkspaceDocumentView`
