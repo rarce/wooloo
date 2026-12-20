@@ -1,6 +1,7 @@
 import AppKit
 import Combine
 import Foundation
+import SwiftUI
 
 struct HerdrShortcutDefinition: Identifiable {
     let key: String
@@ -334,7 +335,7 @@ struct HerdrMenuShortcuts {
                 add(submenu)
             } else if !item.isHidden || item.allowsKeyEquivalentWhenHidden,
                       let chord = HerdrKeyChord(menuKey: item.keyEquivalent, mask: item.keyEquivalentModifierMask)?.canonical,
-                      chord.hasCommandModifier || chord.isFunctionKey, !editorOwned.contains(chord),
+                      chord.hasCommandModifier || chord.isFunctionKey, !HerdrKeyChord.editorOwned.contains(chord),
                       titles[chord] == nil {
                 titles[chord] = item.title
             }
