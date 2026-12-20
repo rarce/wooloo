@@ -30,7 +30,7 @@ struct EditorViewedStatusItem: View {
             .layoutPriority(1)
             .help(item.help)
             .accessibilityElement(children: .ignore)
-            .accessibilityLabel("Viewed")
+            .accessibilityLabel("Viewed state")
             .accessibilityValue(item.accessibilityValue)
             .accessibilityHint(item.disabledReason ?? (item.isViewed ? "Unmarks the file" : "Marks the file as viewed"))
             .accessibilityAddTraits(.isButton)

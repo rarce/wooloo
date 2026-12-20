@@ -26,6 +26,9 @@ final class EditorViewedModel: ObservableObject {
         var root: String
         var path: String
         var version: String?
+        /// Which state of the repository the key was read in: a commit, a stage or an unstage changes the HEAD blob
+        /// and whether Review lists the file, with nothing of the file's own changing.
+        var repository: Int
     }
 
     /// The key of the file as it is on disk and whether Review lists it; nil until it is known, and when it cannot be.
@@ -56,19 +59,22 @@ final class EditorViewedModel: ObservableObject {
 
     /// The editor's file, its worktree (nil outside Git or while it is not known) and its state. Called when any of
     /// them may have changed: it asks for the key again only when the file or its version did.
-    func update(location: WorkspaceFileLocation, resolved: EditorWorktree.Resolved?, version: String?, isDirty: Bool) {
+    func update(location: WorkspaceFileLocation, resolved: EditorWorktree.Resolved?, version: String?, isDirty: Bool,
+                repository: Int = 0) {
         if self.isDirty != isDirty { self.isDirty = isDirty }
         guard let resolved else {
             if hasWorktree || identity != nil { forget() }
             return
         }
-        let wanted = Identity(location: location, root: resolved.root, path: resolved.path, version: version)
+        let wanted = Identity(location: location, root: resolved.root, path: resolved.path, version: version, repository: repository)
         guard wanted != identity else { return }
         let sameFile = identity.map { $0.location == location && $0.root == resolved.root && $0.path == resolved.path } ?? false
+        // A change of the repository alone asks again without disabling the item: the file is what it was.
+        let sameVersion = sameFile && identity?.version == version
         identity = wanted
         hasWorktree = true
         follow(root: resolved.root, in: location)
-        if !sameFile { setKey(nil, current: false) } else if isCurrent { isCurrent = false }
+        if !sameFile { setKey(nil, current: false) } else if !sameVersion { if isCurrent { isCurrent = false } }
         compute(wanted)
     }
 

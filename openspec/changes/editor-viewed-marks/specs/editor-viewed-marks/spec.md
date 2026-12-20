@@ -1,7 +1,7 @@
 ## ADDED Requirements
 
 ### Requirement: The editor marks a file viewed with Review's key
-The editor SHALL show whether the file it has open is viewed, and let the person mark it viewed and unmark it, with the same mark Review uses: the key SHALL be the worktree's root (as Review spells it), the file's path from that root, the path's blob in HEAD, taken as Review's list takes it (the left side of the path's record in the work tree's and the index's `diff-index -M --raw` against HEAD, so a renamed file has the blob of its old path, and for any other path its blob in HEAD, the repository's empty blob when HEAD lacks it), and the hash of the working-tree file's bytes computed as the review listing computes it, so that a symbolic link is hashed by its link text and not by the target the editor opens, and no clean filter is run. The editor SHALL NOT take the hash from the version it read. The key SHALL be computed again when the file's version, its path or its worktree changes, off the main thread, and an answer for an older state SHALL be dropped. The mark SHALL be available for a file that Review lists in some scope, in a repository, with a known key: one whose work tree differs from HEAD, whose index differs from HEAD (also after the change was undone in the file), or whose mode changed. The read SHALL be the one batch that names the whole repository's changes, so its cost is that of Review's first batch and no second parser is written.
+The editor SHALL show whether the file it has open is viewed, and let the person mark it viewed and unmark it, with the same mark Review uses: the key SHALL be the worktree's root (as Review spells it), the file's path from that root, the path's blob in HEAD, taken as Review's list takes it (the left side of the path's record in the work tree's and the index's `diff-index -M --raw` against HEAD, so a renamed file has the blob of its old path, and for any other path its blob in HEAD, the repository's empty blob when HEAD lacks it), and the hash of the working-tree file's bytes computed as the review listing computes it, so that a symbolic link is hashed by its link text and not by the target the editor opens, and no clean filter is run. The editor SHALL NOT take the hash from the version it read. The key SHALL be computed again when the file's version, its path, its worktree or the repository's state changes, off the main thread, and an answer for an older state SHALL be dropped. The mark SHALL be available for a file that Review lists in some scope, in a repository, with a known key: one that `status` has an entry for (so not an ignored file, and a new empty file is), and that is not only stat-dirty, which is a tracked file whose work tree differs from HEAD, whose index differs from HEAD (also after the change was undone in the file), or whose mode changed. The read SHALL be the one batch that names the whole repository's changes, so its cost is that of Review's first batch and no second parser is written.
 #### Scenario: The same key as Review
 - **WHEN** a file is open in the editor and in a Review tab of its worktree
 - **THEN** the editor's key equals the Review entry's key, also when the file is a symbolic link.
@@ -14,6 +14,15 @@ The editor SHALL show whether the file it has open is viewed, and let the person
 #### Scenario: An edit
 - **WHEN** the file changes on disk after it was marked
 - **THEN** it is no longer viewed, in the editor and in Review.
+#### Scenario: The repository changes
+- **WHEN** the file's HEAD or index changes (a commit by an agent, a `git restore --staged`) while it is open
+- **THEN** the key is read again, and the item, the mark and the availability of ⌥⌘V follow what Review lists now.
+#### Scenario: An ignored file
+- **WHEN** the open file is ignored by Git (`.env`, build output)
+- **THEN** there is no viewed item.
+#### Scenario: A new empty file
+- **WHEN** the open file is new and empty
+- **THEN** it can be marked, as Review lists it.
 #### Scenario: A file Review lists nowhere
 - **WHEN** the open file's work tree and index are both its HEAD blob
 - **THEN** there is no viewed item and ⌥⌘V does not apply.

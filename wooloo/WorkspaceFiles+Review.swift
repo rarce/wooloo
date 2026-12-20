@@ -319,7 +319,8 @@ extension WorkspaceFiles {
     /// The key of one file, and whether Review lists the file.
     struct ReviewViewedFileKey: Equatable, Sendable {
         let key: ReviewViewedKey
-        /// Review lists the file in some scope: its work tree differs from HEAD, or its index does.
+        /// Review lists the file in some scope: `status` has an entry for it (so not an ignored file, and a new empty
+        /// file is listed), and it is not only stat-dirty.
         let isListed: Bool
     }
 
@@ -330,7 +331,7 @@ extension WorkspaceFiles {
     /// file, and, for a path they do not name, `headBlobSection`. The version the editor read is not used: it hashes
     /// what the editor opened, which for a symlink is the target. `path` is relative to `location.root`, as the
     /// listing names it. Nil when a part is unknown: a path with a newline or that does not validate, or a lookup
-    /// that failed.
+    /// that failed. `status` (with `GIT_OPTIONAL_LOCKS=0`, as every batch read) says whether the listing has the path at all.
     @available(*, noasync, message: "Blocks its thread: call it inside WorkspaceFiles.blocking")
     static func reviewViewedKey(path: String, at location: WorkspaceFileLocation) throws -> ReviewViewedFileKey? {
         guard !path.contains("\n"), (try? validateRelativePath(path)) != nil else { return nil }
@@ -343,21 +344,25 @@ extension WorkspaceFiles {
             headBlobSection([path]),
             GitSection(reviewPlumbing("diff-index", rawArguments + [head, "--"]), limit: limit),
             GitSection(reviewPlumbing("diff-index", rawArguments + ["--cached", head, "--"]), limit: limit),
+            GitSection(["status", "--porcelain=v2", "-z", "--untracked-files=all", "--", ":(literal)" + path], limit: limit),
         ])
-        guard results.count == 4, case .success(let hashed) = results[0], let hash = parseHashes(hashed)[path], !hash.isEmpty else { return nil }
+        guard results.count == 5, case .success(let hashed) = results[0], let hash = parseHashes(hashed)[path], !hash.isEmpty else { return nil }
         let blobLine = (try? results[1].get()).flatMap { String(decoding: $0, as: UTF8.self).split(separator: "\n", omittingEmptySubsequences: false).first }
         return viewedFileKey(root: location.root, path: path, hash: hash, blobLine: blobLine.map(String.init), emptyBlob: emptyBlob,
                              work: ReviewReadParsing.raw((try? results[2].get()) ?? Data()),
-                             cached: ReviewReadParsing.raw((try? results[3].get()) ?? Data()))
+                             cached: ReviewReadParsing.raw((try? results[3].get()) ?? Data()),
+                             status: ReviewReadParsing.status((try? results[4].get()) ?? Data()))
     }
 
     /// The pure part of `reviewViewedKey`, with the rules of the listing: a path a `diff-index` names has its left oid as
     /// HEAD blob (the empty blob for a zero one), the work tree's record before the index's; any other path has the
-    /// blob `headBlobSection` found, the empty blob when HEAD has none. The file is listed when its content is not its
-    /// HEAD blob, when the index differs from HEAD for it (it was staged, also if undone in the file since), or when
-    /// only its mode changed.
+    /// blob `headBlobSection` found, the empty blob when HEAD has none. The file is listed when `status` has an entry
+    /// for it, which is the listing's own source (an ignored file has none, a new empty file has), and it is not
+    /// only stat-dirty: a tracked file is listed when its content is not its HEAD blob, when the index differs from
+    /// HEAD for it (it was staged, also if undone in the file since), or when its mode changed.
     static func viewedFileKey(root: String, path: String, hash: String, blobLine: String?, emptyBlob: String,
-                              work: [ReviewReadParsing.RawEntry], cached: [ReviewReadParsing.RawEntry]) -> ReviewViewedFileKey? {
+                              work: [ReviewReadParsing.RawEntry], cached: [ReviewReadParsing.RawEntry],
+                              status: [ReviewReadParsing.StatusEntry]) -> ReviewViewedFileKey? {
         let headBlob: String
         if let raw = (work + cached).first(where: { $0.path == path }) {
             headBlob = ReviewReadParsing.isZero(raw.oldOID) ? emptyBlob : raw.oldOID
@@ -368,7 +373,9 @@ extension WorkspaceFiles {
         let staged = cached.contains { $0.path == path || $0.originalPath == path }
         let modeOnly = work.first { $0.path == path }.map { $0.oldMode != $0.newMode } ?? false
         let key = ReviewViewedKey(root: ReviewWorktrees.normalized(root), path: path, headBlob: headBlob, contentHash: hash)
-        return ReviewViewedFileKey(key: key, isListed: hash != headBlob || staged || modeOnly)
+        let known = status.first { $0.path == path }
+        let changed = hash != headBlob || staged || modeOnly || known?.originalPath != nil
+        return ReviewViewedFileKey(key: key, isListed: known.map { $0.isUntracked || $0.isUnmerged || changed } ?? false)
     }
 
     // MARK: Patches

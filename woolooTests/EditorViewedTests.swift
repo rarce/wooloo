@@ -270,6 +270,28 @@ final class EditorViewedKeyTests: XCTestCase {
         XCTAssertEqual(try WorkspaceFiles.reviewViewedKey(path: "b.txt", at: repo)?.isListed, true)
     }
 
+    func testAnIgnoredFileIsNotListedAndANewEmptyFileIs() throws {
+        let repo = try sandbox.repository("repo", files: [".gitignore": ".env\nbuild/\n", "a.txt": "one\n"])
+        try sandbox.sh("printf 'SECRET=1\\n' > .env && mkdir build && printf 'x\\n' > build/out.o && : > empty.txt", in: "repo")
+        XCTAssertEqual(try WorkspaceFiles.reviewViewedKey(path: ".env", at: repo)?.isListed, false, "ignored: status has no entry for it")
+        XCTAssertEqual(try WorkspaceFiles.reviewViewedKey(path: "build/out.o", at: repo)?.isListed, false)
+        let empty = try XCTUnwrap(try compare("empty.txt", in: repo))
+        XCTAssertEqual(empty.key.contentHash, empty.key.headBlob, "an empty file is the empty blob, as HEAD's side of an added file")
+        XCTAssertTrue(empty.isListed, "but status lists it as new, as Review does")
+    }
+
+    func testACommitAfterTheKeyWasReadLeavesTheFileListedNowhere() throws {
+        let repo = try sandbox.repository("repo", files: ["a.txt": "one\n"])
+        try sandbox.write(["a.txt": "two\n"], in: "repo")
+        let before = try XCTUnwrap(try WorkspaceFiles.reviewViewedKey(path: "a.txt", at: repo))
+        XCTAssertTrue(before.isListed)
+        try sandbox.sh("git commit -qam two", in: "repo")
+        let after = try XCTUnwrap(try WorkspaceFiles.reviewViewedKey(path: "a.txt", at: repo))
+        XCTAssertFalse(after.isListed, "committed: Review lists nothing")
+        XCTAssertNotEqual(after.key.headBlob, before.key.headBlob, "HEAD moved")
+        XCTAssertEqual(after.key.contentHash, before.key.contentHash)
+    }
+
     func testAModeOnlyChangeIsListed() throws {
         let repo = try sandbox.repository("repo", files: ["run.sh": "echo\n"])
         try sandbox.sh("chmod +x run.sh", in: "repo")
@@ -315,6 +337,8 @@ final class EditorViewedModelTests: XCTestCase {
         private let lock = NSLock()
         private var content = "c1"
         private(set) var asked = 0
+        private(set) var committed = false
+        func commit() { lock.lock(); committed = true; lock.unlock() }
         func set(_ value: String) { lock.lock(); content = value; lock.unlock() }
         func answer(_ worktree: WorkspaceFileLocation, _ path: String) -> WorkspaceFiles.ReviewViewedFileKey? {
             lock.lock(); defer { lock.unlock() }
@@ -413,6 +437,25 @@ final class EditorViewedModelTests: XCTestCase {
         await waitUntil("b's key") { model.key?.path == "b.txt" }
         try? await Task.sleep(for: .milliseconds(300))
         XCTAssertEqual(model.key?.path, "b.txt", "the answer for a.txt, which came later, is dropped")
+    }
+
+    func testACommitAfterTheKeyIsKnownAsksAgainAndTheItemGoes() async {
+        let answers = Answers()
+        let model = EditorViewedModel(.init(board: board, file: file, key: { worktree, path in
+            var read = answers.answer(worktree, path)
+            if answers.committed { read = .init(key: read!.key, isListed: false) }
+            return read
+        }))
+        model.update(location: location, resolved: resolved, version: "v1", isDirty: false, repository: 1)
+        await waitUntil("key") { model.isCurrent }
+        XCTAssertNotNil(model.item)
+        answers.commit()
+        model.update(location: location, resolved: resolved, version: "v1", isDirty: false, repository: 1)
+        XCTAssertNotNil(model.item, "nothing changed in the repository yet")
+        model.update(location: location, resolved: resolved, version: "v1", isDirty: false, repository: 2)
+        XCTAssertEqual(model.item?.isEnabled, true, "a change of the repository alone does not disable the item")
+        await waitUntil("asked again") { answers.asked == 2 && model.item == nil }
+        XCTAssertNil(model.item)
     }
 
     func testNoWorktreeMeansNoItem() async {

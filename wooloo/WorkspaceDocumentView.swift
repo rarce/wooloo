@@ -474,7 +474,11 @@ struct WorkspaceDocumentView: View {
         // The viewed key is of the file on disk: a new version of it, or a change of what the buffer holds, asks again.
         .onChange(of: document.version) { _, _ in updateViewed() }
         .onChange(of: document.isDirty) { _, _ in updateViewed(); if isFocused { reviewTarget?.invalidate() } }
-        .onChange(of: viewed.isViewed) { _, _ in if isFocused { reviewTarget?.invalidate() } }
+        // The command's availability is read as a snapshot: it follows the item (a key arriving, a mark, a dirty buffer).
+        .onChange(of: viewed.item) { _, _ in if isFocused { reviewTarget?.invalidate() } }
+        // A commit, a stage or an unstage moves the HEAD blob and what Review lists. NOTE for #452: `gitBasesVersion` is
+        // the document view's counter the watcher, `repositoryDidChange` and activation bump; if it moves, so does this.
+        .onChange(of: gitBasesVersion) { _, _ in updateViewed() }
     }
 
     private var noteProblemShown: Binding<Bool> {
@@ -557,7 +561,8 @@ struct WorkspaceDocumentView: View {
 
     private func updateViewed() {
         guard document.kind == .file, !document.isUntitled else { return viewed.forget() }
-        viewed.update(location: document.location, resolved: notes.resolved, version: document.version, isDirty: document.isDirty)
+        viewed.update(location: document.location, resolved: notes.resolved, version: document.version, isDirty: document.isDirty,
+                      repository: gitBasesVersion)
     }
 
     /// The margin's marks: the buffer's text comes from the change bars' diff, and a press shows the notes.
