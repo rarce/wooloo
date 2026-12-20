@@ -559,12 +559,37 @@ final class CoreKittyImageTests: XCTestCase {
     }
 
     @MainActor
-    func testCancellingTheWindowClearsTheImages() async throws {
+    func testImagesSurviveACancelBecauseTheWindowOnlySwitchedConnection() async throws {
         let rig = Rig(focused: true, owner: self)
         defer { Task { await rig.stop() } }
         let again = try await reconnect(rig, coreID: "0123456789abcdef", cancelFirst: true)
-        XCTAssertFalse(again.isEmpty)
-        XCTAssertTrue(again.allSatisfy { $0.graphics.isEmpty })
+        XCTAssertEqual(again.first?.graphics.count, 2, "cancel() is also a window showing another connection")
+    }
+
+    @MainActor
+    func testReleasingTheBackendFreesTheImages() async throws {
+        weak var box: CoreImageStoreBox?
+        do {
+            let rig = Rig(focused: true, owner: self)
+            box = rig.backend.imageBox
+            rig.start()
+            try await rig.wait("first attach") { rig.channels().count == 1 }
+            rig.server?.send(transmit(31) + place(31) + placeholders(31), on: rig.channels()[0])
+            try await rig.wait("the image on screen") { rig.surfaces(of: "t1").contains { $0.graphics.count == 2 } }
+            rig.presentation.cancel()
+            _ = try? await rig.worker?.value
+            XCTAssertFalse(box?.withStore { $0.isEmpty } ?? true, "Kept while the backend lives")
+            await rig.stop()
+        }
+        try await Task.sleep(for: .milliseconds(200))
+        XCTAssertNil(box, "No explicit discard: the images go with the backend")
+    }
+
+    func testPutDropsWhatIsAlreadyTooOld() {
+        var store = CoreImageStore()
+        store.put(TerminalImageSet(images: [image(1, bytes: 300)]), core: "c", terminal: "old", now: 0)
+        store.put(TerminalImageSet(images: [image(2, bytes: 300)]), core: "c", terminal: "new", now: CoreImageStore.retention + 1)
+        XCTAssertEqual(store.terminals, ["new"], "A paused presentation's store expires on the next put")
     }
 
     @MainActor

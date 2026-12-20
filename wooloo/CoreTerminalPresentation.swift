@@ -99,14 +99,12 @@ final class CoreTerminalPresentation: TerminalPresentation, @unchecked Sendable 
     /// Clipboard writes from the programs this window types into, set by `run`.
     private var onClipboard: ((String) -> Void)?
     private var pendingDrainClosed: [(attachment: Attachment, discardAt: TimeInterval)] = []
-    /// Kitty images of the terminals this window left, kept to restore at the next attach. Memory
-    /// only (they are screenshots): never persisted, never traced, cleared when the window closes.
-    /// Held by the backend: a lost connection leaves it for the next presentation of the same core,
-    /// and only `cancel()` clears it.
-    private var imageStore: CoreImageStore {
-        get { backend.imageBox.withStore { $0 } }
-        set { backend.imageBox.withStore { $0 = newValue } }
-    }
+    /// Every access to the kitty images kept for the terminals this window left goes through one
+    /// locked call on the backend's box: an older presentation tearing down and a newer one
+    /// running share it.
+    private func imageStore<R>(_ body: (inout CoreImageStore) -> R) -> R { backend.imageBox.withStore(body) }
+    /// When the store last dropped what is too old.
+    private var lastImageExpiry: TimeInterval = -.infinity
     /// Identifies the core this connection talks to: images are never carried to another one.
     private var coreID = ""
     /// The clock the image store ages by; tests replace it before `run`.
@@ -119,11 +117,6 @@ final class CoreTerminalPresentation: TerminalPresentation, @unchecked Sendable 
     @discardableResult
     private func retire(_ attachment: Attachment, handingOff: Bool = false) -> TerminalImageSet? {
         let now = ProcessInfo.processInfo.systemUptime
-        // A closing window keeps nothing: no snapshot is worth copying up to 32 MB for.
-        if cancelled && !handingOff {
-            pendingDrainClosed.append((attachments[attachment.terminal].flatMap { $0.id == attachment.id ? $0 : nil } ?? attachment, now + 0.5))
-            return nil
-        }
         var retired = attachments[attachment.terminal].flatMap { $0.id == attachment.id ? $0 : nil } ?? attachment
         if !retired.inbox.isEmpty {
             retired.ingest(retired.inbox, now: now)
@@ -134,7 +127,7 @@ final class CoreTerminalPresentation: TerminalPresentation, @unchecked Sendable 
             ?? retired.emulator.snapshotImages().trimmed(toBytes: Int(KittyImageBudget.storageLimit))
         pendingDrainClosed.append((retired, now + 0.5))
         guard !images.isEmpty else { return nil }
-        if !handingOff && !cancelled { imageStore.put(images, core: coreID, terminal: retired.terminal, now: imageClock()) }
+        if !handingOff { imageStore { $0.put(images, core: coreID, terminal: retired.terminal, now: imageClock()) } }
         return images
     }
     private var lastEventSeq: UInt64 = 0
@@ -334,7 +327,7 @@ final class CoreTerminalPresentation: TerminalPresentation, @unchecked Sendable 
             self.cellHeight = max(cellHeight, 1)
             self.onClipboard = onClipboard
             self.coreID = connection.hello?.core.id ?? ""
-            imageStore.drop(coreOtherThan: coreID)
+            imageStore { $0.drop(coreOtherThan: coreID) }
             return !cancelled
         }
         guard proceed else { connection.close(); return }
@@ -394,7 +387,6 @@ final class CoreTerminalPresentation: TerminalPresentation, @unchecked Sendable 
     func cancel() {
         let current = lock.withLock { () -> CoreConnection? in
             cancelled = true
-            imageStore.removeAll()
             updateFocusedViewers()
             return connection
         }
@@ -882,11 +874,11 @@ final class CoreTerminalPresentation: TerminalPresentation, @unchecked Sendable 
                     for terminal in affected {
                         pendingInputByPane[terminal] = nil
                         // The program there is gone or changed: its images are not the next one's.
-                        imageStore.drop(terminal: terminal)
+                        imageStore { $0.drop(terminal: terminal) }
                         attachments[terminal]?.pendingImages = nil
                     }
                     if event.terminal == nil {
-                        imageStore.removeAll()
+                        imageStore { $0.removeAll() }
                         for terminal in Array(attachments.keys) { attachments[terminal]?.pendingImages = nil }
                     }
                 }
@@ -966,7 +958,7 @@ final class CoreTerminalPresentation: TerminalPresentation, @unchecked Sendable 
         let found = arrangement.structure.tab(wanted).map { arrangement.structure.spaces[$0.space].tabs[$0.tab].root }
         let existing = Set(arrangement.terminals.map(\.address))
         pendingInputByPane = pendingInputByPane.filter { existing.contains($0.key) }
-        imageStore.drop(notIn: existing)
+        imageStore { $0.drop(notIn: existing) }
         needsTree = false
         if let found {
             if tab?.id != wanted { tabBootID = "core-\(wanted)-\(UUID().uuidString)" }
@@ -1235,7 +1227,7 @@ final class CoreTerminalPresentation: TerminalPresentation, @unchecked Sendable 
             // The images of this terminal: those of the stream this one replaces, or those left
             // when the window last showed it.
             var carried = previous.flatMap { retire($0, handingOff: true) }
-            let stored = imageStore.take(core: coreID, terminal: terminal, now: imageClock())
+            let stored = imageStore { $0.take(core: coreID, terminal: terminal, now: imageClock()) }
             carried = carried ?? stored
             attachments[terminal] = Attachment(id: nextAttachmentID, terminal: terminal, channel: channel,
                                                channelGeneration: connection.channelGeneration(channel), emulator: emulator, rect: rect, observing: observe,
@@ -1404,7 +1396,11 @@ final class CoreTerminalPresentation: TerminalPresentation, @unchecked Sendable 
         let drainStart = TerminalPipelineMetrics.now()
         let outcome = lock.withLock { () -> (surface: HerdrSurface, bytes: Int, rows: Int, panes: Int, firstDataAt: UInt64?, isFirstForBoot: Bool)? in
             let now = ProcessInfo.processInfo.systemUptime
-            imageStore.expire(now: imageClock())
+            // Once a second, and only while something is kept.
+            if now - lastImageExpiry >= 1 {
+                lastImageExpiry = now
+                imageStore { if !$0.isEmpty { $0.expire(now: imageClock()) } }
+            }
             for idx in pendingDrainClosed.indices where !pendingDrainClosed[idx].attachment.inbox.isEmpty {
                 pendingDrainClosed[idx].attachment.writePTY(pendingDrainClosed[idx].attachment.inbox)
                 pendingDrainClosed[idx].attachment.inbox = Data()
@@ -1779,15 +1775,19 @@ private extension TerminalRGB {
     init(_ color: UInt32) { self.init(UInt8((color >> 16) & 255), UInt8((color >> 8) & 255), UInt8(color & 255)) }
 }
 
-/// The kitty images of terminals a window left (`CoreTerminalPresentation.retire`), by core and
-/// terminal: what the next attach restores. Not thread-safe (the presentation's lock guards it)
-/// and memory only: the images are screenshots. The clock is passed in so tests can age it.
+/// Where a backend keeps its `CoreImageStore`, behind a lock. Presentations are rebuilt on every
+/// reconnect and paused when a window shows another connection, but the backend lives as long as
+/// its store (`HerdrStore`): the images outlive them and go when it is released.
 final class CoreImageStoreBox: @unchecked Sendable {
     private let lock = NSLock()
     private var store = CoreImageStore()
     func withStore<R>(_ body: (inout CoreImageStore) -> R) -> R { lock.withLock { body(&store) } }
 }
 
+/// The kitty images of terminals a window left (`CoreTerminalPresentation.retire`), by core and
+/// terminal: what the next attach restores. Not thread-safe (use it through `CoreImageStoreBox`)
+/// and memory only: the images are screenshots. The clock is passed in so tests can age it.
+/// A paused connection holds at most `KittyImageBudget.presentationLimit` for at most `retention`.
 struct CoreImageStore {
     struct Key: Hashable { let core: String; let terminal: String }
     private struct Entry { var set: TerminalImageSet; let detachedAt: TimeInterval }
@@ -1804,6 +1804,7 @@ struct CoreImageStore {
     /// `KittyImageBudget.presentationLimit`, the oldest detached terminals go first.
     mutating func put(_ set: TerminalImageSet, core: String, terminal: String, now: TimeInterval, otherBytes: Int = 0) {
         let key = Key(core: core, terminal: terminal)
+        expire(now: now)
         guard !set.isEmpty else { entries[key] = nil; return }
         entries[key] = Entry(set: set, detachedAt: now)
         evict(otherBytes: otherBytes)
