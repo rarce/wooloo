@@ -71,6 +71,8 @@ final class CoreTerminalPresentation: TerminalPresentation, @unchecked Sendable 
     private var dirty = false
     /// A trailing search feed is waiting for the terminal to go quiet, and a wake-up is scheduled for it.
     private var followTimerScheduled = false
+    /// How many times that wake-up fired (tests).
+    private(set) var followTimerWakes = 0
     private var nextComposeDeadline: TimeInterval?
     private var pendingPriorityPane: String?
     private var priorityExpiresAt: TimeInterval = 0
@@ -1735,7 +1737,7 @@ final class CoreTerminalPresentation: TerminalPresentation, @unchecked Sendable 
                 followTimerScheduled = true
                 DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + .nanoseconds(Int(VTTerminal.quietNanoseconds) + 10_000_000)) { [weak self] in
                     guard let self else { return }
-                    self.lock.withLock { self.followTimerScheduled = false }
+                    self.lock.withLock { self.followTimerScheduled = false; self.followTimerWakes += 1 }
                     self.wake.signal()
                 }
             }

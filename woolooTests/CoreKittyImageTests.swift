@@ -1329,13 +1329,22 @@ final class CoreKittyImageTests: XCTestCase {
         }
         XCTAssertNotNil(found)
         let feeds = presentation.withEmulator("t2") { $0.searchFeedCount } ?? 0
+        let wakes = presentation.withEmulator("t2") { _ in presentation.followTimerWakes } ?? 0
         // Real time passes for the quiet period, the fake clock only for the feed's own duration.
         _ = presentation.withEmulator("t2") { $0.searchClock = { DispatchTime.now().uptimeNanoseconds } }
+        // Wait out the find's own wake-ups, then send the output that puts a feed off.
+        try await Task.sleep(for: .milliseconds(100))
+        let sentAt = ContinuousClock.now
         rig.server?.send(Data("\r\nmore output".utf8), on: visible)
-        try await rig.wait("a follow is put off") { presentation.withEmulator("t2") { $0.followPending } == true || (presentation.withEmulator("t2") { $0.searchFeedCount } ?? 0) > feeds }
+        try await rig.wait("a follow is put off, with no feed yet") {
+            presentation.withEmulator("t2") { $0.followPending && $0.searchFeedCount == feeds } == true
+        }
         try await rig.wait("the put-off feed ran once the output stopped") {
             presentation.withEmulator("t2") { !$0.followPending && $0.searchFeedCount > feeds } == true
         }
+        let waited = ContinuousClock.now - sentAt
+        XCTAssertGreaterThanOrEqual(waited, .milliseconds(250), "The feed waited for the quiet interval")
+        XCTAssertGreaterThan(presentation.followTimerWakes, wakes, "and the scheduled wake-up is what ran it")
     }
 
     /// Typing in the visible pane with Find open (a one-letter query) over a full 10 MB history, against no search.
@@ -1343,7 +1352,7 @@ final class CoreKittyImageTests: XCTestCase {
     @MainActor
     func testTypingLatencyWithFindOpenOverAFullHistory() async throws {
         guard ProcessInfo.processInfo.environment["WOOLOO_FINDBENCH"] != nil else { throw XCTSkip("set WOOLOO_FINDBENCH=1") }
-        func run(search: Bool, settled: Bool = false, pauses: Bool = false) async throws -> [Double] {
+        func run(search: Bool, settled: Bool = false, pauses: Bool = false, noisy: Bool = false) async throws -> [Double] {
             let rig = Rig(focused: true, owner: self, watches: true)
             defer { Task { await rig.stop() } }
             _ = try await leaveWatched(rig)
@@ -1367,6 +1376,17 @@ final class CoreKittyImageTests: XCTestCase {
                 Thread.detachNewThread { _ = presentation.find("e", in: "t2", older: true, request: 1); done.signal() }
                 if settled { await Self.awaiting(done); try await Task.sleep(for: .milliseconds(300)) }
             }
+            // A status line redrawn every 100 ms, as an agent's TUI does: the terminal is never quiet.
+            let redraw = Task.detached {
+                guard noisy else { return }
+                var n = 0
+                while !Task.isCancelled {
+                    n += 1
+                    rig.server?.send(Data("\u{1b}7\u{1b}[1;1Hstatus \(n)\u{1b}8".utf8), on: visible)
+                    try? await Task.sleep(for: .milliseconds(100))
+                }
+            }
+            defer { redraw.cancel() }
             var latencies: [Double] = []
             for index in 0..<60 {
                 let mark = rig.surfaces(of: "t2").count
@@ -1379,13 +1399,13 @@ final class CoreKittyImageTests: XCTestCase {
             await rig.stop()
             return latencies.sorted()
         }
-        for (search, settled, pauses) in [(false, false, false), (true, false, false), (true, true, false), (true, true, true)] {
+        for (search, settled, pauses, noisy) in [(false, false, false, false), (true, true, false, false), (true, true, false, true)] {
             var lines: [String] = []
             for _ in 0..<3 {
-                let l = try await run(search: search, settled: settled, pauses: pauses)
+                let l = try await run(search: search, settled: settled, pauses: pauses, noisy: noisy)
                 lines.append(String(format: "median %.1f p95 %.1f worst %.1f slow(>20ms) %d/%d", l[l.count / 2], l[Int(Double(l.count) * 0.95)], l.last ?? 0, l.filter { $0 > 20 }.count, l.count))
             }
-            print("FINDBENCH \(!search ? "no search" : settled ? (pauses ? "find open, search finished, typing in bursts (262 ms pauses)" : "find open, search finished") : "find open, while it searches"): " + lines.joined(separator: " | "))
+            print("FINDBENCH \(!search ? "no search" : settled ? (noisy ? "find open, search finished, status line redrawn every 100 ms" : "find open, search finished") : "find open, while it searches"): " + lines.joined(separator: " | "))
         }
     }
 

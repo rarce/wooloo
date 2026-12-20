@@ -449,7 +449,7 @@ final class CoreTerminalInputTests: XCTestCase {
         XCTAssertGreaterThan(vt.lastFindStepNanoseconds, VTTerminal.slowFeedNanoseconds, "A step is timed")
         let place = vt.selectedMatchInViewport()
         // Frames that keep changing do not feed, however long they go on.
-        clock.tick = 20_000_000
+        clock.tick = 1_000_000
         for _ in 0..<40 { _ = vt.followMatch() }
         XCTAssertEqual(vt.searchFeedCount, feeds, "No feed while the terminal keeps changing")
         XCTAssertTrue(vt.followPending)
@@ -458,6 +458,7 @@ final class CoreTerminalInputTests: XCTestCase {
         // Quiet for 250 ms: one feed.
         clock.now += VTTerminal.quietNanoseconds
         XCTAssertTrue(vt.followIsDue)
+        clock.tick = 10_000_000
         _ = vt.followWhenQuiet()
         XCTAssertEqual(vt.searchFeedCount, feeds + 1, "The quiet feed runs once")
         XCTAssertFalse(vt.followPending)
@@ -468,6 +469,27 @@ final class CoreTerminalInputTests: XCTestCase {
         XCTAssertNotNil(vt.find("needle 4", older: false))
         XCTAssertGreaterThan(vt.searchFeedCount, feeds + 1, "An explicit find feeds")
         XCTAssertFalse(vt.followPending, "and settles what was waiting")
+    }
+
+    /// A terminal that redraws every 100 ms is never quiet for 250 ms: its search still catches up, at most
+    /// about once per max(1 s, 10 × a feed).
+    func testASearchOnATerminalThatNeverGoesQuietStillCatchesUp() throws {
+        let vt = try VTTerminal(cols: 100, rows: 24)
+        vt.write(Data((1...500).map { "needle \($0)" }.joined(separator: "\r\n").utf8))
+        final class Clock: @unchecked Sendable { var now: UInt64 = 1_000_000_000; var tick: UInt64 = 10_000_000 }
+        let clock = Clock()
+        vt.searchClock = { clock.now += clock.tick; return clock.now }
+        XCTAssertNotNil(vt.find("needle 4"))
+        let feeds = vt.searchFeedCount
+        // 40 frames over 3 s, one every 75 ms, the feed itself 20 ms.
+        clock.tick = 10_000_000
+        for _ in 0..<40 {
+            clock.now += 75_000_000
+            _ = vt.followMatch()
+        }
+        let fed = vt.searchFeedCount - feeds
+        XCTAssertGreaterThanOrEqual(fed, 1, "It catches up although it was never quiet")
+        XCTAssertLessThanOrEqual(fed, 4, "but about once a second at most: \(fed)")
     }
 
     func testFastSearchFeedsFollowEveryFrame() throws {

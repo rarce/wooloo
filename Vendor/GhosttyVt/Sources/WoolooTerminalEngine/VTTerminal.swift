@@ -681,6 +681,9 @@ public final class VTTerminal {
     /// How long the terminal must be quiet before a put-off feed runs.
     public static let quietNanoseconds: UInt64 = 250_000_000
     private var lastChangeAt: UInt64?
+    private var firstPendingAt: UInt64?
+    /// The longest a put-off feed waits while the terminal keeps changing.
+    public static let maximumStalenessNanoseconds: UInt64 = 1_000_000_000
     /// How many times the search was fed, for tests of the pacing.
     public private(set) var searchFeedCount = 0
     private var lastFeedNanoseconds: UInt64 = 0
@@ -690,6 +693,7 @@ public final class VTTerminal {
         let result = ghostty_search_feed(search)
         searchFeedCount += 1
         followPending = false
+        firstPendingAt = nil
         lastFeedNanoseconds = searchClock() &- started
         return result == GHOSTTY_SUCCESS
     }
@@ -729,8 +733,12 @@ public final class VTTerminal {
     public func followMatch() -> (start: (column: Int, row: Int), end: (column: Int, row: Int))? {
         guard let search else { return nil }
         if lastFeedNanoseconds > Self.slowFeedNanoseconds {
-            lastChangeAt = searchClock()
+            let now = searchClock()
+            lastChangeAt = now
+            if !followPending { firstPendingAt = now }
             followPending = true
+            // Output that never pauses still catches the search up once its staleness bound is reached.
+            if followIsDue { _ = timedFeed(search) }
             return selectedMatchInViewport()
         }
         _ = timedFeed(search)
@@ -740,7 +748,12 @@ public final class VTTerminal {
     /// Whether a feed was put off and the terminal has been quiet long enough for it.
     public var followIsDue: Bool {
         guard followPending, let last = lastChangeAt else { return false }
-        return searchClock() &- last >= Self.quietNanoseconds
+        let now = searchClock()
+        if now &- last >= Self.quietNanoseconds { return true }
+        // A terminal that never goes quiet (an agent redrawing its status line) still catches up:
+        // at most one feed per max(1 s, 10 × a feed), so about 10% of the lock at the worst.
+        if let first = firstPendingAt, now &- first >= max(Self.maximumStalenessNanoseconds, lastFeedNanoseconds &* 10) { return true }
+        return false
     }
 
     /// Whether a feed is waiting for the terminal to be quiet (the caller should look again later).
