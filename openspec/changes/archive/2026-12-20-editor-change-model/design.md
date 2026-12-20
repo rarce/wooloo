@@ -10,11 +10,15 @@
 
 `EditorHunk.hunks(text:head:index:)` is not `changes()` with more fields, on purpose. `changes()` draws one bar where a staged hunk and an unstaged one touch, shaped by the HEAD hunk. A person who reverts or peeks at that bar means the unstaged part, whose old text is the index: so the list holds every hunk of the index diff (base `.index`) and the hunks of the HEAD diff that no unstaged hunk touches (base `.head`, the staged-only ones), sorted by line. Each hunk's old range is therefore relative to the text of its own base, and a click maps to a hunk with `EditorHunk.hunk(touching:count:in:)`.
 
+When the two touch only in part (a staged hunk of lines 10-20 and an unstaged one at line 20), the list keeps only the unstaged hunk: lines 10-19 are in the gutter's `changes` and not in `hunks`. A feature that needs every changed line, such as E1's tint of unseen changes and E2's ruler, reads `changes`; one that acts on a hunk (peek, revert) reads `hunks`. Both come from one `EditorLineChanges.analyse(text:head:index:)`, a single pair of diffs, and `changes(...)` and `EditorHunk.hunks(...)` are views of its result.
+
+Lines are 0-based, as the gutter's. The review's notes count from 1; what makes a note converts.
+
 Lines are split on "\n" only, as `hunks()` does, so a hunk's line numbers are those of that split; features that turn them into text ranges (E3's revert) use the same split. CRLF lines keep their "\r" on both sides, and a text without a final newline has no trailing empty line.
 
 ### 2. The coordinator publishes, and the view does not observe it
 
-`EditorLineChangeCoordinator` becomes an `ObservableObject` with `@Published private(set) var changes` and `hunks`. It sets them only when the new value differs (the diff reruns after every pause in typing and mostly finds the same bars), and calls `onChange` after. `WorkspaceDocumentView` keeps it in `@State`, not `@StateObject`: the whole editor view must not re-render on each publication. A view that shows something from it observes it itself: `EditorStatusBar` holds it as an `@ObservedObject` (from `EditorChromeContext.lineChanges`), so a status item that reads `hunks` or `changes` redraws when they are published and only the bar re-renders; `EditorGitOverview` does the same for the ruler.
+`EditorLineChangeCoordinator` becomes an `ObservableObject` with `@Published private(set) var changes` and `hunks`. It sets them only when the new value differs (the diff reruns after every pause in typing and mostly finds the same bars), and calls `onChange` after. `WorkspaceDocumentView` keeps it in `@State`, not `@StateObject`: the whole editor view must not re-render on each publication. A view that shows something from it observes it itself: `EditorStatusBar` holds it as an `@ObservedObject` (from `EditorChromeContext.lineChanges`), so a status item that reads `hunks` or `changes` redraws when they are published and only the bar re-renders. The ruler is not changed: the coordinator still pushes `changes` into it from `refreshOverview()`.
 
 ### 3. Geometry
 
@@ -34,13 +38,18 @@ The gutter's y is the text view's y (it is a floating subview that scrolls with 
 
 ### 5. The worktree of a file
 
-`EditorWorktree.resolve(path:in:)` (blocking; call it inside `WorkspaceFiles.blocking`):
+`EditorWorktree.resolve(path:in:)` (blocking; call it inside `WorkspaceFiles.blocking`, or use the async `worktree(ofFile:at:)`):
 
 1. Run `git rev-parse --show-toplevel --show-prefix` in the file's directory (a location whose root is that directory, so it works for a nested worktree and over SSH). Not a repository: nil.
-2. The known spellings are the Space's root and then the listed worktrees (`WorkspaceFiles.repository(at:).worktrees`, not bare, not prunable), in that order. The toplevel is matched against them after canonicalising (`WorkspaceFileWatcher.canonicalPath` for a local Space, as-is for SSH), the first match winning, so `/tmp` and `/private/tmp` or a symlinked checkout match, and the root is **the matched entry's own spelling, normalised** (`ReviewWorktrees.normalized`). That is what `reviewWorktreeEntries` yields for the same worktree, which is the key `openReview(root:)` and the notes inbox use. If nothing matches, the toplevel, normalised.
-3. The relative path is the prefix plus the file's name, so it does not depend on how the root is spelled.
+2. The known places are the Space's root and then the listed worktrees (`WorkspaceFiles.repository(at:).worktrees`, not bare, not prunable), in that order. A known place **matches** when, after canonicalising (`WorkspaceFileWatcher.canonicalPath` for a local Space, as-is for SSH), it holds the file's directory and is the toplevel or inside it. The deepest match wins, and the root is that entry's own spelling, normalised (`ReviewWorktrees.normalized`). That is what `reviewWorktreeEntries` yields for the same file, which is the key `openReview(root:)` and the notes inbox use.
+   - The Space's root can be a **subfolder** of its repository (`<repo>/app`): Review offers it as the checkout, so a toplevel that contains it matches it, and the file's root is `<repo>/app`. A file of the repository outside that folder does not match it and gets the toplevel.
+   - A worktree nested in the Space matches itself, not the Space's root, because the Space's root is not inside that worktree's toplevel.
+   - Nothing matches: the list of worktrees is read once more with `git worktree list` (not the shared load, which may be stale: an agent can add a worktree in a terminal without anything posting `repositoryDidChange`), once per toplevel until the repository reloads; if it still does not match, the toplevel, normalised.
+3. The path is the prefix plus the file's name: **from the toplevel**. Review reads with `:(top,literal)` pathspecs and plumbing commands whose paths start at the top, so that is the path it uses for a file whatever its `location.root` is; for an ordinary worktree it is also relative to the root.
 
-The matching is a pure function (`EditorWorktree.root(forToplevel:known:canonical:)`) tested without Git; the rest is tested on `WorkspaceGitSandbox` repositories, with the fake `ssh`, and against `reviewWorktreeEntries` for the same worktree.
+Over SSH nothing is canonicalised (no `realpath` per entry): a Space whose root is a symbolic link there matches only if Git reports the link's own spelling; otherwise the toplevel is used. That is a known limit, not something `EditorWorktree` works around.
+
+The matching is a pure function (`EditorWorktree.match(toplevel:directory:known:canonical:)`) tested without Git; the rest is tested on `WorkspaceGitSandbox` repositories, with the fake `ssh`, and against `reviewWorktreeEntries` and the review's own listing for the same file.
 
 **Caches.** The listed worktrees are kept per Space (`WorkspaceFileLocation.identity`) and each directory's `(toplevel, prefix)` per Space, both dropped on `WorkspaceFiles.repositoryDidChange` (for that Space, or all when the notification has no object), which `forgetRecentResults` posts on every explicit refresh and after every Git operation. Failures are not cached, so a `git init` is seen at once.
 

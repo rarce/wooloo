@@ -14,7 +14,7 @@
 
 ## 4. The worktree of a file
 
-- [x] 4.1 `EditorWorktree.root(forToplevel:known:canonical:)` (pure) and `EditorWorktree.resolve(path:in:)` with its caches. _Tests (`WorkspaceGitSandbox`): `/tmp` against `/private/tmp`, a symlinked checkout, a nested worktree, a file outside any repository, the fake `ssh`, a file in a subfolder, and in every case the same root `reviewWorktreeEntries` returns for the worktree; the cache is dropped by `forgetRecentResults`._
+- [x] 4.1 `EditorWorktree.match(toplevel:directory:known:canonical:)` (pure) and `EditorWorktree.resolve(path:in:)` with its caches. _Tests (`WorkspaceGitSandbox`): `/tmp` against `/private/tmp`, a symlinked checkout, a nested worktree, a file outside any repository, the fake `ssh`, a Space that is a subfolder of its repository (also against the path the review lists), a worktree added behind its back, and in every case the same root `reviewWorktreeEntries` returns for the worktree; the cache is dropped by `forgetRecentResults`._
 
 ## 5. Project
 
