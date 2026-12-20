@@ -1,5 +1,8 @@
 import XCTest
 @testable import wooloo
+#if os(macOS)
+import AppKit
+#endif
 
 /// Adding a note from the editor (editor epic #441, issue #448). The pure rules come first; the model that
 /// finds the worktree, makes the note and files it is in the macOS section.
@@ -154,28 +157,28 @@ final class EditorNoteModelTests: XCTestCase {
         try? FileManager.default.removeItem(at: directory)
     }
 
-    private func model() -> EditorNoteModel {
+    private func makeModel() -> EditorNoteModel {
         EditorNoteModel(.init(inbox: { [inboxes, file] in inboxes!.inbox(context: $0, root: $1, file: file!) },
                               copy: { [weak self] text in guard let self else { return }; copied.append(text) },
                               announce: { [weak self] text in guard let self else { return }; announced.append(text) }))
     }
 
-    private func host(_ resolved: EditorWorktree.Resolved?, disk: WorkspaceDiskVersion? = nil) -> EditorHostActions {
+    private func makeHost(_ resolved: EditorWorktree.Resolved?, disk: WorkspaceDiskVersion? = nil) -> EditorHostActions {
         var host = EditorHostActions()
         host.worktreeOfFile = { _ in resolved }
         host.diskVersion = { _ in disk }
         return host
     }
 
-    private func request(selection: NSRange = NSRange(location: 4, length: 3), text: String? = nil,
+    private func makeRequest(selection: NSRange = NSRange(location: 4, length: 3), text: String? = nil,
                          source: EditorNoteSource = EditorNoteSource()) -> EditorNoteModel.Request {
         .init(path: "a.txt", savedText: text ?? self.text, selection: selection, version: "v1", source: source,
               context: nil, label: "Space")
     }
 
     func testANoteIsInTheInboxReviewShowsForTheWorktree() async throws {
-        let model = model()
-        await model.begin(request(), using: host(.init(root: "/tmp/repo", path: "src/a.txt")))
+        let model = makeModel()
+        await model.begin(makeRequest(), using: makeHost(.init(root: "/tmp/repo", path: "src/a.txt")))
         let draft = try XCTUnwrap(model.draft)
         XCTAssertEqual(draft.note.path, "src/a.txt", "the path in the worktree, not in the Space")
         XCTAssertEqual(draft.note.anchoring, .workTree)
@@ -191,18 +194,18 @@ final class EditorNoteModelTests: XCTestCase {
     }
 
     func testTheInboxIsOfTheDocumentsMachineAndSession() async {
-        let model = model()
-        var request = request()
+        let model = makeModel()
+        var request = makeRequest()
         request.context = "ssh|box|work"
-        await model.begin(request, using: host(.init(root: "/srv/repo", path: "a.txt")))
+        await model.begin(request, using: makeHost(.init(root: "/srv/repo", path: "a.txt")))
         model.confirm(text: "Remote")
         XCTAssertEqual(inboxes.inbox(context: "ssh|box|work", root: "/srv/repo", file: file).notes.count, 1)
         XCTAssertEqual(inboxes.inbox(context: nil, root: "/srv/repo", file: file).notes.count, 0)
     }
 
     func testOutsideGitTheNoteIsCopiedAndNothingIsStored() async throws {
-        let model = model()
-        await model.begin(request(), using: host(nil))
+        let model = makeModel()
+        await model.begin(makeRequest(), using: makeHost(nil))
         XCTAssertEqual(model.mode, .copy)
         XCTAssertEqual(model.placement, .outsideGit)
         model.confirm(text: "Look")
@@ -215,42 +218,42 @@ final class EditorNoteModelTests: XCTestCase {
     }
 
     func testUnsavedEditsMakeNoNote() async {
-        let model = model()
+        let model = makeModel()
         var source = EditorNoteSource()
         source.isDirty = true
-        await model.begin(request(source: source), using: host(.init(root: "/tmp/repo", path: "a.txt")))
+        await model.begin(makeRequest(source: source), using: makeHost(.init(root: "/tmp/repo", path: "a.txt")))
         XCTAssertNil(model.draft)
         XCTAssertNil(model.problem, "the command was unavailable, not an error")
     }
 
     func testAFileChangedOnDiskMakesNoNoteAndSaysToReload() async {
-        let model = model()
+        let model = makeModel()
         let resolved = EditorWorktree.Resolved(root: "/tmp/repo", path: "a.txt")
-        await model.begin(request(), using: host(resolved, disk: .present("v2")))
+        await model.begin(makeRequest(), using: makeHost(resolved, disk: .present("v2")))
         XCTAssertNil(model.draft)
         XCTAssertEqual(model.problem, "Reload first: the file changed on disk")
         XCTAssertEqual(announced, ["Reload first: the file changed on disk"])
-        await model.begin(request(), using: host(resolved, disk: .missing))
+        await model.begin(makeRequest(), using: makeHost(resolved, disk: .missing))
         XCTAssertNil(model.draft, "a file that is gone is not the file the editor read")
         XCTAssertEqual(model.problem, "Reload first: the file changed on disk")
     }
 
     func testAFileThatIsTheSameOnDiskOrCannotBeToldIsNoted() async {
-        let model = model()
+        let model = makeModel()
         let resolved = EditorWorktree.Resolved(root: "/tmp/repo", path: "a.txt")
-        await model.begin(request(), using: host(resolved, disk: .present("v1")))
+        await model.begin(makeRequest(), using: makeHost(resolved, disk: .present("v1")))
         XCTAssertNotNil(model.draft)
         model.cancel()
-        await model.begin(request(), using: host(resolved, disk: nil))
+        await model.begin(makeRequest(), using: makeHost(resolved, disk: nil))
         XCTAssertNotNil(model.draft)
         XCTAssertNil(model.problem)
     }
 
     func testALineTooLongToNoteSaysSo() async {
-        let model = model()
+        let model = makeModel()
         let long = String(repeating: "x", count: ReviewNoteWorkTree.maximumAnchorBytes + 1)
-        await model.begin(request(selection: NSRange(location: 0, length: 0), text: long + "\nshort\n"),
-                          using: host(.init(root: "/tmp/repo", path: "a.txt")))
+        await model.begin(makeRequest(selection: NSRange(location: 0, length: 0), text: long + "\nshort\n"),
+                          using: makeHost(.init(root: "/tmp/repo", path: "a.txt")))
         XCTAssertNil(model.draft)
         XCTAssertEqual(model.problem, "A line of the selection is too long to note")
         model.dismissProblem()
@@ -258,7 +261,7 @@ final class EditorNoteModelTests: XCTestCase {
     }
 
     func testAFullInboxKeepsTheComposerOpenWithItsMessage() async throws {
-        let model = model()
+        let model = makeModel()
         let resolved = EditorWorktree.Resolved(root: "/tmp/repo", path: "a.txt")
         let inbox = inboxes.inbox(context: nil, root: "/tmp/repo", file: file)
         for index in 0..<ReviewNoteList.maximumNotes {
@@ -266,7 +269,7 @@ final class EditorNoteModelTests: XCTestCase {
             note.text = "n"
             try inbox.add(note)
         }
-        await model.begin(request(), using: host(resolved))
+        await model.begin(makeRequest(), using: makeHost(resolved))
         model.confirm(text: "One more")
         XCTAssertNotNil(model.draft, "the text is kept")
         XCTAssertEqual(model.composerError, ReviewNoteList.Refusal.full.message)
@@ -274,26 +277,26 @@ final class EditorNoteModelTests: XCTestCase {
     }
 
     func testCancellingAddsNothing() async {
-        let model = model()
-        await model.begin(request(), using: host(.init(root: "/tmp/repo", path: "a.txt")))
+        let model = makeModel()
+        await model.begin(makeRequest(), using: makeHost(.init(root: "/tmp/repo", path: "a.txt")))
         model.cancel()
         XCTAssertNil(model.draft)
         XCTAssertEqual(inboxes.inbox(context: nil, root: "/tmp/repo", file: file).notes.count, 0)
     }
 
     func testTheWorktreeIsAskedAgainAtEveryCommand() async {
-        let model = model()
-        await model.begin(request(), using: host(nil))
+        let model = makeModel()
+        await model.begin(makeRequest(), using: makeHost(nil))
         XCTAssertEqual(model.placement, .outsideGit)
         model.cancel()
-        await model.begin(request(), using: host(.init(root: "/tmp/repo", path: "a.txt")))
+        await model.begin(makeRequest(), using: makeHost(.init(root: "/tmp/repo", path: "a.txt")))
         XCTAssertEqual(model.placement, .worktree)
         XCTAssertEqual(model.mode, .addToInbox)
     }
 
     func testResolvingFeedsTheCountAndResetForgetsIt() async {
-        let model = model()
-        await model.resolve(path: "a.txt", using: host(.init(root: "/tmp/repo", path: "a.txt")))
+        let model = makeModel()
+        await model.resolve(path: "a.txt", using: makeHost(.init(root: "/tmp/repo", path: "a.txt")))
         XCTAssertEqual(model.resolved?.root, "/tmp/repo")
         XCTAssertNotNil(model.inbox(context: nil))
         model.reset()

@@ -1,3 +1,4 @@
+import CodeEditSourceEditor
 import SwiftUI
 
 // What the editor shows of its notes (#448): the count of the notes waiting in the file's worktree, in the
