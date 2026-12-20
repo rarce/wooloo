@@ -1114,7 +1114,8 @@ struct WorkspaceDocumentView: View {
     /// Highlighting is off while a line is longer than `EditorSyntaxLimit.maximumLineLength`.
     private var highlightsSyntax: Bool { !EditorSyntaxLimit.hasLongLine(document.text) }
 
-    private var sourceEditor: some View {
+    /// The editor itself, with the view's own hooks: the other features' hooks are groups of their own below.
+    private var editorCore: some View {
         let plainText = !highlightsSyntax
         return CodeEditSourceEditor(
             $document.text,
@@ -1140,10 +1141,25 @@ struct WorkspaceDocumentView: View {
         .onAppear { applyFocusRequest() }
         .onChange(of: document.focusRequest) { _, _ in applyFocusRequest() }
         .onChange(of: document.diskReload) { _, _ in revealCoordinator.showText(document.text) }
-        // A reload's hunks are ready: tint them once (a tab that was not shown does it when it is), and tell VoiceOver.
+    }
+
+    private var sourceEditor: some View {
+        // One group of hooks per feature, as in `body`: a feature adds its own, and does not extend `editorCore`'s chain.
+        gitHooks(unseenHooks(editorCore))
+            .frame(minWidth: 200)
+    }
+
+    /// A reload's hunks are ready: tint them once (a tab that was not shown does it when it is), and tell VoiceOver (#444).
+    private func unseenHooks<Content: View>(_ content: Content) -> some View {
+        content
         .onAppear { showUnseenTint(announce: false) }
         .onChange(of: document.unseen?.tint) { _, tint in if tint != nil { showUnseenTint(announce: true) } }
         .onChange(of: isFocused) { _, focused in if focused { showUnseenTint(announce: false) } }
+    }
+
+    /// Git's state for the editor: the bases of the changes, the blame and the watch of the repository.
+    private func gitHooks<Content: View>(_ content: Content) -> some View {
+        content
         .onAppear { updateLineChangeColors() }
         .onChange(of: theme.id) { _, _ in updateLineChangeColors() }
         .onChange(of: wrapsLines) { _, _ in blameCoordinator.refresh() }
@@ -1159,7 +1175,6 @@ struct WorkspaceDocumentView: View {
                     gitBasesVersion += 1
                 }
             }
-        .frame(minWidth: 200)
     }
 
     private var preview: some View {
