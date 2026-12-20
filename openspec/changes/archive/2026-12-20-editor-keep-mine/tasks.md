@@ -13,7 +13,7 @@
 - [x] 3.1 `diskNotice` hides the changed banner while `kept != nil`.
 - [x] 3.2 The status bar item in its own file (message, short form, Compare, help, one accessibility element, priority above the notice); `EditorChromeContext` gets the Compare action; `EditorStatusBar` lists it first among the leading warnings.
 - [x] 3.3 `docs/editor-disk-changes.md` says what Keep Mine does now.
-- [ ] 3.4 Archive the change, merging its deltas (the editor-chrome block that is in specs by then, keeping the other items).
+- [x] 3.4 Archive the change, merging its deltas (the editor-chrome block that is in specs by then, keeping the other items).
 
 ## 4. Tests (CI, macOS; the pure ones Foundation only)
 
