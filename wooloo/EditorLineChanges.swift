@@ -14,31 +14,41 @@ enum EditorLineChanges {
     /// Changes of `text` for its Git bases, sorted by line. Nothing when the index has no version
     /// of the file (untracked, ignored, or outside a repository).
     static func changes(text: String, head: String?, index: String?) -> [GutterView.LineChange] {
-        guard let index else { return [] }
-        let unstaged = hunks(from: index, to: text)
-        guard head != index else { return unstaged }
-        // Hunks against HEAD that no unstaged hunk touches are entirely staged.
-        let all = hunks(from: head ?? "", to: text)
-        var result = all.map { hunk in
-            var hunk = hunk
-            hunk.isStaged = !unstaged.contains { touches($0, hunk) }
-            return hunk
-        }
-        // Unstaged hunks with no HEAD hunk, e.g. a staged change reverted in the editor.
-        result += unstaged.filter { hunk in !all.contains { touches($0, hunk) } }
-        return result.sorted { $0.line < $1.line }
+        analyse(text: text, head: head, index: index).changes
     }
 
-    private static func touches(_ a: GutterView.LineChange, _ b: GutterView.LineChange) -> Bool {
-        a.line < b.line + max(b.count, 1) && b.line < a.line + max(a.count, 1)
+    /// The gutter's bars and the editor's hunks of `text` for its Git bases, from one pair of diffs (the text
+    /// against the index, and against HEAD when HEAD differs from the index).
+    ///
+    /// - `changes`: every changed line, once. A HEAD hunk that no unstaged hunk touches is entirely staged and is
+    ///   drawn as an outline; one that an unstaged hunk touches is drawn as unstaged, shaped by the HEAD hunk;
+    ///   an unstaged hunk with no HEAD hunk (a staged change reverted in the editor) is drawn as it is.
+    /// - `hunks`: every hunk of the index diff (base `.index`) and the HEAD hunks that no unstaged hunk touches
+    ///   (base `.head`), sorted by line. Where they touch, only the unstaged hunk is kept, so the lines of a
+    ///   staged hunk that overlaps it only in part are in `changes` but not in `hunks`.
+    static func analyse(text: String, head: String?, index: String?)
+        -> (changes: [GutterView.LineChange], hunks: [EditorHunk]) {
+        guard let index else { return ([], []) }
+        let unstaged = spans(from: index, to: text, base: .index)
+        guard head != index else { return (unstaged.map { bar($0, isStaged: false) }, unstaged) }
+        // Hunks against HEAD that no unstaged hunk touches are entirely staged.
+        let all = spans(from: head ?? "", to: text, base: .head)
+        var changes = all.map { hunk in bar(hunk, isStaged: !unstaged.contains { $0.touches(hunk) }) }
+        // Unstaged hunks with no HEAD hunk, e.g. a staged change reverted in the editor.
+        changes += unstaged.filter { hunk in !all.contains { $0.touches(hunk) } }.map { bar($0, isStaged: false) }
+        changes.sort { $0.line < $1.line }
+        let stagedOnly = all.filter { hunk in !unstaged.contains { $0.touches(hunk) } }
+        return (changes, (unstaged + stagedOnly).sorted { $0.newLine < $1.newLine })
+    }
+
+    private static func bar(_ hunk: EditorHunk, isStaged: Bool) -> GutterView.LineChange {
+        .init(line: hunk.newLine, count: hunk.newCount,
+              kind: hunk.isDeletion ? .deleted : (hunk.isAddition ? .added : .modified), isStaged: isStaged)
     }
 
     /// Line hunks turning `base` into `text`, positioned in `text`'s lines.
     static func hunks(from base: String, to text: String) -> [GutterView.LineChange] {
-        spans(from: base, to: text, base: .index).map {
-            .init(line: $0.newLine, count: $0.newCount,
-                  kind: $0.isDeletion ? .deleted : ($0.isAddition ? .added : .modified), isStaged: false)
-        }
+        spans(from: base, to: text, base: .index).map { bar($0, isStaged: false) }
     }
 
     /// The same hunks with both sides, tagged with the base they were made against.
@@ -224,8 +234,7 @@ final class EditorLineChangeCoordinator: TextViewCoordinator, ObservableObject {
             guard let bases else { return }
             let text = controller.textView.string
             Self.queue.async {
-                let changes = EditorLineChanges.changes(text: text, head: bases.head, index: bases.index)
-                let hunks = EditorHunk.hunks(text: text, head: bases.head, index: bases.index)
+                let (changes, hunks) = EditorLineChanges.analyse(text: text, head: bases.head, index: bases.index)
                 DispatchQueue.main.async { [weak self] in
                     guard let self, self.generation == generation else { return }
                     self.controller?.gutterView?.lineChanges = changes

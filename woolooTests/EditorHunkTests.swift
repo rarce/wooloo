@@ -51,6 +51,28 @@ final class EditorHunkTests: XCTestCase {
         XCTAssertEqual(EditorLineChanges.changes(text: "a\nBB\n", head: "a\nb\n", index: "a\nB\n").map(\.line), [1])
     }
 
+    func testAStagedHunkThatAnUnstagedOneTouchesOnlyInPartIsReplacedByIt() {
+        // HEAD changed lines 2-5 (staged); the editor then changed line 5 again.
+        let head = "a\nb\nc\nd\ne\nf\n"
+        let index = "a\nB\nC\nD\nE\nf\n"
+        let text = "a\nB\nC\nD\nEE\nf\n"
+        let found = EditorHunk.hunks(text: text, head: head, index: index)
+        XCTAssertEqual(found, [hunk(4, 1, 4, 1, .index)], "Lines 2-4 are no longer in the list")
+        // The gutter draws the whole HEAD hunk, once, as unstaged.
+        let bars = EditorLineChanges.changes(text: text, head: head, index: index)
+        XCTAssertEqual(bars.map(\.line), [1])
+        XCTAssertEqual(bars.map(\.count), [4])
+        XCTAssertEqual(bars.map(\.isStaged), [false])
+    }
+
+    func testTheBarsAndTheHunksComeFromTheSameAnalysis() {
+        let head = "a\nb\nc\nd\n", index = "a\nB\nc\nd\n", text = "a\nB\nc\nD\nnew\n"
+        let both = EditorLineChanges.analyse(text: text, head: head, index: index)
+        XCTAssertEqual(both.changes, EditorLineChanges.changes(text: text, head: head, index: index))
+        XCTAssertEqual(both.hunks, EditorHunk.hunks(text: text, head: head, index: index))
+        XCTAssertEqual(both.changes.map(\.isStaged), [true, false])
+    }
+
     func testAFileNewInTheIndexIsStagedAgainstNothing() {
         XCTAssertEqual(EditorHunk.hunks(text: "x\n", head: nil, index: "x\n"), [hunk(0, 1, 0, 0, .head)])
     }

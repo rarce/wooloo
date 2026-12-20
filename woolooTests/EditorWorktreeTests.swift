@@ -26,22 +26,41 @@ final class EditorWorktreeTests: XCTestCase {
 
     // MARK: Pure matching
 
+    private let privateTmp: (String) -> String = { $0.replacingOccurrences(of: "/tmp/", with: "/private/tmp/") }
+
     func testTheToplevelTakesTheSpellingOfTheKnownPlace() {
-        let canonical: (String) -> String = { $0.replacingOccurrences(of: "/tmp/", with: "/private/tmp/") }
-        XCTAssertEqual(EditorWorktree.root(forToplevel: "/private/tmp/r", known: ["/tmp/r/", "/tmp/r/w"], canonical: canonical),
-                       "/tmp/r")
-        XCTAssertEqual(EditorWorktree.root(forToplevel: "/private/tmp/r/w/", known: ["/tmp/r", "/tmp/r/w"], canonical: canonical),
-                       "/tmp/r/w")
+        XCTAssertEqual(EditorWorktree.root(forToplevel: "/private/tmp/r", directory: "/tmp/r/src",
+                                           known: ["/tmp/r/", "/tmp/r/w"], canonical: privateTmp), "/tmp/r")
+        XCTAssertEqual(EditorWorktree.root(forToplevel: "/private/tmp/r/w/", directory: "/tmp/r/w/docs",
+                                           known: ["/tmp/r", "/tmp/r/w"], canonical: privateTmp), "/tmp/r/w")
     }
 
     func testAnUnknownToplevelIsKeptNormalized() {
-        XCTAssertEqual(EditorWorktree.root(forToplevel: "/x/y/", known: ["/a"], canonical: { $0 }), "/x/y")
-        XCTAssertEqual(EditorWorktree.root(forToplevel: "/x/y", known: [], canonical: { $0 }), "/x/y")
+        XCTAssertEqual(EditorWorktree.root(forToplevel: "/x/y/", directory: "/x/y", known: ["/a"], canonical: { $0 }), "/x/y")
+        XCTAssertEqual(EditorWorktree.root(forToplevel: "/x/y", directory: "/x/y", known: [], canonical: { $0 }), "/x/y")
+        XCTAssertNil(EditorWorktree.match(toplevel: "/x/y", directory: "/x/y", known: ["/a"], canonical: { $0 }))
     }
 
     func testTheFirstKnownSpellingWins() {
         let canonical: (String) -> String = { $0 == "/link" ? "/real" : $0 }
-        XCTAssertEqual(EditorWorktree.root(forToplevel: "/real", known: ["/link", "/real"], canonical: canonical), "/link")
+        XCTAssertEqual(EditorWorktree.root(forToplevel: "/real", directory: "/real", known: ["/link", "/real"], canonical: canonical),
+                       "/link")
+    }
+
+    func testASpaceThatIsASubfolderOfItsRepositoryKeepsItsOwnRoot() {
+        // The Space is /r/app, in the repository /r: Review offers /r/app as the checkout.
+        XCTAssertEqual(EditorWorktree.root(forToplevel: "/r", directory: "/r/app/src", known: ["/r/app"], canonical: { $0 }),
+                       "/r/app")
+        // A file of the repository outside the Space's folder is not the Space's checkout.
+        XCTAssertEqual(EditorWorktree.root(forToplevel: "/r", directory: "/r/docs", known: ["/r/app"], canonical: { $0 }), "/r")
+    }
+
+    func testTheDeepestWorktreeHoldingTheFileWins() {
+        let known = ["/r", "/r/.worktrees/w"]
+        XCTAssertEqual(EditorWorktree.root(forToplevel: "/r/.worktrees/w", directory: "/r/.worktrees/w/src", known: known,
+                                           canonical: { $0 }), "/r/.worktrees/w")
+        // The Space's own folder holds the file, but it is not inside the worktree that is its top level.
+        XCTAssertEqual(EditorWorktree.root(forToplevel: "/r", directory: "/r/src", known: known, canonical: { $0 }), "/r")
     }
 
     func testTheOutputOfRevParseIsParsed() {
@@ -95,6 +114,40 @@ final class EditorWorktreeTests: XCTestCase {
         let key = await reviewRoot(for: space.absolutePath(".worktrees/w/docs"), in: space)
         XCTAssertEqual(found?.root, key)
         XCTAssertEqual(resolve("a.txt", in: space)?.root, sandbox.path("r"), "The checkout's own files are not the worktree's")
+    }
+
+    func testASpaceThatIsASubfolderOfItsRepositoryAgreesWithReview() async throws {
+        try sandbox.repository("r", files: ["app/x.txt": "one\n", "docs/y.md": "# y\n"])
+        let space = WorkspaceFileLocation(machine: nil, session: "test", workspaceID: "app", workspaceLabel: "app",
+                                          root: sandbox.path("r/app"))
+        try sandbox.write(["app/x.txt": "two\n"], in: "r")
+        let found = resolve("x.txt", in: space)
+        XCTAssertEqual(found?.root, sandbox.path("r/app"), "The checkout Review offers is the Space's folder")
+        let key = await reviewRoot(for: space.root, in: space)
+        XCTAssertEqual(found?.root, key)
+        // Review names the file from the repository's top level, whatever its root is.
+        let listing = try reviewListing(of: space)
+        XCTAssertEqual(listing, ["app/x.txt"])
+        XCTAssertEqual(found?.path, listing.first)
+    }
+
+    private func reviewListing(of space: WorkspaceFileLocation) throws -> [String] {
+        try WorkspaceFiles.reviewListing(scope: .unstaged, revision: "HEAD", head: "HEAD", cache: ReviewHashCache(), at: space)
+            .entries.map(\.path)
+    }
+
+    func testAWorktreeAddedBehindItsBackIsFound() throws {
+        let space = try sandbox.repository("r")
+        XCTAssertNotNil(resolve("a.txt", in: space), "The list of worktrees is read and kept")
+        // An agent adds a worktree in a terminal: nothing tells the repository to reload.
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/bin/sh")
+        process.arguments = ["-c", "cd \"$1\" && git worktree add -q .worktrees/w -b w", "sh", sandbox.path("r")]
+        try process.run()
+        process.waitUntilExit()
+        XCTAssertEqual(process.terminationStatus, 0)
+        try sandbox.write(["docs/c.md": "# c\n"], in: "r/.worktrees/w")
+        XCTAssertEqual(resolve(".worktrees/w/docs/c.md", in: space), .init(root: sandbox.path("r/.worktrees/w"), path: "docs/c.md"))
     }
 
     func testAFileOutsideAnyRepositoryHasNoWorktree() throws {

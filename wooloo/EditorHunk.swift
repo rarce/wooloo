@@ -29,12 +29,7 @@ struct EditorHunk: Equatable, Sendable {
     /// reverting or peeking at it means its old text, the index. Nothing when the index has no version of the
     /// file (untracked, ignored, or outside a repository).
     static func hunks(text: String, head: String?, index: String?) -> [EditorHunk] {
-        guard let index else { return [] }
-        let unstaged = EditorLineChanges.spans(from: index, to: text, base: .index)
-        guard head != index else { return unstaged }
-        let staged = EditorLineChanges.spans(from: head ?? "", to: text, base: .head)
-            .filter { hunk in !unstaged.contains { $0.touches(hunk) } }
-        return (unstaged + staged).sorted { $0.newLine < $1.newLine }
+        EditorLineChanges.analyse(text: text, head: head, index: index).hunks
     }
 
     /// The hunk a drawn change (a gutter bar: `line`, `count`) belongs to: the first that touches its lines, a

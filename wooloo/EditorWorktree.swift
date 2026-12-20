@@ -2,7 +2,12 @@ import Foundation
 
 /// The worktree a file of a Space belongs to, the way Review keys it: the key of the review notes' inbox, of
 /// the viewed marks and of `openReview(root:)` is the worktree's root as the Space spells it, so the editor
-/// must give the same string for the same worktree, however Git spells the path.
+/// must give the same string for the same worktree, however Git spells the path, and the same path for the file.
+///
+/// Review names a file by its path from the repository's top level (it reads with `:(top,literal)` pathspecs
+/// and plumbing commands whose output is top-level relative), whatever its `location.root` is. So `path` is
+/// from the top level, which is the worktree root unless the Space's checkout is a subfolder of its repository:
+/// then the root is that subfolder (what Review offers as the checkout) and the path still starts at the top.
 enum EditorWorktree {
     struct Resolved: Equatable, Sendable {
         /// The worktree root, without a trailing slash, in the Space's own spelling.
@@ -11,15 +16,26 @@ enum EditorWorktree {
         let path: String
     }
 
-    /// The root for Git's `toplevel`: the first of `known` (the Space's own checkout, then the listed
-    /// worktrees) that is the same place once `canonical` has resolved both, in that entry's own spelling,
-    /// which is what `ContentCommands.reviewWorktreeEntries` gives. Nothing known matches: the toplevel.
-    static func root(forToplevel toplevel: String, known: [String], canonical: (String) -> String) -> String {
-        let key = ReviewWorktrees.normalized(canonical(ReviewWorktrees.normalized(toplevel)))
-        for spelled in known where ReviewWorktrees.normalized(canonical(ReviewWorktrees.normalized(spelled))) == key {
-            return ReviewWorktrees.normalized(spelled)
+    /// The root Review keys for a file in `directory` whose Git top level is `toplevel`: the deepest of `known` (the
+    /// Space's own checkout, which may be a subfolder of its repository, then the listed worktrees) that holds
+    /// `directory` and is the top level or inside it, in that entry's own spelling, which is what
+    /// `ContentCommands.reviewWorktreeEntries` gives. Places are compared after `canonical` has resolved them.
+    /// Nil when no known place does.
+    static func match(toplevel: String, directory: String, known: [String], canonical: (String) -> String) -> String? {
+        func key(_ path: String) -> String { ReviewWorktrees.normalized(canonical(ReviewWorktrees.normalized(path))) }
+        let (top, place) = (key(toplevel), key(directory))
+        var best: (spelled: String, length: Int)?
+        for spelled in known {
+            let candidate = key(spelled)
+            guard ReviewWorktrees.contains(top, candidate), ReviewWorktrees.contains(candidate, place) else { continue }
+            if candidate.count > (best?.length ?? -1) { best = (spelled, candidate.count) }
         }
-        return ReviewWorktrees.normalized(toplevel)
+        return best.map { ReviewWorktrees.normalized($0.spelled) }
+    }
+
+    /// `match`, or Git's own top level when nothing known holds the file.
+    static func root(forToplevel toplevel: String, directory: String, known: [String], canonical: (String) -> String) -> String {
+        match(toplevel: toplevel, directory: directory, known: known, canonical: canonical) ?? ReviewWorktrees.normalized(toplevel)
     }
 
     /// `git rev-parse --show-toplevel --show-prefix`: the top level, then the folder's path in it with its
@@ -34,17 +50,23 @@ enum EditorWorktree {
 
     /// The worktree of `path`, a path of `space`, or nil when its folder is in no repository (or Git cannot
     /// run). Local paths are compared after `realpath`, so `/tmp` and `/private/tmp`, and a symlinked checkout,
-    /// are one place; over SSH they are compared as they are.
+    /// are one place; over SSH they are compared as they are, so a Space whose root is a symbolic link there
+    /// matches only if Git reports the link's spelling.
+    ///
+    /// When no known worktree holds the file, the worktree list is read once more, without the cache: an agent
+    /// can add a worktree from a terminal without anything telling the repository to reload.
     @available(*, noasync, message: "Blocks its thread: call it inside WorkspaceFiles.blocking")
     static func resolve(path: String, in space: WorkspaceFileLocation) -> Resolved? {
         let absolute = space.absolutePath(path)
         let directory = (absolute as NSString).deletingLastPathComponent
         let name = (absolute as NSString).lastPathComponent
         guard let found = location(of: directory, in: space) else { return nil }
-        let known = worktrees(of: space)
         let canonical: (String) -> String = { space.isLocal ? WorkspaceFileWatcher.canonicalPath($0) : $0 }
-        return Resolved(root: root(forToplevel: found.toplevel, known: known, canonical: canonical),
-                        path: found.prefix + name)
+        var matched = match(toplevel: found.toplevel, directory: directory, known: worktrees(of: space), canonical: canonical)
+        if matched == nil, cache.claimRefresh(of: found.toplevel, in: space.identity) {
+            matched = match(toplevel: found.toplevel, directory: directory, known: freshWorktrees(of: space), canonical: canonical)
+        }
+        return Resolved(root: matched ?? ReviewWorktrees.normalized(found.toplevel), path: found.prefix + name)
     }
 
     /// `resolve(path:in:)` on the Space's machine's blocking queue, for callers that are not already on it.
@@ -58,9 +80,23 @@ enum EditorWorktree {
         if let cached = cache.worktrees(space.identity) { return cached }
         let generation = cache.generation
         let listed = (try? WorkspaceFiles.repository(at: space))?.worktrees ?? []
-        let known = [space.root] + listed.filter { !$0.isBare && !$0.isPrunable }.map(\.path)
-        cache.store(worktrees: known, for: space.identity, ifGeneration: generation)
-        return known
+        let places = candidates(space, listed)
+        cache.store(worktrees: places, for: space.identity, ifGeneration: generation)
+        return places
+    }
+
+    /// The worktree list read now, not from `repository(at:)`'s shared load, and kept in place of the cached one.
+    @available(*, noasync, message: "Blocks its thread: call it inside WorkspaceFiles.blocking")
+    private static func freshWorktrees(of space: WorkspaceFileLocation) -> [String] {
+        let generation = cache.generation
+        let output = (try? WorkspaceFiles.git(space, ["worktree", "list", "--porcelain", "-z"], limit: 200_000)) ?? Data()
+        let result = candidates(space, WorkspaceFiles.parseWorktrees(output))
+        cache.store(worktrees: result, for: space.identity, ifGeneration: generation)
+        return result
+    }
+
+    private static func candidates(_ space: WorkspaceFileLocation, _ listed: [WorkspaceWorktree]) -> [String] {
+        [space.root] + listed.filter { !$0.isBare && !$0.isPrunable }.map(\.path)
     }
 
     @available(*, noasync, message: "Blocks its thread: call it inside WorkspaceFiles.blocking")
@@ -86,6 +122,7 @@ enum EditorWorktree {
         private let lock = NSLock()
         private var known: [String: [String]] = [:]
         private var directories: [String: [String: (toplevel: String, prefix: String)]] = [:]
+        private var refreshed: Set<String> = []
         private var changes = 0
         private var observer: NSObjectProtocol?
 
@@ -106,6 +143,12 @@ enum EditorWorktree {
             lock.withLock { directories[identity]?[directory] }
         }
 
+        /// Whether this is the first time `toplevel` found no known worktree since the repository reloaded: the
+        /// list is re-read once for it, not on every resolution of a file in a repository that is not a worktree.
+        func claimRefresh(of toplevel: String, in identity: String) -> Bool {
+            lock.withLock { refreshed.insert(identity + "\u{0}" + toplevel).inserted }
+        }
+
         func store(worktrees: [String], for identity: String, ifGeneration generation: Int) {
             lock.withLock { if changes == generation { known[identity] = worktrees } }
         }
@@ -118,6 +161,7 @@ enum EditorWorktree {
         func forget(_ identity: String?) {
             lock.withLock {
                 changes += 1
+                refreshed = []
                 if let identity {
                     known[identity] = nil
                     directories[identity] = nil
