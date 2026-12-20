@@ -314,6 +314,63 @@ extension WorkspaceFiles {
         return GitSection([], limit: 4_000_000, script: script, usesGit: true)
     }
 
+    // MARK: The key of one file (#450)
+
+    /// The key of one file, and whether Review lists the file.
+    struct ReviewViewedFileKey: Equatable, Sendable {
+        let key: ReviewViewedKey
+        /// Review lists the file in some scope: its work tree differs from HEAD, or its index does.
+        let isListed: Bool
+    }
+
+    /// The viewed key Review computes for `path` of the worktree at `location`, for a caller that has one file: the
+    /// editor. It takes the key the way the listing does, in one batch: `hashScript` (the hash of the bytes with no
+    /// filter, the link text of a symlink, `-` for a path that is not there), the work tree's and the index's
+    /// `diff-index -M --raw` of the whole repository, whose left oid is the path's HEAD blob also for a renamed
+    /// file, and, for a path they do not name, `headBlobSection`. The version the editor read is not used: it hashes
+    /// what the editor opened, which for a symlink is the target. `path` is relative to `location.root`, as the
+    /// listing names it. Nil when a part is unknown: a path with a newline or that does not validate, or a lookup
+    /// that failed.
+    @available(*, noasync, message: "Blocks its thread: call it inside WorkspaceFiles.blocking")
+    static func reviewViewedKey(path: String, at location: WorkspaceFileLocation) throws -> ReviewViewedFileKey? {
+        guard !path.contains("\n"), (try? validateRelativePath(path)) != nil else { return nil }
+        let head = try reviewHead(at: location)
+        let emptyBlob = try emptyObject("blob", at: location)
+        let rawArguments = ["--no-ext-diff", "--no-textconv", "-M", "--raw", "-z"]
+        let limit = 8_000_000
+        let results = try gitBatch(location, [
+            hashSection([path]),
+            headBlobSection([path]),
+            GitSection(reviewPlumbing("diff-index", rawArguments + [head, "--"]), limit: limit),
+            GitSection(reviewPlumbing("diff-index", rawArguments + ["--cached", head, "--"]), limit: limit),
+        ])
+        guard results.count == 4, case .success(let hashed) = results[0], let hash = parseHashes(hashed)[path], !hash.isEmpty else { return nil }
+        let blobLine = (try? results[1].get()).flatMap { String(decoding: $0, as: UTF8.self).split(separator: "\n", omittingEmptySubsequences: false).first }
+        return viewedFileKey(root: location.root, path: path, hash: hash, blobLine: blobLine.map(String.init), emptyBlob: emptyBlob,
+                             work: ReviewReadParsing.raw((try? results[2].get()) ?? Data()),
+                             cached: ReviewReadParsing.raw((try? results[3].get()) ?? Data()))
+    }
+
+    /// The pure part of `reviewViewedKey`, with the rules of the listing: a path a `diff-index` names has its left oid as
+    /// HEAD blob (the empty blob for a zero one), the work tree's record before the index's; any other path has the
+    /// blob `headBlobSection` found, the empty blob when HEAD has none. The file is listed when its content is not its
+    /// HEAD blob, when the index differs from HEAD for it (it was staged, also if undone in the file since), or when
+    /// only its mode changed.
+    static func viewedFileKey(root: String, path: String, hash: String, blobLine: String?, emptyBlob: String,
+                              work: [ReviewReadParsing.RawEntry], cached: [ReviewReadParsing.RawEntry]) -> ReviewViewedFileKey? {
+        let headBlob: String
+        if let raw = (work + cached).first(where: { $0.path == path }) {
+            headBlob = ReviewReadParsing.isZero(raw.oldOID) ? emptyBlob : raw.oldOID
+        } else {
+            let fields = (blobLine ?? "").split(separator: " ")
+            if fields.last == "missing" { headBlob = emptyBlob } else if fields.count == 3 { headBlob = String(fields[0]) } else { return nil }
+        }
+        let staged = cached.contains { $0.path == path || $0.originalPath == path }
+        let modeOnly = work.first { $0.path == path }.map { $0.oldMode != $0.newMode } ?? false
+        let key = ReviewViewedKey(root: ReviewWorktrees.normalized(root), path: path, headBlob: headBlob, contentHash: hash)
+        return ReviewViewedFileKey(key: key, isListed: hash != headBlob || staged || modeOnly)
+    }
+
     // MARK: Patches
 
     /// The patches of `files`, each read on its own so one that is too large or fails does not take the rest.

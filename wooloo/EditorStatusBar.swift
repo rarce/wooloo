@@ -53,6 +53,7 @@ struct EditorStatusBar: View {
         changedOnDiskItem
         notesItem
         changesItem
+        viewedItem
     }
 
     /// The trailing items, in the order they appear. The two orders differ on purpose: the syntax picker follows
