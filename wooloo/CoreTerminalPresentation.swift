@@ -1158,10 +1158,9 @@ final class CoreTerminalPresentation: TerminalPresentation, @unchecked Sendable 
 
     func findStatus(in paneID: String) -> TerminalFindStatus? {
         lock.withLock {
-            // A pane that is not shown now (hidden by a zoom, the panel or another tab) keeps the window's search.
-            guard let attachment = attachments[paneID] else {
-                return activeFind?.paneID == paneID ? TerminalFindStatus(total: 0, index: nil, complete: false) : nil
-            }
+            // A pane that is not shown now (hidden by a zoom, the panel or another tab) answers as having no search:
+            // the window's search waits for its next attach, and the bar shows nothing meanwhile.
+            guard let attachment = attachments[paneID] else { return nil }
             if let status = attachment.emulator.searchStatus() {
                 return TerminalFindStatus(total: status.total, index: status.selected, complete: status.complete)
             }
@@ -2057,14 +2056,17 @@ final class CoreTerminalPresentation: TerminalPresentation, @unchecked Sendable 
     /// path without exposing `Attachment`.
     static func composeForBenchmark(terminal: String, emulator: VTTerminal, grid: [[HerdrCell]],
                                     cursor: TerminalCursor?, area: HerdrRect,
-                                    bootID: String, revision: UInt64) -> HerdrSurface {
+                                    bootID: String, revision: UInt64,
+                                    highlight: (start: (column: Int, row: Int), end: (column: Int, row: Int))? = nil,
+                                    findColors: FindColors = FindColors(nil)) -> HerdrSurface {
         var attachment = Attachment(id: 1, terminal: terminal, channel: 1, emulator: emulator,
                                     rect: area, grid: grid, cursor: cursor)
         // What the drain does for a searching attachment after a frame: the match list when a feed made a new one.
         if emulator.isSearching { attachment.refreshMatches() }
+        attachment.highlight = highlight
         return compose(panes: [(terminal, area)], all: [terminal], splits: [],
                        attachments: [terminal: attachment], mouseReporting: [], focused: terminal,
-                       area: area, bootID: bootID, revision: revision, border: 0)
+                       area: area, bootID: bootID, revision: revision, border: 0, findColors: findColors)
     }
 
     /// What a mouse event in a pane does. A program that asked for mouse reports gets them,

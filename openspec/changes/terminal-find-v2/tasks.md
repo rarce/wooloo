@@ -15,6 +15,8 @@
 
 - [x] 3.3 Review corrections: contrast of the colours in every theme (D5), the stress test of reading the list while feeds are put off, the wheel test compares rows with the query, the window's search stays on a hidden pane (D6, tests for the panel, a tab and a zoom).
 
+- [x] 3.4 Bench scenarios: typing while the index runs, and streaming 200 and 2000 lines/s at the cap (p95, p99, max, longest hold); the list read under put-off feeds is shown safe (eviction asserted, fresh ranges are an "e", MallocScribble and GuardEdges run).
+
 ## 4. Query memory and edge cases (F7, F8c–f)
 
 - [x] 4.1 `TerminalFindQueries` in the window model, keyed by (connection, pane), pruned when the connection's panes change; reopening the bar shows the pane's query selected, a pane change uses the new pane's own query or carries the text over.

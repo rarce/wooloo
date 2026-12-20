@@ -782,6 +782,20 @@ final class HerdrStoreCoreTests: XCTestCase {
         XCTAssertNotEqual(store.surface?.cells[0, 1].background, colors.selectedBackground)
     }
 
+    /// A query with no match still reads "No results", from a complete status with no matches.
+    func testAQueryWithNoMatchReadsNoResults() async throws {
+        store.updateTerminalHost(theme: WoolooTheme.named(WoolooTheme.fallbackID)!, focused: true)
+        store.connect(toCore: "wooloo-ui-test")
+        store.setPresentationActive(true)
+        await waitUntil("connected") { store.isConnected }
+        store.select(workspaceID: CoreStructure.unfiledID, tabID: "tab-t1", paneID: "t1")
+        await waitUntil("attached") { attachedServer() != nil }
+        _ = await store.findInTerminal("zzz-not-there", older: true)
+        let status = store.terminalFindStatus()
+        XCTAssertEqual(status, TerminalFindStatus(total: 0, index: nil, complete: true))
+        XCTAssertEqual(TerminalFindStatus.label(status, searched: true), "No results")
+    }
+
     /// Searching sends nothing to the program: no typed bytes, no focus frame, no reply.
     func testFindingSendsNothingToTheProgram() async throws {
         store.updateTerminalHost(theme: WoolooTheme.named(WoolooTheme.fallbackID)!, focused: true)
@@ -1022,8 +1036,8 @@ final class HerdrStoreCoreTests: XCTestCase {
         }
     }
 
-    /// Hiding the pane (another tab, a zoom, the panel toggled) keeps the window's search, which reads as in
-    /// progress, and starts again at the next attach; a pane that leaves the tree ends it.
+    /// Hiding the pane (another tab, a zoom, the panel toggled) keeps the window's search, which reads as nothing
+    /// (no status), and starts again at the next attach; a pane that leaves the tree ends it.
     func testHidingThePaneKeepsTheSearchAndTheNextAttachStartsItAgain() async throws {
         core.initialPaint = Data("\u{18}\u{1b}[!p\u{1b}[?2004l needle one\u{1b}[?9001l".utf8)
         store.updateTerminalHost(theme: WoolooTheme.named(WoolooTheme.fallbackID)!, focused: true)
@@ -1039,7 +1053,7 @@ final class HerdrStoreCoreTests: XCTestCase {
         let window = ObjectIdentifier(self)
         store.setTerminalPanelVisible(false, in: window)
         await waitUntil("hidden, nothing attached") { presentation.withEmulator("t1") { _ in 0 } == nil }
-        XCTAssertEqual(presentation.findStatus(in: "t1"), TerminalFindStatus(total: 0, index: nil, complete: false), "in progress, not No results")
+        XCTAssertNil(presentation.findStatus(in: "t1"), "hidden: no status, so the bar shows nothing and not No results")
         store.setTerminalPanelVisible(true, in: window)
         await waitUntil("searched again after the panel returned") { presentation.findStatus(in: "t1") == finished }
         // Another tab, and back.
@@ -1071,7 +1085,7 @@ final class HerdrStoreCoreTests: XCTestCase {
         store.select(paneID: "t2")
         store.zoomPane()
         await waitUntil("t1 hidden") { presentation.withEmulator("t1") { _ in 0 } == nil }
-        XCTAssertEqual(presentation.findStatus(in: "t1"), TerminalFindStatus(total: 0, index: nil, complete: false))
+        XCTAssertNil(presentation.findStatus(in: "t1"))
         // The bar moves to the selected pane, as its onChange(paneID) does: that is a new search there.
         _ = await store.findInTerminal("needle", older: true)
         XCTAssertNil(presentation.findStatus(in: "t1"), "The window's search is on t2 now")
