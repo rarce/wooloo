@@ -462,6 +462,29 @@ final class ViewSnapshotTests: XCTestCase {
         try skipIfRecorded()
     }
 
+    /// The Git bar at the narrowest sidebar (200 pt) with the Review button: the button gives up its label first, and
+    /// a branch name of about 12 characters is shown whole, one of about 40 truncates in the middle, never to "…".
+    func testGitBarBranchNamesAtMinimumWidth() throws {
+        for (branch, name) in [("feature/abc1", "git-bar-branch-short"),
+                               ("feature/a-branch-with-a-name-that-is-much-too-long", "git-bar-branch-long")] {
+            let sandbox = try WorkspaceGitSandbox()
+            defer { sandbox.tearDown() }
+            let repo = try sandbox.repository("repo", files: ["README.md": "one\n"])
+            try sandbox.sh("git checkout -q -b '\(branch)'", in: "repo")
+            try sandbox.write(["README.md": "two\n"], in: "repo")
+            let changes = [WorkspaceFileChange(path: "README.md", indexStatus: " ", worktreeStatus: "M", originalPath: nil)]
+            let model = WorkspaceGitBarModel()
+            let bar = WorkspaceGitBar(location: repo, reloadToken: 0, listingIdentity: repo.identity, changes: changes,
+                                      onChange: {}, onOpenWorktree: nil, onError: { XCTFail($0 + ": " + $1) },
+                                      changeCount: 1, canOpenReview: true, onOpenReview: {}, model: model)
+            let bitmap = render(bar, size: NSSize(width: 200, height: 150), settle: 2) {
+                model.status != nil && model.repository != nil
+            }
+            try assertSnapshot(bitmap, named: name)
+        }
+        try skipIfRecorded()
+    }
+
     func testGitBarLoadErrorAtMinimumWidth() throws {
         let sandbox = try WorkspaceGitSandbox()
         defer { sandbox.tearDown() }
@@ -951,6 +974,41 @@ final class ViewSnapshotTests: XCTestCase {
         let view = WorkspaceDocumentView(document: binding)
         try assertSnapshot(render(view, size: NSSize(width: 820, height: 300), settle: 3) { highlightedEditor() != nil },
                            named: "editor-changed-on-disk")
+        try skipIfRecorded()
+    }
+
+    /// The editor pane at the narrowest width ContentView leaves it (its `mainMinimum`, 360 pt), with the most the
+    /// status bar can hold: unsaved edits over a newer version on disk that Keep Mine kept, uncommitted changes, and
+    /// the viewed item. Nothing may be cut in the middle of a glyph, and the trailing items stay at the right edge.
+    func testEditorStatusBarAtMinimumWidthKeepingMine() throws {
+        let (sandbox, repo) = try snapshotSources()
+        defer { sandbox.tearDown() }
+        let original = try String(contentsOf: URL(fileURLWithPath: sandbox.path("repo/Sources/App/Greeter.swift")), encoding: .utf8)
+        try sandbox.write(["Sources/App/Greeter.swift": original + "\nlet changedOnDisk = 1\n"], in: "repo")
+        let binding = try loadedDocument("Sources/App/Greeter.swift", at: repo)
+        binding.wrappedValue.text += "// mine\n"
+        let theirs = WorkspaceFiles.gitBlobHash(Data("theirs".utf8))
+        binding.wrappedValue.diskState = .changed(version: theirs)
+        let moment = Date(timeIntervalSince1970: 1_700_000_000)
+        binding.wrappedValue.kept = EditorKeptEdits(overVersion: theirs, keptAt: moment, changedAt: moment)
+        let view = WorkspaceDocumentView(document: binding)
+        try assertSnapshot(render(view, size: NSSize(width: 360, height: 220), settle: 3) { highlightedEditor() != nil },
+                           named: "editor-narrow-keep-mine")
+        try skipIfRecorded()
+    }
+
+    /// The same width with a file that changed on disk under a clean tab: the changed-on-disk notice and the counts.
+    func testEditorStatusBarAtMinimumWidthChangedOnDisk() throws {
+        let (sandbox, repo) = try snapshotSources()
+        defer { sandbox.tearDown() }
+        let original = try String(contentsOf: URL(fileURLWithPath: sandbox.path("repo/Sources/App/Greeter.swift")), encoding: .utf8)
+        try sandbox.write(["Sources/App/Greeter.swift": original + "\nlet changedOnDisk = 1\n"], in: "repo")
+        let binding = try loadedDocument("Sources/App/Greeter.swift", at: repo)
+        let moment = Date(timeIntervalSince1970: 1_700_000_000)
+        binding.wrappedValue.unseen = UnseenChange(baseline: "before\n", changedAt: moment)
+        let view = WorkspaceDocumentView(document: binding)
+        try assertSnapshot(render(view, size: NSSize(width: 360, height: 220), settle: 3) { highlightedEditor() != nil },
+                           named: "editor-narrow-changed-on-disk")
         try skipIfRecorded()
     }
 

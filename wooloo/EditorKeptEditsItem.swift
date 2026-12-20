@@ -11,7 +11,7 @@ extension EditorStatusBar {
         let document = context.document.wrappedValue
         if EditorKeepMine.shows(kept: document.kept, isDirty: document.isDirty), let kept = document.kept {
             EditorKeptEditsItem(title: document.title, changedAt: kept.changedAt, compare: context.compareWithDisk,
-                                reload: context.reloadFromDisk)
+                                reload: context.reloadFromDisk, confirmsDiscard: context.asksToDiscardKeptEdits)
         }
     }
 }
@@ -21,7 +21,7 @@ struct EditorKeptEditsItem: View {
     let changedAt: Date
     let compare: () -> Void
     let reload: () -> Void
-    @State private var confirmsDiscard = false
+    @Binding var confirmsDiscard: Bool
     @Environment(\.woolooTheme) private var theme
 
     var body: some View {

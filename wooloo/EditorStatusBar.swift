@@ -45,6 +45,19 @@ struct EditorStatusBar: View {
         ViewThatFits(in: .horizontal) {
             row(trailing: items(compact: false))
             row(trailing: items(compact: true).layoutPriority(EditorStatusPriority.trailing))
+            // Last resort, for a pane narrower than the compact row: the leading items scroll and the trailing
+            // items stay where they are, so nothing is unreachable.
+            HStack(spacing: 8) {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 8) { leadingItems }.fixedSize(horizontal: true, vertical: false)
+                }
+                // A cut edge fades out instead of ending in half a glyph.
+                .mask(HStack(spacing: 0) {
+                    Rectangle()
+                    LinearGradient(colors: [.black, .clear], startPoint: .leading, endPoint: .trailing).frame(width: 14)
+                })
+                items(compact: true)
+            }
         }
         .font(.system(size: typography.secondary))
         .foregroundStyle(.secondary)
@@ -52,7 +65,6 @@ struct EditorStatusBar: View {
         .padding(.horizontal, 11)
         .frame(height: 25)
     }
-
 
     private func row<Trailing: View>(trailing: Trailing) -> some View {
         HStack(spacing: 8) {

@@ -338,6 +338,8 @@ struct WorkspaceDocumentView: View {
     @State private var goToLineInput = ""
     @FocusState private var goToLineHasFocus: Bool
     @State private var confirmsDiscard = false
+    /// The status bar's own question of the same kind (Keep Mine's Reload…), kept here so a re-laid-out bar keeps it.
+    @State private var asksToDiscardKeptEdits = false
     private var indentWidth: Int { min(max(storedIndentWidth, 1), 8) }
     /// This document's indentation: what the person chose for it, else what was detected in the file, else the setting (#454).
     private var documentStyle: EditorIndentStyle? { document.chosenIndent ?? document.detectedIndent }
@@ -1234,6 +1236,7 @@ struct WorkspaceDocumentView: View {
             openNotes: openNotes, notesHint: notes.notesHint,
             viewed: viewed, viewChanges: actions.onViewChanges, dismissChange: actions.onDismissChange,
             compareWithDisk: actions.onCompareDisk, reloadFromDisk: actions.onReload,
+            asksToDiscardKeptEdits: $asksToDiscardKeptEdits,
             review: reviewEntries, reviewFile: { reviewFile() }, reviewChange: { reviewChange() },
             markdownPreviewChanges: previewChangeCount, showMarkdownSplit: { document.markdownMode = .split },
             makeIndentDefault: { makeIndentDefault() })
