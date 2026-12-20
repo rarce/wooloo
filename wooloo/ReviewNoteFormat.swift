@@ -7,6 +7,8 @@ enum ReviewNoteFormat {
     /// Quoted lines in one note of a message; the rest is counted.
     static let maximumQuotedLines = 20
     static let outdatedSuffix = "(these lines are not in the diff any more; quoted as they were)"
+    /// What an outdated note on the file says: its text is not in the file as it is on disk.
+    static let outdatedInFileSuffix = "(these lines are not in the file any more; quoted as they were)"
 
     /// What each side of a diff is in `scope` (design 1).
     static func versionName(_ side: ReviewNoteAnchor.Side, in scope: ReviewScope) -> String {
@@ -33,6 +35,8 @@ enum ReviewNoteFormat {
     /// Where a note is, in words, from the numbers of `start` and `end` (the located ones, or the note's own).
     static func place(of note: ReviewNote, start: (side: ReviewNoteAnchor.Side, line: Int),
                       end: (side: ReviewNoteAnchor.Side, line: Int)) -> String {
+        // A note on the file has no scope to name: its line numbers are the file's.
+        if note.anchoring == .workTree { return range(start.line, end.line) }
         let lead = note.kind == .hunk ? "hunk, " : ""
         if start.side == end.side {
             return lead + range(start.line, end.line) + suffix(start.side, in: note.scope)
@@ -47,8 +51,11 @@ enum ReviewNoteFormat {
         switch resolution {
         case .located(let start, let end):
             return place(of: note, start: (start.side, start.line), end: (end.side, end.line))
+        case .inFile(let start, let end):
+            return place(of: note, start: (.new, start), end: (.new, end))
         case .outdated:
-            return place(of: note, start: (note.start.side, note.start.line), end: (note.end.side, note.end.line)) + " " + outdatedSuffix
+            return place(of: note, start: (note.start.side, note.start.line), end: (note.end.side, note.end.line)) + " "
+                + (note.anchoring == .workTree ? outdatedInFileSuffix : outdatedSuffix)
         case .pending, .unchecked:
             return place(of: note, start: (note.start.side, note.start.line), end: (note.end.side, note.end.line))
         }

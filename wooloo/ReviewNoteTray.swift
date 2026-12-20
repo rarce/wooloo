@@ -93,15 +93,18 @@ extension ReviewSession {
     /// ignored (design 2); a note is pending until its file's patch is read.
     func refreshNoteResolutions(_ list: [ReviewNote]? = nil) {
         let list = list ?? notes.notes
-        guard !options.ignoresWhitespace else {
-            if !noteResolutions.isEmpty { noteResolutions = [:] }
-            return
-        }
-        let here = list.filter { $0.scope == scope }
-        let loaded = ReviewNoteAnchors.settledPaths(Set(here.map(\.path)), listIsComplete: !isLoading && error == nil,
-                                                    isListed: { state.entry($0) != nil }, isLoaded: { state.load($0) == .loaded })
         var next: [UUID: ReviewNoteResolution] = [:]
-        for note in here { next[note.id] = ReviewNoteAnchors.resolve(note, in: diff, loadedPaths: loaded) }
+        // Notes of a diff are judged by the diff shown, of their own scope, and not while whitespace is ignored.
+        if !options.ignoresWhitespace {
+            let here = list.filter { $0.anchoring == .diff && $0.scope == scope }
+            let loaded = ReviewNoteAnchors.settledPaths(Set(here.map(\.path)), listIsComplete: !isLoading && error == nil,
+                                                        isListed: { state.entry($0) != nil }, isLoaded: { state.load($0) == .loaded })
+            for note in here { next[note.id] = ReviewNoteAnchors.resolve(note, in: diff, loadedPaths: loaded) }
+        }
+        // Notes on the file are judged by the file's text, in every scope.
+        for note in list where note.anchoring == .workTree {
+            next[note.id] = ReviewNoteWorkTree.resolve(note, file: workTreeFiles.file(for: note.path))
+        }
         if next != noteResolutions {
             noteResolutions = next
             refreshDecorations()
@@ -111,6 +114,7 @@ extension ReviewSession {
     /// What the tray shows of `note`.
     func display(of note: ReviewNote) -> ReviewNoteDisplay {
         let place = ReviewNoteFormat.place(of: note, start: (note.start.side, note.start.line), end: (note.end.side, note.end.line))
+        if note.anchoring == .workTree { return workTreeDisplay(of: note, place: place) }
         guard note.scope == scope else {
             return ReviewNoteDisplay(place: place, state: "Written in \(note.scope.title)", located: nil)
         }
@@ -120,9 +124,24 @@ extension ReviewSession {
                                      state: nil, located: start)
         case .outdated?: return ReviewNoteDisplay(place: place, state: "Not in this diff", located: nil)
         case .pending?: return ReviewNoteDisplay(place: place, state: "Loading…", located: nil)
-        case .unchecked?, nil: return ReviewNoteDisplay(place: place, state: nil, located: nil)
+        case .unchecked?, .inFile?, nil: return ReviewNoteDisplay(place: place, state: nil, located: nil)
         }
     }
+
+    /// A note on the file names no scope and is not judged by the diff: it is in the file, wherever it is now.
+    private func workTreeDisplay(of note: ReviewNote, place: String) -> ReviewNoteDisplay {
+        switch noteResolutions[note.id] {
+        case .inFile(let start, let end)?:
+            return ReviewNoteDisplay(place: ReviewNoteFormat.place(of: note, start: (.new, start), end: (.new, end)),
+                                     state: Self.inFileState, located: nil)
+        case .outdated?: return ReviewNoteDisplay(place: place, state: "Not in the file", located: nil)
+        case .pending?: return ReviewNoteDisplay(place: place, state: "Loading…", located: nil)
+        // A file that is not read (binary, over the limit, unreadable) is neither found nor outdated: no state.
+        case .unchecked?, .located?, nil: return ReviewNoteDisplay(place: place, state: nil, located: nil)
+        }
+    }
+
+    static let inFileState = "In the file"
 
     func reveal(_ note: ReviewNote) {
         guard let place = display(of: note).located else { return }
@@ -137,8 +156,10 @@ extension ReviewSession {
     func resolveForSend(_ batch: [ReviewNote]) async -> [UUID: ReviewNoteResolution] {
         var result: [UUID: ReviewNoteResolution] = [:]
         let location = location
-        for scope in Set(batch.map(\.scope)) {
-            let here = batch.filter { $0.scope == scope }
+        // Notes on the file are resolved against the file below; only notes of a diff go through a scope.
+        let ofDiffs = batch.filter { $0.anchoring == .diff }
+        for scope in Set(ofDiffs.map(\.scope)) {
+            let here = ofDiffs.filter { $0.scope == scope }
             guard case .success(let read) = await self.read(scope: scope, cache: ReviewHashCache()) else {
                 for note in here { result[note.id] = .unchecked }
                 continue
@@ -158,6 +179,18 @@ extension ReviewSession {
                 guard case .success? = patches[note.path] else { result[note.id] = .unchecked; continue }
                 let resolved = ReviewNoteAnchors.resolve(note, in: parsed, loadedPaths: [note.path])
                 result[note.id] = resolved == .pending ? .unchecked : resolved
+            }
+        }
+        let onFile = batch.filter { $0.anchoring == .workTree }
+        if !onFile.isEmpty {
+            // The file as it is now, hashed first, never the cache: the message says what is true when it is made.
+            let asks = ReviewNoteWorkTree.paths(of: onFile).map { (path: $0, hash: String?.none) }
+            let found = (try? await WorkspaceFiles.blocking(at: location, priority: .userInitiated) {
+                WorkspaceFiles.reviewWorkTreeFiles(asks, at: location)
+            }) ?? [:]
+            for note in onFile {
+                let resolved = ReviewNoteWorkTree.resolve(note, file: found[note.path]?.file ?? .unreadable)
+                result[note.id] = resolved
             }
         }
         return result

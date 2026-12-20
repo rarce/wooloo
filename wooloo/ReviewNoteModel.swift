@@ -117,8 +117,22 @@ struct ReviewNoteList: Equatable, Sendable {
 
 /// Where the notes are kept: `review-notes.json` beside `review-viewed.json`, in `WOOLOO_SESSION_STORAGE_ROOT`
 /// when it is set (so a check never touches the real notes). `{ "version": 1, "worktrees": { key: [note] } }`.
+///
+/// The version is a property of the whole file, set at every save: 2 while any worktree has a note on the file in the
+/// work tree (`anchoring`), 1 otherwise, so an earlier wooloo, which reads a higher version as a newer file and
+/// shows nothing, is shut out only while such a note exists. The key `anchoring` appears only in version 2.
 struct ReviewNotesFile: Sendable {
-    static let version = 1
+    /// The version of a file with no note on the file, which every wooloo reads.
+    static let baseVersion = 1
+    /// The version of a file that holds one.
+    static let workTreeVersion = 2
+    /// The newest version this wooloo reads and writes; a higher one is a newer wooloo's and is left alone.
+    static let supportedVersion = workTreeVersion
+
+    /// The version `worktrees` must be written as: over every worktree's notes, not the one being saved.
+    static func version(of worktrees: [String: [ReviewNote]]) -> Int {
+        worktrees.values.contains { $0.contains { $0.anchoring == .workTree } } ? workTreeVersion : baseVersion
+    }
     static let name = "review-notes.json"
     static let unreadablePrefix = "review-notes.json.unreadable-"
     static let keptUnreadable = 3
@@ -181,7 +195,7 @@ struct ReviewNotesFile: Sendable {
         let data: Data
         do { data = try Data(contentsOf: url) } catch { return Self.isMissing(error) ? .missing : .failed }
         guard let header = try? JSONDecoder().decode(Header.self, from: data) else { return .unreadable }
-        if header.version > Self.version { return .newer }
+        if header.version > Self.supportedVersion { return .newer }
         guard let contents = try? Self.decoder.decode(Contents.self, from: data) else { return .unreadable }
         return .readable(contents)
     }
@@ -250,7 +264,7 @@ struct ReviewNotesFile: Sendable {
     /// not decode is first moved to `review-notes.json.unreadable-<UTC time>` (the three newest are kept); a file
     /// from a newer version is left alone. Call it on the queue (`saveLater`), or where blocking is fine.
     func save(key: String, notes: [ReviewNote], now: Date = Date()) {
-        var contents = Contents(version: Self.version, worktrees: [:])
+        var contents = Contents(version: Self.baseVersion, worktrees: [:])
         switch read() {
         case .newer:
             NSLog("wooloo: review notes not saved: %@ is from a newer version", url.path)
@@ -263,6 +277,8 @@ struct ReviewNotesFile: Sendable {
         case .missing: break
         }
         contents.worktrees[key] = notes.isEmpty ? nil : notes
+        // After the merge, over every worktree the file holds: B saving only diff notes must not undo A's version.
+        contents.version = Self.version(of: contents.worktrees)
         guard let data = try? Self.encoder.encode(contents) else { return }
         let directory = url.deletingLastPathComponent()
         try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)

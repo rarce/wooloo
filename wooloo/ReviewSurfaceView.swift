@@ -67,6 +67,12 @@ final class ReviewSession: ObservableObject {
     /// The inputs of the last full look at the window, which cheap refreshes update in place.
     var cachedNoteInputs: ReviewNoteTargets.Inputs?
     private var noteSubscription: AnyCancellable?
+    /// The text of the files that have notes on the file (#447), by content hash; see `ReviewSession+WorkTreeNotes.swift`.
+    var workTreeFiles = ReviewWorkTreeFiles()
+    /// The work-tree hashes of noted files the last read did not list (no change in the scope).
+    var workTreeExtraHashes: [String: String] = [:]
+    /// Counts the reads of those files: a result older than the newest call is dropped.
+    var workTreeEpoch = 0
 
     let controller = DiffTableController()
     /// Find in Review (#394); see ReviewSession+Find.swift.
@@ -208,7 +214,12 @@ final class ReviewSession: ObservableObject {
         }
         notes = inboxes.inbox(context: location.machine?.contextID(session: location.session),
                               root: ReviewWorktrees.normalized(location.root), file: notesFile)
-        noteSubscription = notes.$list.sink { [weak self] list in self?.refreshNoteResolutions(list.notes) }
+        noteSubscription = notes.$list.sink { [weak self] list in
+            self?.refreshNoteResolutions(list.notes)
+            self?.refreshWorkTreeFiles(for: list.notes, afterRead: false)
+            // `$list` fires before the list is set: the marks are made again once it is.
+            Task { @MainActor [weak self] in self?.refreshDecorations() }
+        }
         live.onChange = { [weak self] paths in self?.submit(Request(paths: paths)) }
         live.onPoll = { [weak self] in await self?.pollOnce() ?? false }
         configureUndo()
@@ -322,7 +333,8 @@ final class ReviewSession: ObservableObject {
         var errorDescription: String? { reason }
     }
 
-    func read(scope: ReviewScope, cache: ReviewHashCache) async -> Result<Read, Error> {
+    /// `extraPaths`: files with notes on the file, to hash in the same batch when the scope does not list them.
+    func read(scope: ReviewScope, cache: ReviewHashCache, extraPaths: [String] = []) async -> Result<Read, Error> {
         let (location, spaceRoot, crewBase) = (location, spaceRoot, crewBase)
         return await WorkspaceFiles.blocking(at: location, priority: .userInitiated) {
             Result { () throws -> Read in
@@ -337,7 +349,7 @@ final class ReviewSession: ObservableObject {
                     case nil: break
                     }
                 }
-                let listing = try WorkspaceFiles.reviewListing(scope: scope, revision: revision, head: head, cache: cache, at: location)
+                let listing = try WorkspaceFiles.reviewListing(scope: scope, revision: revision, head: head, cache: cache, extraPaths: extraPaths, at: location)
                 return Read(head: head, revision: revision, listing: listing, branchBase: resolved)
             }
         }
@@ -379,11 +391,12 @@ final class ReviewSession: ObservableObject {
         let startedRead = readsStarted
         if let paths = request.paths { cache.invalidate(paths) } else { cache.invalidateAll() }
         var chosen = scope
-        var result = await read(scope: chosen, cache: cache)
+        let noted = ReviewNoteWorkTree.paths(of: notes.notes)
+        var result = await read(scope: chosen, cache: cache, extraPaths: noted)
         // A tab opens on the first scope that has changes: Unstaged, Staged, then Branch. All holds the first two.
         if request.initial, case .success(let first) = result, first.listing.entries.isEmpty {
             for candidate in [ReviewScope.staged, .branch] {
-                guard case .success(let next) = await read(scope: candidate, cache: cache), !next.listing.entries.isEmpty else { continue }
+                guard case .success(let next) = await read(scope: candidate, cache: cache, extraPaths: noted), !next.listing.entries.isEmpty else { continue }
                 chosen = candidate
                 result = .success(next)
                 break
@@ -420,7 +433,9 @@ final class ReviewSession: ObservableObject {
             let outcome = state.apply(read.listing.entries, manual: request.manual)
             for path in outcome.invalidated + outcome.gone { patches[path] = nil; stagedPatches[path] = nil }
             pruneViewed(read.listing)
+            workTreeExtraHashes = read.listing.extraHashes
             rebuild()
+            refreshWorkTreeFiles(afterRead: true)
             // Only a read of the whole scope settles a reveal: a path-limited refresh did not list the others.
             if request.paths == nil { settleReveal(listed: Set(read.listing.entries.map(\.path)), startedRead: startedRead) }
             loadPatches()
@@ -602,7 +617,8 @@ final class ReviewSession: ObservableObject {
                 }
             }
         }
-        for (id, mark) in ReviewNoteAnchors.markers(notes.notes.filter { $0.scope == scope }, resolutions: noteResolutions, in: diff) {
+        for (id, mark) in ReviewNoteAnchors.markers(notes.notes.filter { $0.anchoring == .workTree || $0.scope == scope },
+                                                      resolutions: noteResolutions, scope: scope, in: diff) {
             var line = next.lines[id] ?? DiffLineDecoration()
             line.noteCount = mark.noteCount
             line.outdated = mark.outdated
