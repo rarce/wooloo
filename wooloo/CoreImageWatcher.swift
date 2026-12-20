@@ -44,6 +44,22 @@ struct CoreImageScanner {
                 state = .escape
                 continue
             }
+            if state == .apc {
+                // The payload of a command is most of what a watched stream carries: take it in bulk
+                // up to the next byte that can end or cancel it.
+                var end = index
+                while end < count {
+                    let b = base[end]
+                    if b == 0x1b || b == 0x18 || b == 0x1a || (b >= 0x80 && b <= 0x9f) { break }
+                    end += 1
+                }
+                if end > index {
+                    out.append(contentsOf: UnsafeBufferPointer(start: base + index, count: end - index))
+                    commandBytes += end - index
+                    index = end
+                    continue
+                }
+            }
             let byte = base[index]
             switch state {
             case .ground:
@@ -198,11 +214,16 @@ final class CoreImageWatcher: @unchecked Sendable {
         self.seededBytes = seed.byteCount
     }
 
+    /// For measurements only: what `receive` does with the bytes, to tell the cost of the transport,
+    /// the scanner and the decoding apart.
+    enum DiagnosticMode { case normal, discard, scanOnly }
+    nonisolated(unsafe) static var diagnosticMode = DiagnosticMode.normal
+
     // MARK: Byte sources
 
     /// Output of the observer stream, on the connection's reader thread: it scans, queues and returns.
     func receive(_ data: Data) {
-        guard !data.isEmpty else { return }
+        guard !data.isEmpty, Self.diagnosticMode != .discard else { return }
         let schedule = lock.withLock { () -> Bool in
             // Over its limits (the rate guard, or too far behind): nothing more is kept.
             guard !isClosed, !tooBusy else { return false }
@@ -242,7 +263,7 @@ final class CoreImageWatcher: @unchecked Sendable {
 
     /// Called with `lock` held; whether the queue has to be started.
     private func enqueue(_ bytes: [UInt8]) -> Bool {
-        guard !bytes.isEmpty, !tooBusy else { return false }
+        guard !bytes.isEmpty, !tooBusy, Self.diagnosticMode != .scanOnly else { return false }
         pending.append(contentsOf: bytes)
         if pending.count > Self.maximumPending { tooBusy = true }
         guard !applying else { return false }

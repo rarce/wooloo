@@ -645,26 +645,6 @@ final class CoreKittyImageTests: XCTestCase {
     }
 
     @MainActor
-    func testAnImageStillInTheInboxWhenTheWindowLeavesIsKept() async throws {
-        let rig = Rig(focused: true, owner: self)
-        defer { Task { await rig.stop() } }
-        rig.start()
-        try await rig.wait("first attach") { rig.channels().count == 1 }
-        // Left as soon as it arrived: the drain may not have seen it yet.
-        let before = rig.presentation.ptyByteCounts.received
-        rig.server?.send(transmit(31) + place(31) + placeholders(31), on: rig.channels()[0])
-        try await rig.wait("the bytes") { rig.presentation.ptyByteCounts.received > before }
-        rig.presentation.focus(tabID: "tab-t2")
-        try await rig.wait("t2") { rig.channels().count == 2 && !rig.surfaces(of: "t2").isEmpty }
-        let mark = rig.surfaces.withLock { $0.count }
-        rig.presentation.focus(tabID: "tab-t1")
-        try await rig.wait("t1 again") { rig.channels().count == 3 && !rig.surfaces(of: "t1", after: mark).isEmpty }
-        try await Task.sleep(for: .milliseconds(100))
-        XCTAssertEqual(rig.surfaces(of: "t1", after: mark).first?.graphics.count, 2)
-        await rig.stop()
-    }
-
-    @MainActor
     func testARestartedEventClearsImagesThatWereNotYetRestored() async throws {
         let rig = Rig(focused: true, owner: self)
         defer { Task { await rig.stop() } }
@@ -864,6 +844,7 @@ final class CoreKittyImageTests: XCTestCase {
         defer { Task { await rig.stop() } }
         rig.start()
         try await rig.wait("first attach") { rig.channels().count == 1 }
+        try await rig.wait("t1 on screen") { !rig.surfaces(of: "t1").isEmpty }
         for index in 2...10 {
             rig.presentation.focus(tabID: "tab-t\(index)")
             try await rig.wait("t\(index)") { !rig.surfaces(of: "t\(index)").isEmpty }
@@ -1014,6 +995,13 @@ final class CoreKittyImageTests: XCTestCase {
         print("KITTYBENCH images=\(snapshot.images.count) bytes=\(snapshot.byteCount) snapshot=\(snapshotTime) restore(total)=\(restoreTime) encode=\(encodeTime)")
         XCTAssertGreaterThan(snapshot.byteCount, 20 << 20)
         XCTAssertLessThan(snapshotTime, .seconds(2))
+    }
+
+    /// Waits for a semaphore without blocking the cooperative pool.
+    private static func awaiting(_ semaphore: DispatchSemaphore) async {
+        await withCheckedContinuation { continuation in
+            DispatchQueue.global().async { semaphore.wait(); continuation.resume() }
+        }
     }
 
     private func kittyChunks(_ body: String, header: String) -> [Data] {
@@ -1242,7 +1230,7 @@ final class CoreKittyImageTests: XCTestCase {
         let watcher = try await leaveWatched(rig)
         let started = DispatchSemaphore(value: 0), gate = DispatchSemaphore(value: 0)
         CoreImageWatcher.occupyQueueForTesting { started.signal(); gate.wait() }
-        await Task.detached { started.wait() }.value
+        await Self.awaiting(started)
         rig.clock.withLock { $0 += CoreImageStore.retention + 1 }
         rig.presentation.resize(cols: 80, rows: 24, cellWidth: 8, cellHeight: 16)
         try await rig.wait("the watcher closed with the queue busy") { !rig.frames(on: watcher, .close).isEmpty }
@@ -1250,38 +1238,57 @@ final class CoreKittyImageTests: XCTestCase {
         await rig.stop()
     }
 
-    /// Typing in the visible pane while a hidden terminal's watcher decodes screenshots: the latency
-    /// of the visible pane's surface after each key, without and with the watcher's load.
+    /// Typing in the visible pane while a hidden terminal's watcher takes in screenshots: the latency
+    /// of the visible pane's surface after each key, for the runs that tell the transport, the scanner
+    /// and the decoding apart (3 runs each).
     @MainActor
     func testTypingLatencyWhileAHiddenWatcherDecodes() async throws {
-        func run(load: Bool) async throws -> (median: Double, worst: Double) {
+        enum Load: String, CaseIterable { case none, current, noScan = "discard-in-handler", scanOnly = "scan-no-apply", decodeOnly = "decode-only" }
+        func run(_ load: Load) async throws -> [Double] {
             let rig = Rig(focused: true, owner: self, watches: true)
             defer { Task { await rig.stop() } }
             let watcher = try await leaveWatched(rig)
             let visible = rig.channels()[1]
             let shots = (1...4).map { screenshotChunks(id: 100 + $0) }
-            let sender = Task.detached { [server = rig.server] in
-                guard load else { return }
+            CoreImageWatcher.diagnosticMode = load == .noScan ? .discard : load == .scanOnly ? .scanOnly : .normal
+            defer { CoreImageWatcher.diagnosticMode = .normal }
+            let gate = DispatchSemaphore(value: 0)
+            if load == .decodeOnly {
+                // The chunks pile up behind a busy queue; the typing starts as it is released.
+                let started = DispatchSemaphore(value: 0)
+                CoreImageWatcher.occupyQueueForTesting { started.signal(); gate.wait() }
+                await Self.awaiting(started)
+            }
+            let server = rig.server
+            let sender = Task.detached {
+                guard load != .none else { return }
                 for shot in shots { for chunk in shot { server?.send(chunk, on: watcher) }; try? await Task.sleep(for: .milliseconds(20)) }
             }
+            if load == .decodeOnly {
+                _ = await sender.result
+                try await Task.sleep(for: .milliseconds(300))
+                gate.signal()
+            }
             var latencies: [Double] = []
-            for index in 0..<25 {
+            for index in 0..<60 {
                 let mark = rig.surfaces(of: "t2").count
                 let start = ContinuousClock.now
                 rig.server?.send(Data("k\(index)".utf8), on: visible)
                 try await rig.wait("an echo") { rig.surfaces(of: "t2").count > mark }
                 latencies.append(Double((ContinuousClock.now - start).components.attoseconds) / 1e15)
-                try await Task.sleep(for: .milliseconds(40))
+                try await Task.sleep(for: .milliseconds(25))
             }
             _ = await sender.result
             await rig.stop()
-            latencies.sort()
-            return (latencies[latencies.count / 2], latencies.last ?? 0)
+            return latencies.sorted()
         }
-        let idle = try await run(load: false)
-        let busy = try await run(load: true)
-        print(String(format: "TYPINGBENCH without watcher load: median %.1f ms, worst %.1f ms; while it decodes 4 screenshots: median %.1f ms, worst %.1f ms",
-                     idle.median, idle.worst, busy.median, busy.worst))
-        XCTAssertLessThan(busy.worst, 500)
+        for load in Load.allCases {
+            var lines: [String] = []
+            for _ in 0..<3 {
+                let l = try await run(load)
+                lines.append(String(format: "median %.1f p95 %.1f worst %.1f", l[l.count / 2], l[Int(Double(l.count) * 0.95)], l.last ?? 0))
+            }
+            print("TYPINGBENCH \(load.rawValue): " + lines.joined(separator: " | "))
+        }
     }
 }

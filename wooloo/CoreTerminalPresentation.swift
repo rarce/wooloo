@@ -243,9 +243,12 @@ final class CoreTerminalPresentation: TerminalPresentation, @unchecked Sendable 
             case .expired:
                 // Too old to restore: no snapshot, and no wait for the queue.
                 watch.watcher.abandon()
-            case .overloaded, .ended:
+            case .overloaded:
                 // Its backlog is dropped: what it applied so far is kept.
                 watch.watcher.finish(discardBacklog: true)
+            case .ended:
+                // The stream ended: its last image may still be queued, and finishing takes no lock.
+                watch.watcher.finish()
             }
             lock.withLock {
                 guard watchers[terminal]?.watcher === watch.watcher else { return }

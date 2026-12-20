@@ -432,6 +432,7 @@ Still open:
     - The headless emulator is seeded with the primary-screen images, then `?47h`, the alternate-screen ones and `?47l` (the swap keeps the images), so images of either screen survive. What the watcher's own paint does to the screen is not applied, only its commands.
     - Bytes the old stream and the watcher both saw are applied twice: transmit, place and delete are idempotent, so that is harmless.
     - The watcher's output is scanned on the connection's reader thread but decoded and stored on one shared utility queue, since a PNG takes milliseconds; `images()` and `finish()` wait for that queue. A watcher more than 16 MB behind gives up like one over the rate guard. A watcher dropped for the cap puts its images into the store.
+    - For a terminal that is neither Claude Code nor already holding images, no watcher is requested, so bytes that reach the reader within the same few milliseconds as the tab switch are not kept. That window is tiny and accepted.
     - Accepted: images that arrive more than 30 minutes after the window left, or for terminals beyond the 8 watched, stay black.
     - Direct placements (without `U=1`) and animation frames beyond the first are not restored; images drawn more than 30 minutes before the user returns stay black.
 - **Observe viewers:**
