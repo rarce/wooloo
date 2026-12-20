@@ -373,8 +373,8 @@ final class EditorGitOverviewView: NSView {
 
     /// One button for each marker, made when asked so they follow the ruler's changes and layout.
     override func accessibilityChildren() -> [Any]? {
-        let lineCount = lineCount
-        let stops = EditorChangeStop.stops(from: changes, lineCount: lineCount)
+        let total = lineCount
+        let stops = EditorChangeStop.stops(from: changes, lineCount: total)
         return markers().compactMap { marker -> EditorChangeMarkerElement? in
             let change = marker.change
             // A change that shares its first line with another was folded into it: it has no button of its own.
@@ -383,7 +383,7 @@ final class EditorGitOverviewView: NSView {
             element.setAccessibilityParent(self)
             element.setAccessibilityFrame(window?.convertToScreen(convert(marker.rect, to: nil)) ?? .zero)
             element.setAccessibilityRole(.button)
-            element.setAccessibilityLabel(EditorChangeWalk.announcement(index: index, of: stops.count, stop: stops[index], lineCount: lineCount))
+            element.setAccessibilityLabel(EditorChangeWalk.announcement(index: index, of: stops.count, stop: stops[index], lineCount: total))
             element.onPress = { [weak self] in self?.revealMarker(marker) }
             return element
         }
