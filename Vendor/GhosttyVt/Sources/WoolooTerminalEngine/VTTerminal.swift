@@ -232,7 +232,8 @@ public final class VTTerminal {
     public static let defaultScrollbackBytes = 10 << 20
 
     /// `scrollbackBytes` caps the history kept above the screen (libghostty keeps whole pages, so it
-    /// is a little over); 0 keeps one page at most, for emulators nobody scrolls.
+    /// is a little over). With 0 it keeps at most the page libghostty always holds (the header says 0
+    /// disables scrollback; what we observe is about one page), for emulators nobody scrolls.
     public init(cols: Int, rows: Int, scrollbackBytes: Int = VTTerminal.defaultScrollbackBytes) throws {
         _ = VTSystem.installed
         self.cols = max(cols, 1)
@@ -660,12 +661,36 @@ public final class VTTerminal {
     /// chunk. True once it has caught up with the terminal.
     public func continueFind() -> Bool {
         guard let search else { return true }
-        guard ghostty_search_feed(search) == GHOSTTY_SUCCESS else { return true }
+        let started = searchClock()
+        defer { lastFindStepNanoseconds = searchClock() &- started }
+        guard timedFeed(search) else { return true }
         var status = GHOSTTY_SEARCH_STATUS_RUNNING
         repeat {
             guard ghostty_search_tick(search, &status) == GHOSTTY_SUCCESS else { return true }
         } while status == GHOSTTY_SEARCH_STATUS_RUNNING
         return status == GHOSTTY_SEARCH_STATUS_COMPLETE
+    }
+
+    /// The clock the search's pacing reads (nanoseconds); tests replace it.
+    public var searchClock: () -> UInt64 = { DispatchTime.now().uptimeNanoseconds }
+    /// How long the last `continueFind` step took: a caller that holds a lock around it sleeps
+    /// a multiple of this between steps to keep the lock's duty low.
+    public private(set) var lastFindStepNanoseconds: UInt64 = 0
+    /// A feed slower than this makes `followMatch` feed at most every `followInterval`.
+    public static let slowFeedNanoseconds: UInt64 = 3_000_000
+    public static let followIntervalNanoseconds: UInt64 = 100_000_000
+    /// How many times the search was fed, for tests of the pacing.
+    public private(set) var searchFeedCount = 0
+    private var lastFeedNanoseconds: UInt64 = 0
+    private var lastFeedAt: UInt64?
+
+    private func timedFeed(_ search: GhosttySearch) -> Bool {
+        let started = searchClock()
+        let result = ghostty_search_feed(search)
+        searchFeedCount += 1
+        lastFeedAt = started
+        lastFeedNanoseconds = searchClock() &- started
+        return result == GHOSTTY_SUCCESS
     }
 
     /// Selects the next older or newer match, wrapping around, and scrolls to show it.
@@ -698,7 +723,14 @@ public final class VTTerminal {
     /// (one bounded step), which also drops a match that left the scrollback.
     public func followMatch() -> (start: (column: Int, row: Int), end: (column: Int, row: Int))? {
         guard let search else { return nil }
-        _ = ghostty_search_feed(search)
+        // With a long history a feed takes tens of milliseconds, under the lock a frame holds:
+        // after a slow one, the next waits for the interval (at least three times that feed, so the lock
+        // is held a quarter of the time at most) and the match keeps its place.
+        if lastFeedNanoseconds > Self.slowFeedNanoseconds, let last = lastFeedAt,
+           searchClock() &- last < max(Self.followIntervalNanoseconds, lastFeedNanoseconds &* 3) {
+            return selectedMatchInViewport()
+        }
+        _ = timedFeed(search)
         return selectedMatchInViewport()
     }
 
@@ -710,6 +742,8 @@ public final class VTTerminal {
         ghostty_search_free(search)
         search = nil
         searchNeedle = nil
+        lastFeedNanoseconds = 0
+        lastFeedAt = nil
     }
 
     // MARK: Images

@@ -435,6 +435,37 @@ final class CoreTerminalInputTests: XCTestCase {
         XCTAssertGreaterThan(vt.scrollbackState.minRow, 0)
     }
 
+    /// With a long history one feed of the search takes tens of milliseconds, under the presentation's lock:
+    /// after a slow one the next waits for the interval and the match keeps its place.
+    func testASlowSearchFeedIsNotRepeatedInsideTheInterval() throws {
+        let vt = try VTTerminal(cols: 100, rows: 24)
+        vt.write(Data((1...500).map { "needle \($0)" }.joined(separator: "\r\n").utf8))
+        final class Clock: @unchecked Sendable { var now: UInt64 = 1_000_000_000; var tick: UInt64 = 10_000_000 }
+        let clock = Clock()
+        vt.searchClock = { clock.now += clock.tick; return clock.now }
+        XCTAssertNotNil(vt.find("needle 4"))
+        let feeds = vt.searchFeedCount
+        XCTAssertGreaterThan(vt.lastFindStepNanoseconds, VTTerminal.slowFeedNanoseconds, "A step is timed")
+        clock.now += VTTerminal.followIntervalNanoseconds
+        _ = vt.followMatch()
+        XCTAssertEqual(vt.searchFeedCount, feeds + 1, "The first follow feeds")
+        let place = vt.selectedMatchInViewport()
+        _ = vt.followMatch()
+        _ = vt.followMatch()
+        XCTAssertEqual(vt.searchFeedCount, feeds + 1, "Inside the interval after a slow feed, nothing is fed")
+        XCTAssertEqual(vt.selectedMatchInViewport()?.start.row, place?.start.row)
+        clock.now += VTTerminal.followIntervalNanoseconds
+        _ = vt.followMatch()
+        XCTAssertEqual(vt.searchFeedCount, feeds + 2, "After the interval it feeds again")
+        // A fast feed is not throttled.
+        clock.tick = 1_000
+        clock.now += VTTerminal.followIntervalNanoseconds
+        _ = vt.followMatch()
+        _ = vt.followMatch()
+        _ = vt.followMatch()
+        XCTAssertGreaterThanOrEqual(vt.searchFeedCount, feeds + 5, "Fast feeds follow every call")
+    }
+
     func testAnEmulatorWithoutHistoryKeepsAlmostNone() throws {
         let vt = try VTTerminal(cols: 200, rows: 24, scrollbackBytes: 0)
         vt.write(styledLines(2500))

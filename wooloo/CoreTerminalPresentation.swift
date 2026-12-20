@@ -1046,8 +1046,10 @@ final class CoreTerminalPresentation: TerminalPresentation, @unchecked Sendable 
                 return true
             }
             if finished { break }
-            // Give input and rendering threads a turn between bounded searches.
-            Thread.sleep(forTimeInterval: 0.001)
+            // Give input and rendering threads a turn between bounded searches: at least three times
+            // the step, so the lock is held a quarter of the time at most.
+            let step = lock.withLock { attachments[paneID]?.emulator.lastFindStepNanoseconds ?? 0 }
+            Thread.sleep(forTimeInterval: max(0.001, Double(step) * 3 / 1e9))
         }
         wake.signal()
         return result
