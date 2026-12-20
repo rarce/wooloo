@@ -24,7 +24,11 @@ struct EditorChangedOnDiskItem: View {
     @Environment(\.editorStatusShortForms) private var shortForms
 
     /// The clock time of this Mac, in the person's format.
-    static func time(_ date: Date) -> String { date.formatted(date: .omitted, time: .shortened) }
+    static func time(_ date: Date) -> String { clockFormat?(date) ?? date.formatted(date: .omitted, time: .shortened) }
+
+    /// Replaces that format, for the snapshots: their images must not depend on the zone or the 12/24-hour setting of
+    /// the Mac that records them. The Keep Mine text formats its clock time through `time` as well.
+    nonisolated(unsafe) static var clockFormat: ((Date) -> String)?
 
     var body: some View {
         HStack(spacing: 6) {

@@ -29,6 +29,13 @@ struct EditorSyntaxPicker: View {
         return shortForms ? detected.name : "\(detected.name) (detected)"
     }
 
+    /// What VoiceOver reads: the title as the long form has it, so the short form, which drops "(detected)" for room,
+    /// still says that the syntax was detected.
+    private var accessibleTitle: String {
+        let title = selected?.name ?? "\(detected.name) (detected)"
+        return highlights ? title : "\(title), no highlighting"
+    }
+
     var body: some View {
         Button {
             query = ""
@@ -42,6 +49,7 @@ struct EditorSyntaxPicker: View {
         }
         .buttonStyle(.plain)
         .help(highlights ? "Select the file's syntax or configure file associations" : Self.longLineNote)
+        .accessibilityLabel(accessibleTitle)
         .accessibilityIdentifier("editor-syntax-picker")
         .popover(isPresented: $isPresented) {
             VStack(alignment: .leading, spacing: 10) {

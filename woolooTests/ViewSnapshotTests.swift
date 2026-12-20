@@ -43,6 +43,16 @@ final class ViewSnapshotTests: XCTestCase {
         let kept = pinned.map { ($0.0, defaults.object(forKey: $0.0)) }
         for (key, value) in pinned { defaults.set(value, forKey: key) }
         defer { for (key, value) in kept { defaults.set(value, forKey: key) } }
+        // And not the Mac's clock format either: a time in a status bar reads "10:13 PM" in every zone.
+        let savedClock = EditorChangedOnDiskItem.clockFormat
+        EditorChangedOnDiskItem.clockFormat = { date in
+            let formatter = DateFormatter()
+            formatter.locale = Locale(identifier: "en_US")
+            formatter.timeZone = TimeZone(identifier: "GMT")
+            formatter.dateFormat = "h:mm a"
+            return formatter.string(from: date)
+        }
+        defer { EditorChangedOnDiskItem.clockFormat = savedClock }
         let host = NSHostingView(rootView: content
             .defaultAppStorage(defaults)
             .environment(\.woolooTheme, Self.theme)
@@ -471,7 +481,7 @@ final class ViewSnapshotTests: XCTestCase {
 
     /// The Git bar at the narrowest sidebar (200 pt) with the Review button: the Review label goes first, then the
     /// sync button's title (it keeps its icon and chevron), and only then does the branch name truncate, in the
-    /// middle. A name of 12 characters is shown whole; one of 49 truncates.
+    /// middle: a name of 12 characters reads "feat…/abc1" and one of 49 "feat…-long".
     func testGitBarBranchNamesAtMinimumWidth() throws {
         for (branch, name) in [("feature/abc1", "git-bar-branch-short"),
                                ("feature/a-branch-with-a-name-that-is-much-too-long", "git-bar-branch-long")] {
