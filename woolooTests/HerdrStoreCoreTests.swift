@@ -782,6 +782,47 @@ final class HerdrStoreCoreTests: XCTestCase {
         XCTAssertNotEqual(store.surface?.cells[0, 1].background, colors.selectedBackground)
     }
 
+    /// Searching sends nothing to the program: no typed bytes, no focus frame, no reply.
+    func testFindingSendsNothingToTheProgram() async throws {
+        store.updateTerminalHost(theme: WoolooTheme.named(WoolooTheme.fallbackID)!, focused: true)
+        store.connect(toCore: "wooloo-ui-test")
+        store.setPresentationActive(true)
+        await waitUntil("connected") { store.isConnected }
+        store.select(workspaceID: CoreStructure.unfiledID, tabID: "tab-t1", paneID: "t1")
+        await waitUntil("attached") { attachedServer() != nil }
+        let (server, channel) = try XCTUnwrap(attachedServer())
+        server.send(Data("alpha beta\r\n".utf8), on: channel)
+        await waitUntil("output") { store.surface.map { $0.cells.row(0).prefix(5).map(\.symbol).joined() } == "alpha" }
+        try await Task.sleep(for: .milliseconds(300))
+        let isSignal = { (frame: CoreFrame) in frame.kind == .data || frame.kind == .focus }
+        let before = server.recordedFrames().filter(isSignal).count
+        for query in ["a", "al", "alpha", "zzz"] { _ = await store.findInTerminal(query, older: true) }
+        _ = store.terminalFindStatus()
+        _ = store.terminalSearchedLines()
+        store.endTerminalFind()
+        try await Task.sleep(for: .milliseconds(300))
+        XCTAssertEqual(server.recordedFrames().filter(isSignal).count, before, "Find writes nothing to Core")
+    }
+
+    /// A theme change repaints the highlighted cells in the new theme's colours.
+    func testAThemeChangeRepaintsTheHighlight() async throws {
+        let first = WoolooTheme.named(WoolooTheme.fallbackID)!
+        let second = try XCTUnwrap(WoolooTheme.all.first { $0.isDark != first.isDark })
+        store.updateTerminalHost(theme: first, focused: true)
+        store.connect(toCore: "wooloo-ui-test")
+        store.setPresentationActive(true)
+        await waitUntil("connected") { store.isConnected }
+        store.select(workspaceID: CoreStructure.unfiledID, tabID: "tab-t1", paneID: "t1")
+        await waitUntil("attached") { attachedServer() != nil }
+        let (server, channel) = try XCTUnwrap(attachedServer())
+        server.send(Data("alpha\r\n".utf8), on: channel)
+        await waitUntil("output") { store.surface.map { $0.cells.row(0).prefix(5).map(\.symbol).joined() } == "alpha" }
+        _ = await store.findInTerminal("alpha", older: true)
+        await waitUntil("first theme") { store.surface?.cells[0, 0].background == FindColors(first).selectedBackground }
+        store.updateTerminalHost(theme: second, focused: true)
+        await waitUntil("second theme") { store.surface?.cells[0, 0].background == FindColors(second).selectedBackground }
+    }
+
     /// A match that ends on a wide character covers its second cell too.
     func testAMatchOnAWideCharacterCoversItsSecondCell() async throws {
         store.updateTerminalHost(theme: WoolooTheme.named(WoolooTheme.fallbackID)!, focused: true)

@@ -295,7 +295,12 @@ private struct DestinationContentView: View {
             if !available { window.showsTerminalFind = false }
         }
         .onChange(of: herdr.selectedPaneID) { _, _ in destinations.acknowledgeVisiblePane() }
-        .onChange(of: herdr.surfaceLayout) { _, _ in destinations.acknowledgeVisiblePane() }
+        .onChange(of: herdr.surfaceLayout) { _, _ in
+            destinations.acknowledgeVisiblePane()
+            if let panes = herdr.snapshot?.panes {
+                window.terminalFindQueries.prune(connection: ObjectIdentifier(herdr), keeping: Set(panes.map(\.paneID)))
+            }
+        }
         .onChange(of: activeDocumentID) { _, _ in destinations.acknowledgeVisiblePane() }
         .onChange(of: destinations.terminalRequestID) { _, _ in showSelectedSpace() }
         .onChange(of: herdr.surfaceLayout?.popupTerminalID) { _, terminalID in presentPopup(terminalID) }
@@ -1107,6 +1112,7 @@ private struct DestinationContentView: View {
                 if herdr.hasTerminalFindTarget {
                     TerminalFindBar(store: herdr, isPresented: window.showsTerminalFind,
                                     established: herdr.presentationEstablished, paneID: herdr.selectedPaneID,
+                                    queries: window.terminalFindQueries,
                                     returnFocus: window.terminalFindReturnFocus,
                                     onClose: { window.showsTerminalFind = false })
                         .padding(10)

@@ -14,6 +14,8 @@ struct TerminalFindBar: View, FindNavigation {
     let established: Bool
     /// The selected pane, which the bar searches: when it changes, the query runs again there.
     let paneID: String?
+    /// The query each pane last searched, kept by the window.
+    let queries: TerminalFindQueries
     /// The terminal that had the keyboard when the bar opened, which gets it back on close.
     let returnFocus: WeakView
     let onClose: () -> Void
@@ -24,6 +26,10 @@ struct TerminalFindBar: View, FindNavigation {
     @State private var status: TerminalFindStatus?
     @State private var searched = false
     @State private var searching: Task<Void, Never>?
+    /// How many lines the search reaches, once it is complete: the bar says so.
+    @State private var reach: Int?
+    /// Set when `close` clears the field, which is not a query the pane should forget.
+    @State private var keepsRemembered = false
 
     final class WeakView {
         weak var view: NSView?
@@ -40,21 +46,15 @@ struct TerminalFindBar: View, FindNavigation {
     }
 
     var body: some View {
-        FindNavigationRow(model: self, shortcuts: isPresented, nextIsOlder: true) {
-            Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
-            PickerField(text: $query, placeholder: "Find in Terminal", font: .systemFont(ofSize: NSFont.systemFontSize),
-                        onMove: { find(older: $0 < 0) },
-                        onSubmit: { find(older: !Self.shiftHeld(NSApp.currentEvent)) }, onCancel: close,
-                        prepareField: { field in
-                            field.setAccessibilityIdentifier("terminal-find-field")
-                            returnFocus.field = field
-                        })
-                .frame(width: 180)
-                .onChange(of: query) { _, _ in find(older: true) }
-        } actions: {
-            Button { close() } label: { Image(systemName: "xmark") }
-                .help("Close (Escape)")
-                .accessibilityLabel("Close Find")
+        VStack(alignment: .trailing, spacing: 2) {
+            row
+            if let reachNote {
+                Text(reachNote)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .accessibilityIdentifier("terminal-find-reach")
+            }
         }
         .buttonStyle(.borderless)
         .padding(.horizontal, 10)
@@ -64,8 +64,9 @@ struct TerminalFindBar: View, FindNavigation {
         .opacity(isPresented ? 1 : 0)
         .allowsHitTesting(isPresented)
         .accessibilityHidden(!isPresented)
-        .onChange(of: paneID) { _, _ in
-            if isPresented { find(older: true) }
+        .onChange(of: paneID) { _, new in paneChanged(to: new) }
+        .onChange(of: isPresented) { was, now in
+            if now, !was { restoreRememberedQuery() }
         }
         .onChange(of: established) { was, now in
             guard Self.runsAgain(established: was, now: now, presented: isPresented, query: query) else { return }
@@ -76,7 +77,9 @@ struct TerminalFindBar: View, FindNavigation {
             guard isPresented, established, !query.isEmpty else { return }
             while !Task.isCancelled {
                 let next = await BlockingWork.run(priority: .userInitiated) { store.terminalFindStatus() }
+                let lines = await BlockingWork.run(priority: .userInitiated) { store.terminalSearchedLines() }
                 if next != status { status = next }
+                if lines != reach { reach = lines }
                 try? await Task.sleep(for: .milliseconds(Self.pollMilliseconds))
             }
         }
@@ -84,6 +87,71 @@ struct TerminalFindBar: View, FindNavigation {
             searching?.cancel()
             store.endTerminalFind()
         }
+    }
+
+    /// "Searched the last N lines" once the search is complete: it reaches the screen and the scrollback the
+    /// emulator holds, no further.
+    private var reachNote: String? {
+        guard isPresented, established, !query.isEmpty else { return nil }
+        return Self.reachNote(status: status, lines: reach)
+    }
+
+    static func reachNote(status: TerminalFindStatus?, lines: Int?) -> String? {
+        guard let status, status.complete, let lines, lines > 0 else { return nil }
+        return "Searched the last \(lines) lines"
+    }
+
+    private var row: some View {
+        FindNavigationRow(model: self, shortcuts: isPresented, nextIsOlder: true) {
+            Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+            PickerField(text: $query, placeholder: "Find in Terminal", font: .systemFont(ofSize: NSFont.systemFontSize),
+                        onMove: { find(older: $0 < 0) },
+                        onSubmit: { find(older: !Self.shiftHeld(NSApp.currentEvent)) }, onCancel: close,
+                        prepareField: { field in
+                            field.setAccessibilityIdentifier("terminal-find-field")
+                            returnFocus.field = field
+                        })
+                .frame(width: 180)
+                .onChange(of: query) { _, new in
+                    remember(new)
+                    find(older: true)
+                }
+        } actions: {
+            Button { close() } label: { Image(systemName: "xmark") }
+                .help("Close (Escape)")
+                .accessibilityLabel("Close Find")
+        }
+    }
+
+    private func remember(_ text: String) {
+        if keepsRemembered {
+            keepsRemembered = false
+            return
+        }
+        guard let paneID else { return }
+        queries.set(text, connection: ObjectIdentifier(store), pane: paneID)
+    }
+
+    /// The bar opens on a pane that has a remembered query: it shows it, selected, and searches.
+    private func restoreRememberedQuery() {
+        guard let paneID, let kept = queries.query(connection: ObjectIdentifier(store), pane: paneID), !kept.isEmpty else { return }
+        query = kept
+        DispatchQueue.main.async { returnFocus.field?.currentEditor()?.selectAll(nil) }
+        find(older: true)
+    }
+
+    /// With the bar open on another pane: that pane's own query if it has one, and otherwise the text carries over.
+    private func paneChanged(to new: String?) {
+        status = nil
+        reach = nil
+        searched = false
+        guard isPresented, let new else { return }
+        if let kept = queries.query(connection: ObjectIdentifier(store), pane: new), kept != query {
+            query = kept
+            return  // the query's change searches
+        }
+        queries.set(query, connection: ObjectIdentifier(store), pane: new)
+        find(older: true)
     }
 
     /// Shift on the Return that submitted the field: read from that key event, since the
@@ -115,6 +183,8 @@ struct TerminalFindBar: View, FindNavigation {
     }
 
     private func find(older: Bool) {
+        // An input method's marked text is not a query yet: the search runs when it is committed.
+        guard !Self.isComposing(returnFocus.field) else { return }
         searching?.cancel()
         let text = query
         guard !text.isEmpty else {
@@ -135,13 +205,51 @@ struct TerminalFindBar: View, FindNavigation {
     private func close() {
         searching?.cancel()
         store.endTerminalFind()
+        // The pane keeps what it searched, to show it again when the bar reopens.
+        if !query.isEmpty { keepsRemembered = true }
         query = ""
         status = nil
+        reach = nil
         searched = false
         onClose()
         // Return subsequent keystrokes to the terminal that opened Find.
         if let view = returnFocus.view, let window = view.window {
             DispatchQueue.main.async { window.makeFirstResponder(view) }
         }
+    }
+}
+
+/// The query each pane of each connection last searched, so reopening the bar (or coming back to the pane)
+/// shows it again. Owned by the window and not published: nothing draws it.
+@MainActor
+final class TerminalFindQueries {
+    private struct Key: Hashable {
+        let connection: ObjectIdentifier
+        let pane: String
+    }
+
+    private var queries: [Key: String] = [:]
+
+    func query(connection: ObjectIdentifier, pane: String) -> String? {
+        queries[Key(connection: connection, pane: pane)]
+    }
+
+    func set(_ query: String, connection: ObjectIdentifier, pane: String) {
+        let key = Key(connection: connection, pane: pane)
+        if query.isEmpty { queries[key] = nil } else { queries[key] = query }
+    }
+
+    /// Forgets the queries of panes a connection no longer has.
+    func prune(connection: ObjectIdentifier, keeping panes: Set<String>) {
+        queries = queries.filter { $0.key.connection != connection || panes.contains($0.key.pane) }
+    }
+
+    var count: Int { queries.count }
+}
+
+extension TerminalFindBar {
+    /// Whether the field is composing text (an input method's marked text): nothing is searched until it commits.
+    static func isComposing(_ field: NSTextField?) -> Bool {
+        (field?.currentEditor() as? NSTextView)?.hasMarkedText() ?? false
     }
 }

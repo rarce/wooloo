@@ -2019,6 +2019,12 @@ final class HerdrStore: ObservableObject {
         _ = await findInTerminal(query, in: paneID, older: true, restart: true)
     }
 
+    /// How many lines the selected pane's search reaches, for the bar's note.
+    func terminalSearchedLines() -> Int? {
+        guard let paneID = selectedPaneID else { return nil }
+        return surfaceStream?.searchedLines(in: paneID)
+    }
+
     /// Where the selected pane's search stands, for the bar's label.
     func terminalFindStatus() -> TerminalFindStatus? {
         guard let paneID = selectedPaneID else { return nil }

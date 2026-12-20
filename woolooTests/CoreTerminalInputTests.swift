@@ -757,6 +757,71 @@ final class CoreTerminalInputTests: XCTestCase {
         terminal.endSearch()
     }
 
+    /// Query memory is per (connection, pane), forgotten when the pane leaves the connection's tree.
+    @MainActor
+    func testTheQueryIsRememberedPerConnectionAndPane() {
+        let queries = TerminalFindQueries()
+        let (a, b) = (NSObject(), NSObject())
+        queries.set("needle", connection: ObjectIdentifier(a), pane: "t1")
+        queries.set("other", connection: ObjectIdentifier(a), pane: "t2")
+        queries.set("same pane id", connection: ObjectIdentifier(b), pane: "t1")
+        XCTAssertEqual(queries.query(connection: ObjectIdentifier(a), pane: "t1"), "needle")
+        XCTAssertEqual(queries.query(connection: ObjectIdentifier(b), pane: "t1"), "same pane id")
+        queries.prune(connection: ObjectIdentifier(a), keeping: ["t2"])
+        XCTAssertNil(queries.query(connection: ObjectIdentifier(a), pane: "t1"), "Its pane is gone")
+        XCTAssertEqual(queries.query(connection: ObjectIdentifier(a), pane: "t2"), "other")
+        XCTAssertEqual(queries.query(connection: ObjectIdentifier(b), pane: "t1"), "same pane id", "Another connection's panes are not pruned")
+        queries.set("", connection: ObjectIdentifier(a), pane: "t2")
+        XCTAssertNil(queries.query(connection: ObjectIdentifier(a), pane: "t2"), "An empty query is forgotten")
+        XCTAssertEqual(queries.count, 1)
+    }
+
+    /// An input method's marked text is not searched until it is committed.
+    @MainActor
+    func testNothingIsSearchedWhileTheFieldHasMarkedText() throws {
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 300, height: 60), styleMask: .titled,
+                              backing: .buffered, defer: true)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 280, height: 24))
+        window.contentView?.addSubview(field)
+        XCTAssertTrue(window.makeFirstResponder(field))
+        XCTAssertFalse(TerminalFindBar.isComposing(field))
+        let editor = try XCTUnwrap(field.currentEditor() as? NSTextView)
+        editor.setMarkedText("に", selectedRange: NSRange(location: 1, length: 0),
+                             replacementRange: NSRange(location: NSNotFound, length: 0))
+        XCTAssertTrue(TerminalFindBar.isComposing(field))
+        editor.unmarkText()
+        XCTAssertFalse(TerminalFindBar.isComposing(field))
+        XCTAssertFalse(TerminalFindBar.isComposing(nil))
+    }
+
+    func testTheBarSaysHowFarTheSearchReaches() {
+        let done = TerminalFindStatus(total: 3, index: 1, complete: true)
+        XCTAssertEqual(TerminalFindBar.reachNote(status: done, lines: 5_400), "Searched the last 5400 lines")
+        XCTAssertNil(TerminalFindBar.reachNote(status: TerminalFindStatus(total: 3, index: 1, complete: false), lines: 5_400))
+        XCTAssertNil(TerminalFindBar.reachNote(status: nil, lines: 5_400))
+        XCTAssertNil(TerminalFindBar.reachNote(status: done, lines: 0))
+    }
+
+    /// Output that pushes a match out of the scrollback lowers the total at the next feed.
+    func testAMatchPrunedFromTheScrollbackLeavesTheCount() throws {
+        let terminal = try VTTerminal(cols: 40, rows: 5, scrollbackBytes: 8_000)
+        func lines(_ range: ClosedRange<Int>) -> Data {
+            Data(range.map { $0 == 1 ? "needle first" : "filler line \($0)" }.joined(separator: "\r\n").utf8)
+        }
+        terminal.write(lines(1...12))
+        XCTAssertTrue(terminal.beginFind("needle"))
+        while !terminal.continueFind() {}
+        XCTAssertEqual(terminal.searchStatus()?.total, 1)
+        // Plenty of output: the cap drops the oldest pages, the match with them.
+        terminal.write(Data("\r\n".utf8) + lines(13...3_000))
+        _ = terminal.followMatch()
+        while !terminal.continueFind() {}
+        XCTAssertEqual(terminal.searchStatus()?.total, 0)
+        terminal.endSearch()
+    }
+
     func testTheFindLabelFollowsTheSearchStatus() {
         typealias S = TerminalFindStatus
         XCTAssertEqual(S.label(nil, searched: false), "")
@@ -764,7 +829,13 @@ final class CoreTerminalInputTests: XCTestCase {
         XCTAssertEqual(S.label(S(total: 40, index: 3, complete: false), searched: true), "40+")
         XCTAssertEqual(S.label(S(total: 40, index: 3, complete: true), searched: true), "3 of 40")
         XCTAssertEqual(S.label(S(total: 0, index: nil, complete: true), searched: true), "No results")
-        XCTAssertEqual(S.label(nil, searched: true), "No results", "A finished find with no search left")
+        XCTAssertEqual(S.label(nil, searched: true), "", "No search left (the pane closed): the bar clears")
+        for complete in [false, true] {
+            for total in 1...3 {
+                XCTAssertNotEqual(S.label(S(total: total, index: nil, complete: complete), searched: true), "No results",
+                                  "Never while there are matches, as on the alternate screen")
+            }
+        }
         XCTAssertEqual(S.label(S(total: 5, index: nil, complete: true), searched: true), "5 results")
     }
 

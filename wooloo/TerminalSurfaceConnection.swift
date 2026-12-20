@@ -44,6 +44,8 @@ protocol TerminalSurfaceConnection: AnyObject, Sendable {
     func restartFind(_ query: String, in paneID: String, request: UInt64) -> TerminalFindResult?
     /// Where the search in `paneID` stands, read without touching the terminal; nil when it has none.
     func findStatus(in paneID: String) -> TerminalFindStatus?
+    /// How many lines the emulator of `paneID` holds (screen and scrollback): what a search there reaches.
+    func searchedLines(in paneID: String) -> Int?
     /// Reads the text of a pane's selection in absolute scrollback coordinates (start inclusive,
     /// end column exclusive), or nil when the presentation has no client scrollback or the
     /// selection's generation no longer matches.
@@ -77,7 +79,8 @@ struct TerminalFindStatus: Equatable, Sendable {
 
     /// The bar's text for a search that has this status, and "" before there is one.
     static func label(_ status: TerminalFindStatus?, searched: Bool) -> String {
-        guard let status else { return searched ? "No results" : "" }
+        // No search: nothing yet, or the pane closed. Neither is "No results".
+        guard let status else { return "" }
         if !status.complete { return status.total > 0 ? "\(status.total)+" : "Searching…" }
         guard status.total > 0 else { return "No results" }
         guard let index = status.index else { return "\(status.total) results" }
@@ -98,6 +101,7 @@ extension TerminalSurfaceConnection {
     @available(*, noasync, message: "Blocks its thread: call it inside BlockingWork.run")
     func restartFind(_ query: String, in paneID: String, request: UInt64) -> TerminalFindResult? { nil }
     func findStatus(in paneID: String) -> TerminalFindStatus? { nil }
+    func searchedLines(in paneID: String) -> Int? { nil }
     func selectedText(in paneID: String, generation: UInt64,
                       fromRow startRow: Int, column startColumn: Int,
                       toRow endRow: Int, column endColumn: Int) -> String? { nil }

@@ -1172,6 +1172,10 @@ final class CoreTerminalPresentation: TerminalPresentation, @unchecked Sendable 
         }
     }
 
+    func searchedLines(in paneID: String) -> Int? {
+        lock.withLock { attachments[paneID]?.emulator.scrollPosition.total }
+    }
+
     func endFind() {
         lock.withLock {
             findGeneration &+= 1

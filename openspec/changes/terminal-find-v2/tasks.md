@@ -17,6 +17,13 @@
 
 ## 4. Query memory and edge cases (F7, F8c–f)
 
+- [x] 4.1 `TerminalFindQueries` in the window model, keyed by (connection, pane), pruned when the connection's panes change; reopening the bar shows the pane's query selected, a pane change uses the new pane's own query or carries the text over.
+- [x] 4.2 A nil status (the pane closed) clears the label instead of reading "No results"; the label never says it while the total is above zero (alternate screen).
+- [x] 4.3 No search while the field has marked text (IME); searching writes nothing to Core (no bytes, no focus frame); a pruned match leaves the count (small cap); Escape's return of the keyboard is covered by the existing focus test.
+
 ## 5. Reach note (F9)
+
+- [x] 5.1 The bar says "Searched the last N lines" once the search is complete, N the emulator's scrollback rows.
+- Follow-up issue (for the lead to file): on the first ⌘F in a pane, re-attach that pane with a bigger `history`. It keeps positions, reuses the re-attach restart (F8a), and replaces the `terminal.read` idea.
 
 ## 6. Archive
