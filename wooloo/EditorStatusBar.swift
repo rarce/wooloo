@@ -49,7 +49,9 @@ struct EditorStatusBar: View {
     private var leadingItems: some View {
         statusTextItem
         saveProgressItem
-        // A warning goes before the counts: it truncates, never hides.
+        // A warning goes before the counts: it truncates, never hides. The one that says a save will overwrite
+        // someone's work comes first.
+        keptEditsItem
         changedOnDiskItem
         notesItem
         changesItem

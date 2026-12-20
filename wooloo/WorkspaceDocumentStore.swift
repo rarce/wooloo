@@ -708,7 +708,7 @@ final class WorkspaceDocumentStore: ObservableObject {
                    previous != content.version {
                     // Typed during the read: the edits start from the previous version, so a save
                     // asks before overwriting the newer file.
-                    documents[index].diskState = .changed(version: content.version)
+                    markChanged(index, version: content.version)
                 } else {
                     var replaced: String?
                     if documents[index].text == document.text, documents[index].text != content.text,
@@ -842,7 +842,7 @@ final class WorkspaceDocumentStore: ObservableObject {
                     documents[currentIndex].report(failure.message, from: .save)
                 case .present(let current) where current != version || recreate:
                     if recreate { keepAsUnsaved(currentIndex) }
-                    documents[currentIndex].diskState = .changed(version: current)
+                    markChanged(currentIndex, version: current)
                     // Overwrite answered about another version: asking the same question again
                     // would read as a missed click, so say why nothing was saved, as `overwrite` does.
                     documents[currentIndex].asksToOverwrite = !overwriting
@@ -870,8 +870,18 @@ final class WorkspaceDocumentStore: ObservableObject {
         let created: Bool
     }
 
-    /// Keeps the edits of a document whose file changed on disk: its next save overwrites that
-    /// file. Without edits to keep, it reloads the file instead.
+    /// The file on disk is `version`, which the tab did not read: marks it, and records when that was seen unless
+    /// it is the version already marked (#451).
+    private func markChanged(_ index: Int, version: String) {
+        guard documents[index].diskState != .changed(version: version) else { return }
+        documents[index].diskState = .changed(version: version)
+        documents[index].diskChangedAt = clock()
+    }
+
+    /// Keeps the edits of a document whose file changed on disk. The tab stays marked as changed, so its next
+    /// save asks before it overwrites that file (`asksToOverwrite`), and the banner is hidden only while the disk
+    /// is the version kept over; a further change brings it back. Without edits to keep, it reloads the file
+    /// instead.
     func keepEdits(_ id: String) {
         guard let index = documents.firstIndex(where: { $0.id == id }),
               case .changed(let current) = documents[index].diskState else { return }
@@ -882,8 +892,8 @@ final class WorkspaceDocumentStore: ObservableObject {
             load(id)
             return
         }
-        documents[index].version = current
-        documents[index].diskState = .current
+        let now = clock()
+        documents[index].kept = EditorKeptEdits(overVersion: current, keptAt: now, changedAt: documents[index].diskChangedAt ?? now)
     }
 
     /// Saves a document over the newer file on disk, as asked by `asksToOverwrite`. Only the
@@ -1127,7 +1137,7 @@ final class WorkspaceDocumentStore: ObservableObject {
                 // The buffer of a deleted file is the only copy of that text: the other file
                 // that came back is no reason to drop it.
                 if documents[index].isDeletedOnDisk { keepAsUnsaved(index) }
-                if !marked { documents[index].diskState = .changed(version: current) }
+                if !marked { markChanged(index, version: current) }
                 // Also once edits are undone. A reload that failed is not retried until the file
                 // changes again.
                 if !documents[index].isDirty && !(marked && documents[index].error != nil),

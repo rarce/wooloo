@@ -42,4 +42,6 @@ struct EditorChromeContext {
     /// "View Changes" and the notice's close button (#444).
     var viewChanges: () -> Void = {}
     var dismissChange: () -> Void = {}
+    /// The comparison of the buffer with the disk, which the kept-edits message offers (#451).
+    var compareWithDisk: () -> Void = {}
 }
