@@ -130,6 +130,10 @@ public class TextView: NSView, NSTextContent {
     /// it. Nil adds none.
     public var additionalMenuItems: ((NSEvent) -> [NSMenuItem])?
 
+    /// wooloo patch: called with whether the text view has the keyboard, each time it becomes or resigns first
+    /// responder, which includes its window becoming or resigning key, so the host can tell when keys are the editor's.
+    public var onFirstResponderChange: ((Bool) -> Void)?
+
     /// Determines if the text view's content can be edited.
     public var isEditable: Bool {
         didSet {

@@ -268,6 +268,8 @@ struct WorkspaceDocumentView: View {
     @State private var blameCoordinator = EditorGitBlameCoordinator()
     @State private var multiCursorCoordinator = EditorMultiCursorCoordinator()
     @State private var noteMenuCoordinator = EditorNotesMenuCoordinator()
+    /// Whether the editor's text view has the keyboard: what makes a key (⌥⌘N) the editor's (#448; #445 reuses it).
+    @State private var keyboard = EditorKeyboardFocus()
     @StateObject private var notes = EditorNoteModel()
     /// Bumped when the repository may have changed, to reload the editor’s Git information.
     @State private var gitBasesVersion = 0
@@ -435,7 +437,7 @@ struct WorkspaceDocumentView: View {
         commandTarget?.register(commandToken) { run($0) }
         // Review's Add Note…: while an editor has the keyboard it applies to the editor's selection and to nothing else.
         reviewTarget?.restoreFocus = nil
-        reviewTarget?.register(commandToken, available: { $0 == .addNote && noteAvailability.isAvailable }) { command in
+        reviewTarget?.register(commandToken, available: { $0 == .addNote && noteAvailability.appliesToKeys(hasKeyboard: keyboard.hasKeyboard) }) { command in
             if command == .addNote { beginNote() }
         }
         // Read when Go to File opens, so the symbols and lines are those of the text then.
@@ -485,6 +487,8 @@ struct WorkspaceDocumentView: View {
     /// The editor's right-click item reads the command as it is when the menu opens.
     private func connectNoteMenu() {
         noteMenuCoordinator.availability = { noteAvailability }
+        // The menu and the palette read what applies as a snapshot: tell them when the keyboard moves.
+        keyboard.onChange = { _ in reviewTarget?.invalidate() }
         noteMenuCoordinator.perform = { beginNote(selection: $0) }
     }
 
@@ -1027,7 +1031,7 @@ struct WorkspaceDocumentView: View {
             highlightProviders: plainText ? [] : syntax.isConfiguration ? [ConfigurationHighlightProvider()] : [TreeSitterClient()],
             highlightingID: plainText ? "plain" : syntax.isConfiguration ? "configuration" : nil,
             coordinators: [revealCoordinator, lineChangeCoordinator, blameCoordinator, multiCursorCoordinator,
-                           sessionCoordinator, structure, noteMenuCoordinator]
+                           sessionCoordinator, structure, noteMenuCoordinator, keyboard]
         )
         .onAppear {
             sessionCoordinator.restore(document.reveal == nil ? document.scrollPosition : nil,

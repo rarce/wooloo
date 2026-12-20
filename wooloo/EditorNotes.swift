@@ -77,6 +77,10 @@ enum EditorNoteAvailability: Equatable {
         return nil
     }
 
+    /// Whether a key (⌥⌘N) adds the note: the command applies and the editor's text view has the keyboard. The
+    /// explorer's tree has its own ⌥⌘N (New Folder), so a panel that was only clicked last does not count.
+    func appliesToKeys(hasKeyboard: Bool) -> Bool { hasKeyboard && isAvailable }
+
     /// The composer's confirming button.
     var confirmTitle: String { self == .copy ? "Copy" : "Add Note" }
     /// The command's title, where it says what it will do.

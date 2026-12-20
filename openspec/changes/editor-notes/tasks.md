@@ -13,6 +13,7 @@
 - [ ] 2.5 `ReviewSession.showsNotesOnAppear` and the surface that honours it; `ContentCommands.openReview(root:showingNotes:)`.
 - [ ] 2.6 `ReviewNoteComposer.addTitle`.
 - [ ] 2.7 `TextView.additionalMenuItems`, the caret move on a right click outside the selection, control-click and the Copy/Paste fix in the vendored menu, `PATCHES.md` and `README.md`, and `EditorNotesMenuCoordinator`.
+- [ ] 2.9 `EditorKeyboardFocus`: whether the editor's text view has the keyboard (a vendor hook on first-responder changes); a key applies only then, and the registration invalidates the menu when it changes. #445 reuses it.
 - [ ] 2.8 The file changed on disk: the command compares the document's version with the disk's (`EditorHostActions.diskVersion`) and refuses.
 
 ## 3. Tests (CI, macOS; the pure ones also on Linux)
@@ -34,6 +35,7 @@
 
 - [ ] 5.1 ⌥⌘N in the editor opens the composer and types nothing; in Review it still adds a note; the Review menu item is enabled with an editor focused.
 - [ ] 5.2 The right-click menu has the item, disabled with a dirty buffer and the reason as its tooltip, and "Copy as Note…" outside Git. Right-clicking a line away from the caret notes that line; a click inside the selection keeps it; Control-click opens the menu; the note is on the line clicked even when the editor's own cursor binding has not caught up yet; right-click Copy copies and Paste pastes (and neither undoes).
+- [ ] 5.6 The explorer tree has the keyboard while the editor is the panel last clicked: ⌥⌘N creates a folder and Add Note… is not offered; clicking into the text makes it the editor's again.
 - [ ] 5.4 A file edited by something else after the editor read it: Add Note… says "Reload first: the file changed on disk" and adds nothing.
 - [ ] 5.5 A Space whose root is a subfolder of its worktree: a note from the editor is in the Review tab's tray with its path relative to the worktree.
 - [ ] 5.3 "3 notes" opens the Review tab of that worktree, not a second one, with the tray visible; a note written in the editor is in it and is sent to the agent of that worktree, locally and over SSH.

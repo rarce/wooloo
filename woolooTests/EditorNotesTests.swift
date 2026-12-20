@@ -94,6 +94,16 @@ final class EditorNoteAvailabilityTests: XCTestCase {
         XCTAssertEqual(answer { $0.showsSource = false; $0.isDirty = true }, .unavailable(reason: nil))
     }
 
+    func testAKeyAddsANoteOnlyWhileTheEditorHasTheKeyboard() {
+        // The explorer's tree has the keyboard though the editor's panel was clicked last: ⌥⌘N is New Folder there.
+        XCTAssertFalse(EditorNoteAvailability.addToInbox.appliesToKeys(hasKeyboard: false))
+        XCTAssertFalse(EditorNoteAvailability.copy.appliesToKeys(hasKeyboard: false))
+        XCTAssertTrue(EditorNoteAvailability.addToInbox.appliesToKeys(hasKeyboard: true))
+        XCTAssertTrue(EditorNoteAvailability.copy.appliesToKeys(hasKeyboard: true))
+        // And with the keyboard, only if the command applies.
+        XCTAssertFalse(EditorNoteAvailability.unavailable(reason: EditorNoteAvailability.saveFirst).appliesToKeys(hasKeyboard: true))
+    }
+
     func testTheTitlesFollowTheForm() {
         XCTAssertEqual(EditorNoteAvailability.addToInbox.commandTitle, "Add Note…")
         XCTAssertEqual(EditorNoteAvailability.copy.commandTitle, "Copy as Note…")
@@ -302,6 +312,22 @@ final class EditorNoteModelTests: XCTestCase {
         model.reset()
         XCTAssertNil(model.resolved)
         XCTAssertEqual(model.placement, .unknown)
+    }
+
+    func testTheKeyboardSignalReportsOnlyChanges() {
+        let focus = EditorKeyboardFocus()
+        var changes: [Bool] = []
+        focus.onChange = { changes.append($0) }
+        XCTAssertFalse(focus.hasKeyboard)
+        focus.report(false)
+        XCTAssertTrue(changes.isEmpty, "nothing changed")
+        focus.report(true)
+        focus.report(true)
+        XCTAssertTrue(focus.hasKeyboard)
+        focus.report(false)
+        focus.destroy()
+        XCTAssertEqual(changes, [true, false])
+        XCTAssertFalse(focus.hasKeyboard)
     }
 
     func testTheStatusItemCountsNotes() {

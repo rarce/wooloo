@@ -7,6 +7,7 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		C9000000000000000000F716 /* EditorKeyboardFocus.swift in Sources */ = {isa = PBXBuildFile; fileRef = C9000000000000000000F706 /* EditorKeyboardFocus.swift */; };
 		C9000000000000000000F711 /* EditorNotes.swift in Sources */ = {isa = PBXBuildFile; fileRef = C9000000000000000000F701 /* EditorNotes.swift */; };
 		C9000000000000000000F712 /* EditorNoteModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = C9000000000000000000F702 /* EditorNoteModel.swift */; };
 		C9000000000000000000F713 /* EditorNotesChrome.swift in Sources */ = {isa = PBXBuildFile; fileRef = C9000000000000000000F703 /* EditorNotesChrome.swift */; };
@@ -460,6 +461,7 @@
 /* End PBXCopyFilesBuildPhase section */
 
 /* Begin PBXFileReference section */
+		C9000000000000000000F706 /* EditorKeyboardFocus.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EditorKeyboardFocus.swift; sourceTree = "<group>"; };
 		C9000000000000000000F701 /* EditorNotes.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EditorNotes.swift; sourceTree = "<group>"; };
 		C9000000000000000000F702 /* EditorNoteModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EditorNoteModel.swift; sourceTree = "<group>"; };
 		C9000000000000000000F703 /* EditorNotesChrome.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EditorNotesChrome.swift; sourceTree = "<group>"; };
@@ -1056,6 +1058,7 @@
 				C9EA00000000000000000013 /* EditorHunkGeometry.swift */,
 				C9EA00000000000000000015 /* EditorWorktree.swift */,
 				C9000000000000000000F701 /* EditorNotes.swift */,
+				C9000000000000000000F706 /* EditorKeyboardFocus.swift */,
 				C9000000000000000000F702 /* EditorNoteModel.swift */,
 				C9000000000000000000F703 /* EditorNotesChrome.swift */,
 				C9000000000000000000F704 /* EditorNotesMenu.swift */,
@@ -1659,6 +1662,7 @@
 				C9EA00000000000000000012 /* EditorHunkGeometry.swift in Sources */,
 				C9EA00000000000000000014 /* EditorWorktree.swift in Sources */,
 				C9000000000000000000F711 /* EditorNotes.swift in Sources */,
+				C9000000000000000000F716 /* EditorKeyboardFocus.swift in Sources */,
 				C9000000000000000000F712 /* EditorNoteModel.swift in Sources */,
 				C9000000000000000000F713 /* EditorNotesChrome.swift in Sources */,
 				C9000000000000000000F714 /* EditorNotesMenu.swift in Sources */,
