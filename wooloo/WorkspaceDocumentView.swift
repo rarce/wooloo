@@ -1213,7 +1213,6 @@ struct WorkspaceDocumentView: View {
             compareWithDisk: actions.onCompareDisk, reloadFromDisk: actions.onReload,
             review: reviewEntries, reviewFile: { reviewFile() }, reviewChange: { reviewChange() },
             markdownPreviewChanges: previewChangeCount, showMarkdownSplit: { document.markdownMode = .split },
-            noCommentsIn: showsSource && commentMarks == nil ? syntax.name : nil,
             makeIndentDefault: { makeIndentDefault() })
     }
 

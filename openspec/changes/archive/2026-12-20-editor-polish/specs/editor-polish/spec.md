@@ -7,7 +7,7 @@ Inline Git Blame SHALL say "Not committed" for a line that is not committed, and
 - **THEN** the annotation reads "Not committed", with the same text as its tooltip and its accessibility label, in the scale's small size.
 
 ### Requirement: The editor's toggles and text commands are in the menus and the palette
-Show or hide the Outline, Inline Git Blame, Toggle Line Comment (⌘/), Indent (⌘]) and Outdent (⌘[) SHALL be commands of the palette and of the menu bar (the first two in View, the other three in Edit), with the shortcuts they already have. The two toggles are available while a source editor is shown; Toggle Line Comment, Indent and Outdent only while the editor's text view has the keyboard (the editor decides, as for Go Back), and Toggle Line Comment only in a language that has comments: otherwise it is disabled, and the "…" menu lists it disabled with the reason "No comments in <language>". Toggle Line Comment SHALL toggle every selection, not only the first, deciding once for all of them: when every selected line is commented the comments are removed, otherwise every one is commented; a line two selections share changes once.
+Show or hide the Outline, Inline Git Blame, Toggle Line Comment (⌘/), Indent (⌘]) and Outdent (⌘[) SHALL be commands of the palette and of the menu bar (the first two in View, the other three in Edit), with the shortcuts they already have. The two toggles are available while a source editor is shown; Toggle Line Comment, Indent and Outdent only while the editor's text view has the keyboard (the editor decides, as for Go Back), and Toggle Line Comment only in a language that has comments: otherwise it is disabled in the Edit menu and not listed in the palette. Toggle Line Comment SHALL toggle every selection, not only the first, deciding once for all of them: when every selected line is commented the comments are removed, otherwise every one is commented; a line two selections share changes once.
 #### Scenario: The palette and the menus
 - **WHEN** the palette is opened with a source file shown, and the View and Edit menus are listed
 - **THEN** Toggle Outline, Toggle Inline Git Blame, Toggle Line Comment, Indent and Outdent are in them, each once, with ⌘/, ⌘], ⌘[ on the last three, and none has another command's keys.
@@ -25,7 +25,7 @@ Show or hide the Outline, Inline Git Blame, Toggle Line Comment (⌘/), Indent (
 - **THEN** Toggle Line Comment, Indent and Outdent are disabled in the menu and the palette lists them as unavailable, so their keys go to what has the focus.
 #### Scenario: A language without comments
 - **WHEN** the file's syntax has no comment syntax (JSON)
-- **THEN** Toggle Line Comment is disabled, and the "…" menu shows it disabled with the help "No comments in JSON".
+- **THEN** Toggle Line Comment is disabled in the Edit menu and the palette does not list it, and the "…" menu has nothing for it.
 #### Scenario: A blank line with range comments
 - **WHEN** Toggle Line Comment runs with range marks (`<!-- -->`) on a blank line, and on a selection of lines where only some are blank
 - **THEN** the blank line alone becomes one insertion, `<!--  -->`, with the cursor between the marks; and in the mixed selection the blank line is skipped and the others are wrapped, as with line marks.
