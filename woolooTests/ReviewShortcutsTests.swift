@@ -74,6 +74,26 @@ final class ReviewShortcutsTests: XCTestCase {
         XCTAssertEqual(ExplorerFileCommand.matching(delete, treeFocused: true), .trash)
     }
 
+    /// ⏎ on a file of Changes opens the review at it (#435): Rename, which ⏎ means in Files, does not apply there.
+    func testReturnOpensInChangesAndRenamesInFiles() throws {
+        func key(_ characters: String, _ flags: NSEvent.ModifierFlags = [], code: UInt16) throws -> NSEvent {
+            try XCTUnwrap(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: flags, timestamp: 0,
+                                           windowNumber: 0, context: nil, characters: characters,
+                                           charactersIgnoringModifiers: characters, isARepeat: false, keyCode: code))
+        }
+        let enter = try key("\r", code: 36)
+        XCTAssertEqual(ExplorerFileCommand.matching(enter, treeFocused: true), .rename)
+        XCTAssertEqual(ExplorerFileCommand.matching(enter, treeFocused: true, inChanges: true), .open)
+        XCTAssertEqual(ExplorerFileCommand.matching(try key("\r", code: 76), treeFocused: true, inChanges: true), .open)
+        XCTAssertNil(ExplorerFileCommand.matching(enter, treeFocused: false, inChanges: true))
+        let down = try key(String(UnicodeScalar(NSDownArrowFunctionKey)!), [.command, .function], code: 125)
+        XCTAssertEqual(ExplorerFileCommand.matching(down, treeFocused: true, inChanges: true), .open)
+        // A command Changes does not offer is not taken there, so its key reaches the window.
+        let copy = try key("c", .command, code: 8)
+        XCTAssertEqual(ExplorerFileCommand.matching(copy, treeFocused: true), .copy)
+        XCTAssertNil(ExplorerFileCommand.matching(copy, treeFocused: true, inChanges: true))
+    }
+
     func testNoReviewKeyIsADirectBindingOrADefaultOfHerdr() {
         let defaults = HerdrShortcutMap(document: HerdrConfigDocument(text: ""))
         for command in ReviewCommand.allCases {

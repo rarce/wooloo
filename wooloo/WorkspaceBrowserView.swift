@@ -1093,7 +1093,8 @@ struct WorkspaceBrowserView: View {
     private func handleFileShortcut(_ event: NSEvent) -> Bool {
         guard explorerTab == "files" || explorerTab == "changes" else { return false }
         guard event.window != nil, event.window === windowBox.window,
-              let command = ExplorerFileCommand.matching(event, treeFocused: treeFocused) else { return false }
+              let command = ExplorerFileCommand.matching(event, treeFocused: treeFocused,
+                                                         inChanges: explorerTab == "changes") else { return false }
         // Holding Return would rename again right after the name is committed.
         if command == .rename && event.isARepeat { return true }
         return performFileCommand(command)
@@ -1414,12 +1415,21 @@ enum ExplorerFileCommand: CaseIterable {
 
     /// The command a key press is for, only while the tree has the keyboard: with anything else focused (the review's
     /// table, an editor, a text field) the monitor lets every key through.
-    static func matching(_ event: NSEvent, treeFocused: Bool) -> Self? {
-        treeFocused ? allCases.first { $0.matches(event) } : nil
+    /// In Changes only the commands that apply there are matched, so ⏎ opens the review at the file (#435) and is not
+    /// lost to Rename, which Changes does not offer.
+    static func matching(_ event: NSEvent, treeFocused: Bool, inChanges: Bool = false) -> Self? {
+        guard treeFocused else { return nil }
+        return allCases.first { (!inChanges || $0.appliesToChanges) && $0.matches(event, inChanges: inChanges) }
     }
 
-    func matches(_ event: NSEvent) -> Bool {
-        ((shortcut.map { [$0] } ?? []) + alternates).contains { Self.shortcut($0, matches: event) }
+    func matches(_ event: NSEvent, inChanges: Bool = false) -> Bool {
+        ((shortcut.map { [$0] } ?? []) + alternates + (inChanges ? changesAlternates : []))
+            .contains { Self.shortcut($0, matches: event) }
+    }
+
+    /// Keys a command takes only in Changes: ⏎ opens, as a double click does.
+    private var changesAlternates: [KeyboardShortcut] {
+        self == .open ? [KeyboardShortcut(.return, modifiers: [])] : []
     }
 
     private static func shortcut(_ shortcut: KeyboardShortcut, matches event: NSEvent) -> Bool {
