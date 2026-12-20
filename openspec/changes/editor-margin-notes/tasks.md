@@ -1,0 +1,34 @@
+## 1. Pure rules (Foundation only, also tested on Linux)
+
+- [ ] 1.1 `EditorNoteMarks.compute(notes:path:savedLines:)`: the table of design 1, one mark per line with its note ids, sorted.
+- [ ] 1.2 `EditorNoteMarks.project(_:through:)`: marks through a saved-to-buffer line map, with the notes that had no place.
+- [ ] 1.3 `ReviewNoteDisplay.fileLine` for a note on a file.
+
+## 2. The projection (macOS: it uses the change bars' diff)
+
+- [ ] 2.1 `EditorNoteProjection.map(saved:buffer:)`: for each saved line its buffer line or nil, from `EditorLineChanges.lineEdits`; nothing matched in a middle the diff gave up on.
+
+## 3. The model and the views
+
+- [ ] 3.1 `EditorNoteModel`: `marks` and `hiddenForEdits`, applied at once for the inbox, the saved text, the path and the worktree, with a 250 ms debounce for the buffer, off the main thread, newest result wins, published only when changed.
+- [ ] 3.2 `EditorNoteMarkView`, `EditorNoteMarksCoordinator`: the views in the gutter's 20 pt, laid out on scroll, resize and text changes; `isMark(at:in:)`; the popover with "Open in Tray".
+- [ ] 3.3 `WorkspaceDocumentView`: the coordinator joins the editor's, the model is told the buffer, saved text and path.
+- [ ] 3.4 `EditorChromeContext.notesHint` and the leading item.
+- [ ] 3.5 The tray's Go to Line button, `ReviewSession.goToLine(_:)`.
+- [ ] 3.6 `docs/review-notes.md`; archive the change, merging its deltas.
+
+## 4. Tests (CI, macOS; the pure ones also on Linux)
+
+- [ ] 4.1 `compute`: a work-tree note, a diff note of Unstaged, All and Branch with a `.new` end, none for Staged, none for an `.old` end, none for an outdated note or another path, one mark with a count for two notes on a line, a note found by text at another number, an anchor with fewer than two `before` lines not moved.
+- [ ] 4.2 The projection: an edit above (marks move down), on the noted line (hidden), below (unchanged), a line inserted and one removed above, a middle the diff budget gives up on (hidden, prefix and suffix kept), identical texts (identity).
+- [ ] 4.3 The model: `hiddenForEdits` while a note is hidden by an edit and not otherwise; nothing is published for an edit that changes nothing; a slow older result does not overwrite a newer one.
+- [ ] 4.4 Go to line: the display's `fileLine` of a note that moved, none for an outdated, unread or diff note; `goToLine` calls `openFileAtLine` with the path and the line.
+- [ ] 4.5 The gutter's recogniser: with a mark under the point it does not begin, beside it does; a click on a mark presses it and shows the popover's notes.
+- [ ] 4.6 The mark fits the gutter's inset (x + width within 20 pt).
+
+## 5. Checks on a Mac (collected in #455)
+
+- [ ] 5.1 The marks follow scrolling, wrapping, typing above, on and below a noted line, undo and save.
+- [ ] 5.2 VoiceOver reads "Note on line 42" and presses the mark; the popover and its button are reachable by keyboard.
+- [ ] 5.3 A click on a mark opens the notes and never the change peek (#446); a click on the change bar next to it still opens the peek.
+- [ ] 5.4 "Go to Line" in the tray opens the editor at the line of a note on a file, also after the file changed.
