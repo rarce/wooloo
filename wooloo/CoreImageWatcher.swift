@@ -70,7 +70,8 @@ struct CoreImageScanner {
             case .apc:
                 switch byte {
                 case 0x1b: state = .apcEscape
-                case 0x18, 0x1a, 0x90, 0x9d:
+                case 0x18, 0x1a, 0x80...0x9b, 0x9d...0x9f:
+                    // CAN, SUB and every C1 control but ST end the command, as in libghostty.
                     out.append(0x18)
                     state = .ground
                 case 0x9c:
@@ -149,12 +150,20 @@ final class CoreImageWatcher: @unchecked Sendable {
     let detachedAt: TimeInterval
 
     private let lock = NSLock()
+    /// Touched only on `queue`.
     private let emulator: VTTerminal
     private var tail = CoreImageScanner()
     private var stream = CoreImageScanner()
     private var paint = CoreInitialPaintScanner()
-    private var forwarded: [UInt8] = []
     private var seededBytes: Int
+    /// Scanned bytes waiting for the emulator, in arrival order (under `lock`).
+    private var pending = Data()
+    private var applying = false
+    /// Decoding and storing an image takes milliseconds, so it never runs on the connection's
+    /// reader thread: that scans and queues, and one utility queue applies, for every watcher.
+    private static let queue = DispatchQueue(label: "dev.wooloo.image-watcher", qos: .utility)
+    /// More than this waiting and the watcher gives up (the guard below would have, soon enough).
+    private static let maximumPending = 16 << 20
     // Rate guard.
     private var sampleStart: TimeInterval?
     private var sampleBytes = 0
@@ -163,6 +172,7 @@ final class CoreImageWatcher: @unchecked Sendable {
     // State.
     private var finishedImages: TerminalImageSet?
     private var isClosed = false
+    private var givenAway = false
     private var channelInfo: (channel: UInt32, generation: UUID?)?
     private let clock: @Sendable () -> TimeInterval
 
@@ -175,8 +185,14 @@ final class CoreImageWatcher: @unchecked Sendable {
         self.clock = clock
         let emulator = try VTTerminal(cols: cols, rows: rows)
         try emulator.resize(cols: cols, rows: rows, cellWidth: cellWidth, cellHeight: cellHeight)
-        // Alternate-screen images cannot survive the attach: Core's paint wipes that screen here.
+        // The primary screen first, then the alternate one: `?47` keeps the images of the screen
+        // it leaves, and the paint's own screen switches are not applied (the scanner ignores them).
         emulator.restoreImages(TerminalImageSet(images: seed.images.filter { !$0.alternateScreen }))
+        if seed.images.contains(where: \.alternateScreen) {
+            emulator.withoutReplies { emulator.write(Data("\u{1b}[?47h".utf8)) }
+            emulator.restoreImages(TerminalImageSet(images: seed.images.filter(\.alternateScreen)))
+            emulator.withoutReplies { emulator.write(Data("\u{1b}[?47l".utf8)) }
+        }
         tail.forwardsScreenControls = true
         self.emulator = emulator
         self.seededBytes = seed.byteCount
@@ -184,13 +200,13 @@ final class CoreImageWatcher: @unchecked Sendable {
 
     // MARK: Byte sources
 
-    /// Output of the observer stream, on the connection's reader thread.
+    /// Output of the observer stream, on the connection's reader thread: it scans, queues and returns.
     func receive(_ data: Data) {
         guard !data.isEmpty else { return }
-        lock.withLock {
-            guard !isClosed else { return }
+        let schedule = lock.withLock { () -> Bool in
+            guard !isClosed else { return false }
             let now = clock()
-            forwarded.removeAll(keepingCapacity: true)
+            var forwarded: [UInt8] = []
             if paint.isComplete {
                 stream.scan(data, into: &forwarded)
                 guardRate(data.count, now: now)
@@ -206,25 +222,50 @@ final class CoreImageWatcher: @unchecked Sendable {
             } else {
                 stream.scan(data, into: &forwarded)
             }
-            flush()
+            return enqueue(forwarded)
         }
+        if schedule { Self.queue.async { self.apply() } }
     }
 
     /// Output the window's own stream delivered after its images were taken, until it closed.
     func feedTail(_ data: Data) {
         guard !data.isEmpty else { return }
-        lock.withLock {
-            guard !isClosed else { return }
-            forwarded.removeAll(keepingCapacity: true)
+        let schedule = lock.withLock { () -> Bool in
+            guard !isClosed else { return false }
+            var forwarded: [UInt8] = []
             tail.scan(data, into: &forwarded)
-            flush()
+            return enqueue(forwarded)
+        }
+        if schedule { Self.queue.async { self.apply() } }
+    }
+
+    /// Called with `lock` held; whether the queue has to be started.
+    private func enqueue(_ bytes: [UInt8]) -> Bool {
+        guard !bytes.isEmpty else { return false }
+        pending.append(contentsOf: bytes)
+        if pending.count > Self.maximumPending { tooBusy = true }
+        guard !applying else { return false }
+        applying = true
+        return true
+    }
+
+    /// Writes what is queued, on `queue`.
+    private func apply() {
+        while true {
+            let bytes = lock.withLock { () -> Data? in
+                guard !pending.isEmpty, !isClosed else { applying = false; pending = Data(); return nil }
+                defer { pending = Data() }
+                return pending
+            }
+            guard let bytes else { return }
+            emulator.withoutReplies { emulator.write(bytes) }
         }
     }
 
-    private func flush() {
-        guard !forwarded.isEmpty else { return }
-        let bytes = Data(forwarded)
-        emulator.withoutReplies { emulator.write(bytes) }
+    /// Writes what is queued, now, for a caller on `queue`.
+    private func applyNow() {
+        let bytes = lock.withLock { () -> Data in defer { pending = Data() }; return pending }
+        if !bytes.isEmpty { emulator.withoutReplies { emulator.write(bytes) } }
     }
 
     private func guardRate(_ bytes: Int, now: TimeInterval) {
@@ -264,10 +305,11 @@ final class CoreImageWatcher: @unchecked Sendable {
         }
     }
 
-    /// The images now, as the headless emulator has them.
+    /// The images now, as the headless emulator has them once what is queued is applied.
     func images() -> TerminalImageSet {
-        lock.withLock {
-            if let finishedImages { return finishedImages }
+        if let finished = lock.withLock({ finishedImages }) { return finished }
+        return Self.queue.sync {
+            applyNow()
             return emulator.snapshotImages().trimmed(toBytes: Int(KittyImageBudget.storageLimit))
         }
     }
@@ -276,18 +318,19 @@ final class CoreImageWatcher: @unchecked Sendable {
     /// ignored. `handedOver` says the images go elsewhere (or nowhere): they are not stored again.
     @discardableResult
     func finish(handedOver: Bool = false) -> TerminalImageSet {
-        lock.withLock {
-            if handedOver { givenAway = true }
-            if let finishedImages { return finishedImages }
+        Self.queue.sync {
+            if let done = lock.withLock({ () -> TerminalImageSet? in
+                if handedOver { givenAway = true }
+                return finishedImages
+            }) { return done }
+            applyNow()
             let set = emulator.snapshotImages().trimmed(toBytes: Int(KittyImageBudget.storageLimit))
-            finishedImages = set
-            isClosed = true
+            lock.withLock { finishedImages = set; isClosed = true; pending = Data() }
             return set
         }
     }
 
     var isHandedOver: Bool { lock.withLock { givenAway } }
-    private var givenAway = false
 
     var isFinished: Bool { lock.withLock { isClosed } }
 }

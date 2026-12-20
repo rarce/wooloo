@@ -359,6 +359,7 @@ final class CoreKittyImageTests: XCTestCase {
         /// Images whose placeholders the returning `t1`'s paint holds, besides 31.
         let extraPaintIDs = OSAllocatedUnfairLock(initialState: [UInt32]())
         let drainHeld = OSAllocatedUnfairLock(initialState: false)
+        let watchersHeld = OSAllocatedUnfairLock(initialState: false)
         var worker: Task<Void, Error>?
 
         /// A new presentation of the same backend and core, as a reconnect makes.
@@ -395,7 +396,8 @@ final class CoreKittyImageTests: XCTestCase {
             }
             presentation.imageClock = { [clock] in clock.withLock { $0 } }
             presentation.watchesImages = watches
-            let drainHeld = drainHeld
+            let drainHeld = drainHeld, watchersHeld = watchersHeld
+            presentation.watchersHeld = { watchersHeld.withLock { $0 } }
             presentation.drainHeld = { drainHeld.withLock { $0 } }
             presentation.updateHost(theme: WoolooTheme.named(WoolooTheme.fallbackID)!, focused: focused)
             presentation.focus(tabID: "tab-t1")
@@ -929,6 +931,19 @@ final class CoreKittyImageTests: XCTestCase {
         XCTAssertEqual(scanned([Data([0xc3, 0x9f, 0xc3, 0x9c])]), [])
     }
 
+    func testEveryC1ByteButStCancelsACommand() {
+        for byte in UInt8(0x80)...UInt8(0x9f) {
+            let out = scanned([Data("\(Self.esc)_Ga=t,i=1;AA".utf8) + Data([byte]) + Data("BB\(Self.esc)\\".utf8)])
+            if byte == 0x9c {
+                XCTAssertEqual(out.last, 0x9c, "ST ends it")
+                XCTAssertFalse(out.contains(0x18))
+            } else {
+                XCTAssertEqual(out.last, 0x18, "0x\(String(byte, radix: 16)) cancels it")
+                XCTAssertFalse(out.contains(UInt8(ascii: "B")), "Nothing of the cancelled command's rest goes on")
+            }
+        }
+    }
+
     func testTheScannerCancelsACommandTheWayLibghosttyDoes() {
         for cancel: UInt8 in [0x18, 0x1a] {
             let stream = Data("\(Self.esc)_Ga=t,i=1;AAAA".utf8) + Data([cancel]) + Data("text".utf8)
@@ -999,5 +1014,202 @@ final class CoreKittyImageTests: XCTestCase {
         print("KITTYBENCH images=\(snapshot.images.count) bytes=\(snapshot.byteCount) snapshot=\(snapshotTime) restore(total)=\(restoreTime) encode=\(encodeTime)")
         XCTAssertGreaterThan(snapshot.byteCount, 20 << 20)
         XCTAssertLessThan(snapshotTime, .seconds(2))
+    }
+
+    /// W2: what `receive` costs on the connection's reader thread for a real image.
+    func testCostOfAWatcherReceivingAnImage() throws {
+        func chunks(_ body: String, header: String) -> [Data] {
+            var out: [Data] = []
+            var offset = body.startIndex
+            var first = true
+            while offset < body.endIndex {
+                let end = body.index(offset, offsetBy: 4096, limitedBy: body.endIndex) ?? body.endIndex
+                let more = end < body.endIndex ? 1 : 0
+                let head = first ? "\(header),q=2,m=\(more)" : "q=2,m=\(more)"
+                out.append(Data("\(Self.esc)_G\(head);\(body[offset..<end])\(Self.esc)\\".utf8))
+                first = false
+                offset = end
+            }
+            return out
+        }
+        // A 1920 × 1080 PNG of a gradient with some noise (about what a screenshot weighs).
+        let width = 1920, height = 1080
+        var rgba = [UInt8](repeating: 255, count: width * height * 4)
+        var seed: UInt32 = 1
+        for y in 0..<height { for x in 0..<width {
+            seed = seed &* 1_664_525 &+ 1_013_904_223
+            let i = (y * width + x) * 4
+            rgba[i] = UInt8((x * 255) / width); rgba[i + 1] = UInt8((y * 255) / height); rgba[i + 2] = UInt8(truncatingIfNeeded: seed >> 28)
+        } }
+        let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: width, pixelsHigh: height, bitsPerSample: 8, samplesPerPixel: 4,
+                                   hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: width * 4, bitsPerPixel: 32)!
+        rgba.withUnsafeBufferPointer { rep.bitmapData!.update(from: $0.baseAddress!, count: rgba.count) }
+        let png = rep.representation(using: .png, properties: [:])!
+        let pngChunks = chunks(png.base64EncodedString(), header: "a=t,f=100,i=1")
+        let rgb = Data((0..<(1826 * 1826 * 3)).map { UInt8(truncatingIfNeeded: $0 &* 7) })
+        let rgbChunks = chunks(rgb.base64EncodedString(), header: "a=t,f=24,s=1826,v=1826,i=2")
+        for (name, list, place) in [("png", pngChunks, 1), ("rgb10MB", rgbChunks, 2)] {
+            let watcher = try CoreImageWatcher(terminal: "t", core: "c", cols: 100, rows: 30, cellWidth: 8, cellHeight: 16,
+                                               seed: TerminalImageSet(images: []), detachedAt: 0)
+            var worst = Duration.zero, total = Duration.zero
+            let clock = ContinuousClock()
+            for chunk in list {
+                let took = clock.measure { watcher.receive(chunk) }
+                worst = max(worst, took); total += took
+            }
+            let placed = clock.measure { watcher.receive(Data("\(Self.esc)_Ga=p,U=1,i=\(place),c=10,r=5,q=2\(Self.esc)\\".utf8)) }
+            print("WATCHERBENCH \(name) chunks=\(list.count) bytes=\(list.reduce(0) { $0 + $1.count }) worstReceive=\(worst) total=\(total) place=\(placed)")
+            XCTAssertEqual(watcher.images().images.count, 1)
+        }
+    }
+
+    // MARK: Corrections of 39253ca
+
+    func testTheWatcherKeepsTheAlternateScreenImagesItWasSeededWith() throws {
+        let live = try terminal()
+        live.write(transmit(31)); live.write(place(31)); live.write(placeholders(31))
+        live.write(Data("\(Self.esc)[?1049h".utf8))
+        live.write(transmit(41)); live.write(place(41)); live.write(placeholders(41))
+        let seed = live.snapshotImages()
+        let watcher = try CoreImageWatcher(terminal: "t", core: "c", cols: 80, rows: 24, cellWidth: 8, cellHeight: 16, seed: seed, detachedAt: 0)
+        // Core's paint ends with the program on the alternate screen: the watcher follows it there.
+        watcher.receive(Data("\(Self.esc)[!p\(Self.esc)[?1049h\(Self.esc)[?9001l".utf8))
+        let kept = watcher.finish()
+        XCTAssertEqual(kept.images.map { [$0.id, $0.alternateScreen ? 1 : 0] }, [[31, 0], [41, 1]])
+    }
+
+    @MainActor
+    func testAnImageStaysWhenTheNinthWatcherEvictsTheFirst() async throws {
+        let rig = Rig(focused: true, owner: self, watches: true, terminals: 10, claude: true)
+        defer { Task { await rig.stop() } }
+        rig.start()
+        try await rig.wait("first attach") { rig.channels().count == 1 }
+        rig.server?.send(transmit(31) + place(31) + placeholders(31), on: rig.channels()[0])
+        try await rig.wait("the image on screen") { rig.surfaces(of: "t1").contains { $0.graphics.count == 2 } }
+        for index in 2...10 {
+            rig.clock.withLock { $0 += 1 }
+            rig.presentation.focus(tabID: "tab-t\(index)")
+            try await rig.wait("t\(index)") { !rig.surfaces(of: "t\(index)").isEmpty }
+            try await Task.sleep(for: .milliseconds(100))
+        }
+        try await rig.wait("a watcher for each terminal left") { rig.observerChannels().count == 9 }
+        try await rig.wait("the first watcher gave way") { !rig.frames(on: rig.observerChannels()[0], .close).isEmpty }
+        let again = try await returnToT1(rig, channels: 1)
+        XCTAssertEqual(again.first?.graphics.count, 2, "Its images went to the store, not nowhere")
+        await rig.stop()
+    }
+
+    @MainActor
+    func testAWatcherThatEndedBeforeTheServicePassStillGivesItsImages() async throws {
+        let rig = Rig(focused: true, owner: self, watches: true)
+        defer { Task { await rig.stop() } }
+        let watcher = try await leaveWatched(rig)
+        rig.watchersHeld.withLock { $0 = true }
+        rig.server?.send(transmit(51) + place(51), on: watcher)
+        try await Task.sleep(for: .milliseconds(100))
+        rig.server?.closeChannel(watcher)
+        try await Task.sleep(for: .milliseconds(150))
+        rig.extraPaintIDs.withLock { $0 = [51] }
+        let again = try await returnToT1(rig, channels: 3)
+        XCTAssertEqual(again.first?.graphics.count, 4)
+        await rig.stop()
+    }
+
+    @MainActor
+    func testTheTailOfAStreamThatReturnedBeforeItsWatcherStartedIsKept() async throws {
+        let rig = Rig(focused: true, owner: self, watches: true)
+        defer { Task { await rig.stop() } }
+        rig.start()
+        try await rig.wait("first attach") { rig.channels().count == 1 }
+        rig.server?.send(transmit(31) + place(31) + placeholders(31), on: rig.channels()[0])
+        try await rig.wait("the image on screen") { rig.surfaces(of: "t1").contains { $0.graphics.count == 2 } }
+        rig.watchersHeld.withLock { $0 = true }
+        rig.presentation.focus(tabID: "tab-t2")
+        try await rig.wait("t2") { rig.channels().count == 2 && !rig.surfaces(of: "t2").isEmpty }
+        // The old stream is still open: its output after the snapshot is the request's tail.
+        let before = rig.presentation.ptyByteCounts.received
+        rig.server?.send(transmit(51) + place(51), on: rig.channels()[0])
+        try await rig.wait("the tail") { rig.presentation.ptyByteCounts.received > before }
+        try await Task.sleep(for: .milliseconds(150))
+        rig.extraPaintIDs.withLock { $0 = [51] }
+        let mark = rig.surfaces.withLock { $0.count }
+        rig.presentation.focus(tabID: "tab-t1")
+        try await rig.wait("t1 again") { rig.channels().count >= 3 && !rig.surfaces(of: "t1", after: mark).isEmpty }
+        rig.watchersHeld.withLock { $0 = false }
+        rig.presentation.resize(cols: 80, rows: 24, cellWidth: 8, cellHeight: 16)
+        try await rig.wait("both images") { rig.surfaces(of: "t1").last?.graphics.count == 4 }
+        await rig.stop()
+    }
+
+    @MainActor
+    func testTheTailOfTheOldStreamReachesTheWatcher() async throws {
+        let rig = Rig(focused: true, owner: self, watches: true)
+        defer { Task { await rig.stop() } }
+        rig.core.holdReplyIf = { call in
+            call.method == "terminal.attach" && call.params["observe"] as? Bool == true && call.params["history"] as? Int == 0
+                && call.params["terminal"] as? String == "t1"
+        }
+        rig.start()
+        try await rig.wait("first attach") { rig.channels().count == 1 }
+        rig.server?.send(transmit(31) + place(31) + placeholders(31), on: rig.channels()[0])
+        try await rig.wait("the image on screen") { rig.surfaces(of: "t1").contains { $0.graphics.count == 2 } }
+        rig.presentation.focus(tabID: "tab-t2")
+        try await Task.sleep(for: .milliseconds(300))
+        let before = rig.presentation.ptyByteCounts.received
+        rig.server?.send(transmit(51) + place(51), on: rig.channels()[0])
+        try await rig.wait("the tail") { rig.presentation.ptyByteCounts.received > before }
+        try await Task.sleep(for: .milliseconds(150))
+        rig.core.holdReplyIf = nil
+        rig.server?.releaseReplies()
+        try await rig.wait("the old stream closed") { !rig.frames(on: rig.channels()[0], .close).isEmpty }
+        rig.extraPaintIDs.withLock { $0 = [51] }
+        let again = try await returnToT1(rig, channels: 4)
+        XCTAssertEqual(again.first?.graphics.count, 4)
+        await rig.stop()
+    }
+
+    @MainActor
+    private func reconnectWithAWatcher(coreID: String) async throws -> [HerdrSurface] {
+        let rig = Rig(focused: true, owner: self, watches: true)
+        defer { Task { await rig.stop() } }
+        let watcher = try await leaveWatched(rig)
+        rig.server?.send(transmit(51) + place(51), on: watcher)
+        try await Task.sleep(for: .milliseconds(150))
+        rig.server?.close()
+        _ = try? await rig.worker?.value
+        rig.core.coreID = coreID
+        let next = Rig(backendOf: rig, owner: self)
+        next.extraPaintIDs.withLock { $0 = [51] }
+        defer { Task { await next.stop() } }
+        next.start()
+        try await next.wait("the attach after reconnecting") { !next.surfaces(of: "t1").isEmpty }
+        try await Task.sleep(for: .milliseconds(150))
+        return next.surfaces(of: "t1")
+    }
+
+    @MainActor
+    func testALostConnectionPutsAWatchersImagesInTheBox() async throws {
+        let again = try await reconnectWithAWatcher(coreID: "0123456789abcdef")
+        XCTAssertEqual(again.first?.graphics.count, 4)
+    }
+
+    @MainActor
+    func testACoreIdChangeDropsAWatchersImages() async throws {
+        let again = try await reconnectWithAWatcher(coreID: "fedcba9876543210")
+        XCTAssertFalse(again.isEmpty)
+        XCTAssertTrue(again.allSatisfy { $0.graphics.isEmpty })
+    }
+
+    @MainActor
+    func testATerminalLeavingTheTreeClosesItsWatcherAndKeepsNothing() async throws {
+        let rig = Rig(focused: true, owner: self, watches: true)
+        defer { Task { await rig.stop() } }
+        let watcher = try await leaveWatched(rig)
+        rig.core.lock.withLock { rig.core.terminals.removeAll { $0.address == "t1" } }
+        rig.server?.emit(type: "terminal.closed", terminal: "t1")
+        try await rig.wait("the watcher closed") { !rig.frames(on: watcher, .close).isEmpty }
+        try await Task.sleep(for: .milliseconds(200))
+        XCTAssertTrue(rig.backend.imageBox.withStore { $0.isEmpty }, "Nothing of a terminal that is gone")
+        await rig.stop()
     }
 }

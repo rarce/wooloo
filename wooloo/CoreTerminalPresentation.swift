@@ -111,6 +111,8 @@ final class CoreTerminalPresentation: TerminalPresentation, @unchecked Sendable 
     var watchesImages = true
     /// Tests hold the drain to leave output in the inbox, as a busy machine does.
     var drainHeld: @Sendable () -> Bool = { false }
+    /// Likewise for starting the watchers, to leave a request waiting.
+    var watchersHeld: @Sendable () -> Bool = { false }
     private var watchers: [String: Watch] = [:]
     private var watchRequests: [WatchRequest] = []
     private var terminalInfo: [String: CoreTerminal] = [:]
@@ -170,6 +172,13 @@ final class CoreTerminalPresentation: TerminalPresentation, @unchecked Sendable 
         let detachedAt: TimeInterval
         /// What that stream still delivered meanwhile.
         var tail = Data()
+        /// The watcher's attach is under way: the request stays listed (for its tail) until it ends.
+        var started = false
+    }
+
+    /// Called with `lock` held: the tail the request's stream delivered so far.
+    private func tail(of request: WatchRequest) -> Data {
+        watchRequests.first { $0.channel == request.channel && $0.generation == request.generation }?.tail ?? request.tail
     }
 
     private struct Watch {
@@ -204,9 +213,14 @@ final class CoreTerminalPresentation: TerminalPresentation, @unchecked Sendable 
 
     /// Starts the watchers asked for, then retires the ones that are over. Runs on the presentation's thread.
     private func serviceWatchers(on connection: CoreConnection) {
+        if watchersHeld() { return }
         let (requests, cell) = lock.withLock { () -> ([WatchRequest], (Int, Int)) in
-            defer { watchRequests = [] }
-            return (watchRequests, (cellWidth, cellHeight))
+            var due: [WatchRequest] = []
+            for index in watchRequests.indices where !watchRequests[index].started {
+                watchRequests[index].started = true
+                due.append(watchRequests[index])
+            }
+            return (due, (cellWidth, cellHeight))
         }
         for request in requests { startWatcher(request, cell: cell, on: connection) }
         let closing = lock.withLock { () -> [Watch] in
@@ -231,9 +245,41 @@ final class CoreTerminalPresentation: TerminalPresentation, @unchecked Sendable 
         for watch in closing { connection.discard(channel: watch.channel, ifActiveGeneration: watch.generation) }
     }
 
+    private func deliverTail(of request: WatchRequest) {
+        let tail = lock.withLock { self.tail(of: request) }
+        guard !tail.isEmpty,
+              let transient = try? CoreImageWatcher(terminal: request.terminal, core: coreID, cols: request.cols, rows: request.rows,
+                                                    cellWidth: max(cellWidth, 1), cellHeight: max(cellHeight, 1),
+                                                    seed: request.seed, detachedAt: request.detachedAt, clock: imageClock)
+        else { return }
+        transient.feedTail(tail)
+        let images = transient.finish(handedOver: true)
+        guard !images.isEmpty else { return }
+        lock.withLock {
+            guard attachments[request.terminal] != nil else { return }
+            let merged = attachments[request.terminal]?.pendingImages.map { $0.merging(images) } ?? images
+            attachments[request.terminal]?.pendingImages = merged
+            // Already restored: the next drain finds the images pending and restores them at the next ground point.
+            dirty = true
+        }
+        wake.signal()
+    }
+
     private func startWatcher(_ request: WatchRequest, cell: (Int, Int), on connection: CoreConnection) {
-        defer { connection.discard(channel: request.channel, ifActiveGeneration: request.generation) }
-        guard lock.withLock({ !cancelled && self.connection === connection && attachments[request.terminal] == nil }) else { return }
+        defer {
+            lock.withLock { watchRequests.removeAll { $0.channel == request.channel && $0.generation == request.generation } }
+            connection.discard(channel: request.channel, ifActiveGeneration: request.generation)
+        }
+        let state = lock.withLock { () -> (open: Bool, returned: Bool) in
+            (!cancelled && self.connection === connection, attachments[request.terminal] != nil)
+        }
+        guard state.open else { return }
+        if state.returned {
+            // The terminal came back before the watcher started: what its old stream still said
+            // after the snapshot goes to its new attachment, which restores it with the rest.
+            deliverTail(of: request)
+            return
+        }
         // An observer that never asks for resize notifications and sends nothing: the window's
         // own stream, or whoever is active, keeps the terminal's size.
         let params: [String: Any] = ["terminal": request.terminal, "cols": request.cols, "rows": request.rows,
@@ -253,12 +299,13 @@ final class CoreTerminalPresentation: TerminalPresentation, @unchecked Sendable 
             guard !cancelled, self.connection === connection, attachments[request.terminal] == nil else { return false }
             while watchers.count >= Self.maximumWatchers,
                   let oldest = watchers.min(by: { $0.value.watcher.detachedAt < $1.value.watcher.detachedAt }) {
-                // The oldest detach gives way.
-                oldest.value.watcher.finish(handedOver: true)
+                // The oldest detach gives way; what it kept goes to the store, whose budget decides.
+                let kept = oldest.value.watcher.finish(handedOver: true)
+                imageStore { $0.put(kept, core: coreID, terminal: oldest.key, now: oldest.value.watcher.detachedAt) }
                 watchers[oldest.key] = nil
                 connection.discard(channel: oldest.value.channel, ifActiveGeneration: oldest.value.generation)
             }
-            watcher.feedTail(request.tail)
+            watcher.feedTail(tail(of: request))
             watchers[request.terminal] = Watch(watcher: watcher, channel: result.channel, generation: generation,
                                                tailChannel: request.channel)
             // The watcher owns the images now.
@@ -1128,6 +1175,10 @@ final class CoreTerminalPresentation: TerminalPresentation, @unchecked Sendable 
         let existing = Set(arrangement.terminals.map(\.address))
         pendingInputByPane = pendingInputByPane.filter { existing.contains($0.key) }
         imageStore { $0.drop(notIn: existing) }
+        // Terminals no longer in the tree are not watched, and nothing of theirs is restored.
+        for terminal in Set(watchers.keys).union(watchRequests.map(\.terminal)).union(attachments.keys) where !existing.contains(terminal) {
+            dropWatching(terminal)
+        }
         terminalInfo = Dictionary(arrangement.terminals.map { ($0.address, $0) }, uniquingKeysWith: { first, _ in first })
         needsTree = false
         if let found {
@@ -1398,8 +1449,17 @@ final class CoreTerminalPresentation: TerminalPresentation, @unchecked Sendable 
             // when the window last showed it.
             var carried = previous.flatMap { retire($0, handingOff: true) }
             let stored = imageStore { $0.take(core: coreID, terminal: terminal, now: imageClock()) }
-            carried = carried.map { $0.merging(stored ?? TerminalImageSet(images: [])) } ?? stored
-            let watched = watchers[terminal].flatMap { $0.watcher.isFinished ? nil : $0.watcher }
+            carried = carried.map { (stored ?? TerminalImageSet(images: [])).merging($0) } ?? stored
+            var watched: CoreImageWatcher?
+            if let watcher = watchers[terminal]?.watcher {
+                if !watcher.isFinished {
+                    watched = watcher
+                } else if !watcher.isHandedOver {
+                    // Finished (its stream ended, or the rate guard) but not yet closed by the service pass.
+                    let kept = watcher.finish(handedOver: true)
+                    carried = carried.map { $0.merging(kept) } ?? kept
+                }
+            }
             attachments[terminal] = Attachment(id: nextAttachmentID, terminal: terminal, channel: channel,
                                                channelGeneration: connection.channelGeneration(channel), emulator: emulator, rect: rect, observing: observe,
                                                followsSizeEvents: followsSizeEvents, swallowsClick: swallowsClick,
@@ -1452,8 +1512,10 @@ final class CoreTerminalPresentation: TerminalPresentation, @unchecked Sendable 
                         }
                     }
                     self.attachments[terminal]?.inbox.append(data)
-                } else if let idx = self.pendingDrainClosed.firstIndex(where: { $0.attachment.channel == channel && $0.attachment.channelGeneration == channelGeneration }) {
-                    self.pendingDrainClosed[idx].attachment.inbox.append(data)
+                } else {
+                    if let idx = self.pendingDrainClosed.firstIndex(where: { $0.attachment.channel == channel && $0.attachment.channelGeneration == channelGeneration }) {
+                        self.pendingDrainClosed[idx].attachment.inbox.append(data)
+                    }
                     // What the closing stream still says is the watcher's to see, or its request's.
                     if let request = self.watchRequests.firstIndex(where: { $0.channel == channel && $0.generation == channelGeneration }) {
                         if self.watchRequests[request].tail.count < Self.maximumTail { self.watchRequests[request].tail.append(data) }
