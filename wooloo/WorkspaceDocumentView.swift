@@ -330,7 +330,9 @@ struct WorkspaceDocumentView: View {
         document.supportsPreview && document.markdownMode == .preview ? .preview : .source
     }
 
-    var body: some View {
+    /// The editor's column, with no hooks: they are grouped below, so that no one modifier chain grows long enough
+    /// that the compiler cannot type-check it (#449: #442, #445, #448 and #449 together did not).
+    private var documentColumn: some View {
         VStack(spacing: 0) {
             documentToolbar
             Divider()
@@ -387,6 +389,23 @@ struct WorkspaceDocumentView: View {
         .background {
             if isFocused && document.kind == .file && !document.isImage && !document.isBinary { findShortcuts }
         }
+    }
+
+    var body: some View {
+        // One group of hooks per feature, each a function of its own applied once here. A feature that adds modifiers
+        // (the unseen change, the viewed mark, the kept edits) adds its own group, and does not extend one chain: a
+        // long chain of `.onChange`/`.task`/`.sheet` is what the compiler cannot type-check in reasonable time.
+        notesHooks(findHooks(documentColumn))
+        .onAppear { connectNoteMenu(); connectNoteMarks(); if isFocused { registerTargets() } }
+        .onDisappear { unregisterTargets() }
+        .onChange(of: isFocused) { _, focused in
+            if focused { registerTargets() } else { unregisterTargets() }
+        }
+    }
+
+    /// What follows the document's text, the structure and the find bar.
+    private func findHooks<Content: View>(_ content: Content) -> some View {
+        content
         .onAppear { updateStructure() }
         .onChange(of: document.text) { _, _ in updateStructure() }
         .onChange(of: syntax.id) { _, _ in updateStructure() }
@@ -412,7 +431,11 @@ struct WorkspaceDocumentView: View {
             find.selection = { coordinator.newestSelection }
         }
         .onChange(of: find.revealRequest) { _, _ in revealFindMatch() }
-        .onAppear { connectNoteMenu(); connectNoteMarks(); if isFocused { registerTargets() } }
+    }
+
+    /// Where the file is, the margin's marks, the composer and the problem alert of the notes (#448, #449).
+    private func notesHooks<Content: View>(_ content: Content) -> some View {
+        content
         // Where the file is, for the availability of Add Note… and the count of waiting notes.
         .task(id: "\(document.location.identity)|\(document.path)|\(document.kind == .file && !document.isUntitled)") {
             notes.reset()
@@ -431,13 +454,13 @@ struct WorkspaceDocumentView: View {
                                addTitle: notes.mode.confirmTitle, onAdd: { notes.confirm(text: $0) },
                                onCancel: { notes.cancel() })
         }
-        .alert("Can't Add a Note", isPresented: Binding(get: { notes.problem != nil }, set: { if !$0 { notes.dismissProblem() } })) {
+        .alert("Can't Add a Note", isPresented: noteProblemShown) {
             Button("OK", role: .cancel) {}
         } message: { Text(notes.problem ?? "") }
-        .onDisappear { unregisterTargets() }
-        .onChange(of: isFocused) { _, focused in
-            if focused { registerTargets() } else { unregisterTargets() }
-        }
+    }
+
+    private var noteProblemShown: Binding<Bool> {
+        Binding(get: { notes.problem != nil }, set: { if !$0 { notes.dismissProblem() } })
     }
 
     private func registerTargets() {
