@@ -12,6 +12,7 @@ struct EditorDocumentMenu: View {
         Menu {
             locationItem
             pathItems
+            reviewItems
             commitItem
             blameItem
             symbolItems

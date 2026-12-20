@@ -15,8 +15,8 @@ struct WoolooCommandAvailability: Equatable {
     var hasReadOnlyDocument = false
     /// That file's source is shown, so its editor can take cursors.
     var showsSource = false
-    /// The shown editor says Show Change applies: its file has uncommitted changes (#446).
-    var editorHasChanges = false
+    /// The palette actions of the editor commands that the shown editor says apply now (see `EditorCommand.editorDecides`).
+    var editorActions: Set<String> = []
     /// The palette actions of the explorer commands that apply to its selection; empty unless
     /// the Files or Changes tree has focus.
     var explorerActions: Set<String> = []
@@ -63,6 +63,10 @@ enum EditorCommand: String, CaseIterable {
     case redoSelection = "editor_redo_selection"
     /// The peek at the change the cursor is in, else the next one (#446). No default shortcut: ⌥⌘↓ is taken twice already.
     case showChange = "editor_show_change"
+    /// Review on the file's worktree, at the file (#452). No default shortcut.
+    case reviewFile = "editor_review_file"
+    /// Review at the change the cursor is in, else the next one (#452). No default shortcut.
+    case reviewChange = "editor_review_change"
 
     var title: String {
         switch self {
@@ -80,6 +84,8 @@ enum EditorCommand: String, CaseIterable {
         case .undoSelection: return "Undo Selection"
         case .redoSelection: return "Redo Selection"
         case .showChange: return "Show Change"
+        case .reviewFile: return "Review File"
+        case .reviewChange: return "Review Change at Cursor"
         }
     }
 
@@ -99,15 +105,24 @@ enum EditorCommand: String, CaseIterable {
         case .addCursorBelow: return KeyboardShortcut(.downArrow, modifiers: [.command, .option])
         case .undoSelection: return KeyboardShortcut("u", modifiers: .command)
         case .redoSelection: return KeyboardShortcut("u", modifiers: [.command, .shift])
-        case .showChange: return nil
+        case .showChange, .reviewFile, .reviewChange: return nil
         }
     }
 
     /// Cursor commands and Go to Line need the source editor; saving and finding also work on a
     /// preview.
+    /// The commands whose availability the shown editor decides (it knows whether the file has changes, a worktree, unsaved
+    /// edits): the palette lists them as available only when the editor says so (`WoolooCommandAvailability.editorActions`).
+    var editorDecides: Bool {
+        switch self {
+        case .showChange, .reviewFile, .reviewChange: return true
+        default: return false
+        }
+    }
+
     var needsSource: Bool {
         switch self {
-        case .save, .find, .findAndReplace, .findNext, .findPrevious: return false
+        case .save, .find, .findAndReplace, .findNext, .findPrevious, .reviewFile: return false
         default: return true
         }
     }
@@ -302,6 +317,8 @@ struct WoolooCommandItem: Identifiable, Equatable {
         if availability.layoutLocked, Self.changesLayout.contains(action) { return false }
         // With a locked layout, ⌘W has no terminal tab to close: only a document.
         if availability.layoutLocked, action == "close_current_tab", !availability.hasFocusedDocument { return false }
+        // What the shown editor decides it does not do, wherever it is shown (#446, #452).
+        if let command = EditorCommand(rawValue: action), command.editorDecides, !availability.editorActions.contains(action) { return false }
         switch requirement {
         case .window: return true
         case .connected: return availability.isConnected
@@ -309,10 +326,7 @@ struct WoolooCommandItem: Identifiable, Equatable {
         case .pane: return availability.isConnected && availability.hasPane
         case .files: return availability.hasFiles
         case .fileDocument: return availability.hasFileDocument
-        case .source:
-            // Show Change needs a change to show.
-            if action == EditorCommand.showChange.rawValue, !availability.editorHasChanges { return false }
-            return availability.hasFileDocument && availability.showsSource
+        case .source: return availability.hasFileDocument && availability.showsSource
         case .explorer: return availability.explorerActions.contains(action)
         case .tabs(let count): return availability.isConnected && availability.hasSpace && availability.tabCount >= count
         case .updates: return availability.canCheckForUpdates

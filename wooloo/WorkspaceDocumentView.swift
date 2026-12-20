@@ -295,6 +295,10 @@ struct WorkspaceDocumentView: View {
     @State private var peekCoordinator = EditorHunkPeekCoordinator()
     /// A revert made the buffer dirty and it has not been saved or brought back since: the status says how to save (#446).
     @State private var revertedUnsaved = false
+    /// The changes of a file shown as its preview, where no source editor reads them (#452).
+    @State private var previewHunks: [EditorHunk] = []
+    /// Bumped when the file's changes are published, so the "…" menu and the status bar read the entries of Review again.
+    @State private var changesVersion = 0
     @StateObject private var notes = EditorNoteModel()
     /// The viewed state of the file, with the marks Review shares (#450).
     @StateObject private var viewed = EditorViewedModel()
@@ -421,7 +425,7 @@ struct WorkspaceDocumentView: View {
         // One group of hooks per feature, each a function of its own applied once here. A feature that adds modifiers
         // (the unseen change, the viewed mark, the kept edits) adds its own group, and does not extend one chain: a
         // long chain of `.onChange`/`.task`/`.sheet` is what the compiler cannot type-check in reasonable time.
-        peekHooks(viewedHooks(notesHooks(findHooks(documentColumn))))
+        reviewEntryHooks(peekHooks(viewedHooks(notesHooks(findHooks(documentColumn)))))
         .onAppear { connectNoteMenu(); connectNoteMarks(); connectViewed(); if isFocused { registerTargets() } }
         .onDisappear { unregisterTargets() }
         .onChange(of: isFocused) { _, focused in
@@ -459,6 +463,22 @@ struct WorkspaceDocumentView: View {
         .onChange(of: find.revealRequest) { _, _ in revealFindMatch() }
     }
 
+    /// The entries to Review and the Markdown preview's hint (#452): the repository's changes are read again here and not in
+    /// `gitHooks`, because the preview has no source editor and counts its changes too.
+    private func reviewEntryHooks<Content: View>(_ content: Content) -> some View {
+        content
+        .onReceive(NotificationCenter.default.publisher(for: WorkspaceFiles.repositoryDidChange)
+            .merge(with: NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification))
+            .receive(on: DispatchQueue.main)) { notification in
+                if notification.name != WorkspaceFiles.repositoryDidChange || notification.object == nil
+                    || notification.object as? String == document.location.identity {
+                    gitBasesVersion += 1
+                }
+            }
+        .task(id: "\(gitLoadID)|\(document.textRevision)|\(countsPreviewChanges)") { await loadPreviewHunks() }
+        .onChange(of: document.markdownMode) { _, _ in commandTarget?.invalidate() }
+    }
+
     /// The change peek's: the revert's hint goes with the unsaved state it explained (saved, reloaded or undone back) (#446).
     private func peekHooks<Content: View>(_ content: Content) -> some View {
         content
@@ -474,7 +494,7 @@ struct WorkspaceDocumentView: View {
             guard document.kind == .file, !document.isUntitled else { return }
             await notes.resolve(path: document.path, using: actions)
         }
-        .onChange(of: noteSource) { _, _ in if isFocused { reviewTarget?.invalidate() } }
+        .onChange(of: noteSource) { _, _ in if isFocused { reviewTarget?.invalidate(); commandTarget?.invalidate() } }
         // The margin's marks: what they are computed from, and what they are.
         .onChange(of: notes.resolved) { _, _ in updateNoteMarks() }
         .onChange(of: noteContext) { _, _ in updateNoteMarks() }
@@ -510,7 +530,7 @@ struct WorkspaceDocumentView: View {
     }
 
     private func registerTargets() {
-        commandTarget?.register(commandToken, available: { $0 != .showChange || !lineChangeCoordinator.changes.isEmpty }) { run($0) }
+        commandTarget?.register(commandToken, available: { editorCommandApplies($0) }) { run($0) }
         // The review commands the editor serves while it has the keyboard, in one registration: a target holds one
         // owner, one availability and one handler, so a feature adds a row to `reviewCommands`, not a second register.
         reviewTarget?.restoreFocus = nil
@@ -624,8 +644,9 @@ struct WorkspaceDocumentView: View {
         keyboard.onChange = { _ in reviewTarget?.invalidate() }
         // And when the file's changes appear or go (#445).
         // `onChange` has one owner, this one: another feature that reacts to the text uses its own hook (`onText`).
-        lineChangeCoordinator.onChange = { reviewTarget?.invalidate(); commandTarget?.invalidate() }
+        lineChangeCoordinator.onChange = { reviewTarget?.invalidate(); commandTarget?.invalidate(); changesVersion += 1 }
         noteMenuCoordinator.perform = { beginNote(selection: $0) }
+        noteMenuCoordinator.entries = { reviewMenuEntries }
         peekCoordinator.changes = { lineChangeCoordinator.changes }
         peekCoordinator.onClick = { peek(change: $0, takesFocus: false) }
         peekCoordinator.onClose = { document.focusRequest = UUID() }
@@ -660,6 +681,10 @@ struct WorkspaceDocumentView: View {
             stepSelectionHistory(command)
         case .showChange:
             showChange()
+        case .reviewFile:
+            reviewFile()
+        case .reviewChange:
+            reviewChange()
         }
     }
 
@@ -1098,7 +1123,9 @@ struct WorkspaceDocumentView: View {
             notes: notes.inbox(context: noteContext),
             openNotes: openNotes, notesHint: notes.notesHint,
             viewed: viewed, viewChanges: actions.onViewChanges, dismissChange: actions.onDismissChange,
-            compareWithDisk: actions.onCompareDisk, reloadFromDisk: actions.onReload)
+            compareWithDisk: actions.onCompareDisk, reloadFromDisk: actions.onReload,
+            review: reviewEntries, reviewFile: { reviewFile() }, reviewChange: { reviewChange() },
+            markdownPreviewChanges: previewHunks.count, showMarkdownSplit: { document.markdownMode = .split })
     }
 
     private var statusBar: some View {
@@ -1160,6 +1187,84 @@ struct WorkspaceDocumentView: View {
         EditorAnnouncement.post(EditorChangeWalk.announcement(index: index, of: stops.count, stop: stop, lineCount: lineCount))
     }
 
+    // MARK: Review from the editor (#452)
+
+    /// Opens Review at a line of this file in a scope: the worktree helper's root and path for this file, so it works for a
+    /// file on an SSH machine and for a Space that is a subfolder of its repository. nil while the worktree is not known
+    /// and where no review opens.
+    private var reviewHere: ((Int, ReviewScope) -> Void)? {
+        guard let open = actions.onReviewChange, let worktree = notes.resolved else { return nil }
+        return { open(worktree, $0, $1) }
+    }
+
+    /// The changes of the file for Review: the source editor's, or the preview's count where there is no source editor.
+    private var reviewHunks: [EditorHunk] { showsSource ? lineChangeCoordinator.hunks : previewHunks }
+
+    /// What the two entries do now; nil where no review can open from this window (the entries are then absent).
+    private var reviewEntries: EditorReviewEntries? {
+        _ = changesVersion
+        guard actions.onReviewChange != nil, document.kind == .file, !document.isUntitled else { return nil }
+        let inWorktree: Bool? = notes.placement == .unknown ? nil : notes.resolved != nil
+        let states = EditorReviewEntry.availability(isFile: true, inWorktree: inWorktree, changes: reviewHunks.count,
+                                                    isDirty: document.isDirty, showsSource: showsSource)
+        return EditorReviewEntries(file: states.file, change: states.change)
+    }
+
+    /// The editor's context menu entries to Review, read when the menu opens.
+    private var reviewMenuEntries: [EditorMenuEntry] {
+        guard let review = reviewEntries else { return [] }
+        return [EditorMenuEntry(title: "Review File", state: review.file, perform: { reviewFile() }),
+                EditorMenuEntry(title: "Review Change at Cursor", state: review.change, perform: { reviewChange() })]
+    }
+
+    /// Whether a command that the editor decides applies now (the palette asks through the registered target).
+    private func editorCommandApplies(_ command: EditorCommand) -> Bool {
+        switch command {
+        case .showChange: return !lineChangeCoordinator.changes.isEmpty
+        case .reviewFile: return reviewEntries?.file.isAvailable == true
+        case .reviewChange: return reviewEntries?.change.isAvailable == true
+        default: return true
+        }
+    }
+
+    private func reviewFile() {
+        guard reviewEntries?.file.isAvailable == true, let open = reviewHere else { return }
+        let target = EditorReviewEntry.file(hunks: reviewHunks)
+        open(target.line, target.scope)
+    }
+
+    private func reviewChange() {
+        guard reviewEntries?.change.isAvailable == true, let open = reviewHere else { return }
+        let line = document.metadata.position(at: cursorPositions.first?.range.location ?? 0).line - 1
+        guard let target = EditorReviewEntry.change(atCursor: line, hunks: reviewHunks) else { return }
+        open(target.line, target.scope)
+    }
+
+    /// A file shown as a preview whose changes the status bar and Review File need.
+    private var countsPreviewChanges: Bool {
+        document.kind == .file && !document.isUntitled && document.supportsPreview && document.markdownMode == .preview
+            && !document.isLoading && document.version != nil
+    }
+
+    /// Reads the file's Git bases and diffs the text against them off the main thread, as the source editor does.
+    private func loadPreviewHunks() async {
+        guard countsPreviewChanges else {
+            if !previewHunks.isEmpty { previewHunks = [] }
+            return
+        }
+        let (path, location, text) = (document.path, document.location, document.text)
+        guard let bases = await WorkspaceFiles.blocking(at: location, priority: .utility, {
+            Optional(WorkspaceFiles.gitBases(path, at: location))
+        }), !Task.isCancelled else { return }
+        let hunks = await withCheckedContinuation { (continuation: CheckedContinuation<[EditorHunk], Never>) in
+            DispatchQueue.global(qos: .utility).async {
+                continuation.resume(returning: EditorLineChanges.analyse(text: text, head: bases.head, index: bases.index).hunks)
+            }
+        }
+        guard !Task.isCancelled else { return }
+        previewHunks = hunks
+    }
+
     // MARK: The peek at a change (#446)
 
     /// The peek at the change the cursor is in, else the next one, else the first: the palette's Show Change.
@@ -1194,17 +1299,17 @@ struct WorkspaceDocumentView: View {
         let newLines = hunk.newCount > 0 ? Array(new[min(hunk.newLine, new.count)..<min(hunk.newLine + hunk.newCount, new.count)]) : []
         let generation = lineChangeCoordinator.generation
         let availability = noteAvailability
-        let (canRevert, canReview) = (!hunk.isStaged && document.isEditable, actions.onReviewChange != nil)
+        let canRevert = !hunk.isStaged && document.isEditable
         peekCoordinator.show(
             EditorHunkPeekContent(
                 title: EditorHunkPeek.title(of: hunk), kind: EditorHunkPeek.kind(of: hunk), baseName: EditorHunkPeek.baseName(of: hunk),
                 oldLines: old.map(EditorHunkPeek.visible),
                 isWhitespaceOnly: EditorHunkPeek.isWhitespaceOnly(old: old, new: newLines),
                 canRevert: canRevert, offersNote: !hunk.isStaged, noteTitle: availability.commandTitle,
-                noteEnabled: availability.isAvailable, noteReason: availability.reason, canReview: canReview,
+                noteEnabled: availability.isAvailable, noteReason: availability.reason, canReview: reviewHere != nil,
                 revert: { revert(hunk, base: base, text: text, generation: generation) },
                 addNote: { addNote(for: hunk) },
-                openInReview: { actions.onReviewChange?(hunk.newLine + 1, hunk.isStaged ? .staged : .unstaged) },
+                openInReview: { reviewHere?(hunk.newLine + 1, hunk.isStaged ? .staged : .unstaged) },
                 close: {}),
             at: hunk, takesFocus: takesFocus)
     }
@@ -1245,7 +1350,7 @@ struct WorkspaceDocumentView: View {
     private var editor: some View {
         HStack(spacing: 0) {
             sourceEditor
-            EditorGitOverview(coordinator: lineChangeCoordinator, onReview: actions.onReviewChange,
+            EditorGitOverview(coordinator: lineChangeCoordinator, onReview: reviewHere,
                               onPeek: { change, takesFocus in peek(change: change, takesFocus: takesFocus) })
                 .frame(width: 10)
         }
@@ -1308,14 +1413,6 @@ struct WorkspaceDocumentView: View {
         .task(id: gitLoadID) { await loadGitBases() }
         .task(id: "\(gitLoadID)|\(showsInlineGitBlame && isFocused)") { await loadGitBlame() }
         .task(id: document.location.identity) { await watchGitDirectory() }
-        .onReceive(NotificationCenter.default.publisher(for: WorkspaceFiles.repositoryDidChange)
-            .merge(with: NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification))
-            .receive(on: DispatchQueue.main)) { notification in
-                if notification.name != WorkspaceFiles.repositoryDidChange || notification.object == nil
-                    || notification.object as? String == document.location.identity {
-                    gitBasesVersion += 1
-                }
-            }
     }
 
     private var preview: some View {

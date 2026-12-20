@@ -1200,14 +1200,10 @@ private struct DestinationContentView: View {
         actions.onReplaceText = { revision, range, text in
             documentStore.replaceText(id, in: range, with: text, ifRevision: revision)
         }
-        actions.onReviewChange = document.kind == .file && document.location.isLocal
-            ? { [document] line, scope in
-                if scope == .staged {
-                    commands.openReview(root: document.location.root, entering: ReviewEntry.Target(path: document.path, stagedOnly: true), line: line)
-                } else {
-                    commands.openReview(root: document.location.root, revealing: (document.path, line))
-                }
-            } : nil
+        // Review also opens for a file on an SSH machine (#452): the worktree's root and the file's path come from the
+        // helper, and `openReview(root:)` shows the worktree's one tab.
+        actions.onReviewChange = document.kind == .file && !document.isUntitled
+            ? { worktree, line, scope in commands.openReview(from: worktree, line: line, scope: scope) } : nil
         if document.kind == .file && !document.isUntitled {
             let location = document.location
             // The worktree as Review spells it and the file's path in it, so a note is in Review's inbox (#448).

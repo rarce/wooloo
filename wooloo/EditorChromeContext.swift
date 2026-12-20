@@ -46,4 +46,18 @@ struct EditorChromeContext {
     var compareWithDisk: () -> Void = {}
     /// Reads the file again, discarding the unsaved edits; the kept-edits message asks first (#451).
     var reloadFromDisk: () -> Void = {}
+    /// The entries to Review (#452); nil where no review can open from the window.
+    var review: EditorReviewEntries?
+    var reviewFile: () -> Void = {}
+    var reviewChange: () -> Void = {}
+    /// How many changes the file has while it is shown as its Markdown preview, where the changes item does not appear.
+    var markdownPreviewChanges = 0
+    /// Switches the document to Split.
+    var showMarkdownSplit: () -> Void = {}
+}
+
+/// What the two entries to Review do now.
+struct EditorReviewEntries: Equatable {
+    var file: EditorReviewEntry.State
+    var change: EditorReviewEntry.State
 }
