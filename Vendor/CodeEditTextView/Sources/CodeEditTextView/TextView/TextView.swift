@@ -132,6 +132,7 @@ public class TextView: NSView, NSTextContent {
 
     /// wooloo patch: called with whether the text view has the keyboard, each time it becomes or resigns first
     /// responder, which includes its window becoming or resigning key, so the host can tell when keys are the editor's.
+    /// It has one owner, `EditorKeyboardFocus` (one per editor): another user would overwrite it.
     public var onFirstResponderChange: ((Bool) -> Void)?
 
     /// Determines if the text view's content can be edited.

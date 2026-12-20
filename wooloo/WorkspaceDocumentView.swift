@@ -435,10 +435,11 @@ struct WorkspaceDocumentView: View {
 
     private func registerTargets() {
         commandTarget?.register(commandToken) { run($0) }
-        // Review's Add Note…: while an editor has the keyboard it applies to the editor's selection and to nothing else.
+        // The review commands the editor serves while it has the keyboard, in one registration: a target holds one
+        // owner, one availability and one handler, so a feature adds a row to `reviewCommands`, not a second register.
         reviewTarget?.restoreFocus = nil
-        reviewTarget?.register(commandToken, available: { $0 == .addNote && noteAvailability.appliesToKeys(hasKeyboard: keyboard.hasKeyboard) }) { command in
-            if command == .addNote { beginNote() }
+        reviewTarget?.register(commandToken, available: { reviewCommands[$0]?.isAvailable() ?? false }) { command in
+            reviewCommands[command]?.perform()
         }
         // Read when Go to File opens, so the symbols and lines are those of the text then.
         let (structure, document) = (structure, $document)
@@ -452,6 +453,19 @@ struct WorkspaceDocumentView: View {
         commandTarget?.unregister(commandToken)
         symbolTarget?.unregister(commandToken)
         reviewTarget?.unregister(commandToken)
+    }
+
+    /// A review command the editor serves: when it applies and what it does.
+    private struct ReviewKeyCommand {
+        var isAvailable: () -> Bool
+        var perform: () -> Void
+    }
+
+    /// The table behind the editor's one registration on the review target. Only while the editor's text view has
+    /// the keyboard (`keyboard.hasKeyboard`), so a key never reaches two commands (the explorer has its own ⌥⌘N).
+    private var reviewCommands: [ReviewCommand: ReviewKeyCommand] {
+        [.addNote: ReviewKeyCommand(isAvailable: { noteAvailability.appliesToKeys(hasKeyboard: keyboard.hasKeyboard) },
+                                    perform: { beginNote() })]
     }
 
     // MARK: Notes for the agent (#448)
