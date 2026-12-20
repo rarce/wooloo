@@ -99,8 +99,33 @@ final class CoreTerminalPresentation: TerminalPresentation, @unchecked Sendable 
     /// Clipboard writes from the programs this window types into, set by `run`.
     private var onClipboard: ((String) -> Void)?
     private var pendingDrainClosed: [(attachment: Attachment, discardAt: TimeInterval)] = []
-    private func retire(_ attachment: Attachment) {
-        pendingDrainClosed.append((attachment, ProcessInfo.processInfo.systemUptime + 0.5))
+    /// Kitty images of the terminals this window left, kept to restore at the next attach. Memory
+    /// only (they are screenshots): never persisted, never traced, cleared when the window closes.
+    private var imageStore = CoreImageStore()
+    /// Identifies the core this connection talks to: images are never carried to another one.
+    private var coreID = ""
+    /// The clock the image store ages by; tests replace it before `run`.
+    var imageClock: @Sendable () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }
+
+    /// Called with `lock` held. Closes `attachment`'s stream on this side: its last bytes still go
+    /// to its emulator for a while, and its kitty images are taken after its pending output.
+    /// They go into the store, unless `handingOff` (the same terminal attaches again at once),
+    /// when the caller gives them to the new attachment. Nothing is kept once the window closes.
+    @discardableResult
+    private func retire(_ attachment: Attachment, handingOff: Bool = false) -> TerminalImageSet? {
+        let now = ProcessInfo.processInfo.systemUptime
+        var retired = attachments[attachment.terminal].flatMap { $0.id == attachment.id ? $0 : nil } ?? attachment
+        if !retired.inbox.isEmpty {
+            retired.ingest(retired.inbox, now: now)
+            retired.inbox = Data()
+        }
+        // Images still waiting for their restore are the terminal's images: its emulator has none yet.
+        let images = retired.pendingImages
+            ?? retired.emulator.snapshotImages().trimmed(toBytes: Int(KittyImageBudget.storageLimit))
+        pendingDrainClosed.append((retired, now + 0.5))
+        guard !images.isEmpty else { return nil }
+        if !handingOff && !cancelled { imageStore.put(images, core: coreID, terminal: retired.terminal, now: imageClock()) }
+        return images
     }
     private var lastEventSeq: UInt64 = 0
     private var eventsOpen = true
@@ -167,6 +192,8 @@ final class CoreTerminalPresentation: TerminalPresentation, @unchecked Sendable 
         var history = CoreTerminalPresentation.attachHistory
         var barrierSeq: UInt64 = 0
         var remotelyClosed = false
+        /// Kitty images of an earlier attach, restored where the new paint ends.
+        var pendingImages: TerminalImageSet?
 
         func sent(_ size: (cols: Int, rows: Int)) -> Bool {
             sizesSent.contains { $0.cols == size.cols && $0.rows == size.rows }
@@ -194,6 +221,57 @@ final class CoreTerminalPresentation: TerminalPresentation, @unchecked Sendable 
             guard !data.isEmpty else { return }
             measurementConnection?.recordPresentationDrain(data.count, channel: channel, generation: measurementGeneration)
             emulator.write(data)
+        }
+
+        /// Feeds output to the emulator and the paint scanner. Images waiting for their restore go
+        /// in at the end of the paint, before anything the terminal prints after it: the parser is
+        /// between sequences there, and the same pass draws the frame.
+        mutating func ingest(_ data: Data, now: TimeInterval) {
+            guard !data.isEmpty else { return }
+            guard pendingImages != nil else {
+                writePTY(data)
+                if !initialPaintAborted {
+                    paint.append(data)
+                    if paint.isComplete { initialModesReady = true }
+                }
+                return
+            }
+            let wasComplete = paint.isComplete
+            let end = initialPaintAborted ? nil : paint.append(data)
+            if paint.isComplete && !initialPaintAborted { initialModesReady = true }
+            if let end {
+                writePTY(data.prefix(end))
+                restoreImagesWhenBetweenSequences(Data(data.dropFirst(end)))
+            } else if wasComplete || initialPaintAborted || now >= paintDeadline {
+                // No paint end to go by: the next place between sequences.
+                restoreImagesWhenBetweenSequences(data)
+            } else {
+                writePTY(data)
+            }
+        }
+
+        /// Writes `data` after restoring the pending images at the first point between sequences,
+        /// which is its start unless the parser is inside one. Without such a point in `data`,
+        /// everything is written and the images wait.
+        private mutating func restoreImagesWhenBetweenSequences(_ data: Data) {
+            let (consumed, reached) = writePTYToGround(data)
+            guard reached else {
+                writePTY(data.dropFirst(consumed))
+                return
+            }
+            if let images = pendingImages {
+                pendingImages = nil
+                emulator.restoreImages(images)
+            }
+            writePTY(data.dropFirst(consumed))
+        }
+
+        func writePTYToGround(_ data: Data) -> (consumed: Int, reached: Bool) {
+            let result = emulator.writeToGround(data)
+            if result.consumed > 0 {
+                measurementConnection?.recordPresentationDrain(result.consumed, channel: channel, generation: measurementGeneration)
+            }
+            return result
         }
 
         func scrollback() -> HerdrPaneScrollback {
@@ -238,6 +316,8 @@ final class CoreTerminalPresentation: TerminalPresentation, @unchecked Sendable 
             self.cellWidth = max(cellWidth, 1)
             self.cellHeight = max(cellHeight, 1)
             self.onClipboard = onClipboard
+            self.coreID = connection.hello?.core.id ?? ""
+            imageStore.drop(coreOtherThan: coreID)
             return !cancelled
         }
         guard proceed else { connection.close(); return }
@@ -246,7 +326,8 @@ final class CoreTerminalPresentation: TerminalPresentation, @unchecked Sendable 
             lock.withLock {
                 self.connection = nil
                 self.onClipboard = nil
-                for attachment in attachments.values where !attachment.inbox.isEmpty { attachment.writePTY(attachment.inbox) }
+                // The connection is gone: what the window showed stays for the same core's next one.
+                for attachment in attachments.values { retire(attachment) }
                 for entry in pendingDrainClosed where !entry.attachment.inbox.isEmpty { entry.attachment.writePTY(entry.attachment.inbox) }
                 invalidateTree()
                 attachments = [:]
@@ -296,6 +377,7 @@ final class CoreTerminalPresentation: TerminalPresentation, @unchecked Sendable 
     func cancel() {
         let current = lock.withLock { () -> CoreConnection? in
             cancelled = true
+            imageStore.removeAll()
             updateFocusedViewers()
             return connection
         }
@@ -782,7 +864,11 @@ final class CoreTerminalPresentation: TerminalPresentation, @unchecked Sendable 
                     let affected = event.terminal.map { [$0] } ?? Array(pendingInputByPane.keys)
                     for terminal in affected {
                         pendingInputByPane[terminal] = nil
+                        // The program there is gone or changed: its images are not the next one's.
+                        imageStore.drop(terminal: terminal)
+                        attachments[terminal]?.pendingImages = nil
                     }
+                    if event.terminal == nil { imageStore.removeAll() }
                 }
             }
             for event in events where event.type == "size" {
@@ -860,6 +946,7 @@ final class CoreTerminalPresentation: TerminalPresentation, @unchecked Sendable 
         let found = arrangement.structure.tab(wanted).map { arrangement.structure.spaces[$0.space].tabs[$0.tab].root }
         let existing = Set(arrangement.terminals.map(\.address))
         pendingInputByPane = pendingInputByPane.filter { existing.contains($0.key) }
+        imageStore.drop(notIn: existing)
         needsTree = false
         if let found {
             if tab?.id != wanted { tabBootID = "core-\(wanted)-\(UUID().uuidString)" }
@@ -998,10 +1085,7 @@ final class CoreTerminalPresentation: TerminalPresentation, @unchecked Sendable 
                 lock.withLock {
                     // Output that came before the resize was laid out at the old size: it goes in first.
                     if let inbox = attachments[terminal]?.inbox, !inbox.isEmpty {
-                        attachments[terminal]?.writePTY(inbox)
-                        attachments[terminal]?.paint.append(inbox)
-                        let ready = attachments[terminal]?.paint.isComplete == true
-                        attachments[terminal]?.initialModesReady = ready
+                        attachments[terminal]?.ingest(inbox, now: ProcessInfo.processInfo.systemUptime)
                         attachments[terminal]?.inbox = Data()
                     }
                     try? attachments[terminal]?.emulator.resize(cols: rect.width, rows: rect.height,
@@ -1030,7 +1114,7 @@ final class CoreTerminalPresentation: TerminalPresentation, @unchecked Sendable 
         // program draws.
         if attachment.grid.count == size.rows && attachment.grid.first?.count == size.cols { return }
         if !attachment.inbox.isEmpty {
-            attachment.writePTY(attachment.inbox)
+            attachments[terminal]?.ingest(attachment.inbox, now: ProcessInfo.processInfo.systemUptime)
             attachments[terminal]?.inbox = Data()
         }
         try? attachment.emulator.resize(cols: size.cols, rows: size.rows, cellWidth: cell.0, cellHeight: cell.1)
@@ -1128,11 +1212,15 @@ final class CoreTerminalPresentation: TerminalPresentation, @unchecked Sendable 
             if observe, windowFocused == true, previous?.observing == false { return false }
             let swallowsClick = previous?.swallowsClick ?? false
             nextAttachmentID &+= 1
-            if let previous { retire(previous) }
+            // The images of this terminal: those of the stream this one replaces, or those left
+            // when the window last showed it.
+            var carried = previous.flatMap { retire($0, handingOff: true) }
+            let stored = imageStore.take(core: coreID, terminal: terminal, now: imageClock())
+            carried = carried ?? stored
             attachments[terminal] = Attachment(id: nextAttachmentID, terminal: terminal, channel: channel,
                                                channelGeneration: connection.channelGeneration(channel), emulator: emulator, rect: rect, observing: observe,
                                                followsSizeEvents: followsSizeEvents, swallowsClick: swallowsClick,
-                                               history: history,
+                                               history: history, pendingImages: carried,
                                                grid: Self.blankGrid(cols: cols, rows: rows), measurementConnection: connection, measurementGeneration: generation)
             if !observe {
                 attachments[terminal]?.recordSent(rect)
@@ -1296,6 +1384,7 @@ final class CoreTerminalPresentation: TerminalPresentation, @unchecked Sendable 
         let drainStart = TerminalPipelineMetrics.now()
         let outcome = lock.withLock { () -> (surface: HerdrSurface, bytes: Int, rows: Int, panes: Int, firstDataAt: UInt64?, isFirstForBoot: Bool)? in
             let now = ProcessInfo.processInfo.systemUptime
+            imageStore.expire(now: imageClock())
             for idx in pendingDrainClosed.indices where !pendingDrainClosed[idx].attachment.inbox.isEmpty {
                 pendingDrainClosed[idx].attachment.writePTY(pendingDrainClosed[idx].attachment.inbox)
                 pendingDrainClosed[idx].attachment.inbox = Data()
@@ -1314,13 +1403,7 @@ final class CoreTerminalPresentation: TerminalPresentation, @unchecked Sendable 
                     attachment.firstDataAt = nil
                 }
                 totalBytes += data.count
-                if !data.isEmpty {
-                    attachment.writePTY(data)
-                    if !attachment.initialPaintAborted {
-                        attachment.paint.append(data)
-                        if attachment.paint.isComplete { attachment.initialModesReady = true }
-                    }
-                }
+                if !data.isEmpty { attachment.ingest(data, now: now) }
                 if let frame = attachment.emulator.frame(), frame.full || !frame.rows.isEmpty || data.count > 0 {
                     dirtyRows += frame.rows.count
                     if attachment.grid.count != frame.rowCount || attachment.grid.first?.count != frame.cols {
@@ -1676,6 +1759,55 @@ private extension TerminalRGB {
     init(_ color: UInt32) { self.init(UInt8((color >> 16) & 255), UInt8((color >> 8) & 255), UInt8(color & 255)) }
 }
 
+/// The kitty images of terminals a window left (`CoreTerminalPresentation.retire`), by core and
+/// terminal: what the next attach restores. Not thread-safe (the presentation's lock guards it)
+/// and memory only: the images are screenshots. The clock is passed in so tests can age it.
+struct CoreImageStore {
+    struct Key: Hashable { let core: String; let terminal: String }
+    private struct Entry { var set: TerminalImageSet; let detachedAt: TimeInterval }
+    private var entries: [Key: Entry] = [:]
+    /// How long a detached terminal's images are kept.
+    static let retention: TimeInterval = 30 * 60
+
+    var byteCount: Int { entries.values.reduce(0) { $0 + $1.set.byteCount } }
+    var terminals: Set<String> { Set(entries.keys.map(\.terminal)) }
+    var isEmpty: Bool { entries.isEmpty }
+
+    /// Keeps `set` as `terminal`'s images from `now`. `otherBytes` is what other holders (the image
+    /// watchers) use of the presentation's budget: when all of it is over
+    /// `KittyImageBudget.presentationLimit`, the oldest detached terminals go first.
+    mutating func put(_ set: TerminalImageSet, core: String, terminal: String, now: TimeInterval, otherBytes: Int = 0) {
+        let key = Key(core: core, terminal: terminal)
+        guard !set.isEmpty else { entries[key] = nil; return }
+        entries[key] = Entry(set: set, detachedAt: now)
+        evict(otherBytes: otherBytes)
+    }
+
+    /// Frees the oldest entries until the store and `otherBytes` fit the budget.
+    mutating func evict(otherBytes: Int = 0) {
+        while byteCount + otherBytes > KittyImageBudget.presentationLimit,
+              let oldest = entries.min(by: { $0.value.detachedAt < $1.value.detachedAt })?.key {
+            entries[oldest] = nil
+        }
+    }
+
+    /// Takes `terminal`'s images out, unless they are older than the retention.
+    mutating func take(core: String, terminal: String, now: TimeInterval) -> TerminalImageSet? {
+        guard let entry = entries.removeValue(forKey: Key(core: core, terminal: terminal)),
+              now - entry.detachedAt < Self.retention else { return nil }
+        return entry.set
+    }
+
+    mutating func expire(now: TimeInterval) {
+        entries = entries.filter { now - $0.value.detachedAt < Self.retention }
+    }
+
+    mutating func drop(terminal: String) { entries = entries.filter { $0.key.terminal != terminal } }
+    mutating func drop(notIn terminals: Set<String>) { entries = entries.filter { terminals.contains($0.key.terminal) } }
+    mutating func drop(coreOtherThan core: String) { entries = entries.filter { $0.key.core == core } }
+    mutating func removeAll() { entries = [:] }
+}
+
 /// hc 0.1.23 has no explicit first-paint/overflow frame. Recognize its reset and
 /// paint-state trailer at VT sequence boundaries, including across DATA frames.
 /// Live bytes that reproduce a complete paint within 200 ms remain indistinguishable
@@ -1687,8 +1819,14 @@ struct CoreInitialPaintScanner {
     private(set) var sawInitialPaintPreamble = false
     private(set) var isComplete = false
 
-    mutating func append(_ data: Data) {
-        for byte in data {
+    /// Feeds bytes and returns how many of them it took up to and including the final byte of
+    /// the paint's `?9001` trailer, when that byte is in `data` (the paint's end: the parser is
+    /// between sequences there); nil when this call did not complete it.
+    @discardableResult
+    mutating func append(_ data: Data) -> Int? {
+        let wasComplete = isComplete
+        var completedAt: Int?
+        for (index, byte) in data.enumerated() {
             if byte == 0x18 || byte == 0x1a { state = .ground; csi = []; continue }
             switch state {
             case .ground:
@@ -1708,6 +1846,7 @@ struct CoreInitialPaintScanner {
                         sawInitialPaintPreamble = true
                     }
                     if sawInitialPaintPreamble && (csi == Array("?9001l".utf8) || csi == Array("?9001h".utf8)) {
+                        if !isComplete && !wasComplete && completedAt == nil { completedAt = index + 1 }
                         isComplete = true
                     }
                     state = .ground; csi = []
@@ -1720,5 +1859,6 @@ struct CoreInitialPaintScanner {
                 else if byte != 0x1b { state = .string }
             }
         }
+        return completedAt
     }
 }

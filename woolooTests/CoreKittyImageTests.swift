@@ -1,0 +1,491 @@
+import os
+import WoolooTerminalEngine
+import XCTest
+@testable import wooloo
+
+/// Kitty images kept across a re-attach (herdr-core backend): the emulator's snapshot and restore,
+/// the store that holds them while a terminal is away, and the presentation that restores them
+/// where Core's first paint ends.
+final class CoreKittyImageTests: XCTestCase {
+    // MARK: Helpers
+
+    /// Row and column diacritics of kitty's table, the first ones.
+    private static let diacritics = ["\u{0305}", "\u{030D}", "\u{030E}", "\u{0310}", "\u{0312}", "\u{033D}"]
+    static let esc = "\u{1b}"
+
+    private func terminal(cols: Int = 40, rows: Int = 10) throws -> VTTerminal {
+        let terminal = try VTTerminal(cols: cols, rows: rows)
+        try terminal.resize(cols: cols, rows: rows, cellWidth: 8, cellHeight: 16)
+        return terminal
+    }
+
+    /// An RGB image of `width` x `height` pixels, each one `value`.
+    private func pixels(_ width: Int, _ height: Int, value: UInt8 = 200) -> Data {
+        Data(repeating: value, count: width * height * 3)
+    }
+
+    private func transmit(_ id: UInt32, width: Int = 2, height: Int = 2, value: UInt8 = 200) -> Data {
+        let body = pixels(width, height, value: value).base64EncodedString()
+        return Data("\(Self.esc)_Ga=t,f=24,s=\(width),v=\(height),i=\(id),q=2;\(body)\(Self.esc)\\".utf8)
+    }
+
+    private func place(_ id: UInt32, placement: UInt32 = 0, columns: Int = 4, rows: Int = 2) -> Data {
+        let p = placement == 0 ? "" : ",p=\(placement)"
+        return Data("\(Self.esc)_Ga=p,U=1,i=\(id)\(p),c=\(columns),r=\(rows),q=2\(Self.esc)\\".utf8)
+    }
+
+    /// The placeholder cells of an image: its id in the foreground (the low 24 bits) and, for ids
+    /// above 2^24, the high byte as a third diacritic.
+    private func placeholders(_ id: UInt32, columns: Int = 4, rows: Int = 2) -> Data {
+        var text = "\(Self.esc)[38;2;\((id >> 16) & 255);\((id >> 8) & 255);\(id & 255)m"
+        for row in 0..<rows {
+            for column in 0..<columns {
+                text += "\u{10EEEE}" + Self.diacritics[row] + Self.diacritics[column]
+                if id >> 24 != 0 { text += Self.diacritics[Int(id >> 24)] }
+            }
+            text += "\r\n"
+        }
+        return Data((text + "\(Self.esc)[39m").utf8)
+    }
+
+    /// What an image shows, without the emulator's own generation number.
+    private func shown(_ images: [TerminalImage]?) -> [String] {
+        (images ?? []).map {
+            "\($0.identity.split(separator: ":")[0]) \($0.width)x\($0.height) \($0.format) \($0.pixels.count) @\($0.column),\($0.row) \($0.cols)x\($0.rows) src \($0.sourceX),\($0.sourceY),\($0.sourceWidth),\($0.sourceHeight)"
+        }.sorted()
+    }
+
+    private func visible(_ terminal: VTTerminal) -> [String] {
+        _ = terminal.frame()
+        return shown(terminal.imagesIfChanged())
+    }
+
+    /// The emulator as a program's output made it: transmissions, placements, placeholder cells.
+    private func live(_ ids: [UInt32], scrolledBy lines: Int = 0) throws -> VTTerminal {
+        let terminal = try terminal()
+        for id in ids {
+            terminal.write(transmit(id, value: UInt8(truncatingIfNeeded: id)))
+            terminal.write(place(id))
+            terminal.write(placeholders(id))
+        }
+        terminal.write(Data(String(repeating: "x\r\n", count: lines).utf8))
+        return terminal
+    }
+
+    /// What Core's first paint of the same screen holds: the placeholder cells, no image.
+    private func paint(_ ids: [UInt32], scrolledBy lines: Int = 0) throws -> VTTerminal {
+        let terminal = try terminal()
+        for id in ids { terminal.write(placeholders(id)) }
+        terminal.write(Data(String(repeating: "x\r\n", count: lines).utf8))
+        return terminal
+    }
+
+    // MARK: Snapshot and restore
+
+    func testRestoreIntoAnEmulatorWithOnlyPlaceholdersShowsTheSameImages() throws {
+        let old = try live([31, 32])
+        let expected = visible(old)
+        XCTAssertEqual(expected.count, 4, "Two images of two placeholder rows each")
+        let snapshot = old.snapshotImages()
+        XCTAssertEqual(snapshot.images.map(\.id), [31, 32])
+        XCTAssertEqual(snapshot.images.first?.placements.first?.columns, 4)
+        XCTAssertEqual(snapshot.images.first?.placements.first?.rows, 2)
+
+        let fresh = try paint([31, 32])
+        XCTAssertEqual(visible(fresh), [], "The paint alone has the placeholder text and no image")
+        var replies = 0
+        fresh.onReply = { _ in replies += 1 }
+        fresh.restoreImages(snapshot)
+        XCTAssertEqual(visible(fresh), expected)
+        XCTAssertEqual(replies, 0, "Nothing reaches Core")
+    }
+
+    func testRestoreShowsImagesThatScrolledIntoTheScrollback() throws {
+        let old = try live([31], scrolledBy: 30)
+        let snapshot = old.snapshotImages()
+        XCTAssertEqual(snapshot.images.map(\.id), [31])
+        let fresh = try paint([31], scrolledBy: 30)
+        fresh.restoreImages(snapshot)
+        old.scroll(by: -1000)
+        fresh.scroll(by: -1000)
+        let restored = visible(fresh)
+        XCTAssertEqual(restored, visible(old))
+        XCTAssertFalse(restored.isEmpty, "The scrolled-off placeholders show their image")
+    }
+
+    func testRestoreAtTheEndOfThePaintKeepsAChunkedTransmissionInTheRest() throws {
+        let snapshot = try live([31]).snapshotImages()
+        let fresh = try terminal()
+        fresh.write(placeholders(31))
+        XCTAssertTrue(fresh.isAtGround)
+        fresh.restoreImages(snapshot)
+        // The live tail: a new image transmitted in two chunks, placed, and shown.
+        let body = pixels(2, 2, value: 90).base64EncodedString()
+        let half = body.index(body.startIndex, offsetBy: 8)
+        fresh.write(Data("\(Self.esc)_Ga=t,f=24,s=2,v=2,i=40,q=2,m=1;\(body[..<half])\(Self.esc)\\".utf8))
+        fresh.write(Data("\(Self.esc)_Gm=0;\(body[half...])\(Self.esc)\\".utf8))
+        fresh.write(place(40))
+        fresh.write(placeholders(40))
+        let images = visible(fresh)
+        XCTAssertEqual(images.filter { $0.hasPrefix("31 ") }.count, 2, "The restored image is still there")
+        XCTAssertEqual(images.filter { $0.hasPrefix("40 ") }.count, 2, "The chunked image completed")
+    }
+
+    func testALiveDirectPlacementInTheRestSurvivesTheRestore() throws {
+        let snapshot = try live([31]).snapshotImages()
+        let fresh = try terminal()
+        fresh.write(placeholders(31))
+        fresh.restoreImages(snapshot)
+        let pixels = Data([255, 0, 0, 255, 0, 0])
+        fresh.write(Data("\(Self.esc)_Ga=T,f=24,s=2,v=1,c=2,r=1,i=70,q=2;\(pixels.base64EncodedString())\(Self.esc)\\".utf8))
+        let images = visible(fresh)
+        XCTAssertTrue(images.contains { $0.hasPrefix("70 ") }, "The direct placement the program made after the paint")
+        XCTAssertTrue(images.contains { $0.hasPrefix("31 ") })
+    }
+
+    func testAnImageTheRestRetransmitsWinsOverTheRestoredOne() throws {
+        let snapshot = try live([31]).snapshotImages()
+        let fresh = try terminal()
+        fresh.write(placeholders(31))
+        fresh.restoreImages(snapshot)
+        // As Claude Code does: the image again, transmitted and placed in one command.
+        let body = pixels(3, 3, value: 7).base64EncodedString()
+        fresh.write(Data("\(Self.esc)_Ga=T,U=1,f=24,s=3,v=3,i=31,c=4,r=2,q=2;\(body)\(Self.esc)\\".utf8))
+        let images = visible(fresh)
+        XCTAssertFalse(images.isEmpty)
+        XCTAssertTrue(images.allSatisfy { $0.contains("3x3") }, "The program's newer image replaced the restored one")
+    }
+
+    func testIdsAboveTwoToTheTwentyFourthRestore() throws {
+        let id: UInt32 = 0x0100_0005
+        let old = try terminal()
+        old.write(transmit(id))
+        old.write(place(id))
+        old.write(placeholders(id))
+        let expected = visible(old)
+        XCTAssertEqual(expected.count, 2)
+        let snapshot = old.snapshotImages()
+        XCTAssertEqual(snapshot.images.map(\.id), [id])
+        let fresh = try terminal()
+        fresh.write(placeholders(id))
+        fresh.restoreImages(snapshot)
+        XCTAssertEqual(visible(fresh), expected)
+    }
+
+    func testPlacementIDsAndZeroSizesRoundTrip() throws {
+        let old = try terminal()
+        old.write(transmit(31))
+        old.write(Data("\(Self.esc)_Ga=p,U=1,i=31,p=3,q=2\(Self.esc)\\".utf8))
+        let record = try XCTUnwrap(old.snapshotImages().images.first)
+        XCTAssertEqual(record.placements.map(\.placementID), [3])
+        XCTAssertEqual([record.placements[0].columns, record.placements[0].rows], [0, 0])
+        let bytes = String(decoding: VTTerminal.restoreSequence(for: TerminalImageSet(images: [record]), alternate: false), as: UTF8.self)
+        XCTAssertTrue(bytes.contains("a=p,U=1,i=31,p=3,q=2"), "c and r are left out when zero: \(bytes.suffix(60))")
+        XCTAssertFalse(bytes.contains(",c=0"))
+        XCTAssertFalse(bytes.contains(",r=0"))
+    }
+
+    func testRestoreSequenceChunksAtFourThousandNinetySixAndSilencesReplies() throws {
+        let record = TerminalImageRecord(id: 9, width: 100, height: 100, format: .rgb, pixels: pixels(100, 100),
+                                         placements: [TerminalImagePlacement(placementID: 1, columns: 4, rows: 2)])
+        let bytes = VTTerminal.restoreSequence(for: TerminalImageSet(images: [record]), alternate: false)
+        let text = String(decoding: bytes, as: UTF8.self)
+        let apcs = text.components(separatedBy: "\(Self.esc)_G").dropFirst().map { $0.components(separatedBy: ";") }
+        XCTAssertEqual(apcs.count, 11, "30,000 bytes are 40,000 characters in ten chunks, then the placement")
+        for chunk in apcs.dropLast() {
+            XCTAssertLessThanOrEqual(chunk[1].replacingOccurrences(of: "\(Self.esc)\\", with: "").count, 4096)
+            XCTAssertTrue(chunk[0].contains("q=2"), "Every chunk asks for no reply")
+        }
+        XCTAssertTrue(text.hasSuffix("a=p,U=1,i=9,p=1,c=4,r=2,q=2\(Self.esc)\\"))
+    }
+
+    func testRepliesAreDroppedOnlyInsideWithoutReplies() throws {
+        let terminal = try terminal()
+        var replies = 0
+        terminal.onReply = { _ in replies += 1 }
+        let body = pixels(2, 2).base64EncodedString()
+        let loud = Data("\(Self.esc)_Ga=t,f=24,s=2,v=2,i=9;\(body)\(Self.esc)\\".utf8)
+        terminal.withoutReplies { terminal.write(loud) }
+        XCTAssertEqual(replies, 0)
+        terminal.write(Data("\(Self.esc)_Ga=t,f=24,s=2,v=2,i=10;\(body)\(Self.esc)\\".utf8))
+        XCTAssertGreaterThan(replies, 0, "The terminal still answers the program")
+    }
+
+    func testAnImageSetStaysInsideTheSharedStorageLimit() throws {
+        XCTAssertEqual(KittyImageBudget.storageLimit, 32 * 1024 * 1024)
+        let big = try terminal()
+        // 3 MB each: more than libghostty's 10 MB default holds, less than the shared 32 MB.
+        for id in UInt32(1)...8 {
+            big.write(transmit(id, width: 1000, height: 1000))
+            big.write(place(id))
+        }
+        XCTAssertEqual(big.snapshotImages().images.map(\.id), Array(1...8), "24 MB fit")
+        for id in UInt32(9)...14 {
+            big.write(transmit(id, width: 1000, height: 1000))
+            big.write(place(id))
+        }
+        let snapshot = big.snapshotImages()
+        XCTAssertLessThanOrEqual(snapshot.byteCount, Int(KittyImageBudget.storageLimit), "The oldest images made room")
+        XCTAssertTrue(snapshot.images.contains { $0.id == 14 })
+        XCTAssertFalse(snapshot.images.contains { $0.id == 1 })
+        let trimmed = snapshot.trimmed(toBytes: 7_000_000)
+        XCTAssertEqual(trimmed.images.count, 2, "Newest first when a smaller budget applies")
+        XCTAssertEqual(trimmed.images.last?.id, 14)
+    }
+
+    // MARK: Alternate screen
+
+    func testAlternateScreenImagesAreSnapshottedWithTheirScreenAndRestoredOnIt() throws {
+        let old = try terminal()
+        old.write(transmit(31)); old.write(place(31)); old.write(placeholders(31))
+        old.write(Data("\(Self.esc)[?1049h".utf8))
+        old.write(transmit(41)); old.write(place(41)); old.write(placeholders(41))
+        XCTAssertTrue(old.isAlternateScreen)
+        let snapshot = old.snapshotImages()
+        XCTAssertTrue(old.isAlternateScreen, "Reading the primary screen leaves the emulator where it was")
+        XCTAssertEqual(snapshot.images.map { [$0.id, $0.alternateScreen ? 1 : 0] }, [[31, 0], [41, 1]])
+
+        // The new emulator is on the alternate screen too, as Core's paint puts it.
+        let fresh = try terminal()
+        fresh.write(placeholders(31))
+        fresh.write(Data("\(Self.esc)[?1049h".utf8))
+        fresh.write(placeholders(41))
+        fresh.restoreImages(snapshot)
+        XCTAssertTrue(fresh.isAlternateScreen)
+        XCTAssertEqual(visible(fresh).map { String($0.prefix(2)) }, ["41", "41"], "The alternate screen shows its own image")
+        fresh.write(Data("\(Self.esc)[?1049l".utf8))
+        XCTAssertEqual(visible(fresh).map { String($0.prefix(2)) }, ["31", "31"], "The primary screen got its image back")
+    }
+
+    func testAlternateScreenImagesAreNotRestoredOnceTheProgramLeftIt() throws {
+        let old = try terminal()
+        old.write(Data("\(Self.esc)[?1049h".utf8))
+        old.write(transmit(41)); old.write(place(41)); old.write(placeholders(41))
+        let snapshot = old.snapshotImages()
+        let fresh = try terminal()
+        fresh.write(placeholders(41))
+        fresh.restoreImages(snapshot)
+        XCTAssertEqual(visible(fresh), [])
+        XCTAssertFalse(fresh.isAlternateScreen)
+    }
+
+    // MARK: Parser boundary
+
+    func testWriteToGroundStopsAfterTheByteThatEndsASequence() throws {
+        let terminal = try terminal()
+        XCTAssertTrue(terminal.isAtGround)
+        XCTAssertEqual(terminal.writeToGround(Data("abc".utf8)).consumed, 0, "Already between sequences")
+        terminal.write(Data("\(Self.esc)[3".utf8))
+        XCTAssertFalse(terminal.isAtGround)
+        XCTAssertEqual(terminal.writeToGround(Data("5".utf8)).reached, false, "A parameter byte ends nothing")
+        let result = terminal.writeToGround(Data("1mXYZ".utf8))
+        XCTAssertEqual(result.consumed, 2, "Up to and including the final byte of the CSI")
+        XCTAssertTrue(result.reached)
+        XCTAssertTrue(terminal.isAtGround)
+    }
+
+    func testAnAPCInProgressIsNotAGroundPoint() throws {
+        let terminal = try terminal()
+        terminal.write(Data("\(Self.esc)_Ga=t,f=24,s=2,v=2,i=5,q=2,m=1;AAAA".utf8))
+        XCTAssertFalse(terminal.isAtGround)
+        let result = terminal.writeToGround(Data("AAAA\(Self.esc)\\rest".utf8))
+        XCTAssertEqual(result.consumed, 6)
+        XCTAssertTrue(result.reached)
+    }
+
+    // MARK: Store
+
+    func testStoreKeepsImagesThirtyMinutesFromTheDetach() {
+        var store = CoreImageStore()
+        let set = TerminalImageSet(images: [image(1, bytes: 12)])
+        store.put(set, core: "c", terminal: "t1", now: 100)
+        XCTAssertEqual(store.take(core: "c", terminal: "t1", now: 100 + 1799), set)
+        XCTAssertNil(store.take(core: "c", terminal: "t1", now: 100 + 1799), "Taken once")
+        store.put(set, core: "c", terminal: "t1", now: 100)
+        XCTAssertNil(store.take(core: "c", terminal: "t1", now: 100 + 1800), "Older than 30 minutes")
+        store.put(set, core: "c", terminal: "t2", now: 100)
+        store.expire(now: 100 + 1800)
+        XCTAssertTrue(store.isEmpty)
+    }
+
+    func testStoreDropsByTerminalTreeAndCore() {
+        var store = CoreImageStore()
+        let set = TerminalImageSet(images: [image(1, bytes: 12)])
+        for terminal in ["t1", "t2", "t3"] { store.put(set, core: "c", terminal: terminal, now: 0) }
+        store.put(set, core: "other", terminal: "t1", now: 0)
+        store.drop(terminal: "t2")
+        XCTAssertEqual(store.terminals, ["t1", "t3"])
+        store.drop(notIn: ["t1"])
+        XCTAssertEqual(store.terminals, ["t1"])
+        store.drop(coreOtherThan: "c")
+        XCTAssertNil(store.take(core: "other", terminal: "t1", now: 1))
+        XCTAssertNotNil(store.take(core: "c", terminal: "t1", now: 1))
+        store.put(set, core: "c", terminal: "t1", now: 0)
+        store.put(TerminalImageSet(), core: "c", terminal: "t1", now: 0)
+        XCTAssertTrue(store.isEmpty, "An empty set keeps nothing")
+    }
+
+    func testStoreEvictsTheOldestDetachFirstOverThePresentationBudget() {
+        var store = CoreImageStore()
+        let size = KittyImageBudget.presentationLimit / 4 + 1
+        for (index, terminal) in ["t1", "t2", "t3", "t4", "t5"].enumerated() {
+            store.put(TerminalImageSet(images: [image(UInt32(index), bytes: size)]), core: "c", terminal: terminal, now: TimeInterval(index))
+        }
+        XCTAssertLessThanOrEqual(store.byteCount, KittyImageBudget.presentationLimit)
+        XCTAssertEqual(store.terminals, ["t3", "t4", "t5"], "The oldest detaches made room")
+        store.evict(otherBytes: KittyImageBudget.presentationLimit - size)
+        XCTAssertEqual(store.terminals, ["t5"], "Watchers' bytes count against the same budget")
+    }
+
+    private func image(_ id: UInt32, bytes: Int) -> TerminalImageRecord {
+        TerminalImageRecord(id: id, width: bytes / 3, height: 1, format: .rgb, pixels: Data(count: bytes / 3 * 3), placements: [])
+    }
+
+    // MARK: Presentation (FakeCore)
+
+    /// A presentation on two terminals whose first paint, from the second attach of `t1` on, holds the
+    /// placeholder cells of image 31 (what Core's text-only paint of the screen looks like).
+    private final class Rig: @unchecked Sendable {
+        let core = FakeCore()
+        let presentation: CoreTerminalPresentation
+        let surfaces = OSAllocatedUnfairLock(initialState: [HerdrSurface]())
+        let clock = OSAllocatedUnfairLock(initialState: TimeInterval(1000))
+        let attaches = OSAllocatedUnfairLock(initialState: [String: Int]())
+        var worker: Task<Void, Error>?
+
+        init(focused: Bool, owner: CoreKittyImageTests) {
+            core.terminals = [CoreTerminal(address: "t1"), CoreTerminal(address: "t2")]
+            let backend = CoreSessionBackend(target: .local(hc: "/fake/hc", session: "kitty"),
+                                             makeTransport: { [core] _ in core.connect() })
+            presentation = CoreTerminalPresentation(backend: backend)
+            let paintWithImage = Data("\(CoreKittyImageTests.esc)[!p".utf8) + owner.placeholders(31)
+                + Data("\(CoreKittyImageTests.esc)[?9001l".utf8)
+            let plain = Data("\(CoreKittyImageTests.esc)[!p\(CoreKittyImageTests.esc)[?9001l".utf8)
+            core.initialPaintForAttach = { [attaches] params in
+                let terminal = params["terminal"] as? String ?? ""
+                let count = attaches.withLock { counts -> Int in counts[terminal, default: 0] += 1; return counts[terminal]! }
+                return terminal == "t1" && count > 1 ? paintWithImage : plain
+            }
+            presentation.imageClock = { [clock] in clock.withLock { $0 } }
+            presentation.updateHost(theme: WoolooTheme.named(WoolooTheme.fallbackID)!, focused: focused)
+            presentation.focus(tabID: "tab-t1")
+        }
+
+        func start() {
+            let presentation = presentation, surfaces = surfaces
+            worker = Task.detached {
+                try presentation.run(cols: 80, rows: 24, cellWidth: 8, cellHeight: 16,
+                                     onReady: {}, onSurface: { surface in surfaces.withLock { $0.append(surface) } },
+                                     onAgents: nil, onClipboard: nil)
+            }
+        }
+
+        func stop() async {
+            presentation.cancel()
+            _ = try? await worker?.value
+        }
+
+        var server: FakeCoreServer? { core.lock.withLock { core.connections.first } }
+        func channels() -> [UInt32] {
+            let server = server
+            return core.lock.withLock { server?.attachChannels ?? [] }
+        }
+
+        func wait(_ what: String, timeout: TimeInterval = 5, until condition: @Sendable () -> Bool) async throws {
+            let deadline = Date().addingTimeInterval(timeout)
+            while !condition() {
+                guard Date() < deadline else { throw XCTSkip("timed out waiting for \(what)") }
+                try await Task.sleep(for: .milliseconds(5))
+            }
+        }
+
+        func surfaces(of terminal: String, after mark: Int = 0) -> [HerdrSurface] {
+            surfaces.withLock { Array($0.dropFirst(mark)) }.filter { $0.paneIDs == [terminal] }
+        }
+    }
+
+    /// The program draws image 31 in `t1`, the window goes to `t2` and comes back.
+    @MainActor
+    private func leaveAndReturn(_ rig: Rig, while away: () async throws -> Void = {}) async throws -> [HerdrSurface] {
+        rig.start()
+        try await rig.wait("first attach") { rig.channels().count == 1 }
+        let live = transmit(31) + place(31) + placeholders(31)
+        rig.server?.send(live, on: rig.channels()[0])
+        try await rig.wait("the image on screen") { rig.surfaces(of: "t1").contains { $0.graphics.count == 2 } }
+        rig.presentation.focus(tabID: "tab-t2")
+        try await rig.wait("t2") { rig.channels().count == 2 && !rig.surfaces(of: "t2").isEmpty }
+        try await away()
+        let mark = rig.surfaces.withLock { $0.count }
+        rig.presentation.focus(tabID: "tab-t1")
+        try await rig.wait("t1 again") { rig.channels().count == 3 && !rig.surfaces(of: "t1", after: mark).isEmpty }
+        try await Task.sleep(for: .milliseconds(100))
+        return rig.surfaces(of: "t1", after: mark)
+    }
+
+    @MainActor
+    func testTheImageIsOnTheFirstSurfaceAfterLeavingAndReturning() async throws {
+        let rig = Rig(focused: true, owner: self)
+        defer { Task { await rig.stop() } }
+        let again = try await leaveAndReturn(rig)
+        XCTAssertEqual(again.first?.graphics.count, 2, "Restored before the frame of the same drain pass")
+        XCTAssertTrue(again.allSatisfy { $0.graphics.count == 2 }, "Never a surface of placeholders without their image")
+        let frames: [CoreFrame] = rig.server?.recordedFrames() ?? []
+        let replies = frames.filter { $0.kind == .automaticInput || ($0.kind == .data && $0.channel != 0) }
+        XCTAssertTrue(replies.isEmpty, "Restoring answers nothing to Core")
+        let counts = rig.presentation.ptyByteCounts
+        XCTAssertEqual(counts.drained, counts.received, "Restore bytes are not Core's output")
+        await rig.stop()
+    }
+
+    @MainActor
+    func testTheImageDoesNotComeBackAfterThirtyMinutes() async throws {
+        let rig = Rig(focused: true, owner: self)
+        defer { Task { await rig.stop() } }
+        let again = try await leaveAndReturn(rig) { rig.clock.withLock { $0 += CoreImageStore.retention + 1 } }
+        XCTAssertFalse(again.isEmpty)
+        XCTAssertTrue(again.allSatisfy { $0.graphics.isEmpty }, "Older than 30 minutes: the placeholders stay black")
+        await rig.stop()
+    }
+
+    @MainActor
+    func testTheImageComesBackWithinThirtyMinutes() async throws {
+        let rig = Rig(focused: true, owner: self)
+        defer { Task { await rig.stop() } }
+        let again = try await leaveAndReturn(rig) { rig.clock.withLock { $0 += CoreImageStore.retention - 60 } }
+        XCTAssertEqual(again.first?.graphics.count, 2)
+        await rig.stop()
+    }
+
+    @MainActor
+    func testARestartedTerminalDropsItsImages() async throws {
+        let rig = Rig(focused: true, owner: self)
+        defer { Task { await rig.stop() } }
+        let again = try await leaveAndReturn(rig) {
+            rig.server?.emit(type: "restarted", terminal: "t1")
+            try await Task.sleep(for: .milliseconds(100))
+        }
+        XCTAssertFalse(again.isEmpty)
+        XCTAssertTrue(again.allSatisfy { $0.graphics.isEmpty }, "The program there is not the one that drew them")
+        await rig.stop()
+    }
+
+    @MainActor
+    func testAnInPlaceReattachKeepsTheImages() async throws {
+        // An observer (a window behind others) becomes the active viewer: the same terminal attaches
+        // again in place, and its images go straight to the new attachment.
+        let rig = Rig(focused: false, owner: self)
+        defer { Task { await rig.stop() } }
+        rig.start()
+        try await rig.wait("observer attach") { rig.channels().count == 1 }
+        rig.server?.send(transmit(31) + place(31) + placeholders(31), on: rig.channels()[0])
+        try await rig.wait("the image on screen") { rig.surfaces(of: "t1").contains { $0.graphics.count == 2 } }
+        let mark = rig.surfaces.withLock { $0.count }
+        rig.presentation.updateHost(theme: WoolooTheme.named(WoolooTheme.fallbackID)!, focused: true)
+        try await rig.wait("the active attach") { rig.channels().count == 2 }
+        try await Task.sleep(for: .milliseconds(200))
+        let after = rig.surfaces(of: "t1", after: mark)
+        XCTAssertFalse(after.isEmpty)
+        XCTAssertTrue(after.allSatisfy { $0.graphics.count == 2 }, "No surface without the image across the handoff")
+        await rig.stop()
+    }
+}
