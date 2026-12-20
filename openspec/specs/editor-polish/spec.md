@@ -12,7 +12,7 @@ Inline Git Blame SHALL say "Not committed" for a line that is not committed, and
 - **THEN** the annotation reads "Not committed", with the same text as its tooltip and its accessibility label, in the scale's small size.
 
 ### Requirement: The editor's toggles and text commands are in the menus and the palette
-Show or hide the Outline, Inline Git Blame, Toggle Line Comment (⌘/), Indent (⌘]) and Outdent (⌘[) SHALL be commands of the palette and of the menu bar (the first two in View, the other three in Edit), with the shortcuts they already have, available only while a source editor is shown. Toggle Line Comment SHALL toggle every selection, not only the first, deciding once for all of them: when every selected line is commented the comments are removed, otherwise every one is commented; a line two selections share changes once.
+Show or hide the Outline, Inline Git Blame, Toggle Line Comment (⌘/), Indent (⌘]) and Outdent (⌘[) SHALL be commands of the palette and of the menu bar (the first two in View, the other three in Edit), with the shortcuts they already have. The two toggles are available while a source editor is shown; Toggle Line Comment, Indent and Outdent only while the editor's text view has the keyboard (the editor decides, as for Go Back), and Toggle Line Comment only in a language that has comments: otherwise it is disabled, and the "…" menu lists it disabled with the reason "No comments in <language>". Toggle Line Comment SHALL toggle every selection, not only the first, deciding once for all of them: when every selected line is commented the comments are removed, otherwise every one is commented; a line two selections share changes once.
 #### Scenario: The palette and the menus
 - **WHEN** the palette is opened with a source file shown, and the View and Edit menus are listed
 - **THEN** Toggle Outline, Toggle Inline Git Blame, Toggle Line Comment, Indent and Outdent are in them, each once, with ⌘/, ⌘], ⌘[ on the last three, and none has another command's keys.
@@ -25,6 +25,18 @@ Show or hide the Outline, Inline Git Blame, Toggle Line Comment (⌘/), Indent (
 #### Scenario: Not a source editor
 - **WHEN** a diff, a preview or a terminal is shown
 - **THEN** the five commands are not available.
+#### Scenario: The keyboard is elsewhere
+- **WHEN** the editor is shown but a terminal pane, the explorer or a field has the keyboard
+- **THEN** Toggle Line Comment, Indent and Outdent are disabled in the menu and the palette lists them as unavailable, so their keys go to what has the focus.
+#### Scenario: A language without comments
+- **WHEN** the file's syntax has no comment syntax (JSON)
+- **THEN** Toggle Line Comment is disabled, and the "…" menu shows it disabled with the help "No comments in JSON".
+#### Scenario: A blank line with range comments
+- **WHEN** Toggle Line Comment runs with range marks (`<!-- -->`) on a blank line, and on a selection of lines where only some are blank
+- **THEN** the blank line alone becomes one insertion, `<!--  -->`, with the cursor between the marks; and in the mixed selection the blank line is skipped and the others are wrapped, as with line marks.
+#### Scenario: Whitespace is one set
+- **WHEN** a line begins or ends with a no-break space
+- **THEN** it counts as whitespace on both sides: the mark goes after the leading one and the closing mark before the trailing one.
 
 ### Requirement: Brackets are outlined, with a limit
 The editor SHALL outline the bracket at the cursor and its pair (`bracketPairHighlight: .bordered`) in the theme's accent colour at 55 % opacity, and SHALL NOT with more than 8 selections.
@@ -36,7 +48,7 @@ The editor SHALL outline the bracket at the cursor and its pair (`bracketPairHig
 - **THEN** the outline is that theme's accent at 55 % opacity, so it follows the theme.
 
 ### Requirement: Indentation is detected for each file and used only for new text
-The editor SHALL detect the indentation of a file when it is loaded or reloaded from disk (tabs, or the width of spaces) from its first 200 lines, and use it for the indentation it inserts (Tab, Return's auto-indent, Indent and Outdent) in that file. When the file has no indented line the setting of the status bar applies. It SHALL NOT convert the file's existing text, change the setting, or detect again while the person types. Choosing an indentation in the menu SHALL override the detection for that document (and sets the global setting, as it does today), and a document whose indentation was chosen is not detected again when it reloads.
+The editor SHALL detect the indentation of a file when it is loaded or reloaded from disk (tabs, or the width of spaces) from its first 200 lines or 64 Ki UTF-16 units, whichever comes first (a file of one huge line is not scanned), and use it for the indentation it inserts (Tab, Return's auto-indent, Indent and Outdent) in that file. When the file has no indented line the setting of the status bar applies. It SHALL NOT convert the file's existing text, change the setting, or detect again while the person types. Choosing an indentation in the menu SHALL be a choice for that document only: it wins over the detection and the setting, changes no setting, and a document with a choice is not detected again when it reloads. "Use as Default for Other Files" in the same menu sets the setting, which the documents with neither a detection nor a choice follow, and is how the setting is changed.
 #### Scenario: A file indented with two spaces
 - **WHEN** a file whose indented lines use two spaces is opened while the setting is four spaces
 - **THEN** Tab inserts two, the status bar says "Spaces: 2", and the file is not modified.
@@ -45,7 +57,7 @@ The editor SHALL detect the indentation of a file when it is loaded or reloaded 
 - **THEN** it indents with tabs, and the status bar says "Tabs".
 #### Scenario: Choosing overrides the detection
 - **WHEN** a file detected as two spaces is open and the person picks "Tabs" in the indentation menu
-- **THEN** that document indents with tabs from then on, the setting is Tabs for the other documents, and reloading the file from disk does not detect again.
+- **THEN** that document indents with tabs from then on and reloading the file from disk does not detect again, while other documents and the setting are unchanged; "Use as Default for Other Files" would make Tabs the setting.
 #### Scenario: How the width is read
 - **WHEN** lines are measured
 - **THEN** each indented line's step is its distance from the previous non-blank line (a line with no indentation counts as 0), lines that begin with `*` after their indentation are ignored, only steps of 2 to 8 count, the most frequent step wins (the smaller on a tie), and tabs or spaces is the majority of the indented lines.
@@ -63,7 +75,7 @@ Return, and the commands of the editor that insert a line break, SHALL insert th
 - **THEN** only the comment marks change.
 
 ### Requirement: Find in a diff says where to search
-Find (⌘F, ⌘⌥F, ⌘G, ⇧⌘G) SHALL stay available in a Git or commit diff tab, and its action there SHALL be one path for the menu, the palette and the key: it shows a transient notice in that tab, "Find works in Review", with an "Open in Review" button (absent in a commit tab, which has no Review entry; its notice reads "A commit's diff cannot be searched here"), announced to VoiceOver, that disappears after five seconds, on Esc, or when the tab loses the keyboard. A diff tab SHALL show nothing of the kind otherwise.
+Find (⌘F, ⌘⌥F, ⌘G, ⇧⌘G) SHALL stay available in a Git or commit diff tab, and its action there SHALL be one path for the menu, the palette and the key: it shows a transient notice in that tab, "Find works in Review", with an "Open in Review" button (absent in a commit tab, which has no Review entry; its notice reads "A commit's diff cannot be searched here"), announced to VoiceOver, that disappears after five seconds, on Esc (caught with a key monitor while the notice is shown, since the diff table has the keyboard), or when the tab loses the keyboard. A diff tab SHALL show nothing of the kind otherwise.
 #### Scenario: ⌘F in a diff
 - **WHEN** a diff tab has the keyboard and the person presses ⌘F, or chooses Find in the menu or the palette
 - **THEN** the notice "Find works in Review · Open in Review" appears at the top of the tab and is announced, and it goes away after five seconds or on Esc; "Open in Review" opens the worktree's Review tab on that file.
@@ -99,7 +111,7 @@ A binary file on an SSH machine SHALL offer Copy Path, and a notebook edit that 
 - **THEN** the alert reads "The notebook was not changed. <reason>" and not the raw error.
 
 ### Requirement: The corner square is gone and Compare is prominent
-The editor SHALL show no gray square at the corner of its scroll view, and Compare in the changed-on-disk banner SHALL be the prominent button. Both are checked on a Mac.
+The editor SHALL not draw the system gray at the corner of its scroll view: the scroll view draws the theme's background, and with wrapping on it has no horizontal scroller and so no corner. It SHALL NOT override the system's "Always show scroll bars". Compare in the changed-on-disk banner SHALL be the prominent button. Both are checked on a Mac; if a corner remains with wrapping off and legacy scrollers, it is how the system looks.
 #### Scenario: The corner
-- **WHEN** a source file is shown
-- **THEN** the lower right of the text area has no square.
+- **WHEN** a source file is shown with wrapping on
+- **THEN** the lower right of the text area has no square, and with wrapping off and legacy scrollers it is the theme's colour, not gray.

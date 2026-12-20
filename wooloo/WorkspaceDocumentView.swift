@@ -188,7 +188,8 @@ struct WorkspaceDocument: Identifiable {
     /// How the file was indented when it was loaded, and whether the person chose an indentation for it since (#454). Neither
     /// is saved: a session restores the text, and the next load detects again.
     var detectedIndent: EditorIndentStyle?
-    var indentChosen = false
+    /// What the person chose for this document in the indentation menu: it wins over the detection and the setting.
+    var chosenIndent: EditorIndentStyle?
     var indentDetected = false
     /// When Find was refused in a diff tab and told the person where to search (#454); the notice goes away after five seconds.
     var findNoticeAt: Date?
@@ -338,36 +339,44 @@ struct WorkspaceDocumentView: View {
     @FocusState private var goToLineHasFocus: Bool
     @State private var confirmsDiscard = false
     private var indentWidth: Int { min(max(storedIndentWidth, 1), 8) }
-    /// What was detected in this file, unless the person chose an indentation for it (#454).
-    private var detectedStyle: EditorIndentStyle? { document.indentChosen ? nil : document.detectedIndent }
-    private var effectiveUsesTabs: Bool { detectedStyle?.usesTabs ?? indentUsesTabs }
-    private var effectiveIndentWidth: Int { detectedStyle?.width.map { min(max($0, 1), 8) } ?? indentWidth }
+    /// This document's indentation: what the person chose for it, else what was detected in the file, else the setting (#454).
+    private var documentStyle: EditorIndentStyle? { document.chosenIndent ?? document.detectedIndent }
+    private var effectiveUsesTabs: Bool { documentStyle?.usesTabs ?? indentUsesTabs }
+    private var effectiveIndentWidth: Int { documentStyle?.width.map { min(max($0, 1), 8) } ?? indentWidth }
 
-    /// A choice in the indentation menu: the setting, as before, and this document stops following what was detected.
+    /// A choice in the indentation menu belongs to this document and changes no setting.
     private func chooseIndent(usesTabs: Bool, width: Int) {
-        indentUsesTabs = usesTabs
-        storedIndentWidth = width
-        document.indentChosen = true
+        document.chosenIndent = EditorIndentStyle(usesTabs: usesTabs, width: width)
+    }
+
+    /// "Use as Default for Other Files": the setting that the documents with neither a detection nor a choice follow.
+    private func makeIndentDefault() {
+        indentUsesTabs = effectiveUsesTabs
+        storedIndentWidth = effectiveIndentWidth
     }
 
     /// Reads the file's indentation when it is first shown loaded, and again when it is reloaded from disk, never while the
     /// person types or after they chose one.
     private func detectIndentation(reloaded: Bool = false) {
-        guard document.kind == .file, !document.isLoading, document.version != nil, !document.indentChosen,
+        guard document.kind == .file, !document.isLoading, document.version != nil, document.chosenIndent == nil,
               reloaded || !document.indentDetected else { return }
         document.detectedIndent = EditorIndentDetection.detect(document.text)
         document.indentDetected = true
     }
 
-    private func updateCommentMarks() {
+    /// The comment syntax of the language shown; nil when it has none.
+    private var commentMarks: EditorLineComment.Marks? {
         let language = syntax.language
-        if !language.lineCommentString.isEmpty {
-            multiCursorCoordinator.lineCommentMarks = .line(language.lineCommentString)
-        } else if !language.rangeCommentStrings.0.isEmpty, !language.rangeCommentStrings.1.isEmpty {
-            multiCursorCoordinator.lineCommentMarks = .range(language.rangeCommentStrings.0, language.rangeCommentStrings.1)
-        } else {
-            multiCursorCoordinator.lineCommentMarks = nil
+        if !language.lineCommentString.isEmpty { return .line(language.lineCommentString) }
+        if !language.rangeCommentStrings.0.isEmpty, !language.rangeCommentStrings.1.isEmpty {
+            return .range(language.rangeCommentStrings.0, language.rangeCommentStrings.1)
         }
+        return nil
+    }
+
+    private func updateCommentMarks() {
+        multiCursorCoordinator.lineCommentMarks = commentMarks
+        commandTarget?.invalidate()
     }
     /// Editable and with text to work on.
     private var showsTextControls: Bool { document.isEditable && !document.failedToOpen }
@@ -1203,7 +1212,9 @@ struct WorkspaceDocumentView: View {
             viewed: viewed, viewChanges: actions.onViewChanges, dismissChange: actions.onDismissChange,
             compareWithDisk: actions.onCompareDisk, reloadFromDisk: actions.onReload,
             review: reviewEntries, reviewFile: { reviewFile() }, reviewChange: { reviewChange() },
-            markdownPreviewChanges: previewChangeCount, showMarkdownSplit: { document.markdownMode = .split })
+            markdownPreviewChanges: previewChangeCount, showMarkdownSplit: { document.markdownMode = .split },
+            noCommentsIn: showsSource && commentMarks == nil ? syntax.name : nil,
+            makeIndentDefault: { makeIndentDefault() })
     }
 
     private var statusBar: some View {
@@ -1318,6 +1329,9 @@ struct WorkspaceDocumentView: View {
         // apply does not take the key (#453).
         case .goBack: return keyboard.hasKeyboard && actions.canGoBack()
         case .goForward: return keyboard.hasKeyboard && actions.canGoForward()
+        // The text commands apply while the text view has the keyboard; Comment also needs a language with comments.
+        case .toggleLineComment: return keyboard.hasKeyboard && showsSource && commentMarks != nil
+        case .indentLines, .outdentLines: return keyboard.hasKeyboard && showsSource
         default: return true
         }
     }
@@ -1690,9 +1704,15 @@ struct WorkspaceDocumentView: View {
         }
         .padding(.horizontal, 12).padding(.vertical, 6)
         .background(theme.barBackground)
-        .onExitCommand { document.findNoticeAt = nil }
         .task(id: document.findNoticeAt) {
             guard let shown = document.findNoticeAt else { return }
+            // Esc clears the notice wherever the keyboard is in the tab (the diff table has it, and no SwiftUI view of the
+            // notice does), so it is caught for as long as the notice is shown; the key goes on to whoever wanted it.
+            let monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
+                if event.keyCode == 53 { Task { @MainActor in if document.findNoticeAt == shown { document.findNoticeAt = nil } } }
+                return event
+            }
+            defer { if let monitor { NSEvent.removeMonitor(monitor) } }
             try? await Task.sleep(nanoseconds: UInt64(EditorFindNotice.duration * 1_000_000_000))
             if document.findNoticeAt == shown { document.findNoticeAt = nil }
         }
@@ -1740,6 +1760,7 @@ struct WorkspaceDocumentView: View {
         lineChangeCoordinator.setColors(added: NSColor(theme.vcs(.added)), modified: NSColor(theme.vcs(.modified)),
                                         deleted: NSColor(theme.vcs(.deleted)))
         blameCoordinator.setColor(NSColor(theme.muted))
+        sessionCoordinator.setBackground(NSColor(theme.contentBackground))
     }
 
     private var gitLoadID: String {

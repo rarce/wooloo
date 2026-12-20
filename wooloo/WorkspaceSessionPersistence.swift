@@ -625,7 +625,6 @@ struct EditorScrollAnchor: Codable, Equatable {
 final class EditorSessionCoordinator: @preconcurrency TextViewCoordinator {
     private weak var controller: TextViewController?
     private var observer: NSObjectProtocol?
-    private var scrollerObserver: NSObjectProtocol?
     private var restoration: (position: CGPoint, anchor: EditorScrollAnchor?)?
     private var reportsAfterEdit = false
     /// Reports where the editor is scrolled.
@@ -647,7 +646,7 @@ final class EditorSessionCoordinator: @preconcurrency TextViewCoordinator {
 
     private func attach() {
         guard let textView = controller?.textView, let scrollView = textView.enclosingScrollView else { return }
-        useOverlayScrollers(scrollView)
+        applyBackground()
         let clip = scrollView.contentView
         if let (position, anchor) = restoration {
             restoration = nil
@@ -703,24 +702,23 @@ final class EditorSessionCoordinator: @preconcurrency TextViewCoordinator {
     private func removeObserver() {
         if let observer { NotificationCenter.default.removeObserver(observer) }
         observer = nil
-        if let scrollerObserver { NotificationCenter.default.removeObserver(scrollerObserver) }
-        scrollerObserver = nil
     }
 
-    /// The editor's scroll view has both scrollers, and with "always show scroll bars" the square where they meet is drawn
-    /// as a gray block at the lower right (#454). Overlay scrollers have no corner; the system sets the style back when the
-    /// preference changes, so it is set again then. Verified on a Mac (#455).
-    private func useOverlayScrollers(_ scrollView: NSScrollView) {
-        scrollView.scrollerStyle = .overlay
-        guard scrollerObserver == nil else { return }
-        scrollerObserver = NotificationCenter.default.addObserver(
-            forName: NSScroller.preferredScrollerStyleDidChangeNotification, object: nil, queue: .main
-        ) { [weak self, weak scrollView] _ in
-            MainActor.assumeIsolated {
-                guard self != nil, let scrollView else { return }
-                scrollView.scrollerStyle = .overlay
-            }
-        }
+    /// The theme's background for the scroll view's own drawing (#454): the square where two legacy scrollers meet is drawn
+    /// by the scroll view, and with the system's gray it is a gray block at the lower right. With wrap on there is no
+    /// horizontal scroller and so no corner; the scroller style is never overridden ("Always show scroll bars" is the
+    /// person's). Whether this is enough is checked on a Mac (#455); if the corner still shows, it is how the system looks.
+    func setBackground(_ color: NSColor) {
+        backgroundColor = color
+        applyBackground()
+    }
+
+    private var backgroundColor: NSColor?
+
+    private func applyBackground() {
+        guard let backgroundColor, let scrollView = controller?.textView.enclosingScrollView else { return }
+        scrollView.drawsBackground = true
+        scrollView.backgroundColor = backgroundColor
     }
 
     func destroy() {

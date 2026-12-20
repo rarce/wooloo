@@ -11,6 +11,8 @@ struct EditorIndentStyle: Equatable, Sendable {
 /// Foundation only.
 enum EditorIndentDetection {
     static let lineLimit = 200
+    /// The most UTF-16 units read: a file of one huge line is not scanned.
+    static let unitLimit = 65_536
     /// Fewer indented lines than this say nothing.
     static let minimumIndentedLines = 2
 
@@ -19,23 +21,28 @@ enum EditorIndentDetection {
         var spaceLines = 0
         var steps: [Int: Int] = [:]
         var previous = 0
-        var seen = 0
-        let units = Array(text.utf16)
-        var index = 0
-        while index < units.count, seen < lineLimit {
-            // One line: its leading whitespace, then the first character of its content.
-            var cursor = index
+        var lines = 0
+        var consumed = 0
+        // Walks the string's own UTF-16 view by index, without copying it, and stops at the caps.
+        let units = text.utf16
+        var index = units.startIndex
+        let end = units.endIndex
+        func unit() -> UInt16? { index < end && consumed < unitLimit ? units[index] : nil }
+        func advance() { index = units.index(after: index); consumed += 1 }
+
+        while index < end, lines < lineLimit, consumed < unitLimit {
             var spaces = 0
             var startsWithTab = false
-            while cursor < units.count, units[cursor] == 0x20 || units[cursor] == 0x09 {
-                if units[cursor] == 0x09 { if cursor == index { startsWithTab = true } } else if !startsWithTab { spaces += 1 }
-                cursor += 1
+            var atStart = true
+            while let current = unit(), current == 0x20 || current == 0x09 {
+                if current == 0x09 { if atStart { startsWithTab = true } } else if !startsWithTab { spaces += 1 }
+                atStart = false
+                advance()
             }
-            let first: UInt16? = cursor < units.count ? units[cursor] : nil
+            let first = unit()
             let blank = first == nil || first == 0x0A || first == 0x0D
             // A line that starts with `*` after its indentation is a comment's continuation, aligned, not indented.
-            let continuation = first == 0x2A
-            if !blank, !continuation {
+            if !blank, first != 0x2A {
                 if startsWithTab {
                     tabLines += 1
                     previous = 0
@@ -49,10 +56,12 @@ enum EditorIndentDetection {
                 }
             }
             // To the end of the line: LF, CRLF or a lone CR.
-            while cursor < units.count, units[cursor] != 0x0A, units[cursor] != 0x0D { cursor += 1 }
-            if cursor < units.count, units[cursor] == 0x0D, cursor + 1 < units.count, units[cursor + 1] == 0x0A { cursor += 1 }
-            index = cursor + 1
-            seen += 1
+            while let current = unit(), current != 0x0A, current != 0x0D { advance() }
+            if let current = unit() {
+                advance()
+                if current == 0x0D, let next = unit(), next == 0x0A { advance() }
+            }
+            lines += 1
         }
         guard tabLines + spaceLines >= minimumIndentedLines else { return nil }
         if tabLines > spaceLines { return EditorIndentStyle(usesTabs: true, width: nil) }

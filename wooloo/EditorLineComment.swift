@@ -37,24 +37,30 @@ enum EditorLineComment {
         var edits: [Replacement] = []
         for line in counted {
             let content = text.substring(with: line)
-            let leading = content.prefix { $0 == " " || $0 == "\t" }.utf16.count
+            // Leading and trailing whitespace are the same set everywhere (a no-break space is whitespace on both sides).
+            let leading = leadingWhitespace(of: content)
             let at = line.location + leading
+            if isBlank(content) {
+                // Only when every selected line is blank: one insertion, the marks around a space, so the cursor goes between.
+                edits.append(Replacement(range: NSRange(location: at, length: 0),
+                                         string: end.map { start + "  " + $0 } ?? start + " "))
+                continue
+            }
+            let contentEnd = line.location + trimmedLength(of: content)
             if allCommented {
                 var length = start.utf16.count
                 if text.substring(with: NSRange(location: at + length, length: min(1, NSMaxRange(line) - at - length))) == " " { length += 1 }
                 edits.append(Replacement(range: NSRange(location: at, length: length), string: ""))
                 if let end {
-                    let trimmedEnd = content.replacingOccurrences(of: "[ \\t]+$", with: "", options: .regularExpression).utf16.count
                     var endLength = end.utf16.count
-                    var endAt = line.location + trimmedEnd - endLength
+                    var endAt = contentEnd - endLength
                     if endAt > at + length, text.substring(with: NSRange(location: endAt - 1, length: 1)) == " " { endAt -= 1; endLength += 1 }
                     edits.append(Replacement(range: NSRange(location: endAt, length: endLength), string: ""))
                 }
             } else {
                 edits.append(Replacement(range: NSRange(location: at, length: 0), string: start + " "))
                 if let end {
-                    let trimmedEnd = content.replacingOccurrences(of: "[ \\t]+$", with: "", options: .regularExpression).utf16.count
-                    edits.append(Replacement(range: NSRange(location: line.location + trimmedEnd, length: 0), string: " " + end))
+                    edits.append(Replacement(range: NSRange(location: contentEnd, length: 0), string: " " + end))
                 }
             }
         }
@@ -95,7 +101,18 @@ enum EditorLineComment {
         return NSRange(location: full.location, length: end - full.location)
     }
 
-    private static func isBlank(_ line: NSRange, in text: NSString) -> Bool {
-        text.substring(with: line).trimmingCharacters(in: .whitespaces).isEmpty
+    private static func isBlank(_ line: NSRange, in text: NSString) -> Bool { isBlank(text.substring(with: line)) }
+    private static func isBlank(_ content: String) -> Bool { content.unicodeScalars.allSatisfy(CharacterSet.whitespaces.contains) }
+
+    /// UTF-16 length of the leading whitespace, in the set `CharacterSet.whitespaces`.
+    private static func leadingWhitespace(of content: String) -> Int {
+        content.unicodeScalars.prefix(while: CharacterSet.whitespaces.contains).reduce(0) { $0 + String($1).utf16.count }
+    }
+
+    /// UTF-16 length of the content without its trailing whitespace, in the same set.
+    private static func trimmedLength(of content: String) -> Int {
+        var scalars = Substring(content).unicodeScalars
+        while let last = scalars.last, CharacterSet.whitespaces.contains(last) { scalars.removeLast() }
+        return String(scalars).utf16.count
     }
 }

@@ -55,6 +55,15 @@ final class EditorIndentDetectionTests: XCTestCase {
         XCTAssertNil(EditorIndentDetection.detect(text))
     }
 
+    func testALineOfTwoMegabytesIsNotScannedPastTheCap() {
+        XCTAssertNil(EditorIndentDetection.detect(String(repeating: "x", count: 2_000_000)))
+        // What comes after the cap is not read, so these indented lines say nothing.
+        let late = String(repeating: "x", count: EditorIndentDetection.unitLimit + 10) + "\n  a\n    b\n  c\n"
+        XCTAssertNil(EditorIndentDetection.detect(late))
+        let early = "  a\n    b\n  c\n" + String(repeating: "x", count: 2_000_000)
+        XCTAssertEqual(EditorIndentDetection.detect(early), EditorIndentStyle(usesTabs: false, width: 2))
+    }
+
     func testBlankLinesAndTrailingSpacesAreNotIndentation() {
         XCTAssertNil(EditorIndentDetection.detect("a\n   \n\t\nb\n"))
     }
@@ -111,6 +120,25 @@ final class EditorLineCommentTests: XCTestCase {
 
     func testAnEmptyLineWithTheCursorIsCommented() {
         XCTAssertEqual(toggle("a\n\nb\n", [NSRange(location: 2, length: 0)]), "a\n// \nb\n")
+    }
+
+    func testABlankLineWithRangeMarksIsOneInsertion() {
+        XCTAssertEqual(toggle("\n", [NSRange(location: 0, length: 0)], .range("<!--", "-->")), "<!--  -->\n")
+        XCTAssertEqual(toggle("  \n", [NSRange(location: 1, length: 0)], .range("/*", "*/")), "  /*  */\n")
+        let edits = EditorLineComment.toggle([NSRange(location: 0, length: 0)], in: "\n" as NSString, marks: .range("<!--", "-->"))
+        XCTAssertEqual(edits.count, 1, "a single replacement, not two that end up reversed")
+    }
+
+    func testABlankLineIsSkippedWhenOthersHaveText() {
+        let text = "a\n\nb\n"
+        XCTAssertEqual(toggle(text, [NSRange(location: 0, length: 6)], .range("<!--", "-->")), "<!-- a -->\n\n<!-- b -->\n")
+        XCTAssertEqual(toggle(text, [NSRange(location: 0, length: 6)]), "// a\n\n// b\n")
+    }
+
+    func testANoBreakSpaceIsWhitespaceOnBothSides() {
+        // Leading: the mark goes after it. Trailing: the closing mark goes before it.
+        XCTAssertEqual(toggle("\u{A0}a\n", [NSRange(location: 0, length: 0)]), "\u{A0}// a\n")
+        XCTAssertEqual(toggle("a\u{A0}\n", [NSRange(location: 0, length: 0)], .range("/*", "*/")), "/* a */\u{A0}\n")
     }
 
     func testNoMarkNoEdits() {

@@ -15,6 +15,7 @@ struct EditorDocumentMenu: View {
             reviewItems
             commitItem
             blameItem
+            commentItem
         } label: {
             Image(systemName: "ellipsis")
         }
@@ -58,6 +59,16 @@ extension EditorDocumentMenu {
     @ViewBuilder
     var commitItem: some View {
         if let commit = document.commit { Text("Commit \(commit)") }
+    }
+
+    /// Toggle Line Comment, only where the syntax has no comments: disabled, with the reason (the command is in Edit).
+    @ViewBuilder
+    var commentItem: some View {
+        if let language = context.noCommentsIn {
+            Button("Toggle Line Comment") {}
+                .disabled(true)
+                .help("No comments in \(language)")
+        }
     }
 
     @ViewBuilder

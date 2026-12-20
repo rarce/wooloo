@@ -23,3 +23,7 @@
 ## 6. Archive
 
 - [x] 6.1 Archive this change; merge `editor-polish` into `openspec/specs` and the modification into `editor-chrome`.
+
+## 7. Review round
+
+- [x] 7.1 Range comments on a blank line, one whitespace set, the text commands decided by the editor, the indentation cap, the corner without overriding scrollers, Esc in the Find notice, a per-document indentation choice. _Tests: the pure rules; Mac: the three commands are `editorDecides`._

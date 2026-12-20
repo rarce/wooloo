@@ -139,7 +139,8 @@ enum EditorCommand: String, CaseIterable {
     /// edits): the palette lists them as available only when the editor says so (`WoolooCommandAvailability.editorActions`).
     var editorDecides: Bool {
         switch self {
-        case .showChange, .reviewFile, .reviewChange, .goBack, .goForward: return true
+        case .showChange, .reviewFile, .reviewChange, .goBack, .goForward, .toggleLineComment, .indentLines, .outdentLines:
+            return true
         default: return false
         }
     }

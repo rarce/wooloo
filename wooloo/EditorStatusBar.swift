@@ -172,7 +172,7 @@ extension EditorStatusBar {
             }
         }
         .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize()
-        .help("Indentation for all editors; existing text is preserved")
+        .help("Indentation for this file; existing text is preserved")
     }
 
     private var indentationControls: some View {
@@ -181,6 +181,8 @@ extension EditorStatusBar {
             Picker("Indent Width", selection: context.storedIndentWidth) {
                 ForEach(1...8, id: \.self) { Text(String($0)).tag($0) }
             }
+            Divider()
+            Button("Use as Default for Other Files", action: context.makeIndentDefault)
         }
     }
 }
