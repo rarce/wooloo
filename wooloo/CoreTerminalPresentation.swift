@@ -1134,10 +1134,18 @@ final class CoreTerminalPresentation: TerminalPresentation, @unchecked Sendable 
             // Give input and rendering threads a turn between bounded searches: at least three times
             // the step, so the lock is held a quarter of the time at most.
             let step = lock.withLock { attachments[paneID]?.emulator.lastFindStepNanoseconds ?? 0 }
-            Thread.sleep(forTimeInterval: max(0.001, Double(step) * 3 / 1e9))
+            Thread.sleep(forTimeInterval: Self.findPause(afterStepNanoseconds: step))
         }
         wake.signal()
         return result
+    }
+
+    /// How many steps long a search rests between two of its steps: the lock is held 1 / (1 + this) of the time at most.
+    static let findRestFactor = 3.0
+
+    /// How long `find` sleeps, lock released, after a step that took `step` nanoseconds.
+    static func findPause(afterStepNanoseconds step: UInt64) -> TimeInterval {
+        max(0.001, Double(step) * findRestFactor / 1e9)
     }
 
     /// Runs `body` on `paneID`'s emulator under the lock (tests only).
@@ -1806,9 +1814,7 @@ final class CoreTerminalPresentation: TerminalPresentation, @unchecked Sendable 
                         DispatchQueue.global(qos: .userInitiated).async { handler(active.paneID, active.query) }
                     }
                 }
-                var framed = false
                 if let frame = attachment.emulator.frame(), frame.full || !frame.rows.isEmpty || data.count > 0 {
-                    framed = true
                     dirtyRows += frame.rows.count
                     if attachment.grid.count != frame.rowCount || attachment.grid.first?.count != frame.cols {
                         attachment.grid = Self.blankGrid(cols: frame.cols, rows: frame.rowCount)
@@ -1829,7 +1835,8 @@ final class CoreTerminalPresentation: TerminalPresentation, @unchecked Sendable 
                 }
                 // The matches in view, rebuilt only when the list or the cells under it changed.
                 if attachment.emulator.isSearching {
-                    if framed || attachment.matchesStale || attachment.matchesFeed != attachment.emulator.searchFeedCount {
+                    if attachment.matchesStale || attachment.matchesFeed != attachment.emulator.searchFeedCount
+                        || attachment.matchSpans.count != attachment.grid.count {
                         attachment.refreshMatches()
                         changed = true
                     }
@@ -2041,8 +2048,10 @@ final class CoreTerminalPresentation: TerminalPresentation, @unchecked Sendable 
     static func composeForBenchmark(terminal: String, emulator: VTTerminal, grid: [[HerdrCell]],
                                     cursor: TerminalCursor?, area: HerdrRect,
                                     bootID: String, revision: UInt64) -> HerdrSurface {
-        let attachment = Attachment(id: 1, terminal: terminal, channel: 1, emulator: emulator,
+        var attachment = Attachment(id: 1, terminal: terminal, channel: 1, emulator: emulator,
                                     rect: area, grid: grid, cursor: cursor)
+        // What the drain does for a searching attachment after a frame: the match list when a feed made a new one.
+        if emulator.isSearching { attachment.refreshMatches() }
         return compose(panes: [(terminal, area)], all: [terminal], splits: [],
                        attachments: [terminal: attachment], mouseReporting: [], focused: terminal,
                        area: area, bootID: bootID, revision: revision, border: 0)

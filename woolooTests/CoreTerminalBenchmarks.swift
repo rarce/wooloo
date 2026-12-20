@@ -86,6 +86,61 @@ final class CoreTerminalBenchmarks: XCTestCase {
         }
     }
 
+    /// Typing in a pane with a full 10 MB scrollback and a one-letter search open (the hottest query), against
+    /// the same typing with no search: what each frame costs while the bar is open. The search follows each
+    /// frame as the drain does (`followMatch`, which feeds at the pace #472 set).
+    func testTypingWithAHotSearchOpen() throws {
+        guard environment["WOOLOO_BENCH"] == "1" else { throw XCTSkip("Set WOOLOO_BENCH=1 to run benchmarks") }
+        for (width, height) in [(80, 24), (columns, rows)] {
+            let area = HerdrRect(x: 0, y: 0, width: width, height: height)
+            // Enough full-width lines to fill the 10 MB cap, with plenty of "e".
+            var random = SplitMix64(seed: 7)
+            var history = Data()
+            // A row costs about 8 bytes a cell, whatever its text.
+            let lineCount = (VTTerminal.defaultScrollbackBytes * 12 / 10) / (max(width, 1) * 8) + 1
+            for _ in 0..<lineCount { history.append(Data((random.sentence(maxLength: width - 2) + "\r\n").utf8)) }
+            let workload = typing(width: width, height: height, frames: frameCount)
+            var preamble = history
+            preamble.append(workload.preamble)
+            for (label, searching) in [("no-search", false), ("hot-search", true)] {
+                let name = "typing-scrollback-\(label)-\(width)x\(height)"
+                var frames = Samples()
+                var index = Samples()
+                var total = 0
+                for _ in 0..<repetitions {
+                    var (emulator, grid) = try makeEmulator(width: width, height: height, preamble: preamble)
+                    var revision: UInt64 = 0
+                    if searching {
+                        XCTAssertTrue(emulator.beginFind("e"))
+                        index.time { while !emulator.continueFind() {} }
+                        _ = emulator.selectMatch(older: true)
+                        total = emulator.searchStatus()?.total ?? 0
+                        emulator.scrollToBottom()
+                    }
+                    for chunk in workload.frames {
+                        frames.time {
+                            emulator.write(chunk)
+                            var cursor: TerminalCursor?
+                            if let frame = emulator.frame() {
+                                for (y, cells) in frame.rows where y < grid.count {
+                                    grid[y] = CoreTerminalPresentation.row(cells, width: frame.cols)
+                                }
+                                cursor = emulator.isAtBottom ? frame.cursor : nil
+                                if emulator.isSearching { _ = emulator.followMatch() }
+                            }
+                            revision += 1
+                            _ = CoreTerminalPresentation.composeForBenchmark(terminal: "t1", emulator: emulator, grid: grid,
+                                                                             cursor: cursor, area: area, bootID: "core-bench",
+                                                                             revision: revision)
+                        }
+                    }
+                }
+                report(frames.json(scenario: name, stage: "frame"))
+                if searching { report(index.json(scenario: name, stage: "index", extra: #","matches":\#(total)"#)) }
+            }
+        }
+    }
+
     // MARK: Measurement
 
     private func makeEmulator(width: Int, height: Int, preamble: Data = Data()) throws -> (emulator: VTTerminal, grid: [[HerdrCell]]) {

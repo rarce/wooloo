@@ -718,6 +718,16 @@ final class CoreTerminalInputTests: XCTestCase {
         XCTAssertEqual(terminal.searchStatus(), TerminalSearchStatus(total: 0, selected: nil, complete: true))
     }
 
+    /// The search holds the lock for a step and rests at least three steps: a quarter of the time at most.
+    func testASearchHoldsTheLockAQuarterOfTheTimeAtMost() {
+        for step: UInt64 in [100_000, 3_000_000, 20_000_000, 200_000_000] {
+            let pause = CoreTerminalPresentation.findPause(afterStepNanoseconds: step)
+            let held = Double(step) / 1e9
+            XCTAssertLessThanOrEqual(held / (held + pause), 0.25 + 1e-9, "step \(step) ns")
+        }
+        XCTAssertEqual(CoreTerminalPresentation.findPause(afterStepNanoseconds: 0), 0.001, "A floor for a step too fast to time")
+    }
+
     func testTheFindLabelFollowsTheSearchStatus() {
         typealias S = TerminalFindStatus
         XCTAssertEqual(S.label(nil, searched: false), "")
