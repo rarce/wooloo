@@ -91,6 +91,13 @@ final class EditorHunkTests: XCTestCase {
         XCTAssertEqual(hunks("a\nb\n", index: "a\r\nb\r\n"), [hunk(0, 2, 0, 2)])
     }
 
+    func testLinesAreSplitAtLFOnly() {
+        // "\r\n" is one Character in Swift and not "\n": splitting the String would make a CRLF file one line.
+        XCTAssertEqual(EditorLineChanges.lines(of: "a\r\nb\r\n").map(String.init), ["a\r", "b\r", ""])
+        XCTAssertEqual(EditorLineChanges.lines(of: "a\u{2028}b\rc\n").map(String.init), ["a\u{2028}b\rc", ""])
+        XCTAssertEqual(EditorLineChanges.lines(of: "").map(String.init), [""])
+    }
+
     func testAMissingFinalNewlineIsTheLastLine() {
         // "a\nb" has two lines; "a\nb\n" has a third, empty one.
         XCTAssertEqual(hunks("a\nb\n", index: "a\nb"), [hunk(2, 1, 2, 0)])

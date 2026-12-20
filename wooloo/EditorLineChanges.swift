@@ -51,10 +51,16 @@ enum EditorLineChanges {
         spans(from: base, to: text, base: .index).map { bar($0, isStaged: false) }
     }
 
+    /// The lines of `text`, split at LF only (a "\r", a U+2028 or any other separator stays in its line). Splitting the
+    /// `String` would not do: Swift reads "\r\n" as one `Character` that is not "\n", so a CRLF file would be one line.
+    static func lines(of text: String) -> [Substring] {
+        text.unicodeScalars.split(separator: "\n", omittingEmptySubsequences: false).map { Substring($0) }
+    }
+
     /// The same hunks with both sides, tagged with the base they were made against.
     static func spans(from base: String, to text: String, base tag: EditorHunk.Base) -> [EditorHunk] {
-        let old = base.split(separator: "\n", omittingEmptySubsequences: false)
-        let new = text.split(separator: "\n", omittingEmptySubsequences: false)
+        let old = lines(of: base)
+        let new = lines(of: text)
         let edits = lineEdits(from: old, to: new)
         let (prefix, removed, inserted) = (edits.prefix, edits.removed, edits.inserted)
         var result: [EditorHunk] = []
