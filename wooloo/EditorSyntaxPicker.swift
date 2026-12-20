@@ -28,7 +28,7 @@ struct EditorSyntaxPicker: View {
             isPresented.toggle()
         } label: {
             HStack(spacing: 4) {
-                Text(selected?.name ?? "Auto: \(detected.name)")
+                Text(selected?.name ?? "\(detected.name) (detected)")
                 if !highlights { Text("· No Highlighting") }
                 Image(systemName: "chevron.down").font(.system(size: typography.tiny, weight: .semibold))
             }
@@ -51,7 +51,7 @@ struct EditorSyntaxPicker: View {
                     selection = nil
                     isPresented = false
                 } label: {
-                    Label("Auto: \(detected.name)", systemImage: selected == nil ? "checkmark" : "wand.and.stars")
+                    Label("\(detected.name) (detected)", systemImage: selected == nil ? "checkmark" : "wand.and.stars")
                 }
                 .buttonStyle(.plain)
                 Divider()

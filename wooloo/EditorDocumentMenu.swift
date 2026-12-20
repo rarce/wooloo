@@ -15,7 +15,6 @@ struct EditorDocumentMenu: View {
             reviewItems
             commitItem
             blameItem
-            symbolItems
         } label: {
             Image(systemName: "ellipsis")
         }
@@ -64,16 +63,5 @@ extension EditorDocumentMenu {
     @ViewBuilder
     var blameItem: some View {
         if context.showsSource { Toggle("Inline Git Blame", isOn: context.showsInlineGitBlame) }
-    }
-
-    /// The file's symbols, after a divider.
-    @ViewBuilder
-    var symbolItems: some View {
-        if document.isEditable && !context.structure.symbols.isEmpty {
-            Divider()
-            ForEach(context.structure.symbols) { symbol in
-                Button(symbol.name) { context.navigateToSymbol(symbol) }
-            }
-        }
     }
 }

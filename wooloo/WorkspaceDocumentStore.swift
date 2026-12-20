@@ -495,6 +495,13 @@ final class WorkspaceDocumentStore: ObservableObject {
         load(document.id)
     }
 
+    /// Find in a diff tab: it is not searched, and a notice says where to search (#454).
+    func showFindNotice(_ id: String) {
+        guard let index = documents.firstIndex(where: { $0.id == id }) else { return }
+        documents[index].findNoticeAt = Date()
+        EditorAnnouncement.post(EditorFindNotice.reviewText)
+    }
+
     // MARK: Jump history (#453)
 
     private var jumpKey: String { WorkspaceSessionPersistence.key(for: space) }

@@ -131,9 +131,7 @@ extension TextViewController {
         let commandKey = NSEvent.ModifierFlags.command.rawValue
 
         switch (modifierFlags, event.charactersIgnoringModifiers) {
-        case (commandKey, "/"):
-            handleCommandSlash()
-            return nil
+        // ⌘/ is wooloo's menu command (`EditorCommand.toggleLineComment`), which toggles every selection.
         case (commandKey, "["):
             handleIndent(inwards: true)
             return nil

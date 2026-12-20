@@ -1239,7 +1239,7 @@ private struct DestinationContentView: View {
         let focused = commands.focusedPanel == content
         return HStack(spacing: 5) {
             Image(systemName: document?.icon ?? "magnifyingglass")
-                .foregroundStyle(theme.accent)
+                .foregroundStyle(focused ? theme.accent : Color.secondary)
             Text(document?.title ?? search.title).lineLimit(1)
                 .strikethrough(document?.isDeletedOnDisk == true)
                 .foregroundStyle(focused ? .primary : .secondary)
@@ -1669,7 +1669,7 @@ private struct DestinationContentView: View {
             Button { commands.selectTab(document.id) } label: {
                 HStack(spacing: 5) {
                     Image(systemName: document.icon)
-                        .foregroundStyle(theme.accent)
+                        .foregroundStyle(tabIsFocused(document.id) ? theme.accent : Color.secondary)
                     Text(document.tabTitle(among: documents)).lineLimit(1).truncationMode(.middle)
                         .italic(document.isPreview).strikethrough(document.isDeletedOnDisk)
                         .frame(maxWidth: textScale.base * 12)

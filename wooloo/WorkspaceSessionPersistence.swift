@@ -625,6 +625,7 @@ struct EditorScrollAnchor: Codable, Equatable {
 final class EditorSessionCoordinator: @preconcurrency TextViewCoordinator {
     private weak var controller: TextViewController?
     private var observer: NSObjectProtocol?
+    private var scrollerObserver: NSObjectProtocol?
     private var restoration: (position: CGPoint, anchor: EditorScrollAnchor?)?
     private var reportsAfterEdit = false
     /// Reports where the editor is scrolled.
@@ -646,6 +647,7 @@ final class EditorSessionCoordinator: @preconcurrency TextViewCoordinator {
 
     private func attach() {
         guard let textView = controller?.textView, let scrollView = textView.enclosingScrollView else { return }
+        useOverlayScrollers(scrollView)
         let clip = scrollView.contentView
         if let (position, anchor) = restoration {
             restoration = nil
@@ -701,6 +703,24 @@ final class EditorSessionCoordinator: @preconcurrency TextViewCoordinator {
     private func removeObserver() {
         if let observer { NotificationCenter.default.removeObserver(observer) }
         observer = nil
+        if let scrollerObserver { NotificationCenter.default.removeObserver(scrollerObserver) }
+        scrollerObserver = nil
+    }
+
+    /// The editor's scroll view has both scrollers, and with "always show scroll bars" the square where they meet is drawn
+    /// as a gray block at the lower right (#454). Overlay scrollers have no corner; the system sets the style back when the
+    /// preference changes, so it is set again then. Verified on a Mac (#455).
+    private func useOverlayScrollers(_ scrollView: NSScrollView) {
+        scrollView.scrollerStyle = .overlay
+        guard scrollerObserver == nil else { return }
+        scrollerObserver = NotificationCenter.default.addObserver(
+            forName: NSScroller.preferredScrollerStyleDidChangeNotification, object: nil, queue: .main
+        ) { [weak self, weak scrollView] _ in
+            MainActor.assumeIsolated {
+                guard self != nil, let scrollView else { return }
+                scrollView.scrollerStyle = .overlay
+            }
+        }
     }
 
     func destroy() {

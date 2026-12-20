@@ -150,8 +150,12 @@ extension EditorStatusBar {
         } else if context.showsSource {
             indentationMenu
             Button { context.wrapsLines.wrappedValue.toggle() } label: {
-                Image(systemName: "arrow.turn.down.left")
-                    .foregroundStyle(context.wrapsLines.wrappedValue ? theme.accent : .secondary)
+                // A word with the glyph, which alone reads as Return (#454).
+                HStack(spacing: 3) {
+                    Image(systemName: "arrow.turn.down.left")
+                    Text("Wrap")
+                }
+                .foregroundStyle(context.wrapsLines.wrappedValue ? theme.accent : .secondary)
             }
             .help(context.wrapsLines.wrappedValue ? "Wrap Lines: On" : "Wrap Lines: Off")
             .accessibilityLabel("Wrap Lines")
