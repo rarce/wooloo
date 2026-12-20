@@ -83,6 +83,11 @@ enum WorkspaceDiskState: Equatable {
     /// The file on disk is now this version, while the tab has unsaved edits (or its reload failed).
     case changed(version: String)
     case deleted
+
+    /// The version of `.changed`, nil otherwise.
+    var changedVersion: String? {
+        if case .changed(let version) = self { version } else { nil }
+    }
 }
 
 struct WorkspaceDocument: Identifiable {
@@ -160,7 +165,16 @@ struct WorkspaceDocument: Identifiable {
     /// `path` is empty and `location` is where saving it starts.
     var untitledNumber: Int?
     /// Whether the file on disk still matches `version`; see `WorkspaceDocumentStore.checkDisk`.
-    var diskState = WorkspaceDiskState.current
+    var diskState = WorkspaceDiskState.current {
+        // Kept edits hold only over the version they were kept over: a reload, a save or another change drops them.
+        didSet {
+            if let kept, !EditorKeepMine.holds(kept, diskVersion: diskState.changedVersion) { self.kept = nil }
+        }
+    }
+    /// When the version on disk was detected, for a tab whose file changed under its edits (#451).
+    var diskChangedAt: Date?
+    /// The edits Keep Mine kept over a newer version on disk, until that stops being the disk's (#451).
+    var kept: EditorKeptEdits?
     /// What changed on disk since the person last looked (#444); nil when nothing is unseen.
     var unseen: UnseenChange?
     /// Set when saving would overwrite a newer file on disk, to ask first.
@@ -1068,7 +1082,8 @@ struct WorkspaceDocumentView: View {
             openInDefaultApp: { openInDefaultApp() }, defaultAppName: actions.defaultAppName,
             notes: notes.inbox(context: noteContext),
             openNotes: openNotes, notesHint: notes.notesHint,
-            viewed: viewed, viewChanges: actions.onViewChanges, dismissChange: actions.onDismissChange)
+            viewed: viewed, viewChanges: actions.onViewChanges, dismissChange: actions.onDismissChange,
+            compareWithDisk: actions.onCompareDisk, reloadFromDisk: actions.onReload)
     }
 
     private var statusBar: some View {
@@ -1358,6 +1373,8 @@ struct WorkspaceDocumentView: View {
         case .changed:
             // Without edits the tab reloads; it stays marked only when that reload failed.
             guard document.isDirty else { return nil }
+            // Keep Mine hides it while the disk is still the version it was chosen over; the status bar says the rest.
+            guard document.kept == nil else { return nil }
             return "This file changed on disk. Reload it and discard your edits, or keep them and overwrite the file when you save."
         case .deleted:
             return document.isEditable ? "This file was deleted on disk. Save to create it again."

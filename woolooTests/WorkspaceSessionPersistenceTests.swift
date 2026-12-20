@@ -204,7 +204,7 @@ final class WorkspaceSessionPersistenceTests: XCTestCase {
     }
 
     /// Edits restored after a relaunch over a file an agent changed meanwhile are kept and marked;
-    /// Cancel keeps both versions, and Keep Mine then saves them.
+    /// Cancel keeps both versions, and Keep Mine then a save and its confirmation write the edits.
     func testRestoredEditsOverAFileChangedWhileClosedAreKeptAndMarked() async throws {
         let first = await store()
         await open("a.txt", in: first)
@@ -229,6 +229,10 @@ final class WorkspaceSessionPersistenceTests: XCTestCase {
 
         restarted.keepEdits(id)
         restarted.save(id)
+        await settle(restarted)
+        XCTAssertTrue(restarted.documents[0].asksToOverwrite, "Keep Mine keeps the tab changed on disk, so a save asks")
+        XCTAssertEqual(try sandbox.read("a.txt", in: "repo"), "external\n")
+        restarted.overwrite(id)
         await settle(restarted)
         XCTAssertEqual(try sandbox.read("a.txt", in: "repo"), "mine\n")
         XCTAssertFalse(restarted.documents[0].isDirty)

@@ -12,6 +12,9 @@
 		C9000000000000000000F732 /* EditorViewedModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = C9000000000000000000F722 /* EditorViewedModel.swift */; };
 		C9000000000000000000F733 /* EditorViewedChrome.swift in Sources */ = {isa = PBXBuildFile; fileRef = C9000000000000000000F723 /* EditorViewedChrome.swift */; };
 		C9000000000000000000F734 /* EditorViewedTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C9000000000000000000F724 /* EditorViewedTests.swift */; };
+		C9000000000000000000F735 /* EditorKeepMine.swift in Sources */ = {isa = PBXBuildFile; fileRef = C9000000000000000000F725 /* EditorKeepMine.swift */; };
+		C9000000000000000000F736 /* EditorKeptEditsItem.swift in Sources */ = {isa = PBXBuildFile; fileRef = C9000000000000000000F726 /* EditorKeptEditsItem.swift */; };
+		C9000000000000000000F737 /* EditorKeepMineTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C9000000000000000000F727 /* EditorKeepMineTests.swift */; };
 		C9000000000000000000F71F /* EditorDiskChangeTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C9000000000000000000F70F /* EditorDiskChangeTests.swift */; };
 		C9000000000000000000F71E /* EditorUnseenTint.swift in Sources */ = {isa = PBXBuildFile; fileRef = C9000000000000000000F70E /* EditorUnseenTint.swift */; };
 		C9000000000000000000F71D /* EditorChangedOnDiskItem.swift in Sources */ = {isa = PBXBuildFile; fileRef = C9000000000000000000F70D /* EditorChangedOnDiskItem.swift */; };
@@ -487,6 +490,9 @@
 		C9000000000000000000F722 /* EditorViewedModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EditorViewedModel.swift; sourceTree = "<group>"; };
 		C9000000000000000000F723 /* EditorViewedChrome.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EditorViewedChrome.swift; sourceTree = "<group>"; };
 		C9000000000000000000F724 /* EditorViewedTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EditorViewedTests.swift; sourceTree = "<group>"; };
+		C9000000000000000000F725 /* EditorKeepMine.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EditorKeepMine.swift; sourceTree = "<group>"; };
+		C9000000000000000000F726 /* EditorKeptEditsItem.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EditorKeptEditsItem.swift; sourceTree = "<group>"; };
+		C9000000000000000000F727 /* EditorKeepMineTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EditorKeepMineTests.swift; sourceTree = "<group>"; };
 		C9000000000000000000F70F /* EditorDiskChangeTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EditorDiskChangeTests.swift; sourceTree = "<group>"; };
 		C9000000000000000000F70E /* EditorUnseenTint.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EditorUnseenTint.swift; sourceTree = "<group>"; };
 		C9000000000000000000F70D /* EditorChangedOnDiskItem.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EditorChangedOnDiskItem.swift; sourceTree = "<group>"; };
@@ -1113,6 +1119,8 @@
 				C9000000000000000000F70C /* EditorUnseenChanges.swift */,
 				C9000000000000000000F70B /* EditorDiskChange.swift */,
 				C9000000000000000000F720 /* EditorViewed.swift */,
+				C9000000000000000000F725 /* EditorKeepMine.swift */,
+				C9000000000000000000F726 /* EditorKeptEditsItem.swift */,
 				C9000000000000000000F721 /* ReviewViewedMarks.swift */,
 				C9000000000000000000F722 /* EditorViewedModel.swift */,
 				C9000000000000000000F723 /* EditorViewedChrome.swift */,
@@ -1299,6 +1307,7 @@
 				C9000000000000000000F70A /* EditorNoteMarksTests.swift */,
 				C9000000000000000000F70F /* EditorDiskChangeTests.swift */,
 				C9000000000000000000F724 /* EditorViewedTests.swift */,
+				C9000000000000000000F727 /* EditorKeepMineTests.swift */,
 				C9EA0000000000000000000A /* EditorHostActionsTests.swift */,
 				F18000000000000000000004 /* EditorStructureTests.swift */,
 				C30000000000000000000041 /* WorkspaceTreeTests.swift */,
@@ -1738,6 +1747,8 @@
 				C9000000000000000000F71C /* EditorUnseenChanges.swift in Sources */,
 				C9000000000000000000F71B /* EditorDiskChange.swift in Sources */,
 				C9000000000000000000F730 /* EditorViewed.swift in Sources */,
+				C9000000000000000000F735 /* EditorKeepMine.swift in Sources */,
+				C9000000000000000000F736 /* EditorKeptEditsItem.swift in Sources */,
 				C9000000000000000000F731 /* ReviewViewedMarks.swift in Sources */,
 				C9000000000000000000F732 /* EditorViewedModel.swift in Sources */,
 				C9000000000000000000F733 /* EditorViewedChrome.swift in Sources */,
@@ -1912,6 +1923,7 @@
 				C9000000000000000000F71A /* EditorNoteMarksTests.swift in Sources */,
 				C9000000000000000000F71F /* EditorDiskChangeTests.swift in Sources */,
 				C9000000000000000000F734 /* EditorViewedTests.swift in Sources */,
+				C9000000000000000000F737 /* EditorKeepMineTests.swift in Sources */,
 				C9EA00000000000000000009 /* EditorHostActionsTests.swift in Sources */,
 				F18000000000000000000003 /* EditorStructureTests.swift in Sources */,
 				C30000000000000000000040 /* WorkspaceTreeTests.swift in Sources */,
