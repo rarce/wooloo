@@ -507,7 +507,8 @@ final class WorkspaceDocumentStore: ObservableObject {
     /// Where the person is: the active tab, or, with a terminal shown, the last tab that was active and is still open, with
     /// the cursor it left. A file has a line and a column; a review, change or commit tab has none.
     func currentPlace() -> EditorJumpPlace? {
-        let id = activeID.flatMap { document($0).map { Self.jumpKinds.contains($0.kind) } == true ? $0 : nil } ?? lastActiveDocumentIDs[jumpKey]
+        var id: String? = lastActiveDocumentIDs[jumpKey]
+        if let activeID, let active = document(activeID), Self.jumpKinds.contains(active.kind) { id = activeID }
         guard let id, isOpenInSpace(id), let document = document(id) else { return nil }
         guard document.kind == .file else { return EditorJumpPlace(documentID: id, line: nil, column: nil) }
         let position = document.metadata.position(at: document.cursorPositions.first?.range.location ?? 0)

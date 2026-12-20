@@ -431,7 +431,8 @@ struct ContentCommands {
         case .editor(let command):
             // From the palette, what applied when it opened: its own field has the keyboard now, and Go Back applies only while
             // the editor has it (#453).
-            let applicable = window.commandPalette.isRunningSelection ? window.commandPalette.openedWith ?? availability : availability
+            var applicable: WoolooCommandAvailability = availability
+            if window.commandPalette.isRunningSelection, let opened = window.commandPalette.openedWith { applicable = opened }
             guard WoolooCommandItem.named(command.rawValue)?.isAvailable(applicable) == true else { return }
             window.editor.perform(command)
         // Listed only while the tree had focus; the explorer checks its selection again.
