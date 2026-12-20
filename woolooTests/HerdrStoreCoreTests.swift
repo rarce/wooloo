@@ -798,6 +798,33 @@ final class HerdrStoreCoreTests: XCTestCase {
         XCTAssertFalse(presentation.isSearching(in: "t1"))
     }
 
+    /// The search lives in the emulator: when the pane is attached again (here, the window becomes
+    /// active), the old emulator's search ends and the new one searches once its paint is over.
+    func testASearchStartsAgainWhenItsPaneIsAttachedAgain() async throws {
+        core.initialPaint = Data("\u{18}\u{1b}[!p\u{1b}[?2004l needle one\r\n needle two\u{1b}[?9001l".utf8)
+        let theme = WoolooTheme.named(WoolooTheme.fallbackID)!
+        store.updateTerminalHost(theme: theme, focused: false)
+        store.connect(toCore: "wooloo-ui-test")
+        store.setPresentationActive(true)
+        await waitUntil("connected") { store.isConnected }
+        store.select(workspaceID: CoreStructure.unfiledID, tabID: "tab-t1", paneID: "t1")
+        await waitUntil("painted") { store.surface.map { $0.cells.row(0).map(\.symbol).joined().contains("needle") } == true }
+        let found = await store.findInTerminal("needle", older: true)
+        XCTAssertEqual(found, TerminalFindResult(index: 1, total: 2))
+        let presentation = try XCTUnwrap(store.surfaceStream as? CoreTerminalPresentation)
+        let old = try XCTUnwrap(presentation.withEmulator("t1") { $0 })
+        XCTAssertTrue(old.isSearching)
+        store.updateTerminalHost(theme: theme, focused: true)
+        await waitUntil("attached again") { core.callsTo("terminal.attach").count == 2 }
+        await waitUntil("old search ended") { !old.isSearching }
+        await waitUntil("the search runs on the new attachment") {
+            presentation.findStatus(in: "t1") == TerminalFindStatus(total: 2, index: 1, complete: true)
+        }
+        // Ended by the bar, it does not come back.
+        store.endTerminalFind()
+        XCTAssertNil(presentation.findStatus(in: "t1"))
+    }
+
     func testAnInactiveWindowWatchesUntilItIsActive() async throws {
         let theme = WoolooTheme.named(WoolooTheme.fallbackID)!
         store.requiresSurfaceForInput = true

@@ -766,6 +766,20 @@ public final class VTTerminal {
         return selectedMatchInViewport()
     }
 
+    /// Where the open search stands, read from the search's own state: it never reads the terminal,
+    /// so it is cheap and does not feed. Nil when no search is open.
+    public func searchStatus() -> TerminalSearchStatus? {
+        guard let search else { return nil }
+        var total = 0
+        var status = GHOSTTY_SEARCH_STATUS_FEED_REQUIRED
+        _ = ghostty_search_get(search, GHOSTTY_SEARCH_DATA_TOTAL_MATCHES, &total)
+        _ = ghostty_search_get(search, GHOSTTY_SEARCH_DATA_STATUS, &status)
+        var index = 0
+        let selected = ghostty_search_get(search, GHOSTTY_SEARCH_DATA_SELECTED_INDEX, &index) == GHOSTTY_SUCCESS
+        return TerminalSearchStatus(total: total, selected: selected ? index + 1 : nil,
+                                    complete: status == GHOSTTY_SEARCH_STATUS_COMPLETE)
+    }
+
     /// Whether a search is open: it is kept up to date as output arrives, until `endSearch()`.
     public var isSearching: Bool { search != nil }
 

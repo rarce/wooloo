@@ -1064,6 +1064,12 @@ final class HerdrStore: ObservableObject {
             while !Task.isCancelled {
                 let stream = provider.makePresentation(timeouts: endpointTimeouts)
                 if let core = stream as? CoreTerminalPresentation {
+                    core.onFindRestart = { [weak store, weak core] paneID, query in
+                        Task { @MainActor [weak store, weak core] in
+                            guard let store, let core, store.surfaceStream === core else { return }
+                            await store.restartTerminalFind(paneID: paneID, query: query)
+                        }
+                    }
                     core.onLayoutError = { [weak store, weak core] message in
                         Task { @MainActor [weak store, weak core] in
                             guard let store, let core, store.surfaceStream === core else { return }
@@ -1994,12 +2000,33 @@ final class HerdrStore: ObservableObject {
     /// wooloo emulates with their scrollback. The TUI keeps its scrollback on the server.
     /// `presentationEstablished` is published and follows the live stream, so views and menus
     /// that ask this update when the stream ends or comes back.
+    /// Whether the find bar stays on screen: it outlives a reconnect, which would otherwise drop its query.
+    var hasTerminalFindTarget: Bool { backendKind == .core && selectedPaneID != nil }
+
     var findsInTerminal: Bool { backendKind == .core && presentationEstablished && selectedPaneID != nil }
 
     /// Searches the selected pane's terminal and shows the next match, older or newer. It runs
     /// off the main thread, since a long scrollback takes a while.
     func findInTerminal(_ query: String, older: Bool) async -> TerminalFindResult? {
-        guard findsInTerminal, let stream = surfaceStream, let paneID = selectedPaneID else { return nil }
+        guard findsInTerminal, let paneID = selectedPaneID else { return nil }
+        return await findInTerminal(query, in: paneID, older: older)
+    }
+
+    /// Runs the search again where it was, on a pane whose stream was replaced; nothing if the bar ended
+    /// the search or moved to another pane since.
+    func restartTerminalFind(paneID: String, query: String) async {
+        guard findsInTerminal, selectedPaneID == paneID else { return }
+        _ = await findInTerminal(query, in: paneID, older: true)
+    }
+
+    /// Where the selected pane's search stands, for the bar's label.
+    func terminalFindStatus() -> TerminalFindStatus? {
+        guard let paneID = selectedPaneID else { return nil }
+        return surfaceStream?.findStatus(in: paneID)
+    }
+
+    private func findInTerminal(_ query: String, in paneID: String, older: Bool) async -> TerminalFindResult? {
+        guard let stream = surfaceStream else { return nil }
         terminalFinds &+= 1
         let (request, ended) = (terminalFinds, terminalFindsEnded)
         let result = await BlockingWork.run(priority: .userInitiated) { stream.find(query, in: paneID, older: older, request: UInt64(request)) }

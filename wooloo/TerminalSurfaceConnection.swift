@@ -38,6 +38,8 @@ protocol TerminalSurfaceConnection: AnyObject, Sendable {
     func find(_ query: String, in paneID: String, older: Bool, request: UInt64) -> TerminalFindResult?
     /// Ends a search and removes its highlight.
     func endFind()
+    /// Where the search in `paneID` stands, read without touching the terminal; nil when it has none.
+    func findStatus(in paneID: String) -> TerminalFindStatus?
     /// Reads the text of a pane's selection in absolute scrollback coordinates (start inclusive,
     /// end column exclusive), or nil when the presentation has no client scrollback or the
     /// selection's generation no longer matches.
@@ -62,6 +64,23 @@ struct TerminalFindResult: Equatable, Sendable {
     let total: Int
 }
 
+/// How far a search has got: what the find bar's label is made of.
+struct TerminalFindStatus: Equatable, Sendable {
+    let total: Int
+    /// The selected match, 1 the newest; nil when none is selected yet.
+    let index: Int?
+    let complete: Bool
+
+    /// The bar's text for a search that has this status, and "" before there is one.
+    static func label(_ status: TerminalFindStatus?, searched: Bool) -> String {
+        guard let status else { return searched ? "No results" : "" }
+        if !status.complete { return status.total > 0 ? "\(status.total)+" : "Searching…" }
+        guard status.total > 0 else { return "No results" }
+        guard let index = status.index else { return "\(status.total) results" }
+        return "\(index) of \(status.total)"
+    }
+}
+
 extension TerminalSurfaceConnection {
     var inputError: String? { nil }
     var visualGeneration: UInt64 { 0 }
@@ -72,6 +91,7 @@ extension TerminalSurfaceConnection {
     @available(*, noasync, message: "Blocks its thread: call it inside BlockingWork.run")
     func find(_ query: String, in paneID: String, older: Bool, request: UInt64) -> TerminalFindResult? { nil }
     func endFind() {}
+    func findStatus(in paneID: String) -> TerminalFindStatus? { nil }
     func selectedText(in paneID: String, generation: UInt64,
                       fromRow startRow: Int, column startColumn: Int,
                       toRow endRow: Int, column endColumn: Int) -> String? { nil }

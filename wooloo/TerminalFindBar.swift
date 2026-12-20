@@ -9,6 +9,9 @@ struct TerminalFindBar: View, FindNavigation {
     let store: HerdrStore
     /// Keep the field mounted so the shortcut can give it the next key event synchronously.
     let isPresented: Bool
+    /// Whether the terminal's stream is up. It goes down and up again on a reconnect, which
+    /// brings a new emulator with no search: the bar runs its query again then.
+    let established: Bool
     /// The selected pane, which the bar searches: when it changes, the query runs again there.
     let paneID: String?
     /// The terminal that had the keyboard when the bar opened, which gets it back on close.
@@ -17,7 +20,8 @@ struct TerminalFindBar: View, FindNavigation {
 
     @Environment(\.woolooTheme) private var theme
     @State private var query = ""
-    @State private var result: TerminalFindResult?
+    /// The search's own progress, read about every 200 ms while the bar is open with a query.
+    @State private var status: TerminalFindStatus?
     @State private var searched = false
     @State private var searching: Task<Void, Never>?
 
@@ -63,6 +67,18 @@ struct TerminalFindBar: View, FindNavigation {
         .onChange(of: paneID) { _, _ in
             if isPresented { find(older: true) }
         }
+        .onChange(of: established) { was, now in
+            guard Self.runsAgain(established: was, now: now, presented: isPresented, query: query) else { return }
+            status = nil
+            find(older: true)
+        }
+        .task(id: PollKey(active: isPresented && established && !query.isEmpty, paneID: paneID)) {
+            guard isPresented, established, !query.isEmpty else { return }
+            while !Task.isCancelled {
+                status = await BlockingWork.run(priority: .userInitiated) { store.terminalFindStatus() }
+                try? await Task.sleep(for: .milliseconds(Self.pollMilliseconds))
+            }
+        }
         .onDisappear {
             searching?.cancel()
             store.endTerminalFind()
@@ -79,25 +95,38 @@ struct TerminalFindBar: View, FindNavigation {
 
     func move(_ delta: Int) { find(older: delta > 0) }
 
+    private struct PollKey: Equatable {
+        let active: Bool
+        let paneID: String?
+    }
+
+    static let pollMilliseconds = 200
+
+    /// Whether the search runs again when the stream's state changes: when it comes back (a new emulator
+    /// with no search) while the bar is open with a query.
+    static func runsAgain(established was: Bool, now: Bool, presented: Bool, query: String) -> Bool {
+        now && !was && presented && !query.isEmpty
+    }
+
     var matchStatus: String {
-        guard searched, !query.isEmpty else { return "" }
-        guard let result else { return "No results" }
-        return "\(result.index) of \(result.total)"
+        guard established, !query.isEmpty else { return "" }
+        return TerminalFindStatus.label(status, searched: searched)
     }
 
     private func find(older: Bool) {
         searching?.cancel()
         let text = query
         guard !text.isEmpty else {
-            result = nil
+            status = nil
             searched = false
             store.endTerminalFind()
             return
         }
         searching = Task {
-            let found = await store.findInTerminal(text, older: older)
+            _ = await store.findInTerminal(text, older: older)
             guard !Task.isCancelled, text == query else { return }
-            result = found
+            // The search ends when its find returns; its status is then final.
+            status = store.terminalFindStatus()
             searched = true
         }
     }
@@ -106,7 +135,7 @@ struct TerminalFindBar: View, FindNavigation {
         searching?.cancel()
         store.endTerminalFind()
         query = ""
-        result = nil
+        status = nil
         searched = false
         onClose()
         // Return subsequent keystrokes to the terminal that opened Find.

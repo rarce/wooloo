@@ -291,7 +291,7 @@ private struct DestinationContentView: View {
             notifier.refreshDockBadge()
         }
         .onChange(of: previousContextShortcut) { _, _ in shortcutStore.reload() }
-        .onChange(of: herdr.findsInTerminal) { _, available in
+        .onChange(of: herdr.hasTerminalFindTarget) { _, available in
             if !available { window.showsTerminalFind = false }
         }
         .onChange(of: herdr.selectedPaneID) { _, _ in destinations.acknowledgeVisiblePane() }
@@ -1104,8 +1104,9 @@ private struct DestinationContentView: View {
                 if let error = herdr.inputError { Text(error).padding(8).background(theme.contentBackground) }
             }
             .overlay(alignment: .topTrailing) {
-                if herdr.findsInTerminal {
-                    TerminalFindBar(store: herdr, isPresented: window.showsTerminalFind, paneID: herdr.selectedPaneID,
+                if herdr.hasTerminalFindTarget {
+                    TerminalFindBar(store: herdr, isPresented: window.showsTerminalFind,
+                                    established: herdr.presentationEstablished, paneID: herdr.selectedPaneID,
                                     returnFocus: window.terminalFindReturnFocus,
                                     onClose: { window.showsTerminalFind = false })
                         .padding(10)

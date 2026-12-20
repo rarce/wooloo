@@ -697,6 +697,46 @@ final class CoreTerminalInputTests: XCTestCase {
         terminal.endSearch()
     }
 
+    /// The status is the search's own: no search, no status; a search that has not been fed is incomplete
+    /// with nothing; once caught up it is complete, and the selection shows after `selectMatch`.
+    func testSearchStatusReadsTheSearchWithoutFeedingIt() throws {
+        let terminal = try terminal((1...100).map { "line \($0)" }.joined(separator: "\r\n"))
+        XCTAssertNil(terminal.searchStatus())
+        XCTAssertTrue(terminal.beginFind("line 7"))
+        XCTAssertEqual(terminal.searchStatus(), TerminalSearchStatus(total: 0, selected: nil, complete: false))
+        let feeds = terminal.searchFeedCount
+        _ = terminal.searchStatus()
+        XCTAssertEqual(terminal.searchFeedCount, feeds, "Reading the status feeds nothing")
+        while !terminal.continueFind() {}
+        XCTAssertEqual(terminal.searchStatus(), TerminalSearchStatus(total: 11, selected: nil, complete: true))
+        _ = terminal.selectMatch(older: true)
+        XCTAssertEqual(terminal.searchStatus(), TerminalSearchStatus(total: 11, selected: 1, complete: true))
+        terminal.endSearch()
+        XCTAssertNil(terminal.searchStatus())
+        XCTAssertTrue(terminal.beginFind("nothing like this"))
+        while !terminal.continueFind() {}
+        XCTAssertEqual(terminal.searchStatus(), TerminalSearchStatus(total: 0, selected: nil, complete: true))
+    }
+
+    func testTheFindLabelFollowsTheSearchStatus() {
+        typealias S = TerminalFindStatus
+        XCTAssertEqual(S.label(nil, searched: false), "")
+        XCTAssertEqual(S.label(S(total: 0, index: nil, complete: false), searched: false), "Searching…")
+        XCTAssertEqual(S.label(S(total: 40, index: 3, complete: false), searched: true), "40+")
+        XCTAssertEqual(S.label(S(total: 40, index: 3, complete: true), searched: true), "3 of 40")
+        XCTAssertEqual(S.label(S(total: 0, index: nil, complete: true), searched: true), "No results")
+        XCTAssertEqual(S.label(nil, searched: true), "No results", "A finished find with no search left")
+        XCTAssertEqual(S.label(S(total: 5, index: nil, complete: true), searched: true), "5 results")
+    }
+
+    func testTheBarSearchesAgainWhenTheStreamComesBack() {
+        XCTAssertTrue(TerminalFindBar.runsAgain(established: false, now: true, presented: true, query: "a"))
+        XCTAssertFalse(TerminalFindBar.runsAgain(established: true, now: false, presented: true, query: "a"), "Going down")
+        XCTAssertFalse(TerminalFindBar.runsAgain(established: false, now: true, presented: false, query: "a"), "Bar closed")
+        XCTAssertFalse(TerminalFindBar.runsAgain(established: false, now: true, presented: true, query: ""), "No query")
+        XCTAssertFalse(TerminalFindBar.runsAgain(established: true, now: true, presented: true, query: "a"))
+    }
+
     func testSelectedMatchBelowTheViewportReturnsWhenScrolledBack() throws {
         let terminal = try terminal((1...80).map { "line \($0)" }.joined(separator: "\r\n"))
         XCTAssertEqual(try XCTUnwrap(terminal.find("line 80")).start?.row, 23)

@@ -1,0 +1,19 @@
+## ADDED Requirements
+
+### Requirement: The find bar shows the search's progress
+While the bar is open with a query, it SHALL read the search's own status about every 200 ms and show "Searching…" while the search is incomplete and has found nothing, "N+" while it is incomplete and has N matches, "No results" once it is complete with none, and "i of N" otherwise. It SHALL never say "No results" while the search's total is above zero.
+#### Scenario: A long scrollback
+- **WHEN** the query matches in a scrollback that takes several steps to search
+- **THEN** the label reads "Searching…" or "N+" first and "i of N" once the search is complete.
+#### Scenario: Output prunes a match
+- **WHEN** output pushes the selected match out of the scrollback
+- **THEN** the label's total drops at the next poll without any key press.
+
+### Requirement: The search survives a new attachment and a reconnect
+A search the user has open SHALL continue when the pane's attachment is replaced: the old emulator's search is ended and the search runs again on the new attachment once its first paint is complete. When the connection returns, the bar SHALL run the search again.
+#### Scenario: Re-attach mid-search
+- **WHEN** a pane with an open search is attached again
+- **THEN** the old emulator holds no search, and the new one searches the same query after its paint.
+#### Scenario: Reconnect
+- **WHEN** `presentationEstablished` goes from false to true with the bar open and a query typed
+- **THEN** the search runs again and the label follows the new search.

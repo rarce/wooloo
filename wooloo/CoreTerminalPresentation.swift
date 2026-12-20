@@ -141,6 +141,11 @@ final class CoreTerminalPresentation: TerminalPresentation, @unchecked Sendable 
                 ? retired.emulator.snapshotImages().trimmed(toBytes: Int(KittyImageBudget.storageLimit)) : TerminalImageSet(images: []))
         if let watcher = retired.pendingWatcher { images = images.merging(watcher.images()) }
         pendingDrainClosed.append((retired, now + 0.5))
+        // The search lives in the emulator: the replacement starts it again after its paint.
+        if retired.emulator.isSearching {
+            retired.emulator.endSearch()
+            if activeFind?.paneID == retired.terminal, handingOff { findRestartPane = retired.terminal }
+        }
         // While the window is away, a watcher keeps the terminal's images (the one that already
         // does goes on). Its old stream stays open until the watcher is attached.
         if !handingOff, watchesImages, connection != nil, retired.pendingWatcher == nil, watchers[retired.terminal] == nil,
@@ -374,6 +379,16 @@ final class CoreTerminalPresentation: TerminalPresentation, @unchecked Sendable 
     private var findGeneration: UInt64 = 0
     /// The newest find request begun: an older one that begins later does nothing.
     private var newestFindRequest: UInt64 = 0
+    /// The search the window has open: it goes on in a replacement attachment, once that one is painted.
+    private var activeFind: (paneID: String, query: String)?
+    /// The pane whose attachment was replaced while `activeFind` was on it, waiting for the new paint.
+    private var findRestartPane: String?
+    /// Asked, outside the lock, to run the search again on a pane whose attachment was replaced.
+    var onFindRestart: (@Sendable (String, String) -> Void)? {
+        get { lock.withLock { findRestartHandler } }
+        set { lock.withLock { findRestartHandler = newValue } }
+    }
+    private var findRestartHandler: (@Sendable (String, String) -> Void)?
     /// Monotonic identifier for each installed `Attachment` so selection generations never collide
     /// across re-attaches even when a core reuses a stream channel number.
     private var nextAttachmentID: UInt64 = 0
@@ -1011,6 +1026,8 @@ final class CoreTerminalPresentation: TerminalPresentation, @unchecked Sendable 
             guard request >= newestFindRequest else { return nil }
             newestFindRequest = request
             findGeneration &+= 1
+            activeFind = (paneID, query)
+            findRestartPane = nil
             // One search at a time: another pane's would go on following every write.
             for terminal in attachments.keys where terminal != paneID {
                 attachments[terminal]?.emulator.endSearch()
@@ -1069,9 +1086,19 @@ final class CoreTerminalPresentation: TerminalPresentation, @unchecked Sendable 
         lock.withLock { attachments[paneID]?.emulator.isSearching == true }
     }
 
+    func findStatus(in paneID: String) -> TerminalFindStatus? {
+        lock.withLock {
+            attachments[paneID]?.emulator.searchStatus().map {
+                TerminalFindStatus(total: $0.total, index: $0.selected, complete: $0.complete)
+            }
+        }
+    }
+
     func endFind() {
         lock.withLock {
             findGeneration &+= 1
+            activeFind = nil
+            findRestartPane = nil
             for terminal in attachments.keys {
                 attachments[terminal]?.emulator.endSearch()
                 attachments[terminal]?.highlight = nil
@@ -1702,6 +1729,14 @@ final class CoreTerminalPresentation: TerminalPresentation, @unchecked Sendable 
                 }
                 totalBytes += data.count
                 if !data.isEmpty || attachment.hasPendingImages { attachment.ingest(data, now: now) }
+                // The attachment that replaced one with a search is painted: the search starts again on it.
+                if findRestartPane == terminal, attachment.initialModesReady, !attachment.observing,
+                   let active = activeFind, active.paneID == terminal {
+                    findRestartPane = nil
+                    if let handler = findRestartHandler {
+                        DispatchQueue.global(qos: .userInitiated).async { handler(active.paneID, active.query) }
+                    }
+                }
                 if let frame = attachment.emulator.frame(), frame.full || !frame.rows.isEmpty || data.count > 0 {
                     dirtyRows += frame.rows.count
                     if attachment.grid.count != frame.rowCount || attachment.grid.first?.count != frame.cols {
