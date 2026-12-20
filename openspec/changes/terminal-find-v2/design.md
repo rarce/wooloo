@@ -25,6 +25,7 @@ A retire without hand-off (another tab, a zoom, the panel toggled) keeps `active
 ## Risks
 
 - `spans` are rebuilt only when the feed count changes (or the grid size or a find step says so), not on every frame. While feeds are put off, the highlights of all matches stay on the rows of the last feed as the text scrolls, for up to max(1 s, 10× a feed), and the selected match moves by `followMatch`'s own place, so it can drift differently from the others until the next feed. `composeForBenchmark` always calls `refreshMatches`, which the drain does only after a feed.
+- The viewport match list is read from libghostty only inside a feed and cached; the spans change only with the feed count, so nothing reads the list while a feed is pending (a scroll forces a feed).
 - Streaming at the scrollback cap (80-column log lines, a one-letter query) reproduces the slow feeds: 15–50 ms each, a hold of the lock that long. Deferral keeps them to 4–6 in 5 s at 2000 lines/s (the 1 s staleness bound), and 16–20 at 200 lines/s; a frame that carries one costs 15–50 ms, every other frame 0.6–3 ms.
 
 - Between feeds the highlights can lag: while a slow feed is put off (up to max(1 s, 10× a feed) with output flowing) the match list is the one of the last feed, so text that output scrolled meanwhile is highlighted where it was. The selected match always behaved so. A scroll feeds at once. libghostty says grid references are valid until the terminal changes; `testReadingTheViewportMatchesWhileOutputFlowsAndFeedsArePutOff` reads the list every frame for 3 s with a 20 KB scrollback, a hot query and put-off feeds, and every match stays inside the viewport without a crash.
@@ -32,3 +33,5 @@ A retire without hand-off (another tab, a zoom, the panel toggled) keeps `active
 - The poll takes the presentation lock for a read: it can wait for a feed. It runs off the main thread.
 - A restart after a re-attach selects the newest match again and scrolls to it.
 - The poll keeps running while the window is hidden (a few lock reads a second; it stops when the bar closes or the query is empty).
+
+- The long holds are not new: on `main`, with the same search open, the same scenario holds the lock 14 / 43 / 7 / 54 ms (200 and 2000 lines/s, 80×24 and 200×60) against 13 / 45 / 7 / 58 ms here. `sendInput` and `resize` take the same lock from the main thread, so a hold of that length can delay a key or a resize that arrives during it; a follow-up should feed outside the lock.
