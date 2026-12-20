@@ -223,22 +223,29 @@ final class EditorViewedKeyTests: XCTestCase {
         let repo = try sandbox.repository("repo", files: ["target.txt": "one\n"])
         try sandbox.sh("ln -s target.txt link.txt", in: "repo")
         let read = try XCTUnwrap(try compare("link.txt", in: repo))
-        let linkText = try sandbox.sh("printf 'target.txt' | git hash-object --stdin", in: "repo").trimmingCharacters(in: .whitespacesAndNewlines)
+        // Review's `wthash` hashes `readlink`'s output, which ends in a newline (since #385), so the key is of
+        // "target.txt\n"; the editor must match the listing, and `compare` has just checked that it does.
+        let linkText = try sandbox.sh("printf 'target.txt\\n' | git hash-object --stdin", in: "repo").trimmingCharacters(in: .whitespacesAndNewlines)
         XCTAssertEqual(read.key.contentHash, linkText)
         // Editing the target does not change the link's key.
         try sandbox.write(["target.txt": "changed\n"], in: "repo")
         XCTAssertEqual(try WorkspaceFiles.reviewViewedKey(path: "link.txt", at: repo)?.key.contentHash, linkText)
     }
 
-    func testAFileWithACleanFilterIsKeyedWithoutRunningItOrWritingObjects() throws {
+    func testAFileWithACleanFilterIsKeyedWithoutWritingObjectsOrTouchingTheIndex() throws {
         let repo = try sandbox.repository("repo", files: ["f.lfs": "1\n"])
         try sandbox.sh("""
-            git config filter.spy.clean 'echo run >> '"$PWD/../filter.log"'; cat'
+            git config filter.spy.clean 'cat'
             printf '*.lfs filter=spy\\n' > .gitattributes && git add .gitattributes && git commit -qm attrs
-            rm -f ../filter.log; printf '2\\n' > f.lfs
+            printf '2\\n' > f.lfs
             """, in: "repo")
+        // The listing's `status` may run the filter, so the editor's read is allowed to, as Review's is; what it must
+        // not do is write: no object is added and the index file is left as it was.
+        let objects = try sandbox.sh("find .git/objects -type f | sort", in: "repo")
+        let index = try sandbox.sh("stat -f '%m %z' .git/index", in: "repo")
         _ = try compare("f.lfs", in: repo)
-        XCTAssertFalse(FileManager.default.fileExists(atPath: sandbox.path("filter.log")), "the key never runs the clean filter")
+        XCTAssertEqual(try sandbox.sh("find .git/objects -type f | sort", in: "repo"), objects, "the key writes no object")
+        XCTAssertEqual(try sandbox.sh("stat -f '%m %z' .git/index", in: "repo"), index, "the key does not touch the index")
     }
 
     func testARenamedFileHasTheOldPathsBlobAsHeadBlobWithAndWithoutChanges() throws {
