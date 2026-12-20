@@ -134,7 +134,7 @@ final class EditorUnseenChangesStoreTests: XCTestCase {
     }
 
     /// The file is rewritten and the disk check reloads the clean tab.
-    private func rewrite(_ path: String = "a.txt", _ text: String, expecting: String? = nil) async throws {
+    private func rewrite(_ text: String, path: String = "a.txt", expecting: String? = nil) async throws {
         try sandbox.write([path: text], in: "repo")
         await store.checkDisk(at: repo.identity).value
         await wait("\(path) reloaded") { self.store.documents.first { $0.path == path }?.savedText == (expecting ?? text) }
