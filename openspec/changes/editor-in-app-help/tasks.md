@@ -17,6 +17,6 @@
 
 ## 3. Archive
 
-- [ ] 3.1 CI green; the Mac checks: the banner at 360 pt and at 400 pt has the same rows with and without Help, Tab reaches the last section of the sheet at a height of 360, the sheet at the narrow and wide window, VoiceOver reads the topics, the banner's Help
+- [ ] 3.1 CI green; the Mac checks: the banner at 360 pt and at 400 pt has the same rows with and without Help, another sheet (Settings, Connections, Crew) shown and the help chosen, Tab reaches the last section of the sheet at a height of 360, the sheet at the narrow and wide window, VoiceOver reads the topics, the banner's Help
   opens at Keep Mine, the tooltips; archive (`openspec/changes/archive/<date>-editor-in-app-help`, deltas folded) as the
   last commit.

@@ -88,12 +88,42 @@ final class EditorHelpTests: XCTestCase {
         XCTAssertEqual(EditorViewedItem(isViewed: false, isEnabled: true, disabledReason: nil).title, EditorHelp.Names.markViewed)
     }
 
-    func testTheCommandIsInTheHelpMenuAndTheTooltipsNameIt() {
+    func testTheEditorHelpCommandIsAHelpItemTitledAsTheSheetAndThePointerNamesIt() {
         let item = WoolooCommandItem.named("editor_help")
         XCTAssertEqual(item?.title, EditorHelp.title)
         XCTAssertEqual(item?.category, "Help")
+        XCTAssertTrue(WoolooCommandItem.all.contains { $0.action == "editor_help" }, "the palette lists it")
         XCTAssertTrue(EditorHelp.pointer.contains(EditorHelp.title))
         XCTAssertEqual(HerdrCommand(action: "editor_help"), .editorHelp)
         XCTAssertEqual(EditorHelp.title, "Editor and Review Help")
+    }
+
+    /// One sheet at a time: with Settings or Connections shown, the help is not offered, so its flag is never left set.
+    func testTheEditorHelpIsUnavailableWhileAnotherSheetIsShown() throws {
+        let item = try XCTUnwrap(WoolooCommandItem.named("editor_help"))
+        var availability = WoolooCommandAvailability()
+        XCTAssertTrue(item.isAvailable(availability))
+        availability.hasOtherSheet = true
+        XCTAssertFalse(item.isAvailable(availability))
+    }
+
+    func testTheBannerOpensTheHelpAtKeepMineAndAKeylessCommandReadsAsItsTitle() {
+        XCTAssertEqual(EditorHelp.bannerTopic, .keepMine)
+        XCTAssertEqual(EditorHelpView.keyLabel(ReviewCommand.markViewedAndNextFile.rawValue), "⌥⌘V")
+        XCTAssertNil(EditorHelpView.keyLabel("no_such_command"))
+        let keyless = WoolooCommandItem.all.first { $0.shortcut == nil }
+        if let keyless { XCTAssertEqual(EditorHelpView.keyLabel(keyless.action), keyless.title) }
+    }
+
+    func testTheTextNamesTheNoteCommandsAndTheMarkAsTheViewsDo() {
+        let text = EditorHelp.sections.flatMap(\.paragraphs).joined(separator: " ")
+        for title in [EditorNoteAvailability.saveAndAdd.commandTitle, EditorNoteAvailability.copy.commandTitle,
+                      EditorNoteAvailability.saveAndCopy.commandTitle, EditorHelp.Names.reload, EditorHelp.Names.markViewed,
+                      EditorHelp.Names.viewed] {
+            XCTAssertTrue(text.contains(title), "\(title) is not in the text")
+        }
+        XCTAssertEqual(EditorViewedItem(isViewed: true, isEnabled: true, disabledReason: nil).title, EditorHelp.Names.viewed)
+        XCTAssertFalse(EditorViewedItem(isViewed: false, isEnabled: true, disabledReason: nil).help.contains("⌥"),
+                       "the item toggles; ⌥⌘V is another command")
     }
 }

@@ -8,6 +8,12 @@ Wooloo SHALL offer, in its Help menu and the command palette, "Editor and Review
 #### Scenario: From the banner
 - **WHEN** the person presses Help in the banner of a file that changed on disk under unsaved edits
 - **THEN** the sheet opens at Keep Mine, which says what Compare, Discard Mine and Reload and Keep Mine do, that the banner comes back if the file changes again, and that the message's Reload… discards their edits.
+#### Scenario: A deleted file
+- **WHEN** the banner says the file was deleted on disk
+- **THEN** it has no Help button, because the help it opens explains a file that changed under unsaved edits.
+#### Scenario: Another sheet is shown
+- **WHEN** Settings or Connections is shown
+- **THEN** Editor and Review Help is unavailable in the menu and the palette, and choosing it by any other way does nothing, so its flag is never left set behind another sheet.
 #### Scenario: The banner at 360 pt
 - **WHEN** the banner is shown in an editor 360 pt wide
 - **THEN** it has the same number of rows as it has without the Help button, because the button sits on the message's line and not among the actions; between about 387 and 415 pt it keeps its one row of buttons, and at most the side-by-side layout gives way to the one below slightly wider.

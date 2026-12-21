@@ -42,7 +42,7 @@ struct EditorKeptEditsItem: View {
                 .help("Compare a snapshot of your buffer with the file on disk")
                 .accessibilityIdentifier("editor-kept-compare")
             // The comparison only reads: the way back to the file on disk is here, after a question.
-            Button("Reload…") { confirmsDiscard = true }
+            Button(EditorHelp.Names.reload) { confirmsDiscard = true }
                 .fixedSize()
                 .help("Read the file again, discarding your unsaved edits")
                 .accessibilityIdentifier("editor-kept-reload")

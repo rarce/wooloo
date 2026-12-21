@@ -64,13 +64,13 @@ enum EditorDiskChangeNotice {
 
     /// What VoiceOver reads for the item: the time and how many changes, not the 5 s state.
     static func accessibilityLabel(changedAt: Date, changes: Int, time: (Date) -> String) -> String {
-        changes > 0 ? "Changed on disk at \(time(changedAt)), \(changes) \(changes == 1 ? "change" : "changes")"
-            : "Changed on disk at \(time(changedAt))"
+        changes > 0 ? "\(EditorHelp.Names.changedOnDisk) at \(time(changedAt)), \(changes) \(changes == 1 ? "change" : "changes")"
+            : "\(EditorHelp.Names.changedOnDisk) at \(time(changedAt))"
     }
 
     /// What VoiceOver is told when the focused tab's file changed.
     static func announcement(changes: Int) -> String {
-        "Changed on disk, \(changes) \(changes == 1 ? "change" : "changes")"
+        "\(EditorHelp.Names.changedOnDisk), \(changes) \(changes == 1 ? "change" : "changes")"
     }
 
     /// The suffix of a tab's accessibility label and menu title.

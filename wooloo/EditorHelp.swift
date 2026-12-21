@@ -13,7 +13,12 @@ enum EditorHelp {
         static let discardAndReload = "Discard Mine and Reload"
         static let compare = "Compare"
         static let markViewed = "Mark Viewed"
+        static let viewed = "Viewed"
+        static let reload = "Reload…"
     }
+
+    /// The topic the banner of a file that changed under unsaved edits opens the help at.
+    static let bannerTopic = Topic.keepMine
 
     /// The Help menu's item, the palette's, and the tooltips that point to it.
     static let title = "Editor and Review Help"
@@ -42,16 +47,16 @@ enum EditorHelp {
         ]),
         Section(topic: .keepMine, title: Names.keepMine, paragraphs: [
             "You have unsaved edits and the file changed on disk, so the tab does not reload. \"\(Names.compare)\" shows your text next to the disk's. \"\(Names.discardAndReload)\" takes the disk's and drops your edits. \"\(Names.keepMine)\" keeps your text.",
-            "After \(Names.keepMine) the tab says it will overwrite the disk version from that time, and saving asks before it does. The message's Reload… discards your edits, after asking. If the file changes again, the banner comes back."
+            "After \(Names.keepMine) the tab says it will overwrite the disk version from that time, and saving asks before it does. The message's \(Names.reload) discards your edits, after asking. If the file changes again, the banner comes back."
         ]),
         Section(topic: .viewedMarks, title: "Viewed marks", paragraphs: [
             "A viewed mark says you have looked at a file as it is now. Review shows the same marks as the editor.",
-            "The status item toggles: it marks the file viewed, or takes the mark back, and goes nowhere. {review_mark_viewed_next} only marks (it never unmarks) and goes to the next file that is not viewed.",
+            "The status item (\"\(Names.markViewed)\", then \"\(Names.viewed)\") toggles: it marks the file viewed, or takes the mark back, and goes nowhere. {review_mark_viewed_next} only marks (it never unmarks) and goes to the next file that is not viewed.",
             "The mark belongs to what the file holds, so any later change clears it, yours once saved as well. Only a saved file can be marked."
         ]),
         Section(topic: .keys, title: "Keys", paragraphs: [
             "While the editor's text has the keyboard: {review_next_change} and {review_previous_change} walk the file's changes. {editor_show_change} shows what the change said before. {editor_revert_change} puts the old lines back; Edit › Undo takes them away again, and nothing is saved.",
-            "{review_add_note} writes a note for the agent on the selected lines. With unsaved edits it is \"Save and Add Note…\", and outside a Git repository it copies the note. {review_mark_viewed_next} marks the file viewed and goes on.",
+            "{review_add_note} writes a note for the agent on the selected lines. With unsaved edits it is \"\(EditorNoteAvailability.saveAndAdd.commandTitle)\", and outside a Git repository it copies the note (\"\(EditorNoteAvailability.copy.commandTitle)\", or \"\(EditorNoteAvailability.saveAndCopy.commandTitle)\" with unsaved edits). {review_mark_viewed_next} marks the file viewed and goes on.",
             "In Review, {review_next_change}, {review_previous_change}, {review_add_note} and {review_mark_viewed_next} work the same while its list of changes has the keyboard."
         ])
     ]

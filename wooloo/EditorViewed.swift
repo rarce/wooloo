@@ -26,12 +26,12 @@ struct EditorViewedItem: Equatable {
         return EditorViewedItem(isViewed: isViewed, isEnabled: true, disabledReason: nil)
     }
 
-    var title: String { isViewed ? "Viewed" : EditorHelp.Names.markViewed }
+    var title: String { isViewed ? EditorHelp.Names.viewed : EditorHelp.Names.markViewed }
     var symbol: String { isViewed ? "checkmark.circle.fill" : "circle" }
 
     var help: String {
         if let disabledReason { return disabledReason }
-        return isViewed ? "Viewed. Press to unmark it" : "Mark this file as viewed (⌥⌘V)"
+        return isViewed ? "Viewed. Press to unmark it" : "Mark this file as viewed"
     }
 
     var accessibilityValue: String { isViewed ? "Viewed" : "Not viewed" }

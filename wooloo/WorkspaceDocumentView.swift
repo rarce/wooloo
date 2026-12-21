@@ -1938,7 +1938,10 @@ struct WorkspaceDocumentView: View {
     private var canOpenInReview: Bool { document.kind == .change && document.commit == nil && actions.onOpenInReview != nil }
 
     private func diskBanner(_ notice: String) -> some View {
-        DocumentBanner(message: notice, onHelp: { actions.onOpenHelp(.keepMine) }) {
+        // Its help is about a file that changed under edits; a file that was deleted has none to point to.
+        var help: (() -> Void)?
+        if case .changed = document.diskState { help = { actions.onOpenHelp(EditorHelp.bannerTopic) } }
+        return DocumentBanner(message: notice, onHelp: help) {
             if case .changed = document.diskState {
                 Button(EditorHelp.Names.compare, action: actions.onCompareDisk)
                     .buttonStyle(.borderedProminent)

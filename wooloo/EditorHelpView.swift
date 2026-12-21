@@ -6,6 +6,7 @@ struct EditorHelpView: View {
     let topic: EditorHelp.Topic
     /// The key of a command, by its action id.
     let label: (String) -> String?
+    @FocusState private var focused: EditorHelp.Topic?
     @Environment(\.dismiss) private var dismiss
     @Environment(\.woolooTypography) private var typography
 
@@ -19,6 +20,13 @@ struct EditorHelpView: View {
         }
         .frame(minWidth: 460, idealWidth: 540, minHeight: 360, idealHeight: 520)
         .accessibilityIdentifier("editor-help")
+        // The first focus is the topic's own section, so it is not pulled back to the top once the sheet is laid out.
+        .defaultFocus($focused, topic)
+    }
+
+    /// What a command reads as in the text: its key, or its title when it has none, so a brace or an id never shows.
+    static func keyLabel(_ action: String) -> String? {
+        WoolooCommandItem.named(action).map { $0.shortcutLabel ?? $0.title }
     }
 
     private var header: some View {
@@ -58,6 +66,7 @@ struct EditorHelpView: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .focusable()
+        .focused($focused, equals: section.topic)
         .accessibilityElement(children: .contain)
     }
 

@@ -265,6 +265,7 @@ struct ContentCommands {
                                          hasCrew: hasCrew)
         // Somewhere to open a review: the selected Space's files, which are a Git worktree or say why not.
         availability.canOpenReview = canOpenReview
+        availability.hasOtherSheet = window.showsSettings || window.showsSessionPicker
         return availability
     }
 
@@ -303,6 +304,8 @@ struct ContentCommands {
 
     /// Opens the in-app help for the editor and Review, at a topic (the first one from the Help menu).
     func showEditorHelp(_ topic: EditorHelp.Topic = .changedOnDisk) {
+        // One sheet at a time: with Settings or Connections shown the flag would stay set and the help appear when they close.
+        guard !window.showsSettings, !window.showsSessionPicker else { return }
         window.editorHelpTopic = topic
         window.showsEditorHelp = true
     }

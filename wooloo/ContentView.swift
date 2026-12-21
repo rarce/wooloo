@@ -392,7 +392,9 @@ private struct DestinationContentView: View {
                 catalog: catalog, runtime: runtime, closeConnection: removeConnection)
         }
         .sheet(isPresented: $window.showsEditorHelp) {
-            EditorHelpView(topic: window.editorHelpTopic) { WoolooCommandItem.named($0)?.shortcutLabel }
+            EditorHelpView(topic: window.editorHelpTopic, label: EditorHelpView.keyLabel)
+                .environment(\.woolooTheme, theme)
+                .environment(\.woolooTypography, textScale)
         }
         .sheet(isPresented: $window.showsSettings) {
             if destinations.canAccessActiveDestination {

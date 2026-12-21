@@ -774,9 +774,13 @@ final class ContentCommandsTests: XCTestCase {
         XCTAssertEqual(window.editorHelpTopic, .changedOnDisk)
         XCTAssertFalse(window.showsSettings)
         window.showsEditorHelp = false
-        commands.showEditorHelp(.keepMine)
-        XCTAssertEqual(window.editorHelpTopic, .keepMine, "the banner's button opens at Keep Mine")
+        commands.showEditorHelp(EditorHelp.bannerTopic)
+        XCTAssertEqual(window.editorHelpTopic, .keepMine, "the banner's topic")
         window.showsEditorHelp = false
+        window.showsSettings = true
+        commands.showEditorHelp()
+        XCTAssertFalse(window.showsEditorHelp, "no help is queued behind another sheet")
+        window.showsSettings = false
         window.showsSettings = false
         commands.perform("remote_access")
         XCTAssertTrue(window.showsSettings)

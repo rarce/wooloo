@@ -59,6 +59,17 @@ Tests (Foundation-only where they can, the label lookup on the Mac):
   the lines (with unsaved edits it is "Save and Add Note…", and outside a repository it copies the note); ⌥⌘V marks and
   goes on. In Review, ⌃⌘↓/↑, ⌥⌘N and ⌥⌘V work the same while its list of changes has the keyboard (⌥⌘P and ⌃⌘⌫ are the editor's alone).
 
+### Details
+
+- The deleted-file banner has no Help button (`onHelp` only for `.changed`, like the actions).
+- The sheet gets the window's theme and text size where it is attached, as the other sheets do.
+- A command with no key reads as its title (`EditorHelpView.keyLabel`), so neither a brace nor an id shows.
+- "Reload…", "Viewed", the note commands' titles ("Save and Add Note…", "Copy as Note…", "Save and Copy as Note…") and "Mark Viewed"
+  come from `EditorHelp.Names` and `EditorNoteAvailability`, not typed twice. The viewed item's tooltip no longer names ⌥⌘V:
+  the item toggles, and ⌥⌘V is another command.
+- One sheet at a time: the command is unavailable while Settings or Connections is shown (`hasOtherSheet`); a Crew sheet
+  (state of the content view) is left to the Mac check.
+
 ## Risks
 
 - A new command needs wiring in four places (menu, availability, `ContentCommands`, palette); the existing
