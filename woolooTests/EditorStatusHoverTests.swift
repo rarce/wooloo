@@ -12,6 +12,11 @@ final class EditorStatusHoverTests: XCTestCase {
         XCTAssertEqual(EditorStatusHover.fillOpacity(hovering: false, pressed: true, enabled: true), 0, "a press that moved away has none")
     }
 
+    func testADisabledControlIsDimmedButStillReadable() {
+        XCTAssertLessThan(EditorStatusHover.disabledOpacity, 1)
+        XCTAssertGreaterThan(EditorStatusHover.disabledOpacity, 0.2)
+    }
+
     func testPressedIsStrongerThanHovered() {
         XCTAssertGreaterThan(EditorStatusHover.pressedOpacity, EditorStatusHover.hoverOpacity)
         XCTAssertGreaterThan(EditorStatusHover.hoverOpacity, 0)

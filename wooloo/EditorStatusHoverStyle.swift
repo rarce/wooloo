@@ -6,8 +6,14 @@ import SwiftUI
 
 /// The bar's button style: a plain button that fills under the pointer.
 struct EditorStatusButtonStyle: ButtonStyle {
+    /// The plain style dims a disabled button; a custom style does not, so a disabled one (Mark Viewed with "Save first")
+    /// would look enabled.
+    @Environment(\.isEnabled) private var isEnabled
+
     func makeBody(configuration: Configuration) -> some View {
-        configuration.label.editorStatusHover(pressed: configuration.isPressed)
+        configuration.label
+            .opacity(isEnabled ? 1 : EditorStatusHover.disabledOpacity)
+            .editorStatusHover(pressed: configuration.isPressed)
     }
 }
 

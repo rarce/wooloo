@@ -178,6 +178,13 @@ final class EditorHunkPeekTests: XCTestCase {
         XCTAssertFalse(item.isAvailable(state), "a preview has no caret")
     }
 
+    /// The peek keeps the keyboard, so its Revert button answers ⌃⌘⌫ too, with the same key as the command (one definition).
+    func testThePeeksRevertButtonAnswersTheCommandsKey() {
+        let shortcut = EditorCommand.revertChange.shortcut
+        XCTAssertNotNil(shortcut)
+        XCTAssertEqual(shortcut?.modifiers, [.control, .command])
+    }
+
     func testRevertChangeTakesOnlyTheUnstagedChangeTheCaretIsIn() {
         let hunks = [EditorHunk(newLine: 2, newCount: 3, oldLine: 2, oldCount: 3, base: .index),
                      EditorHunk(newLine: 10, newCount: 0, oldLine: 10, oldCount: 2, base: .index),

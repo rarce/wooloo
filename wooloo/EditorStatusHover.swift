@@ -9,6 +9,8 @@ enum EditorStatusHover {
     /// more while it is pressed.
     static let hoverOpacity = 0.08
     static let pressedOpacity = 0.16
+    /// How much of its look a disabled control keeps, as the plain button style leaves it.
+    static let disabledOpacity = 0.4
 
     /// How far the fill reaches past the control's own frame, so that it does not change the layout.
     static let horizontalReach = 4.0
