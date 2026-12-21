@@ -101,6 +101,11 @@
 - [ ] 5.3 Machine picker and root in the manifest editor and setup, shown only when `hc machine ls` has
   machines, saving to the local state with the consent text.
 
+- [ ] 5.7 **Restarting a remote role (#504, `CrewLauncherRestart`) is out of scope until phase 5.** Today it fails safe: the restart reads
+  `crewTerminals` without `machines` and the roster filters out `/` addresses, so a remote role is never offered a restart and nothing is
+  typed into it; `CrewPlan.restricted(to:)` drops `.createRemoteTab` for the same reason. Applying a Claude Code update to a role on a machine
+  is the roster's remote badge (5.2) plus a restart that reads `machine/tN`; until then the role is relaunched by Bring Up as any stopped role.
+
 - [ ] 5.5 Remove Machine: the confirmation says that removing a machine **suspends** its access to the hub's terminal,
   that adding it again restores it with no new launch, and that the only revocation is replacing the hub's terminal
   (Revoke, task 2.2), not restarting it.
