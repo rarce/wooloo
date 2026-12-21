@@ -285,6 +285,9 @@ enum PromptDraft {
         while let last = lines.last, last.allSatisfy(\.isWhitespace) { lines.removeLast() }
         let rules = lines.indices.filter { isRule(lines[$0]) }
         guard rules.count >= 2, let bottom = rules.last, let top = rules.dropLast().last, bottom - top >= 2 else { return .unknown }
+        // Claude Code draws both edges of the box the full width, so a ruled line typed in a draft almost never matches the
+        // other edge: a box whose edges differ in width is not read (it could be a draft that holds a rule).
+        guard width(lines[top]) == width(lines[bottom]) else { return .unknown }
         let inside = lines[(top + 1)..<bottom].map(content)
         guard let first = inside.first, let mark = first.first, marks.contains(mark) else { return .unknown }
         let typed = ([String(first.dropFirst())] + inside.dropFirst()).map { $0.trimmingCharacters(in: .whitespaces) }
@@ -293,8 +296,11 @@ enum PromptDraft {
         return .text
     }
 
+    private static func width(_ line: String) -> Int { line.trimmingCharacters(in: .whitespaces).count }
+
     /// A box's edge: a line of nothing but rule characters, at least 8 wide, or one that carries a label, as Claude Code
-    /// started with `-n <name>` draws it (`──── mc-dev ─`): rule characters, a space, the name, a space, rule characters.
+    /// started with `-n <name>` draws it (`──── mc-dev ─`): rule characters, a space, the name, a space, rule characters
+    /// (spaces on both sides of the name).
     /// A line that merely contains rule characters (a prompt, a message) is not an edge.
     private static func isRule(_ line: String) -> Bool {
         let trimmed = line.trimmingCharacters(in: .whitespaces)
