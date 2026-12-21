@@ -61,6 +61,8 @@ The two tabs of one file at one location (the Space's Review's, with its root, a
 
 If the rootless tab is dirty and the same file is then opened from the Space's Review, there are two buffers: the new tab is clean and reads the file from disk, so it shows the text on disk and not the dirty one's edits. A note added in the new tab quotes the new tab's saved text and its line projection (`EditorNoteProjection`) is computed from the new tab's text, as for any tab.
 
+Twins are the tabs with the same `location.identity` and path. A tab for the same file opened at another location (a terminal link opens one at the file's own folder, §6) is not one: it still shows "Changed on disk" for the person's own save, as it does today. The helper clears `asksToOverwrite` and `overwriteVersion` as the tab being saved does. A disk check already running when the save completes is harmless: it goes by the version the twin had when the check started (`compareWithDisk` skips a tab whose `version` is no longer that one), and a check that reads after the write finds the twin already current.
+
 The change is in `save`'s success branch and one helper next to it; nothing else of the store's disk logic changes.
 
 ## Alternatives not taken

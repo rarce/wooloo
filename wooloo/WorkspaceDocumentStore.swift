@@ -456,14 +456,15 @@ final class WorkspaceDocumentStore: ObservableObject {
     }
 
     /// Opens a document, or activates it when it is already open. A preview replaces the
-    /// previous preview unless that one has unsaved edits.
+    /// previous preview unless that one has unsaved edits. `reviewRoot` is the Review a file outside its folder was opened
+    /// from (#489): it is part of the tab's identity, so it names the tab, and an open one is not changed by it.
     func open(_ kind: WorkspaceDocumentKind, path: String, at location: WorkspaceFileLocation,
               reveal: WorkspaceDocumentReveal? = nil, commit: String? = nil, originalPath: String? = nil,
-              scope: WorkspaceDiffScope? = nil, preview: Bool = false, focus: Bool = false) {
+              scope: WorkspaceDiffScope? = nil, preview: Bool = false, focus: Bool = false, reviewRoot: String? = nil) {
         // A big jump to a file (Go to File, a symbol, a result, a click in the terminal, Review's open at line) leaves a
         // place to come back to; opening from the explorer passes neither a focus nor a reveal and records nothing (#453).
         if kind == .file, focus || reveal != nil { recordJump() }
-        var document = WorkspaceDocument(space: space, location: location, path: path, kind: kind)
+        var document = WorkspaceDocument(space: space, location: location, path: path, kind: kind, reviewRoot: reviewRoot)
         document.reveal = reveal
         if focus { document.focusRequest = UUID() }
         if let scope { document.diffScope = scope }
@@ -947,6 +948,7 @@ final class WorkspaceDocumentStore: ObservableObject {
                 documents[currentIndex].diskState = .current
                 documents[currentIndex].asksToOverwrite = false
                 documents[currentIndex].overwriteVersion = nil
+                bringCleanTwinsAlong(of: currentIndex)
                 schedulePersistence(immediately: true)
                 onSaved()
             case .failure(let error):
@@ -975,6 +977,28 @@ final class WorkspaceDocumentStore: ObservableObject {
             }
         }
         return true
+    }
+
+    /// The other tabs of the file just saved at `index`, at the same location (a file opened from a Review and from elsewhere is
+    /// two tabs, #489), take what was saved when they have no edits of their own: the write is the person's, so it is no
+    /// "changed on disk" for them. One with edits is left to the disk check, which marks it changed and offers Keep Mine.
+    private func bringCleanTwinsAlong(of index: Int) {
+        let saved = documents[index]
+        for twin in documents.indices where twin != index {
+            let other = documents[twin]
+            guard other.kind == .file, !other.isUntitled, other.isEditable, other.path == saved.path,
+                  other.location.identity == saved.location.identity, !other.isDirty, !other.isLoading, !other.isSaving,
+                  other.version != nil else { continue }
+            documents[twin].text = saved.savedText
+            documents[twin].savedText = saved.savedText
+            documents[twin].version = saved.version
+            documents[twin].unseen = nil
+            documents[twin].error = nil
+            documents[twin].diskState = .current
+            documents[twin].asksToOverwrite = false
+            documents[twin].overwriteVersion = nil
+            documents[twin].diskReload = UUID()
+        }
     }
 
     /// Makes a tab whose file was deleted count as unsaved, so a file that comes back at its

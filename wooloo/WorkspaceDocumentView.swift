@@ -112,6 +112,12 @@ struct WorkspaceDocument: Identifiable {
     let location: WorkspaceFileLocation
     let path: String
     let kind: WorkspaceDocumentKind
+    /// The root of the Review this file was opened from, for a file of the repository outside that Review's folder (#489): the
+    /// tab's location is then the repository's top level, not the Review's root, and `EditorWorktree` answers with this root,
+    /// so the file's viewed mark, notes and Open in Review are the Review's. Set when the tab is created and never changed:
+    /// it is part of `id`, so the same file opened from another Review is another tab. Given when the tab is created
+    /// (`WorkspaceDocumentStore.open`, the session's snapshot), never changed.
+    private(set) var reviewRoot: String?
     /// Full hash for `.commit` documents.
     var commit: String?
     /// Pre-rename path for `.commit` documents.
@@ -219,7 +225,8 @@ struct WorkspaceDocument: Identifiable {
     }
     var id: String {
         if isUntitled { return "\(space ?? "")|\(location.identity)|untitled|\(backupID.uuidString)" }
-        return "\(space ?? "")|\(location.identity)|\(kind.rawValue)|\(commit ?? "")|\(path)"
+        let base = "\(space ?? "")|\(location.identity)|\(kind.rawValue)|\(commit ?? "")|\(path)"
+        return reviewRoot.map { base + "|review:" + $0 } ?? base
     }
     var isDirty: Bool { isEditable && text != savedText }
     /// The patch a diff document shows.
@@ -258,6 +265,9 @@ struct WorkspaceDocument: Identifiable {
         if samePath.contains(where: { $0.kind != kind }) { details.append(kind.rawValue) }
         if samePath.contains(where: { $0.location != location }) {
             details.append("\(location.machineLabel) · \(location.session) · \(location.workspaceLabel) · \(location.root)")
+        }
+        if samePath.contains(where: { $0.reviewRoot != reviewRoot }) {
+            details.append(reviewRoot.map { "Review of \(($0 as NSString).lastPathComponent)" } ?? "no Review")
         }
         return details.isEmpty ? title : "\(title) — \(details.joined(separator: " · "))"
     }
