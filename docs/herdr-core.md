@@ -25,6 +25,7 @@ Use the [manual test runbook](herdr-core-manual-tests.md) and record results the
 - A background wooloo window can take the terminal size from a viewer in another process if it resizes before Core reports a different size. When another window in the same wooloo process already shows that terminal in front, the background window switches to observing before resizing.
 - Background windows attach new panes as observers. A pane with no active viewer keeps its current size until its window comes to the front. Both cases need Core to expose whether another viewer is attached.
 - Changing focus reattaches each pane, replays its attach history and loses its scrollback position and Find highlight. Preserving these needs an in-place switch between active and observing.
+- A deeper Find history lasts until the pane is attached again: a new ⌘F reaches back to what Core keeps, and a focus change, a resize or a reconnect brings back the usual 2,000 lines.
 - Without `resize_notifications`, observers can receive a size event after the corresponding output and briefly wrap at the previous width. Cores that send RESIZE frames deliver size and output in order.
 
 ### Mobile migration
