@@ -2005,7 +2005,10 @@ extension CrewLauncherTests {
             XCTAssertTrue($0.localizedDescription.contains("Running a role on build-box needs your confirmation"), $0.localizedDescription)
         }
         XCTAssertEqual(h.runs().count, 0)
-        XCTAssertEqual(h.core.callsTo("machine.exec").count, 1)
+        // The plan asked the machine once, and so did the start's own plan, which it compares with the one the person confirmed.
+        XCTAssertEqual(h.core.callsTo("machine.exec").count, 2)
+        XCTAssertTrue(h.core.callsTo("machine.exec").allSatisfy { ($0.params["line"] as? String)?.contains("cat >") != true },
+                      "Nothing was written on the machine")
     }
 
     func testARoleOnAMachineIsLaunchedThereWithTheHubAsItsCaller() throws {
@@ -2052,13 +2055,17 @@ extension CrewLauncherTests {
         // What launched it is kept with its placement, and what the person accepted is not asked again.
         let hosts = CrewHostsStore.read(path: h.common + "/" + CrewHosts.file)
         XCTAssertEqual(hosts.placement(on: "build-box")?.session, "crew-test")
+        // The plan and the start's own plan each asked the machine (`hc`, `claude`, the root), and the start wrote the prompt.
+        let (execs, lists, statuses) = (h.core.callsTo("machine.exec").count, h.core.callsTo("machine.list").count,
+                                        h.core.callsTo("server.status").count)
+        XCTAssertEqual(execs, 2 + writes.count)
         let again = try CrewPlanner.planReply(root: h.root, appSpace: nil, fresh: false, on: h.connection, host: h.tools.host,
                                               hostsAcceptance: .files(in: CrewHostsAcceptance.directory(in: h.runtime)))
         XCTAssertNil(again.consents)
         XCTAssertEqual(again.actions.map(\.action), ["running", "running"], "A role that runs on a machine is a running role")
-        XCTAssertEqual(h.core.callsTo("machine.exec").count, writes.count + 1, "A machine whose role runs is not asked again")
-        XCTAssertEqual(h.core.callsTo("machine.list").count, 2, "Asked for the first plan and the start, not for the plan of a running crew")
-        XCTAssertEqual(h.core.callsTo("server.status").count, 2)
+        XCTAssertEqual(h.core.callsTo("machine.exec").count, execs, "A machine whose role runs is not probed again")
+        XCTAssertEqual(h.core.callsTo("machine.list").count, lists, "Nor is the list of machines asked for")
+        XCTAssertEqual(h.core.callsTo("server.status").count, statuses)
     }
 
     func testARootWrittenThroughALinkIsAcceptedWhenTheMachineSaysWhereItIs() throws {
