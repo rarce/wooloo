@@ -206,7 +206,7 @@ extension CoreSessionBackend {
                 // the crew is claimed for the Space.
                 let (loaded, _) = try CrewPlanner.load(root: manifest.root)
                 try CrewClaudeAcceptance.files(in: CrewClaudeAcceptance.directory(in: runtimeRoot)).readOnly.authorize(
-                    try CrewClaudeOptions.load(root: manifest.root, manifest: loaded), crew: manifest.crew,
+                    try CrewClaudeOptions.load(root: manifest.root, manifest: loaded, autoMode: CrewClaudeAvailability.autoMode()), crew: manifest.crew,
                     root: manifest.root, confirmed: acceptedOptions, preview: preview)
                 let run = CrewNativeRuns.Start(
                     root: manifest.root, space: space, appSpace: self.appSpaceID(of: space), preview: preview,

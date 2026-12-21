@@ -219,7 +219,8 @@ final class CrewOptionsSaveTests: XCTestCase {
         XCTAssertEqual(try roles(), ["fx-lead", "fx-dev"])
         let options = try CrewClaudeOptions.load(root: repo, manifest: try XCTUnwrap(manifest()))
         XCTAssertEqual(options.arguments(role: "fx-lead"), ["--permission-mode", "plan"])
-        XCTAssertEqual(options.arguments(role: "fx-dev"), ["--agent", "d"])
+        // fx-dev keeps its own `agent` and wooloo's default mode, not fx-lead's `plan`: the options did not move with the names.
+        XCTAssertEqual(options.arguments(role: "fx-dev"), ["--permission-mode", "auto", "--agent", "d"])
     }
 
     func testARemovedRoleWhoseNameIsReusedKeepsNoOneElsesOptionsAfterAFailedWrite() throws {
@@ -230,7 +231,8 @@ final class CrewOptionsSaveTests: XCTestCase {
         let before = content
         failingSave(draft, revision: revision)
         XCTAssertEqual(content, before)
-        XCTAssertEqual(try CrewClaudeOptions.load(root: repo, manifest: try XCTUnwrap(manifest())).arguments(role: "fx-dev"), ["--agent", "d"])
+        XCTAssertEqual(try CrewClaudeOptions.load(root: repo, manifest: try XCTUnwrap(manifest())).arguments(role: "fx-dev"),
+                       ["--permission-mode", "auto", "--agent", "d"], "Its own options and the default mode, not the `plan` of whoever had the name")
         XCTAssertFalse(FileManager.default.fileExists(atPath: repo + "/" + CrewManifestStore.unfinishedFile))
     }
 

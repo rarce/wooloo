@@ -549,7 +549,8 @@ extension CoreSessionBackend {
             let main = try CrewManifest.mainRootBlocking(of: root)
             let snapshot = try CrewManifestStore.read(root: main)
             return try CrewOptionsPreview.make(draft, manifest: snapshot.text, sibling: snapshot.sibling, root: main,
-                                               skillInstalled: CrewPlanInputs.skillInstalled(root: main, host: .live))
+                                               skillInstalled: CrewPlanInputs.skillInstalled(root: main, host: .live),
+                                               autoMode: CrewClaudeAvailability.autoMode())
         }
     }
 

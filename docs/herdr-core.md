@@ -4,9 +4,9 @@
 
 Last checked on 2026-11-30 against wooloo through [PR #202](https://github.com/rarce/wooloo/pull/202), [Herdroid `main` at `2f3a093`](https://github.com/rarce/wooloo-android/tree/2f3a093acce55cc09b4f973ae0f9bafa09283063), and the [official Core release manifest](https://releases.herdr.dev/core/latest.json).
 
-- **wooloo on macOS.** Core is available as an opt-in preview for local and SSH sessions, including on a Mac without the TUI binary. The TUI is still the default. Core's minimum supported version is **0.1.21**. The installer pins **0.1.22**, which was the current upstream release on that date. As of 2026-12-11, Core 0.1.23 (2026-12-01) is the upstream release and the installer still pins 0.1.22. The protocol probe has run against 0.1.22 on Linux and macOS.
+- **wooloo on macOS.** Core is available as an opt-in preview for local and SSH sessions, including on a Mac without the TUI binary. The TUI is still the default. Core's minimum supported version is **0.1.21**. The installer pins **0.1.23** (#507), with the SHA-256 of each build taken from the release's manifest and checked against the download. The protocol probe has run against 0.1.22 on Linux and macOS; the 0.1.23 checks of crew remote hosts ran in Docker (`docs/crew-remote-hosts.md`). wooloo never replaces a core that is already installed, and nothing in the app offers to update an older one: Core's own updater (`hc update`) does that.
 - **Herdroid (wooloo mobile).** Direct SSH, Cloudflare, QR import, SSH reuse across pane switches, and watch-only viewing are already in place. The API still gets `session.snapshot` and events through `remote-api-bridge`, and the terminal still uses `herdr terminal session control/observe`. Herdroid cannot connect to a host that runs only `hc` yet. [Herdroid transport](https://github.com/rarce/wooloo-android/blob/2f3a093acce55cc09b4f973ae0f9bafa09283063/README.md#how-it-talks-to-herdr)
-- **Agent recovery.** Core merged [OSC 7577](https://github.com/herdrdev/herdr-core/pull/429) after the 0.1.22 release. wooloo already starts kept terminals. Resuming the original agent after a reboot still requires a release containing the change and an agent that reports how to resume. As of 2026-12-11, Core 0.1.23 contains it; wooloo's installer does not install that version yet. Without that report, a kept terminal recovers a shell.
+- **Agent recovery.** Core merged [OSC 7577](https://github.com/herdrdev/herdr-core/pull/429) after the 0.1.22 release. wooloo already starts kept terminals. Resuming the original agent after a reboot still requires a release containing the change and an agent that reports how to resume. Core 0.1.23 contains it, and wooloo's installer installs that version. Without that report, a kept terminal recovers a shell.
 - **Existing sessions.** The TUI and Core run separate servers. Switching a connection to Core does not transfer running TUI terminals or their layout. Agent views, popups, and editing and reloading the TUI's `config.toml` remain TUI features in wooloo.
 
 **Readiness.** Core can already run new desktop sessions. Before making it the default for new desktop connections, finish the [desktop validation](#desktop-validation) and decide which gaps warrant keeping the TUI as a fallback. Retiring the TUI also requires a path for existing sessions and a decision on Herdroid, wooloo Remote Access, agent recovery, and TUI-only features.
@@ -37,14 +37,14 @@ Herdr's [official mobile app](https://herdr.dev/mobile/) already connects direct
 
 ## Turning it on
 
-1. Install herdr-core on this Mac with its [official installer](https://herdr.dev/core), or let the first-run wizard do it (**Install herdr-core 0.1.22…**, step 3). Either way, Core's own updater keeps it current; wooloo does not bundle a core.
+1. Install herdr-core on this Mac with its [official installer](https://herdr.dev/core), or let the first-run wizard do it (**Install herdr-core 0.1.23…**, step 3). Either way, Core's own updater keeps it current; wooloo does not bundle a core.
 2. In **Settings → herdr-core** (under Connection), turn on **Offer herdr-core sessions**.
 3. Open a session:
    - **First run:** choose **Use herdr-core (preview)**.
    - **Later:** in **Manage Connections**, add a connection with **herdr-core session (preview)** turned on. It can be on this Mac or on an SSH host.
 
 **On an SSH host,** wooloo runs `hc connect` over its own SSH connection. If the host has no herdr-core:
-- The host's entry in **Manage Connections** offers **Install herdr-core 0.1.22 on This Host…**. It asks first.
+- The host's entry in **Manage Connections** offers **Install herdr-core 0.1.23 on This Host…**. It asks first.
 - It downloads the build for the host's platform from `releases.herdr.dev`.
 - It checks the download against a SHA-256 built into wooloo.
 - It installs it in `~/.local/bin`. On a Mac, it installs the archive's `Herdr Core.app` as the official installer does, after checking that Herdr signed it.

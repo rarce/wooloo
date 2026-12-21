@@ -46,19 +46,20 @@ final class CrewEffectiveLineTests: XCTestCase {
         })
     }
 
-    func testNothingSetPassesOnlyTheCrewsModelOptions() throws {
+    func testNothingSetPassesTheCrewsModelOptionsAndWoolooDefaultMode() throws {
         let preview = try preview(try draft())
         XCTAssertEqual(preview.roles.map(\.name), ["lead", "dev"])
         XCTAssertNil(preview.problem)
         let lead = preview.roles[0]
         XCTAssertEqual(lead.options.map(\.key), ["effort", "permission_mode"])
         XCTAssertEqual(lead.options[0].origin, "project")
-        XCTAssertEqual(lead.options[1].origin, "default", "Claude's own default when nothing is set")
+        XCTAssertEqual(lead.options[1].origin, "wooloo", "wooloo's own default when nothing is set")
+        XCTAssertEqual(lead.options[1].values, ["auto"])
+        XCTAssertNotNil(lead.options[1].sensitive, "It is confirmed before the start, as the plan says")
         XCTAssertTrue(lead.line.hasPrefix("claude --session-id "), lead.line)
         XCTAssertTrue(lead.line.contains("-n lead --append-system-prompt-file "), lead.line)
-        XCTAssertTrue(lead.line.contains("--effort high"), lead.line)
+        XCTAssertTrue(lead.line.contains("--effort high --permission-mode auto"), lead.line)
         XCTAssertTrue(lead.line.hasSuffix(" Hello."), lead.line)
-        XCTAssertFalse(lead.line.contains("--permission-mode"))
     }
 
     func testTheLineIsTheLaunchersWithTheSavedOptions() throws {
