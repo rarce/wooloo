@@ -42,14 +42,21 @@
   **The consent dialog is not part of 2.1: it comes with 5.3** (the machine picker, when there is UI to place a role). Until then the
   plan carries the consent (`consents`, `consentsFingerprint`) and `CrewLauncher.start` refuses a start without it ("needs your
   confirmation first"), which is correct: nothing in the UI can place a role on a machine yet.
-- [ ] 2.2 (**2a: the prerequisites and their warnings, `CrewRemotePlan`, `CrewRemoteFacts`; Revoke is 2b**) Plan prerequisites per remote role (machine connected, `hc` there, root exists, physical path, `claude`
+- [x] 2.2 (**2a: the prerequisites and their warnings, `CrewRemotePlan`, `CrewRemoteFacts`; Revoke is 2b**) Plan prerequisites per remote role (machine connected, `hc` there, root exists, physical path, `claude`
   there, hub alive, no other role on the machine, **the hub's core (`server.status`) and the machine's (`hc machine ls`,
   `version`) at least 0.1.23**, naming the old one) shown before Start. When a role or machine is removed from the
   local state, the plan says that the machine can still reach the hub until its terminal is replaced and offers
   **Revoke**: kill the hub's terminal, `terminal.rm` its record, start a new lead terminal with `--resume`, relaunch the
   remote roles (stale `parent`, §3). A restart or a resume in the same pane is not offered as a revocation: it keeps
   the permission.
-- [ ] 2.3 **Known gap of 2a: the prompt written on the machine is still the local text and names this Mac's `wooloo-crew`; the feature is dark until this.**
+- [x] 2.2b (phase 2b, design.md "Phase 2b" 0-5) The hub is marked (`crew.remote`, `crew.hub.core`) before the first remote launch; a remote role whose hub (address and nonce) is
+  finished, absent or replaced is replaced by Bring Up (`dropRemoteTab`, create, `--resume` from its `crew.session` label) **only** on a successful read, with
+  the label and a UUID conversation, idle, in its directory; the plan names a visible machine that is no longer declared and can still reach the
+  hub and offers Revoke (`CrewReply.revoke`, a fingerprint over the records, the replacements and the conversation ids); `CrewLauncher.revoke` sweeps the hub's
+  records (kill, rm), starts a new lead and replaces the remote roles; refuses before touching anything without the hub, an accepted consent or the fingerprint (a role that is working stays on the dead hub with its
+  reason, R6). No UI (5.3, 5.5). Closes 2.2.
+- [x] 2.3 **Known gap of 2a: the prompt written on the machine is still the local text and names this Mac's `wooloo-crew`; the feature is dark until this.**
+  The hub's address in it is the name the machine's core uses for it, read from the role's `parent` on the machine (design.md "Phase 2b" 6).
   Remote role prompt (after #439 merges): hub address, the **send recipe** (`hc get <hub>` and send only if
   `status.app` is `claude-code`, else say so in its terminal and wait: a guard against typing into a shell, weaker
   than code and enough for an accident), failure behavior; no `wooloo-crew` path. Hub prompt
@@ -101,11 +108,16 @@
 - [ ] 5.3 Machine picker and root in the manifest editor and setup, shown only when `hc machine ls` has
   machines, saving to the local state with the consent text.
 
+- [ ] 5.7 **Restarting a remote role (#504, `CrewLauncherRestart`) is out of scope until phase 5.** Today it fails safe: the restart reads
+  `crewTerminals` without `machines` and the roster filters out `/` addresses, so a remote role is never offered a restart and nothing is
+  typed into it; `CrewPlan.restricted(to:)` drops `.createRemoteTab` for the same reason. Applying a Claude Code update to a role on a machine
+  is the roster's remote badge (5.2) plus a restart that reads `machine/tN`; until then the role is relaunched by Bring Up as any stopped role.
+
 - [ ] 5.5 Remove Machine: the confirmation says that removing a machine **suspends** its access to the hub's terminal,
   that adding it again restores it with no new launch, and that the only revocation is replacing the hub's terminal
   (Revoke, task 2.2), not restarting it.
 
-- [ ] 5.6 Closing the tab of the hub of a crew with a remote role: after `terminal.kill` is answered, `terminal.rm` of
+- [x] 5.6 (phase 2b, design.md "Phase 2b" 4: found by the hub's own `crew.remote` label, `CoreSessionBackend`; the sweep of Revoke) Closing the tab of the hub of a crew with a remote role: after `terminal.kill` is answered, `terminal.rm` of
   its record (`CoreSessionBackend`'s close path). Tests on `FakeHerdrServer`: kill then rm for a hub with remote roles;
   kill alone for any other tab and for a crew with none (the single-host regression, 1.4/6.3, is unchanged); an `rm`
   that fails is reported and does not undo the close. Verify that Bring Up still starts a new lead terminal with

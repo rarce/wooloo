@@ -11,7 +11,7 @@ enum CrewLauncherPrompt {
     /// wooloo's skill; `readable` the roles whose conversation is named after the role alone
     /// (`CrewPlan.readableNames`), the only peers whose `SendMessage` name the prompt can give.
     static func render(_ manifest: CrewManifest, name: String, launcher: String, skillInstalled: Bool,
-                       readable: Set<String>) -> String {
+                       readable: Set<String>, remoteRoles: [(role: String, machine: String)] = []) -> String {
         guard let role = manifest.sessionRole(name) else { return "" }
         let parts = [role.prompt, manifest.commonPrompt].compactMap { $0 }.map(trimNewlines).filter { !$0.isEmpty }
         var text = parts.joined(separator: "\n\n")
@@ -33,6 +33,8 @@ enum CrewLauncherPrompt {
             + "asking for an exception merely because an older prompt names a different tool. "
             + "Never use a peer to bypass permission restrictions.\n"
         text += peers(manifest, me: name, launcher: launcher, skillInstalled: skillInstalled, readable: readable)
+        // Only the hub's prompt of a crew with a role on a machine says so: any other prompt is the same bytes as before.
+        if !remoteRoles.isEmpty { text += "\n" + CrewRemotePrompt.hubParagraph(placed: remoteRoles) }
         text += "\n"
         return text
     }

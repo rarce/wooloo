@@ -698,20 +698,65 @@ final class CoreSessionBackend: SessionBackend, @unchecked Sendable {
         return try connection().call("terminal.run", params, as: CoreTerminal.self).address
     }
 
+    /// What `terminal.kill` answers: the terminal's own record, of which only the labels are read, leniently.
+    private struct KilledTerminal: Decodable {
+        let labels: [String: String]
+        private enum CodingKeys: String, CodingKey { case labels }
+        init(from decoder: Decoder) throws {
+            let values = try decoder.container(keyedBy: CodingKeys.self)
+            labels = (try? values.decodeIfPresent([String: String].self, forKey: .labels)) ?? [:]
+        }
+    }
+
+    /// Ends `terminals`. For the ones that may have been the hub of roles on machines the labels come from the answer: core 0.1.23's
+    /// `terminal_kill` (`api.rs`) ends the terminal only if it is live and then answers with its record, labels included, whether it was
+    /// live or had already finished; it fails with `not_found` only for a record that is gone. Not relied on alone: a reply without labels,
+    /// or none, falls back to the labels of the last snapshot the backend read (`latestTerminals`, no extra call), and a terminal that
+    /// had finished or was already removed is treated like one that was just killed.
     private func kill(_ terminals: [String]) throws {
         let connection = try connection()
         var firstRefusal: CoreProtocolError?
+        var ended: [CrewPlanTerminal] = []
+        let snapshot = lock.withLock { latestTerminals }
+        func known(_ address: String) -> [String: String] { snapshot.first { $0.address == address }?.labels ?? [:] }
         for terminal in terminals {
             do {
-                _ = try connection.call("terminal.kill", ["terminal": terminal], as: TerminalCommandReply.self)
+                let killed = try connection.call("terminal.kill", ["terminal": terminal], as: KilledTerminal.self)
+                ended.append(CrewPlanTerminal(address: terminal, state: "finished", labels: known(terminal).merging(killed.labels) { $1 }))
             } catch CoreProtocolError.remote(kind: "not_found", _) {
-                continue // Another client already removed this terminal.
+                // Another client already removed this terminal: nothing to kill, but the sweep of the hub's records still applies.
+                ended.append(CrewPlanTerminal(address: terminal, state: "finished", labels: known(terminal)))
+                continue
             } catch let error as CoreProtocolError {
                 guard case .remote = error else { throw error }
                 if firstRefusal == nil { firstRefusal = error }
             }
         }
+        // The tab is closed whatever follows: a record that may still hold a machine's access is removed, and a failure is said after.
+        let unremoved = Self.releaseAccess(of: ended, on: connection)
         if let firstRefusal { throw firstRefusal }
+        if !unremoved.isEmpty {
+            throw WorkspaceFileError.message("The tab was closed, but a machine may still read \(unremoved.joined(separator: ", ")) "
+                                             + "until its record is removed.")
+        }
+    }
+
+    /// A closed terminal that was the hub of roles on machines (it carries the mark, or, made before the mark, a terminal of the same
+    /// crew on a machine names it) is removed from the core with the finished records of the hub, which are what a machine's access
+    /// lives in. Any other terminal costs nothing here, and a crew's own terminal costs one list. Returns what could not be removed.
+    private static func releaseAccess(of closed: [CrewPlanTerminal], on connection: CoreConnection) -> [String] {
+        var unremoved: [String] = []
+        var children: [CrewPlanTerminal]?
+        for terminal in closed {
+            guard let crew = CrewPlanner.crew(of: terminal), terminal.labels["crew.project"] != nil else { continue }
+            if terminal.labels[CrewRemoteHub.markLabel] == nil {
+                if children == nil { children = (try? CrewPlanTerminal.list(on: connection)) ?? [] }
+                guard CrewRemoteHub.grantsAccess(terminal, children: children ?? []) else { continue }
+            }
+            do { try CrewLauncher.endAndRemove(terminal.address, on: connection, kill: false) } catch { unremoved.append(terminal.address) }
+            unremoved += CrewLauncher.sweepHubRecords(crew: crew, hubRole: terminal.labels["crew.tab"], on: connection)
+        }
+        return unremoved
     }
 
     private static var closedTabDestination: WorkspaceFileError {

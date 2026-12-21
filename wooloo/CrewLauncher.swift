@@ -125,7 +125,7 @@ enum CrewLauncher {
                 var environment = try CrewPlanInputs.environment(for: manifest, host: tools.host, freshRoles: freshRoles)
                 claude = environment.claude
                 environment.remote = CrewRemoteFacts.input(hosts: hosts, crew: crew, on: connection, running: running,
-                                                           unreachable: unreached, acceptance: remoteAcceptance)
+                                                           unreachable: unreached, terminals: terminals, acceptance: remoteAcceptance)
                 remoteInput = environment.remote
                 return environment
             }
