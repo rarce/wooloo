@@ -10,7 +10,7 @@ Not every file of the repository is the Space's: Review's picker can also offer 
 
 ### 1. The tab carries the Review's root
 
-`WorkspaceDocument.reviewRoot: String?`: the root of the Review that listed the file, only for a tab whose location is not that root, which is the file outside the Review's folder (`ReviewRepositoryPaths.reviewRoot(for:in:)` is nil inside the folder and at the top level). It is set when the tab is created and not changed afterwards; a `var` with a default so the memberwise initializer and every other call site stay as they are.
+`WorkspaceDocument.reviewRoot: String?`: the root of the Review that listed the file, only for a tab whose location is not that root, which is the file outside the Review's folder (`ReviewRepositoryPaths.reviewRoot(for:in:)`, the one function `ReviewRepositoryPaths` gets, is nil inside the folder and at the top level). It is `private(set)`: it is given when the tab is created (`WorkspaceDocumentStore.open(…, reviewRoot:)` and the session's snapshot) and never changes afterwards, which the id depends on (#492's binding by id and the jump history hold ids across edits). It has a default, so the memberwise initializer and every other call site stay as they are.
 
 `openReviewFile(_:in: worktree)` is the one place that sets it: `opening` already says whether the file is inside the folder, and `reviewRoot(for:in:)` says which root, as `reviewLocation(root:)` spells it (`ReviewWorktrees.normalized(worktree.root)`). Everything that opens a file from a Review goes through `openReviewFile`: the rows and the notes of the Review tab, Open File at line, and ⌥⌘V's next file (`openNextReviewFile`), so ⌥⌘V follows the same rule with no code of its own.
 
@@ -25,11 +25,13 @@ The tab's *location* stays the top level, so its text, its Git gutter, its save 
 `resolve(path:in:reviewRoot:)` and `worktree(ofFile:at:reviewRoot:)` (default nil). Before looking among the known places, when `reviewRoot` is given:
 
 1. `found = location(of: directory)`, as now (the file's top level and its prefix);
-2. `review = location(of: reviewRoot)`, the same read for the root's own folder, from the same cache;
-3. if `ownedRoot(reviewRoot:, reviewToplevel:, fileToplevel:, canonical:)` (pure) says the file's top level is the root's top level, and the root is that top level or inside it, the answer is `Resolved(root: normalized(reviewRoot), path: found.prefix + name)`;
-4. otherwise (the root's folder is gone, the file is in a nested repository or a worktree, a session file that names something else) the lookup goes on exactly as it does today.
+2. `review = location(of: reviewRoot)`, the same `git rev-parse --show-toplevel --show-prefix` for the root's own folder, from the same cache;
+3. if `ownedRoot(reviewRoot:, reviewToplevel:, fileToplevel:, canonical:)` (pure) says `canonical(review.toplevel) == canonical(found.toplevel)`, the answer is `Resolved(root: normalized(reviewRoot), path: found.prefix + name)`: `reviewRoot` in the spelling Review has for it, the path from the top level;
+4. otherwise the lookup goes on exactly as it does today.
 
-Step 4 is why a stored root can never point a tab at a root that does not hold the file, and why a forged `reviewRoot` in a session file cannot send a note to an inbox of an unrelated place: the root has to be in the file's own repository. `match` and `root(forToplevel:…)` are not touched, so the files inside a folder and the other worktrees resolve as before (their tests are unchanged and pass as they are).
+Ownership comes from what Git answered, not from comparing text: that `git rev-parse` ran in `reviewRoot` and answered a top level already proves the root is inside it, so the rule has no textual containment check (which would fail for a root spelled through a symbolic link, `~/code` → `/data/code`, since `--show-toplevel` is the physical path and `canonical` is the identity over SSH). What it compares is the two tops, as `match` compares them, with `canonical`.
+
+Step 4 is why a stored root can never point a tab at a root that does not hold the file: these cases fall back because their top levels differ: a file in a nested repository or a submodule (its top level is the nested one), a Space whose root is itself a nested repository (the root's top level is the nested one, the file's the outer one), another linked worktree of the same repository, and a root whose folder is gone (no answer). A `reviewRoot` forged in a session file cannot send a note to an inbox of an unrelated place for the same reason: Git has to say that the root is in the file's own repository. `match` and `root(forToplevel:…)` are not touched, so the files inside a folder and the other worktrees resolve as before (their tests are unchanged and pass as they are).
 
 The path is `found.prefix + name` as always: from the top level, which is what the root's Review lists. `ReviewRepositoryPaths` needs no change for it.
 
@@ -39,7 +41,7 @@ The path is `found.prefix + name` as always: from the top level, which is what t
 
 ### 5. Session and relaunch
 
-`WorkspaceDocumentSnapshot.reviewRoot: String?` (optional, so a session saved before this change decodes with nil and one saved after it is read by an older wooloo, which ignores the key). On restore a root that is not an absolute path without a NUL byte is dropped (as `location.root` is checked), and the tab is a plain file tab. A restored tab with a root resolves as it did before the relaunch, subject to step 4 above: if the Space's checkout moved or the repository is gone, the tab falls back to today's answer.
+`WorkspaceDocumentSnapshot.reviewRoot: String?` (optional, so a session saved before this change decodes with nil and one saved after it is read by an older wooloo, which ignores the key). On restore the root is kept only when it can be what `openReviewFile` made: the tab is a `.file` that is not untitled, the root is an absolute path with no NUL byte and no `.` or `..` component, it is already normalized (`ReviewWorktrees.normalized(root) == root`, so no trailing slash), and it is not the tab's own `location.root` (then the tab would be inside the Review's folder and has no use for one). Anything else is dropped and the tab is a plain file tab. A restored tab with a root resolves as it did before the relaunch, subject to step 4 above: if the repository is gone or the root is no longer in the file's, the tab falls back to today's answer. `location(of:)` is cached until the repository reloads or the Space is forgotten, so a root whose folder is deleted during a session keeps resolving until then (a relaunch at the latest), as a deleted folder of any tab does today.
 
 A tab restored from a session saved before this change has no root and resolves at the top level, as it did: it keeps working as an editor and does not share. Closing it and opening the file from Review again makes the shared one.
 
@@ -52,6 +54,14 @@ A tab restored from a session saved before this change has no root and resolves 
 ### 7. The tab's id elsewhere
 
 `openReviewFile` recomputes the id to find the tab it opened (to reveal a line and to go to the first change): it builds the document with the same `reviewRoot`. Nothing else rebuilds an id from a path and a location for a file tab (Save As builds one for a new file, which has no root).
+
+### 8. Saving one of two tabs of the same file
+
+The two tabs of one file at one location (the Space's Review's, with its root, and the rootless one) read and write the same file, so a save in one is a change on disk for the other: today (a terminal link opening a second tab) the other tab then shows "Changed on disk" and rings for the person's own save, or offers Keep Mine when it is dirty. With a Review opening such tabs this becomes common, so `WorkspaceDocumentStore.save`, on a successful write, brings the **clean** tabs with the same `location.identity` and `path` (`kind == .file`, not untitled, not loading or saving, not dirty) to what was saved: `version`, `text` and `savedText` (a clean tab has `text == savedText`, so it is the three together), `diskState = .current`, `unseen = nil`, `error = nil`, and a new `diskReload` so a shown editor takes the text. There is no notice: the person made that write. A **dirty** sibling keeps today's behaviour: the file changed under its edits, it is marked changed and offers Keep Mine.
+
+If the rootless tab is dirty and the same file is then opened from the Space's Review, there are two buffers: the new tab is clean and reads the file from disk, so it shows the text on disk and not the dirty one's edits. A note added in the new tab quotes the new tab's saved text and its line projection (`EditorNoteProjection`) is computed from the new tab's text, as for any tab.
+
+The change is in `save`'s success branch and one helper next to it; nothing else of the store's disk logic changes.
 
 ## Alternatives not taken
 

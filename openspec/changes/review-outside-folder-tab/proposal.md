@@ -12,7 +12,8 @@ Files inside the folder are not affected.
 
 - An editor tab opened from a Review for a file outside that Review's folder remembers the Review's root (`WorkspaceDocument.reviewRoot`). `openReviewFile` sets it; nothing else does.
 - `EditorWorktree` takes it into account: for a tab that has one, the worktree is that root, with the path from the repository's top level, **if** the root and the file are in the same repository top level. Otherwise the answer is what it is today. For every other tab nothing changes.
-- The root is part of the tab's identity and is saved with the session.
+- The root is part of the tab's identity, cannot change while the tab is open, and is saved with the session.
+- Saving one of two tabs of the same file brings the clean one along, with no "changed on disk" notice.
 - The viewed mark, the notes inbox, "Open in Review" and ⌥⌘V of such a tab are those of the Review that opened it, because they all use `EditorWorktree`'s answer.
 
 ## Capabilities
@@ -27,7 +28,7 @@ None.
 
 ## Impact
 
-- `WorkspaceDocument` (one field, in `id` and in the tab title's disambiguation) and `WorkspaceDocumentSnapshot` (one optional field), `WorkspaceDocumentStore.open` (one parameter), `ContentCommands.openReviewFile`, `ContentView` (the one place that builds `worktreeOfFile`), `EditorWorktree` (a parameter and a pure rule), `ReviewRepositoryPaths` (which root a listed path opens under).
+- `WorkspaceDocument` (one field, in `id` and in the tab title's disambiguation) and `WorkspaceDocumentSnapshot` (one optional field), `WorkspaceDocumentStore.open` (one parameter) and `save` (a clean tab of the same file takes what was saved), `ContentCommands.openReviewFile`, `ContentView` (the one place that builds `worktreeOfFile`), `EditorWorktree` (a parameter and a pure rule), `ReviewRepositoryPaths` (one function, `reviewRoot(for:in:)`: which root a listed path opens under).
 - `WorkspaceDocumentView.swift` holds `struct WorkspaceDocument`; the change there is the field, its use in `id` and in `tabTitle`, and nothing in the view.
 - Not changed: `EditorViewedModel`, `EditorNoteModel`, `ReviewSession`, `ReviewViewedKey`, the inboxes: they already take the root they are given.
 - Not fixed: a file outside the folder opened by a terminal link (`openTerminalFile`) still opens at its own folder and resolves as today (see design 6).
