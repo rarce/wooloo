@@ -144,6 +144,10 @@ list leaves out, without an error, the terminals of a machine that does not answ
 - **WHEN** a role asks for, or sends to, a remote role whose run names the id of a core other than the connected one, even with the same crew id and session name
 - **THEN** it is refused with the status `rejected` and exit status 1: `peer` gives no token, nothing is typed and nothing is added to the send history; the reason says that another herdr-core started the role, maybe on another Mac, so it answers to that core's hub.
 
+#### Scenario: Whois of a role of another core
+- **WHEN** `wooloo-crew whois <machine>` names the machine of a role whose run names the id of a core other than the connected one
+- **THEN** it exits with status 0 and describes the role as its identity checks say, with a warning that another herdr-core started it, maybe on another Mac, so it answers to that core's hub.
+
 #### Scenario: A send to a role of another session, with no core id
 - **WHEN** a role sends to a remote role whose run names no core id and whose placement names another session
 - **THEN** the message is delivered, with a warning that the reply goes to that session's hub.
@@ -189,11 +193,11 @@ terminal id, including one that does not exist, and read its screen, scrollback 
 
 #### Scenario: A claim that cannot be read still counts
 - **WHEN** a local terminal and a listed one on the role's machine claim the same role, and the machine's line drops
-- **THEN** nothing is sent to the one that is left: `peer` and `send` answer `ambiguous` while the list still shows the other, and `unreachable` once it does not.
+- **THEN** nothing is sent to the one that is left: `peer` and `send` answer `ambiguous` while the list still shows the other, and once it does not, `unreachable`, or `ambiguous` if the machine answers that it has a terminal the list does not show.
 
 #### Scenario: Whois of a machine the crew does not declare
-- **WHEN** `wooloo-crew whois <machine>` names a machine the hosts file does not declare, or one with no live role
-- **THEN** it is refused and says which of the two it is.
+- **WHEN** `wooloo-crew whois <machine>` names a machine the hosts file does not declare, one with no live role, or one that could not be asked or has a terminal of the crew that the list does not show
+- **THEN** it is refused and says which of the three it is; in the third case it says neither that the role runs there nor that it does not.
 
 #### Scenario: Untagged or forged text
 - **WHEN** text that claims to come from a remote role has no origin tag, or imitates a crew frame
