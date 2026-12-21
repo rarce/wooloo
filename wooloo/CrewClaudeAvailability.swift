@@ -542,10 +542,18 @@ enum CrewClaudeAvailability {
             }
         }
 
-        /// What this `claude` offers of `auto`, from the cache or a probe without the login check.
+        /// What this `claude` offers of `auto`, from the cache or a probe without the login check. Only an
+        /// `offered` is believed for the whole run: a `notOffered` or `unknown` older than `staleAfter` is looked at
+        /// again, as a problem is in a preview, so that updating `claude` takes effect without relaunching wooloo.
         @available(*, noasync, message: "Blocks its thread: call it inside BlockingWork")
         func autoMode() -> CrewClaudeOptions.AutoMode {
-            (known ?? replace(with: probe(nil, false), ifStill: nil)).autoMode
+            var result = known ?? replace(with: probe(nil, false), ifStill: nil)
+            if result.autoMode != .offered, Date().timeIntervalSince(result.checkedAt) > Self.staleAfter {
+                var fresh = probe(nil, false)
+                if fresh.path == result.path { fresh.login = result.login }
+                result = replace(with: fresh, ifStill: result)
+            }
+            return result.autoMode
         }
 
         /// What a plan preview shows: what is cached, or a probe without the login check, which a preview

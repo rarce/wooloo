@@ -22,9 +22,10 @@ struct CrewOptionsPreview: Equatable, Sendable {
 
     /// The preview of `draft` over the project's files as they are now.
     /// `canonical` resolves the `add_dir` entries; tests replace it. `skillInstalled` is whether the
-    /// project holds wooloo's skill, which a role in a worktree is given the checkout for.
+    /// project holds wooloo's skill, which a role in a worktree is given the checkout for. `autoMode` is what
+    /// the `claude` that starts the roles offers, so that the line is the one a start types.
     static func make(_ draft: CrewDraft, manifest text: String?, sibling: CrewManifestStore.Sibling, root: String,
-                     skillInstalled: Bool = false, canonical: (String) -> CrewClaudeOptions.Resolved? = CrewClaudeOptions.canonicalPath) throws -> CrewOptionsPreview {
+                     skillInstalled: Bool = false, autoMode: CrewClaudeOptions.AutoMode = .unknown, canonical: (String) -> CrewClaudeOptions.Resolved? = CrewClaudeOptions.canonicalPath) throws -> CrewOptionsPreview {
         let rendering = try CrewManifestEditor.render(draft, over: text, root: root)
         let manifest = rendering.manifest
         let siblingText = try CrewClaudeOptionsEditor.render(draft, over: sibling, old: rendering.previous, new: manifest)
@@ -41,7 +42,7 @@ struct CrewOptionsPreview: Equatable, Sendable {
         } else if case .unreadable(let reason) = sibling {
             problem = "\(CrewClaudeOptions.file): \(reason)"
         }
-        let options = CrewClaudeOptions.make(source, manifest: manifest, canonical: canonical)
+        let options = CrewClaudeOptions.make(source, manifest: manifest, autoMode: autoMode, canonical: canonical)
         var environment = CrewPlanner.Environment()
         environment.claude = options
         environment.skillInstalled = skillInstalled

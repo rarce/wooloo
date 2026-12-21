@@ -326,12 +326,20 @@ final class CrewClaudeAvailabilityTests: XCTestCase {
 
     // MARK: The choices of --permission-mode (#505)
 
-    /// The help of claude 2.1.353: the choices follow the description on the option's own line.
+    /// The entry of `--permission-mode` as `claude --help` prints it (copied from Claude Code 2.1.353): the choices wrap
+    /// over the next lines, the entry ends where `--permission-prompts` begins, and its own text names other options and
+    /// choices.
     static let helpWithAuto = """
-    Usage: claude [options] [command] [prompt]
-      --dangerously-skip-permissions   Bypass all permission checks. Safer than --permission-mode bypassPermissions.
-      --permission-mode <mode>         Permission mode to use for the session (choices: "acceptEdits", "auto", "bypassPermissions", "default", "dontAsk", "plan")
-      --plugin-dir <path>              Load plugins
+      --output-format <format>              Output format (only works with --print)
+                                            (choices: "text", "json",
+                                            "stream-json")
+      --permission-mode <mode>              Permission mode to use for the session
+                                            (choices: "acceptEdits", "auto",
+                                            "bypassPermissions", "manual",
+                                            "dontAsk", "plan")
+      --permission-prompts <target>         Who answers permission prompts with
+                                            --print: "host" (the SDK host or
+                                            --permission-prompt-tool) or "none"
     """
     static let helpWithoutAuto = """
     Options:
@@ -341,7 +349,7 @@ final class CrewClaudeAvailabilityTests: XCTestCase {
 
     func testTheChoicesOfThePermissionModeAreReadFromTheHelp() {
         XCTAssertEqual(CrewClaudeAvailability.permissionModes(in: Self.helpWithAuto),
-                       ["acceptEdits", "auto", "bypassPermissions", "default", "dontAsk", "plan"])
+                       ["acceptEdits", "auto", "bypassPermissions", "manual", "dontAsk", "plan"])
         XCTAssertEqual(CrewClaudeAvailability.permissionModes(in: Self.helpWithoutAuto), ["acceptEdits", "bypassPermissions", "default", "plan"])
         // Wrapped onto the next line, and with the short spelling in front.
         let wrapped = """
@@ -500,9 +508,55 @@ final class CrewClaudeAvailabilityTests: XCTestCase {
     }
 
     private func report(login: CrewClaudeAvailability.Login = .notChecked, path: String? = "/x/claude",
-                        version: CrewClaudeAvailability.Version? = .init(2, 1, 70), age: TimeInterval = 0) -> CrewClaudeAvailability.Report {
-        .init(path: path, version: version, login: login, helpFlags: ["--name", "--session-id", "--resume"],
-              checkedAt: Date(timeIntervalSinceNow: -age))
+                        version: CrewClaudeAvailability.Version? = .init(2, 1, 70), age: TimeInterval = 0,
+                        modes: Set<String>? = nil) -> CrewClaudeAvailability.Report {
+        var report = CrewClaudeAvailability.Report(path: path, version: version, login: login,
+                                                   helpFlags: ["--name", "--session-id", "--resume"],
+                                                   checkedAt: Date(timeIntervalSinceNow: -age))
+        report.permissionModes = modes
+        return report
+    }
+
+    // MARK: What the cache believes of auto (#505)
+
+    func testAnUpdatedClaudeIsFoundWithoutRelaunchingWhenAutoWasNotThere() {
+        let counter = Counter()
+        let store = CrewClaudeAvailability.Store(probe: { known, login in
+            counter.note(known != nil, login)
+            // The first probe is old and has no auto; claude was updated since.
+            return counter.calls.count == 1 ? self.report(age: 120, modes: ["default", "plan"]) : self.report(modes: ["default", "auto"])
+        })
+        XCTAssertEqual(store.autoMode(), .offered, "Looked at again: it is there now")
+        XCTAssertEqual(counter.calls.count, 2)
+        XCTAssertEqual(store.autoMode(), .offered)
+        XCTAssertEqual(counter.calls.count, 2, "An offered auto is believed for the run")
+    }
+
+    func testAnUnknownAnswerIsLookedAtAgainOnceItIsOldAndAFreshOneIsBelieved() {
+        let counter = Counter()
+        let store = CrewClaudeAvailability.Store(probe: { known, login in
+            counter.note(known != nil, login)
+            switch counter.calls.count {
+            case 1: return self.report(path: nil, version: nil, age: 120)
+            case 2: return self.report(age: 5, modes: ["plan"])
+            default: return self.report(modes: ["auto"])
+            }
+        })
+        XCTAssertEqual(store.autoMode(), .notOffered, "claude was not there; now it is, without auto")
+        XCTAssertEqual(counter.calls.count, 2)
+        XCTAssertEqual(store.autoMode(), .notOffered, "A result a few seconds old is believed")
+        XCTAssertEqual(counter.calls.count, 2)
+    }
+
+    func testAHelpThatCannotBeReadStaysUnknownAndAFreshOneIsNotAskedAgain() {
+        let counter = Counter()
+        let store = CrewClaudeAvailability.Store(probe: { known, login in
+            counter.note(known != nil, login)
+            return self.report()
+        })
+        XCTAssertEqual(store.autoMode(), .unknown)
+        XCTAssertEqual(store.autoMode(), .unknown)
+        XCTAssertEqual(counter.calls.count, 1)
     }
 
     func testTheResultIsCachedAndCallersTogetherShareOneProbe() async {
