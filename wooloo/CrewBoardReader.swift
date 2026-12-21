@@ -19,19 +19,23 @@ struct CrewBoardHost: Sendable {
     var parseManifest: @Sendable (_ text: String, _ root: String) -> Result<any CrewBoardManifest, CrewBoardReader.Failure>
     var environment: CrewBoardMemory.Environment
     var timeZone: TimeZone
+    /// Whether the `claude` that starts the roles offers `auto`; unknown unless the host looks at it.
+    var autoMode: @Sendable () -> CrewClaudeOptions.AutoMode
 
     init(
         validate: @escaping @Sendable (String, String, PathKind) -> Result<String, CrewBoardReader.Failure>,
         git: @escaping @Sendable (String, [String]) throws -> String,
         parseManifest: @escaping @Sendable (String, String) -> Result<any CrewBoardManifest, CrewBoardReader.Failure>,
         environment: CrewBoardMemory.Environment = .process,
-        timeZone: TimeZone = .current
+        timeZone: TimeZone = .current,
+        autoMode: @escaping @Sendable () -> CrewClaudeOptions.AutoMode = { .unknown }
     ) {
         self.validate = validate
         self.git = git
         self.parseManifest = parseManifest
         self.environment = environment
         self.timeZone = timeZone
+        self.autoMode = autoMode
     }
 }
 

@@ -239,7 +239,7 @@ final class CrewNativeTests: XCTestCase {
         _ = try await backend.crew(.plan, root: repo, space: "s1", crewCLI: crewCLI, freshRoles: ["lead"],
                                    runtimeRoot: runtime, runs: runs)
         _ = try await backend.crew(.start, root: repo, space: "s1", crewCLI: crewCLI, revision: "r", preview: "p",
-                                   freshRoles: ["lead", "dev"], runtimeRoot: runtime, runs: runs)
+                                   acceptedOptions: try confirmedOptions(), freshRoles: ["lead", "dev"], runtimeRoot: runtime, runs: runs)
         _ = try await native(.plan, runs: runs)
         XCTAssertEqual(asked.values, [["plan", "lead"], ["start", "dev", "lead"], ["plan"]])
     }
@@ -253,11 +253,18 @@ final class CrewNativeTests: XCTestCase {
                         run.hc, run.session, run.crewCLI.path, run.runtimeRoot.path])
             return .native(root: run.root)
         }
-        _ = try await native(.start, revision: "r1", preview: "p1", runs: runs)
+        _ = try await native(.start, revision: "r1", preview: "p1", acceptedOptions: try confirmedOptions(), runs: runs)
         XCTAssertEqual(asked.values, [[repo, "s1", "none", "p1", "r1", "/selected/hc", "second",
                                        sandbox.path("Helpers/wooloo-crew"), runtime.path]])
         let owner = try await backend.crewOwner(of: CrewRoot.crewID(root: repo))
         XCTAssertEqual(owner, "s1")
+    }
+
+    /// The fingerprint of the Claude options a start of this crew presents as confirmed, as the Crew sheet would send it
+    /// after previewing: every Claude crew has some (the default mode is Auto, #502), and a start refuses without it.
+    private func confirmedOptions() throws -> String? {
+        let (manifest, _) = try CrewPlanner.load(root: repo)
+        return try CrewClaudeOptions.load(root: repo, manifest: manifest, autoMode: CrewClaudeAvailability.autoMode()).fingerprint
     }
 
     func testAFailedStartKeepsTheClaimAndACancelledOneMakesNone() async throws {
@@ -265,7 +272,7 @@ final class CrewNativeTests: XCTestCase {
         let cancelled = ProcessCancellation()
         cancelled.cancel()
         do {
-            _ = try await native(.start, cancellation: cancelled)
+            _ = try await native(.start, preview: "p", acceptedOptions: try confirmedOptions(), cancellation: cancelled)
             XCTFail("A cancelled start does not run")
         } catch { XCTAssertTrue(error is CancellationError) }
         var owner = try await backend.crewOwner(of: CrewRoot.crewID(root: repo))
@@ -275,7 +282,7 @@ final class CrewNativeTests: XCTestCase {
         runs.start = { _, _, _ in throw WorkspaceFileError.message("Could not start fx-dev. Up now: fx-lead.") }
         let failing = runs
         await assertRefused("Could not start fx-dev. Up now: fx-lead.") {
-            try await self.native(.start, runs: failing)
+            try await self.native(.start, preview: "p", acceptedOptions: try self.confirmedOptions(), runs: failing)
         }
         owner = try await backend.crewOwner(of: CrewRoot.crewID(root: repo))
         XCTAssertEqual(owner, "s1", "Starting again recovers the roles")
@@ -310,11 +317,18 @@ final class CrewNativeTests: XCTestCase {
         XCTAssertNil(owner, "A plan claims nothing")
 
         await assertRefused("The crew plan changed. Preview again before starting.") {
-            try await self.native(.start, revision: plan.revision, preview: "stale", runs: .live)
+            try await self.native(.start, revision: plan.revision, preview: "stale", acceptedOptions: plan.claude?.fingerprint, runs: .live)
         }
         XCTAssertEqual(core.callsTo("terminal.run").count, 0, "A stale plan starts nothing")
 
-        let started = try await native(.start, revision: plan.revision, preview: token, runs: .live)
+        // No file sets a mode, so both roles start in wooloo's Auto, which is confirmed once like any option that relaxes asking.
+        let claude = try XCTUnwrap(plan.claude)
+        XCTAssertTrue(claude.needsConfirmation)
+        await assertRefused("need your confirmation") {
+            try await self.native(.start, revision: plan.revision, preview: token, runs: .live)
+        }
+        XCTAssertEqual(core.callsTo("terminal.run").count, 0, "An unconfirmed start starts nothing")
+        let started = try await native(.start, revision: plan.revision, preview: token, acceptedOptions: claude.fingerprint, runs: .live)
         XCTAssertEqual(started.actions.map(\.action), ["create", "create"])
         owner = try await backend.crewOwner(of: CrewRoot.crewID(root: repo))
         XCTAssertEqual(owner, "s1")
@@ -333,6 +347,7 @@ final class CrewNativeTests: XCTestCase {
         for terminal in terminals {
             let typed = core.lock.withLock { core.sent[terminal.address] ?? [] }.joined()
             XCTAssertTrue(typed.hasPrefix("claude --session-id "), typed)
+            XCTAssertTrue(typed.contains(" --permission-mode auto "), typed)
         }
         XCTAssertTrue(FileManager.default.fileExists(atPath: boardPath), "The board is seeded")
         let installed = FileManager.default.subpaths(atPath: runtime.path) ?? []
@@ -374,7 +389,8 @@ final class CrewNativeTests: XCTestCase {
         XCTAssertFalse(claude.accepted)
         XCTAssertEqual(claude.roles[1].options.map(\.key), ["permission_mode", "allowed_tools"])
         XCTAssertEqual(claude.roles[1].options.map { $0.sensitive != nil }, [true, true])
-        XCTAssertNil(claude.roles[0].options.first?.sensitive)
+        XCTAssertEqual(claude.roles[0].options.map(\.key), ["permission_mode"], "The lead has only wooloo's default mode")
+        XCTAssertEqual(claude.roles[0].options.first?.origin, "wooloo")
         let token = try XCTUnwrap(plan.preview)
 
         func refused(_ message: String, accepted: String?, preview: String?) async {
@@ -396,7 +412,8 @@ final class CrewNativeTests: XCTestCase {
         XCTAssertEqual(core.callsTo("terminal.run").count, 2)
         let devLine = try typed("fx-dev")
         XCTAssertTrue(devLine.contains(" --permission-mode acceptEdits --allowed-tools 'Bash(git *)'"), devLine)
-        XCTAssertFalse(try typed("fx-lead").contains("--permission-mode"), "Another role's options are not this one's")
+        XCTAssertTrue(try typed("fx-lead").contains(" --permission-mode auto "), "Another role's options are not this one's: it has the default")
+        XCTAssertFalse(try typed("fx-lead").contains("acceptEdits"))
         let record = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: URL(fileURLWithPath: acceptancePath))) as? [String: Any])
         XCTAssertEqual(record["fingerprint"] as? String, claude.fingerprint)
         XCTAssertEqual(record["root"] as? String, repo)
@@ -422,7 +439,7 @@ final class CrewNativeTests: XCTestCase {
 
     func testClaudeOptionsThatRelaxNothingStartWithoutAConfirmation() async throws {
         try prepareLive()
-        try write(#"[claude]\#ndisallowed_tools = ["WebFetch"]\#n[roles.fx-lead]\#npermission_mode = "plan"\#n"#, to: optionsPath)
+        try write(#"[claude]\#npermission_mode = "default"\#ndisallowed_tools = ["WebFetch"]\#n[roles.fx-lead]\#npermission_mode = "plan"\#n"#, to: optionsPath)
         let plan = try await native(.plan, runs: .live)
         XCTAssertNotNil(plan.claude)
         XCTAssertFalse(try XCTUnwrap(plan.claude).needsConfirmation)
@@ -430,7 +447,7 @@ final class CrewNativeTests: XCTestCase {
         XCTAssertEqual(core.callsTo("terminal.run").count, 2)
         let leadLine = try typed("fx-lead")
         XCTAssertTrue(leadLine.contains(" --permission-mode plan --disallowed-tools WebFetch"), leadLine)
-        XCTAssertTrue(try typed("fx-dev").contains(" --disallowed-tools WebFetch"))
+        XCTAssertTrue(try typed("fx-dev").contains(" --permission-mode default --disallowed-tools WebFetch"))
         XCTAssertFalse(FileManager.default.fileExists(atPath: acceptancePath), "Nothing was asked, so nothing is kept")
     }
 
@@ -440,11 +457,11 @@ final class CrewNativeTests: XCTestCase {
         await assertRefused("\(optionsPath):3:1: claude.settings: not supported") { try await self.native(.plan, runs: .live) }
         await assertRefused("claude.settings: not supported") { try await self.native(.start, preview: "token", runs: .live) }
         XCTAssertEqual(core.callsTo("terminal.run").count, 0)
-        // A crew with no sibling file plans without options.
+        // A crew with no sibling file plans with the default options only.
         try FileManager.default.removeItem(atPath: optionsPath)
         let plan = try await native(.plan, runs: .live)
-        XCTAssertNil(plan.claude)
-        XCTAssertFalse(FileManager.default.fileExists(atPath: acceptancePath))
+        XCTAssertEqual(plan.claude?.needsConfirmation, true, "No file still means the default mode, which is confirmed")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: acceptancePath), "Nothing is kept until a start is confirmed")
     }
 
     func testInspectingReadsTheManifestAndNotTheSiblingFile() async throws {
@@ -465,7 +482,7 @@ final class CrewNativeTests: XCTestCase {
             return state.report.requiring(required)
         }
         let ready = try await native(.plan, runs: runs)
-        XCTAssertEqual(asked.values, [["--effort", "--fallback-model", "--model", "--name", "--resume", "--session-id"]],
+        XCTAssertEqual(asked.values, [["--effort", "--fallback-model", "--model", "--name", "--permission-mode", "--resume", "--session-id"]],
                        "The flags this crew's lines use")
 
         state.report = .init(path: nil, version: nil, login: .notChecked, helpFlags: nil, checkedAt: Date())
@@ -487,7 +504,8 @@ final class CrewNativeTests: XCTestCase {
         XCTAssertEqual(missing.preview, ready.preview)
         XCTAssertEqual(several.preview, ready.preview)
         // And Start is not held back by them: it neither reads nor checks the result.
-        let started = try await native(.start, revision: several.revision, preview: try XCTUnwrap(several.preview), runs: runs)
+        let started = try await native(.start, revision: several.revision, preview: try XCTUnwrap(several.preview),
+                                       acceptedOptions: several.claude?.fingerprint, runs: runs)
         XCTAssertEqual(started.actions.map(\.action), ["create", "create"])
         XCTAssertEqual(core.callsTo("terminal.run").count, 2)
         XCTAssertEqual(asked.values.count, 4, "Start did not ask")

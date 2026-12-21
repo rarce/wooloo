@@ -45,7 +45,9 @@ extension CrewBoardHost {
                         return "herdr-crew: \(file)\(place): \(error.message)"
                     }.joined(separator: "\n")))
                 }
-            })
+            },
+            // What the `claude` this Mac starts the roles with offers, as the plan and the start both read it.
+            autoMode: { CrewClaudeAvailability.autoMode() })
     }
 }
 

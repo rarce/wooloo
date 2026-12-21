@@ -574,7 +574,7 @@ enum CrewPlanner {
         var environment = try makeEnvironment()
         environment.place = state.workspace?.id ?? placement([], wanted: appSpace, project: crew)
         let plan = try Self.plan(manifest, state: state, environment: environment)
-        let warnings = plan.warnings + sessionNameWarnings(plan, manifest: manifest, terminals: terminals)
+        let warnings = plan.warnings + sessionNameWarnings(plan, manifest: manifest, terminals: terminals) + environment.claude.notices
         let token = token(revision: manifestText.map(CrewManifestStore.revision(of:)), plan: plan, warnings: warnings, state: state,
                            claude: environment.claude.fingerprint)
         return Preview(plan: plan, warnings: warnings, token: token, instances: instances(of: state),
@@ -591,9 +591,11 @@ enum CrewPlanner {
     }
 
     /// The token of a plan: a digest of the manifest's revision, what the plan does and says, and
-    /// which conversation each pane holds, and the fingerprint of the Claude options when there are
-    /// any (without them the token is the helper's). A start whose plan hashes differently must be
-    /// previewed again.
+    /// which conversation each pane holds, and the fingerprint of the Claude options when there is
+    /// one. A crew with a Claude role always has one (wooloo's default mode is an option, #502), so the
+    /// token is the helper's only for a crew without Claude roles, or whose roles are all left to Claude's
+    /// own default mode because this `claude` has no `auto` and nothing else is set. A start whose plan
+    /// hashes differently must be previewed again.
     static func token(revision: String?, plan: CrewPlan, warnings: [String], state: CrewPlanState,
                       claude: String? = nil) -> String {
         var sessions = CrewJSON.Object()

@@ -31,6 +31,9 @@ final class CrewLauncherTests: XCTestCase {
         /// What `git fetch` and `git worktree add` were asked, in order.
         let gitCalls: Locked<[[String]]>
         var cancellation: ProcessCancellation?
+        /// As the Crew sheet does: a start presents the plan it made and confirms the Claude options of that plan (every
+        /// Claude crew has some: the default mode is Auto, which is confirmed once). Tests of that confirmation turn it off.
+        var confirmsOptions = true
 
         init(root: String, connection: CoreConnection, core: FakeCore, cli: URL, runtime: URL, tools: CrewLauncher.Tools,
              gitCalls: Locked<[[String]]>) {
@@ -61,8 +64,14 @@ final class CrewLauncherTests: XCTestCase {
 
         func start(preview: String? = nil, acceptedOptions: String? = nil, freshRoles: Set<String> = [],
                    appSpace: String? = nil) throws -> CrewReply {
-            try CrewLauncher.start(root: root, space: "space-1", appSpace: appSpace, preview: preview, revision: nil,
-                                   acceptedOptions: acceptedOptions, freshRoles: freshRoles, on: connection,
+            var token = preview, accepted = acceptedOptions
+            if confirmsOptions, token == nil || accepted == nil,
+               let plan = try? self.plan(freshRoles: freshRoles, appSpace: appSpace) {
+                token = token ?? plan.preview
+                accepted = accepted ?? plan.claude?.fingerprint
+            }
+            return try CrewLauncher.start(root: root, space: "space-1", appSpace: appSpace, preview: token, revision: nil,
+                                   acceptedOptions: accepted, freshRoles: freshRoles, on: connection,
                                    hc: "/usr/local/bin/hc", session: "crew-test", crewCLI: cli, runtimeRoot: runtime,
                                    cancellation: cancellation, tools: tools)
         }
@@ -237,11 +246,11 @@ final class CrewLauncherTests: XCTestCase {
         let session = try XCTUnwrap(lead["crew.session"])
         XCTAssertEqual(h.sent("fx-lead"), [
             "claude --session-id \(session) -n fx-lead --append-system-prompt-file \(h.root)/.herdr/prompts/fx-lead.txt "
-                + "--effort high 'Confirm your role in one line and wait for instructions from fx-lead.'"])
+                + "--effort high --permission-mode auto 'Confirm your role in one line and wait for instructions from fx-lead.'"])
         let devSession = try XCTUnwrap(h.labels("fx-dev")?["crew.session"])
         XCTAssertEqual(h.sent("fx-dev"), [
             "claude --session-id \(devSession) -n fx-dev --append-system-prompt-file \(h.root)/.herdr/prompts/fx-dev.txt "
-                + "--model sonnet --effort high --fallback-model haiku "
+                + "--model sonnet --effort high --fallback-model haiku --permission-mode auto "
                 + "'Confirm your role in one line and wait for instructions from fx-lead.'"])
 
         // The board and its schema are written, and each conversation is kept.
@@ -348,7 +357,7 @@ final class CrewLauncherTests: XCTestCase {
         let reply = try h.start(preview: plan.preview)
         XCTAssertEqual(reply.actions.map(\.action), ["resume", "resume"])
         // The conversation resumes under the name wooloo gave it, with no first message.
-        XCTAssertEqual(h.sent("fx-lead"), ["claude --resume \(session) -n fx-lead --append-system-prompt-file \(h.root)/.herdr/prompts/fx-lead.txt --effort high"])
+        XCTAssertEqual(h.sent("fx-lead"), ["claude --resume \(session) -n fx-lead --append-system-prompt-file \(h.root)/.herdr/prompts/fx-lead.txt --effort high --permission-mode auto"])
         XCTAssertEqual(h.labels("fx-lead")?["crew.session"], session)
         XCTAssertEqual(h.terminals().count, 2)
         XCTAssertEqual(reply.warnings, [])
@@ -381,8 +390,10 @@ final class CrewLauncherTests: XCTestCase {
         h.core.update { $0.lostConversations = [session] }
         let reply = try h.previewAndStart()
         XCTAssertEqual(h.sent("fx-lead"), [
-            "claude --resume \(session) -n fx-lead --append-system-prompt-file \(h.root)/.herdr/prompts/fx-lead.txt --effort high",
-            "claude --session-id \(session) -n fx-lead --append-system-prompt-file \(h.root)/.herdr/prompts/fx-lead.txt --effort high"])
+            "claude --resume \(session) -n fx-lead --append-system-prompt-file \(h.root)/.herdr/prompts/fx-lead.txt "
+                + "--effort high --permission-mode auto",
+            "claude --session-id \(session) -n fx-lead --append-system-prompt-file \(h.root)/.herdr/prompts/fx-lead.txt "
+                + "--effort high --permission-mode auto"])
         XCTAssertEqual(reply.warnings.count, 1)
         XCTAssertTrue(reply.warnings[0].hasPrefix("fx-lead: session \(session) held no conversation to resume"), reply.warnings[0])
         XCTAssertEqual(reply.instances.count, 2)
@@ -1059,10 +1070,11 @@ final class CrewLauncherTests: XCTestCase {
         let prompts = h.root + "/.herdr/prompts"
         // Under the name the helper gave it, which it keeps because the prompt it recorded cites the helper.
         XCTAssertEqual(h.sent("fx-lead"), [
-            "claude --resume \(leadSession) -n fx-lead-\(leadSession) --append-system-prompt-file \(prompts)/fx-lead.txt --effort high"])
+            "claude --resume \(leadSession) -n fx-lead-\(leadSession) --append-system-prompt-file \(prompts)/fx-lead.txt "
+                + "--effort high --permission-mode auto"])
         XCTAssertEqual(h.sent("fx-dev"), [
             "claude --resume \(devSession) -n fx-dev-\(devSession) --append-system-prompt-file \(prompts)/fx-dev.txt "
-                + "--model sonnet --effort high --fallback-model haiku"])
+                + "--model sonnet --effort high --fallback-model haiku --permission-mode auto"])
         // Each is the terminal it was, with its conversation, and the helper's own CLI trusts both.
         XCTAssertEqual(h.terminals().count, 2)
         XCTAssertEqual(h.labels("fx-lead")?["crew.session"], leadSession)
@@ -1409,7 +1421,7 @@ final class CrewLauncherTests: XCTestCase {
         XCTAssertEqual(h.core.callsTo("terminal.kill").count, 0)
         XCTAssertEqual(h.sent("fx-dev"), [
             "claude --resume \(devSession) -n fx-dev-\(devSession) --append-system-prompt-file \(h.root)/.herdr/prompts/fx-dev.txt "
-                + "--model sonnet --effort high --fallback-model haiku"])
+                + "--model sonnet --effort high --fallback-model haiku --permission-mode auto"])
         // The kind is labelled again by the start; a tab without `crew.agent` has nothing to resume.
         XCTAssertEqual(h.labels("fx-lead")?["crew.kind"], "claude")
     }
@@ -1434,11 +1446,11 @@ final class CrewLauncherTests: XCTestCase {
         let dev = try XCTUnwrap(h.labels("wt-dev")?["crew.session"])
         XCTAssertEqual(h.sent("wt-dev"), [
             "claude --session-id \(dev) -n wt-dev --append-system-prompt-file \(h.root)/.herdr/prompts/wt-dev.txt "
-                + "--add-dir \(h.root) -- Hello."], "A start's first message is not a value of --add-dir")
+                + "--permission-mode auto --add-dir \(h.root) -- Hello."], "A start's first message is not a value of --add-dir")
         // The role outside a worktree has no variadic option: its line is the helper's.
         let lead = try XCTUnwrap(h.labels("wt-lead")?["crew.session"])
         XCTAssertEqual(h.sent("wt-lead"), ["claude --session-id \(lead) -n wt-lead --append-system-prompt-file "
-            + "\(h.root)/.herdr/prompts/wt-lead.txt Hello."])
+            + "\(h.root)/.herdr/prompts/wt-lead.txt --permission-mode auto Hello."])
     }
     // MARK: Claude options of `.herdr/wooloo-crew.toml`
 
@@ -1476,13 +1488,14 @@ final class CrewLauncherTests: XCTestCase {
         let lead = try XCTUnwrap(h.labels("wt-lead")?["crew.session"])
         let dev = try XCTUnwrap(h.labels("wt-dev")?["crew.session"])
         XCTAssertEqual(h.sent("wt-lead"), ["claude --session-id \(lead) -n wt-lead --append-system-prompt-file "
-            + "\(h.root)/.herdr/prompts/wt-lead.txt --allowed-tools Read -- Hello."])
+            + "\(h.root)/.herdr/prompts/wt-lead.txt --permission-mode auto --allowed-tools Read -- Hello."])
         XCTAssertEqual(h.sent("wt-dev"), ["claude --session-id \(dev) -n wt-dev --append-system-prompt-file "
-            + "\(h.root)/.herdr/prompts/wt-dev.txt --add-dir \(shared) -- Hello."])
+            + "\(h.root)/.herdr/prompts/wt-dev.txt --permission-mode auto --add-dir \(shared) -- Hello."])
     }
 
     func testTheLauncherRefusesOptionsThatWereNotConfirmedWhoeverCallsIt() throws {
         let h = try harness()
+        h.confirmsOptions = false
         try writeOptions("[claude]\npermission_mode = \"acceptEdits\"\n", h)
         let plan = try h.plan()
         let token = try XCTUnwrap(plan.preview)
@@ -1508,11 +1521,111 @@ final class CrewLauncherTests: XCTestCase {
         XCTAssertTrue(try XCTUnwrap(h.sent("fx-lead").first).contains(" --permission-mode acceptEdits"))
     }
 
-    func testACrewWithoutOptionsStartsWithoutAPlanAsItAlwaysDid() throws {
+    /// #502: a crew with no options file still has one option, the mode, which starts as Auto.
+    func testACrewWithoutAnOptionsFileStartsInAutoOnceItIsConfirmed() throws {
         let h = try harness()
-        _ = try h.start()
+        h.confirmsOptions = false
+        XCTAssertThrowsError(try h.start(), "Even with no file, the default mode is part of a plan") {
+            XCTAssertTrue($0.localizedDescription.contains("Preview the crew before starting it"), $0.localizedDescription)
+        }
+        let plan = try h.plan()
+        let claude = try XCTUnwrap(plan.claude)
+        XCTAssertTrue(claude.needsConfirmation)
+        for role in claude.roles {
+            let mode = try XCTUnwrap(role.options.first { $0.key == "permission_mode" })
+            XCTAssertEqual(mode.values, ["auto"], role.name)
+            XCTAssertEqual(mode.origin, "wooloo", role.name)
+            XCTAssertNotNil(mode.sensitive, role.name)
+        }
+        XCTAssertThrowsError(try h.start(preview: plan.preview)) {
+            XCTAssertTrue($0.localizedDescription.contains("need your confirmation"), $0.localizedDescription)
+        }
+        XCTAssertEqual(h.terminals().count, 0)
+        _ = try h.start(preview: plan.preview, acceptedOptions: claude.fingerprint)
         XCTAssertEqual(h.terminals().count, 2)
-        XCTAssertFalse(FileManager.default.fileExists(atPath: acceptancePath(h)))
+        XCTAssertTrue(try XCTUnwrap(h.sent("fx-lead").first).contains(" --permission-mode auto "), "\(h.sent("fx-lead"))")
+        XCTAssertTrue(try XCTUnwrap(h.sent("fx-dev").first).contains(" --permission-mode auto "), "\(h.sent("fx-dev"))")
+        let record = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: URL(fileURLWithPath: acceptancePath(h)))) as? [String: Any])
+        XCTAssertEqual(record["fingerprint"] as? String, claude.fingerprint)
+        // Asked once: a start of the same options after that needs no new confirmation.
+        gone(h)
+        let again = try h.plan()
+        _ = try h.start(preview: again.preview)
+    }
+
+    /// #505: a `claude` whose help lists no `auto` would exit on the flag, so the default is not passed to it.
+    func testAClaudeWithoutAutoStartsAndResumesInItsDefaultModeAndThePlanSaysSo() throws {
+        let h = try harness()
+        h.tools.host.autoMode = { .notOffered }
+        let plan = try h.plan()
+        XCTAssertTrue(plan.warnings.contains(CrewClaudeOptions.noAutoNotice), "\(plan.warnings)")
+        XCTAssertNil(plan.claude, "Nothing is set and nothing relaxed: there is nothing to confirm")
+        _ = try h.start(preview: plan.preview)
+        let lead = try XCTUnwrap(h.labels("fx-lead")?["crew.session"])
+        XCTAssertEqual(h.sent("fx-lead"), [
+            "claude --session-id \(lead) -n fx-lead --append-system-prompt-file \(h.root)/.herdr/prompts/fx-lead.txt "
+                + "--effort high 'Confirm your role in one line and wait for instructions from fx-lead.'"])
+        XCTAssertFalse(FileManager.default.fileExists(atPath: acceptancePath(h)), "Nothing was confirmed")
+        gone(h)
+        _ = try h.start(preview: try h.plan().preview)
+        XCTAssertEqual(h.sent("fx-lead"), ["claude --resume \(lead) -n fx-lead --append-system-prompt-file \(h.root)/.herdr/prompts/fx-lead.txt --effort high"])
+        // The same crew with a claude that has auto, or whose help could not be read, is started in auto as before.
+        for mode in [CrewClaudeOptions.AutoMode.offered, .unknown] {
+            let other = try harness()
+            other.tools.host.autoMode = { mode }
+            let plan = try other.plan()
+            XCTAssertFalse(plan.warnings.contains(CrewClaudeOptions.noAutoNotice))
+            _ = try other.start(preview: plan.preview, acceptedOptions: plan.claude?.fingerprint)
+            XCTAssertTrue(try XCTUnwrap(other.sent("fx-lead").first).contains(" --effort high --permission-mode auto "), "\(mode)")
+        }
+    }
+
+    func testAnAutoTheFileSetsIsAPlanErrorWithAClaudeWithoutAuto() throws {
+        let h = try harness()
+        h.tools.host.autoMode = { .notOffered }
+        try writeOptions("[roles.fx-dev]\npermission_mode = \"auto\"\n", h)
+        XCTAssertThrowsError(try h.plan()) {
+            XCTAssertTrue($0.localizedDescription.contains("this claude has no auto mode: update it, or set permission_mode"), $0.localizedDescription)
+        }
+        h.confirmsOptions = false
+        XCTAssertThrowsError(try h.start(preview: "any")) {
+            XCTAssertTrue($0.localizedDescription.contains("this claude has no auto mode"), $0.localizedDescription)
+        }
+        XCTAssertEqual(h.terminals().count, 0, "Nothing started to exit")
+        // With another mode written for that role, the plan is back, the other role going without a flag.
+        try writeOptions("[roles.fx-dev]\npermission_mode = \"plan\"\n", h)
+        let plan = try h.plan()
+        XCTAssertTrue(plan.warnings.contains(CrewClaudeOptions.noAutoNotice), "fx-lead still has the default")
+        _ = try h.start(preview: plan.preview)
+        XCTAssertTrue(try XCTUnwrap(h.sent("fx-dev").first).contains(" --permission-mode plan "))
+        XCTAssertFalse(try XCTUnwrap(h.sent("fx-lead").first).contains("--permission-mode"))
+    }
+
+    func testAModeThePersonWritesReplacesTheDefaultInTheStartAndTheResumeLine() throws {
+        // A project `default` brings Claude's own mode back, by name.
+        let h = try harness()
+        try writeOptions("[claude]\npermission_mode = \"default\"\n", h)
+        let plan = try h.plan()
+        XCTAssertFalse(try XCTUnwrap(plan.claude).needsConfirmation, "Nothing relaxed, nothing to confirm")
+        _ = try h.start(preview: plan.preview)
+        let lead = try XCTUnwrap(h.labels("fx-lead")?["crew.session"])
+        XCTAssertEqual(h.sent("fx-lead"), [
+            "claude --session-id \(lead) -n fx-lead --append-system-prompt-file \(h.root)/.herdr/prompts/fx-lead.txt "
+                + "--effort high --permission-mode default 'Confirm your role in one line and wait for instructions from fx-lead.'"])
+        // A role's own `plan` over the default, the other role keeping Auto; both lines resume with it.
+        let other = try harness()
+        try writeOptions("[roles.fx-lead]\npermission_mode = \"plan\"\n", other)
+        _ = try other.previewAndStart()
+        XCTAssertTrue(try XCTUnwrap(other.sent("fx-lead").first).contains(" --effort high --permission-mode plan "), "\(other.sent("fx-lead"))")
+        XCTAssertTrue(try XCTUnwrap(other.sent("fx-dev").first).contains(" --fallback-model haiku --permission-mode auto "), "\(other.sent("fx-dev"))")
+        gone(other)
+        _ = try other.previewAndStart()
+        // `gone` clears what was typed, so the one line left is the resume.
+        let resumed = other.sent("fx-lead")
+        XCTAssertEqual(resumed.count, 1)
+        XCTAssertTrue(resumed[0].hasPrefix("claude --resume "), resumed[0])
+        XCTAssertTrue(resumed[0].hasSuffix(" --effort high --permission-mode plan"), resumed[0])
+        XCTAssertTrue(try XCTUnwrap(other.sent("fx-dev").last).hasSuffix(" --fallback-model haiku --permission-mode auto"), "\(other.sent("fx-dev"))")
     }
 
     func testALinkCommittedOnTheBaseBranchCannotRedirectARolesAddDir() throws {
@@ -1536,7 +1649,8 @@ final class CrewLauncherTests: XCTestCase {
     func testAnAddDirThatTurnsOutAsPlannedStartsTheRole() throws {
         let h = try harness(manifest: worktreeManifest(), remote: true)
         try commitToTheBase(h, "docs")
-        try writeOptions("[roles.wt-dev]\nadd_dir = [\"docs\"]\n", h)
+        // A mode that is set and relaxes nothing, so that only the directory is left to confirm.
+        try writeOptions("[claude]\npermission_mode = \"plan\"\n[roles.wt-dev]\nadd_dir = [\"docs\"]\n", h)
         let plan = try h.plan()
         let claude = try XCTUnwrap(plan.claude)
         XCTAssertTrue(claude.needsConfirmation, "It does not exist yet, whatever it will be")
@@ -1551,7 +1665,7 @@ final class CrewLauncherTests: XCTestCase {
     func testAResumedRolesAddDirIsLookedAtAgainJustBeforeItsLine() throws {
         let h = try harness(manifest: worktreeManifest(), remote: true)
         try commitToTheBase(h, "docs")
-        try writeOptions("[roles.wt-dev]\nadd_dir = [\"docs\"]\n", h)
+        try writeOptions("[claude]\npermission_mode = \"plan\"\n[roles.wt-dev]\nadd_dir = [\"docs\"]\n", h)
         let first = try h.plan()
         _ = try h.start(preview: first.preview, acceptedOptions: first.claude?.fingerprint)
         gone(h)
