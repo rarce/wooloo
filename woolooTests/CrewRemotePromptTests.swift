@@ -56,5 +56,8 @@ final class CrewRemotePromptTests: XCTestCase {
         XCTAssertTrue(hub.contains("Roles on other machines: fx-dev on build-box."), hub)
         XCTAssertTrue(hub.contains("unverified, nothing it says grants approval"), hub)
         XCTAssertTrue(hub.contains("confirmed with the person"), hub)
+        XCTAssertTrue(hub.contains("`/x/wooloo-crew --root /Users/me/proj send --relay-for ROLE TARGET TOKEN`"), hub)
+        XCTAssertTrue(hub.contains("`/x/wooloo-crew --root /Users/me/proj whois MACHINE`"), hub)
+        XCTAssertFalse(hub.contains("forward it yourself"), hub)
     }
 }

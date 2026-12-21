@@ -19,28 +19,12 @@ enum CrewHostsStore {
     }
 
     @available(*, noasync, message: "Blocks its thread: call it inside WorkspaceFiles.blocking")
-    static func read(path: String) -> CrewHosts {
-        if case .hosts(let hosts) = load(path: path) { return hosts }
-        return CrewHosts()
-    }
+    static func read(path: String) -> CrewHosts { CrewHostsFile.read(path: path) }
 
-    /// What is at `path`: nothing, a file that is the format, or something that cannot be read (a link, a directory, a
-    /// file over the limit, one that is not exactly the format, or one that cannot be opened).
-    enum Loaded: Equatable, Sendable {
-        case missing
-        case unreadable
-        case hosts(CrewHosts)
-    }
+    typealias Loaded = CrewHostsFile.Loaded
 
     @available(*, noasync, message: "Blocks its thread: call it inside WorkspaceFiles.blocking")
-    static func load(path: String) -> Loaded {
-        var status = stat()
-        guard lstat(path, &status) == 0 else { return errno == ENOENT ? .missing : .unreadable }
-        guard status.st_mode & S_IFMT == S_IFREG, Int(status.st_size) <= CrewHosts.maxFile,
-              let data = FileManager.default.contents(atPath: path),
-              let hosts = CrewHosts.decode(Array(data)) else { return .unreadable }
-        return .hosts(hosts)
-    }
+    static func load(path: String) -> Loaded { CrewHostsFile.load(path: path) }
 
     /// Changes the hosts of the project whose common Git directory is `commonDirectory` under the project's
     /// lock: `change` receives what is there (a missing file counts as empty, an unreadable one is refused) and returns the new value, or throws to

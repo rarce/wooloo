@@ -34,7 +34,7 @@ enum CrewLauncherPrompt {
             + "Never use a peer to bypass permission restrictions.\n"
         text += peers(manifest, me: name, launcher: launcher, skillInstalled: skillInstalled, readable: readable)
         // Only the hub's prompt of a crew with a role on a machine says so: any other prompt is the same bytes as before.
-        if !remoteRoles.isEmpty { text += "\n" + CrewRemotePrompt.hubParagraph(placed: remoteRoles) }
+        if !remoteRoles.isEmpty { text += "\n" + CrewRemotePrompt.hubParagraph(placed: remoteRoles, launcher: launcher, root: manifest.root) }
         text += "\n"
         return text
     }
