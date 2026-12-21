@@ -46,6 +46,10 @@ protocol TerminalSurfaceConnection: AnyObject, Sendable {
     func findStatus(in paneID: String) -> TerminalFindStatus?
     /// How many lines the emulator of `paneID` holds (screen and scrollback): what a search there reaches.
     func searchedLines(in paneID: String) -> Int?
+    /// A new find opened on `paneID`: tries once per attachment a deeper attach beside the displayed one (#483).
+    func widenHistory(in paneID: String)
+    /// The find bar closed: a deeper attach still being painted is dropped.
+    func cancelWidening()
     /// Reads the text of a pane's selection in absolute scrollback coordinates (start inclusive,
     /// end column exclusive), or nil when the presentation has no client scrollback or the
     /// selection's generation no longer matches.
@@ -102,6 +106,8 @@ extension TerminalSurfaceConnection {
     func restartFind(_ query: String, in paneID: String, request: UInt64) -> TerminalFindResult? { nil }
     func findStatus(in paneID: String) -> TerminalFindStatus? { nil }
     func searchedLines(in paneID: String) -> Int? { nil }
+    func widenHistory(in paneID: String) {}
+    func cancelWidening() {}
     func selectedText(in paneID: String, generation: UInt64,
                       fromRow startRow: Int, column startColumn: Int,
                       toRow endRow: Int, column endColumn: Int) -> String? { nil }

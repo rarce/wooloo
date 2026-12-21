@@ -84,6 +84,13 @@ final class CoreTerminalBenchmarks: XCTestCase {
             try measureTabSwitch(TabSwitchWorkload(name: label, width: columns, height: rows,
                                                    payload: mixedHistoryPayload(lines: lines, seed: UInt64(lines))))
         }
+        // #483: what a new find's deeper attach replays: the history Core keeps at its default 5 MB (about 8 bytes a cell), at
+        // 80 and 200 columns. The candidate also holds the displayed pane's emulator (up to 10 MB) beside it for up to 10 s.
+        for (width, height) in [(80, 24), (200, 60)] {
+            let lines = min(CoreFindWidening.history, (5 << 20) / (width * 8))
+            try measureTabSwitch(TabSwitchWorkload(name: "find-history-\(width)x\(height)", width: width, height: height,
+                                                   payload: mixedHistoryPayload(lines: lines, seed: UInt64(lines))))
+        }
     }
 
     /// Typing in a pane with a full 10 MB scrollback and a one-letter search open (the hottest query), against

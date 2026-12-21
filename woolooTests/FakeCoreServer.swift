@@ -27,6 +27,8 @@ final class FakeCore: @unchecked Sendable {
     var handshakeFrames: [CoreFrame] = []
     /// Answers to calls by method; a nil answer is a JSON-RPC error.
     var overrides: [String: ([String: Any]) -> Any?] = [:]
+    /// A `terminal.attach` asking for more history than this is refused, as a core with a limit would (#483).
+    var refusesHistoryAbove: Int?
     var calls: [Call] = []
     var trace: [String] = []
     /// Methods whose replies wait for `FakeCoreServer.releaseReplies()`, as from a slow core.
@@ -394,6 +396,8 @@ final class FakeCoreServer: CoreTransport, @unchecked Sendable {
                     errorKind = "not_found"
                     result = nil
                 }
+            case "terminal.attach" where (core.refusesHistoryAbove.map { ($0 < (params["history"] as? Int ?? 0)) } ?? false):
+                result = nil
             case "terminal.attach":
                 let channel = nextChannel
                 nextChannel += 1
