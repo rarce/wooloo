@@ -20,7 +20,9 @@ struct CrewNativeRuns: Sendable {
     var start: @Sendable (Start, _ connection: CoreConnection, _ cancellation: ProcessCancellation?) throws -> CrewReply
     /// Restarts `roles` of the crew to apply a Claude update (#504).
     var restart: @Sendable (_ roles: [String], Start, _ connection: CoreConnection, _ cancellation: ProcessCancellation?) throws
-        -> CrewLauncher.Restart.Report
+        -> CrewLauncher.Restart.Report = { _, _, _, _ in
+        throw CrewLauncher.Failure("Restarting roles is not available here.")
+    }
     /// What is known of `claude` for a plan, judged against the flags the crew's lines use. It never waits for
     /// the login check, and tests replace it.
     var availability: @Sendable (_ required: Set<String>) -> CrewClaudeAvailability.Report = {
