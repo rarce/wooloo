@@ -2343,6 +2343,32 @@ extension CrewLauncherTests {
         XCTAssertTrue(try XCTUnwrap(h.core.lock.withLock { h.core.sent[hub] }?.first).hasPrefix("claude --resume \(leadSession) "))
     }
 
+    func testAMachineTheHostsFileGainsDuringARevokeIsNotRunOnNorRecordedAsAccepted() throws {
+        let h = try remoteStarted()
+        h.core.update { $0.machines.append(["name": "other-box", "state": "connected", "version": "0.1.23"]) }
+        h.screen("fx-dev", Self.emptyPrompt)
+        let revocation = try revocation(h)
+        // Between the plan the person confirmed and the start, the hosts file moves the role to a machine nobody accepted.
+        let moved = try CrewHosts().placing(role: "fx-dev", on: "other-box", root: "/home/ci/wooloo")
+        let file = h.common + "/" + CrewHosts.file
+        h.core.update { $0.onCall = { method, params in
+            if method == "terminal.kill", params["terminal"] as? String == "t1" {
+                try? moved.encode().write(toFile: file, atomically: true, encoding: .utf8)
+            }
+        } }
+        XCTAssertThrowsError(try revoke(h, confirmed: revocation.fingerprint)) {
+            let message = $0.localizedDescription
+            XCTAssertTrue(message.hasPrefix("Revoked t1:"), message)
+            XCTAssertTrue(message.contains("other-box needs your confirmation first"), message)
+            XCTAssertTrue(message.contains("Press Bring Up"), message)
+        }
+        XCTAssertNil(h.core.lock.withLock { h.core.sent.keys.first { $0.hasPrefix("other-box/") } }, "nothing ran on it")
+        XCTAssertNil(h.terminals().first { $0.address.hasPrefix("other-box/") })
+        // Nor does it count as accepted: Bring Up asks for it.
+        let plan = try planAgain(h)
+        XCTAssertEqual(plan.consents?.map(\.machine), ["other-box"])
+    }
+
     func testARevokeGoesOnAndLeavesARoleThatIsWorkingOnTheDeadHubWithItsReason() throws {
         let h = try remoteStarted()
         let old = try XCTUnwrap(h.address("fx-dev"))

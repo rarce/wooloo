@@ -212,8 +212,9 @@ extension CrewLauncher {
         do {
             let after = try CrewPlanner.planBundle(root: root, appSpace: appSpace, on: connection, host: tools.host,
                                                    hostsAcceptance: remoteAcceptance)
+            // What the person confirmed is what is accepted: a machine the hosts file gained in the meantime asks again (the start refuses).
             var reply = try start(root: root, space: space, appSpace: appSpace, preview: after.preview.token, revision: nil,
-                                  acceptedOptions: acceptedOptions, acceptedRemote: CrewPlanner.consentDigest(after.preview.consents), on: connection, hc: hc,
+                                  acceptedOptions: acceptedOptions, acceptedRemote: CrewPlanner.consentDigest(dry.preview.consents), on: connection, hc: hc,
                                   session: session, crewCLI: crewCLI, runtimeRoot: runtimeRoot, cancellation: cancellation, tools: tools,
                                   acceptance: acceptance, hostsAcceptance: remoteAcceptance)
             reply.warnings.insert(removed + ".", at: 0)
