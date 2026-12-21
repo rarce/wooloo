@@ -20,7 +20,7 @@ the text was typed, and a remote role has no `wooloo-crew`.
   is the principal; the hub checks it with a new `wooloo-crew whois` and forwards between remote roles with
   `wooloo-crew send --relay-for`. The risks of the grant (a process on the machine can type into the hub as the
   person and read its screen, scrollback and record, until the hub terminal is replaced, which a restart does not do; removing the machine only
-  suspends it) are stated and consented to. A remote role checks that the hub is an agent before it sends.
+  suspends it; closing the lead's tab deletes its record, which ends it) are stated and consented to. A remote role checks that the hub is an agent before it sends.
 - A hub that is replaced is detected and its remote roles are relaunched with resume by the Bring Up plan.
 - The board reads a remote role's memory with `file.read on:<machine>`; the Crew tab shows the machine and the
   new states.

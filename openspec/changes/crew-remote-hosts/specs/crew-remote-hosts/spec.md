@@ -7,7 +7,7 @@ local state in Git's common directory and never in a versioned file, with at mos
 
 #### Scenario: Place a remote role
 - **WHEN** the user assigns a connected machine and an absolute root to a role
-- **THEN** wooloo shows what the grant allows (a process of the account on the machine can type into the hub as the person and read its screen, scrollback and record until the hub's terminal is replaced by a new one, which a restart does not do; removing the machine only suspends it), requires confirmation, and Bring Up plans the role there.
+- **THEN** wooloo shows what the grant allows (a process of the account on the machine can type into the hub as the person and read its screen, scrollback and record (with the conversation's id), and keeps that access through restarts of the core and of the lead in the same terminal; removing the machine only suspends it; it ends only when the hub's terminal is replaced, which Revoke does and closing the lead's tab does by deleting its record), requires confirmation, and Bring Up plans the role there.
 
 #### Scenario: Role started from another session
 - **WHEN** an edit would change the roster, board writer or a prompt of a crew with a remote role that was started from a session other than the selected one, and that session's records do not show it
@@ -107,6 +107,10 @@ that access.
 #### Scenario: Role or machine removed
 - **WHEN** a remote role or machine is removed from the local state
 - **THEN** the plan says the machine can still reach the hub until its terminal is replaced, and offers to revoke: kill the hub's terminal, remove its record, start a new lead terminal with resume, and relaunch the remote roles.
+
+#### Scenario: Closing the hub's tab removes the record and ends the machine's access
+- **WHEN** the tab of the hub terminal of a crew with a remote role is closed
+- **THEN** wooloo removes the terminal's record once the close is answered, so the machine can no longer read, get or send to it; any other tab, and a crew with no remote role, close as before.
 
 #### Scenario: A restart is not a revocation
 - **WHEN** the core is restarted, or Bring Up resumes the lead in the same pane

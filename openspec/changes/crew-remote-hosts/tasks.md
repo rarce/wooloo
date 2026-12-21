@@ -1,11 +1,11 @@
 ## 0. Gate: live checks that define the trust model
 
-- [x] 0.1 Live checks 1-6 of `docs/crew-remote-hosts.md` §12, in Docker with two herdr-core instances, on 0.1.22
+- [x] 0.1 (the user's decision of 2026-12-21: this Docker evidence replaces the Mac gate for starting code) Live checks 1-6 of `docs/crew-remote-hosts.md` §12, in Docker with two herdr-core instances, on 0.1.22
   and 0.1.23 (harness `scripts/crew-remote-checks/`): launch with `caller` and no `parent`; `hc send` back; from a
   plain shell on the machine, send with no `caller` and with a forged one, read and get of the hub; labels and
   foreground over the link; hub restarts and a closed hub tab; grant lifetime. Results and what they changed are in
   §12; the trust model holds (the machine is the principal).
-- [ ] 0.2 **Mac:** repeat what §12 lists as pending (real Claude's TUI with a pasted tagged line and a held draft,
+- [ ] 0.2 **Mac, together with phase 2 (not a gate for it):** repeat what §12 lists as pending (real Claude's TUI with a pasted tagged line and a held draft,
   `--resume` of the lead, `foreground` of a real Claude and its lag, launchd, the core's name for itself, a macOS
   machine's `foreground.cwd`, the `notes` and `draft_wait` settings). Done with the first launch code (phase 2) in an
   isolated session; a result that differs from the Docker one stops the phase and is reported.
@@ -19,8 +19,9 @@
   write under the project lock, atomic, size limit, **unreadable counts as absent**; reject relative roots and
   `..`; **refuse a second role on one machine**. No versioned file is read or written for this.
 - [ ] 1.2 The consent text (a process of the account on the machine can type into the hub as the person and read
-  its screen, scrollback and record, until the hub's terminal is replaced by a new one; restarts of the core or of the
-  lead in the same terminal keep it, and removing the machine only suspends it)
+  its screen and scrollback and read its record (command line with the conversation's id); it survives restarts of the
+  core and of the lead in the same terminal; removing the machine only suspends it; it ends only when the hub's terminal
+  is replaced by a new one, which the Revoke button does and which closing the lead's tab does by deleting its record)
   is required when a machine is assigned and before the first start of that role.
 - [ ] 1.3 The crew id is unchanged: test that `crewID(root)` and existing `crew.project` labels are unchanged and
   that two clones keep different ids.
@@ -96,6 +97,12 @@
 - [ ] 5.5 Remove Machine: the confirmation says that removing a machine **suspends** its access to the hub's terminal,
   that adding it again restores it with no new launch, and that the only revocation is replacing the hub's terminal
   (Revoke, task 2.2), not restarting it.
+
+- [ ] 5.6 Closing the tab of the hub of a crew with a remote role: after `terminal.kill` is answered, `terminal.rm` of
+  its record (`CoreSessionBackend`'s close path). Tests on `FakeHerdrServer`: kill then rm for a hub with remote roles;
+  kill alone for any other tab and for a crew with none (the single-host regression, 1.4/6.3, is unchanged); an `rm`
+  that fails is reported and does not undo the close. Verify that Bring Up still starts a new lead terminal with
+  `--resume` when the record is gone (the session id comes from the crew's recorded state, not the deleted record).
 
 - [ ] 5.4 **The Space stays local (regression test):** with a remote role's record in the terminal list (labels
   `crew.core`, crew id, address `M/tN`), the Space structure, sidebar, layout and `CoreSessionBackend` placement

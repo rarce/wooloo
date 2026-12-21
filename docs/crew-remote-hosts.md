@@ -213,11 +213,12 @@ live in **per-checkout local state in Git's common directory**, `wooloo-crew-hos
 - Someone who runs herdr-crew on the same repository sees nothing of this and starts every role locally; that
   is their own checkout's state.
 - **Consent text.** Assigning a machine to a role (the editor control) and the plan's first start of that role
-  show, as a confirmation, what the grant means (§6, "The grant"): *"Any process of that account on <machine>
-  can type into <hub>'s terminal as if it were you, and can read its screen, its recent scrollback and its record
-  (including the command line, with the conversation's id). It keeps that access until <hub>'s terminal is
-  **replaced** by a new one: restarting the core or the agent in the same terminal does not end it, and removing the
-  machine only suspends it."* Start does not proceed without it. Because the state is
+  show, as a confirmation, what the grant means (§6, "The grant"), in the scope the user accepted on 2026-12-21: *"Any
+  process of that account on <machine> can type into <hub>'s terminal as if it were you, read its screen and
+  scrollback, and read its record (the command line, with the conversation's id). That access survives restarts of
+  the core and of <hub>'s agent in the same terminal, and removing the machine only suspends it. It ends only when
+  <hub>'s terminal is **replaced** by a new one: the Revoke button does that, and closing <hub>'s tab deletes its
+  record, which ends it too."* Start does not proceed without it. Because the state is
   local, no repository can cause a start on a host; the confirmation is about the user's own choice.
 
 ## 5. Identity
@@ -290,6 +291,7 @@ How long it lasts, as observed. The grant is the machine's **core id** in the hu
   plain shell on M, `hc read hub/t1` still returns the hub's scrollback, `hc get hub/t1` its record (`argv` with the
   `--session-id`, `reason: killed`) and `terminal.read`/`get` answer the same; a send is refused (`finished`, rc 11).
   `hc rm` of the finished record ends it: `read`, `get` and `send` are `denied` (check 5d, R2; 0.1.22 and 0.1.23).
+  That is core's behavior; wooloo ends it itself when the tab belongs to a hub with remote roles (decision 2 below).
 - It ends only when the hub terminal is **replaced**: a new terminal starts with `afar` empty (the replacement was
   `denied` for the machine, the killed and removed old one too). **"Replace" means a new terminal: restarting is not
   replacing.**
@@ -304,14 +306,20 @@ hub's terminal, `terminal.rm` its record, start a new lead terminal with `--resu
 and leaves the removed one with none. A restart of the hub, or Bring Up's resume of the lead in the same pane, is **not**
 this offer: it keeps the permission.
 
-**Proposal, open (the lead decides): closing the hub's tab.** Because the app closes with `terminal.kill` and no `rm`, a
-crew with remote roles leaves the closed lead's scrollback and record readable by the machine until someone removes the
-record. Proposed: when the tab of a terminal that is the hub of a crew with a remote role is closed, wooloo also calls
-`terminal.rm` on it once the kill is answered, so closing the tab revokes. Cost: the finished record (and its history in
-the list of finished terminals) goes at once, so nothing can be "resumed in the same record"; the lead's conversation is
-kept by its recorded session id and Bring Up starts a new terminal with `--resume` anyway, which has a new `afar`.
-Alternative: leave it and say in the close confirmation that the machine can still read the closed lead's scrollback until
-its record is removed. Not decided; no task depends on it yet.
+**Decided by the user, 2026-12-21.**
+1. **The scope of the access is accepted as it is**: the machine can write to the hub, read its screen and scrollback and
+   read its record (the command line, with the conversation's id); it survives restarts of the core and of the lead in
+   the same pane (Bring Up's resume); `hc machine rm` only suspends it; **only replacing the hub's terminal revokes**,
+   and the UI has a **Revoke** button for that (kill, `rm`, a new lead terminal with `--resume`, relaunch of the remote
+   roles). The consent text (§4) says exactly this.
+2. **Closing the tab of a lead that has remote roles deletes its record.** The app closes a tab with `terminal.kill`
+   and no `rm` (`CoreSessionBackend.swift:695`), which leaves the finished record, with its `afar`, readable by the
+   machine. So when the terminal being closed is the hub of a crew with a remote role, wooloo calls `terminal.rm` on it
+   once the kill is answered: **closing the tab revokes**, and the finished record is lost (its entry in the list of
+   finished terminals, its screen and its history). Other tabs, and a crew with no remote role, close as today. The lead's
+   conversation is not lost with the record, since Bring Up starts a new lead terminal with `--resume` and a new, empty
+   `afar`; that the id it resumes comes from the crew's recorded state and not from the deleted record is checked when
+   the task is built (tasks 5.6).
 
 ### Who core attests: the machine, not the terminal
 
@@ -496,8 +504,8 @@ supports worktree roles remotely or refuses them in the plan.
 - **The machine is the principal.** Any process of the account on a machine can type into the hub as if it
   were the person (untagged text), forge a role's tag (any `tN`, even one that does not exist), and **read the hub's
   screen, scrollback and record** (its command line with the conversation's id); the grant is **permanent** until the
-  hub's terminal is **replaced** (restarting the core or the lead in the same terminal keeps it, and a closed tab's kept
-  record keeps the read access until it is removed), and `hc machine rm` only suspends it (re-adding restores it). Stated, not mitigated:
+  hub's terminal is **replaced** (restarting the core or the lead in the same terminal keeps it; closing
+  the lead's tab, which wooloo follows with `terminal.rm` when the crew has remote roles, ends it), and `hc machine rm` only suspends it (re-adding restores it). Stated, not mitigated:
   it extends the trust domain to that account on the machine.
   If that is not acceptable, the alternative is a dedicated relay role (not in v1).
 - A remote role has no `wooloo-crew`: no rate limit, send history or board writes through the helper.
@@ -534,7 +542,9 @@ have explicit regression tests (1.4 and 6.3).
 
 **Phase 0 ran in Docker** (checks 1-6), against two real herdr-core instances on Linux, a **hub** and a **machine M**
 added with `hc machine add --via ssh`, on an internal Docker network, on **0.1.22** and **0.1.23** with the fake
-Claude described below. The harness is `scripts/crew-remote-checks/` (its README says how to run it and what it does not
+Claude described below. **By the user's decision of 2026-12-21 this Docker evidence replaces the Mac gate for starting
+code**: phase 1 and 2 begin on it. What only a Mac can show is checked on the Mac together with the first launch code
+(phase 2, task 0.2), not before. The harness is `scripts/crew-remote-checks/` (its README says how to run it and what it does not
 prove); it prints a literal transcript per check, which stays out of the repository. What follows is the summary by
 check and version; **pending (Mac)** is what only a real Claude on macOS can show.
 
@@ -567,7 +577,7 @@ Versions: the two runs differ only in the `kill -9` row (bracketed paste), the s
 a different `identity` string; everything else in the table is identical apart from timings (the lag differed by 0.01 s
 between the two runs, and by more between earlier ones: it is run noise).
 
-### Pending on the Mac (not shown by the fake or by Linux)
+### Pending on the Mac (not shown by the fake or by Linux), checked with phase 2
 
 These need a real Claude Code on a Mac with the bundled runtime, in an isolated session
 (`herdr --session wooloo-remote-test`), and a machine added with `hc machine add` to a second host or a second user
@@ -584,8 +594,9 @@ These need a real Claude Code on a Mac with the bundled runtime, in an isolated 
 
 ### Phase 0, the checks as they were specified
 
-On a Mac the same, in an isolated session, **before any code** (they define the trust model). Done in Docker unless
-marked in "Pending on the Mac":
+The checks as specified (on a Mac, in an isolated session). They define the trust model and were run **in Docker before
+any code**, which the user accepted as the gate (above); the parts marked in "Pending on the Mac" are repeated there
+with the first launch code:
 
 1. `hc --version` of the bundled runtime vs v0.1.23; `terminal.run on:M` with `caller` = hub and no `parent` (and
    `outlive_parent: true`): the remote child's `parent` is `<id>/tN`, and `afar` contains M after it.
