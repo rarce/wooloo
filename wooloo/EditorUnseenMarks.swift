@@ -104,7 +104,11 @@ struct EditorUnseenSeenGate: Equatable {
     private var restoredSelection: [NSRange]?
 
     /// The text was replaced, or a reload began.
-    mutating func textReplaced(at now: Date) { settlingUntil = now.addingTimeInterval(Self.settling) }
+    mutating func textReplaced(at now: Date) {
+        settlingUntil = now.addingTimeInterval(Self.settling)
+        // The text under a restored selection is another text: the selection is no longer the one that was restored.
+        restoredSelection = nil
+    }
 
     /// The tab was shown with `selection`.
     mutating func shown(with selection: [NSRange], at now: Date) {

@@ -1652,7 +1652,8 @@ struct WorkspaceDocumentView: View {
         guard !document.isDirty, let unseen = document.unseen, !unseen.marks.isEmpty,
               unseenGate.admits(ranges, at: Date(), marksGeneration: unseen.marksGeneration,
                                 currentGeneration: unseen.generation) else { return }
-        let lines = ranges.map { document.metadata.position(at: $0.location).line - 1 }
+        // A caret that is not resolved is no place: it would be line 1.
+        let lines = ranges.filter { $0.location != NSNotFound }.map { document.metadata.position(at: $0.location).line - 1 }
         let hit = EditorUnseenMarks.hunks(at: lines, in: unseen.marks).subtracting(unseen.seen)
         guard !hit.isEmpty else { return }
         document.unseen?.seen.formUnion(hit)

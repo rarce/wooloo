@@ -139,6 +139,14 @@ final class EditorUnseenMarksTests: XCTestCase {
                                   marksGeneration: one, currentGeneration: one))
     }
 
+    func testAReplacementEndsTheRestoredSelectionsSkip() {
+        var gate = EditorUnseenSeenGate()
+        gate.shown(with: place(12), at: t0)
+        gate.textReplaced(at: t0.addingTimeInterval(1))
+        // A selection equal to the restored one, after the text was replaced and the wait is over, is the person's.
+        XCTAssertTrue(gate.admits(place(12), at: t0.addingTimeInterval(3), marksGeneration: one, currentGeneration: one))
+    }
+
     func testAMarkSetThatNeverArrivedSeesNothing() {
         var gate = EditorUnseenSeenGate()
         XCTAssertFalse(gate.admits(place(3), at: t0, marksGeneration: nil, currentGeneration: one))

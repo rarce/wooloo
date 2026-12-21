@@ -46,12 +46,19 @@ struct EditorNotesItem: View {
                 }
             }
             .help(hint.map { "\($0). Open the notes waiting for the agent in Review" } ?? "Open the notes waiting for the agent in Review")
-            .accessibilityLabel("\(Self.title(count: count)) waiting for the agent\(hint.map { ". \($0)" } ?? "")")
+            .accessibilityLabel(accessibleTitle(count: count))
             .accessibilityIdentifier("editor-notes-count")
             .popover(isPresented: $isPresented, arrowEdge: .top) { popover }
             // An item that goes away takes its popover's state with it, so the next ⌥⌘N or note does not reopen it by itself.
             .onDisappear { isPresented = false }
         }
+    }
+
+    /// What VoiceOver reads: the visible text ("No notes" at zero, while the popover shows the last send), then the hint.
+    private func accessibleTitle(count: Int) -> String {
+        var text = count == 0 ? "No notes" : "\(Self.title(count: count)) waiting for the agent"
+        if let hint { text += ". \(hint)" }
+        return text
     }
 
     /// Whether the item can send: the window gave it a way to the review's session.
