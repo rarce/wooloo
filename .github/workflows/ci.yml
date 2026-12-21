@@ -139,7 +139,7 @@ jobs:
 
       # The test run above sets SWIFT_STRICT_CONCURRENCY=complete, which accepts code the plain command in CLAUDE.md
       # rejects (an initializer whose default argument is main-actor isolated built strictly and failed plain). This
-      # compiles the app and the tests the way a local build does. It has its own derived data, so none of the strict
+      # compiles the app and the tests the way the plain command in CLAUDE.md does. It has its own derived data, so none of the strict
       # build's products are reused, and its log is not the audit's: the audit reads build/concurrency.log only.
       - name: Build without strict concurrency
         run: |
