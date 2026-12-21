@@ -276,7 +276,9 @@ final class HerdrNotifier: NSObject, ObservableObject, UNUserNotificationCenterD
     /// Compares agent states with the previous session and raises alerts on transitions. `owner` is the window feeding a
     /// context that several windows show (`attach`); the others' snapshots are ignored.
     func process(session: WoolooSession?, selectedPaneID: String?, contextID: String = "", owner: UUID? = nil) {
-        if let owner, feeders[contextID]?.contains(owner) == true {
+        // With windows attached, only they are heard, and only the first feeds: a window that detached is no longer followed.
+        if let owner, let owners = feeders[contextID], !owners.isEmpty {
+            guard owners.contains(owner) else { return }
             switch follow(session != nil, owner: owner, contextID: contextID) {
             case .ignore: return
             case .reset: break

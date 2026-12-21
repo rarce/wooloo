@@ -69,9 +69,17 @@ final class AgentAttentionTests: XCTestCase {
     }
 
     func testTheWiringReadsTheRecordsAndTheSeenLabel() {
-        let terminal = CoreTerminal(address: "t", labels: ["herdr.seen": "9"], status: status("done"), turn: 9,
+        // A subagent asks while the root works: the seen label of an earlier finished turn does not hide the question.
+        let asking = CoreTerminal(address: "t", labels: ["herdr.seen": "9"], status: status("working"), turn: 9,
+                                  records: ["q": status("blocked")])
+        XCTAssertEqual(CoreSessionBackend.agentState(asking), "blocked", "the seen label does not hide a question")
+        // The root itself asks: seen and turn do not matter either.
+        let blockedRoot = CoreTerminal(address: "t", labels: ["herdr.seen": "9"], status: status("blocked"), turn: 9)
+        XCTAssertEqual(CoreSessionBackend.agentState(blockedRoot), "blocked")
+        // A record left blocked under a root at its prompt is a leftover, not a question (S2).
+        let leftover = CoreTerminal(address: "t", labels: ["herdr.seen": "9"], status: status("done"), turn: 9,
                                     records: ["q": status("blocked")])
-        XCTAssertEqual(CoreSessionBackend.agentState(terminal), "blocked", "the seen label does not hide a question")
+        XCTAssertEqual(CoreSessionBackend.agentState(leftover), "idle")
         let finished = CoreTerminal(address: "t", labels: ["herdr.seen": "9"], status: status("done"), turn: 9)
         XCTAssertEqual(CoreSessionBackend.agentState(finished), "idle")
         XCTAssertEqual(CoreSessionBackend.agentState(CoreTerminal(address: "t", status: status("waiting"), turn: 9)), "waiting")
