@@ -434,6 +434,8 @@ final class FakeCoreServer: CoreTransport, @unchecked Sendable {
                           "stderr": Data(answered.stderr.utf8).base64EncodedString(), "truncated": false, "timed_out": false, "ms": 1]
             case "terminal.kill":
                 if let index = core.terminals.firstIndex(where: { $0.address == params["terminal"] as? String }) {
+                    // As herdr-core does, the answer is the terminal's own record, labels included.
+                    let record = try core.raw(core.terminals[index])
                     if core.keepsFinished {
                         let old = core.terminals[index]
                         core.terminals[index] = CoreTerminal(address: old.address, argv: old.argv, cols: old.cols, rows: old.rows,
@@ -442,7 +444,7 @@ final class FakeCoreServer: CoreTransport, @unchecked Sendable {
                     } else {
                         core.terminals.remove(at: index)
                     }
-                    result = ["address": params["terminal"] ?? ""]
+                    result = record.merging(["address": params["terminal"] ?? ""]) { $1 }
                 } else {
                     errorKind = "not_found"
                     result = nil

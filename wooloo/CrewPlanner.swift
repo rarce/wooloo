@@ -188,9 +188,11 @@ enum CrewPlanner {
         let remote = e.remote.flatMap { $0.hosts.isEmpty ? nil : $0 }
         var deferred: [(role: CrewManifest.Role, recorded: String?, replacing: CrewRemoteHub.Replacement?)] = []
         var replacing: [String: CrewRemoteHub.Replacement] = [:]
-        let crew = remote == nil ? "" : crewID(root: manifest.root)
-        let hubRole = remote.flatMap { remoteHubRole(manifest, $0) }
-        let hubIdentity = remote.flatMap { chosenHub(crew: crew, hubRole: hubRole, in: $0) }
+        // A crew whose hosts file names no machine any more can still have machines that reach its hub: only that is read of it then.
+        let known = e.remote
+        let crew = known == nil ? "" : crewID(root: manifest.root)
+        let hubRole = known.flatMap { remoteHubRole(manifest, $0) }
+        let hubIdentity = known.flatMap { chosenHub(crew: crew, hubRole: hubRole, in: $0) }
         for role in manifest.roles {
             // A role on a machine whose own hub is gone is replaced, and one whose hub cannot be told is left alone, before anything
             // else is read of it: only what is known makes a drop (`CrewRemoteHub.judge`).
@@ -251,8 +253,10 @@ enum CrewPlanner {
 
         if let remote {
             planRemote(manifest, deferred, remote, state: state, create: &create, resumed: &resumed, replacing: &replacing, into: &plan)
-            // A machine that is no longer named and can still reach the hub is said once, and Revoke is what ends it.
-            plan.strays = CrewRemoteHub.strays(in: remote.terminals, crew: crew, declared: Set(remote.hosts.machines.keys), hub: hubIdentity)
+        }
+        // A machine that is no longer named and can still reach the hub is said once, and Revoke is what ends it.
+        if let known {
+            plan.strays = CrewRemoteHub.strays(in: known.terminals, crew: crew, declared: Set(known.hosts.machines.keys), hub: hubIdentity)
             for machine in plan.strays {
                 plan.steps.append(.warn("\(machine) can still reach \(hubRole ?? "the hub") until its terminal is replaced; Revoke ends it"))
             }

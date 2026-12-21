@@ -10,11 +10,22 @@ enum CrewRemoteFacts {
     /// asked. Everything that cannot be read becomes "cannot tell", which the plan reads as a refusal.
     @available(*, noasync, message: "Blocks its thread: call it inside BlockingWork")
     static func input(hosts: CrewHosts, crew: String, on connection: CoreConnection, running: Set<String>,
-                      unreachable: Set<String> = [], terminals: [CrewPlanTerminal] = [],
+                      unreachable: Set<String> = [], terminals: [CrewPlanTerminal] = [], revoking: String? = nil,
                       acceptance: CrewHostsAcceptance) -> CrewRemotePlan.Input? {
-        guard !hosts.isEmpty else { return nil }
+        guard !hosts.isEmpty else {
+            // No role is placed, but a machine the file no longer names may still reach the hub: only the terminals say so, and nothing
+            // is asked of any core.
+            let stray = terminals.contains {
+                $0.address.contains("/") && CrewPlanner.crew(of: $0).map { CrewBoardText.same($0, crew) } == true
+                    && CrewRemoteHub.claimed(by: $0.labels) != nil
+            }
+            return stray ? CrewRemotePlan.Input(hosts: hosts, facts: .init(machines: nil, hubVersion: nil, hub: .absent),
+                                                accepted: acceptance.accepted(crew), unreachable: unreachable, terminals: terminals) : nil
+        }
         // What the hub's core says of each hub a role on a machine claims: a role is replaced only on an answer.
-        let statuses = hubStatuses(of: terminals, crew: crew, machines: Set(hosts.machines.keys), on: connection)
+        var statuses = hubStatuses(of: terminals, crew: crew, machines: Set(hosts.machines.keys), on: connection)
+        // A revocation asks what the plan would be with the hub gone, which is what every role that names it would then see.
+        if let revoking, statuses[revoking] != nil { statuses[revoking] = .finished }
         // A role whose hub is gone is made again, so its machine is asked as one that starts a role.
         let replaced = Set(terminals.compactMap { terminal -> String? in
             guard terminal.state == "live", let machine = CrewPlanner.machine(of: terminal.address), running.contains(machine),

@@ -120,6 +120,14 @@ extension CrewLauncher {
                 case .createTab(let workspace, let label, let cwd):
                     if manifest.sessionRole(label)?.worktree == true { try validateWorktree(cwd) }
                     panes[label] = try createTerminal(in: workspace, label: label, cwd: cwd)
+                    // A hub made because the old one ended without being closed leaves its record, which may still hold a machine's
+                    // access: the finished ones of the hub go (`CrewRemoteHub.sweep`).
+                    if remote.hub == label, !remote.hosts.isEmpty {
+                        let failed = CrewLauncher.sweepHubRecords(crew: crew, hubRole: label, on: connection, sleep: tools.sleep, poll: tools.timing.poll)
+                        if !failed.isEmpty {
+                            addWarning("could not remove \(failed.joined(separator: ", ")): a machine may still read it until it is removed")
+                        }
+                    }
                 case .createRemoteTab(let machine, let workspace, let label, let cwd):
                     panes[label] = try createRemoteTerminal(on: machine, in: workspace, label: label, cwd: cwd)
                 case .writePrompt(let name, let path):

@@ -888,6 +888,57 @@ final class CoreConnectionTests: XCTestCase {
         }
     }
 
+    // MARK: Closing the hub of roles on machines (#440)
+
+    private func hubCore(_ terminals: [CoreTerminal]) -> FakeCore {
+        let core = FakeCore()
+        core.keepsFinished = true
+        core.terminals = terminals
+        return core
+    }
+
+    func testClosingAMarkedHubRemovesItsRecordAndTheFinishedRecordsOfTheHub() throws {
+        let marked = ["crew.project": "c1", "crew.tab": "lead", "crew.remote": "1"]
+        let core = hubCore([
+            CoreTerminal(address: "t1", labels: marked),
+            CoreTerminal(address: "t2", labels: marked, state: "finished"),
+            CoreTerminal(address: "t3", labels: ["crew.project": "c2", "crew.tab": "lead", "crew.remote": "1"], state: "finished"),
+            CoreTerminal(address: "t4", labels: ["crew.project": "c1", "crew.tab": "dev"], state: "finished")])
+        try backend(core).perform(.closePane(paneID: "t1"))
+        XCTAssertEqual(core.callsTo("terminal.rm").compactMap { $0.params["terminal"] as? String }.sorted(), ["t1", "t2"])
+        XCTAssertEqual(core.terminals.map(\.address).sorted(), ["t3", "t4"], "another crew's record and a role's own are not the hub's")
+        XCTAssertEqual(core.callsTo("terminal.list").count, 1, "one list, of every record, for the sweep; none to find out it was a hub")
+    }
+
+    func testClosingAHubMadeBeforeTheMarkIsFoundByTheMachineTerminalsThatNameIt() throws {
+        let core = hubCore([
+            CoreTerminal(address: "t1", labels: ["crew.project": "c1", "crew.tab": "lead", "crew.core": "n1"]),
+            CoreTerminal(address: "box/t5", labels: ["crew.project": "c1", "crew.hub": "t1", "crew.hub.core": "n1"])])
+        try backend(core).perform(.closePane(paneID: "t1"))
+        XCTAssertEqual(core.callsTo("terminal.rm").compactMap { $0.params["terminal"] as? String }, ["t1"])
+    }
+
+    func testAnyOtherTerminalIsClosedWithNothingMoreThanItsKill() throws {
+        // A crew's own role that no machine names, and a terminal of no crew whose label looks like a mark of someone else's.
+        let core = hubCore([
+            CoreTerminal(address: "t1", labels: ["crew.project": "c1", "crew.tab": "dev", "crew.core": "n1"]),
+            CoreTerminal(address: "box/t5", labels: ["crew.project": "c2", "crew.hub": "t1", "crew.hub.core": "n1"]),
+            CoreTerminal(address: "t2", labels: [:])])
+        try backend(core).perform(.closePane(paneID: "t2"))
+        XCTAssertEqual(core.callsTo("terminal.list").count, 0, "a terminal of no crew costs nothing")
+        try backend(core).perform(.closePane(paneID: "t1"))
+        XCTAssertEqual(core.callsTo("terminal.rm").count, 0, "a crafted label of another crew does not make it a hub")
+    }
+
+    func testAHubRecordThatCannotBeRemovedIsSaidAfterTheCloseAndDoesNotUndoIt() throws {
+        let core = hubCore([CoreTerminal(address: "t1", labels: ["crew.project": "c1", "crew.tab": "lead", "crew.remote": "1"])])
+        core.overrides["terminal.rm"] = { _ in nil }
+        XCTAssertThrowsError(try backend(core).perform(.closePane(paneID: "t1"))) {
+            XCTAssertTrue($0.localizedDescription.contains("may still read"), $0.localizedDescription)
+        }
+        XCTAssertEqual(core.terminals.first?.state, "finished", "the close was done")
+    }
+
     func testTypingAttachesAtTheTerminalsOwnSizeAndKeysUseTerminalKeys() throws {
         let core = FakeCore()
         core.terminals = [CoreTerminal(address: "t1", cols: 100, rows: 30)]
