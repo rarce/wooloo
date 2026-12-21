@@ -12,9 +12,13 @@ does not know the editor's keys.
   the window and works over SSH and offline; a link to the repository's docs would not, and would explain the
   developer's map instead of the user's rules. A `.help` tooltip cannot hold several rules or a link, so the tooltips
   only *name* the Help item.
-- **The banner gets a "Help" button**, because it is the one notice with room and the one where a wrong guess costs
-  edits (Keep Mine and Discard Mine). The sheet opens at the topic of the notice it came from (`EditorHelp.Topic`).
-  The status bar's items already shrink at narrow widths; they only get a tooltip.
+- **The banner gets an icon-only Help button**, because it is the one notice with room and the one where a wrong guess
+  costs edits (Keep Mine and Discard Mine). It is `questionmark.circle` with the tooltip "Editor and Review Help" and the
+  accessibility label "Help", placed with the close button, **outside** the group of actions that `DocumentBanner`
+  lays out with `ViewThatFits` (side by side, then stacked, then each on its own row): a fourth action would add a row
+  at 360 pt, where it already stacks. The sheet opens at the topic of the notice (`EditorHelp.Topic`). The status
+  bar's items already shrink at narrow widths; they only get a tooltip. #479 reworks those warnings: whichever of the
+  two merges second re-checks where the button and the tooltips sit.
 
 ### The text is data with tokens, the keys come from the commands
 
@@ -29,28 +33,38 @@ Tests (Foundation-only where they can, the label lookup on the Mac):
 - the keys the issue names are all told: ⌥⌘V (`review_mark_viewed_next`), ⌃⌘↓/↑ (`review_next_change`,
   `review_previous_change`), ⌥⌘P (`editor_show_change`), ⌃⌘⌫ (`editor_revert_change`), ⌥⌘N (`review_add_note`);
 - every topic has a title and at least one paragraph; the banner's topic is `keepMine`, the notice's `changedOnDisk`;
-- the names the text uses for buttons and notices ("View Changes", "Keep Mine", "Discard Mine and Reload", "Compare",
-  "Mark Viewed", "Changed on disk") are constants of `EditorHelp.Names`, which the test also checks the text for. The
-  views' own literals are not refactored; a rename there shows in review of the text, which is short.
+- the five names the text uses ("View Changes", "Keep Mine", "Discard Mine and Reload", "Compare", "Mark Viewed", and the
+  notice's "Changed on disk") are constants of `EditorHelp.Names`, used by the banner and the status items **and** by the
+  text, so the test guards both sides: a rename in a view is a rename of the constant. The text names Undo as
+  "Edit › Undo", never by its key, so the no-key-symbol rule holds without system tokens.
 
-### What it says (a few sentences each)
+### What it says (a few sentences each; rules as in `docs/editor-disk-changes.md`, `docs/editor-viewed-marks.md`)
 
 - *Changed on disk.* An agent (or anything) rewrote a file you have open and have not edited: the tab reloads it and
-  keeps the text you last saw. The notice shows when wooloo noticed (this Mac's clock; it cannot tell who wrote it).
-  **View Changes** shows what moved; the gutter rings mark changes you have not looked at yet. The notice goes when you
-  look at the change, close it, save, or mark the file viewed.
+  remembers the text you last saw. The notice shows when wooloo noticed (this Mac's clock; it cannot tell who wrote it).
+  **View Changes** shows what moved. Until you put the caret in a change you have not seen, a small ring marks its first
+  line in the gutter; scrolling past it does not count. The notice goes when you close it, close View Changes (unless a
+  newer reload came meanwhile), mark the file viewed, save, the file goes back to the text you saw, or the tab closes.
 - *Keep Mine.* You have unsaved edits and the file changed on disk. The tab does not reload. **Compare** shows both;
   **Discard Mine and Reload** takes the disk's; **Keep Mine** keeps your text: the tab says it will overwrite the disk
-  version from that time, and saving asks before overwriting.
-- *Viewed marks.* ⌥⌘V (or the status item) marks the file as viewed in its current state and goes to the next file
-  that is not; Review shows the same marks. The mark is of what the file holds, so a new change from the agent clears it.
-  Only a saved file can be marked.
-- *Keys.* ⌃⌘↓/↑ walk the file's changes; ⌥⌘P shows what the change said before; ⌃⌘⌫ puts the old lines back (⌘Z
-  undoes it, nothing is saved); ⌥⌘N writes a note for the agent on the lines; ⌥⌘V marks and goes on. They work while
-  the editor's text has the keyboard.
+  version from that time (its Reload… discards your edits, after asking), and saving asks before overwriting. If the
+  file changes again the banner comes back.
+- *Viewed marks.* The status item toggles: it marks the file as viewed or takes the mark back, and goes nowhere. ⌥⌘V
+  only marks (never unmarks) and goes to the next file that is not viewed; Review shows the same marks. The mark is of
+  what the file holds, so any later change to the file clears it, yours once saved as well. Only a saved file can be marked.
+- *Keys.* While the editor's text has the keyboard: ⌃⌘↓/↑ walk the file's changes; ⌥⌘P shows what the change said before;
+  ⌃⌘⌫ puts the old lines back (Edit › Undo takes them away again, nothing is saved); ⌥⌘N writes a note for the agent on
+  the lines (with unsaved edits it is "Save and Add Note…", and outside a repository it copies the note); ⌥⌘V marks and
+  goes on. In Review the same keys work while its list of changes has the keyboard.
 
 ## Risks
 
 - A new command needs wiring in four places (menu, availability, `ContentCommands`, palette); the existing
   `WoolooCommandItem` tests list them.
 - The sheet's text depends on the labels of commands that a conflict could move; the tests above catch a missing one.
+- #479 reworks the warnings of the editor; whichever merges second re-checks the banner's button and the tooltips.
+
+## The sheet
+
+A "Done" button (`.keyboardShortcut(.cancelAction)`: a sheet does not close on Esc by itself); the topics are a focusable list
+and the text is selectable.
