@@ -104,28 +104,46 @@ extension CrewLauncher {
 
         if let stopped = try run.exitClaude(name: role, pane: terminal.address) { return (stopped, run.warnings) }
 
-        // The shell is back: the plan Bring Up makes now resumes this role, and nothing else of it is run.
-        let observed = try CrewPlanTerminal.read(on: connection, crew: crew)
-        var claude = CrewClaudeOptions.none
-        let preview = try words {
-            try CrewPlanner.preview(manifest, manifestText: text, terminals: observed, appSpace: appSpace) {
-                let environment = try CrewPlanInputs.environment(for: manifest, host: tools.host, freshRoles: [])
-                claude = environment.claude
-                return environment
-            }
-        }
-        run.claude = claude
-        let plan = preview.plan.restricted(to: [role])
-        guard CrewRestart.firstNotResumed(plan, roles: [role: conversation]) == nil else { return (.notAResume, run.warnings) }
+        // The shell is back: the role is stopped, and whatever happens now ends with it stopped. Anything that goes
+        // wrong, a cancel included, says so and points to Bring Up, which resumes it.
         do {
-            try run.preflight(plan)
-            try run.execute(plan)
-        } catch let failure as Restart.CouldNotResume {
-            return (.couldNotResume(failure.session), run.warnings)
+            try checkCancelled()
+            // The plan Bring Up makes now resumes this role, and nothing else of it is run.
+            let observed = try CrewPlanTerminal.read(on: connection, crew: crew)
+            var claude = CrewClaudeOptions.none
+            let preview = try words {
+                try CrewPlanner.preview(manifest, manifestText: text, terminals: observed, appSpace: appSpace) {
+                    let environment = try CrewPlanInputs.environment(for: manifest, host: tools.host, freshRoles: [])
+                    claude = environment.claude
+                    return environment
+                }
+            }
+            // The options file may have changed during the wait (a pull, an edit, a branch switch): what relaunches must
+            // be what was accepted, which the plan was not made from before the exit.
+            guard claude.fingerprint == environment.claude.fingerprint else {
+                return (.stopped("its Claude options changed during the restart; press Bring Up to confirm them"), run.warnings)
+            }
+            do { try acceptance.authorizeRestart(claude, crew: crew) } catch {
+                return (.stopped(Run.describe(error)), run.warnings)
+            }
+            run.claude = claude
+            let plan = preview.plan.restricted(to: [role])
+            guard CrewRestart.firstNotResumed(plan, roles: [role: conversation]) == nil else { return (.notAResume, run.warnings) }
+            do {
+                try run.preflight(plan)
+                try run.execute(plan)
+            } catch let failure as Restart.CouldNotResume {
+                return (.couldNotResume(failure.session), run.warnings)
+            }
+        } catch is CancellationError {
+            return (.stopped("cancelled"), run.warnings)
+        } catch {
+            return (.stopped(Run.describe(error)), run.warnings)
         }
-        let after = try CrewPlanTerminal.read(on: connection, crew: crew)
-        run.rememberRunning(CrewPlanner.crewTerminals(after, crew: crew))
-        let version = CrewPlanner.crewTerminals(after, crew: crew).first { $0.labels["crew.tab"] == role }
+        // Resumed: what is read after it only tells the version it runs on.
+        let after = (try? CrewPlanTerminal.read(on: connection, crew: crew)).map { CrewPlanner.crewTerminals($0, crew: crew) } ?? []
+        run.rememberRunning(after)
+        let version = after.first { $0.labels["crew.tab"] == role }
             .flatMap { $0.labels[CrewRestart.versionLabel] }.flatMap(CrewClaudeAvailability.Version.init(parsing:))
         return (.restarted(version), run.warnings)
     }

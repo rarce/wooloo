@@ -30,7 +30,8 @@
 
 ## 4. Checks
 
-- [ ] 4.1 CI green. On the Mac: `/exit` ends cleanly with an empty prompt and with the slash menu open; `--resume` on the new
+- [ ] 4.1 CI green. On the Mac: capture a real `terminal.read {lines: 0}` screen of an empty prompt and of a draft, and add
+  them as fixtures of `PromptDraft` (the ones in the tests are written by hand); also: `/exit` ends cleanly with an empty prompt and with the slash menu open; `--resume` on the new
   binary keeps the conversation and the prompt; the parser recognizes an empty prompt in the normal case (fresh idle role, one just finished, the lead; if not, reopen
   the draft decision); with a draft (just typed, and one older than 60 s) the restart is refused;
   the same for the lead; a role in a worktree; the notice with an npm and a native install (the probe's `claude` against the

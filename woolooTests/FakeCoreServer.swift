@@ -54,6 +54,8 @@ final class FakeCore: @unchecked Sendable {
     var lostConversations: Set<String> = []
     /// Typing `/exit` at an agent in front does nothing: a Claude that does not exit.
     var ignoresExit = false
+    /// Called, under the core's lock, once `/exit` has ended an agent.
+    var afterExit: (() -> Void)?
     /// `terminal.list` leaves out what `terminal.get` adds (the foreground and its argv).
     var listOmitsFacts = false
     /// A `terminal.send` is held before it types, as herdr-core does behind a person's unsent draft, until
@@ -107,6 +109,7 @@ final class FakeCore: @unchecked Sendable {
                 statusClock += 1
                 fact["status_ms"] = statusClock
                 facts[address] = fact
+                afterExit?()
             }
             return
         }

@@ -1724,4 +1724,29 @@ final class CrewLauncherTests: XCTestCase {
         gone(h)
         XCTAssertEqual(try h.restart(["fx-dev"]).entries, [.init(role: "fx-dev", outcome: .leftAlone("not running"))])
     }
+
+    func testOptionsThatChangeDuringTheExitAreNotRelaunched() throws {
+        let h = try startedOnAnOlderClaude()
+        let file = h.root + "/.herdr/wooloo-crew.toml"
+        // Swapped between the exit and the resume, as a pull or a branch switch would.
+        h.core.update { $0.afterExit = { try? "[claude]\npermission_mode = \"acceptEdits\"\n".write(toFile: file, atomically: true, encoding: .utf8) } }
+        let report = try h.restart(["fx-dev"])
+        XCTAssertEqual(report.entries, [.init(role: "fx-dev", outcome: .stopped("its Claude options changed during the restart; press Bring Up to confirm them"))])
+        XCTAssertTrue(report.failed)
+        XCTAssertEqual(h.sent("fx-dev").count, 2, "the launch and /exit: nothing relaunched with options nobody accepted")
+    }
+
+    func testACancelAfterTheExitLeavesTheRoleStoppedAndSaysSo() throws {
+        let h = try startedOnAnOlderClaude()
+        let cancellation = ProcessCancellation()
+        h.cancellation = cancellation
+        h.core.update { $0.afterExit = { cancellation.cancel() } }
+        let report = try h.restart(["fx-dev", "fx-lead"])
+        XCTAssertEqual(report.entries, [
+            .init(role: "fx-dev", outcome: .stopped("cancelled")),
+            .init(role: "fx-lead", outcome: .leftAlone("cancelled"))])
+        XCTAssertEqual(report.lines[0], "fx-dev exited but was not resumed (cancelled); press Bring Up to resume it")
+        XCTAssertEqual(h.sent("fx-dev").count, 2)
+        XCTAssertEqual(h.sent("fx-lead").count, 1, "the next role was not touched")
+    }
 }

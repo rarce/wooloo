@@ -145,6 +145,9 @@ final class CrewRestartTests: XCTestCase {
         XCTAssertEqual(CrewRestart.Outcome.couldNotResume("abc").line(role: "dev"), "claude could not resume abc; see its tab")
         XCTAssertTrue(CrewRestart.Outcome.didNotExit.line(role: "dev").contains("did not exit within 20 s"))
         XCTAssertTrue(CrewRestart.Outcome.didNotExit.isFailure)
+        XCTAssertEqual(CrewRestart.Outcome.stopped("cancelled").line(role: "dev"),
+                       "dev exited but was not resumed (cancelled); press Bring Up to resume it")
+        XCTAssertTrue(CrewRestart.Outcome.stopped("x").isFailure)
         XCTAssertFalse(CrewRestart.Outcome.leftAlone("working").isFailure)
     }
 
@@ -217,6 +220,8 @@ final class CrewRestartTests: XCTestCase {
         XCTAssertEqual(PromptDraft.read(screen(["> ", "  second line"])), .text, "a draft on a second line")
         XCTAssertEqual(PromptDraft.read(screen(["> Try this"])), .text, "only the placeholder form is one")
         XCTAssertEqual(PromptDraft.read(screen(["> Try \"a\" and more"])), .text)
+        XCTAssertEqual(PromptDraft.read(screen(["> Try \"fix the test\"", "  and something more"])), .text, "a placeholder with a second line")
+        XCTAssertEqual(PromptDraft.read(screen(["> Try \"fix"])), .text, "an unfinished placeholder is typed text")
     }
 
     func testABoxWithSidesIsReadToo() {

@@ -132,8 +132,15 @@ steps and their warnings). Then `Run.execute` runs the steps, so `resumeAgent` i
   makes another conversation current, and a restart does not follow it: it resumes the launch's. No heuristic (no
   transcript check) tries to guess otherwise. The caption's help text and `docs/crew.md` say so, so a person who changed
   conversation inside the role knows to resume it by hand.
-- *Options.* The acceptance check Bring Up makes (`authorize`) runs as is: a crew whose options the person has not confirmed
-  is refused with "confirm in Bring Up", never started silently.
+- *Options.* A restart has no preview token, so `authorize` (which wants one whenever any option exists) cannot run as is.
+  `CrewClaudeAcceptance.authorizeRestart` takes its place: options that set nothing sensitive restart as they are (and
+  forget nothing), and sensitive ones must be the accepted fingerprint; otherwise "Press Bring Up and confirm them". It is
+  checked before `/exit`, and **again after it**: the options file may change during the wait (a pull, an edit, a branch
+  switch), so the plan made after the exit must have the fingerprint the first check saw and still be accepted; if not,
+  the role stays stopped ("its Claude options changed during the restart; press Bring Up to confirm them").
+- *Whatever goes wrong after the exit* (a cancel, a changed file, an error) leaves the role stopped, and says so as
+  `.stopped`: "<role> exited but was not resumed (<why>); press Bring Up to resume it". It is never reported as "left
+  alone" or as a failure of a role that is still running.
 - *Today's prompt.* As in the manual workaround, the resumed role gets the prompt file as the manifest renders it now; the
   plan's "prompt changed" warning shows in the result.
 - *Lock.* Each role holds the project lock for its own exit, wait and resume, like a start, so a Bring Up and a restart
