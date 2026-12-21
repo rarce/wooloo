@@ -1687,3 +1687,154 @@ final class CrewLauncherTests: XCTestCase {
         XCTAssertEqual(h.sent("wt-dev"), [])
     }
 }
+
+// MARK: Roles on another machine (#440, phase 2a)
+
+/// A role the hosts file places on a machine: planned with its prerequisites, started with `terminal.run on:`, and a crew
+/// with no such role left exactly as it was (`CrewHostsNoChangeTests`).
+extension CrewLauncherTests {
+    private func remoteHarness(version: String = "0.1.23", machine: [String: Any]? = nil, root: String = "/home/ci/wooloo") throws -> Harness {
+        let h = try harness()
+        h.core.update { core in
+            core.version = version
+            core.machines = [machine ?? ["name": "build-box", "state": "connected", "version": "0.1.23"]]
+            core.machineExec = { params in
+                let line = params["line"] as? String ?? ""
+                if line.contains("hc --version") { return (0, "hc=1\nclaude=1\nroot=\(root)\n", "") }
+                return (0, "", "")
+            }
+        }
+        let hosts = try CrewHosts().placing(role: "fx-dev", on: "build-box", root: root)
+        try hosts.encode().write(toFile: h.common + "/" + CrewHosts.file, atomically: true, encoding: .utf8)
+        return h
+    }
+
+    /// A start as the Crew sheet makes it once the person accepted both the Claude options and the machine's access.
+    private func startRemote(_ h: Harness, _ plan: CrewReply, accepting: Bool = true) throws -> CrewReply {
+        try CrewLauncher.start(root: h.root, space: "space-1", appSpace: nil, preview: plan.preview, revision: nil,
+                               acceptedOptions: plan.claude?.fingerprint, acceptedRemote: accepting ? plan.consentsFingerprint : nil,
+                               freshRoles: [], on: h.connection, hc: "/usr/local/bin/hc", session: "crew-test", crewCLI: h.cli,
+                               runtimeRoot: h.runtime, cancellation: nil, tools: h.tools)
+    }
+
+    func testAPlanAsksTheMachineAboutItsRoleAndStartsNothing() throws {
+        let h = try remoteHarness()
+        let plan = try h.plan()
+        XCTAssertEqual(plan.actions.map(\.role), ["fx-lead", "fx-dev"])
+        XCTAssertEqual(plan.actions.map(\.action), ["create", "create"])
+        XCTAssertEqual(plan.warnings, [])
+        XCTAssertEqual(plan.consents?.map(\.machine), ["build-box"])
+        XCTAssertEqual(plan.consents?.first?.hub, "fx-lead")
+        XCTAssertNotNil(plan.consentsFingerprint)
+        XCTAssertEqual(h.core.callsTo("machine.exec").count, 1, "One question to the machine: hc, claude and the root")
+        XCTAssertEqual(h.runs().count, 0)
+    }
+
+    func testAStartWithoutTheMachinesConsentStartsNothing() throws {
+        let h = try remoteHarness()
+        let plan = try h.plan()
+        XCTAssertThrowsError(try startRemote(h, plan, accepting: false)) {
+            XCTAssertTrue($0.localizedDescription.contains("Running a role on build-box needs your confirmation"), $0.localizedDescription)
+        }
+        XCTAssertEqual(h.runs().count, 0)
+        XCTAssertEqual(h.core.callsTo("machine.exec").count, 1)
+    }
+
+    func testARoleOnAMachineIsLaunchedThereWithTheHubAsItsCaller() throws {
+        let h = try remoteHarness()
+        let plan = try h.plan()
+        let reply = try startRemote(h, plan)
+        XCTAssertEqual(reply.actions.map(\.action), ["create", "create"])
+
+        let runs = h.runs()
+        XCTAssertEqual(runs.count, 2)
+        let local = runs[0].params, remote = runs[1].params
+        XCTAssertNil(local["on"])
+        XCTAssertEqual(local["no_parent"] as? Bool, true, "The lead's terminal is made as it always was")
+        XCTAssertEqual(remote["on"] as? String, "build-box")
+        XCTAssertEqual(remote["caller"] as? String, "t1", "The hub's terminal")
+        XCTAssertEqual(remote["outlive_parent"] as? Bool, true)
+        XCTAssertEqual(remote["keep"] as? Bool, true)
+        XCTAssertNil(remote["no_parent"])
+        XCTAssertNil(remote["parent"])
+        XCTAssertEqual(remote["cwd"] as? String, "/home/ci/wooloo")
+        let labels = try XCTUnwrap(remote["labels"] as? [String: String])
+        XCTAssertEqual(labels["crew.hub"], "t1")
+        XCTAssertEqual(labels["crew.tab"], "fx-dev")
+        XCTAssertEqual(labels["crew.project"], CrewPlanner.crewID(root: h.root))
+        let argv = try XCTUnwrap(remote["argv"] as? [String])
+        XCTAssertFalse(argv.contains { $0.contains("CREW_HC_BIN") || $0.contains("HC_SESSION") }, "\(argv)")
+
+        XCTAssertEqual(h.address("fx-dev"), "build-box/t2")
+        let line = try XCTUnwrap(h.sent("fx-dev").first)
+        XCTAssertTrue(line.hasPrefix("claude --session-id "), line)
+        XCTAssertTrue(line.contains("--append-system-prompt-file /home/ci/wooloo/.herdr/prompts/fx-dev.txt"), line)
+
+        // The prompt is written where the role reads it, on the machine, and not in this checkout.
+        let writes = h.core.callsTo("machine.exec").filter { ($0.params["line"] as? String)?.contains("cat >") == true }
+        XCTAssertEqual(writes.count, 1)
+        XCTAssertEqual(writes.first?.params["on"] as? String, "build-box")
+        XCTAssertTrue((writes.first?.params["line"] as? String)?.contains("cat > '/home/ci/wooloo/.herdr/prompts/fx-dev.txt'") == true)
+        let text = try XCTUnwrap((writes.first?.params["input"] as? String).flatMap { Data(base64Encoded: $0) })
+        XCTAssertFalse(text.isEmpty)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: h.root + "/.herdr/prompts/fx-dev.txt"))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: h.root + "/.herdr/prompts/fx-lead.txt"))
+
+        // What launched it is kept with its placement, and what the person accepted is not asked again.
+        let hosts = CrewHostsStore.read(path: h.common + "/" + CrewHosts.file)
+        XCTAssertEqual(hosts.placement(on: "build-box")?.session, "crew-test")
+        let again = try CrewPlanner.planReply(root: h.root, appSpace: nil, fresh: false, on: h.connection, host: h.tools.host,
+                                              hostsAcceptance: .files(in: CrewHostsAcceptance.directory(in: h.runtime)))
+        XCTAssertNil(again.consents)
+        XCTAssertEqual(again.actions.map(\.action), ["running", "running"], "A role that runs on a machine is a running role")
+        XCTAssertEqual(h.core.callsTo("machine.exec").count, writes.count + 1, "A machine whose role runs is not asked again")
+    }
+
+    func testARootWrittenThroughALinkIsAcceptedWhenTheMachineSaysWhereItIs() throws {
+        let h = try remoteHarness(root: "/srv/real/wooloo")
+        // The hosts file says /home/ci/wooloo; the machine says that is /srv/real/wooloo, where the shell really is.
+        h.core.update { $0.reportedCwd["build-box"] = "/srv/real/wooloo" }
+        let hosts = try CrewHosts().placing(role: "fx-dev", on: "build-box", root: "/home/ci/wooloo")
+        try hosts.encode().write(toFile: h.common + "/" + CrewHosts.file, atomically: true, encoding: .utf8)
+        _ = try startRemote(h, try h.plan())
+        XCTAssertEqual(h.sent("fx-dev").count, 1)
+    }
+
+    func testARoleWhoseShellIsNotInItsCheckoutIsNotStarted() throws {
+        let h = try remoteHarness()
+        h.core.update { $0.reportedCwd["build-box"] = "/home/ci" }
+        XCTAssertThrowsError(try startRemote(h, try h.plan())) {
+            let message = $0.localizedDescription
+            XCTAssertTrue(message.contains("fx-dev was not started on build-box"), message)
+            XCTAssertTrue(message.contains("is in /home/ci, not in its checkout /home/ci/wooloo"), message)
+        }
+        XCTAssertEqual(h.sent("fx-dev"), [], "Nothing was typed in a shell that is somewhere else")
+    }
+
+    func testAMachineThatIsNotConnectedOrIsOldLeavesItsRoleAloneAndSaysWhy() throws {
+        let down = try remoteHarness(machine: ["name": "build-box", "state": "unreachable", "version": "0.1.23", "why": "refused"])
+        let plan = try down.plan()
+        XCTAssertEqual(plan.actions.map(\.action), ["create", "skip"])
+        XCTAssertEqual(plan.warnings, ["build-box is not connected (unreachable: refused)"])
+        XCTAssertNil(plan.consents, "Nothing is asked for a role that does not start")
+        XCTAssertEqual(down.core.callsTo("machine.exec").count, 0, "A machine that is not connected is not asked")
+        _ = try startRemote(down, plan)
+        XCTAssertEqual(down.runs().count, 1, "The lead starts; the role on the machine does not")
+
+        let old = try remoteHarness(version: "0.1.22", machine: ["name": "build-box", "state": "connected", "version": "0.1.22"])
+        let oldPlan = try old.plan()
+        XCTAssertEqual(oldPlan.actions.map(\.action), ["create", "skip"])
+        XCTAssertTrue(oldPlan.warnings.contains { $0.contains("herdr-core on build-box is 0.1.22") }, "\(oldPlan.warnings)")
+        XCTAssertTrue(oldPlan.warnings.contains { $0.contains("the hub's herdr-core is 0.1.22") }, "\(oldPlan.warnings)")
+    }
+
+    func testACrewWithNoPlacedRoleAsksNoCoreAnything() throws {
+        let h = try harness()
+        let plan = try h.plan()
+        XCTAssertNil(plan.consents)
+        XCTAssertNil(plan.consentsFingerprint)
+        for method in ["machine.list", "machine.exec", "server.status"] {
+            XCTAssertEqual(h.core.callsTo(method).count, 0, method)
+        }
+    }
+}

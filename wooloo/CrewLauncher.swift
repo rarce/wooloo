@@ -77,21 +77,21 @@ enum CrewLauncher {
     /// starting again does the rest.
     @available(*, noasync, message: "Blocks its thread: call it inside BlockingWork")
     static func start(root: String, space: String, appSpace: String?, preview: String?, revision: String?,
-                      acceptedOptions: String? = nil, freshRoles: Set<String> = [], on connection: CoreConnection,
-                      hc: String, session: String,
+                      acceptedOptions: String? = nil, acceptedRemote: String? = nil, freshRoles: Set<String> = [],
+                      on connection: CoreConnection, hc: String, session: String,
                       crewCLI: URL, runtimeRoot: URL = HerdrRuntimePaths.supportRoot,
                       cancellation: ProcessCancellation?) throws -> CrewReply {
         try start(root: root, space: space, appSpace: appSpace, preview: preview, revision: revision,
-                  acceptedOptions: acceptedOptions, freshRoles: freshRoles, on: connection, hc: hc, session: session, crewCLI: crewCLI,
-                  runtimeRoot: runtimeRoot, cancellation: cancellation, tools: .live)
+                  acceptedOptions: acceptedOptions, acceptedRemote: acceptedRemote, freshRoles: freshRoles, on: connection, hc: hc,
+                  session: session, crewCLI: crewCLI, runtimeRoot: runtimeRoot, cancellation: cancellation, tools: .live)
     }
 
     @available(*, noasync, message: "Blocks its thread: call it inside BlockingWork")
     static func start(root: String, space: String, appSpace: String?, preview token: String?, revision: String?,
-                      acceptedOptions: String? = nil, freshRoles: Set<String> = [], on connection: CoreConnection,
-                      hc: String, session: String,
+                      acceptedOptions: String? = nil, acceptedRemote: String? = nil, freshRoles: Set<String> = [],
+                      on connection: CoreConnection, hc: String, session: String,
                       crewCLI: URL, runtimeRoot: URL, cancellation: ProcessCancellation?, tools: Tools,
-                      acceptance: CrewClaudeAcceptance? = nil) throws -> CrewReply {
+                      acceptance: CrewClaudeAcceptance? = nil, hostsAcceptance: CrewHostsAcceptance? = nil) throws -> CrewReply {
         func checkCancelled() throws { if cancellation?.isCancelled == true { throw CancellationError() } }
         try checkCancelled()
         let commonDirectory = try words { try CrewRoot.commonDirectory(of: root, git: tools.host.git) }
@@ -103,21 +103,40 @@ enum CrewLauncher {
         let (manifest, text) = try CrewPlanner.load(root: root)
         guard manifest.isEditable else { throw Failure(CrewPlanner.unsupported) }
         let crew = CrewPlanner.crewID(root: root)
-        let terminals = try CrewPlanTerminal.read(on: connection, crew: crew)
+        // A crew whose hosts file places no role on a machine reads, asks and starts exactly as it did.
+        let hosts = CrewHostsStore.read(root: root, host: tools.host)
+        let machines = Set(hosts.machines.keys)
+        let remoteAcceptance = hostsAcceptance ?? .files(in: CrewHostsAcceptance.directory(in: runtimeRoot))
+        let terminals = try CrewPlanTerminal.read(on: connection, crew: crew, machines: machines)
+        let running = Set(CrewPlanner.crewTerminals(terminals, crew: crew, machines: machines).compactMap { CrewPlanner.machine(of: $0.address) })
         // The options the plan is made from are the ones checked and started.
         var claude = CrewClaudeOptions.none
+        var remoteInput: CrewRemotePlan.Input?
         let preview = try words {
-            try CrewPlanner.preview(manifest, manifestText: text, terminals: terminals, appSpace: appSpace) {
-                let environment = try CrewPlanInputs.environment(for: manifest, host: tools.host, freshRoles: freshRoles)
+            try CrewPlanner.preview(manifest, manifestText: text, terminals: terminals, appSpace: appSpace, machines: machines) {
+                var environment = try CrewPlanInputs.environment(for: manifest, host: tools.host, freshRoles: freshRoles)
                 claude = environment.claude
+                environment.remote = CrewRemoteFacts.input(hosts: hosts, crew: crew, on: connection, running: running,
+                                                           acceptance: remoteAcceptance)
+                remoteInput = environment.remote
                 return environment
             }
         }
         try CrewPlanner.validate(token: token, against: preview.token)
         try (acceptance ?? .files(in: CrewClaudeAcceptance.directory(in: runtimeRoot)))
             .authorize(claude, crew: crew, root: root, confirmed: acceptedOptions, preview: token)
+        // A role on a machine starts only once the person accepted what that gives the machine (`CrewHostsConsent`).
+        if !preview.consents.isEmpty {
+            guard acceptedRemote == CrewPlanner.consentDigest(preview.consents) else {
+                let names = preview.consents.map(\.machine).joined(separator: ", ")
+                throw Failure("Running a role on \(names) needs your confirmation first. Preview the crew again and confirm it.")
+            }
+            do { try remoteAcceptance.record(crew, preview.consents.map(CrewHostsConsent.accepting)) } catch {
+                throw Failure(error.localizedDescription)
+            }
+        }
 
-        let own = CrewPlanner.crewTerminals(terminals, crew: crew)
+        let own = CrewPlanner.crewTerminals(terminals, crew: crew, machines: machines)
         let before = CrewPlanner.state(space: CrewPlanner.placement(own, wanted: appSpace, project: crew), terminals: own)
         // Where the plan's roles go: the crew's Space, else where a new crew belongs.
         let place = before.workspace?.id ?? CrewPlanner.placement([], wanted: appSpace, project: crew)
@@ -125,6 +144,17 @@ enum CrewLauncher {
         let run = Run(manifest: manifest, root: root, crew: crew, place: place,
                       space: CrewPlanner.woolooSpace(own, wanted: space), connection: connection, hc: hc, session: session, tools: tools,
                       commonDirectory: commonDirectory, cancellation: cancellation)
+        if let remoteInput {
+            let roles = manifest.roles.map { CrewRemotePlan.Role(name: $0.name, worktree: $0.worktree) }
+            let hub = CrewRemotePlan.hubRole(hosts: hosts, writer: manifest.board.writer, roles: roles)
+            run.remote = CrewLauncher.Run.Remote(
+                hosts: hosts,
+                resolved: remoteInput.facts.probes.compactMapValues { probed in
+                    if case .answered(let probe) = probed { return probe.physicalRoot } else { return nil }
+                },
+                hub: hub,
+                hubAddress: own.first { $0.label("crew.tab") == hub && !$0.address.contains("/") }?.address)
+        }
         try run.preflight(preview.plan)
         // The prompts tell the roles which `wooloo-crew` to run: the copy kept by digest, which
         // outlives this app's location.
@@ -141,11 +171,21 @@ enum CrewLauncher {
             throw Failure(run.failureMessage(error, terminals: { try CrewPlanTerminal.read(on: connection, crew: crew) }))
         }
 
-        let observed = try CrewPlanTerminal.read(on: connection, crew: crew)
-        let state = CrewPlanner.state(space: run.place, terminals: CrewPlanner.crewTerminals(observed, crew: crew))
+        let observed = try CrewPlanTerminal.read(on: connection, crew: crew, machines: machines)
+        let state = CrewPlanner.state(space: run.place, terminals: CrewPlanner.crewTerminals(observed, crew: crew, machines: machines))
         try words { try CrewPlanner.validateInstances(state) }
         // What runs is kept too, so that closing a tab the helper started later gives a resume.
         run.rememberRunning(CrewPlanner.crewTerminals(observed, crew: crew))
+        // The session that launched a role on a machine is kept with its placement, for the check that an edit comes from there.
+        if !run.remote.launched.isEmpty {
+            do {
+                try CrewHostsStore.update(commonDirectory: commonDirectory, holdingTheLock: true) { held in
+                    try run.remote.launched.reduce(held) { try $0.launched(on: $1, by: session) }
+                }
+            } catch {
+                run.addWarning("could not note which session started the roles on \(run.remote.launched.joined(separator: ", ")): \(error.localizedDescription)")
+            }
+        }
         // What the start said, in plan order, then the names in use that the preview warned of.
         let nameWarnings = Array(preview.warnings.dropFirst(preview.plan.warnings.count))
         return try CrewPlanner.reply(manifest, revision: CrewManifestStore.revision(of: text, root: root), actions: preview.actions,

@@ -77,4 +77,10 @@ final class CrewMachinesTests: XCTestCase {
         let hostile = CrewMachines.probeLine(root: "/it's $(rm -rf ~); `x`")
         XCTAssertTrue(hostile.contains(#"cd -- '/it'\''s $(rm -rf ~); `x`'"#), hostile)
     }
+
+    func testTheWriteLineMakesTheDirectoryAndQuotesThePath() {
+        XCTAssertEqual(CrewMachines.writeLine(path: "/home/ci/wooloo/.herdr/prompts/dev.txt"),
+                       "mkdir -p -- '/home/ci/wooloo/.herdr/prompts' && cat > '/home/ci/wooloo/.herdr/prompts/dev.txt'")
+        XCTAssertEqual(CrewMachines.writeLine(path: "/it's/a b/x.txt"), #"mkdir -p -- '/it'\''s/a b' && cat > '/it'\''s/a b/x.txt'"#)
+    }
 }

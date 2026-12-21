@@ -22,6 +22,15 @@ extension CrewMachines {
         return reply.exec
     }
 
+    /// Writes `text` to `path` on `machine` (creating its directory), through the shell of `machine.exec` with the text as stdin.
+    @available(*, noasync, message: "Blocks its thread: call it inside BlockingWork")
+    static func write(on connection: CoreConnection, machine: String, path: String, text: String) throws -> Exec {
+        let reply = try connection.call("machine.exec", ["on": machine, "line": writeLine(path: path), "timeout": 20.0,
+                                                         "input": Data(text.utf8).base64EncodedString()],
+                                        as: ExecReply.self, timeout: 30)
+        return reply.exec
+    }
+
     /// Asks `machine` about `root`: nil when the answer cannot be told (it did not run, or printed something else).
     @available(*, noasync, message: "Blocks its thread: call it inside BlockingWork")
     static func probe(on connection: CoreConnection, machine: String, root: String) throws -> Probe? {

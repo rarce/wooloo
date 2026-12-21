@@ -86,6 +86,14 @@ enum CrewMachines {
             + "if p=$(cd -- \(quoted) 2>/dev/null && pwd -P); then echo \"root=$p\"; else echo root-missing; fi; exit 0"
     }
 
+    /// The shell line that writes its stdin to `path`, in a directory it creates, replacing what was there. Nothing of `path` reaches the
+    /// shell unquoted.
+    static func writeLine(path: String) -> String {
+        func quote(_ value: String) -> String { "'" + value.replacingOccurrences(of: "'", with: "'\\''") + "'" }
+        let directory = (path as NSString).deletingLastPathComponent
+        return "mkdir -p -- \(quote(directory)) && cat > \(quote(path))"
+    }
+
     /// What the probe's output says; nil when it does not say all three (a banner or an error is not an answer:
     /// the plan then cannot tell and does not start the role).
     static func probe(from output: String) -> Probe? {

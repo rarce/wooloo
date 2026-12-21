@@ -51,10 +51,11 @@ enum CrewHostsStore {
     @discardableResult
     @available(*, noasync, message: "Blocks its thread: call it inside BlockingWork")
     static func update(commonDirectory: String, wait: TimeInterval = CrewProjectLock.wait, isCancelled: () -> Bool = { false },
-                       _ change: (CrewHosts) throws -> CrewHosts) throws -> CrewHosts {
+                       holdingTheLock: Bool = false, _ change: (CrewHosts) throws -> CrewHosts) throws -> CrewHosts {
         let path = CrewBoardPath.join(commonDirectory, CrewHosts.file)
-        let lock = try CrewProjectLock(commonDirectory: commonDirectory, wait: wait, isCancelled: isCancelled)
-        defer { lock.release() }
+        // A start already holds the project's lock for the whole of it, and the lock is not re-entrant.
+        let lock = holdingTheLock ? nil : try CrewProjectLock(commonDirectory: commonDirectory, wait: wait, isCancelled: isCancelled)
+        defer { lock?.release() }
         // Reading treats a file it cannot read as absent, but writing over it would lose what it says: a machine in
         // it may still hold access to the hub's terminal (`afar`), and the warnings of Revoke depend on knowing it.
         let held: CrewHosts

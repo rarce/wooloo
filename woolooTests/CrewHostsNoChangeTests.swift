@@ -254,11 +254,10 @@ final class CrewHostsNoChangeTests: XCTestCase {
 
         let hubOnly = CrewHosts(hub: "fx-lead").encode()
         let states: [(String, State)] = [
-            ("a role placed (PHASE-1 TRIPWIRE: phase 2 changes this on purpose; update this case then, not the others)",
-             .text(try placedFile())),
+            // A file that places a role on a machine is not here: since phase 2 it changes a plan, on purpose, and
+            // `testAPlacedRoleIsTheOnlyThingThatChangesAPlan` says exactly how.
             // The long-lived regression of 1.4: a hub chosen and nothing placed is a crew with no remote role.
             ("a hub and no placement", .text(hubOnly)),
-            ("a placement rewritten", .text(try CrewHosts(hub: "fx-lead").placing(role: "fx-dev", on: "gpu-box", root: "/srv/wooloo").encode())),
             ("a file that cannot be read", .text("{ not the format")),
             ("a newer format", .text(#"{"format":2,"machines":{}}"#)),
             ("removed", .absent),
@@ -270,6 +269,27 @@ final class CrewHostsNoChangeTests: XCTestCase {
             XCTAssertEqual(try observe(project), baseline, name)
             XCTAssertEqual(FileManager.default.contents(atPath: project.hostsPath), held, "\(name): a start neither writes nor creates it")
         }
+    }
+
+    /// Phase 2: a role the hosts file places on a machine is the one thing that changes a plan. With a machine this core does
+    /// not know, the lead is planned and started as it was, and the role is left alone with the reason, which `hc machine add` fixes.
+    func testAPlacedRoleIsTheOnlyThingThatChangesAPlan() throws {
+        let project = try project()
+        let baseline = try observe(project)
+        try reset(project)
+        try apply(.text(try placedFile()), project)
+        let run = try run(project)
+        run.core.update { $0.version = "0.1.23" }
+        let plan = try run.plan()
+        XCTAssertEqual(plan.actions.map(\.role), ["fx-lead", "fx-dev"])
+        XCTAssertEqual(plan.actions.map(\.action), ["create", "skip"])
+        XCTAssertEqual(plan.warnings.count, 1)
+        XCTAssertTrue(plan.warnings.first?.contains("build-box is not among the machines of this core") == true, "\(plan.warnings)")
+        XCTAssertNil(plan.consents, "Nothing is asked for a role that does not start")
+        _ = try run.start(plan)
+        XCTAssertEqual(run.core.callsTo("terminal.run").map { json($0.params) }, [baseline.runs[0]],
+                       "The lead's terminal is made exactly as before")
+        XCTAssertEqual(run.core.callsTo("terminal.run").count, 1)
     }
 
     func testAPlanDoesNotChangeWhenAHostsFileAppearsAndCreatesNothing() throws {

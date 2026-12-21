@@ -13,6 +13,20 @@ enum CrewRemotePlan {
     /// the design; `outlive_parent` is honoured from here).
     static let minimumCore = "0.1.23"
 
+    /// What a plan is given about the crew's remote roles: the hosts file, what was found out about the machines and the
+    /// hub's core, and what the person already accepted. `facts.hub` is the plan's own to say (it knows what it starts).
+    struct Input: Equatable, Sendable {
+        var hosts: CrewHosts
+        var facts: Facts
+        var accepted: [CrewHostsConsent.Accepted]
+
+        init(hosts: CrewHosts, facts: Facts, accepted: [CrewHostsConsent.Accepted] = []) {
+            self.hosts = hosts
+            self.facts = facts
+            self.accepted = accepted
+        }
+    }
+
     /// A role of the crew, as the plan reads it.
     struct Role: Equatable, Sendable {
         let name: String

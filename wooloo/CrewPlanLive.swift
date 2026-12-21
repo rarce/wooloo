@@ -13,10 +13,10 @@ extension CrewPlanTerminal {
     /// one of another crew or of none whose program the list leaves out, for the names in use. One
     /// that ended since the list is left out. Blocks on the connection.
     @available(*, noasync, message: "Blocks its thread: call it inside WorkspaceFiles.blocking")
-    static func read(on connection: CoreConnection, crew: String) throws -> [CrewPlanTerminal] {
+    static func read(on connection: CoreConnection, crew: String, machines: Set<String> = []) throws -> [CrewPlanTerminal] {
         var terminals: [CrewPlanTerminal] = []
         for listed in try list(on: connection) {
-            if CrewPlanner.crewTerminals([listed], crew: crew).isEmpty {
+            if CrewPlanner.crewTerminals([listed], crew: crew, machines: machines).isEmpty {
                 // The names in use come from the program in front of each live terminal here: a list
                 // that leaves it out is completed with the terminal's own record.
                 guard listed.state == "live", !listed.address.contains("/"), listed.foreground?.argv == nil else {

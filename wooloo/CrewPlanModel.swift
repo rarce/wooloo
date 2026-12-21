@@ -227,6 +227,8 @@ enum CrewPlanPane: Equatable, Sendable {
 enum CrewPlanStep: Equatable, Sendable {
     case createWorktree(name: String, path: String, remote: String, branch: String)
     case createTab(workspace: String, label: String, cwd: String)
+    /// The same on another machine: `cwd` is the role's root there, and the tab's terminal is made with `terminal.run on:`.
+    case createRemoteTab(machine: String, workspace: String, label: String, cwd: String)
     case writePrompt(name: String, path: String)
     /// Starts the role's agent in a tab the plan has just created or in the one it names.
     case startAgent(args: [String], name: String, pane: CrewPlanPane, prompt: String, message: String?)
@@ -242,6 +244,8 @@ enum CrewPlanStep: Equatable, Sendable {
             "create the worktree of \(name) in \(path) from \(remote)/\(branch)"
         case .createTab(let workspace, let label, let cwd):
             "create tab \"\(label)\" in \(workspace) (\(cwd))"
+        case .createRemoteTab(let machine, let workspace, let label, let cwd):
+            "create tab \"\(label)\" in \(workspace) on \(machine) (\(cwd))"
         case .writePrompt(_, let path): "write \(path)"
         case .resumeAgent(_, let name, let pane, _, let session):
             "resume \(name) in \(pane.text) (session \(session))"
@@ -268,9 +272,12 @@ struct CrewPlan: Equatable, Sendable {
     /// start names every other one `<role>-<conversation>`. Not part of what a plan says, only of how
     /// its steps are carried out.
     var readableNames: Set<String> = []
+    /// What the person must accept before this start (a role is about to run on a machine): empty for a crew with no
+    /// role on another machine, and for one that accepted these exact words.
+    var consents: [CrewHostsConsent.Request] = []
 
     static func == (lhs: CrewPlan, rhs: CrewPlan) -> Bool {
-        lhs.steps == rhs.steps && lhs.verdicts.count == rhs.verdicts.count
+        lhs.steps == rhs.steps && lhs.consents == rhs.consents && lhs.verdicts.count == rhs.verdicts.count
             && zip(lhs.verdicts, rhs.verdicts).allSatisfy { $0.role == $1.role && $0.verdict == $1.verdict }
     }
 

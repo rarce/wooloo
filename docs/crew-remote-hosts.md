@@ -467,6 +467,18 @@ the lead's. The remote shell gets `HC_TERMINAL_ID` and `HC_TERMINAL_SOCKET` from
 hc --version`). The rest of the launch (wait for the shell, send the `claude` line, wait for `claude-code`
 status) is the same sequence over `machine/tN` addresses.
 
+**As built (phase 2a).** `argv` is `/usr/bin/env -u HC_SOCKET WOOLOO_CREW_INSTANCE=<nonce> CREW_HOST=herdr-core /bin/sh -c 'exec "${SHELL:-/bin/sh}" -l'`:
+the lead cannot know where the account's shell lives on the machine, and core gives the terminal `HC_TERMINAL_ID` and
+`HC_TERMINAL_SOCKET` itself (`terminal_env`), never `HC_SOCKET`, so the `-u` is only parity with the local launch.
+**Pending (Mac):** what the real Claude shows as `foreground.argv` (and `foreground.name`) of a role started this way, which the
+plan and `identify` read. The role's prompt file is written **on the machine** with `machine.exec` (stdin as `input`) at
+`<root>/.herdr/prompts/<role>.txt`, because `--append-system-prompt-file` is read there; phase 2b gives it its own text (§7), 2a
+writes the local text. The start waits for the shell, then compares `foreground.cwd` with the root (§5) **before** typing the
+`claude` line, and a role is started only after the hub's terminal exists (remote roles come last in the plan), so `caller` is its address.
+What the person accepted (`CrewHostsConsent`) is kept on this Mac beside the Claude options' (`CrewHostsAcceptance`); a start that
+would run a role on a machine whose words were not accepted is refused, and the plan carries them (`consents`, with a fingerprint
+the start presents). **The confirmation dialog itself is not in 2a** (it needs the Crew sheet): until it is, such a start is refused.
+
 Worktree roles: git on the remote is the remote's. **Decided for v1 (2026-12-21): the plan refuses them**, with
 "<role> uses a worktree; roles on another machine can't use one yet: set worktree = false or keep it on this Mac"
 (`CrewRemotePlan`, problem `worktreeRole`). The way forward is `machine.exec`: wooloo would create the role's worktree

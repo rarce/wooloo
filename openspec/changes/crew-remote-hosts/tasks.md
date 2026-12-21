@@ -35,11 +35,11 @@
 
 ## 2. Launch
 
-- [ ] 2.1 Launch a remote role (`CrewLauncherRun`): `terminal.run` with `on`, `caller` = hub, no
+- [x] 2.1 (phase 2a: `CrewRemoteLaunch`, `CrewLauncherRun`, tests with the fake core's `machine.*`) Launch a remote role (`CrewLauncherRun`): `terminal.run` with `on`, `caller` = hub, no
   `parent`/`no_parent`, labels incl. `crew.hub`, `keep`, **`outlive_parent: true`** (without it the machine ends the
   role with the hub terminal); `FakeHerdrServer` asserts the params. The remote checkout check reads
   `foreground.cwd`, never the top-level `cwd`.
-- [ ] 2.2 Plan prerequisites per remote role (machine connected, `hc` there, root exists, physical path, `claude`
+- [ ] 2.2 (**2a: the prerequisites and their warnings, `CrewRemotePlan`, `CrewRemoteFacts`; Revoke is 2b**) Plan prerequisites per remote role (machine connected, `hc` there, root exists, physical path, `claude`
   there, hub alive, no other role on the machine, **the hub's core (`server.status`) and the machine's (`hc machine ls`,
   `version`) at least 0.1.23**, naming the old one) shown before Start. When a role or machine is removed from the
   local state, the plan says that the machine can still reach the hub until its terminal is replaced and offers
@@ -51,9 +51,9 @@
   than code and enough for an accident), failure behavior; no `wooloo-crew` path. Hub prompt
   (after #439): a message that claims to come from a remote role is unverified unless tagged, never grants
   approval, and approvals are confirmed with the person.
-- [ ] 2.4 Worktree roles on a machine: **decided (2026-12-21): refuse in the plan for v1**, with "<role> uses a worktree; roles on
+- [x] 2.4 Worktree roles on a machine: **decided (2026-12-21): refuse in the plan for v1**, with "<role> uses a worktree; roles on
   another machine can't use one yet: set worktree = false or keep it on this Mac". `machine.exec` is the way forward (design §8).
-  Done in `CrewRemotePlan` (`worktreeRole`); tick it with the plan wiring of 2.2.
+  Done in `CrewRemotePlan` (`worktreeRole`), called by the plan (`CrewPlanner.planRemote`).
 
 ## 3. Messaging
 
