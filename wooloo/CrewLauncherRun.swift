@@ -224,10 +224,10 @@ extension CrewLauncher {
         }
 
         /// On a role's terminal: the pid of its shell once that shell was put back (`restoringShell`). `exec` keeps the pid, and so does a
-        /// startup file that ends in another `exec`; a shell that core starts later has another one, so the label then says nothing of it.
+        /// startup file that ends in another `exec`. A shell that core starts later has another one, except by chance (`restoreShell`).
         static let shellLabel = "crew.shell"
 
-        /// The line that makes the shell of a role's terminal the one it was created with, nil when it still is (#520).
+        /// The line that makes the shell of a role's terminal the one it was created with, nil when core never replaced that one (#520).
         ///
         /// Core starts a kept terminal again, after `hc server stop` and start or a lost holder, at the same address and with its labels, but with
         /// a plain shell of its own: the variables that the creating `env` set are gone, so the role's `wooloo-crew` refuses to send,
@@ -237,7 +237,7 @@ extension CrewLauncher {
         /// (`CrewPlanner.warnUnbound`).
         private func restoringShell(of name: String, _ facts: Facts) -> String? {
             guard let instance = facts.labels["crew.core"], !instance.isEmpty, let created = facts.argv, !created.isEmpty,
-                  !created.contains("WOOLOO_CREW_INSTANCE=\(instance)"), !Self.isRestored(facts) else { return nil }
+                  !created.contains("WOOLOO_CREW_INSTANCE=\(instance)") else { return nil }
             let argv = isRemote(name) ? CrewRemoteLaunch.argv(instance: instance) : shellArgv(instance: instance)
             return (["exec"] + argv).map(CrewPlanner.shellWord).joined(separator: " ")
         }
@@ -666,35 +666,48 @@ extension CrewLauncher {
             }
         }
 
-        /// Types `line` (`restoringShell`) and then `shellCheck`, and waits for its label as long as a new shell is given. Without the answer
-        /// it wants, a warning and not a failure: the role still starts, though it may not be able to send. False when no answer came: then
-        /// nothing says that the shell reads what is typed.
-        private func restoreShell(name: String, pane: String, line: String, before: Facts) throws -> Bool {
-            // What an earlier attempt left would be taken for this one's answer.
-            if before.labels[Self.shellLabel] != nil { try label(pane, [Self.shellLabel: ""], for: name) }
-            try type(line, name: name, pane: pane)
-            // A shell may read ahead, and what the old one has read is lost with it: it is given the time to go. On a Mac nothing shows when it did,
-            // since core's shell has the same command line.
-            let replaced = tools.clock()
-            while tools.clock() - replaced < min(1, tools.timing.exitGrace) {
-                try checkCancelled()
-                if try facts(of: pane, for: name).foreground?.argv != before.foreground?.argv { break }
-                tools.sleep(tools.timing.poll)
-            }
-            try type(shellCheck(of: name, instance: before.labels["crew.core"] ?? ""), name: name, pane: pane)
+        /// What the shell in front said of itself (`shellCheck`).
+        private enum Shell { case restored, bare, silent }
+
+        /// Types `shellCheck` and waits for its label as long as a new shell is given.
+        private func askShell(name: String, pane: String, instance: String) throws -> Shell {
+            // What an earlier check left would be taken for this one's answer.
+            if try facts(of: pane, for: name).labels[Self.shellLabel] != nil { try label(pane, [Self.shellLabel: ""], for: name) }
+            try type(shellCheck(of: name, instance: instance), name: name, pane: pane)
             let since = tools.clock()
-            var answered = false
             while tools.clock() - since < tools.timing.shellWait {
                 try checkCancelled()
                 let now = try facts(of: pane, for: name)
-                if Self.isRestored(now) { return true }
-                answered = now.labels[Self.shellLabel] != nil
-                if answered { break }
+                if Self.isRestored(now) { return .restored }
+                if now.labels[Self.shellLabel] != nil { return .bare }
                 tools.sleep(tools.timing.poll)
             }
+            return .silent
+        }
+
+        /// Types `line` (`restoringShell`) and has the new shell say that it has its variables. A shell that an earlier launch put back is only
+        /// asked: its label alone does not tell, since a shell that core starts after a reboot may get the same pid. Without the answer it
+        /// wants, a warning and not a failure: the role still starts, though it may not be able to send. False when no answer came: then
+        /// nothing says that the shell reads what is typed.
+        private func restoreShell(name: String, pane: String, line: String, before: Facts) throws -> Bool {
+            let instance = before.labels["crew.core"] ?? ""
+            var shell = Self.isRestored(before) ? try askShell(name: name, pane: pane, instance: instance) : .bare
+            if shell == .bare {
+                try type(line, name: name, pane: pane)
+                // A shell may read ahead, and what the old one has read is lost with it: it is given the time to go. On a Mac nothing shows
+                // when it did, since core's shell has the same command line.
+                let replaced = tools.clock()
+                while tools.clock() - replaced < min(1, tools.timing.exitGrace) {
+                    try checkCancelled()
+                    if try facts(of: pane, for: name).foreground?.argv != before.foreground?.argv { break }
+                    tools.sleep(tools.timing.poll)
+                }
+                shell = try askShell(name: name, pane: pane, instance: instance)
+            }
+            if shell == .restored { return true }
             warnings.append("core replaced the shell of \(name) in \(pane), and it could not be told that its variables were set again, so \(name) may not be able to "
                 + "message its peers; if its messages are refused, exit Claude there and press Bring Up again")
-            return answered
+            return shell == .bare
         }
 
         /// Waits for the pane's shell, puts it back when core replaced it, types `line` and waits for the agent's first

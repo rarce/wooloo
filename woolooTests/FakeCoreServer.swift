@@ -65,7 +65,7 @@ final class FakeCore: @unchecked Sendable {
     /// By address: the crew instance in the environment of the shell in front, when it was `exec`ed with one.
     var shellInstances: [String: String] = [:]
     /// By address: lines typed before the shell reads, and when it does.
-    private var unread: [String: (until: Date, lines: [String])] = [:]
+    var unread: [String: (until: Date, lines: [String])] = [:]
     /// Called, under the core's lock, once `/exit` has ended an agent.
     var afterExit: (() -> Void)?
     /// Called, under the core's lock, after each `terminal.get` is answered, with the address.
@@ -202,7 +202,7 @@ final class FakeCore: @unchecked Sendable {
         facts[address] = fact
     }
 
-    fileprivate func relabel(_ index: Int, _ labels: [String: String]) {
+    func relabel(_ index: Int, _ labels: [String: String]) {
         let old = terminals[index]
         var merged = old.labels
         for (key, value) in labels { merged[key] = value.isEmpty ? nil : value }
