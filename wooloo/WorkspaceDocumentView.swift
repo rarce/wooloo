@@ -669,7 +669,11 @@ struct WorkspaceDocumentView: View {
     // MARK: Notes for the agent (#448)
 
     /// What Add Note… needs to know of this editor.
-    private var noteSource: EditorNoteSource {
+    private var noteSource: EditorNoteSource { noteSource(of: document) }
+
+    /// The same of a document as it was handed over, which is not read through this view's binding (it is an index, and
+    /// the tab may be gone or moved by the time a save ends).
+    private func noteSource(of document: WorkspaceDocument) -> EditorNoteSource {
         EditorNoteSource(isTextFile: document.kind == .file, showsSource: showsSource,
                          isUntitled: document.isUntitled, isDirty: document.isDirty,
                          isEmpty: (document.isDirty ? document.text : document.savedText).isEmpty,
@@ -695,13 +699,17 @@ struct WorkspaceDocumentView: View {
         keyboard.hasKeyboard && noteSession != nil && (notes.inbox(context: noteContext)?.notes.isEmpty == false)
     }
 
-    private var noteContext: String? { document.location.machine?.contextID(session: document.location.session) }
+    private var noteContext: String? { noteContext(of: document) }
+
+    private func noteContext(of document: WorkspaceDocument) -> String? {
+        document.location.machine?.contextID(session: document.location.session)
+    }
 
     /// ⌥⌘N, the menu, the palette and the context menu: a note on the selected lines of the file as it is on disk.
     /// `selection` is where the context menu was opened, read from the text view; the keys and the palette use the cursor.
     private func beginNote(selection chosen: NSRange? = nil) {
         guard noteAvailability.isAvailable, let selection = chosen ?? cursorPositions.first?.range else { return }
-        guard noteAvailability.savesFirst else { return makeNote(selection: selection) }
+        guard noteAvailability.savesFirst else { return makeNote(selection: selection, of: document) }
         saveThenNote(selection: selection)
     }
 
@@ -709,21 +717,23 @@ struct WorkspaceDocumentView: View {
     /// if that wrote exactly this buffer; a save that asks first or fails opens no composer.
     private func saveThenNote(selection: NSRange) {
         let before = document.text
-        let started = actions.onSaveThen {
+        // The closure gets the document as the save left it, looked up by its id: this view's `document` is an index that a
+        // tab closed during a slow save would have moved, and it is not read after the save.
+        let started = actions.onSaveThen { saved in
             EditorAnnouncement.post("Saved")
-            guard EditorNoteSave.proceeds(before: before, savedText: document.savedText, isDirty: document.isDirty) else {
+            guard EditorNoteSave.proceeds(before: before, savedText: saved.savedText, isDirty: saved.isDirty) else {
                 return notes.report(EditorNoteSave.textChanged)
             }
-            makeNote(selection: selection)
+            makeNote(selection: selection, of: saved)
         }
         // A save that was refused, or stopped to ask about a newer file on disk, writes nothing and runs no closure.
         if !started { notes.report(EditorNoteSave.notSaved) }
     }
 
-    private func makeNote(selection: NSRange) {
+    private func makeNote(selection: NSRange, of document: WorkspaceDocument) {
         let request = EditorNoteModel.Request(path: document.path, savedText: document.savedText, selection: selection,
-                                              version: document.version, source: noteSource, context: noteContext,
-                                              label: document.location.workspaceLabel)
+                                              version: document.version, source: noteSource(of: document),
+                                              context: noteContext(of: document), label: document.location.workspaceLabel)
         let (model, host) = (notes, actions)
         Task { @MainActor in await model.begin(request, using: host) }
     }

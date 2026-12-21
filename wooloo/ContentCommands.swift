@@ -648,11 +648,12 @@ struct ContentCommands {
     /// Saves a document and runs `then` only once the file was written: a save that asks first or fails never does.
     /// Save and Add Note (#481 N13).
     /// Returns whether the save started, so a caller that waits for `then` can say why nothing happens.
-    func saveDocument(_ id: String, then: @escaping () -> Void) -> Bool {
+    /// `then` gets the document as the save left it, found again by its id: a tab closed in the meantime moves the indices.
+    func saveDocument(_ id: String, then: @escaping (WorkspaceDocument) -> Void) -> Bool {
         guard let document = documents.document(id), !document.isUntitled else { return false }
-        return documents.save(id) { [window] in
+        return documents.save(id) { [window, documents] in
             window.fileRefreshVersion += 1
-            then()
+            if let saved = documents.document(id) { then(saved) }
         }
     }
 
