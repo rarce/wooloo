@@ -960,6 +960,41 @@ final class ContentCommandsTests: XCTestCase {
         session.close()
     }
 
+    // MARK: The notes popover's review session (#481 N12)
+
+    /// A worktree the Space lists has one session: the review tab's, and the popover sends through it with the send context
+    /// of that worktree's location, not the Space's.
+    func testTheNoteSessionOfAListedWorktreeIsTheTabsAndHasItsOwnContext() async throws {
+        await connect()
+        _ = try sandbox.sh("git worktree add -q --detach ../linked", in: "repo")
+        let linked = URL(fileURLWithPath: repo.root).deletingLastPathComponent().appendingPathComponent("linked").path
+        let space = try XCTUnwrap(commands.explorerLocation)
+        let location = WorkspaceFileLocation(machine: space.machine, session: space.session, workspaceID: space.workspaceID,
+                                             workspaceLabel: space.workspaceLabel, root: ReviewWorktrees.normalized(linked),
+                                             backend: space.backend)
+
+        let session = try XCTUnwrap(commands.reviewNoteSession(root: linked))
+        XCTAssertTrue(session === commands.reviewSession(for: location, in: space), "the tab's session, not a second one")
+        XCTAssertEqual(session.location.root, ReviewWorktrees.normalized(linked), "the listed worktree, not the Space's root")
+        XCTAssertNotEqual(session.location.root, ReviewWorktrees.normalized(repo.root))
+        XCTAssertEqual(session.noteContext?.identity, commands.reviewNoteContext(for: location).identity)
+        session.close()
+    }
+
+    /// Asking again with the context already set leaves it as it is, so what a review tab on screen set is not replaced.
+    func testTheNoteSessionKeepsAContextThatIsAlreadySet() async throws {
+        await connect()
+        let session = try XCTUnwrap(commands.reviewNoteSession(root: repo.root))
+        let identity = try XCTUnwrap(session.noteContext?.identity)
+        var copied: [String] = []
+        session.noteContext = ReviewNoteSendContext(identity: identity, read: { .init(label: "") },
+                                                    deliver: { _, _ in .clipboard(.noTarget) }, copy: { copied.append($0) })
+        _ = commands.reviewNoteSession(root: repo.root)
+        session.noteContext?.copy("kept")
+        XCTAssertEqual(copied, ["kept"])
+        session.close()
+    }
+
     // MARK: Review keyboard (#394)
 
     /// A keyed review command is offered only while the diff table has the keyboard, and the window builds its

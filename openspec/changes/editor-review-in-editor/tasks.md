@@ -50,7 +50,7 @@
   `refreshNoteTarget()` when it opens and subscribes to `noteChanges` while open; "Send Notes to Agent…" opens it.
   The item stays out of the status bar when there are no notes. Accessibility labels and the announcement of the
   result as in the tray.
-- [~] 4.3 (the text and target-line rules are tested; the send, copy and refresh paths are the session's own, covered by the tray's tests, and the popover is left to the Mac check) Tests: the pasted message equals the tray's for the same notes; a changed target sends nothing; the button
+- [x] 4.3 (the text, target-line and item rules, and the helper in `ContentCommandsTests`; the send, copy and refresh paths are the session's own, covered by the tray's tests; the popover is left to the Mac check) Tests: the pasted message equals the tray's for the same notes; a changed target sends nothing; the button
   follows a target that changes while the popover is open; a listed worktree picks its own agent and the Space's is
   not used; no agent disables Send and keeps Copy; notes leave the inbox only when pasted; a never-shown Review; a
   dirty buffer allows a send. Use the fakes of `ReviewNoteDelivery`'s tests.
@@ -88,7 +88,9 @@
 ## 8. Validation, then archive
 
 - [ ] 8.1 macOS CI green (the checks only it catches); the Python tooling tests that run here.
-- [ ] 8.2 Mac checks listed for the user: the ⌥⌘V walk across a worktree, a send from the popover into a live agent,
+- [ ] 8.2 Mac checks listed for the user (also: send the last note, add a new one, and check that the popover does not
+  open by itself; "Send Notes to Agent…" from the palette, while it is being dismissed; the popover over an SSH file;
+  the ring's position next to git's bar and a note mark; VoiceOver reading a ring): the ⌥⌘V walk across a worktree, a send from the popover into a live agent,
   a ring after a rewrite while looking at another tab, ⌥⌘P and ⌃⌘⌫ clash-free in a terminal Space, hover and cursor
   on every bar control.
 - [ ] 8.3 **Last commit:** archive this change (`openspec/changes/archive/<date>-editor-review-in-editor`) and fold

@@ -65,6 +65,9 @@ live agent's input, never submitted, the clipboard only as a fallback).
   in Review" (what pressing the item did before, now the default button, so a paste into an agent is never one
   Return away), and the status line of the last send. "Send Notes to Agent…" (`ReviewCommand.sendNotes`, no new
   key) is served by the editor and opens the same popover.
+- **The session lives until the window closes.** A session that only the popover created (no review tab was ever
+  opened) is not closed with anything: it stays in the window's `ReviewSessions` until the window closes. It holds a
+  worktree's note inbox reference and a send context, nothing running, so this is accepted.
 - **Live target.** The popover renders `session.noteTarget` live, never a copy taken when it opened. Opening it runs
   a full `refreshNoteTarget()`; while it is open it subscribes to `noteChanges` (the debounced store changes) and
   refreshes as the tray does. A copy taken at open could say "Send to A" while the session holds B, and the guard of
