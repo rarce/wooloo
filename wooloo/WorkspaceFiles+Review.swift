@@ -3,6 +3,12 @@ import Foundation
 /// The reads behind the Review Changes surface (epic #385, D6 and D7). Every one is a plumbing command, or
 /// `status` with `GIT_OPTIONAL_LOCKS=0`, so none writes or locks the index; see the change's design, section 4.
 /// Every path given to a command is a literal pathspec from the worktree root.
+///
+/// A Space can sit in a folder of its repository (`<repo>/app`), and then a command runs there, not at the top.
+/// Every path Review lists is relative to the repository top level (`status`, `diff-index` and `diff-files` name
+/// it so, whatever the directory), so a read that opens a path itself must start there: a script with
+/// `repositoryTop`, a pathspec with `:(top,literal)`, a file read at `ReviewRepositoryPaths.topLocation`. The
+/// viewed keys' root stays the Space's. `ReviewRepositoryPaths` converts between the two kinds of path.
 extension WorkspaceFiles {
     /// What a read of a scope found.
     struct ReviewListing: Sendable {
@@ -27,6 +33,20 @@ extension WorkspaceFiles {
     /// `--unified`, which would make git print the patch after a numstat.
     static func reviewPlumbing(_ name: String, _ arguments: [String]) -> [String] {
         diffPins + [name, "--no-color"] + arguments
+    }
+
+    /// The first line of a script that opens paths the listing named: the repository top level, where they are
+    /// relative to. At the top it is `cd -P ./`; outside a repository the command prints nothing and the script
+    /// stays where it is. `-P`: the script has entered the Space's folder through whatever spelling its root has, a
+    /// symlink included, and `../` of a logical `cd` leaves the folder that holds the link, not the repository.
+    static let repositoryTop = #"cd -P "./$(git rev-parse --show-cdup)" || exit 1"#
+
+    /// Where the Space's folder is in its repository, as `git rev-parse --show-toplevel --show-prefix` says. Nil when
+    /// git cannot say (an SSH connection that dropped, not a repository).
+    @available(*, noasync, message: "Blocks its thread: call it inside WorkspaceFiles.blocking")
+    static func reviewRepository(of location: WorkspaceFileLocation) -> ReviewRepositoryPaths? {
+        guard let data = try? git(location, ["rev-parse", "--show-toplevel", "--show-prefix"], limit: 16_000, optionalLocks: false) else { return nil }
+        return ReviewRepositoryPaths.parse(data)
     }
 
     /// A patch read with its diff options: the arguments and the decoding take the same `DiffOptions`, so a
@@ -211,9 +231,12 @@ extension WorkspaceFiles {
     /// The text of the files that have notes on the file, up to `maximumFileBytes`, for `asks`: a path and the
     /// content hash the caller knows for it, or nil, in which case it is hashed here first. A hash of `-` is a file
     /// that is gone (no read). The text must be UTF-8 without NUL bytes, else it is unreadable. A path that cannot be
-    /// asked about or cannot be read is `unreadable`; nothing is claimed about its lines.
+    /// asked about or cannot be read is `unreadable`; nothing is claimed about its lines. The paths are the listing's,
+    /// relative to the repository top: `repository` says where the Space's folder is when the caller knows; otherwise
+    /// it is asked here, once. When git cannot say, a path has no result at all (not `unreadable`), so the caller
+    /// reads it again instead of keeping a failure under a hash that is right.
     @available(*, noasync, message: "Blocks its thread: call it inside WorkspaceFiles.blocking")
-    static func reviewWorkTreeFiles(_ asks: [(path: String, hash: String?)],
+    static func reviewWorkTreeFiles(_ asks: [(path: String, hash: String?)], repository: ReviewRepositoryPaths? = nil,
                                     at location: WorkspaceFileLocation) -> [String: ReviewWorkTreeRead] {
         let valid = asks.filter { (try? validateRelativePath($0.path)) != nil }
         var hashes = Dictionary(valid.compactMap { ask in ask.hash.map { (ask.path, $0) } }, uniquingKeysWith: { first, _ in first })
@@ -224,12 +247,18 @@ extension WorkspaceFiles {
                 hashes.merge(parseHashes(data)) { _, found in found }
             }
         }
+        var top: WorkspaceFileLocation? = location
+        if !valid.isEmpty {
+            let place = repository ?? reviewRepository(of: location)
+            top = place?.topLocation(in: location)
+        }
         var found: [String: ReviewWorkTreeRead] = [:]
         for ask in asks {
             let hash = hashes[ask.path] ?? ""
             guard (try? validateRelativePath(ask.path)) != nil else { found[ask.path] = ReviewWorkTreeRead(hash: hash, file: .unreadable); continue }
             if hash == "-" { found[ask.path] = ReviewWorkTreeRead(hash: hash, file: .missing); continue }
-            guard let data = try? readData(ask.path, at: location, limit: maximumFileBytes), !isBinaryData(data) else {
+            guard let top else { continue }
+            guard let data = try? readData(ask.path, at: top, limit: maximumFileBytes), !isBinaryData(data) else {
                 found[ask.path] = ReviewWorkTreeRead(hash: hash, file: .unreadable)
                 continue
             }
@@ -242,7 +271,8 @@ extension WorkspaceFiles {
     /// Numstat of untracked files against /dev/null; each path comes back as `./path`.
     private static func untrackedNumstatSection(_ paths: [String]) -> GitSection {
         let command = (["git"] + reviewPlumbing("diff", ["--no-index", "--no-ext-diff", "--no-textconv", "--numstat", "-z"])).map(quote).joined(separator: " ")
-        let script = "set -- " + paths.map { quote("./" + $0) }.joined(separator: " ") + "\n" + """
+        let header = ["set -- " + paths.map { quote("./" + $0) }.joined(separator: " "), repositoryTop].joined(separator: "\n")
+        let script = header + "\n" + """
             for path do
                 if [ -L "$path" ] || [ -f "$path" ]; then
                     \(command) -- /dev/null "$path" 2>/dev/null
@@ -278,7 +308,8 @@ extension WorkspaceFiles {
     }
 
     static func hashScript(_ paths: [String]) -> String {
-        "set -- " + paths.map(quote).joined(separator: " ") + "\n" + workTreeHashFunction + "\n" + #"""
+        let header = ["set -- " + paths.map(quote).joined(separator: " "), repositoryTop, workTreeHashFunction].joined(separator: "\n")
+        return header + "\n" + #"""
             tmp=$(mktemp -d "${TMPDIR:-/tmp}/wooloo-review.XXXXXX") || exit 1
             trap 'rm -rf "$tmp"' EXIT
             : > "$tmp/list"
@@ -329,8 +360,9 @@ extension WorkspaceFiles {
     /// filter, the link text of a symlink, `-` for a path that is not there), the work tree's and the index's
     /// `diff-index -M --raw` of the whole repository, whose left oid is the path's HEAD blob also for a renamed
     /// file, and, for a path they do not name, `headBlobSection`. The version the editor read is not used: it hashes
-    /// what the editor opened, which for a symlink is the target. `path` is relative to `location.root`, as the
-    /// listing names it. Nil when a part is unknown: a path with a newline or that does not validate, or a lookup
+    /// what the editor opened, which for a symlink is the target. `path` is the listing's: relative to the repository
+    /// top level (`app/x.swift` for a Space at `<repo>/app`), not to `location.root`, which only roots the key.
+    /// Nil when a part is unknown: a path with a newline or that does not validate, or a lookup
     /// that failed. `status` (with `GIT_OPTIONAL_LOCKS=0`, as every batch read) says whether the listing has the path at all.
     @available(*, noasync, message: "Blocks its thread: call it inside WorkspaceFiles.blocking")
     static func reviewViewedKey(path: String, at location: WorkspaceFileLocation) throws -> ReviewViewedFileKey? {
@@ -344,7 +376,7 @@ extension WorkspaceFiles {
             headBlobSection([path]),
             GitSection(reviewPlumbing("diff-index", rawArguments + [head, "--"]), limit: limit),
             GitSection(reviewPlumbing("diff-index", rawArguments + ["--cached", head, "--"]), limit: limit),
-            GitSection(["status", "--porcelain=v2", "-z", "--untracked-files=all", "--", ":(literal)" + path], limit: limit),
+            GitSection(["status", "--porcelain=v2", "-z", "--untracked-files=all", "--", ":(top,literal)" + path], limit: limit),
         ])
         guard results.count == 5, case .success(let hashed) = results[0], let hash = parseHashes(hashed)[path], !hash.isEmpty else { return nil }
         let blobLine = (try? results[1].get()).flatMap { String(decoding: $0, as: UTF8.self).split(separator: "\n", omittingEmptySubsequences: false).first }
@@ -434,13 +466,15 @@ extension WorkspaceFiles {
     private static func untrackedPatchSection(_ path: String, options: DiffOptions) -> GitSection {
         let command = (["git"] + pinnedDiff("diff", ["--no-index", "--no-ext-diff", "--no-textconv", "--text", "--", "/dev/null", path], options: options))
             .map(quote).joined(separator: " ")
-        return GitSection([], limit: maximumDiffBytes, script: "\(command); status=$?; [ \"$status\" -eq 0 ] || [ \"$status\" -eq 1 ]", usesGit: true)
+        return GitSection([], limit: maximumDiffBytes, script: "\(repositoryTop)\n\(command); status=$?; [ \"$status\" -eq 0 ] || [ \"$status\" -eq 1 ]", usesGit: true)
     }
 
     // MARK: Quiet folders
 
     /// The folders whose churn the review ignores: those Git ignores (listed whole, not their files) and the
     /// untracked folders that hold another repository, such as a crew's worktrees, which Git lists as `folder/`.
+    /// Relative to the Space's folder, not to the repository top, on purpose: the events that read them are the watcher's,
+    /// which watches the Space's folder and names paths from it (`ReviewLiveUpdates`). Nothing outside it is watched.
     @available(*, noasync, message: "Blocks its thread: call it inside WorkspaceFiles.blocking")
     static func reviewQuietFolders(at location: WorkspaceFileLocation) -> Set<String> {
         let reads = try? gitBatch(location, [
@@ -475,7 +509,8 @@ extension WorkspaceFiles {
         if scope.includesUntracked {
             parts.append(#"git ls-files -o --exclude-standard -z | xargs -0 sh -c 'for f; do cksum < "$f"; done' sh"#)
         }
-        let script = "export GIT_OPTIONAL_LOCKS=0\n" + parts[0] + "\n" + parts[1...].joined(separator: "; ") + "; } 2>/dev/null | cksum"
+        let body = parts[1...].joined(separator: "; ") + "; } 2>/dev/null | cksum"
+        let script = ["export GIT_OPTIONAL_LOCKS=0", parts[0], repositoryTop, body].joined(separator: "\n")
         let result = try gitBatch(location, [GitSection([], limit: 1_000, script: script, usesGit: true)])
         return String(decoding: try result[0].get(), as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
     }

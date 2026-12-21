@@ -1172,10 +1172,14 @@ private struct DestinationContentView: View {
                          space: space, panes: commands.reviewPanes,
                          focused: focused, commandTarget: window.review,
                          noteContext: commands.reviewNoteContext(for: document.location),
-                         unsavedPaths: ReviewTabPaths.paths(in: document.location.root, machine: document.location.machine?.id,
-                                                            tabs: documentStore.unsavedFiles,
-                                                            resolve: document.location.isLocal ? ReviewTabPaths.localResolver : ReviewTabPaths.standardized),
-                         onFilesChanged: { documentStore.reloadAfterDiscard($0, in: document.location) },
+                         unsavedTabs: documentStore.unsavedFiles,
+                         // The files an action wrote are the listing's paths, from the repository's top level.
+                         onFilesChanged: { files in
+                             let repository = window.reviews.repository(for: document.location)
+                             for placed in ReviewTabPaths.placed(files, in: document.location, repository: repository) {
+                                 documentStore.reloadAfterDiscard([placed.file], in: placed.location)
+                             }
+                         },
                          onOpenWorktree: { commands.openReview(root: $0) },
                          onOpenFile: { commands.openReviewFile($0, in: document.location) },
                          onOpenFileAtLine: { commands.openReviewFile($0, line: $1, in: document.location) })

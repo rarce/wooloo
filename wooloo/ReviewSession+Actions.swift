@@ -18,6 +18,7 @@ extension ReviewSession {
     /// The actions the table offers now. Cached by what it depends on, so a SwiftUI pass does not rebuild it.
     var actions: ReviewActions {
         let key = ReviewActionsKey(diff: diffRevision, inputs: inputsRevision, scope: scope, acting: isActing, unsaved: unsavedPaths,
+                                   repositoryIsKnown: repository != nil,
                                    whitespace: options.ignoresWhitespace)
         if let cached = actionsCache, cached.key == key { return cached.actions }
         var table: [DiffFileKey: ReviewActionFile] = [:]
@@ -36,6 +37,7 @@ extension ReviewSession {
         var context = ReviewActionContext(scope: scope) { table[$0] }
         context.isBusy = isActing
         context.isLocal = location.isLocal
+        context.repositoryIsKnown = repository != nil
         context.ignoresWhitespace = options.ignoresWhitespace
         var result = ReviewActions(context: context)
         result.notes = noteActions
@@ -301,5 +303,6 @@ struct ReviewActionsKey: Equatable {
     var scope: ReviewScope
     var acting: Bool
     var unsaved: Set<String>
+    var repositoryIsKnown: Bool
     var whitespace: Bool
 }
