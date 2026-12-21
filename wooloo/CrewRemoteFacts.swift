@@ -21,6 +21,7 @@ enum CrewRemoteFacts {
         var probes: [String: CrewRemotePlan.Probed] = [:]
         for (machine, placement) in hosts.sorted where !running.contains(machine) {
             guard machines?.first(where: { $0.name == machine })?.isConnected == true else { continue }
+            guard CrewHostsPath.shellSafe(placement.root) else { continue }
             if let probe = (try? CrewMachines.probe(on: connection, machine: machine, root: placement.root)) ?? nil {
                 probes[machine] = .answered(probe)
             } else {

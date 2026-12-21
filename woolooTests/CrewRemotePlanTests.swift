@@ -65,6 +65,18 @@ final class CrewRemotePlanTests: XCTestCase {
                        ["dev uses a worktree; roles on another machine can't use one yet: set worktree = false or keep it on this Mac"])
     }
 
+    func testAFileThatAlreadyHoldsARootWithAQuoteOrABackslashLeavesTheRoleAloneAndIsNeverRunOnTheMachine() throws {
+        for root in ["/home/ci/it's", #"/home/ci/a\b"#] {
+            let placed = try CrewHosts().placing(role: "dev", on: "build-box", root: root, unchecked: true)
+            // The machine's answer is not even looked at: the probe would have had to carry the root.
+            let found = try XCTUnwrap(verdict(placed, facts: facts(probes: [:])))
+            XCTAssertEqual(found.problems, [.unsafeRoot])
+            XCTAssertFalse(found.ready)
+            XCTAssertEqual(CrewRemotePlan.warnings([found]),
+                           ["the folder on build-box has a ' or \\ in its path; wooloo can't run commands there safely"])
+        }
+    }
+
     func testARoleTheCrewDoesNotHaveAndTheHubItselfAreRefused() throws {
         let ghost = try XCTUnwrap(verdict(try hosts([("build-box", "ghost", "/r")]), facts: facts()))
         XCTAssertTrue(ghost.problems.contains(.unknownRole))

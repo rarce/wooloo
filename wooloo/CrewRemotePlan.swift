@@ -99,6 +99,8 @@ enum CrewRemotePlan {
         case hcMissing
         case claudeMissing
         case rootMissing(String)
+        /// The root has a `'` or a `\` (`CrewHostsPath.shellSafe`): nothing is run on the machine for it.
+        case unsafeRoot
 
         /// One plain sentence, for a plan's warning; `role` and `machine` name who it is about.
         func message(role: String, machine: String) -> String {
@@ -135,6 +137,8 @@ enum CrewRemotePlan {
                 "`claude` is not on the PATH of \(machine)"
             case .rootMissing(let root):
                 "the checkout \(root) does not exist on \(machine), or cannot be entered"
+            case .unsafeRoot:
+                "the folder on \(machine) has a ' or \\ in its path; wooloo can't run commands there safely"
             }
         }
     }
@@ -204,8 +208,11 @@ enum CrewRemotePlan {
             case .unknown: problems.append(.hubUnknown(hub))
             }
 
+            // A root wooloo cannot put in a command is not probed (see `CrewRemoteFacts`) and has nothing to check.
+            if !CrewHostsPath.shellSafe(placement.root) { problems.append(.unsafeRoot) }
+
             // What the machine said about `hc`, `claude` and the checkout; only a machine that is there can be asked.
-            if known?.isConnected == true {
+            if known?.isConnected == true, CrewHostsPath.shellSafe(placement.root) {
                 switch facts.probes[machine] ?? .unanswered {
                 case .unanswered: problems.append(.machineUnanswered)
                 case .answered(let probe):

@@ -480,7 +480,9 @@ would run a role on a machine whose words were not accepted is refused, and the 
 the start presents). **The confirmation dialog itself is not in 2a** (it needs the Crew sheet): until it is, such a start is refused.
 
 `machine.exec` runs its `line` through the account's login shell, which may be fish or nushell, so the probe and the prompt write are POSIX scripts
-given to **`/bin/sh -c '<script>'`** (`CrewMachines.posix`), never a bare line. A machine whose terminals cannot be read (its line is down while the
+given to **`/bin/sh -c '<script>'`** (`CrewMachines.posix`), never a bare line. A root with a `'` or a `\` is refused, when the placement is written (`CrewHosts.placing`, `CrewHostsPath.shellSafe`) and, for a file that
+already holds one, in the plan ("the folder on <machine> has a ' or \ in its path; wooloo can't run commands there safely"; the machine is not
+probed): the double quoting of `posix()` is not read the same by fish or nushell for those two characters. A machine whose terminals cannot be read (its line is down while the
 list still shows them) keeps its role as it is: the plan leaves it alone with "<machine> could not be reached; its role is left as it is" instead of
 planning from a list entry that has no foreground. A reachable role whose tab is stopped is resumed in it as any role is; when no lead runs or starts
 with the plan, the plan warns "<role> on <machine> has no lead to call back to" and does not block.
