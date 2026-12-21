@@ -51,6 +51,14 @@ enum EditorLineChanges {
         spans(from: base, to: text, base: .index).map { bar($0, isStaged: false) }
     }
 
+    /// The same hunks, and with them what the rings of a change on disk need (#481 N10): each hunk's identity.
+    static func unseenAnalysis(from base: String, to text: String) -> (hunks: [GutterView.LineChange], marks: [EditorUnseenHunk]) {
+        let found = spans(from: base, to: text, base: .index)
+        let extents = found.map { EditorUnseenSpan(newLine: $0.newLine, newCount: $0.newCount, oldLine: $0.oldLine, oldCount: $0.oldCount) }
+        let marks = EditorUnseenMarks.hunks(of: extents, old: lines(of: base).map(String.init), new: lines(of: text).map(String.init))
+        return (found.map { bar($0, isStaged: false) }, marks)
+    }
+
     /// The lines of `text`, split at LF only (a "\r", a U+2028 or any other separator stays in its line). Splitting the
     /// `String` would not do: Swift reads "\r\n" as one `Character` that is not "\n", so a CRLF file would be one line.
     static func lines(of text: String) -> [Substring] {

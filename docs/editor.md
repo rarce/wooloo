@@ -28,7 +28,7 @@ WorkspaceDocumentView (the editor of one tab, WorkspaceDocumentView.swift)
   │    ├─ EditorChangeWalk, EditorChangeItem                       "Change n of m", ⌃⌘↓/↑, the ruler
   │    ├─ EditorHunkPeekCoordinator / EditorHunkPeek               the popover and its Revert
   │    └─ EditorReviewEntry                                        Review File, Review Change at Cursor
-  ├─ EditorUnseenChanges / EditorDiskChange / EditorUnseenTint     the baseline, the notice, the tint (WorkspaceDocumentStore holds it)
+  ├─ EditorUnseenChanges / EditorDiskChange / EditorUnseenTint / EditorUnseenMarks, EditorUnseenRings     the baseline, the notice, the tint, the gutter rings (WorkspaceDocumentStore holds it)
   ├─ EditorKeepMine / EditorKeptEditsItem                          Keep Mine and the overwrite message
   ├─ EditorViewedModel / EditorViewed → ReviewViewedBoard          the viewed mark, shared with Review
   ├─ EditorNoteModel / EditorNotes / EditorNoteMarks               notes from the editor and their margin marks → ReviewNoteInbox

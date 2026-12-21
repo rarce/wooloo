@@ -68,12 +68,12 @@
 
 ## 6. N10: the unseen-change ring in the gutter
 
-- [ ] 6.1 Pure: `EditorUnseenMarks` (hunk identity by new-side text hash and occurrence index, by the old side's hash
+- [x] 6.1 Pure: `EditorUnseenMarks` (hunk identity by new-side text hash and occurrence index, by the old side's hash
   for a pure deletion; seen only by a selection change after the ring appeared; the line each ring takes given
   note-mark lines, and the line after the wedge for a deletion; hidden while dirty). Foundation only.
-- [ ] 6.2 The ring view in the gutter's margin beside the note marks (x 10-16, clear of the bars), refreshed with the
+- [x] 6.2 The ring view in the gutter's margin beside the note marks (x 10-16, clear of the bars), refreshed with the
   unseen hunks and the selection; `hitTest` returns nil, it is not an `EditorNoteMarkView`; accessibility element.
-- [ ] 6.3 Tests: seen by a later caret move, not by scrolling, not by a caret already inside at the reload or a
+- [~] 6.3 (the pure rules and the ring view are tested; the editor-hosted cases, scrolling, a restored selection and the peek's click on a line with a ring are left to the Mac check) Tests: seen by a later caret move, not by scrolling, not by a caret already inside at the reload or a
   restored selection, identity across text moving above, a deletion hunk, a reload that changes the hunk, note-mark
   precedence, no free line, dirty hides and undo restores, baseline dropped clears all, and #446's peek coordinator
   still takes a click on the change strip of a line with a ring.

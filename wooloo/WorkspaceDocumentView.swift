@@ -295,6 +295,9 @@ struct WorkspaceDocumentView: View {
     @State private var noteMarksCoordinator = EditorNoteMarksCoordinator()
     /// Tints the lines a reload changed (#444), and paces what VoiceOver is told of it.
     @State private var unseenTint = EditorUnseenTintCoordinator()
+    /// The rings of the hunks not seen yet in the gutter, and when a caret may start to count as seeing them (#481 N10).
+    @State private var unseenRingsCoordinator = EditorUnseenRingsCoordinator()
+    @State private var unseenGate = EditorUnseenSeenGate()
     @State private var changeAnnouncer = EditorChangeAnnouncer()
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     /// Whether the editor's text view has the keyboard: what makes a key (⌥⌘N) the editor's (#448; #445 reuses it).
@@ -1577,7 +1580,7 @@ struct WorkspaceDocumentView: View {
             highlightingID: plainText ? "plain" : syntax.isConfiguration ? "configuration" : nil,
             bracketPairHighlight: EditorBracketHighlight.value(selectionCount: cursorPositions.count, accent: NSColor(theme.accent)),
             coordinators: [revealCoordinator, lineChangeCoordinator, blameCoordinator, multiCursorCoordinator,
-                           sessionCoordinator, structure, noteMenuCoordinator, noteMarksCoordinator, unseenTint, keyboard,
+                           sessionCoordinator, structure, noteMenuCoordinator, noteMarksCoordinator, unseenTint, unseenRingsCoordinator, keyboard,
                            peekCoordinator]
         )
         .onAppear {
@@ -1593,7 +1596,7 @@ struct WorkspaceDocumentView: View {
 
     private var sourceEditor: some View {
         // One group of hooks per feature, as in `body`: a feature adds its own, and does not extend `editorCore`'s chain.
-        gitHooks(unseenHooks(editorCore))
+        gitHooks(unseenRingHooks(unseenHooks(editorCore)))
             .frame(minWidth: 200)
     }
 
@@ -1603,6 +1606,40 @@ struct WorkspaceDocumentView: View {
         .onAppear { showUnseenTint(announce: false) }
         .onChange(of: document.unseen?.tint) { _, tint in if tint != nil { showUnseenTint(announce: true) } }
         .onChange(of: isFocused) { _, focused in if focused { showUnseenTint(announce: false) } }
+    }
+
+    /// The gutter's rings for hunks not seen yet, and the caret that sees them (#481 N10).
+    private func unseenRingHooks<Content: View>(_ content: Content) -> some View {
+        let rings = currentUnseenRings
+        let carets = cursorPositions.map(\.range)
+        return content
+        .onAppear { applyUnseenRings(to: rings) }
+        .onChange(of: rings) { _, next in applyUnseenRings(to: next) }
+        .onChange(of: carets) { _, next in markUnseenSeen(by: next) }
+    }
+
+    /// The rings now: none while the buffer has unsaved edits or without a baseline.
+    private var currentUnseenRings: [EditorUnseenRing] {
+        guard showsSource, let unseen = document.unseen else { return [] }
+        return EditorUnseenMarks.rings(for: unseen.marks, seen: unseen.seen, noteLines: Set(notes.marks.map(\.line)),
+                                       lineCount: document.metadata.lineStarts.count, isDirty: document.isDirty)
+    }
+
+    /// Draws them; rings that were not there before start the wait before a caret counts, so the selection a reload resets
+    /// is not taken for the person looking.
+    private func applyUnseenRings(to rings: [EditorUnseenRing]) {
+        let before = Set(unseenRingsCoordinator.rings.map(\.identity))
+        if !Set(rings.map(\.identity)).isSubset(of: before) { unseenGate.armed(at: Date()) }
+        unseenRingsCoordinator.rings = rings
+    }
+
+    /// A selection change that puts a caret in an unseen hunk ends that hunk's ring. It does not touch the baseline.
+    private func markUnseenSeen(by ranges: [NSRange]) {
+        guard unseenGate.accepts(at: Date()), !document.isDirty, let unseen = document.unseen, !unseen.marks.isEmpty else { return }
+        let lines = ranges.map { document.metadata.position(at: $0.location).line - 1 }
+        let hit = EditorUnseenMarks.hunks(at: lines, in: unseen.marks).subtracting(unseen.seen)
+        guard !hit.isEmpty else { return }
+        document.unseen?.seen.formUnion(hit)
     }
 
     /// Git's state for the editor: the bases of the changes, the blame and the watch of the repository.
