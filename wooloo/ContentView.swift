@@ -1174,7 +1174,7 @@ private struct DestinationContentView: View {
 
     private func reviewView(_ document: WorkspaceDocument, focused: Bool) -> some View {
         let space = explorerLocation
-        return ReviewTab(session: window.reviews.session(for: document.location, spaceRoot: space?.isLocal == true ? space?.root : nil),
+        return ReviewTab(session: commands.reviewSession(for: document.location, in: space),
                          space: space, panes: commands.reviewPanes,
                          focused: focused, commandTarget: window.review,
                          noteContext: commands.reviewNoteContext(for: document.location),
@@ -1197,6 +1197,7 @@ private struct DestinationContentView: View {
         let document = documentStore.documents[index]
         var actions = EditorHostActions()
         actions.onSave = { saveDocument(id) }
+        actions.onSaveThen = { then in commands.saveDocument(id, then: then) }
         actions.onReload = { documentStore.revert(id) }
         actions.onKeepEdits = { documentStore.keepEdits(id) }
         actions.onCompareDisk = { documentStore.compareWithDisk(id) }
@@ -1229,6 +1230,15 @@ private struct DestinationContentView: View {
                 (try? await WorkspaceFiles.blocking(at: location) { WorkspaceFiles.diskVersions([path], at: location)[path] }) ?? nil
             }
             actions.onOpenNotes = { commands.openReview(root: $0, showingNotes: true) }
+            actions.reviewSession = { commands.reviewNoteSession(root: $0) }
+            actions.reviewIsShown = { root in
+                guard let space = explorerLocation else { return false }
+                let review = WorkspaceDocument(space: documentStore.space, location: commands.reviewLocation(root: root, in: space),
+                                               path: ".", kind: .review)
+                return tabIsVisible(review.id)
+            }
+            actions.walkStatus = window.walkStatus
+            actions.onOpenNextFile = { commands.openNextReviewFile($1, root: $0) }
         }
         actions.onOpenInReview = document.kind == .change
             ? { [document] line in

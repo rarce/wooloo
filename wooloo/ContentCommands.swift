@@ -150,6 +150,8 @@ final class ContentWindowModel: ObservableObject {
     let review = ReviewCommandTarget()
     /// The review tabs' sessions.
     let reviews = ReviewSessions()
+    /// What ⌥⌘V's walk in the editor says, for this window only (#481 N11).
+    let walkStatus = EditorWalkStatus()
     /// Worktrees to choose from for Review Worktree…, while the choice is asked.
     @Published var reviewChoices: [ReviewWorktreeEntry]?
     /// Bumped when the review view's answers to "which commands apply" may have changed (its table gained or lost
@@ -248,6 +250,7 @@ struct ContentCommands {
                                          explorerActions: Set(ExplorerFileCommand.paletteCommands
                                              .filter(window.explorer.isAvailable).map(\.paletteAction)),
                                          reviewActions: Set(ReviewCommand.allCases.filter(window.review.isAvailable).map(\.rawValue)),
+                                         titles: reviewTitles,
                                          canCheckForUpdates: effects.canCheckForUpdates(),
                                          findsInTerminal: herdr.findsInTerminal && focusedDocumentID == nil,
                                          hasWaitingAgent: !waitingAgents.needsYou.isEmpty,
@@ -464,7 +467,7 @@ struct ContentCommands {
             } else {
                 window.quickOpen.dismiss()
                 let availability = availability
-                let items = WoolooCommandItem.all.filter { $0.isAvailable(availability) }
+                let items = WoolooCommandItem.all.filter { $0.isAvailable(availability) }.map { $0.titled(availability.titles[$0.action]) }
                 let bindings = Dictionary(items.compactMap { item in bindingLabel(item.action).map { (item.action, $0) } },
                                           uniquingKeysWith: { first, _ in first })
                 window.commandPalette.present(items, bindings: bindings, availability: availability)
@@ -647,6 +650,27 @@ struct ContentCommands {
         }
     }
 
+    /// The titles the shown review or editor gives its review commands now ("Save and Add Note…").
+    private var reviewTitles: [String: String] {
+        var titles: [String: String] = [:]
+        for command in ReviewCommand.allCases {
+            if let title = window.review.title(for: command) { titles[command.rawValue] = title }
+        }
+        return titles
+    }
+
+    /// Saves a document and runs `then` only once the file was written: a save that asks first or fails never does.
+    /// Save and Add Note (#481 N13).
+    /// Returns whether the save started, so a caller that waits for `then` can say why nothing happens.
+    /// `then` gets the document as the save left it, found again by its id: a tab closed in the meantime moves the indices.
+    func saveDocument(_ id: String, then: @escaping (WorkspaceDocument) -> Void) -> Bool {
+        guard let document = documents.document(id), !document.isUntitled else { return false }
+        return documents.save(id) { [window, documents] in
+            window.fileRefreshVersion += 1
+            if let saved = documents.document(id) { then(saved) }
+        }
+    }
+
     /// Saves a document over the newer file on disk, as its save asked.
     func overwriteDocument(_ id: String) {
         documents.overwrite(id) { [window] in window.fileRefreshVersion += 1 }
@@ -714,8 +738,8 @@ struct ContentCommands {
         guard let space = explorerLocation, acceptsFileAction(at: space) else { return }
         let location = reviewLocation(root: root, in: space)
         documents.open(.review, path: ".", at: location, focus: true)
-        if let target { window.reviews.session(for: location, spaceRoot: space.root).requestReveal(path: target.path, line: target.line) }
-        if showingNotes { window.reviews.session(for: location, spaceRoot: space.root).showsNotesOnAppear = true }
+        if let target { reviewSession(for: location, in: space).requestReveal(path: target.path, line: target.line) }
+        if showingNotes { reviewSession(for: location, in: space).showsNotesOnAppear = true }
     }
 
     /// Opens, or shows, the review of the worktree of a file the editor has open, at a 1-based line of that file (#452). The
@@ -736,19 +760,43 @@ struct ContentCommands {
         guard let space = explorerLocation, acceptsFileAction(at: space) else { return }
         let location = reviewLocation(root: root, in: space)
         documents.open(.review, path: ".", at: location, focus: true)
-        let session = window.reviews.session(for: location, spaceRoot: space.root)
+        let session = reviewSession(for: location, in: space)
         session.enter(revealing: target.path, line: line, in: ReviewEntry.scope(for: target, current: session.scope))
     }
 
-    private func reviewLocation(root: String, in space: WorkspaceFileLocation) -> WorkspaceFileLocation {
+    /// The review session of a worktree, as the review tab asks for it: the Space's root only when the Space is local, which
+    /// the crew's base branch is read from. One place, so the tab and the editor never build two (#481).
+    func reviewSession(for location: WorkspaceFileLocation, in space: WorkspaceFileLocation?) -> ReviewSession {
+        window.reviews.session(for: location, spaceRoot: space?.isLocal == true ? space?.root : nil)
+    }
+
+    /// The session of the worktree at `root`, ready to send notes: it has the send context of the review's worktree location
+    /// (`reviewNoteContext(for:)`), not the Space's, which in a listed worktree would name the Space's agent (#481 N12). A
+    /// review tab on screen sets the same context; setting it again is harmless and a session with none is no use to a send.
+    func reviewNoteSession(root: String) -> ReviewSession? {
+        guard let space = explorerLocation, acceptsFileAction(at: space) else { return nil }
+        let location = reviewLocation(root: root, in: space)
+        let session = reviewSession(for: location, in: space)
+        let context = reviewNoteContext(for: location)
+        if session.noteContext?.identity != context.identity { session.noteContext = context }
+        return session
+    }
+
+    func reviewLocation(root: String, in space: WorkspaceFileLocation) -> WorkspaceFileLocation {
         WorkspaceFileLocation(machine: space.machine, session: space.session, workspaceID: space.workspaceID,
                               workspaceLabel: space.workspaceLabel, root: ReviewWorktrees.normalized(root),
                               backend: space.backend)
     }
 
+    /// ⌥⌘V's next file: the listed `path` of the worktree at `root`, in an editor tab at its first change (#481 N11).
+    func openNextReviewFile(_ path: String, root: String) {
+        guard let space = explorerLocation, acceptsFileAction(at: space) else { return }
+        openReviewFile(path, atFirstChange: true, in: reviewLocation(root: root, in: space))
+    }
+
     /// Opens a file of a reviewed worktree in an editor tab. `path` is the review's: relative to the repository's top
     /// level, which a Space in a folder of its repository is not (`ReviewRepositoryPaths.opening`).
-    func openReviewFile(_ path: String, line: Int? = nil, in worktree: WorkspaceFileLocation) {
+    func openReviewFile(_ path: String, line: Int? = nil, atFirstChange: Bool = false, in worktree: WorkspaceFileLocation) {
         guard let space = explorerLocation, acceptsFileAction(at: space) else { return }
         let opened = window.reviews.repository(for: worktree)?.opening(path, in: worktree) ?? (location: worktree, path: path)
         // The line is the saved file's. A tab with unsaved edits shows the line where a note's mark is: the saved
@@ -759,6 +807,9 @@ struct ContentCommands {
             target = EditorNoteProjection.line(line, saved: open.savedText, buffer: open.text) ?? line
         }
         documents.open(.file, path: opened.path, at: opened.location, reveal: target.map { WorkspaceDocumentReveal(line: $0, range: nil) }, focus: true)
+        if atFirstChange, let index = documents.documents.firstIndex(where: { $0.id == id }) {
+            documents.documents[index].revealsFirstChangeUntil = Date().addingTimeInterval(EditorFirstChange.window)
+        }
     }
 
     /// What a review's notes need from this window: who the send would go to, and the paste that shows the terminal

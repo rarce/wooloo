@@ -167,6 +167,25 @@ final class CommandPaletteTests: XCTestCase {
         XCTAssertEqual(cursor.shortcutLabel, "⌥⌘↓")
     }
 
+    /// A menu item that writes to disk says so: the editor gives Add Note… its title for a buffer with unsaved edits, and the
+    /// menu and the palette show it (#481).
+    func testAViewCanGiveACommandItsTitleForNow() throws {
+        let item = try XCTUnwrap(WoolooCommandItem.named(ReviewCommand.addNote.rawValue))
+        XCTAssertEqual(item.title, "Add Note…")
+        let renamed = item.titled("Save and Add Note…")
+        XCTAssertEqual(renamed.label, "Review: Save and Add Note…")
+        XCTAssertEqual(renamed.action, item.action)
+        XCTAssertEqual(renamed.shortcut, item.shortcut)
+        XCTAssertEqual(item.titled(nil), item)
+        let target = ReviewCommandTarget()
+        let owner = UUID()
+        target.register(owner, available: { _ in true }, titles: { $0 == .addNote ? "Save and Add Note…" : nil }) { _ in }
+        XCTAssertEqual(target.title(for: .addNote), "Save and Add Note…")
+        XCTAssertNil(target.title(for: .nextChange))
+        target.unregister(owner)
+        XCTAssertNil(target.title(for: .addNote), "a view that goes takes its titles with it")
+    }
+
     func testGoToLineNeedsAShownSourceAndHasItsKeyToItself() {
         let command = WoolooCommandItem.named("editor_go_to_line")!
         XCTAssertEqual(HerdrCommand(action: "editor_go_to_line"), .editor(.goToLine))

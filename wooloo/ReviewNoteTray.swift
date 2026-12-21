@@ -408,17 +408,7 @@ struct ReviewNoteTray: View {
         .accessibilityIdentifier("review-notes-target")
     }
 
-    private var targetText: String {
-        guard let target = session.noteTarget else { return "No agent here: use Copy" }
-        let why: String
-        switch target.why {
-        case .crewRole(let role): why = "crew role \(role)"
-        case .worktree: why = "in this worktree"
-        case .lastFocused: why = "last focused"
-        case .chosen: why = "chosen"
-        }
-        return "To \(target.name) (\(why))" + (target.isBlocked ? ", waiting for an answer" : "")
-    }
+    private var targetText: String { ReviewNoteTargets.line(for: session.noteTarget) }
 
     private var buttons: some View {
         HStack {

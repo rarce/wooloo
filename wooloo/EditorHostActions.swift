@@ -5,6 +5,11 @@ import AppKit
 /// so tests and previews set only what they check.
 struct EditorHostActions {
     var onSave: () -> Void = {}
+    /// Saves, and runs the closure only if the save wrote the file (a save that asks first, or fails, never does):
+    /// Save and Add Note (#481 N13). The closure gets the document as the save left it, looked up by its id, so a caller
+    /// that read it after the save through an index would not read another tab's. Returns whether a save started; false
+    /// says nothing is going to run the closure.
+    var onSaveThen: (@escaping (WorkspaceDocument) -> Void) -> Bool = { _ in false }
     var onReload: () -> Void = {}
     /// The file changed on disk under unsaved edits: keep them, so the next save overwrites it.
     var onKeepEdits: () -> Void = {}
@@ -32,6 +37,17 @@ struct EditorHostActions {
     var worktreeOfFile: (String) async -> EditorWorktree.Resolved? = { _ in nil }
     /// The file as it is on disk now, by its path in the Space; nil when that cannot be told.
     var diskVersion: (String) async -> WorkspaceDiskVersion? = { _ in nil }
+    /// Review's session of the worktree at this root, with the send context of the review's worktree location (#481 N12);
+    /// nil where no review opens. The same helper builds the review tab's session.
+    var reviewSession: ((String) -> ReviewSession?)?
+    /// What ⌥⌘V's walk says, for the window's editors (#481 N11): one per window, so a message of one window does not show over
+    /// another's editor. nil in tests and previews, where the walk only announces.
+    var walkStatus: EditorWalkStatus?
+    /// Whether a Review tab of the worktree at this root is on screen, which keeps its session's list current (#481 N11).
+    var reviewIsShown: ((String) -> Bool)?
+    /// Opens a file of the worktree at this root, by the path Review lists it under (from the repository's top level), in
+    /// an editor tab at its first change: ⌥⌘V's next file (#481 N11). The path goes through `ReviewRepositoryPaths`.
+    var onOpenNextFile: ((_ root: String, _ path: String) -> Void)?
     /// Opens Review on the worktree at this root with its notes tray visible (#448); nil where no review opens.
     var onOpenNotes: ((String) -> Void)?
     /// "View Changes" of a file that changed on disk, and dismissing its notice (#444).

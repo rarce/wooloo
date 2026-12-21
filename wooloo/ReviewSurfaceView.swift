@@ -302,6 +302,29 @@ final class ReviewSession: ObservableObject {
 
     func refresh(manual: Bool, paths: [String]? = nil) { submit(Request(manual: manual, paths: paths)) }
 
+    /// Callers of `readForEditor` waiting for the reads to end.
+    /// With the number of reads begun when each came: it is resumed by the end of a read that began after it, not by a
+    /// quiet queue, which a review that keeps reading (an agent writing all the time) never reaches.
+    private var readWaiters: [(after: Int, waiter: CheckedContinuation<Void, Never>)] = []
+
+    /// One read of the list that returns when it has landed, for the editor's ⌥⌘V when no review of this worktree is on
+    /// screen to keep the list current (#481 N11). It starts no watcher and no poll: those belong to a review that is shown.
+    /// A session that was never opened reads as a review opened now would (the first scope that has changes).
+    func readForEditor() async {
+        let first = !hasOpened
+        if first { marks.reloadForOpen(from: self) }
+        await withCheckedContinuation { waiter in
+            readWaiters.append((readsStarted, waiter))
+            submit(Request(initial: first, manual: true))
+        }
+    }
+
+    private func resumeReadWaiters() {
+        let ready = readWaiters.filter { $0.after < readsStarted }
+        readWaiters.removeAll { $0.after < readsStarted }
+        for entry in ready { entry.waiter.resume() }
+    }
+
     /// A read after an action or an undo step of this session: it ends `isActing` when it has landed.
     func refreshReleasingBusy(paths: [String]?) { submit(Request(releasesBusy: true, paths: paths)) }
 
@@ -316,6 +339,8 @@ final class ReviewSession: ObservableObject {
         Task {
             await reload(request)
             reading = false
+            // The reads are one at a time: `readsStarted` is the number of the one that just ended.
+            resumeReadWaiters()
             if let next = queued {
                 queued = nil
                 submit(next)

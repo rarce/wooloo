@@ -53,6 +53,10 @@ enum EditorNoteAvailability: Equatable {
     case addToInbox
     /// The file is not in a Git repository: the note is copied as the text a send would paste.
     case copy
+    /// The buffer has unsaved edits: the command saves first, then adds the note to the inbox (#481 N13).
+    case saveAndAdd
+    /// The same outside a repository: it saves, then copies.
+    case saveAndCopy
     /// It does not apply; the reason, when there is one worth saying, is what the context menu's item shows.
     case unavailable(reason: String?)
 
@@ -62,10 +66,15 @@ enum EditorNoteAvailability: Equatable {
 
     static func of(_ source: EditorNoteSource) -> Self {
         guard source.isTextFile, source.showsSource else { return .unavailable(reason: nil) }
-        if source.isUntitled || source.isDirty { return .unavailable(reason: saveFirst) }
+        if source.isUntitled { return .unavailable(reason: saveFirst) }
         if source.isEmpty { return .unavailable(reason: nil) }
-        return source.placement == .outsideGit ? .copy : .addToInbox
+        let outside = source.placement == .outsideGit
+        if source.isDirty { return outside ? .saveAndCopy : .saveAndAdd }
+        return outside ? .copy : .addToInbox
     }
+
+    /// The command saves the tab before it makes the note.
+    var savesFirst: Bool { self == .saveAndAdd || self == .saveAndCopy }
 
     var isAvailable: Bool {
         if case .unavailable = self { return false }
@@ -81,10 +90,20 @@ enum EditorNoteAvailability: Equatable {
     /// explorer's tree has its own ⌥⌘N (New Folder), so a panel that was only clicked last does not count.
     func appliesToKeys(hasKeyboard: Bool) -> Bool { hasKeyboard && isAvailable }
 
+    /// Whether the note ends on the clipboard rather than in the inbox.
+    var copies: Bool { self == .copy || self == .saveAndCopy }
+
     /// The composer's confirming button.
-    var confirmTitle: String { self == .copy ? "Copy" : "Add Note" }
+    var confirmTitle: String { copies ? "Copy" : "Add Note" }
     /// The command's title, where it says what it will do.
-    var commandTitle: String { self == .copy ? "Copy as Note…" : "Add Note…" }
+    var commandTitle: String {
+        switch self {
+        case .copy: "Copy as Note…"
+        case .saveAndAdd: "Save and Add Note…"
+        case .saveAndCopy: "Save and Copy as Note…"
+        default: "Add Note…"
+        }
+    }
 }
 
 /// The text "Copy as Note" puts on the clipboard.
@@ -95,4 +114,36 @@ enum EditorNoteCopy {
         let resolution = ReviewNoteResolution.inFile(start: note.start.line, end: note.end.line)
         return ReviewNoteSanitizer.sanitize(ReviewNoteFormat.message(for: [note], worktree: label, resolutions: [note.id: resolution]))
     }
+}
+
+/// What a save made for a note leaves the command to do (#481 N13): the note quotes the saved text, so it is made only
+/// when the save wrote exactly the buffer the person selected in.
+enum EditorNoteSave {
+    /// Said when the save did not start: one is in flight, the machine cannot be reached, or the file changed on disk and
+    /// the tab asks first. Without it the command would seem to do nothing.
+    static let notSaved = "Not saved, so no note was made"
+    static let textChanged = "The text changed while it was saved; no note was made"
+
+    /// `before` is the buffer when the command was given; `savedText` and `isDirty` are the document's after the save.
+    static func proceeds(before: String, savedText: String, isDirty: Bool) -> Bool {
+        !isDirty && savedText == before
+    }
+}
+
+/// What the notes popover of the status bar says (#481 N12): the notes waiting in the worktree and who a send names. The
+/// send itself is Review's (`ReviewSession.sendNotes`), so these are only words.
+enum EditorNotesPopoverText {
+    /// The send button names who it sends to, as the tray's does.
+    static func sendTitle(targetName: String?) -> String { targetName.map { "Send to \($0)" } ?? "Send" }
+
+    static func heading(count: Int) -> String {
+        count == 0 ? "No notes waiting" : "\(count) note\(count == 1 ? "" : "s") waiting for the agent"
+    }
+
+    /// The status bar's item: there while notes wait, and while its popover is open even at none, so the last send's
+    /// status is read where the send was made.
+    static func showsItem(count: Int, isPresented: Bool) -> Bool { count > 0 || isPresented }
+
+    /// Said while the buffer has unsaved edits: the agent reads the file on disk, and so does the send.
+    static let unsavedRemark = "This file has unsaved edits; the agent reads the file on disk."
 }

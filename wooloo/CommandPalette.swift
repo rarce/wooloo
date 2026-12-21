@@ -25,6 +25,8 @@ struct WoolooCommandAvailability: Equatable {
     /// The palette actions of the review commands that apply now; empty unless a review view is shown
     /// and registered (none is yet).
     var reviewActions: Set<String> = []
+    /// The titles a shown view gives its commands now, by action, where they differ from the usual ones (#481).
+    var titles: [String: String] = [:]
     /// A review can be opened from here; false until the review surface exists.
     var canOpenReview = false
     /// Sparkle runs (Release builds) and no check or update is under way.
@@ -63,8 +65,11 @@ enum EditorCommand: String, CaseIterable {
     case addCursorBelow = "editor_add_cursor_below"
     case undoSelection = "editor_undo_selection"
     case redoSelection = "editor_redo_selection"
-    /// The peek at the change the cursor is in, else the next one (#446). No default shortcut: ⌥⌘↓ is taken twice already.
+    /// The peek at the change the cursor is in, else the next one (#446). ⌥⌘P (#481): ⌥⌘↓ is taken twice already, and
+    /// ⌃⌘P is the text view's Emacs alias of Add Cursor Above (`EditorKeyTable`).
     case showChange = "editor_show_change"
+    /// What the peek's Revert does, on the change the cursor is in: a buffer edit that ⌘Z undoes (#481).
+    case revertChange = "editor_revert_change"
     /// Review on the file's worktree, at the file (#452). No default shortcut.
     case reviewFile = "editor_review_file"
     /// Review at the change the cursor is in, else the next one (#452). No default shortcut.
@@ -95,6 +100,7 @@ enum EditorCommand: String, CaseIterable {
         case .undoSelection: return "Undo Selection"
         case .redoSelection: return "Redo Selection"
         case .showChange: return "Show Change"
+        case .revertChange: return "Revert Change"
         case .reviewFile: return "Review File"
         case .reviewChange: return "Review Change at Cursor"
         case .goBack: return "Go Back in Editor"
@@ -123,7 +129,9 @@ enum EditorCommand: String, CaseIterable {
         case .addCursorBelow: return KeyboardShortcut(.downArrow, modifiers: [.command, .option])
         case .undoSelection: return KeyboardShortcut("u", modifiers: .command)
         case .redoSelection: return KeyboardShortcut("u", modifiers: [.command, .shift])
-        case .showChange, .reviewFile, .reviewChange: return nil
+        case .showChange: return KeyboardShortcut("p", modifiers: [.command, .option])
+        case .revertChange: return KeyboardShortcut(.delete, modifiers: [.control, .command])
+        case .reviewFile, .reviewChange: return nil
         case .goBack: return KeyboardShortcut("-", modifiers: .control)
         case .goForward: return KeyboardShortcut("-", modifiers: [.control, .shift])
         case .toggleOutline, .toggleBlame: return nil
@@ -139,7 +147,8 @@ enum EditorCommand: String, CaseIterable {
     /// edits): the palette lists them as available only when the editor says so (`WoolooCommandAvailability.editorActions`).
     var editorDecides: Bool {
         switch self {
-        case .showChange, .reviewFile, .reviewChange, .goBack, .goForward, .toggleLineComment, .indentLines, .outdentLines:
+        case .showChange, .revertChange, .reviewFile, .reviewChange, .goBack, .goForward, .toggleLineComment, .indentLines,
+             .outdentLines:
             return true
         default: return false
         }
@@ -168,6 +177,7 @@ final class PaletteCommandTarget<Command> {
     private var owner: UUID?
     private var handler: ((Command) -> Void)?
     private var available: ((Command) -> Bool)?
+    private var titles: ((Command) -> String?)?
     /// Called when what the target answers may have changed, so the window rebuilds its menu and palette lists:
     /// the menu's availability is a snapshot taken when the window re-evaluates, not a live question.
     var onChange: (() -> Void)?
@@ -175,10 +185,13 @@ final class PaletteCommandTarget<Command> {
     var restoreFocus: (() -> Void)?
 
     /// `owner` identifies the view, so a view going away does not unregister its replacement.
+    /// `titles` is what the view calls a command now where that differs from its usual title ("Save and Add Note…"): a menu
+    /// item that writes to disk has to say so.
     func register(_ owner: UUID, available: @escaping (Command) -> Bool = { _ in true },
-                  _ handler: @escaping (Command) -> Void) {
+                  titles: ((Command) -> String?)? = nil, _ handler: @escaping (Command) -> Void) {
         self.owner = owner
         self.available = available
+        self.titles = titles
         self.handler = handler
         onChange?()
     }
@@ -188,12 +201,16 @@ final class PaletteCommandTarget<Command> {
         self.owner = nil
         handler = nil
         available = nil
+        titles = nil
         onChange?()
     }
 
     func invalidate() { onChange?() }
 
     func isAvailable(_ command: Command) -> Bool { available?(command) ?? false }
+
+    /// The title the view gives the command now, nil for its usual one.
+    func title(for command: Command) -> String? { titles?(command) }
 
     func perform(_ command: Command) { handler?(command) }
 }
@@ -346,6 +363,12 @@ struct WoolooCommandItem: Identifiable, Equatable {
         self.requirement = requirement
     }
 
+    /// The same command under the title a view gives it now; itself when there is none.
+    func titled(_ title: String?) -> Self {
+        guard let title else { return self }
+        return Self(action, category, title, shortcut, requires: requirement)
+    }
+
     func isAvailable(_ availability: WoolooCommandAvailability) -> Bool {
         if availability.hasReadOnlyDocument,
            action == EditorCommand.save.rawValue || action == EditorCommand.findAndReplace.rawValue { return false }
@@ -388,7 +411,8 @@ struct WoolooCommandItem: Identifiable, Equatable {
         let names: [Character: String] = [
             KeyEquivalent.return.character: "↩", KeyEquivalent.leftArrow.character: "←",
             KeyEquivalent.rightArrow.character: "→", KeyEquivalent.upArrow.character: "↑",
-            KeyEquivalent.downArrow.character: "↓", KeyEquivalent.escape.character: "⎋"
+            KeyEquivalent.downArrow.character: "↓", KeyEquivalent.escape.character: "⎋",
+            KeyEquivalent.delete.character: "⌫"
         ]
         let key = shortcut.key.character
         return label + (names[key] ?? String(key).uppercased())

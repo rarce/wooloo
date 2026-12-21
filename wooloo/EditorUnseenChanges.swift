@@ -18,13 +18,22 @@ struct UnseenChange: Equatable {
     var generation = UUID()
     /// Set when the hunks of a reload are applied; the shown editor consumes it to tint them once.
     var tint: UUID?
+    /// The same hunks with their identities, for the gutter's rings (#481 N10).
+    var marks: [EditorUnseenHunk] = []
+    /// The reload `marks` were computed for. While it differs from `generation`, a newer reload is being read and the marks
+    /// are of the text before it, so no caret change may see a hunk by them.
+    var marksGeneration: UUID?
+    /// The hunks the person has put the caret in: their rings are gone. It lives and goes with the baseline, so ending the
+    /// baseline clears every ring, and a hunk that a later reload changes has another identity and is unseen again.
+    var seen: Set<String> = []
 }
 
 extension EditorLineChanges {
     /// The changes of `text` against `base`, found on the line-change queue like the gutter's.
-    static func unseenHunks(from base: String, to text: String) async -> [GutterView.LineChange] {
+    static func unseenHunks(from base: String, to text: String) async
+        -> (hunks: [GutterView.LineChange], marks: [EditorUnseenHunk]) {
         await withCheckedContinuation { continuation in
-            EditorLineChangeCoordinator.queue.async { continuation.resume(returning: hunks(from: base, to: text)) }
+            EditorLineChangeCoordinator.queue.async { continuation.resume(returning: unseenAnalysis(from: base, to: text)) }
         }
     }
 }
@@ -52,7 +61,7 @@ extension WorkspaceDocumentStore {
         documents[index].unseen?.generation = generation
         let (baseline, text) = (documents[index].unseen?.baseline ?? previous, document.savedText)
         Task { [weak self] in
-            let hunks = await EditorLineChanges.unseenHunks(from: baseline, to: text)
+            let (hunks, marks) = await EditorLineChanges.unseenHunks(from: baseline, to: text)
             guard let self, let current = self.documents.firstIndex(where: { $0.id == id && $0.backupID == backupID }),
                   self.documents[current].unseen?.generation == generation,
                   self.documents[current].savedText == text else { return }
@@ -61,6 +70,8 @@ extension WorkspaceDocumentStore {
                 self.documents[current].unseen = nil
             } else {
                 self.documents[current].unseen?.hunks = hunks
+                self.documents[current].unseen?.marks = marks
+                self.documents[current].unseen?.marksGeneration = generation
                 self.documents[current].unseen?.tint = UUID()
             }
         }

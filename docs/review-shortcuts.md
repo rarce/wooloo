@@ -12,19 +12,30 @@ fails when they drift apart.
 | ⌘Y | Stage the selection and go to the next change |
 | ⇧⌘Y | Unstage the selection and go to the next change |
 | ⌘⌫ | Discard the selection (asks first when it cannot be undone, or for a whole file) |
-| ⌥⌘V | Mark the file Viewed and go to the next file (in the editor it only marks the file: #450) |
+| ⌥⌘V | Mark the file Viewed and go to the next file (the same in the editor, #481: it opens the next file of the worktree's review that is not viewed, at its first change) |
 | ⌃⌘→ / ⌃⌘← | Expand / Collapse Context around the selected hunk |
 | ⌥⌘N | Add Note… on the selected lines (off with nothing selected, while whitespace is ignored and over revealed context; with the key unhandled it says why). In the editor, a note on the selected lines of the saved file (#448) |
 | ⏎ or double click | Open the file at the selected line |
 | ⌥↑ / ⌥↓ | Move the selection by hunk |
 | ⌘F | Find in the changes (⌘G / ⇧⌘G for the next and previous match, ⎋ closes) |
 
+## Editor keys (#481)
+
+Not review keys: they are `EditorCommand.shortcut`, and the editor answers them only while its text has the keyboard.
+
+| Key | Command |
+| --- | --- |
+| ⌥⌘P | Show Change: the peek at the change the caret is in, else the next |
+| ⌃⌘⌫ | Revert Change: the peek's Revert on the unstaged change the caret is in, a buffer edit that ⌘Z undoes and nothing writes. The peek takes the keyboard, so its Revert button answers the same key there |
+
+The cycle is ⌃⌘↓ (next change), ⌥⌘P (read it), ⌃⌘⌫ (revert it, from the peek).
+
 ## Where a key applies
 
 - The keyed commands fire only while the diff table is the first responder of the key window, except four that the
   editor also serves while its text is the first responder (not merely the panel shown: with the explorer or a field
   focused they are off): Next and Previous Change (in a file with uncommitted changes), Add Note… (a saved file) and
-  Mark Viewed (a file Review lists, not viewed yet; it only marks there). The editor registers them in
+  Mark Viewed and Go to Next File (a file Review lists that can be marked or is viewed already; it marks and goes on, as in Review). The editor registers them in
   `EditorReviewCommands` (`WorkspaceDocumentView.reviewCommands`). In a terminal, the explorer or a text field of the
   review (the find bar) the same key does what it always did there: ⌘⌫ deletes the line in a terminal and trashes in
   the explorer, ⌥⌘N is New Folder in the explorer.
@@ -34,6 +45,12 @@ fails when they drift apart.
   review never takes a review key. A prefix typed just before the keyboard leaves the terminal is dropped.
 - The command palette lists and runs the commands against what applied when it opened, then gives the table the
   keyboard back. Opened from a terminal, the keyed commands are not listed.
+- ⌃⌘P is not Show Change's because the text view takes it as an Emacs alias of Add Cursor Above: every key the text
+  view takes is one table, `EditorKeyTable.aliases`, and `EditorKeyClashTests` lists it with the other tables and
+  fails on two commands sharing a key (the app's menus included, with a short commented list of overlaps that the focus
+  settles: ⌘D, ⌥⌘↑/↓ and ⌘F) or on a key macOS keeps (⌃⌘D, the alias of Add Previous Occurrence, is the one documented
+  exemption). ⌃⌘N is not an alias of Add Cursor Below any more: the text view's handler runs before the menu, so it took
+  New Untitled File's key.
 - No review key is a default of Herdr's or uses ⌃ and ⌥ together (that is Move Space). One is shared with a menu
   of another view: ⌥⌘N is also the explorer's New Folder, which is why the editor serves it only while its text has
   the keyboard.

@@ -960,6 +960,93 @@ final class ContentCommandsTests: XCTestCase {
         session.close()
     }
 
+    // MARK: The notes popover's review session (#481 N12)
+
+    /// A worktree the Space lists has one session: the review tab's, and the popover sends through it with the send context
+    /// of that worktree's location, not the Space's.
+    func testTheNoteSessionOfAListedWorktreeIsTheTabsAndHasItsOwnContext() async throws {
+        await connect()
+        _ = try sandbox.sh("git worktree add -q --detach ../linked", in: "repo")
+        let linked = URL(fileURLWithPath: repo.root).deletingLastPathComponent().appendingPathComponent("linked").path
+        let space = try XCTUnwrap(commands.explorerLocation)
+        let location = WorkspaceFileLocation(machine: space.machine, session: space.session, workspaceID: space.workspaceID,
+                                             workspaceLabel: space.workspaceLabel, root: ReviewWorktrees.normalized(linked),
+                                             backend: space.backend)
+
+        let session = try XCTUnwrap(commands.reviewNoteSession(root: linked))
+        XCTAssertTrue(session === commands.reviewSession(for: location, in: space), "the tab's session, not a second one")
+        XCTAssertEqual(session.location.root, ReviewWorktrees.normalized(linked), "the listed worktree, not the Space's root")
+        XCTAssertNotEqual(session.location.root, ReviewWorktrees.normalized(repo.root))
+        XCTAssertEqual(session.noteContext?.identity, commands.reviewNoteContext(for: location).identity)
+        session.close()
+    }
+
+    /// Asking again with the context already set leaves it as it is, so what a review tab on screen set is not replaced.
+    func testTheNoteSessionKeepsAContextThatIsAlreadySet() async throws {
+        await connect()
+        let session = try XCTUnwrap(commands.reviewNoteSession(root: repo.root))
+        let identity = try XCTUnwrap(session.noteContext?.identity)
+        var copied: [String] = []
+        session.noteContext = ReviewNoteSendContext(identity: identity, read: { .init(label: "") },
+                                                    deliver: { _, _ in .clipboard(.noTarget) }, copy: { copied.append($0) })
+        _ = commands.reviewNoteSession(root: repo.root)
+        session.noteContext?.copy("kept")
+        XCTAssertEqual(copied, ["kept"])
+        session.close()
+    }
+
+    // MARK: Mark Viewed and Go to Next File (#481 N11)
+
+    /// ⌥⌘V's next file opens in an editor tab, focused, with the deadline of its first change; a plain open has none.
+    func testTheNextFileOpensWithTheDeadlineOfItsFirstChange() async throws {
+        await connect()
+        commands.openNextReviewFile("a.txt", root: repo.root)
+        let opened = try XCTUnwrap(documents.documents.first { $0.path == "a.txt" })
+        XCTAssertEqual(documents.activeID, opened.id)
+        let deadline = try XCTUnwrap(opened.revealsFirstChangeUntil)
+        XCTAssertGreaterThan(deadline, Date())
+        XCTAssertLessThanOrEqual(deadline.timeIntervalSinceNow, EditorFirstChange.window)
+
+        commands.openReviewFile("b.txt", in: try XCTUnwrap(commands.explorerLocation))
+        let plain = try XCTUnwrap(documents.documents.first { $0.path == "b.txt" })
+        XCTAssertNil(plain.revealsFirstChangeUntil, "Review's own open does not wait for a first change")
+    }
+
+    // MARK: Save and Add Note (#481 N13)
+
+    /// A tab before the saved one closes while the save is under way (a slow SSH save): the completion still gets the document
+    /// that was saved, found by its id, not whatever is now at its old index.
+    func testSaveThenGivesTheSavedDocumentEvenWhenAnEarlierTabClosesMeanwhile() async throws {
+        await connect()
+        try sandbox.write(["b.txt": "bee\n"], in: "repo")
+        documents.open(.file, path: "a.txt", at: repo)
+        documents.open(.file, path: "b.txt", at: repo)
+        await waitUntil("loaded") { documents.documents.count == 2 && documents.documents.allSatisfy { !$0.isLoading } }
+        let first = try XCTUnwrap(documents.documents.first { $0.path == "a.txt" })
+        let second = try XCTUnwrap(documents.documents.first { $0.path == "b.txt" })
+        let index = try XCTUnwrap(documents.documents.firstIndex { $0.id == second.id })
+        documents.documents[index].text = "edited bee\n"
+
+        var received: [WorkspaceDocument] = []
+        XCTAssertTrue(commands.saveDocument(second.id) { received.append($0) })
+        XCTAssertTrue(documents.close(first.id, force: true), "the tab before it goes while the save is under way")
+        await waitUntil("the save ends") { !received.isEmpty }
+
+        XCTAssertEqual(received.count, 1)
+        XCTAssertEqual(received.first?.id, second.id)
+        XCTAssertEqual(received.first?.path, "b.txt")
+        XCTAssertEqual(received.first?.savedText, "edited bee\n")
+        XCTAssertEqual(received.first?.isDirty, false)
+    }
+
+    /// A save that does not start says so, and runs nothing.
+    func testSaveThenReportsAnUntitledDocumentAsNotStarted() async throws {
+        await connect()
+        var ran = false
+        XCTAssertFalse(commands.saveDocument("no-such-tab") { _ in ran = true })
+        XCTAssertFalse(ran)
+    }
+
     // MARK: Review keyboard (#394)
 
     /// A keyed review command is offered only while the diff table has the keyboard, and the window builds its

@@ -332,6 +332,19 @@ enum ReviewNoteTargets {
         var isBlocked: Bool { status == "blocked" }
     }
 
+    /// What the tray and the editor's notes popover say of who a send goes to: "To Claude (in this worktree)".
+    static func line(for choice: Choice?) -> String {
+        guard let choice else { return "No agent here: use Copy" }
+        let why: String
+        switch choice.why {
+        case .crewRole(let role): why = "crew role \(role)"
+        case .worktree: why = "in this worktree"
+        case .lastFocused: why = "last focused"
+        case .chosen: why = "chosen"
+        }
+        return "To \(choice.name) (\(why))" + (choice.isBlocked ? ", waiting for an answer" : "")
+    }
+
     struct Terminal: Equatable, Sendable {
         /// The terminal's address, which is its pane id.
         let address: String

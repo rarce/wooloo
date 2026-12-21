@@ -61,8 +61,11 @@ struct EditorHunkPeekView: View {
             }
             HStack {
                 if content.canRevert {
+                    // ⌃⌘⌫ is Revert Change, which the editor answers only while its text has the keyboard; the peek keeps the
+                    // keyboard (VoiceOver needs it), so the same key reverts here, through the same closure (#481).
                     Button("Revert") { content.revert() }
-                        .help("Put the old lines back in the editor. Undo with ⌘Z; nothing is saved")
+                        .keyboardShortcut(EditorCommand.revertChange.shortcut)
+                        .help("Put the old lines back in the editor. Undo with ⌘Z; nothing is saved (⌃⌘⌫)")
                 }
                 if content.offersNote {
                     Button(content.noteTitle) { content.addNote() }

@@ -28,7 +28,7 @@ WorkspaceDocumentView (the editor of one tab, WorkspaceDocumentView.swift)
   │    ├─ EditorChangeWalk, EditorChangeItem                       "Change n of m", ⌃⌘↓/↑, the ruler
   │    ├─ EditorHunkPeekCoordinator / EditorHunkPeek               the popover and its Revert
   │    └─ EditorReviewEntry                                        Review File, Review Change at Cursor
-  ├─ EditorUnseenChanges / EditorDiskChange / EditorUnseenTint     the baseline, the notice, the tint (WorkspaceDocumentStore holds it)
+  ├─ EditorUnseenChanges / EditorDiskChange / EditorUnseenTint / EditorUnseenMarks, EditorUnseenRings     the baseline, the notice, the tint, the gutter rings (WorkspaceDocumentStore holds it)
   ├─ EditorKeepMine / EditorKeptEditsItem                          Keep Mine and the overwrite message
   ├─ EditorViewedModel / EditorViewed → ReviewViewedBoard          the viewed mark, shared with Review
   ├─ EditorNoteModel / EditorNotes / EditorNoteMarks               notes from the editor and their margin marks → ReviewNoteInbox
@@ -75,7 +75,7 @@ A tab with unsaved edits is not reloaded when its file changes. **Keep Mine** hi
 
 ## Peek and revert (#446)
 
-- **A popover over the gutter bar**, from a click on the bar, the ruler or the palette's Show Change (no default shortcut): the lines as they were (from the index, or from HEAD for a staged hunk), the whitespace shown (`·` for a space, `→` for a tab, `␍` for a CR), and "Whitespace only" when the two sides differ only by it.
+- **A popover over the gutter bar**, from a click on the bar, the ruler or the palette's Show Change (⌥⌘P): the lines as they were (from the index, or from HEAD for a staged hunk), the whitespace shown (`·` for a space, `→` for a tab, `␍` for a CR), and "Whitespace only" when the two sides differ only by it.
 - **Revert puts the old lines back as one edit of the buffer** that ⌘Z undoes; nothing is saved and the status bar says "Unsaved: ⌘S writes the file". It is offered only for an unstaged hunk of an editable file, and it refuses, with an announcement, when the text changed since the popover opened (`EditorHunkPeek.revertEdit`). *Why:* staging belongs to Review, which has undo and marks; the editor only undoes what it can take back.
 - **Add Note… and Open in Review** are in the popover, so reading a change, answering it and handing it to Review are one gesture. Typing closes the popover.
 
@@ -85,7 +85,8 @@ The person's side and the file format are in [`review-notes.md`](review-notes.md
 
 - **A note can be anchored to a line of the file in the work tree**, not only to a diff (`ReviewNoteWorkTree.swift`, `anchoring: .workTree`). It has no scope, it is found again in the file as it is on disk by the same two steps as a note of a diff, and it is "Not in the file" only when its text or the file is gone. *Why:* what an agent was told must stay true after it rewrites the file, and a diff's line number does not.
 - **The file `review-notes.json` is version 2 only while a note on a file exists** (decided at every save over all worktrees), so a wooloo that predates them shows an empty inbox rather than losing anything.
-- **From the editor, ⌥⌘N is Add Note…** (`EditorNotes.swift`, `EditorNoteModel`). It notes the selected lines of the file *as saved*, so it is off with unsaved edits ("Save first: the agent reads the file on disk") and refuses when the file changed on disk since the editor read it ("Reload first: the file changed on disk"). Outside a Git repository it is **Copy as Note…**, which stores nothing. The note goes to the inbox of the file's worktree; sending stays in Review's tray (`docs/review-notes.md`).
+- **From the editor, ⌥⌘N is Add Note…** (`EditorNotes.swift`, `EditorNoteModel`). It notes the selected lines of the file *as saved*, so with unsaved edits it is **Save and Add Note…**: it saves first, and opens the composer only if the save wrote exactly this buffer (an untitled document still says "Save first: the agent reads the file on disk"); it refuses when the file changed on disk since the editor read it ("Reload first: the file changed on disk"). Outside a Git repository it is **Copy as Note…**, which stores nothing. The note goes to the inbox of the file's worktree; sending stays in Review's tray (`docs/review-notes.md`).
+- **Sending from the editor** (`EditorNotesPopover.swift`, #481): the "3 notes" item opens a popover with the count, "Send to <agent>", Copy and Open in Review (the default). It is Review's send, not a second one: the editor asks the window for the review session of the file's worktree (`ContentCommands.reviewNoteSession`, which gives it the send context of the review's worktree location) and calls its `sendNotes` and `copyNotes`. Send Notes to Agent… (no key) opens the popover while the text has the keyboard.
 - **In the margin** (`EditorNoteMarks.swift`, `EditorNoteMarksView.swift`): a note icon in the gutter on the line each note ends on, a digit when several end there, and a popover with the first three notes and "Open in Tray". With unsaved edits the saved lines are mapped onto the buffer with the line diff the change bars use (`EditorNoteProjection`); a note whose line the edits removed has no mark and the status bar's notes item adds an icon, "Save to see the notes on their lines". The tray's "Go to Line" opens the editor at the note's line.
 
 ## Viewed (#450)
@@ -93,7 +94,7 @@ The person's side and the file format are in [`review-notes.md`](review-notes.md
 The mark is Review's: one `ReviewViewedMarks` per marks file and worktree in the process (`ReviewViewedBoard`), keyed by `ReviewViewedKey(root, path, headBlob, contentHash)`, so a mark made in the editor shows in every Review tab and the other way round. The details and limits are in [`editor-viewed-marks.md`](editor-viewed-marks.md). In the editor:
 
 - **The status item** says "Mark Viewed" or "Viewed" and exists only for a file Review lists. A buffer with unsaved edits shows it disabled, "Save first": the mark is of the file on disk.
-- **⌥⌘V is `ReviewCommand.markViewedAndNextFile`.** In Review it marks and goes to the next file; in the editor **it only marks** (`EditorViewedModel.mark`), and only while the editor has the keyboard and the file is not viewed yet. It never unmarks; the status item does.
+- **⌥⌘V is `ReviewCommand.markViewedAndNextFile`.** In Review it marks and goes to the next file; the editor does the same (#481 N11): it marks (`EditorViewedModel.mark`, never unmarks; the status item does) and opens the next file that is not viewed, from the worktree's one `ReviewSession` (`EditorNextFile`, `docs/editor-viewed-marks.md`), and only while the editor has the keyboard and the file can be marked or is viewed.
 - **A mark ends the baseline of "changed on disk"**, in this tab or another; unmarking does not bring it back.
 
 ## Review from the editor (#452)
@@ -120,7 +121,9 @@ The editor owns no key of the review: it answers four `ReviewCommand`s (`EditorR
 | ⌥⌘V | Mark Viewed and Go to Next File | Marks the file viewed; does not move on |
 | ⌃- / ⌃⇧- | Go Back / Go Forward in Editor | The jump history (File menu) |
 | ⌘/ ⌘] ⌘[ | Toggle Line Comment, Indent, Outdent | Edit menu |
-| none | Show Change, Review File, Review Change at Cursor | Palette; the last two also in the "…" menu |
+| ⌥⌘P | Show Change | The peek at the change the caret is in, else the next (Edit menu, palette) |
+| ⌃⌘⌫ | Revert Change | The peek's Revert on the change the caret is in: a buffer edit, ⌘Z undoes it, nothing is written (Edit menu, palette) |
+| none | Review File, Review Change at Cursor | Palette; both also in the "…" menu |
 
 ## Limits
 

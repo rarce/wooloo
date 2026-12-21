@@ -147,6 +147,8 @@ struct WorkspaceDocument: Identifiable {
     /// A `.change` or `.commit` document whose diff was over the read limit: the placeholder it shows in place of
     /// the diff ("Too large to show (2 MB)"), as the review does.
     var diffPlaceholder: String?
+    /// Set by the walk of ⌥⌘V: the tab goes to its first change once the gutter has read the changes, until this time.
+    var revealsFirstChangeUntil: Date?
     var reveal: WorkspaceDocumentReveal? {
         didSet { if reveal != nil, markdownMode == .preview { markdownMode = .source } }
     }
@@ -289,12 +291,19 @@ struct WorkspaceDocumentView: View {
     @State private var sessionCoordinator = EditorSessionCoordinator()
     @State private var revealCoordinator = EditorRevealCoordinator()
     @State private var lineChangeCoordinator = EditorLineChangeCoordinator()
+    /// What ⌥⌘V is waiting for (#481 N11).
+    @State private var nextFile = EditorNextFileWait()
+    /// Counts the deadlines of a first-change wish that have passed.
+    @State private var firstChangeDeadlineTick = 0
     @State private var blameCoordinator = EditorGitBlameCoordinator()
     @State private var multiCursorCoordinator = EditorMultiCursorCoordinator()
     @State private var noteMenuCoordinator = EditorNotesMenuCoordinator()
     @State private var noteMarksCoordinator = EditorNoteMarksCoordinator()
     /// Tints the lines a reload changed (#444), and paces what VoiceOver is told of it.
     @State private var unseenTint = EditorUnseenTintCoordinator()
+    /// The rings of the hunks not seen yet in the gutter, and when a caret may start to count as seeing them (#481 N10).
+    @State private var unseenRingsCoordinator = EditorUnseenRingsCoordinator()
+    @State private var unseenGate = EditorUnseenSeenGate()
     @State private var changeAnnouncer = EditorChangeAnnouncer()
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     /// Whether the editor's text view has the keyboard: what makes a key (⌥⌘N) the editor's (#448; #445 reuses it).
@@ -303,6 +312,8 @@ struct WorkspaceDocumentView: View {
     @State private var peekCoordinator = EditorHunkPeekCoordinator()
     /// A revert made the buffer dirty and it has not been saved or brought back since: the status says how to save (#446).
     @State private var revertedUnsaved = false
+    /// The notes popover of the status bar is open (#481 N12); Send Notes to Agent… opens it.
+    @State private var showsNotesPopover = false
     /// The changes of a file shown as its preview, where no source editor reads them (#452).
     @State private var previewHunks: [EditorHunk] = []
     @State private var previewChanges: [GutterView.LineChange] = []
@@ -432,6 +443,11 @@ struct WorkspaceDocumentView: View {
             if let message = document.errorBannerMessage {
                 errorBanner(message)
                 Divider()
+            }
+            // The window's, drawn by the editor that has the focus: the tab the walk opens is focused, so what it says as it
+            // leaves a tab shows there, and not over another pane or window.
+            if let status = actions.walkStatus {
+                EditorWalkStatusBar(status: status, isFocused: isFocused, size: typography.secondary, background: theme.barBackground)
             }
             if document.findNoticeAt != nil, document.kind != .file {
                 findNotice
@@ -617,6 +633,22 @@ struct WorkspaceDocumentView: View {
         // counter that the watcher, `repositoryDidChange` and activation bump (in `reviewEntryHooks`, so also in the Markdown
         // preview, which has no source editor); when it moves, so does this.
         .onChange(of: gitBasesVersion) { _, _ in updateViewed() }
+        // What ⌥⌘V's wait for the next file depends on (#481 N11): the caret, the file, the text and the tab. Any of them
+        // moving drops the open that is waiting; a second press then starts a new walk.
+        .onChange(of: cursorPositions.first?.range) { _, _ in nextFile.invalidate() }
+        .onChange(of: document.path) { _, _ in nextFile.invalidate() }
+        .onChange(of: document.textRevision) { _, _ in nextFile.invalidate() }
+        .onChange(of: document.revealsFirstChangeUntil) { _, _ in goToFirstChangeIfAsked() }
+        // The deadline ends the wait for the changes even if no change arrives: the tab does not keep it for a later one.
+        // The task does not touch `document` after the sleep (a binding by index, which a tab closed meanwhile has moved): it
+        // only bumps a counter, and the change of the counter runs the check with the binding as it is then.
+        .task(id: document.revealsFirstChangeUntil) {
+            guard let until = document.revealsFirstChangeUntil else { return }
+            do { try await Task.sleep(for: .seconds(max(until.timeIntervalSinceNow, 0) + 0.05)) } catch { return }
+            firstChangeDeadlineTick &+= 1
+        }
+        .onChange(of: firstChangeDeadlineTick) { _, _ in goToFirstChangeIfAsked() }
+        .onDisappear { nextFile.invalidate() }
     }
 
     private var noteProblemShown: Binding<Bool> {
@@ -649,22 +681,30 @@ struct WorkspaceDocumentView: View {
         let walks = { EditorChangeWalk.appliesToKeys(hasKeyboard: keyboard.hasKeyboard, changes: lineChangeCoordinator.changes.count) }
         return EditorReviewCommands(rows: [
             .addNote: .init(isAvailable: { noteAvailability.appliesToKeys(hasKeyboard: keyboard.hasKeyboard) },
-                            perform: { beginNote() }),
+                            perform: { beginNote() }, title: { noteAvailability.commandTitle }),
+            // Send Notes to Agent… (#481 N12): the same send as the tray's, from the notes item's popover.
+            .sendNotes: .init(isAvailable: { canSendNotes }, perform: { showsNotesPopover = canSendNotes }),
             // Next and Previous Change (#445): the file has changes to walk.
             .nextChange: .init(isAvailable: walks, perform: { walkChanges(forward: true) }),
             .previousChange: .init(isAvailable: walks, perform: { walkChanges(forward: false) }),
-            // Only the editor that has the keyboard serves it, which also settles split panes. In the editor it only marks (#450).
+            // Only the editor that has the keyboard serves it, which also settles split panes. As in Review it marks the file
+            // (never unmarks) and goes on to the next one that is not viewed (#450, #481 N11).
             .markViewedAndNextFile: .init(
                 isAvailable: { EditorViewedItem.commandApplies(viewed.item, hasKeyboard: keyboard.hasKeyboard) },
-                perform: { viewed.mark() })])
+                perform: { markViewedAndGoToNext() })])
     }
 
     // MARK: Notes for the agent (#448)
 
     /// What Add Note… needs to know of this editor.
-    private var noteSource: EditorNoteSource {
+    private var noteSource: EditorNoteSource { noteSource(of: document) }
+
+    /// The same of a document as it was handed over, which is not read through this view's binding (it is an index, and
+    /// the tab may be gone or moved by the time a save ends).
+    private func noteSource(of document: WorkspaceDocument) -> EditorNoteSource {
         EditorNoteSource(isTextFile: document.kind == .file, showsSource: showsSource,
-                         isUntitled: document.isUntitled, isDirty: document.isDirty, isEmpty: document.savedText.isEmpty,
+                         isUntitled: document.isUntitled, isDirty: document.isDirty,
+                         isEmpty: (document.isDirty ? document.text : document.savedText).isEmpty,
                          placement: notes.placement)
     }
 
@@ -676,20 +716,105 @@ struct WorkspaceDocumentView: View {
         return { open(root) }
     }
 
-    private var noteContext: String? { document.location.machine?.contextID(session: document.location.session) }
+    /// Review's session of the file's worktree for the popover's send; nil until the worktree is known or where no review opens.
+    private var noteSession: (() -> ReviewSession?)? {
+        guard let provide = actions.reviewSession, let root = notes.resolved?.root else { return nil }
+        return { provide(root) }
+    }
+
+    /// Send Notes to Agent…: the popover of the notes item, when the file's worktree has notes waiting.
+    private var canSendNotes: Bool {
+        keyboard.hasKeyboard && noteSession != nil && (notes.inbox(context: noteContext)?.notes.isEmpty == false)
+    }
+
+    private var noteContext: String? { noteContext(of: document) }
+
+    private func noteContext(of document: WorkspaceDocument) -> String? {
+        document.location.machine?.contextID(session: document.location.session)
+    }
 
     /// ⌥⌘N, the menu, the palette and the context menu: a note on the selected lines of the file as it is on disk.
     /// `selection` is where the context menu was opened, read from the text view; the keys and the palette use the cursor.
     private func beginNote(selection chosen: NSRange? = nil) {
         guard noteAvailability.isAvailable, let selection = chosen ?? cursorPositions.first?.range else { return }
+        guard noteAvailability.savesFirst else { return makeNote(selection: selection, of: document) }
+        saveThenNote(selection: selection)
+    }
+
+    /// Save and Add Note… (#481 N13): saves with the editor's own save, says so, and makes the note on the same lines only
+    /// if that wrote exactly this buffer; a save that asks first or fails opens no composer.
+    private func saveThenNote(selection: NSRange) {
+        let before = document.text
+        // The closure gets the document as the save left it, looked up by its id: this view's `document` is an index that a
+        // tab closed during a slow save would have moved, and it is not read after the save.
+        let started = actions.onSaveThen { saved in
+            EditorAnnouncement.post("Saved")
+            guard EditorNoteSave.proceeds(before: before, savedText: saved.savedText, isDirty: saved.isDirty) else {
+                return notes.report(EditorNoteSave.textChanged)
+            }
+            makeNote(selection: selection, of: saved)
+        }
+        // A save that was refused, or stopped to ask about a newer file on disk, writes nothing and runs no closure.
+        if !started { notes.report(EditorNoteSave.notSaved) }
+    }
+
+    private func makeNote(selection: NSRange, of document: WorkspaceDocument) {
         let request = EditorNoteModel.Request(path: document.path, savedText: document.savedText, selection: selection,
-                                              version: document.version, source: noteSource, context: noteContext,
-                                              label: document.location.workspaceLabel)
+                                              version: document.version, source: noteSource(of: document),
+                                              context: noteContext(of: document), label: document.location.workspaceLabel)
         let (model, host) = (notes, actions)
         Task { @MainActor in await model.begin(request, using: host) }
     }
 
     // MARK: Viewed (#450)
+
+    /// ⌥⌘V (#481 N11): marks this file viewed, then opens the next file of the worktree that is not viewed, from the
+    /// worktree's one Review session. With no Review tab of the worktree on screen the list is read once first, off the
+    /// main thread. A second press during that wait is ignored, and the open is dropped if the person moved the caret, the
+    /// file or the tab meanwhile (`EditorNextFileWait`); the mark stays. Nothing here reads `document` after the wait.
+    private func markViewedAndGoToNext() {
+        guard let resolved = notes.resolved, let session = actions.reviewSession?(resolved.root),
+              let open = actions.onOpenNextFile else {
+            // No review opens from here: the key still marks.
+            viewed.mark()
+            return
+        }
+        guard let epoch = nextFile.begin() else { return }
+        viewed.mark()
+        let (root, path) = (resolved.root, resolved.path)
+        let shown = actions.reviewIsShown?(root) ?? false
+        let (wait, status) = (nextFile, actions.walkStatus)
+        // What the walk says goes to the status line and to VoiceOver, never to the notes' model: its problem is a modal
+        // alert titled "Can't Add a Note".
+        let walk = EditorNextFileWalk(read: { await session.readForEditor() }, state: { session.state },
+                                      isViewed: { session.isViewed($0) }, readFailed: { session.error != nil },
+                                      repositoryKnown: { session.repository != nil },
+                                      announce: { EditorAnnouncement.post($0) },
+                                      say: { if let status { status.show($0) } else { EditorAnnouncement.post($0) } },
+                                      open: { open(root, $0) })
+        Task { @MainActor in
+            await walk.run(after: path, readFirst: !shown, stillCurrent: { wait.finish(epoch) })
+        }
+    }
+
+    /// A tab opened by ⌥⌘V goes to its first change once the gutter has read the changes, within the tab's deadline.
+    private func goToFirstChangeIfAsked() {
+        let decision = EditorFirstChange.decide(until: document.revealsFirstChangeUntil, now: Date(),
+                                                hasChanges: showsSource && !lineChangeCoordinator.changes.isEmpty)
+        switch decision {
+        case .none, .wait: return
+        case .drop: document.revealsFirstChangeUntil = nil
+        case .go:
+            document.revealsFirstChangeUntil = nil
+            let lineCount = document.metadata.lineStarts.count
+            guard let stop = EditorChangeStop.stops(from: lineChangeCoordinator.changes, lineCount: lineCount).first,
+                  let range = document.metadata.contentRange(ofLine: stop.landing(lineCount: lineCount) + 1,
+                                                             in: document.text as NSString) else { return }
+            document.reveal = WorkspaceDocumentReveal(line: stop.landing(lineCount: lineCount) + 1, range: nil,
+                                                      absoluteRange: NSRange(location: range.location, length: 0))
+            document.focusRequest = UUID()
+        }
+    }
 
     private func connectViewed() {
         // Viewed, here or in Review, is the person having seen what changed on disk.
@@ -738,7 +863,10 @@ struct WorkspaceDocumentView: View {
         keyboard.onChange = { _ in reviewTarget?.invalidate(); commandTarget?.invalidate() }
         // And when the file's changes appear or go (#445).
         // `onChange` has one owner, this one: another feature that reacts to the text uses its own hook (`onText`).
-        lineChangeCoordinator.onChange = { reviewTarget?.invalidate(); commandTarget?.invalidate(); changesVersion += 1 }
+        lineChangeCoordinator.onChange = {
+            reviewTarget?.invalidate(); commandTarget?.invalidate(); changesVersion += 1
+            goToFirstChangeIfAsked()
+        }
         noteMenuCoordinator.perform = { beginNote(selection: $0) }
         noteMenuCoordinator.entries = { reviewMenuEntries }
         peekCoordinator.changes = { lineChangeCoordinator.changes }
@@ -775,6 +903,8 @@ struct WorkspaceDocumentView: View {
             stepSelectionHistory(command)
         case .showChange:
             showChange()
+        case .revertChange:
+            revertChange()
         case .reviewFile:
             reviewFile()
         case .reviewChange:
@@ -1235,7 +1365,8 @@ struct WorkspaceDocumentView: View {
             walkChanges: { walkChanges(forward: $0) },
             openInDefaultApp: { openInDefaultApp() }, defaultAppName: actions.defaultAppName,
             notes: notes.inbox(context: noteContext),
-            openNotes: openNotes, notesHint: notes.notesHint,
+            openNotes: openNotes, notesHint: notes.notesHint, noteSession: noteSession,
+            showsNotesPopover: $showsNotesPopover,
             viewed: viewed, viewChanges: actions.onViewChanges, dismissChange: actions.onDismissChange,
             compareWithDisk: actions.onCompareDisk, reloadFromDisk: actions.onReload,
             asksToDiscardKeptEdits: $asksToDiscardKeptEdits,
@@ -1349,7 +1480,9 @@ struct WorkspaceDocumentView: View {
     /// Whether a command that the editor decides applies now (the palette asks through the registered target).
     private func editorCommandApplies(_ command: EditorCommand) -> Bool {
         switch command {
-        case .showChange: return !lineChangeCoordinator.changes.isEmpty
+        // The keys (⌥⌘P, ⌃⌘⌫, #481) are the editor's only while its text view has the keyboard, like Go Back above.
+        case .showChange: return keyboard.hasKeyboard && !lineChangeCoordinator.changes.isEmpty
+        case .revertChange: return keyboard.hasKeyboard && canRevertChange
         case .reviewFile: return reviewEntries?.file.isAvailable == true
         case .reviewChange: return reviewEntries?.change.isAvailable == true
         // Only while the text view has the keyboard: with a terminal focused ⌃− is its C-_, and a menu item that does not
@@ -1456,6 +1589,25 @@ struct WorkspaceDocumentView: View {
             at: hunk, takesFocus: takesFocus)
     }
 
+    /// The 0-based line the caret is on.
+    private var caretLine: Int { document.metadata.position(at: cursorPositions.first?.range.location ?? 0).line - 1 }
+
+    /// Whether the caret is in an unstaged change of an editable source: what Revert Change reverts, and nothing else.
+    private var canRevertChange: Bool {
+        showsSource && document.isEditable && EditorHunkPeek.revertible(atCursor: caretLine, in: lineChangeCoordinator.hunks) != nil
+    }
+
+    /// Revert Change (⌃⌘⌫, #481): the peek's Revert on the change the caret is in, with no peek. The hunks are the ones
+    /// of the buffer as it is now, and the revert is refused, as the peek's is, if the text moved meanwhile.
+    private func revertChange() {
+        guard showsSource, document.isEditable, let bases = lineChangeCoordinator.bases else { return }
+        let line = caretLine
+        lineChangeCoordinator.currentHunks { hunks, text in
+            guard let hunk = EditorHunkPeek.revertible(atCursor: line, in: hunks) else { return }
+            revert(hunk, base: bases.index ?? "", text: text, generation: lineChangeCoordinator.generation)
+        }
+    }
+
     /// Puts the hunk's old lines back as a buffer edit: ⌘Z undoes it and nothing is written to disk.
     private func revert(_ hunk: EditorHunk, base: String, text: String, generation: Int) {
         peekCoordinator.close(restoringFocus: true)
@@ -1519,7 +1671,7 @@ struct WorkspaceDocumentView: View {
             highlightingID: plainText ? "plain" : syntax.isConfiguration ? "configuration" : nil,
             bracketPairHighlight: EditorBracketHighlight.value(selectionCount: cursorPositions.count, accent: NSColor(theme.accent)),
             coordinators: [revealCoordinator, lineChangeCoordinator, blameCoordinator, multiCursorCoordinator,
-                           sessionCoordinator, structure, noteMenuCoordinator, noteMarksCoordinator, unseenTint, keyboard,
+                           sessionCoordinator, structure, noteMenuCoordinator, noteMarksCoordinator, unseenTint, unseenRingsCoordinator, keyboard,
                            peekCoordinator]
         )
         .onAppear {
@@ -1535,7 +1687,7 @@ struct WorkspaceDocumentView: View {
 
     private var sourceEditor: some View {
         // One group of hooks per feature, as in `body`: a feature adds its own, and does not extend `editorCore`'s chain.
-        gitHooks(unseenHooks(editorCore))
+        gitHooks(unseenRingHooks(unseenHooks(editorCore)))
             .frame(minWidth: 200)
     }
 
@@ -1545,6 +1697,45 @@ struct WorkspaceDocumentView: View {
         .onAppear { showUnseenTint(announce: false) }
         .onChange(of: document.unseen?.tint) { _, tint in if tint != nil { showUnseenTint(announce: true) } }
         .onChange(of: isFocused) { _, focused in if focused { showUnseenTint(announce: false) } }
+    }
+
+    /// The gutter's rings for hunks not seen yet, and the caret that sees them (#481 N10).
+    private func unseenRingHooks<Content: View>(_ content: Content) -> some View {
+        let rings = currentUnseenRings
+        let carets = cursorPositions.map(\.range)
+        return content
+        .onAppear {
+            unseenGate.shown(with: carets, at: Date())
+            applyUnseenRings(to: rings)
+        }
+        .onChange(of: rings) { _, next in applyUnseenRings(to: next) }
+        .onChange(of: carets) { _, next in markUnseenSeen(by: next) }
+        // The selection that comes with a text replacement or a new reload is the reload's, not the person's.
+        .onChange(of: document.textRevision) { _, _ in unseenGate.textReplaced(at: Date()) }
+        .onChange(of: document.unseen?.generation) { _, _ in unseenGate.textReplaced(at: Date()) }
+    }
+
+    /// The rings now: none while the buffer has unsaved edits or without a baseline.
+    private var currentUnseenRings: [EditorUnseenRing] {
+        guard showsSource, let unseen = document.unseen else { return [] }
+        return EditorUnseenMarks.rings(for: unseen.marks, seen: unseen.seen, noteLines: Set(notes.marks.map(\.line)),
+                                       lineCount: document.metadata.lineStarts.count, isDirty: document.isDirty)
+    }
+
+    private func applyUnseenRings(to rings: [EditorUnseenRing]) {
+        unseenRingsCoordinator.rings = rings
+    }
+
+    /// A selection change that puts a caret in an unseen hunk ends that hunk's ring. It does not touch the baseline.
+    private func markUnseenSeen(by ranges: [NSRange]) {
+        guard !document.isDirty, let unseen = document.unseen, !unseen.marks.isEmpty,
+              unseenGate.admits(ranges, at: Date(), marksGeneration: unseen.marksGeneration,
+                                currentGeneration: unseen.generation) else { return }
+        // A caret that is not resolved is no place: it would be line 1.
+        let lines = ranges.filter { $0.location != NSNotFound }.map { document.metadata.position(at: $0.location).line - 1 }
+        let hit = EditorUnseenMarks.hunks(at: lines, in: unseen.marks).subtracting(unseen.seen)
+        guard !hit.isEmpty else { return }
+        document.unseen?.seen.formUnion(hit)
     }
 
     /// Git's state for the editor: the bases of the changes, the blame and the watch of the repository.

@@ -883,22 +883,27 @@ final class WorkspaceDocumentStore: ObservableObject {
     /// Saves a file with unsaved edits, or recreates one deleted on disk. A file changed on disk
     /// since it was read is not overwritten: the document asks first (`asksToOverwrite`), and
     /// `overwrite` saves over it.
-    func save(_ id: String, onSaved: @escaping () -> Void = {}) {
+    /// Returns whether a write started: false when the save was refused (one is in flight, the machine cannot be reached, the
+    /// tab is not editable or has nothing to save) or stopped to ask about a file that changed on disk. `onSaved` runs only
+    /// after a write that succeeded.
+    @discardableResult
+    func save(_ id: String, onSaved: @escaping () -> Void = {}) -> Bool {
         save(id, overwriting: false, onSaved: onSaved)
     }
 
     /// `overwriting` writes the buffer even without edits, as Overwrite does for a tab whose
     /// deleted file came back with other contents.
-    private func save(_ id: String, overwriting: Bool, onSaved: @escaping () -> Void) {
+    @discardableResult
+    private func save(_ id: String, overwriting: Bool, onSaved: @escaping () -> Void) -> Bool {
         guard let index = documents.firstIndex(where: { $0.id == id }),
               permitsBackgroundAccess(documents[index].location),
               documents[index].isEditable, !documents[index].isUntitled, !documents[index].isSaving,
               let version = documents[index].version,
-              documents[index].isDirty || documents[index].isDeletedOnDisk || overwriting else { return }
+              documents[index].isDirty || documents[index].isDeletedOnDisk || overwriting else { return false }
         if case .changed(let current) = documents[index].diskState {
             documents[index].asksToOverwrite = true
             documents[index].overwriteVersion = current
-            return
+            return false
         }
         let document = documents[index]
         let recreate = document.isDeletedOnDisk
@@ -969,6 +974,7 @@ final class WorkspaceDocumentStore: ObservableObject {
                 }
             }
         }
+        return true
     }
 
     /// Makes a tab whose file was deleted count as unsaved, so a file that comes back at its

@@ -120,6 +120,10 @@ private struct WoolooCommands: Commands {
                 item(EditorCommand.toggleLineComment.rawValue)
                 item(EditorCommand.indentLines.rawValue)
                 item(EditorCommand.outdentLines.rawValue)
+                // The file's changes (#481): read the change the caret is in, or put its old lines back.
+                Divider()
+                item(EditorCommand.showChange.rawValue)
+                item(EditorCommand.revertChange.rawValue)
             }
         }
 
@@ -202,7 +206,10 @@ private struct WoolooCommands: Commands {
 
     private func item(_ action: String, title: String? = nil) -> some View {
         let command = WoolooCommandItem.named(action)
-        return Button(title ?? command?.title ?? action) { context?.perform(action) }
+        var shown = command?.title ?? action
+        if let given = context?.availability.titles[action] { shown = given }
+        if let title { shown = title }
+        return Button(shown) { context?.perform(action) }
             .keyboardShortcut(command?.shortcut)
             .disabled(context.map { command?.isAvailable($0.availability) != true } ?? true)
     }
