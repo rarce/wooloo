@@ -56,7 +56,7 @@ final class CrewClaudeAcceptanceTests: XCTestCase {
     /// A restart relaunches what was started: no preview, and sensitive options only as accepted.
     func testARestartNeedsNoPreviewButSensitiveOptionsMustBeTheAcceptedOnes() throws {
         XCTAssertNoThrow(try registry.authorizeRestart(.none, crew: crew), "no options")
-        let plain = try options("[claude]\nmodel = \"sonnet\"")
+        let plain = try options("[claude]\ndisallowed_tools = [\"Bash\"]")
         XCTAssertNoThrow(try registry.authorizeRestart(plain, crew: crew), "options that set nothing sensitive restart as they are")
         let risky = try options(sensitive)
         XCTAssertThrowsError(try registry.authorizeRestart(risky, crew: crew)) {

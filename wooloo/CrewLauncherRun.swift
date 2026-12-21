@@ -494,15 +494,23 @@ extension CrewLauncher {
                     throw Failure("could not exit \(name) in \(pane): \(Self.describe(error))")
                 }
             }
+            // `/exit` is typed: from here no cancel and no error may read as "left alone". A shell back in front ends the
+            // wait whatever else happened (the caller then says the role is stopped); a cancel or an error before it says
+            // honestly that the exit was sent and may not have finished.
+            let sentWords = "/exit was sent; the restart was stopped before it finished, so check its tab, then press Bring Up"
             let since = tools.clock()
             while true {
-                try checkCancelled()
                 let waited = tools.clock() - since
-                switch CrewRestart.exitStep(shellInFront: try facts(of: pane, for: name).shellInFront, waited: waited,
-                                            limit: tools.timing.exitWait) {
+                let shellInFront: Bool
+                do { shellInFront = try facts(of: pane, for: name).shellInFront } catch {
+                    return .failed("\(sentWords) (\(Self.describe(error)))")
+                }
+                switch CrewRestart.exitStep(shellInFront: shellInFront, waited: waited, limit: tools.timing.exitWait) {
                 case .exited: return nil
                 case .timedOut: return .didNotExit
-                case .waiting: tools.sleep(tools.timing.poll)
+                case .waiting:
+                    if cancellation?.isCancelled == true { return .failed(sentWords) }
+                    tools.sleep(tools.timing.poll)
                 }
             }
         }

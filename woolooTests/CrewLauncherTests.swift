@@ -1768,4 +1768,24 @@ final class CrewLauncherTests: XCTestCase {
         XCTAssertTrue(cancellation.isCancelled)
         XCTAssertEqual(h.labels("fx-dev")?[CrewRestart.versionLabel], "2.1.70", "the version was noted all the same")
     }
+
+    func testACancelWhileClaudeHasNotExitedSaysTheExitWasSentAndNotLeftAlone() throws {
+        let h = try startedOnAnOlderClaude()
+        let cancellation = ProcessCancellation()
+        h.cancellation = cancellation
+        let address = try XCTUnwrap(h.address("fx-dev"))
+        // Claude ignores `/exit`; the restart is cancelled once it was typed.
+        h.core.update { core in
+            core.ignoresExit = true
+            core.afterGet = { [unowned core] terminal in
+                if terminal == address, core.sent[address]?.count == 2 { cancellation.cancel() }
+            }
+        }
+        let entry = try XCTUnwrap(h.restart(["fx-dev"]).entries.first)
+        guard case .failed(let why) = entry.outcome else { return XCTFail("\(entry.outcome)") }
+        XCTAssertTrue(why.hasPrefix("/exit was sent"), why)
+        XCTAssertTrue(why.contains("press Bring Up"), why)
+        XCTAssertTrue(entry.outcome.isFailure)
+        XCTAssertEqual(h.sent("fx-dev").count, 2, "nothing is typed after /exit")
+    }
 }
