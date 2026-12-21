@@ -285,12 +285,14 @@ def verdict(report):
         if table:
             text, answered = branch(table)
             lines.append("queries, %s: %s%s" % (label, text, "; answered by the core itself: %s" % answered if answered and "nothing to decide" not in text else ""))
-    phases = two.get("focus_events_by_phase", {})
-    if phases:
+    if "focus_events_by_phase" in two:
+        phases = two["focus_events_by_phase"]
         lines.append("focus events the program read, by phase: %s" % json.dumps(phases))
         expected = {"a_focus_in": ("focus_in", 1), "a_focus_out": ("focus_out", 1)}
         stray = []
-        for phase, entry in phases.items():
+        # A phase where the program read nothing is not in `phases`: the expected ones are compared all the same.
+        for phase in sorted(set(phases) | set(expected)):
+            entry = phases.get(phase, {"focus_in": 0, "focus_out": 0})
             for kind in ("focus_in", "focus_out"):
                 want = 1 if expected.get(phase, (None, 0))[0] == kind else 0
                 if entry[kind] != want:
