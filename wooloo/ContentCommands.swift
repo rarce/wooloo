@@ -645,6 +645,16 @@ struct ContentCommands {
         }
     }
 
+    /// Saves a document and runs `then` only once the file was written: a save that asks first or fails never does.
+    /// Save and Add Note (#481 N13).
+    func saveDocument(_ id: String, then: @escaping () -> Void) {
+        guard let document = documents.document(id), !document.isUntitled else { return }
+        documents.save(id) { [window] in
+            window.fileRefreshVersion += 1
+            then()
+        }
+    }
+
     /// Saves a document over the newer file on disk, as its save asked.
     func overwriteDocument(_ id: String) {
         documents.overwrite(id) { [window] in window.fileRefreshVersion += 1 }

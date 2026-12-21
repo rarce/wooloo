@@ -5,6 +5,9 @@ import AppKit
 /// so tests and previews set only what they check.
 struct EditorHostActions {
     var onSave: () -> Void = {}
+    /// Saves, and runs the closure only if the save wrote the file (a save that asks first, or fails, never does):
+    /// Save and Add Note (#481 N13).
+    var onSaveThen: (@escaping () -> Void) -> Void = { _ in }
     var onReload: () -> Void = {}
     /// The file changed on disk under unsaved edits: keep them, so the next save overwrites it.
     var onKeepEdits: () -> Void = {}

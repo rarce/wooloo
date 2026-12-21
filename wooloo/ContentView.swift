@@ -1187,6 +1187,7 @@ private struct DestinationContentView: View {
         let document = documentStore.documents[index]
         var actions = EditorHostActions()
         actions.onSave = { saveDocument(id) }
+        actions.onSaveThen = { then in commands.saveDocument(id, then: then) }
         actions.onReload = { documentStore.revert(id) }
         actions.onKeepEdits = { documentStore.keepEdits(id) }
         actions.onCompareDisk = { documentStore.compareWithDisk(id) }

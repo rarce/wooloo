@@ -664,7 +664,8 @@ struct WorkspaceDocumentView: View {
     /// What Add Note… needs to know of this editor.
     private var noteSource: EditorNoteSource {
         EditorNoteSource(isTextFile: document.kind == .file, showsSource: showsSource,
-                         isUntitled: document.isUntitled, isDirty: document.isDirty, isEmpty: document.savedText.isEmpty,
+                         isUntitled: document.isUntitled, isDirty: document.isDirty,
+                         isEmpty: (document.isDirty ? document.text : document.savedText).isEmpty,
                          placement: notes.placement)
     }
 
@@ -682,6 +683,24 @@ struct WorkspaceDocumentView: View {
     /// `selection` is where the context menu was opened, read from the text view; the keys and the palette use the cursor.
     private func beginNote(selection chosen: NSRange? = nil) {
         guard noteAvailability.isAvailable, let selection = chosen ?? cursorPositions.first?.range else { return }
+        guard noteAvailability.savesFirst else { return makeNote(selection: selection) }
+        saveThenNote(selection: selection)
+    }
+
+    /// Save and Add Note… (#481 N13): saves with the editor's own save, says so, and makes the note on the same lines only
+    /// if that wrote exactly this buffer; a save that asks first or fails opens no composer.
+    private func saveThenNote(selection: NSRange) {
+        let before = document.text
+        actions.onSaveThen {
+            EditorAnnouncement.post("Saved")
+            guard EditorNoteSave.proceeds(before: before, savedText: document.savedText, isDirty: document.isDirty) else {
+                return notes.report(EditorNoteSave.textChanged)
+            }
+            makeNote(selection: selection)
+        }
+    }
+
+    private func makeNote(selection: NSRange) {
         let request = EditorNoteModel.Request(path: document.path, savedText: document.savedText, selection: selection,
                                               version: document.version, source: noteSource, context: noteContext,
                                               label: document.location.workspaceLabel)

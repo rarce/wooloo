@@ -85,13 +85,24 @@ final class EditorNoteAvailabilityTests: XCTestCase {
         XCTAssertEqual(answer { $0.placement = .outsideGit }, .copy)
     }
 
-    func testUnsavedEditsSayToSaveFirst() {
+    func testUnsavedEditsOfAFileOnDiskOfferToSaveAndAdd() {
         let state = answer { $0.isDirty = true }
+        XCTAssertEqual(state, .saveAndAdd)
+        XCTAssertTrue(state.isAvailable)
+        XCTAssertTrue(state.savesFirst)
+        XCTAssertEqual(answer { $0.isDirty = true; $0.placement = .worktree }, .saveAndAdd)
+        XCTAssertEqual(answer { $0.isDirty = true; $0.placement = .outsideGit }, .saveAndCopy, "outside Git it saves, then copies")
+        XCTAssertFalse(EditorNoteAvailability.addToInbox.savesFirst)
+        XCTAssertFalse(EditorNoteAvailability.copy.savesFirst)
+    }
+
+    func testAnUntitledDocumentSaysToSaveFirst() {
+        let state = answer { $0.isUntitled = true }
         XCTAssertEqual(state, .unavailable(reason: "Save first: the agent reads the file on disk"))
         XCTAssertEqual(state.reason, EditorNoteAvailability.saveFirst)
         XCTAssertFalse(state.isAvailable)
-        XCTAssertEqual(answer { $0.isUntitled = true }, state)
-        XCTAssertEqual(answer { $0.isDirty = true; $0.placement = .outsideGit }, state, "also outside Git")
+        XCTAssertEqual(answer { $0.isUntitled = true; $0.isDirty = true }, state, "untitled and edited is still untitled")
+        XCTAssertEqual(answer { $0.isUntitled = true; $0.placement = .outsideGit }, state)
     }
 
     func testWhatHasNothingToNoteSaysNothing() {
@@ -100,6 +111,8 @@ final class EditorNoteAvailabilityTests: XCTestCase {
         XCTAssertEqual(answer { $0.isEmpty = true }, .unavailable(reason: nil))
         // A preview shown over unsaved edits is still not a place to select lines.
         XCTAssertEqual(answer { $0.showsSource = false; $0.isDirty = true }, .unavailable(reason: nil))
+        // Unsaved edits to an empty buffer have nothing to quote either, saved or not.
+        XCTAssertEqual(answer { $0.isDirty = true; $0.isEmpty = true }, .unavailable(reason: nil))
     }
 
     func testAKeyAddsANoteOnlyWhileTheEditorHasTheKeyboard() {
@@ -117,6 +130,22 @@ final class EditorNoteAvailabilityTests: XCTestCase {
         XCTAssertEqual(EditorNoteAvailability.copy.commandTitle, "Copy as Note…")
         XCTAssertEqual(EditorNoteAvailability.addToInbox.confirmTitle, "Add Note")
         XCTAssertEqual(EditorNoteAvailability.copy.confirmTitle, "Copy")
+        XCTAssertEqual(EditorNoteAvailability.saveAndAdd.commandTitle, "Save and Add Note…")
+        XCTAssertEqual(EditorNoteAvailability.saveAndCopy.commandTitle, "Save and Copy as Note…")
+        XCTAssertEqual(EditorNoteAvailability.saveAndAdd.confirmTitle, "Add Note")
+        XCTAssertEqual(EditorNoteAvailability.saveAndCopy.confirmTitle, "Copy")
+    }
+
+    func testAKeyAlsoSavesAndAddsWithTheKeyboard() {
+        XCTAssertTrue(EditorNoteAvailability.saveAndAdd.appliesToKeys(hasKeyboard: true))
+        XCTAssertFalse(EditorNoteAvailability.saveAndAdd.appliesToKeys(hasKeyboard: false))
+    }
+
+    func testANoteIsMadeOnlyWhenTheSaveWroteThisBuffer() {
+        XCTAssertTrue(EditorNoteSave.proceeds(before: "a\nb\n", savedText: "a\nb\n", isDirty: false))
+        XCTAssertFalse(EditorNoteSave.proceeds(before: "a\nb\n", savedText: "a\nb\n", isDirty: true), "typed again while saving")
+        XCTAssertFalse(EditorNoteSave.proceeds(before: "a\nb\n", savedText: "a\n", isDirty: false), "the save wrote another text")
+        XCTAssertEqual(EditorNoteSave.textChanged, "The text changed while it was saved; no note was made")
     }
 }
 

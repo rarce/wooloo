@@ -175,7 +175,8 @@ final class EditorNoteModel: ObservableObject {
         placement = found == nil ? .outsideGit : .worktree
         source.placement = placement
         let availability = EditorNoteAvailability.of(source)
-        guard availability.isAvailable else { return }
+        // A buffer with unsaved edits is saved first by the editor (`EditorNoteAvailability.savesFirst`); it never comes here.
+        guard availability.isAvailable, !availability.savesFirst else { return }
         // The note quotes the saved text, and the agent reads the file on disk: they must be the same file.
         if let disk = await host.diskVersion(request.path), request.version.map({ disk != .present($0) }) ?? true {
             fail(EditorNoteAvailability.reloadFirst)
@@ -198,7 +199,7 @@ final class EditorNoteModel: ObservableObject {
         var note = draft.note
         note.text = text
         switch mode {
-        case .copy:
+        case .copy, .saveAndCopy:
             dependencies.copy(EditorNoteCopy.text(for: note, label: target?.label ?? ""))
             dependencies.announce("Copied the note to the clipboard")
         default:
@@ -214,6 +215,9 @@ final class EditorNoteModel: ObservableObject {
         self.draft = nil
         composerError = nil
     }
+
+    /// Says why no note was made, as the commands' own refusals do.
+    func report(_ message: String) { fail(message) }
 
     private func fail(_ message: String) {
         problem = message
