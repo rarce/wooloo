@@ -88,6 +88,26 @@ final class FakeCore: @unchecked Sendable {
     var unreachableMachines: Set<String> = []
     private(set) var connections: [FakeCoreServer] = []
 
+    // MARK: Records that outlive a kill (herdr-core's `kept`/`finished`, phase 2b)
+
+    /// With it, `terminal.kill` leaves the terminal as a finished record, `terminal.rm` removes it (refused while it is live) and
+    /// `terminal.list` shows finished ones only to `all: true`, as herdr-core does; and ids are given in order and never again
+    /// (`Registry::create`: `next_id` only grows), where without it a new terminal is `t<count + 1>` as before.
+    var keepsFinished = false
+    var nextTerminalID = 1
+    /// Called, under the lock, as each request is taken, before it is answered: a test changes the world between two steps of a start.
+    var onCall: ((String, [String: Any]) -> Void)?
+    /// A core whose `terminal.kill` ends the terminal but answers only with its address, not its record.
+    var killAnswersWithoutTheRecord = false
+    /// `terminal.get` of these addresses fails (a read that does not answer), whatever the terminal is.
+    var failingGets: Set<String> = []
+    /// Takes the next id, counting the terminals the core already holds as before. Called under the lock.
+    fileprivate func takeTerminalID() -> Int {
+        nextTerminalID = max(nextTerminalID, terminals.count + 1)
+        defer { nextTerminalID += 1 }
+        return nextTerminalID
+    }
+
     func connect() -> FakeCoreServer {
         let server = FakeCoreServer(core: self)
         lock.withLock { connections.append(server) }
@@ -338,6 +358,7 @@ final class FakeCoreServer: CoreTransport, @unchecked Sendable {
             return
         }
         core.trace.append("call:\(method):\(params["history"] ?? "")")
+        core.onCall?(method, params)
         var errorKind = "refused"
         let result: Any?
         if let override = core.overrides[method] {
@@ -345,10 +366,14 @@ final class FakeCoreServer: CoreTransport, @unchecked Sendable {
         } else {
             switch method {
             case "terminal.list":
-                result = ["terminals": core.facts.isEmpty || core.listOmitsFacts ? try encoded(core.terminals) : try core.terminals.map(core.raw),
+                let shown = core.keepsFinished && params["all"] as? Bool != true ? core.terminals.filter { $0.state == "live" } : core.terminals
+                result = ["terminals": core.facts.isEmpty || core.listOmitsFacts ? try encoded(shown) : try shown.map(core.raw),
                           "hidden_finished": 0, "machines": []]
             case "terminal.get":
-                if let machine = (params["terminal"] as? String).flatMap({ address in address.firstIndex(of: "/").map { String(address[..<$0]) } }),
+                if let address = params["terminal"] as? String, core.failingGets.contains(address) {
+                    errorKind = "unavailable"
+                    result = nil
+                } else if let machine = (params["terminal"] as? String).flatMap({ address in address.firstIndex(of: "/").map { String(address[..<$0]) } }),
                    core.unreachableMachines.contains(machine) {
                     errorKind = "unavailable"
                     result = nil
@@ -394,7 +419,8 @@ final class FakeCoreServer: CoreTransport, @unchecked Sendable {
             case "terminal.run":
                 // A terminal `on` a machine has that machine's address, `machine/tN`.
                 let machine = params["on"] as? String
-                let terminal = CoreTerminal(address: (machine.map { "\($0)/" } ?? "") + "t\(core.terminals.count + 1)", argv: ["/bin/zsh"],
+                let number = core.keepsFinished ? core.takeTerminalID() : core.terminals.count + 1
+                let terminal = CoreTerminal(address: (machine.map { "\($0)/" } ?? "") + "t\(number)", argv: ["/bin/zsh"],
                                             cwd: params["cwd"] as? String ?? "/",
                                             labels: params["labels"] as? [String: String] ?? [:])
                 core.terminals.append(terminal)
@@ -410,8 +436,30 @@ final class FakeCoreServer: CoreTransport, @unchecked Sendable {
                           "stderr": Data(answered.stderr.utf8).base64EncodedString(), "truncated": false, "timed_out": false, "ms": 1]
             case "terminal.kill":
                 if let index = core.terminals.firstIndex(where: { $0.address == params["terminal"] as? String }) {
-                    core.terminals.remove(at: index)
-                    result = ["address": params["terminal"] ?? ""]
+                    // As herdr-core does, the answer is the terminal's own record, labels included.
+                    let record = try core.raw(core.terminals[index])
+                    if core.keepsFinished {
+                        let old = core.terminals[index]
+                        core.terminals[index] = CoreTerminal(address: old.address, argv: old.argv, cols: old.cols, rows: old.rows,
+                                                             cwd: old.cwd, labels: old.labels, name: old.name, state: "finished",
+                                                             status: nil, title: old.title, turn: old.turn)
+                    } else {
+                        core.terminals.remove(at: index)
+                    }
+                    result = core.killAnswersWithoutTheRecord ? ["address": params["terminal"] ?? ""] : record.merging(["address": params["terminal"] ?? ""]) { $1 }
+                } else {
+                    errorKind = "not_found"
+                    result = nil
+                }
+            case "terminal.rm":
+                if let index = core.terminals.firstIndex(where: { $0.address == params["terminal"] as? String }) {
+                    if core.terminals[index].state == "live" {
+                        errorKind = "live"
+                        result = nil
+                    } else {
+                        core.terminals.remove(at: index)
+                        result = ["removed": params["terminal"] ?? ""]
+                    }
                 } else {
                     errorKind = "not_found"
                     result = nil

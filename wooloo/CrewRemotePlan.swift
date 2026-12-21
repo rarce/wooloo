@@ -21,12 +21,20 @@ enum CrewRemotePlan {
         var accepted: [CrewHostsConsent.Accepted]
         /// The machines whose terminals of this crew could not be read: their roles are left as they are.
         var unreachable: Set<String>
+        /// The terminals the hub's core listed (all of them: the crew's, those of its roles on a machine, and the ones on a machine the
+        /// hosts file no longer names), read as `CrewPlanTerminal.read` reads them.
+        var terminals: [CrewPlanTerminal]
+        /// What the hub's core says of each hub address a remote role's terminal claims (`CrewRemoteHub.Status`).
+        var hubStatuses: [String: CrewRemoteHub.Status]
 
-        init(hosts: CrewHosts, facts: Facts, accepted: [CrewHostsConsent.Accepted] = [], unreachable: Set<String> = []) {
+        init(hosts: CrewHosts, facts: Facts, accepted: [CrewHostsConsent.Accepted] = [], unreachable: Set<String> = [],
+             terminals: [CrewPlanTerminal] = [], hubStatuses: [String: CrewRemoteHub.Status] = [:]) {
             self.hosts = hosts
             self.facts = facts
             self.accepted = accepted
             self.unreachable = unreachable
+            self.terminals = terminals
+            self.hubStatuses = hubStatuses
         }
     }
 

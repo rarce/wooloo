@@ -52,6 +52,14 @@ struct CrewReply: Decodable, Sendable {
     var consentsFingerprint: String?
     /// What the editor can change beyond names and prompts (native inspections and saves only).
     var editable: Editable?
+    /// Machines the hosts file no longer names that can still reach the hub, and the fingerprint a Revoke presents once the person
+    /// confirmed what it does (native plans only; nil when there are none).
+    var revoke: Revoke?
+
+    struct Revoke: Decodable, Equatable, Sendable {
+        let machines: [String]
+        let fingerprint: String
+    }
 
     /// Why wooloo can't edit this crew, from the manifest: Codex roles, or memory that is not JSON.
     /// Nil for a crew it can edit.

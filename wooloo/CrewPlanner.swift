@@ -186,8 +186,36 @@ enum CrewPlanner {
         var create: [String] = []
         var resumed: [String: String] = [:]
         let remote = e.remote.flatMap { $0.hosts.isEmpty ? nil : $0 }
-        var deferred: [(role: CrewManifest.Role, recorded: String?)] = []
+        var deferred: [(role: CrewManifest.Role, recorded: String?, replacing: CrewRemoteHub.Replacement?)] = []
+        var replacing: [String: CrewRemoteHub.Replacement] = [:]
+        // A crew whose hosts file names no machine any more can still have machines that reach its hub: only that is read of it then.
+        let known = e.remote
+        let crew = known == nil ? "" : crewID(root: manifest.root)
+        let hubRole = known.flatMap { remoteHubRole(manifest, $0) }
+        let hubIdentity = known.flatMap { chosenHub(crew: crew, hubRole: hubRole, in: $0) }
+        // Two live terminals that are the hub cannot be told apart as the one a role calls back: the roles on machines are left as they are.
+        let severalHubs = known.map { liveHubs(in: $0.terminals, crew: crew, hubRole: hubRole).map(\.address) } ?? []
+        let ambiguous = severalHubs.count > 1 ? "more than one terminal is the hub (\(severalHubs.joined(separator: ", "))); its role is left as it is" : nil
+        if let ambiguous { plan.steps.append(.warn("roles on machines: " + ambiguous)) }
         for role in manifest.roles {
+            // A role on a machine whose own hub is gone is replaced, and one whose hub cannot be told is left alone, before anything
+            // else is read of it: only what is known makes a drop (`CrewRemoteHub.judge`).
+            if let ambiguous, let remote, remote.hosts.machine(of: role.name) != nil {
+                plan.verdicts.append((role.name, .leaveAlone(ambiguous)))
+                continue
+            }
+            if let remote, let standing = remoteStanding(role, crew: crew, chosen: hubIdentity, in: remote) {
+                switch standing {
+                case .current: break
+                case .leaveAlone(let why):
+                    plan.verdicts.append((role.name, .leaveAlone(why)))
+                    plan.steps.append(.warn("\(role.name): \(why)"))
+                    continue
+                case .replace(let replacement):
+                    deferred.append((role, replacement.session, replacement))
+                    continue
+                }
+            }
             if let agent = state.agents.first(where: { $0.name.map { same($0, role.name) } ?? false }) {
                 plan.verdicts.append((role.name, .occupied(describe(agent))))
                 warnAgentMismatch(&plan.steps, role: role, agent: agent)
@@ -217,7 +245,7 @@ enum CrewPlanner {
             // A role that runs on a machine is decided once the hub is, below: it needs the hub's terminal to call back.
             if remote?.hosts.machine(of: role.name) != nil {
                 let recorded = e.recorded[role.name].flatMap { e.resume && !e.startsFresh(role.name) && $0.kind == role.kind ? $0.session : nil }
-                deferred.append((role, recorded))
+                deferred.append((role, recorded, nil))
                 continue
             }
             // A crew whose tabs are gone resumes each role's recorded conversation in a new tab.
@@ -232,9 +260,16 @@ enum CrewPlanner {
         }
 
         if let remote {
-            planRemote(manifest, deferred, remote, state: state, create: &create, resumed: &resumed, into: &plan)
+            planRemote(manifest, deferred, remote, state: state, create: &create, resumed: &resumed, replacing: &replacing, into: &plan)
         }
-        for name in create { tabSteps(manifest, e, &plan.steps, name) }
+        // A machine that is no longer named and can still reach the hub is said once, and Revoke is what ends it.
+        if let known {
+            plan.strays = CrewRemoteHub.strays(in: known.terminals, crew: crew, declared: Set(known.hosts.machines.keys), hub: hubIdentity)
+            for machine in plan.strays {
+                plan.steps.append(.warn("\(machine) can still reach \(hubRole ?? "the hub") until its terminal is replaced; Revoke ends it"))
+            }
+        }
+        for name in create { tabSteps(manifest, e, &plan.steps, name, replacing: replacing[name]) }
         for name in create {
             let pane = CrewPlanPane.ofTab(name)
             if let session = resumed[name] {
@@ -456,10 +491,12 @@ enum CrewPlanner {
         join(manifest.root, "\(promptsDirectory)/\(name).txt")
     }
 
-    private static func tabSteps(_ manifest: CrewManifest, _ e: Environment, _ steps: inout [CrewPlanStep], _ name: String) {
+    private static func tabSteps(_ manifest: CrewManifest, _ e: Environment, _ steps: inout [CrewPlanStep], _ name: String,
+                                 replacing: CrewRemoteHub.Replacement? = nil) {
         guard let role = manifest.sessionRole(name) else { return }
         if let machine = e.remote?.hosts.machine(of: name), let placement = e.remote?.hosts.placement(on: machine) {
             // Never a worktree: the plan refuses one on a machine (`CrewRemotePlan`).
+            if let replacing { steps.append(.dropRemoteTab(replacing)) }
             steps.append(.createRemoteTab(machine: machine, workspace: e.place, label: name, cwd: placement.root))
             return
         }
@@ -574,9 +611,14 @@ enum CrewPlanner {
         var claude: CrewClaudeSummary?
         /// What the person must accept before a role runs on a machine (`CrewHostsConsent`); empty when nothing does.
         var consents: [CrewHostsConsent.Request] = []
-        /// What the reply names as steps: the worktrees to create.
+        /// What the reply names as steps: the worktrees to create, and the remote terminals to end and make again.
         var steps: [String] {
-            plan.steps.compactMap { if case .createWorktree = $0 { $0.text } else { nil } }
+            plan.steps.compactMap {
+                switch $0 {
+                case .createWorktree, .dropRemoteTab: $0.text
+                default: nil
+                }
+            }
         }
         var actions: [(role: String, action: String)] { plan.verdicts.map { ($0.role, $0.verdict.action) } }
 

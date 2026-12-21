@@ -10,22 +10,25 @@ extension CrewPlanner {
     /// consent a start needs is the plan's too: it is part of the token, so the plan the person read is the one that starts.
     ///
     /// A role whose terminal exists is not here: the loop that calls this found it running or stopped, as for any role.
-    static func planRemote(_ manifest: CrewManifest, _ deferred: [(role: CrewManifest.Role, recorded: String?)],
+    static func planRemote(_ manifest: CrewManifest,
+                           _ deferred: [(role: CrewManifest.Role, recorded: String?, replacing: CrewRemoteHub.Replacement?)],
                            _ remote: CrewRemotePlan.Input, state: CrewPlanState, create: inout [String],
-                           resumed: inout [String: String], into plan: inout CrewPlan) {
+                           resumed: inout [String: String], replacing: inout [String: CrewRemoteHub.Replacement],
+                           into plan: inout CrewPlan) {
         let roles = manifest.roles.map { CrewRemotePlan.Role(name: $0.name, worktree: $0.worktree) }
         let hub = CrewRemotePlan.hubRole(hosts: remote.hosts, writer: manifest.board.writer, roles: roles)
         var facts = remote.facts
         facts.hub = hubState(hub, in: plan)
         let found = CrewRemotePlan.verdicts(hosts: remote.hosts, writer: manifest.board.writer, roles: roles, facts: facts)
 
-        for (role, recorded) in deferred {
+        for (role, recorded, replaced) in deferred {
             guard let verdict = found.first(where: { $0.role == role.name }), verdict.ready else {
                 let sentences = CrewRemotePlan.warnings(found.filter { $0.role == role.name })
                 plan.verdicts.append((role.name, .leaveAlone(sentences.first ?? "it cannot start on its machine")))
                 for sentence in sentences { plan.steps.append(.warn(sentence)) }
                 continue
             }
+            if let replaced { replacing[role.name] = replaced }
             if let recorded {
                 plan.verdicts.append((role.name, .resume(recorded)))
                 resumed[role.name] = recorded
@@ -60,6 +63,46 @@ extension CrewPlanner {
         plan.verdicts = plan.verdicts.enumerated().sorted {
             (order[$0.element.role] ?? .max, $0.offset) < (order[$1.element.role] ?? .max, $1.offset)
         }.map(\.element)
+    }
+
+    /// The role that is the crew's hub, from the hosts file's `hub` or else the board writer or the first local role.
+    static func remoteHubRole(_ manifest: CrewManifest, _ remote: CrewRemotePlan.Input) -> String? {
+        CrewRemotePlan.hubRole(hosts: remote.hosts, writer: manifest.board.writer,
+                               roles: manifest.roles.map { CrewRemotePlan.Role(name: $0.name, worktree: $0.worktree) })
+    }
+
+    /// The crew's live terminals on this core that are its hub: those of the hub's role, and any that carries the mark (it granted access).
+    static func liveHubs(in terminals: [CrewPlanTerminal], crew: String, hubRole: String?) -> [CrewPlanTerminal] {
+        terminals.filter { terminal in
+            terminal.state == "live" && !terminal.address.contains("/") && Self.crew(of: terminal).map { CrewBoardText.same($0, crew) } == true
+                && (terminal.labels["crew.tab"] == hubRole && hubRole != nil || terminal.labels[CrewRemoteHub.markLabel] != nil)
+        }
+    }
+
+    /// The hub's live terminal on this core, as an identity: its address and the nonce it was made with. Nil when there is none or when
+    /// there are several (`liveHubs`): then none is chosen.
+    static func chosenHub(crew: String, hubRole: String?, in remote: CrewRemotePlan.Input) -> CrewRemoteHub.Identity? {
+        let hubs = liveHubs(in: remote.terminals, crew: crew, hubRole: hubRole)
+        guard hubs.count == 1, let hub = hubs.first else { return nil }
+        return CrewRemoteHub.Identity(address: hub.address, core: hub.labels["crew.core"])
+    }
+
+    /// What `CrewRemoteHub.judge` makes of the role's terminal on its machine, nil when the role has none there (a role that is not
+    /// on a machine, or has no live terminal yet).
+    static func remoteStanding(_ role: CrewManifest.Role, crew: String, chosen: CrewRemoteHub.Identity?,
+                               in remote: CrewRemotePlan.Input) -> CrewRemoteHub.Standing? {
+        guard let machine = remote.hosts.machine(of: role.name), let placement = remote.hosts.placement(on: machine),
+              let terminal = remote.terminals.first(where: {
+                  $0.state == "live" && Self.machine(of: $0.address) == machine && $0.labels["crew.tab"] == role.name
+                      && Self.crew(of: $0).map { CrewBoardText.same($0, crew) } == true
+              }) else { return nil }
+        let claimed = CrewRemoteHub.claimed(by: terminal.labels)
+        let resolved = remote.facts.probes[machine].flatMap { probed -> String? in
+            if case .answered(let probe) = probed { return probe.physicalRoot } else { return nil }
+        }
+        return CrewRemoteHub.judge(role: role.name, machine: machine, terminal: terminal,
+                                   status: claimed.flatMap { remote.hubStatuses[$0.address] }, chosen: chosen,
+                                   root: placement.root, resolvedRoot: resolved)
     }
 
     /// Whether the hub's terminal is there for a remote role to call back, from what the plan decided for the hub's role.
