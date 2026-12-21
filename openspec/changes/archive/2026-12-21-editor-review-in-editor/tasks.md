@@ -93,5 +93,5 @@
   the ring's position next to git's bar and a note mark; VoiceOver reading a ring; a peek opened without focus (`takesFocus` false), where ⌃⌘⌫ reverts the change under the caret, which may not be the one in the peek: check that this reads correctly; re-recorded editor-* and main-window-editor snapshots: the rings at x 10–16 next to git's bar, and the disabled items dimmed but readable): the ⌥⌘V walk across a worktree, a send from the popover into a live agent,
   a ring after a rewrite while looking at another tab, ⌥⌘P and ⌃⌘⌫ clash-free in a terminal Space, hover and cursor
   on every bar control.
-- [ ] 8.3 **Last commit:** archive this change (`openspec/changes/archive/<date>-editor-review-in-editor`) and fold
+- [x] 8.3 **Last commit:** archive this change (`openspec/changes/archive/<date>-editor-review-in-editor`) and fold
   its deltas into `openspec/specs`.
