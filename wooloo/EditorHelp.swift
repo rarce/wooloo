@@ -22,7 +22,7 @@ enum EditorHelp {
 
     /// The Help menu's item, the palette's, and the tooltips that point to it.
     static let title = "Editor and Review Help"
-    /// The last line of the tooltips of the notices and the viewed item.
+    /// The last line of the viewed item's tooltip (the strips above the text have a Help button).
     static let pointer = "Help › \(title) explains this."
 
     enum Topic: String, CaseIterable, Identifiable, Sendable {

@@ -150,7 +150,7 @@ The editor's status bar SHALL fill a button or menu with a rounded, low-contrast
 - **THEN** items give way in the same order as before and none grows because of the fill.
 
 ### Requirement: The app explains changes on disk, Keep Mine, viewed marks and their keys
-Wooloo SHALL offer, in its Help menu and the command palette, "Editor and Review Help", which opens a sheet in the window with the topics *Changed on disk*, *Keep Mine*, *Viewed marks* and *Keys*, each a few sentences in the words the app uses. The keys it tells SHALL come from the commands' own shortcuts (`EditorCommand.shortcut`, `ReviewCommand.shortcut`) and never be written in the text, and it SHALL tell at least ⌥⌘V, ⌃⌘↓/↑, ⌥⌘P, ⌃⌘⌫ and ⌥⌘N. The banner of a file that changed on disk under unsaved edits SHALL have an icon-only Help button (tooltip "Editor and Review Help", accessibility label "Help") on the message's own line and not among its actions, which opens the sheet at *Keep Mine*, and the sheet SHALL close with a Done button and Esc, and the status bar's "Changed on disk" notice, its "will overwrite the disk version" message and the viewed item SHALL name the Help item in their tooltips.
+Wooloo SHALL offer, in its Help menu and the command palette, "Editor and Review Help", which opens a sheet in the window with the topics *Changed on disk*, *Keep Mine*, *Viewed marks* and *Keys*, each a few sentences in the words the app uses. The keys it tells SHALL come from the commands' own shortcuts (`EditorCommand.shortcut`, `ReviewCommand.shortcut`) and never be written in the text, and it SHALL tell at least ⌥⌘V, ⌃⌘↓/↑, ⌥⌘P, ⌃⌘⌫ and ⌥⌘N. The banner of a file that changed on disk under unsaved edits SHALL have an icon-only Help button (tooltip "Editor and Review Help", accessibility label "Help") on the message's own line and not among its actions, which opens the sheet at *Keep Mine*, and the sheet SHALL close with a Done button and Esc, and the strips above the text that say a file changed on disk and that saving will overwrite the disk version (#479) SHALL each have the same icon-only Help button, which opens the sheet at *Changed on disk* and at *Keep Mine*, while the viewed item SHALL name the Help item in its tooltip.
 #### Scenario: From the Help menu
 - **WHEN** the person chooses Help › Editor and Review Help
 - **THEN** a sheet opens with the four topics, which they can read with the keyboard and close with Esc.
@@ -174,7 +174,7 @@ Wooloo SHALL offer, in its Help menu and the command palette, "Editor and Review
 - **THEN** the help shows the new key, and a test fails if the text holds a key of its own or a token that names no command.
 #### Scenario: Not at a narrow width
 - **WHEN** the status bar is narrow
-- **THEN** it has no new control: the notice and the messages only carry a tooltip that names the Help item.
+- **THEN** it has no new control: only the viewed item carries a tooltip that names the Help item, since the notices are strips with a Help button of their own.
 #### Scenario: One name for each button
 - **WHEN** the banner, the status items and the help text name "View Changes", "Keep Mine", "Discard Mine and Reload", "Compare" or "Mark Viewed"
 - **THEN** all take it from `EditorHelp.Names`, so a rename changes both sides.
