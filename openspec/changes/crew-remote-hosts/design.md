@@ -71,8 +71,8 @@ confirmation are phase 5; 2b gives them the API, dark like 2a).
    successfully from the hub's core (a failed or partial read is "not known", never "stale"); the role's record was read (an `unread` one is
    left alone); its `crew.hub` label is present (missing or empty is "left alone: its hub is not known", never stale); and its hub, compared as in 1,
    is finished or absent, or another live terminal is the chosen hub (the hosts file's `hub` changed), or the plan is a Revoke. A role that is
-   `working` or has a draft in its input is **left alone with a reason** (#504's rules, `CrewRestart`), also in a Revoke: Revoke refuses before it
-   touches anything and names that role (wait, or stop it). The replacement is `dropRemoteTab` (`terminal.kill` if live, `terminal.rm` of the
+   `working` or has a draft in its input is **left alone with a reason** (#504's rules, `CrewRestart`; "left alone: working; Bring Up replaces it when
+   idle"), also in a Revoke, where it stays on the dead hub and a later Bring Up replaces it (R6). The replacement is `dropRemoteTab` (`terminal.kill` if live, `terminal.rm` of the
    record, on the machine, through the route), then the steps a new remote role gets, **with `--resume`**. The step is in the plan's text (so in its
    token and in Revoke's fingerprint): `replace <role> on <machine> (<address>): its hub <old> is gone; resume <conversation>`. Before the drop (R4):
    (a) the conversation is its `crew.session` label, read **before** the drop and required to be a UUID (`CrewPlanSessions.validSession`), else
@@ -87,19 +87,24 @@ confirmation are phase 5; 2b gives them the API, dark like 2a).
    (decision 4) or, without a mark (2a's), that is a record of the hub's role (`crew.tab` equal to the hub role) — an earlier lead, a replaced hub, one closed while a
    machine was offline — each `terminal.rm`'d. Then plan and start as `start` does: the lead is created in a new tab and resumed from its
    recorded conversation, and decision 2 replaces every remote role, so a machine still declared gets a new grant and a removed one none.
-   *Before anything is touched* it needs the hub terminal, the consents of every declared machine already accepted (else it refuses), no role to
-   replace that is working or has a draft, and the person's confirmation: `confirmed` equal to the fingerprint of what will happen — the hub and
-   the records to remove, the roles to replace with their machines and **the conversation ids that will be resumed (the lead's and each role's)**,
-   and the strays. Nothing in the UI yet. A failure after the hub is gone is reported as it is and Bring Up finishes the job (decision 2 only
+   *Before anything is touched* it needs the hub terminal, the consents of every declared machine already accepted, and the person's confirmation:
+   `confirmed` equal to the fingerprint of what will happen — the hub and the records to remove, the roles to replace with their machines and
+   **the conversation ids that will be resumed (the lead's and each role's)**, the roles that are left alone and why, and the strays; without any of
+   them it refuses and nothing was touched. **Once confirmed, Revoke always kills and sweeps (R6): a role that is working or has a draft never blocks it,
+   it stays on the dead hub with its reason, which the fingerprint includes.** A Bring Up that creates a new hub because the old one ended without a
+   close sweeps the old marked records the same way (S4). Nothing in the UI yet. A failure after the hub is gone is reported as it is and Bring Up finishes the job (decision 2 only
    reads labels, so it is idempotent). What remains true and the consent text says: core deletes finished records a day after they ended (or
    past 500), so a record wooloo does not know of cannot be excluded before then.
 4. **The hub is marked, and the mark is the truth wooloo has (R2).** Because `afar` is not visible, wooloo labels the hub's own terminal on its
    own core, `crew.remote = 1`, **before** the first `terminal.run on:<machine>` that names it as caller (a launch that fails half way still
-   marked it). A machine cannot label a terminal of the hub's core (`denied: hub only takes send, read, get and wait`), so the mark cannot be forged.
+   marked it); **writing the mark is a precondition (S3): if it cannot be written, the `run on:<machine>` is not sent.** `terminal.label` **merges** its
+   keys and only an empty value deletes one (`Registry::label`, `terminals.rs:381`; `terminal_label`, `api.rs:420`), and wooloo's own relabels after a
+   Space move or a pin (`CoreSessionBackend` `labelMoved`/`clearPlaces`) send only the place keys, so the mark survives them (a test moves the hub's Space and
+   checks it). A machine cannot label a terminal of the hub's core (`denied: hub only takes send, read, get and wait`), so the mark cannot be forged.
    Closing the tab (5.6): after the `terminal.kill` of a user close (tab, pane or Space) answers, wooloo looks at the **closed terminal's own
    labels**, with no list and no machine: `crew.remote` present means a grant may exist, whether the machine is connected or not (R2 b), and the
    record is `terminal.rm`'d (a `not_found` is fine) together with the same sweep as Revoke's (R5). A hub from 2a with no mark is still found by its
-   visible children: a terminal at an address with a `/` whose `crew.project` equals the closed terminal's **and** whose `crew.hub` equals its address
+   visible children (S5: a dev-only fallback, since 2a did not ship visible; it misses earlier hubs of another role): a terminal at an address with a `/` whose `crew.project` equals the closed terminal's **and** whose `crew.hub` equals its address
    (a crafted label on a machine's terminal cannot name another crew's or an unrelated terminal; R2 a). Any other tab, and a crew with no remote
    role, cost nothing and send nothing new. An `rm` that fails is reported after the close ("the tab was closed, but <machine> may still read it until
    its record is removed") and does not undo it. A stopped hub is resumed by Bring Up from the recorded conversation and a new terminal (the id
@@ -116,7 +121,9 @@ confirmation are phase 5; 2b gives them the API, dark like 2a).
    address in it is the name the machine's core uses for the hub, which is not the hub's self-name** (`server.status`'s `core.name`; a machine
    found on the network can call it `<name>~<4 hex>`): after the role's terminal is created and before its prompt is written, wooloo reads on the
    machine, with `machine.exec` `hc get <tN>` for that terminal, its **`parent` as the machine's core reports it** (`<hub as M calls it>/<t>`;
-   check 1 saw `hub/t1`). If it cannot be read the role is not started and the terminal is left as a shell with the reason. The block also
+   check 1 saw `hub/t1`). **The `parent` read is validated before it goes into the prompt (R7): a machine name with the hosts charset
+   (`CrewHosts.validMachine`), then `/t` and digits, nothing else; one that does not match, like one that cannot be read, means the role is not started, with the
+   reason, and the terminal is left as a shell.** The block also
    says that the shared board stays on the hub's Mac and what the role learns goes in its messages to the hub, the **send recipe** (`hc get <hub>`;
    only if `status.app` is `claude-code`: `hc send <hub> -- "<text>"`; else say it in its own terminal and wait), what to do when a send fails
    (say it in the terminal and wait; the lead will relaunch it), and that a message from the lead arrives with the usual frame, is a request from an
@@ -133,7 +140,8 @@ confirmation are phase 5; 2b gives them the API, dark like 2a).
 Tests (pure on Linux where the code is pure, the rest on the fake core in CI): the FakeCore's counter after `rm` and a restart; a stale role is
 replaced with the label's conversation and a current one is not; **a transient read of the hub's terminals (nothing replaced), a role with no
 `crew.hub` label (left alone with the reason), a `working` role and one with a draft (left alone), a conversation label that is not a UUID, a root that
-changed, a Codex label, a label that changes between the plan and the drop**; the same address with another nonce is stale; strays warn once and offer
+changed, a Codex label, a malformed `parent` (a role that is not started), Revoke that goes on with a working role that stays on the dead hub, the mark kept
+after a move of the hub's Space, a label that changes between the plan and the drop**; the same address with another nonce is stale; strays warn once and offer
 Revoke with a fingerprint that covers the dropped terminals and the conversation ids, and are never killed; Revoke refuses without the fingerprint, an
 accepted consent, a hub or with a working role, and with them issues the sweep (kill, `rm` of every marked or hub-kind finished record), a new
 lead, and the replacement of each remote role, in that order, with the same conversation ids; closing a marked hub is kill then `rm` **with the machine

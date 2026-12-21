@@ -118,7 +118,7 @@ that access.
 
 #### Scenario: Revoke replaces the hub and relaunches the remote roles
 - **WHEN** the user confirms Revoke (the confirmation carries what the plan showed: the records to remove, the roles to replace and the conversations to resume)
-- **THEN** wooloo kills the hub's terminal, removes its record and every other record that may have granted a machine access (an earlier lead, a replaced hub), starts a new lead terminal with its conversation resumed, and replaces each declared remote role with a new terminal that resumes its conversation and names the new hub as caller, so a machine that was removed has no grant left; nothing is touched if the hub's terminal is missing, a declared machine's consent was not accepted, a role to replace is working or has a draft, or the confirmation is not the one shown.
+- **THEN** wooloo kills the hub's terminal, removes its record and every other record that may have granted a machine access (an earlier lead, a replaced hub), starts a new lead terminal with its conversation resumed, and replaces each idle declared remote role with a new terminal that resumes its conversation and names the new hub as caller, so a machine that was removed has no grant left; a role that is working or has a draft never blocks it and stays on the dead hub with its reason, which the confirmation shows; nothing is touched if the hub's terminal is missing, a declared machine's consent was not accepted, or the confirmation is not the one shown.
 
 #### Scenario: A removed machine is named
 - **WHEN** a terminal of the crew runs on a machine that is not in the local state, was launched by the hub and can be seen
@@ -134,7 +134,7 @@ that access.
 
 #### Scenario: A hub that has granted access is marked
 - **WHEN** a remote role is about to be launched on a machine with the hub as caller
-- **THEN** the hub's own terminal is labelled before the run, so that closing its tab removes its record even if the machine is offline, and a label on a machine's terminal cannot make wooloo remove anything else.
+- **THEN** the hub's own terminal is labelled before the run (and the run is not sent if the label cannot be written), so that closing its tab removes its record even if the machine is offline, the label survives a move of the hub's Space, and a label on a machine's terminal cannot make wooloo remove anything else.
 
 #### Scenario: A restart is not a revocation
 - **WHEN** the core is restarted, or Bring Up resumes the lead in the same pane
@@ -152,6 +152,10 @@ the machine is and is not, without changing the prompt of any crew that has no r
 #### Scenario: Remote role
 - **WHEN** a role starts on a machine
 - **THEN** its prompt, written on the machine, names the hub's address as the machine's own core calls it (read from the role's `parent` on the machine, not the hub's name for itself), tells it to read the hub's record and send only if `status.app` is `claude-code`, says what to do when a send fails, and holds no path of the lead's Mac.
+
+#### Scenario: A parent that is not a machine's name and a terminal
+- **WHEN** the `parent` read on the machine is not a machine name followed by `/t` and digits
+- **THEN** the role is not started, with the reason, and nothing from it reaches the prompt.
 
 #### Scenario: Hub
 - **WHEN** the hub's prompt is written in a crew with a remote role
