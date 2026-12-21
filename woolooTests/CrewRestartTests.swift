@@ -205,6 +205,19 @@ final class CrewRestartTests: XCTestCase {
         return (above + [rule] + box + [rule] + footer).joined(separator: "\n")
     }
 
+    /// Real screens of Claude Code 2.1.353 read with `terminal.read {lines: 0}` (Fixtures/PromptDraft/README.md): the ones
+    /// above are written by hand, these are what the parser meets.
+    func testPromptDraftReadsRealScreens() throws {
+        let dir = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("Fixtures/PromptDraft")
+        func read(_ name: String) throws -> PromptDraft.Reading {
+            PromptDraft.read(try String(contentsOf: dir.appendingPathComponent("\(name).txt"), encoding: .utf8))
+        }
+        XCTAssertEqual(try read("prompt-empty-fresh"), .empty)
+        XCTAssertEqual(try read("prompt-empty-after-turn"), .empty)
+        XCTAssertEqual(try read("prompt-draft"), .text)
+        XCTAssertEqual(try read("prompt-slash-menu"), .text)
+    }
+
     func testAnEmptyPromptIsEmpty() {
         XCTAssertEqual(PromptDraft.read(screen(["> "])), .empty)
         XCTAssertEqual(PromptDraft.read(screen([">"])), .empty)
