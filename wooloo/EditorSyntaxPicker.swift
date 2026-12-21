@@ -53,7 +53,7 @@ struct EditorSyntaxPicker: View {
         .accessibilityIdentifier("editor-syntax-picker")
         .popover(isPresented: $isPresented) {
             VStack(alignment: .leading, spacing: 10) {
-                Text("Syntax").font(.headline)
+                Text("Syntax").font(.system(size: typography.emphasis, weight: .semibold))
                 if !highlights {
                     Text(Self.longLineNote)
                         .font(.system(size: typography.caption))
@@ -105,7 +105,7 @@ struct EditorSyntaxPicker: View {
         }
         .sheet(isPresented: $editsAssociations) {
             VStack(alignment: .leading, spacing: 14) {
-                Text("File Associations").font(.headline)
+                Text("File Associations").font(.system(size: typography.emphasis, weight: .semibold))
                 Text(verbatim: "Apply syntax automatically across Spaces. Use a filename or pattern: *.conf, nginx.conf, or config/**/*.conf.")
                     .foregroundStyle(.secondary)
                 TextField("Filename or pattern", text: $pattern)
@@ -145,7 +145,7 @@ struct EditorSyntaxPicker: View {
                 .frame(height: 150)
                 HStack {
                     Text("Specific patterns take priority. Manual syntax choices override associations.")
-                        .font(.caption).foregroundStyle(.secondary)
+                        .font(.system(size: typography.caption)).foregroundStyle(.secondary)
                     Spacer()
                     Button("Done") { editsAssociations = false }.keyboardShortcut(.defaultAction)
                 }

@@ -57,17 +57,6 @@ enum EditorDiskChangeNotice {
         isChanging(changedAt: changedAt, now: now) ? "Changing…" : "\(EditorHelp.Names.changedOnDisk) · \(time(changedAt))"
     }
 
-    /// The short form for a narrow bar: "Changed · 12:03", or "Changing…".
-    static func shortText(changedAt: Date, now: Date, time: (Date) -> String) -> String {
-        isChanging(changedAt: changedAt, now: now) ? "Changing…" : "Changed · \(time(changedAt))"
-    }
-
-    /// What VoiceOver reads for the item: the time and how many changes, not the 5 s state.
-    static func accessibilityLabel(changedAt: Date, changes: Int, time: (Date) -> String) -> String {
-        changes > 0 ? "\(EditorHelp.Names.changedOnDisk) at \(time(changedAt)), \(changes) \(changes == 1 ? "change" : "changes")"
-            : "\(EditorHelp.Names.changedOnDisk) at \(time(changedAt))"
-    }
-
     /// What VoiceOver is told when the focused tab's file changed.
     static func announcement(changes: Int) -> String {
         "\(EditorHelp.Names.changedOnDisk), \(changes) \(changes == 1 ? "change" : "changes")"

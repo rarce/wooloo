@@ -30,6 +30,10 @@ final class EditorHunkPeekCoordinator: NSObject, @preconcurrency TextViewCoordin
     var onClick: ((GutterView.LineChange) -> Void)?
     /// The peek closed: give the keyboard back to the editor when it had taken it.
     var onClose: (() -> Void)?
+    /// The theme and type scale the popover draws with: a popover's content is its own window and does not inherit the
+    /// editor's environment, so the editor tells it (#480 N9).
+    var theme: WoolooTheme?
+    var typography = WoolooTypography()
 
     var isShown: Bool { popover?.isShown == true }
 
@@ -100,7 +104,7 @@ final class EditorHunkPeekCoordinator: NSObject, @preconcurrency TextViewCoordin
         popover.delegate = self
         var content = content
         content.close = { [weak self] in self?.close(restoringFocus: true) }
-        let host = NSHostingController(rootView: EditorHunkPeekView(content: content))
+        let host = NSHostingController(rootView: EditorHunkPeekHost(content: content, theme: theme, typography: typography))
         popover.contentViewController = host
         let anchor = CGRect(x: 0, y: rect.minY, width: EditorGutterHit.stripWidth, height: max(rect.height, 12))
         popover.show(relativeTo: anchor, of: textView, preferredEdge: .maxX)
@@ -124,5 +128,20 @@ final class EditorHunkPeekCoordinator: NSObject, @preconcurrency TextViewCoordin
         popover = nil
         restoresFocus = false
         if restores { onClose?() }
+    }
+}
+
+/// The peek with the editor's theme and type scale, which a popover's own window does not inherit (#480 N9).
+struct EditorHunkPeekHost: View {
+    let content: EditorHunkPeekContent
+    let theme: WoolooTheme?
+    let typography: WoolooTypography
+
+    var body: some View {
+        if let theme {
+            EditorHunkPeekView(content: content).environment(\.woolooTypography, typography).environment(\.woolooTheme, theme)
+        } else {
+            EditorHunkPeekView(content: content).environment(\.woolooTypography, typography)
+        }
     }
 }

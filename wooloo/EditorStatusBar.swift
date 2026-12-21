@@ -2,13 +2,11 @@ import CodeEditSourceEditor
 import SwiftUI
 
 /// The layout priorities of the status bar's items, in one place so that their order can be tested: the document
-/// status has none (0) and truncates first, then the counts and the viewed item, the changed-on-disk notice, the
-/// Keep Mine message, and above all of them the compact trailing items, which are never cut.
+/// status has none (0) and truncates first, then the counts and the viewed item, and above them the compact trailing
+/// items, which are never cut. (The Keep Mine and changed-on-disk warnings are strips above the text, #479.)
 enum EditorStatusPriority {
     static let status: Double = 0
     static let counts: Double = 1
-    static let changedOnDisk: Double = 2
-    static let keptEdits: Double = 3
     static let trailing: Double = 10
 }
 
@@ -113,10 +111,7 @@ struct EditorStatusBar: View {
     private var leadingItems: some View {
         statusTextItem
         saveProgressItem
-        // A warning goes before the counts: it truncates, never hides. The one that says a save will overwrite
-        // someone's work comes first.
-        keptEditsItem
-        changedOnDiskItem
+        // The warnings (a save will overwrite a newer file; the file changed on disk) are strips above the text, not here.
         notesItem
         changesItem
         viewedItem

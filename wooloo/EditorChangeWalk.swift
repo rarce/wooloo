@@ -96,11 +96,11 @@ enum EditorChangeWalk {
         }
     }
 
-    /// The status item's short form, for a narrow bar: "2/5", "4 ±"; nil where there is no count to shorten.
+    /// The status item's short form, for a narrow bar: "2/5", "4 changes"; nil where there is no count to shorten.
     static func shortStatus(line: Int, stops: [EditorChangeStop], lineCount: Int, tracking: EditorGitTracking) -> String? {
         guard tracking == .tracked, !stops.isEmpty else { return status(line: line, stops: stops, lineCount: lineCount, tracking: tracking) }
         if let current = current(line: line, in: stops, lineCount: lineCount) { return "\(current + 1)/\(stops.count)" }
-        return "\(stops.count) ±"
+        return stops.count == 1 ? "1 change" : "\(stops.count) changes"
     }
 
     /// "Change 2 of 5, lines 12–18, modified": what a move or a ruler marker says.

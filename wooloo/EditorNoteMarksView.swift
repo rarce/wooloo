@@ -3,6 +3,27 @@ import CodeEditSourceEditor
 import CodeEditTextView
 import SwiftUI
 
+/// What a note mark is drawn with (#480 N8): the theme's accent and the type scale's sizes, never above semibold.
+struct EditorNoteMarkStyle: Equatable {
+    var accent: NSColor
+    /// The note glyph (`typography.caption`) and the digit of several notes (`typography.tiny`, the scale's size for
+    /// marks inside small shapes).
+    var symbolSize: CGFloat
+    var digitSize: CGFloat
+    static let digitWeight = NSFont.Weight.semibold
+
+    init(theme: WoolooTheme, typography: WoolooTypography) {
+        accent = NSColor(theme.accent)
+        symbolSize = typography.caption
+        digitSize = typography.tiny
+    }
+
+    /// Before the editor has told it a theme: the default theme and scale.
+    static var standard: EditorNoteMarkStyle {
+        EditorNoteMarkStyle(theme: WoolooTheme.named(WoolooTheme.fallbackID) ?? WoolooTheme.all[0], typography: WoolooTypography())
+    }
+}
+
 /// A note's mark in the editor's margin (#449): wooloo's own view, a subview of the gutter in the 20 pt it keeps to
 /// the left of the line numbers. The change bars use x 0–3 and the deletion wedge reaches 6, the numbers start at
 /// 20, so the mark is at 7 and ends at 19. It takes its own click, so the margin's other handling (the change
@@ -13,6 +34,9 @@ final class EditorNoteMarkView: NSView {
 
     private(set) var mark: EditorNoteMark
     var onPress: ((EditorNoteMarkView) -> Void)?
+    var style = EditorNoteMarkStyle.standard {
+        didSet { if style != oldValue { needsDisplay = true } }
+    }
 
     init(mark: EditorNoteMark) {
         self.mark = mark
@@ -41,8 +65,8 @@ final class EditorNoteMarkView: NSView {
 
     override func draw(_ dirtyRect: NSRect) {
         guard let symbol = NSImage(systemSymbolName: "note.text", accessibilityDescription: nil)?
-            .withSymbolConfiguration(.init(pointSize: 10, weight: .regular)) else { return }
-        let color = NSColor.controlAccentColor
+            .withSymbolConfiguration(.init(pointSize: style.symbolSize, weight: .regular)) else { return }
+        let color = style.accent
         let tinted = NSImage(size: symbol.size, flipped: false) { rect in
             symbol.draw(in: rect)
             color.set()
@@ -53,7 +77,7 @@ final class EditorNoteMarkView: NSView {
                                width: symbol.size.width, height: symbol.size.height))
         if mark.noteIDs.count > 1 {
             let text = NSAttributedString(string: "\(min(mark.noteIDs.count, 9))", attributes: [
-                .font: NSFont.systemFont(ofSize: 7, weight: .bold), .foregroundColor: color])
+                .font: NSFont.systemFont(ofSize: style.digitSize, weight: EditorNoteMarkStyle.digitWeight), .foregroundColor: color])
             text.draw(at: NSPoint(x: bounds.width - text.size().width, y: bounds.height - text.size().height))
         }
     }
@@ -87,6 +111,10 @@ final class EditorNoteMarksCoordinator: NSObject, TextViewCoordinator {
     }
     /// A mark was pressed, at the view to anchor what is shown to.
     var onPress: ((EditorNoteMark, NSView) -> Void)?
+    /// The theme and scale the marks are drawn with, told by the editor.
+    var style = EditorNoteMarkStyle.standard {
+        didSet { if style != oldValue { views.forEach { $0.style = style } } }
+    }
 
     private weak var controller: TextViewController?
     private var views: [EditorNoteMarkView] = []
@@ -138,6 +166,7 @@ final class EditorNoteMarksCoordinator: NSObject, TextViewCoordinator {
                 views[index].update(mark)
             } else {
                 let view = EditorNoteMarkView(mark: mark)
+                view.style = style
                 view.onPress = { [weak self] view in self?.onPress?(view.mark, view) }
                 gutter.addSubview(view)
                 views.append(view)

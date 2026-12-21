@@ -11,7 +11,7 @@ import AppKit
 extension TextViewController {
     // swiftlint:disable:next function_body_length
     override public func loadView() {
-        scrollView = NSScrollView()
+        scrollView = CornerlessScrollView()
         textView.postsFrameChangedNotifications = true
         textView.translatesAutoresizingMaskIntoConstraints = false
 
@@ -19,6 +19,10 @@ extension TextViewController {
         scrollView.contentView.postsFrameChangedNotifications = true
         scrollView.hasVerticalScroller = true
         scrollView.hasHorizontalScroller = !wrapLines
+        // wooloo patch (#480 N6): a scroller that has nothing to scroll hides, and with it the corner square that legacy
+        // scrollers draw where the two meet; when both show, `CornerlessScrollView` leaves the theme's background there.
+        // The scroller style, which is the person's choice, is not touched.
+        scrollView.autohidesScrollers = true
         scrollView.documentView = textView
         scrollView.contentView.postsBoundsChangedNotifications = true
 
@@ -159,5 +163,25 @@ extension TextViewController {
             handleIndent()
         }
         return nil
+    }
+}
+
+/// A scroll view that does not draw the gray square where a legacy horizontal and vertical scroller meet: the square is
+/// a private subview, hidden here by what it is (a square the width of a scroller at the lower right that is neither
+/// a scroller, the clip view nor a ruler), so the scroll view's own background, the theme's, shows through.
+public final class CornerlessScrollView: NSScrollView {
+    override public func tile() {
+        super.tile()
+        for subview in subviews where Self.isCorner(subview, in: self) { subview.isHidden = true }
+    }
+
+    /// A scroller-sized square at the lower right that is neither a scroller, the clip view nor a ruler. "Lower" follows
+    /// `isFlipped`: in a flipped scroll view (as the editor's is once hosted) the bottom edge is `maxY`.
+    public static func isCorner(_ subview: NSView, in scrollView: NSScrollView) -> Bool {
+        guard !(subview is NSScroller), !(subview is NSClipView), !(subview is NSRulerView) else { return false }
+        let frame = subview.frame, bounds = scrollView.bounds
+        let atBottom = scrollView.isFlipped ? abs(frame.maxY - bounds.maxY) < 0.5 : abs(frame.minY - bounds.minY) < 0.5
+        return abs(frame.width - frame.height) < 0.5 && (8...24).contains(frame.width)
+            && abs(frame.maxX - bounds.maxX) < 0.5 && atBottom
     }
 }

@@ -9,21 +9,12 @@ struct EditorKeptEdits: Equatable, Sendable {
     var changedAt: Date
 }
 
-/// What the status bar says while the next save will overwrite a newer version on disk.
+/// What the strip above the text says while the next save will overwrite a newer version on disk (#479).
 enum EditorKeepMine {
-    /// "Unsaved · will overwrite the disk version from 12:03". `time` formats the clock time of this Mac when the
-    /// change was detected; the message never names who wrote the file.
+    /// "Saving will overwrite the version on disk from 12:03". `time` formats the clock time of this Mac when the
+    /// change was detected; the message never names who wrote the file, and does not repeat the status bar's "Unsaved".
     static func text(changedAt: Date, time: (Date) -> String) -> String {
-        "Unsaved · will overwrite the disk version from \(time(changedAt))"
-    }
-
-    /// The short form for a narrow bar.
-    static func shortText(changedAt: Date, time: (Date) -> String) -> String {
-        "Overwrites disk · \(time(changedAt))"
-    }
-
-    static func accessibilityLabel(changedAt: Date, time: (Date) -> String) -> String {
-        "Unsaved changes. Saving will overwrite the version on disk from \(time(changedAt))"
+        "Saving will overwrite the version on disk from \(time(changedAt))"
     }
 
     /// Whether the message shows: the tab keeps its edits over a version still on disk, and has edits to lose.
