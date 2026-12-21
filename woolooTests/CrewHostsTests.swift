@@ -79,6 +79,11 @@ final class CrewHostsTests: XCTestCase {
             XCTAssertEqual($0 as? CrewHosts.Failure, .sessionName("bad name"))
         }
         XCTAssertTrue(CrewHosts.validMachine("build-box.example_1"))
+        // What core calls machines: a-z, 0-9, `-_.`; one found on the network is `<name>~<4 hex>`; an uppercase
+        // hostname or a name longer than core's 32 is not refused here, since it cannot break an address.
+        for machine in ["laptop~a1b2", "1box", "a", String(repeating: "a", count: 32), "Build-Box", String(repeating: "a", count: 64)] {
+            XCTAssertTrue(CrewHosts.validMachine(machine), machine)
+        }
     }
 
     func testTheLaunchingSessionIsRecordedAfterTheLaunch() throws {

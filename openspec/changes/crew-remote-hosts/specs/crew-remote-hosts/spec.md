@@ -21,6 +21,10 @@ local state in Git's common directory and never in a versioned file, with at mos
 - **WHEN** a machine already has a role
 - **THEN** the editor and the plan refuse another one on it.
 
+#### Scenario: One role on one machine
+- **WHEN** a role already runs on a machine and is placed on another
+- **THEN** the editor refuses it ("<role> already runs on <machine>"): a role is one session, so it is moved by removing it from the first machine.
+
 #### Scenario: Unavailable machine
 - **WHEN** the machine is unknown, down or needs a login
 - **THEN** the plan marks the role "machine unavailable" and does not start it.

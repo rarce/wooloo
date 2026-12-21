@@ -69,11 +69,14 @@ struct CrewHosts: Equatable, Sendable {
     // MARK: Changing
 
     /// A machine name as `hc machine ls` can show one and as it can sit in an address (`name/t1`): ASCII
-    /// letters, digits, `.`, `_` and `-`, starting with a letter or digit, up to 64 bytes.
+    /// letters, digits, `.`, `_`, `-` and `~`, starting with a letter or digit, up to 64 bytes. It is looser than
+    /// core's rule on purpose (a-z 0-9 `-_.`, up to 32 bytes: `addr.rs` `check_name`), because a machine that core
+    /// already shows must not be refused, and core names one found on the network `<name>~<4 hex>` (`network.rs`).
+    /// It refuses what cannot be an address or a JSON key: `/`, spaces, control characters, non-ASCII.
     static func validMachine(_ name: String) -> Bool {
         let bytes = Array(name.utf8)
         guard let first = bytes.first, bytes.count <= 64, isAlphanumeric(first) else { return false }
-        return bytes.allSatisfy { isAlphanumeric($0) || $0 == UInt8(ascii: ".") || $0 == UInt8(ascii: "_") || $0 == UInt8(ascii: "-") }
+        return bytes.allSatisfy { isAlphanumeric($0) || $0 == UInt8(ascii: ".") || $0 == UInt8(ascii: "_") || $0 == UInt8(ascii: "-") || $0 == UInt8(ascii: "~") }
     }
 
     private static func isAlphanumeric(_ byte: UInt8) -> Bool {

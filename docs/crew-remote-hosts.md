@@ -203,8 +203,15 @@ live in **per-checkout local state in Git's common directory**, `wooloo-crew-hos
 - Written under the project lock (`CrewProjectLock`), atomically, with the same size limit and the same rule:
   **a file that cannot be read counts as absent**, which means a crew with no remote roles.
 - **One remote role per machine in v1.** The plan and the editor refuse a second role on the same machine
-  (§6 explains why: the machine is the only principal core attests). A role that runs on a machine must
+  (§6 explains why: the machine is the only principal core attests). **A role also runs on one machine only**:
+  a role is one session (one conversation, one terminal, one `crew.core` nonce), so the file refuses the same role
+  on two machines, and placing it on another one means removing it from the first. A role that runs on a machine must
   exist in `crew.toml`; the file can only place it.
+- A machine's name is what `hc machine ls` shows, and the file does not reject one that core accepts: core takes
+  lowercase letters, digits, `-`, `_` and `.` (up to 32 bytes, starting with a letter or digit, not shaped like a
+  terminal id), and a machine found on the network can be called `<name>~<4 hex>`. wooloo's own check only keeps
+  out what cannot sit in an address (`name/t1`) or a JSON key: ASCII letters, digits, `.`, `_`, `-` and `~`, up
+  to 64 bytes, starting with a letter or digit (`core-src/crates/herdr-core/src/addr.rs`, `network.rs`, v0.1.23).
 - Each placed role also records the **session that launched it** (`"session": "<name>"`), used by the
   transition check (§9).
 - `hub` is optional; default: the board writer role if it is local, else the first local role.
