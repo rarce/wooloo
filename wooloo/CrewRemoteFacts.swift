@@ -12,6 +12,11 @@ enum CrewRemoteFacts {
     static func input(hosts: CrewHosts, crew: String, on connection: CoreConnection, running: Set<String>,
                       acceptance: CrewHostsAcceptance) -> CrewRemotePlan.Input? {
         guard !hosts.isEmpty else { return nil }
+        // Every placed role already has its terminal: nothing is started, so no core is asked.
+        if hosts.machines.keys.allSatisfy(running.contains) {
+            return CrewRemotePlan.Input(hosts: hosts, facts: .init(machines: nil, hubVersion: nil, hub: .absent),
+                                        accepted: acceptance.accepted(crew))
+        }
         let machines = try? CrewMachines.list(on: connection)
         var probes: [String: CrewRemotePlan.Probed] = [:]
         for (machine, placement) in hosts.sorted where !running.contains(machine) {

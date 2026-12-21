@@ -226,7 +226,7 @@ enum CrewPlanner {
             create.append(role.name)
         }
 
-        if let remote, !deferred.isEmpty {
+        if let remote {
             planRemote(manifest, deferred, remote, state: state, create: &create, resumed: &resumed, into: &plan)
         }
         for name in create { tabSteps(manifest, e, &plan.steps, name) }

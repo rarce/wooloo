@@ -1788,6 +1788,8 @@ extension CrewLauncherTests {
         XCTAssertNil(again.consents)
         XCTAssertEqual(again.actions.map(\.action), ["running", "running"], "A role that runs on a machine is a running role")
         XCTAssertEqual(h.core.callsTo("machine.exec").count, writes.count + 1, "A machine whose role runs is not asked again")
+        XCTAssertEqual(h.core.callsTo("machine.list").count, 2, "Asked for the first plan and the start, not for the plan of a running crew")
+        XCTAssertEqual(h.core.callsTo("server.status").count, 2)
     }
 
     func testARootWrittenThroughALinkIsAcceptedWhenTheMachineSaysWhereItIs() throws {

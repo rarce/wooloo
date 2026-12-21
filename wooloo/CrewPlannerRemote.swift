@@ -39,6 +39,10 @@ extension CrewPlanner {
                 plan.consents.append(request)
             }
         }
+        // A role the hosts file places that the crew does not have is the file's mistake, said once.
+        for verdict in found where verdict.problems.contains(.unknownRole) {
+            plan.steps.append(.warn(CrewRemotePlan.Problem.unknownRole.message(role: verdict.role, machine: verdict.machine)))
+        }
         // The plan lists the roles in the manifest's order, whoever was decided last.
         let order = Dictionary(uniqueKeysWithValues: roles.enumerated().map { ($1.name, $0) })
         plan.verdicts = plan.verdicts.enumerated().sorted {
