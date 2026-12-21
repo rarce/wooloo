@@ -74,11 +74,11 @@ finding the message's nonce in the role's screen or recent scrollback together w
 
 #### Scenario: Nonce and submission
 - **WHEN** the nonce is found outside the input box, on a line that begins with the message's frame header, and the role's turn or status changed after the send, or the nonce appears as a submitted message
-- **THEN** the send is reported delivered and recorded.
+- **THEN** the send is reported delivered and recorded, once live check 7 has validated the echo (`deliveredByReading`); until then it is reported as typed, not confirmed submitted. Working with a changed status counts only together with that header line outside the box.
 
 #### Scenario: Nonce joined to a draft
 - **WHEN** the nonce is found on a submitted line that does not begin with the frame header, because core appended the message to text that was already in the input
-- **THEN** the send is reported as submitted joined to that text, not as delivered, and is not resent.
+- **THEN** the send is reported as submitted joined to that text, not as delivered, and is not resent (until check 7 has validated the echo it is reported as typed, not confirmed submitted).
 
 #### Scenario: Nonce only
 - **WHEN** the nonce is found without that evidence
@@ -97,6 +97,18 @@ terminal id, including one that does not exist, and read its screen, scrollback 
 #### Scenario: Whois
 - **WHEN** the hub runs `wooloo-crew whois <machine>`
 - **THEN** it answers "from machine M (role X); terminal claimed tN" and says that this does not prove who sent a message.
+
+#### Scenario: whois cannot identify the role
+- **WHEN** the role's terminal does not pass the identity checks, or several live terminals claim the role, one that cannot be read now included
+- **THEN** it answers `identified: false` with the reason, names every claiming terminal and picks none, and does not say that the role runs on the machine.
+
+#### Scenario: A claim that cannot be read still counts
+- **WHEN** a local terminal and a listed one on the role's machine claim the same role, and the machine's line drops
+- **THEN** `peer` and `send` still answer `ambiguous`, and nothing is sent to the one that is left.
+
+#### Scenario: Whois of a machine the crew does not declare
+- **WHEN** `wooloo-crew whois <machine>` names a machine the hosts file does not declare, or one with no live role
+- **THEN** it is refused and says which of the two it is.
 
 #### Scenario: Untagged or forged text
 - **WHEN** text that claims to come from a remote role has no origin tag, or imitates a crew frame
@@ -173,6 +185,23 @@ origin role as relayed, and SHALL NOT let a relay carry more authority than the 
 #### Scenario: Relay
 - **WHEN** the hub, identified by its terminal as for any send, sends with `--relay-for <role>`
 - **THEN** the recipient's frame names the hub as sender and the role as relayed, and any other sender is refused.
+
+#### Scenario: Relay for a role that is not on a machine
+- **WHEN** the hub sends with `--relay-for <role>` and the hosts file places that role on no machine, or the role is the recipient
+- **THEN** it is refused before anything is read or typed.
+
+#### Scenario: A frame without a relay
+- **WHEN** a message is sent without `--relay-for`, or a crew has no role on a machine
+- **THEN** the frame, the replies and the send history are the same as before this change.
+
+### Requirement: Messages to a role on a declared machine
+
+Wooloo SHALL send to a role on a machine only when the hosts file declares that machine and places that role there, and only after
+the role's terminal passes the identity checks of a local role, with its checkout compared as text.
+
+#### Scenario: A machine that is not declared
+- **WHEN** a terminal of the crew is on a machine the hosts file does not declare, or on one under another role
+- **THEN** it is not a recipient.
 
 ### Requirement: Remote checkout comparison
 

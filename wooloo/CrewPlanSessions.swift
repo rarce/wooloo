@@ -18,16 +18,9 @@ enum CrewPlanSessions {
     }
 
     /// A value a start may type after an agent's resume option: letters, digits, `-` and `_`.
-    static func validSession(_ id: String) -> Bool {
-        let bytes = Array(id.utf8)
-        return !bytes.isEmpty && bytes.count <= 128 && bytes[0] != UInt8(ascii: "-")
-            && bytes.allSatisfy {
-                ($0 >= 0x30 && $0 <= 0x39) || ($0 >= 0x41 && $0 <= 0x5A) || ($0 >= 0x61 && $0 <= 0x7A)
-                    || $0 == UInt8(ascii: "-") || $0 == UInt8(ascii: "_")
-            }
-    }
+    static func validSession(_ id: String) -> Bool { CrewNames.validSession(id) }
 
-    static func validName(_ name: String) -> Bool { validSession(name) && name.utf8.count <= 64 }
+    static func validName(_ name: String) -> Bool { CrewNames.validName(name) }
 
     /// The recorded sessions of the project at `root`; empty when there are none or the file is
     /// unreadable (a missing file, a symlink, an irregular or oversized file, malformed JSON, another

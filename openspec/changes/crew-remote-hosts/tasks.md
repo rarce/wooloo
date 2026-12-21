@@ -68,19 +68,22 @@
 
 ## 3. Messaging
 
-- [ ] 3.1 `crewTerminals` and `identify` accept addresses of declared machines only; token includes the machine.
-- [ ] 3.2 `cancelled`/timeout for a remote recipient is `uncertain`; before sending, record the recipient's
-  `turn` and `status_ms`; resolve with `terminal.read` (`lines` 300): delivered only with the nonce outside the
-  input box (as live check 7 defines it), a turn/working/echo signal **and** the line that holds it beginning with
-  the frame's header; nonce alone is "typed, not confirmed submitted"; a nonce on a line that does not begin with the
-  header ("second draft[crew message …]", core appending to a held draft) is "submitted joined to text that was
-  already in the input", never delivered; absent, incomplete or rotated stays uncertain; never resent; reservation
-  kept; user told. Tests on `FakeHerdrServer` for each outcome, including a nonce sitting in a draft while the turn
-  advanced and one joined to a draft.
-- [ ] 3.3 `wooloo-crew whois <machine>` (read-only): "from machine M (role X); terminal claimed tN", running
-  the `identify` rules on the role's terminal, and saying it does not prove who sent a message.
-- [ ] 3.4 `wooloo-crew send --relay-for <role>`: accepted only when the sender (`HC_TERMINAL_ID`, read and
-  `identify`d as today) is the hub and the role is placed on a machine; frame clause coordinated with #439.
+- [x] 3.1 (design.md "Phase 3" M1-M3) `crewTerminals` and `identify` accept addresses of declared machines only, for the role the hosts file
+  places there; `identify` compares `foreground.cwd` as text (asking the machine once for `realpath` on a mismatch); the token is
+  `<machine>:<crew.core>:<crew.session>`; a crew with no placed role is byte-identical.
+- [x] 3.2 (M4) `cancelled` for a remote recipient is `uncertain`; before sending, record the recipient's `turn` and `status_ms`; resolve with
+  `terminal.read` (`lines` 300, `complete` decoded): delivered only with the nonce outside the input box, a header-first line **and** a
+  submission signal (a turn increase, `working` with a changed `status_ms`, or the echo mark); nonce in the box is "typed, not confirmed
+  submitted"; a nonce on a line that does not begin with the header is "submitted joined to text that was already in the input", never delivered;
+  absent, incomplete, no box or rotated stays uncertain; never resent; reservation kept; user told. `deliveredByReading` stays false until
+  check 7 (6.2). Tests for each outcome, including a nonce sitting in a draft while the turn advanced and one joined to a draft.
+- [x] 3.3 (M5) `wooloo-crew whois <machine>` (read-only): "from machine M (role X); terminal claimed tN", running the `identify` rules on the
+  role's terminal, and saying it does not prove who sent a message.
+- [x] 3.4 (M6-M8) `wooloo-crew send --relay-for <role> <target> <token>`: accepted only when the sender (`HC_TERMINAL_ID`, read and `identify`d as
+  today) is the hub, the role is placed on a machine and is neither the target nor the sender; the frame signs the hub and names the role as its
+  claim; the hub's prompt names the command instead of "relay it yourself".
+
+- [ ] 3.5 Once #513 is in main: replace the copy of `PromptDraft`'s box rule in `CrewRemoteDelivery` with `PromptDraft` itself (one definition of the input box).
 
 ## 4. Star health
 
