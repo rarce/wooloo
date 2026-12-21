@@ -404,6 +404,43 @@ final class HerdrNotifierTests: XCTestCase {
         XCTAssertEqual(notifier.attention.count, 1)
     }
 
+    /// The usual outage: both windows lose the connection, and either may come back first.
+    func testWhenEveryWindowDropsTheFirstToReturnFeedsWithASilentBaseline() async throws {
+        for returning in ["first", "second"] {
+            let notifier = HerdrNotifier()
+            defer { notifier.reset() }
+            let sounds = listen(to: notifier)
+            notifier.isAppActive = { false }
+            let (a, b) = (UUID(), UUID())
+            notifier.attach(contextID: core, owner: a)
+            notifier.attach(contextID: core, owner: b)
+            func feed(_ statuses: [String: String]?, as owner: UUID) throws {
+                notifier.process(session: try statuses.map { try snapshot($0).session(backend: .tui(contextID: core)) },
+                                 selectedPaneID: nil, contextID: core, owner: owner)
+            }
+            try feed(["w1:p1": "working", "w1:p2": "working"], as: a)
+            // The second drops first, then the first: the order is [a, b] and both are down.
+            try feed(nil, as: b)
+            try feed(nil, as: a)
+            let back = returning == "first" ? a : b
+            let other = returning == "first" ? b : a
+            // What changed during the outage: a finished agent and a question.
+            try feed(["w1:p1": "blocked", "w1:p2": "done"], as: back)
+            await settle()
+            XCTAssertEqual(sounds.played, 0, "\(returning): a silent baseline, not a burst of alerts")
+            XCTAssertTrue(notifier.toasts.isEmpty, returning)
+            XCTAssertEqual(notifier.attention(for: "w1:p1", contextID: core), .request, "\(returning): the question is marked")
+            XCTAssertNil(notifier.attention(for: "w1:p2", contextID: core), returning)
+            // The one that returned feeds; the other, once back, waits behind it.
+            try feed(["w1:p1": "working", "w1:p2": "done"], as: other)
+            XCTAssertEqual(notifier.attention.count, 1, "\(returning): the other's snapshot is ignored")
+            try feed(["w1:p1": "working", "w1:p2": "done"], as: back)
+            XCTAssertTrue(notifier.attention.isEmpty, returning)
+            try feed(["w1:p1": "blocked", "w1:p2": "done"], as: back)
+            await waitUntil { sounds.played == 1 }
+        }
+    }
+
     /// Herdr reports idle rather than done when a client watched the pane finish.
     func testIdenticalPaneIDsKeepIndependentAttentionAcrossDestinations() throws {
         let notifier = HerdrNotifier()

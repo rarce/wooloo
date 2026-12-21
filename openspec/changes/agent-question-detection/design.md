@@ -51,9 +51,12 @@ lists background commands, monitors and MCP tasks as records.
   session, so the notifier keeps the windows that show a context in the order they attached (`attach`/`detach`) and
   follows only the first: the others' snapshots are ignored, so a skew between stores gives no double alert and no
   cleared mark. When the first detaches the next takes over; only the last to detach forgets the context (its marks,
-  statuses and baseline). A lost connection (`nil`) of the feeder resets nothing while other windows are attached: it
-  moves to the back and the next window feeds, so its next snapshot is compared with the last statuses and a change during
-  the gap alerts once; the window that comes back waits its turn, its snapshots ignored until it is first again.
+  statuses and baseline). The notifier also knows which windows are down (a `nil` since their last session). A `nil` while another window
+  is up changes only the order: if the feeder dropped, the first window that is up takes the front, so its next snapshot
+  is compared with the last statuses and a change during the gap alerts once; the window that comes back waits its turn.
+  When every window is down the context is a sole owner's: the baseline goes and the first window to return, whichever
+  it is (a session of a window moves it ahead of the windows that are down), feeds a silent baseline, so what finished
+  during the outage does not play all at once.
   What is guaranteed is one feeder per context and no wipe by a window that leaves; not that two windows' views agree.
 - **A seen question is keyed by its turn.** The acknowledged set remembers the agent's `progress` (turn), so a new question
   in a later turn, asked while the connection was down, is marked again; a second question within the same turn is not.

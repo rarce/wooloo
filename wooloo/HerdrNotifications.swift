@@ -163,6 +163,8 @@ final class HerdrNotifier: NSObject, ObservableObject, UNUserNotificationCenterD
     /// session, and their snapshots are the same facts a moment apart: only the first one feeds `process`, so a skew
     /// between them gives no double alert and no cleared mark, and the one that detaches does not wipe the others' marks.
     private var feeders: [String: [UUID]] = [:]
+    /// The owners of a context whose connection is down (they sent `nil` and have not sent a session since).
+    private var disconnected: [String: Set<UUID>] = [:]
     private var sounds: [String: NSSound] = [:]
 
     override init() {
@@ -193,6 +195,7 @@ final class HerdrNotifier: NSObject, ObservableObject, UNUserNotificationCenterD
         hasBaseline = false
         seenWaiting = [:]
         feeders = [:]
+        disconnected = [:]
         contextBaselines = []
         contextEpochs = [:]
         statusScopes = [:]
@@ -220,34 +223,67 @@ final class HerdrNotifier: NSObject, ObservableObject, UNUserNotificationCenterD
     func detach(contextID: String, owner: UUID) -> Bool {
         guard var owners = feeders[contextID], let index = owners.firstIndex(of: owner) else { return false }
         owners.remove(at: index)
+        disconnected[contextID]?.remove(owner)
         guard owners.isEmpty else {
             feeders[contextID] = owners
             return false
         }
         feeders[contextID] = nil
+        disconnected[contextID] = nil
         forget(contextID: contextID)
         return true
     }
 
-    /// Whether a snapshot of `owner` is the one to follow: with several windows on a context, the first attached feeds.
-    /// A lost connection (`nil`) of the feeder is not the end of the others': it goes to the back (`process`) and the next
-    /// window feeds, so a context never waits for a connection that may not come back.
+    /// Whether a snapshot of `owner` is the one to follow: with several windows on a context, the first feeds (`follow`
+    /// puts a window that is up in front of those that are down).
     private func accepts(_ session: WoolooSession?, from owner: UUID?, contextID: String) -> Bool {
         guard let owner, let owners = feeders[contextID], !owners.isEmpty else { return true }
         guard owners.first == owner else { return false }
         return session != nil || owners.count == 1
     }
 
+    private enum Follow { case ignore, reset, process }
+
+    /// Which windows of a context are connected, and what a snapshot (or its loss) of `owner` means.
+    /// - A `nil` while another window is still connected changes nothing but the order: if the feeder dropped, the first
+    ///   window that is up takes the front, and its next snapshot is compared with the last statuses (a change during the
+    ///   gap alerts once). The window that comes back waits its turn.
+    /// - A `nil` that leaves every window down is a sole owner's: the baseline goes and the first to return is a silent one.
+    /// - A session of a window puts it in front of every window ahead of it that is down.
+    private func follow(_ connected: Bool, owner: UUID, contextID: String) -> Follow {
+        guard var owners = feeders[contextID], let index = owners.firstIndex(of: owner) else { return .process }
+        var down = disconnected[contextID] ?? []
+        defer { disconnected[contextID] = down }
+        if connected {
+            down.remove(owner)
+            if index > 0, owners[..<index].allSatisfy({ down.contains($0) }) {
+                owners.remove(at: index)
+                owners.insert(owner, at: 0)
+                feeders[contextID] = owners
+            }
+            return .process
+        }
+        down.insert(owner)
+        if owners.allSatisfy({ down.contains($0) }) { return .reset }
+        if owners.first == owner, let live = owners.first(where: { !down.contains($0) }) {
+            owners.removeAll { $0 == live }
+            owners.insert(live, at: 0)
+            feeders[contextID] = owners
+        }
+        return .ignore
+    }
+
     /// Compares agent states with the previous session and raises alerts on transitions. `owner` is the window feeding a
     /// context that several windows show (`attach`); the others' snapshots are ignored.
     func process(session: WoolooSession?, selectedPaneID: String?, contextID: String = "", owner: UUID? = nil) {
-        if session == nil, let owner, let owners = feeders[contextID], owners.count > 1, owners.first == owner {
-            // Failover: the baseline stays, and the next window's snapshot is compared with the last statuses, so a
-            // change during the gap alerts once. The feeder that comes back waits its turn.
-            feeders[contextID] = Array(owners.dropFirst()) + [owner]
-            return
+        if let owner, feeders[contextID]?.contains(owner) == true {
+            switch follow(session != nil, owner: owner, contextID: contextID) {
+            case .ignore: return
+            case .reset: break
+            case .process:
+                guard accepts(session, from: owner, contextID: contextID) else { return }
+            }
         }
-        guard accepts(session, from: owner, contextID: contextID) else { return }
         guard let session else {
             // A disconnected destination retains unread marks; reconnect establishes a baseline.
             if contextID.isEmpty { reset() }
