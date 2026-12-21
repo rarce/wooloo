@@ -307,6 +307,23 @@ final class ReviewOutsideFolderTests: XCTestCase {
         XCTAssertEqual(rooted.tabTitle(among: store.documents), "y.swift — Review of app")
     }
 
+    /// #492 writes a tab by its `backupID` and checks its `id`; the review root is part of the `id` and never changes, so a tab
+    /// that has one is read and written through its binding like any other, whichever place it has after a tab before it closes.
+    func testATabWithAReviewRootIsReadAndWrittenThroughItsBinding() async throws {
+        let store = WorkspaceDocumentStore()
+        let (rooted, plain) = await twins(store)
+        let binding = store.binding(for: rooted.id, backupID: rooted.backupID, hint: 0, fallback: rooted)
+        XCTAssertNotEqual(rooted.backupID, plain.backupID)
+        XCTAssertEqual(binding.wrappedValue.reviewRoot, ReviewWorktrees.normalized(spaceRoot))
+        XCTAssertTrue(store.close(plain.id))
+        binding.wrappedValue.findNoticeAt = Date(timeIntervalSince1970: 7)
+        let after = try XCTUnwrap(store.document(rooted.id))
+        XCTAssertEqual(after.findNoticeAt, Date(timeIntervalSince1970: 7), "the write reached the tab, now first")
+        XCTAssertEqual(after.id, rooted.id, "the id, and the root in it, did not change")
+        XCTAssertEqual(after.backupID, rooted.backupID)
+        XCTAssertEqual(after.reviewRoot, rooted.reviewRoot)
+    }
+
     func testSavingOneOfTheTwoTabsLeavesTheCleanOneCurrentWithNoNotice() async throws {
         let store = WorkspaceDocumentStore()
         let (rooted, plain) = await twins(store)

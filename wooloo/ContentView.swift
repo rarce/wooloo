@@ -1230,8 +1230,9 @@ private struct DestinationContentView: View {
             ? { worktree, line, scope in commands.openReview(from: worktree, line: line, scope: scope) } : nil
         if document.kind == .file && !document.isUntitled {
             let location = document.location
-            // The worktree as Review spells it and the file's path in it, so a note is in Review's inbox (#448).
-            actions.worktreeOfFile = { await EditorWorktree.worktree(ofFile: $0, at: location) }
+            // The worktree as Review spells it and the file's path in it, so a note is in Review's inbox (#448). A file outside the
+            // Space's folder that was opened from its Review keeps that Review's root (#489).
+            actions.worktreeOfFile = EditorWorktree.worktreeOfFile(location: location, reviewRoot: document.reviewRoot)
             actions.diskVersion = { path in
                 (try? await WorkspaceFiles.blocking(at: location) { WorkspaceFiles.diskVersions([path], at: location)[path] }) ?? nil
             }

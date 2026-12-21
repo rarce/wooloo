@@ -11,7 +11,7 @@
 
 ## 3. The editor's worktree
 
-- [ ] 3.1 `EditorWorktree.resolve(path:in:reviewRoot:)` and `worktree(ofFile:at:reviewRoot:)`; `ContentView` passes the document's root in the one place it builds `worktreeOfFile`.
+- [x] 3.1 `EditorWorktree.resolve(path:in:reviewRoot:)` and `worktree(ofFile:at:reviewRoot:)`; `ContentView` passes the document's root in the one place it builds `worktreeOfFile`.
 
 ## 4. Docs
 
