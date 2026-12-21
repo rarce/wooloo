@@ -230,6 +230,8 @@ struct CoreTerminal: Codable, Equatable, Sendable {
     struct Foreground: Codable, Equatable, Sendable {
         let cwd: String?
         var argv: [String]? = nil
+        /// The foreground process's pid; the shell's own is `CoreTerminal.pid`.
+        var pid: Int64? = nil
     }
 
     let cwd: String
@@ -249,12 +251,14 @@ struct CoreTerminal: Codable, Equatable, Sendable {
     /// Whether the core starts a new shell at this address when the program is lost.
     var keep: Bool? = nil
     var createdMs: UInt64? = nil
+    /// The shell's pid, when the core says it.
+    var pid: Int64? = nil
     /// The other OSC 7501 records by id (core 0.1.23's `records`; a program reporting on several things, such as a
     /// subagent or a startup dialog). Empty from a core that does not list them.
     var records: [String: CoreStatus] = [:]
 
     enum CodingKeys: String, CodingKey {
-        case address, argv, cols, rows, cwd, foreground, labels, name, state, status, title, turn, reason, keep, records
+        case address, argv, cols, rows, cwd, foreground, labels, name, state, status, title, turn, reason, keep, records, pid
         case createdMs = "created_ms"
     }
 
@@ -306,6 +310,7 @@ struct CoreTerminal: Codable, Equatable, Sendable {
         reason = try values.decodeIfPresent(String.self, forKey: .reason)
         keep = try values.decodeIfPresent(Bool.self, forKey: .keep)
         createdMs = try values.decodeIfPresent(UInt64.self, forKey: .createdMs)
+        pid = try values.decodeIfPresent(Int64.self, forKey: .pid)
     }
 }
 

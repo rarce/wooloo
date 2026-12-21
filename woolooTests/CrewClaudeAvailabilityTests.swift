@@ -509,6 +509,19 @@ final class CrewClaudeAvailabilityTests: XCTestCase {
         func note(_ known: Bool, _ login: Bool) { lock.withLock { calls.append((known, login)) } }
     }
 
+    private final class MutableDate: @unchecked Sendable {
+        private let lock = NSLock()
+        private var date = Date(timeIntervalSince1970: 1_000_000)
+        var value: Date { get { lock.withLock { date } } set { lock.withLock { date = newValue } } }
+    }
+
+    private final class MutableVersion: @unchecked Sendable {
+        private let lock = NSLock()
+        private var version: CrewClaudeAvailability.Version?
+        init(_ version: CrewClaudeAvailability.Version?) { self.version = version }
+        var value: CrewClaudeAvailability.Version? { get { lock.withLock { version } } set { lock.withLock { version = newValue } } }
+    }
+
     private func report(login: CrewClaudeAvailability.Login = .notChecked, path: String? = "/x/claude",
                         version: CrewClaudeAvailability.Version? = .init(2, 1, 70), age: TimeInterval = 0,
                         modes: Set<String>? = nil) -> CrewClaudeAvailability.Report {
@@ -578,6 +591,48 @@ final class CrewClaudeAvailabilityTests: XCTestCase {
         _ = await store.current(login: true, required: [])
         XCTAssertEqual(counter.calls.count, 1, "Cached")
         XCTAssertEqual(store.known?.login, .signedIn)
+    }
+
+    func testTheInstalledVersionIsReadAgainOnlyWhenOldOrForced() async {
+        let reads = Counter()
+        let clock = MutableDate()
+        let current = MutableVersion(.init(2, 1, 69))
+        let store = CrewClaudeAvailability.Store(probe: { _, _ in self.report() }, versionProbe: {
+            reads.note(false, false)
+            return current.value
+        }, now: { clock.value })
+        let first = await store.installedVersion()
+        XCTAssertEqual(first, .init(2, 1, 69))
+        current.value = .init(2, 1, 70)
+        clock.value = clock.value.addingTimeInterval(299)
+        let cached = await store.installedVersion()
+        XCTAssertEqual(cached, .init(2, 1, 69), "within five minutes it is not read again")
+        clock.value = clock.value.addingTimeInterval(2)
+        let aged = await store.installedVersion()
+        XCTAssertEqual(aged, .init(2, 1, 70))
+        current.value = .init(2, 1, 71)
+        let forced = await store.installedVersion(force: true)
+        XCTAssertEqual(forced, .init(2, 1, 71))
+        XCTAssertEqual(reads.calls.count, 3)
+        // A read that fails keeps the last version known.
+        current.value = nil
+        let failed = await store.installedVersion(force: true)
+        XCTAssertEqual(failed, .init(2, 1, 71))
+        XCTAssertEqual(store.knownInstalledVersion, .init(2, 1, 71))
+    }
+
+    func testCallersTogetherShareOneVersionRead() async {
+        let reads = Counter()
+        let store = CrewClaudeAvailability.Store(probe: { _, _ in self.report() }, versionProbe: {
+            reads.note(false, false)
+            Thread.sleep(forTimeInterval: 0.2)
+            return .init(2, 1, 70)
+        })
+        async let one = store.installedVersion()
+        async let two = store.installedVersion()
+        let (a, b) = await (one, two)
+        XCTAssertEqual([a, b], [.init(2, 1, 70), .init(2, 1, 70)])
+        XCTAssertEqual(reads.calls.count, 1)
     }
 
     func testAskingForTheLoginAfterwardsRunsOnlyThatCheck() async {

@@ -290,6 +290,8 @@ struct CrewRosterRow: Equatable, Identifiable {
     /// The board's current task for the role, unless it only says "idle".
     let now: String?
     let addresses: [String]
+    /// Whether a newer Claude is installed than the role runs, and whether it may restart now; nil without a terminal.
+    var restart: CrewRestart.Offer? = nil
 
     var id: String { name }
     /// "Open dev Terminal" for each of its terminals, in `addresses` order.
@@ -460,7 +462,8 @@ enum CrewRoster {
     /// else the terminal's own report, read as the Agents inbox reads `herdr.seen`. Without a
     /// terminal the role is not running, whatever the board declares.
     static func rows(roles: [String], writer: String?, terminals: [CoreTerminal],
-                     states: [String: AgentState] = [:], board: CrewBoard.Content?) -> [CrewRosterRow] {
+                     states: [String: AgentState] = [:], board: CrewBoard.Content?,
+                     installed: CrewClaudeAvailability.Version? = nil) -> [CrewRosterRow] {
         let rows = roles.map { name -> CrewRosterRow in
             let matches = terminals.filter { $0.labels["crew.tab"] == name }
             let reported = matches.compactMap { terminal in
@@ -474,7 +477,8 @@ enum CrewRoster {
             return CrewRosterRow(name: name, isWriter: name == writer,
                                  state: live ? AgentState.mostUrgent(reported) ?? reported.first : nil,
                                  live: live, declared: declared?.isEmpty == false ? declared : nil,
-                                 now: task, addresses: matches.map(\.address))
+                                 now: task, addresses: matches.map(\.address),
+                                 restart: matches.first.flatMap { CrewRestart.offer(CrewRestart.Facts($0), installed: installed) })
         }
         return rows
     }
@@ -571,7 +575,7 @@ extension CoreSessionBackend {
         return reply
     }
 
-    private func checkLocalCrewTarget() throws {
+    func checkLocalCrewTarget() throws {
         guard target.banner == nil, target.arguments.count == 3,
               target.arguments.prefix(2) == ["connect", "--session"] else {
             throw WorkspaceFileError.message("Crew requires a local herdr-core connection.")
@@ -875,5 +879,81 @@ final class CrewStartModel: ObservableObject {
         cancellation = nil
         outcome = Outcome(identity: identity, kind: kind, message: message)
         announce(message)
+    }
+}
+
+extension CrewRestart.Facts {
+    /// What a restart reads of a terminal of `terminal.list`.
+    init(_ terminal: CoreTerminal) {
+        self.init(live: terminal.state == "live", shellPid: terminal.pid, foregroundPid: terminal.foreground?.pid,
+                  foregroundArgv: terminal.foreground?.argv ?? [], app: terminal.status?.app,
+                  state: CoreSessionBackend.agentState(terminal),
+                  asking: AgentStatusRules.needsYou(root: terminal.status, records: terminal.records), labels: terminal.labels)
+    }
+}
+
+/// A restart of some roles that runs outside any sheet, with its progress and result in the Crew tab (#504). One at a
+/// time per window, and never while a start runs.
+@MainActor
+final class CrewRestartModel: ObservableObject {
+    struct Run: Equatable {
+        let identity: [String]
+        let space: String
+        let roles: [String]
+        var cancelling = false
+    }
+
+    struct Outcome: Equatable {
+        let identity: [String]
+        /// One line per role, in the order they were asked.
+        let lines: [String]
+        let failed: Bool
+    }
+
+    @Published private(set) var run: Run?
+    @Published private(set) var outcome: Outcome?
+    /// Said to VoiceOver on start and on the result.
+    var announce: @MainActor (String) -> Void = { AccessibilityNotification.Announcement($0).post() }
+
+    private var task: Task<Void, Never>?
+    private var cancellation: ProcessCancellation?
+
+    /// Restarts `roles`. False while another restart runs.
+    @discardableResult
+    func begin(identity: [String], space: String, roles: [String],
+               restart: @escaping @MainActor (ProcessCancellation) async throws -> CrewLauncher.Restart.Report) -> Bool {
+        guard run == nil, !roles.isEmpty else { return false }
+        outcome = nil
+        let cancellation = ProcessCancellation()
+        self.cancellation = cancellation
+        run = Run(identity: identity, space: space, roles: roles)
+        announce(roles.count == 1 ? "Restarting \(roles[0])." : "Restarting \(roles.count) roles.")
+        task = Task { [weak self] in
+            do {
+                let report = try await restart(cancellation)
+                self?.finish(identity, report.lines + report.warnings, report.failed)
+            } catch {
+                self?.finish(identity, [error.localizedDescription], true)
+            }
+        }
+        return true
+    }
+
+    /// Stops after the role being restarted; the others are left as they are.
+    func cancel() {
+        guard var current = run, !current.cancelling else { return }
+        current.cancelling = true
+        run = current
+        cancellation?.cancel()
+    }
+
+    func dismissOutcome() { outcome = nil }
+
+    private func finish(_ identity: [String], _ lines: [String], _ failed: Bool) {
+        run = nil
+        task = nil
+        cancellation = nil
+        outcome = Outcome(identity: identity, lines: lines, failed: failed)
+        announce(lines.joined(separator: " "))
     }
 }

@@ -18,6 +18,11 @@ struct CrewNativeRuns: Sendable {
     var plan: @Sendable (_ root: String, _ space: String, _ appSpace: String?, _ freshRoles: Set<String>,
                          _ connection: CoreConnection) throws -> CrewReply
     var start: @Sendable (Start, _ connection: CoreConnection, _ cancellation: ProcessCancellation?) throws -> CrewReply
+    /// Restarts `roles` of the crew to apply a Claude update (#504).
+    var restart: @Sendable (_ roles: [String], Start, _ connection: CoreConnection, _ cancellation: ProcessCancellation?) throws
+        -> CrewLauncher.Restart.Report = { _, _, _, _ in
+        throw CrewLauncher.Failure("Restarting roles is not available here.")
+    }
     /// What is known of `claude` for a plan, judged against the flags the crew's lines use. It never waits for
     /// the login check, and tests replace it.
     var availability: @Sendable (_ required: Set<String>) -> CrewClaudeAvailability.Report = {
@@ -33,6 +38,11 @@ struct CrewNativeRuns: Sendable {
                                    revision: run.revision, acceptedOptions: run.acceptedOptions, freshRoles: run.freshRoles, on: connection,
                                    hc: run.hc, session: run.session, crewCLI: run.crewCLI, runtimeRoot: run.runtimeRoot,
                                    cancellation: cancellation)
+        },
+        restart: { roles, run, connection, cancellation in
+            try CrewLauncher.restart(roles: roles, root: run.root, space: run.space, appSpace: run.appSpace, on: connection,
+                                     hc: run.hc, session: run.session, crewCLI: run.crewCLI, runtimeRoot: run.runtimeRoot,
+                                     cancellation: cancellation)
         })
 }
 
@@ -119,6 +129,24 @@ enum CrewNative {
 }
 
 extension CoreSessionBackend {
+    /// Restarts `roles` of the crew of `directory` in the Space `space`: each exits and resumes its conversation.
+    func restartCrewRoles(_ roles: [String], root directory: String, space: String, crewCLI: URL = CrewRuntime.bundledCLI,
+                          runtimeRoot: URL = HerdrRuntimePaths.supportRoot, cancellation: ProcessCancellation?,
+                          runs: CrewNativeRuns = .live) async throws -> CrewLauncher.Restart.Report {
+        try checkLocalCrewTarget()
+        let session = target.arguments[2]
+        // Unlimited: a restart waits for the project's lock and for each role to exit.
+        return try await BlockingWork.run(limited: false) {
+            let connection = try self.connectedCrewSession()
+            let manifest = try CrewNative.inspect(directory)
+            guard manifest.supported else { throw WorkspaceFileError.message("Crew requires Claude roles and JSON memory.") }
+            let run = CrewNativeRuns.Start(root: manifest.root, space: space, appSpace: self.appSpaceID(of: space), preview: nil,
+                                           revision: nil, hc: self.target.executable, session: session,
+                                           crewCLI: crewCLI, runtimeRoot: runtimeRoot)
+            return try runs.restart(roles, run, connection, cancellation)
+        }
+    }
+
     /// `crew` without the helper, once the connection is known to be local.
     func nativeCrew(_ operation: CrewOperation, root directory: String, space: String, draft: CrewDraft?,
                     revision: String?, preview: String?, acceptedOptions: String? = nil, freshRoles: Set<String> = [],
