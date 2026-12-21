@@ -329,7 +329,7 @@ final class FakeCoreServer: CoreTransport, @unchecked Sendable {
                 result = ["terminals": core.facts.isEmpty || core.listOmitsFacts ? try encoded(core.terminals) : try core.terminals.map(core.raw),
                           "hidden_finished": 0, "machines": []]
             case "terminal.get":
-                if let machine = (params["terminal"] as? String).flatMap({ $0.firstIndex(of: "/").map { String($0[..<$1]) } }),
+                if let machine = (params["terminal"] as? String).flatMap({ address in address.firstIndex(of: "/").map { String(address[..<$0]) } }),
                    core.unreachableMachines.contains(machine) {
                     errorKind = "unavailable"
                     result = nil
@@ -385,7 +385,7 @@ final class FakeCoreServer: CoreTransport, @unchecked Sendable {
             case "machine.list": result = ["machines": core.machines]
             case "server.status": result = ["core": ["id": core.coreID, "name": "fake"], "version": core.version, "pid": 1, "uptime_ms": 1]
             case "machine.exec":
-                let answered = core.machineExec?(params) ?? (0, "", "")
+                let answered = core.machineExec?(params) ?? (code: 0, stdout: "", stderr: "")
                 result = ["code": answered.code, "stdout": Data(answered.stdout.utf8).base64EncodedString(),
                           "stderr": Data(answered.stderr.utf8).base64EncodedString(), "truncated": false, "timed_out": false, "ms": 1]
             case "terminal.kill":
