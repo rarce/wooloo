@@ -2016,11 +2016,11 @@ final class WorkspaceFilesRemoteTests: XCTestCase {
         }
     }
 
-    /// A job that does not die when told to must not keep the script, and with it the connection,
-    /// for more than about a second: the script kills it, and still removes its folder, though
-    /// the signal comes again while it waits, as when wooloo cancels and the channel then drops.
+    /// A job that does not die when told to must not keep the script, nor the connection, which
+    /// closes once nobody holds its output: the script exits without waiting for it and removes
+    /// its folder, though the signal comes again, as when wooloo cancels and the channel then drops.
     /// Here the jobs' own shells ignore TERM, which no command can arrange, so the script is edited to.
-    func testBatchScriptDoesNotWaitForeverForAJobThatIgnoresTerm() throws {
+    func testBatchScriptDoesNotWaitForAJobThatIgnoresTerm() throws {
         let started = WorkspaceFiles.quote(sandbox.path("started"))
         var script = WorkspaceFiles.remoteBatchScript([
             (["sh", "-c", ": > \(started); trap '' TERM; sleep 6"], false),
@@ -2033,13 +2033,14 @@ final class WorkspaceFilesRemoteTests: XCTestCase {
         let shells = ["sh"] + (FileManager.default.isExecutableFile(atPath: "/bin/dash") ? ["/bin/dash"] : [])
         for shell in shells {
             let run = "TMPDIR=" + WorkspaceFiles.quote(sandbox.path("tmp")) + " " + shell + " -c " + WorkspaceFiles.quote(script)
-            // TERM when a command started, again 0.3 s and 0.6 s later: the script is then waiting.
-            // The time from the first to the exit is in whole seconds, so at most 3 means under 4.
-            try sandbox.sh("rm -f \(started); " + run + " > /dev/null 2>&1 & pid=$!; n=0; "
+            // The reader of `channel` ends once the script and its jobs let go of it, as sshd does. TERM
+            // when a command started, then HUP. The jobs last 6 s; the time is in whole seconds, so at most
+            // 3 means under 4.
+            try sandbox.sh("rm -f \(started) channel; mkfifo channel; cat channel > /dev/null & reader=$!; "
+                           + run + " > channel 2>&1 & pid=$!; n=0; "
                            + "while [ ! -e \(started) ] && [ $n -lt 200 ]; do sleep 0.05; n=$((n + 1)); done; "
-                           + "[ -e \(started) ]; t0=$(date +%s); kill $pid; "
-                           + "sleep 0.3; kill $pid 2>/dev/null || true; sleep 0.3; kill $pid 2>/dev/null || true; "
-                           + "status=0; wait $pid || status=$?; [ $status -ne 0 ]; [ $(($(date +%s) - t0)) -le 3 ]")
+                           + "[ -e \(started) ]; t0=$(date +%s); kill $pid; kill -HUP $pid 2>/dev/null || true; "
+                           + "status=0; wait $pid || status=$?; [ $status -ne 0 ]; wait $reader; [ $(($(date +%s) - t0)) -le 3 ]")
             XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: sandbox.path("tmp")), [], shell)
         }
     }
