@@ -33,30 +33,35 @@ The window SHALL remember the query last searched in each pane of each connectio
 ### Requirement: The bar says how far the search reaches
 Once a search is complete the bar SHALL say "Searched the last N lines", N being the lines the emulator holds (screen and scrollback).
 
-### Requirement: The first find in a pane reaches the history Core keeps (#483)
-For a pane of a local herdr-core, when the find bar opens on it (or on it again after a reconnect, or moves to it), the presentation SHALL try once to attach it with `findHistory` lines, which is more than the emulator can hold, so Core's own `history_mb` and the emulator's 10 MB cap are the limits and never the number asked. The try is a candidate: a second attachment of the pane, fed by the same stream pass but never drawn and never typed into, that replaces the displayed attachment only when its first paint is complete and it holds MORE scrollback rows than the one it replaces. Otherwise (fewer or as many rows, a paint that does not end in time, Core refusing the attach, an error) the candidate is dropped and the displayed attachment stays, untouched. Whatever the outcome, the pane is not tried again in that presentation: later searches, a new query, closing and opening the bar and moving between panes make no attach. A pane on an SSH core is not tried (deferred decision: it needs the SSH measurement), and its note is unchanged.
-A later attach of a pane the try replaced (focus, a size, a tab that comes back) SHALL ask for `findHistory` straight away, so the reach is kept and no second paint is needed; a pane the try did not replace keeps asking for the usual history. A new presentation (after a reconnect) forgets all of it and the bar tries again. An open search SHALL continue on the replacing attachment as in "The search survives a new attachment", and "Searched the last N lines" SHALL read the new emulator's lines once its paint is complete.
-#### Scenario: The first find
-- **WHEN** the bar opens on a local pane attached with the usual history, and Core has more history than the emulator holds
-- **THEN** a candidate attaches, and when its paint ends with more rows the pane switches to it in one step with its images, size and held input; the search (if a query is open) runs on it; the note reads the new, larger N.
+### Requirement: A new find in a pane reaches the history Core keeps (#483)
+For a pane of a local herdr-core attached by this window as the active viewer, when the find bar opens on it (a new ⌘F, never a pane change, a reconnect or a focus change while the bar is already open) and this attachment has not yet been tried, the presentation SHALL try once to attach the pane with `findHistory` lines, which is more than the emulator can hold, so Core's own `history_mb` and the emulator's 10 MB cap are the limits and never the number asked. The try is a candidate: a second attachment of the pane, fed by the stream pass but never drawn, never typed into, never answering Core and never sending a size or focus. It replaces the displayed attachment only when its first paint is complete and it holds MORE scrollback rows than the displayed one with the SAME number of columns. Otherwise (fewer or as many rows, other columns, a paint that does not end in time, Core refusing the attach, an error, an event under it) the candidate is dropped and the displayed attachment stays, untouched. Whatever the outcome the try is spent for that attachment: later searches, a new query, and closing and opening the bar make no attach.
+Every other attach of the pane (focus, a size, `reassertSize`, a tab that comes back, a reconnect) asks for the usual history: the pane loses the deeper reach, and a new ⌘F on that new attachment tries again. A pane on an SSH core is not tried (deferred decision: it needs the SSH measurement), and its note is unchanged. An open search SHALL continue on the replacing attachment as in "The search survives a new attachment", and "Searched the last N lines" SHALL read the new emulator's lines once its paint is complete.
+While a candidate is pending, a resize or a change of the pane's rectangle, a focus change that attaches the displayed pane again, a switch to another tab, the pane leaving the tree and the connection dropping SHALL each drop it and spend the try; closing the bar SHALL let it finish.
+The candidate SHALL have its own path: it touches none of the per-pane state of an install (the attachment table, retirement, kitty images and their watcher, held input, focused viewers, sent sizes, the search's restart mark) until it replaces the displayed attachment, and that switch is the only point where that state moves.
+#### Scenario: A new find
+- **WHEN** the bar opens on a local pane whose attachment has not been tried, and Core has more history than the emulator holds
+- **THEN** a candidate attaches, and when its paint ends with more rows (same columns) the pane switches to it in one step with its images and held input; the search (if a query is open) runs on it; the note reads the new, larger N.
 #### Scenario: Core has no more history
-- **WHEN** the candidate's paint ends with the same number of rows or fewer (output since the attach filled the old emulator beyond what Core keeps)
-- **THEN** the candidate is dropped, the old attachment stays, and nothing is lost.
+- **WHEN** the candidate's paint ends with the same number of rows or fewer, or with other columns
+- **THEN** the candidate is dropped, the displayed attachment stays and nothing is lost.
 #### Scenario: A slow paint
-- **WHEN** the candidate's paint is late, up to a hard limit, while its bytes keep arriving
-- **THEN** it keeps being fed; past the limit it is dropped and the displayed attachment stays, with its input unaffected; no attach with `history: 0` is made for a candidate.
+- **WHEN** the candidate's paint is late while its bytes keep arriving
+- **THEN** it keeps being fed up to a hard limit and is then dropped; the displayed attachment stays and its input is unaffected; no attach with `history: 0` is made for a candidate.
 #### Scenario: Core refuses
-- **WHEN** Core rejects the attach of the candidate
-- **THEN** the tree is not invalidated and reloaded, the displayed attachment stays and the try is not repeated.
+- **WHEN** Core rejects the candidate's attach
+- **THEN** the tree is not invalidated or reloaded, the displayed attachment stays and the try is spent.
+#### Scenario: Events under a pending candidate
+- **WHEN** the pane is resized or moves, the window's focus changes, another tab is shown, the pane leaves the tree or the connection drops
+- **THEN** the candidate is dropped (its stream discarded) and the try is spent.
 #### Scenario: Later finds
-- **WHEN** the user closes the bar and opens it again, or types another query, in the same pane, or the first try ended in any way
+- **WHEN** the user closes the bar and opens it again, or types another query, in the same pane with the same attachment
 - **THEN** no attach is made.
-#### Scenario: Another attach after a switch
-- **WHEN** the pane was replaced by the candidate and later the window changes focus, is resized or returns to the tab
-- **THEN** the new attach asks for `findHistory` directly.
-#### Scenario: A reconnect
-- **WHEN** the connection returns with the bar open on the pane
-- **THEN** the new presentation attaches the pane with the usual history and the bar tries once more.
+#### Scenario: Another attach
+- **WHEN** after a switch the window changes focus, is resized, returns to the tab or reconnects
+- **THEN** the pane attaches with the usual history, and a new ⌘F tries again.
+#### Scenario: Held input and an image across the switch
+- **WHEN** keys are held for the displayed attachment and it shows a kitty image at the moment of the switch
+- **THEN** the keys go out on the new channel in order, and the image is still shown.
 #### Scenario: A full-screen app in front
 - **WHEN** vim, less or another full-screen program is in front during the try
 - **THEN** the candidate's paint carries the main screen's history and the alt screen's current state and modes; held keys go out after `initialModesReady` in order, no resize is sent, and the program is sent nothing by the try. The bar searches the alt screen meanwhile (D1), and the deeper history is there when the program exits.
