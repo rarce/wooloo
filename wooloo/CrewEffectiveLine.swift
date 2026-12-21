@@ -47,13 +47,11 @@ struct CrewOptionsPreview: Equatable, Sendable {
         environment.skillInstalled = skillInstalled
         let roles = manifest.roles.filter { $0.kind == .claude }.map { role -> Role in
             var shown = modelOptions(of: role, in: manifest)
-            // A file that sets nothing makes no entry for the role, and the mode is then Claude's own.
+            // Every Claude role has its options, the mode among them: wooloo's default when nothing sets it.
             shown += options.roles.first { $0.name == role.name }?.options.map { option in
                 CrewClaudeSummary.Option(key: option.key.rawValue, values: option.values, origin: option.origin.rawValue,
                                          sensitive: option.sensitive)
-            } ?? [CrewClaudeSummary.Option(key: CrewClaudeOptions.Key.permissionMode.rawValue,
-                                           values: [CrewClaudeOptions.defaultModeText],
-                                           origin: CrewClaudeOptions.Origin.claudeDefault.rawValue, sensitive: nil)]
+            } ?? []
             let line = CrewLauncher.Run.launchLine(
                 conversationName: role.name, prompt: CrewPlanner.promptPath(manifest, role.name),
                 args: CrewPlanner.agentArguments(manifest, environment, role.name), session: sessionPlaceholder,

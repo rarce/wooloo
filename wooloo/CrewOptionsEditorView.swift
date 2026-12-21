@@ -110,7 +110,7 @@ struct CrewClaudeSettingsEditor: View {
             labeled("Permission mode") {
                 Picker("Permission mode", selection: $settings.permissionMode) {
                     let fallback = inherited?.permissionMode.map(CrewOptionsText.modeTitle)
-                    Text(CrewOptionsText.origin(own: false, inherited: fallback)).tag(String?.none)
+                    Text(CrewOptionsText.modeOrigin(inherited: fallback)).tag(String?.none)
                     ForEach(CrewClaudeOptions.PermissionMode.allCases, id: \.rawValue) { mode in
                         Text(CrewOptionsText.modeTitle(mode.rawValue)).tag(String?.some(mode.rawValue))
                     }
@@ -119,7 +119,10 @@ struct CrewClaudeSettingsEditor: View {
                 .frame(maxWidth: 300, alignment: .leading)
                 Spacer()
             }
-            if let reason = CrewOptionsText.modeWarning(settings.permissionMode) {
+            // What the roles start with is confirmed, set or not: the default mode is Auto.
+            if let reason = CrewOptionsText.modeWarning(
+                level == "crew" || settings.permissionMode != nil
+                    ? CrewOptionsText.effectiveMode(own: settings.permissionMode, inherited: nil) : nil) {
                 Label("Confirmed before a start: \(reason).", systemImage: "exclamationmark.triangle.fill")
                     .font(.system(size: typography.caption)).foregroundStyle(theme.warningText)
             }

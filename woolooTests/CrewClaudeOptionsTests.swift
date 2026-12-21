@@ -65,9 +65,23 @@ final class CrewClaudeOptionsTests: XCTestCase {
 
     // MARK: Reading
 
-    func testAFileThatSetsNothingMakesNoOptions() throws {
-        XCTAssertEqual(try options(""), .none)
-        XCTAssertEqual(try options("[claude]\n[roles.fx-dev]\n"), .none)
+    func testAFileThatSetsNothingStartsEveryRoleInAutoMode() throws {
+        let made = try options("")
+        XCTAssertEqual(try options("[claude]\n[roles.fx-dev]\n"), made, "A file with no keys sets what no file sets")
+        XCTAssertNotEqual(made, .none)
+        for role in ["fx-lead", "fx-dev"] {
+            let mode = try option(made, role, .permissionMode)
+            XCTAssertEqual(mode.values, ["auto"], role)
+            XCTAssertEqual(mode.origin, .woolooDefault, role)
+            XCTAssertEqual(mode.sensitive, "lets Claude decide which actions need approval", "Confirmed once, like a mode set in the file")
+            XCTAssertEqual(made.arguments(role: role), ["--permission-mode", "auto"], role)
+            XCTAssertEqual(made.roles.first { $0.name == role }?.options.count, 1, "Nothing else is set")
+        }
+        XCTAssertTrue(made.hasSensitive)
+        XCTAssertNotNil(made.fingerprint)
+        XCTAssertEqual(try XCTUnwrap(made.summary).needsConfirmation, true)
+        // A crew with no Claude role has no options to start.
+        XCTAssertNil(CrewClaudeOptions.none.fingerprint)
         XCTAssertNil(CrewClaudeOptions.none.fingerprint)
         XCTAssertNil(CrewClaudeOptions.none.summary)
         XCTAssertEqual(CrewClaudeOptions.none.arguments(role: "fx-dev"), [])
@@ -100,11 +114,11 @@ final class CrewClaudeOptionsTests: XCTestCase {
         """)
         XCTAssertEqual(try option(made, "fx-lead", .allowedTools).values, ["Read", "Grep"])
         XCTAssertEqual(try option(made, "fx-dev", .allowedTools).values, ["Bash(git *)"])
-        // Without a mode anywhere, the default is shown but not passed.
+        // Without a mode anywhere, wooloo's default is shown and passed.
         let mode = try option(made, "fx-dev", .permissionMode)
-        XCTAssertEqual(mode.origin, .claudeDefault)
-        XCTAssertEqual(mode.values, ["Claude's configured default"])
-        XCTAssertFalse(made.arguments(role: "fx-dev").contains("--permission-mode"), "Unset passes no flag")
+        XCTAssertEqual(mode.origin, .woolooDefault)
+        XCTAssertEqual(mode.values, ["auto"])
+        XCTAssertEqual(made.arguments(role: "fx-dev"), ["--permission-mode", "auto", "--allowed-tools", "Bash(git *)"])
     }
 
     func testTheFlagsComeInAFixedOrder() throws {
@@ -121,12 +135,13 @@ final class CrewClaudeOptionsTests: XCTestCase {
             "--permission-mode", "dontAsk", "--allowed-tools", "Edit", "--disallowed-tools", "WebFetch",
             "--tools", "Read", "--add-dir", "/shared", "--agent", "reviewer",
         ])
-        XCTAssertEqual(made.arguments(role: "fx-dev"), [], "Another role's options are not this one's")
+        XCTAssertEqual(made.arguments(role: "fx-dev"), ["--permission-mode", "auto"], "Another role's options are not this one's")
         XCTAssertEqual(made.arguments(role: "nobody"), [])
         // No tools at all is `--tools ""`.
-        XCTAssertEqual(try options("[claude]\ntools = []").arguments(role: "fx-lead"), ["--tools", ""])
+        XCTAssertEqual(try options("[claude]\ntools = []").arguments(role: "fx-lead"), ["--permission-mode", "auto", "--tools", ""])
         // An empty list of the others sets no flag.
-        XCTAssertEqual(try options("[claude]\nallowed_tools = []\ndisallowed_tools = []").arguments(role: "fx-lead"), [])
+        XCTAssertEqual(try options("[claude]\nallowed_tools = []\ndisallowed_tools = []").arguments(role: "fx-lead"),
+                       ["--permission-mode", "auto"])
     }
 
     // MARK: Classification
@@ -165,7 +180,7 @@ final class CrewClaudeOptionsTests: XCTestCase {
     func testAllowedToolsAreSensitiveAndTheRestrictingOptionsAreNot() throws {
         XCTAssertNotNil(try option(try options("[claude]\nallowed_tools = [\"Bash(git *)\"]"), "fx-lead", .allowedTools).sensitive)
         XCTAssertNil(try option(try options("[claude]\nallowed_tools = []"), "fx-lead", .allowedTools).sensitive)
-        XCTAssertFalse(try options("[claude]\ndisallowed_tools = [\"Bash\"]\ntools = [\"Read\"]").hasSensitive)
+        XCTAssertFalse(try options("[claude]\npermission_mode = \"plan\"\ndisallowed_tools = [\"Bash\"]\ntools = [\"Read\"]").hasSensitive)
     }
 
     func testAnAgentIsSensitiveAndSaysItsFileIsNotCovered() throws {
@@ -338,7 +353,10 @@ final class CrewClaudeOptionsTests: XCTestCase {
     func testLoadingReadsTheSiblingFileOfTheCheckout() throws {
         let root = try temporary()
         let manifest = try crew(root: root)
-        XCTAssertEqual(try CrewClaudeOptions.load(root: root, manifest: manifest), .none, "No file sets nothing")
+        let unset = try CrewClaudeOptions.load(root: root, manifest: manifest)
+        XCTAssertEqual(unset.arguments(role: "fx-dev"), ["--permission-mode", "auto"], "No file: the default mode")
+        XCTAssertEqual(unset, CrewClaudeOptions.make(CrewClaudeOptions.Source(), manifest: manifest))
+        XCTAssertNotNil(unset.fingerprint)
         try FileManager.default.createDirectory(atPath: root + "/.herdr", withIntermediateDirectories: true)
         try "[roles.fx-dev]\npermission_mode = \"auto\"\n".write(toFile: root + "/" + CrewClaudeOptions.file, atomically: true, encoding: .utf8)
         let loaded = try CrewClaudeOptions.load(root: root, manifest: manifest)
@@ -424,13 +442,50 @@ final class CrewClaudeOptionsTests: XCTestCase {
                        try options("[claude]\nadd_dir = [\"/shared\"]").fingerprint)
     }
 
+    func testTheDefaultModeIsInTheFingerprintSoACrewIsAskedOnceWhenItArrives() throws {
+        let unset = try XCTUnwrap(try options("").fingerprint)
+        // The same start as asking for it by name: nothing else would differ.
+        XCTAssertEqual(try options("[claude]\npermission_mode = \"auto\"").fingerprint, unset)
+        XCTAssertNotEqual(try options("[claude]\npermission_mode = \"plan\"").fingerprint, unset)
+        XCTAssertNotEqual(try options("[claude]\npermission_mode = \"default\"").fingerprint, unset)
+        // A file that sets only tools has the default mode in its digest too, so what it confirmed before changes.
+        XCTAssertEqual(try options("[claude]\nallowed_tools = [\"Read\"]").fingerprint,
+                       try options("[claude]\nallowed_tools = [\"Read\"]\npermission_mode = \"auto\"").fingerprint)
+        // And the digest is not what an old wooloo wrote for a crew with no options: there was none.
+        XCTAssertEqual(unset.count, 64)
+    }
+
+    func testWhatThePersonWritesStillWinsOverTheDefaultMode() throws {
+        // A project default of `default`: Claude's own mode, asked for by name, so the repository's settings do not decide.
+        let project = try options("[claude]\npermission_mode = \"default\"")
+        XCTAssertEqual(project.arguments(role: "fx-lead"), ["--permission-mode", "default"])
+        XCTAssertEqual(project.arguments(role: "fx-dev"), ["--permission-mode", "default"])
+        XCTAssertEqual(try option(project, "fx-lead", .permissionMode).origin, .project)
+        XCTAssertFalse(project.hasSensitive, "Nothing relaxed is nothing to confirm")
+        // `manual` is the same start.
+        XCTAssertEqual(try options("[claude]\npermission_mode = \"manual\"").arguments(role: "fx-lead"), ["--permission-mode", "default"])
+        // A role's own mode over the default, the other role keeping wooloo's.
+        let role = try options("[roles.fx-lead]\npermission_mode = \"plan\"")
+        XCTAssertEqual(role.arguments(role: "fx-lead"), ["--permission-mode", "plan"])
+        XCTAssertEqual(try option(role, "fx-lead", .permissionMode).origin, .role)
+        XCTAssertEqual(role.arguments(role: "fx-dev"), ["--permission-mode", "auto"])
+        XCTAssertEqual(try option(role, "fx-dev", .permissionMode).origin, .woolooDefault)
+        XCTAssertTrue(role.hasSensitive, "fx-dev still has the default")
+        // The other modes pass as they do today.
+        for mode in ["acceptEdits", "dontAsk", "plan", "auto"] {
+            XCTAssertEqual(try options("[claude]\npermission_mode = \"\(mode)\"").arguments(role: "fx-lead"), ["--permission-mode", mode], mode)
+        }
+        // bypassPermissions stays out.
+        XCTAssertTrue(problems("[claude]\npermission_mode = \"bypassPermissions\"")[0].contains("not supported"))
+    }
+
     func testTheSummaryListsWhatEachRoleStartsWith() throws {
         let made = try options("[roles.fx-dev]\npermission_mode = \"acceptEdits\"\nallowed_tools = [\"Read\", \"Edit\"]")
         let summary = try XCTUnwrap(made.summary)
         XCTAssertEqual(summary.fingerprint, made.fingerprint)
         XCTAssertEqual(summary.roles.map(\.name), ["fx-lead", "fx-dev"])
         XCTAssertEqual(summary.roles[0].options.map(\.key), ["permission_mode"])
-        XCTAssertEqual(summary.roles[0].options[0].origin, "default")
+        XCTAssertEqual(summary.roles[0].options[0].origin, "wooloo")
         XCTAssertEqual(summary.roles[1].options.map(\.key), ["permission_mode", "allowed_tools"])
         XCTAssertTrue(summary.hasSensitive)
         XCTAssertTrue(summary.needsConfirmation)
@@ -445,7 +500,8 @@ final class CrewClaudeOptionsTests: XCTestCase {
         XCTAssertEqual(option.title, "Allowed tools")
         XCTAssertEqual(option.valueText, "Read, Edit")
         XCTAssertEqual(option.originText, "set for this role")
-        XCTAssertEqual(summary.roles[0].options[0].originText, "Claude default")
+        XCTAssertEqual(summary.roles[0].options[0].originText, "wooloo default")
+        XCTAssertEqual(summary.roles[0].options[0].valueText, "auto")
         XCTAssertEqual(CrewClaudeSummary.Option(key: "tools", values: [], origin: "project", sensitive: nil).valueText, "none")
     }
 
@@ -463,9 +519,9 @@ final class CrewClaudeOptionsTests: XCTestCase {
         environment.skillInstalled = true
         XCTAssertEqual(CrewPlanner.agentArguments(parsed, environment, "fx-dev"),
                        ["--model", "opus", "--permission-mode", "plan", "--add-dir", "/shared", "--add-dir", "/repo"])
-        // An extra instance has its role's options, and the lead, who has none set, only the model.
+        // An extra instance has its role's options, and the lead, who has none set, the model and wooloo's default mode.
         XCTAssertEqual(Array(CrewPlanner.agentArguments(parsed, environment, "fx-dev-2").prefix(4)), ["--model", "opus", "--permission-mode", "plan"])
-        XCTAssertEqual(CrewPlanner.agentArguments(parsed, environment, "fx-lead"), ["--model", "opus"])
+        XCTAssertEqual(CrewPlanner.agentArguments(parsed, environment, "fx-lead"), ["--model", "opus", "--permission-mode", "auto"])
     }
 
     func testTheTokenIsTheHelpersWithoutOptionsAndChangesWithThem() throws {

@@ -420,6 +420,9 @@ final class CrewClaudeAvailabilityTests: XCTestCase {
         let manifest = try crewManifest()
         XCTAssertEqual(CrewClaudeAvailability.requiredFlags(manifest: manifest, options: .none),
                        ["--session-id", "--resume", "--name", "--effort", "--model", "--fallback-model"])
+        // With the options a crew really has, wooloo's default mode is a flag every role is started with.
+        XCTAssertEqual(CrewClaudeAvailability.requiredFlags(manifest: manifest, options: CrewClaudeOptions.make(CrewClaudeOptions.Source(), manifest: manifest)),
+                       ["--session-id", "--resume", "--name", "--effort", "--model", "--fallback-model", "--permission-mode"])
         let text = "[claude]\npermission_mode = \"plan\"\ndisallowed_tools = [\"WebFetch\"]\n[roles.fx-dev]\nallowed_tools = [\"Bash(git *)\"]\nadd_dir = [\"/repo/docs\"]\n"
         let parsed = CrewClaudeOptions.parse(text, roleNames: ["fx-lead", "fx-dev"])
         XCTAssertEqual(parsed.problems, [])

@@ -14,6 +14,11 @@ import Foundation
 ///
 /// A repository decides these for whoever starts its crew, so some are sensitive and need the
 /// person's confirmation (`CrewClaudeAcceptance`), and some are refused outright.
+///
+/// **A mode that nothing sets is `auto`, wooloo's own default**, so that a crew's roles start without
+/// stopping at every permission prompt (#502). It is an option like any other: it has its origin
+/// (`woolooDefault`), it is sensitive, it is part of the fingerprint and so confirmed once, and `default` or
+/// `manual` brings Claude's default mode back.
 struct CrewClaudeOptions: Equatable, Sendable {
     static let file = ".herdr/wooloo-crew.toml"
     /// Largest file that is read, as for `crew.toml`.
@@ -30,13 +35,14 @@ struct CrewClaudeOptions: Equatable, Sendable {
 
     /// `default` and `manual` both name Claude's default mode, and both are passed as
     /// `--permission-mode default`: without the flag Claude takes the mode the repository's own
-    /// `.claude/settings.json` configures, which can be `acceptEdits`.
+    /// `.claude/settings.json` configures, which can be `acceptEdits`. Every role is started with a mode,
+    /// so that file never decides it.
     enum PermissionMode: String, CaseIterable, Equatable, Sendable {
         case `default`, manual, acceptEdits, auto, plan, dontAsk
     }
 
-    /// How a mode that is not set is shown: no flag is passed, so Claude's own settings decide.
-    static let defaultModeText = "Claude's configured default"
+    /// The mode a role gets when neither the role nor the project sets one.
+    static let woolooDefaultMode = PermissionMode.auto
 
     /// Where a path points: its real path, and whether every part of it exists.
     struct Resolved: Equatable, Sendable {
@@ -46,8 +52,8 @@ struct CrewClaudeOptions: Equatable, Sendable {
 
     enum Origin: String, Codable, Equatable, Sendable {
         case project, role
-        /// Not set anywhere: Claude's own default.
-        case claudeDefault = "default"
+        /// Not set anywhere: wooloo's own default (`woolooDefaultMode`).
+        case woolooDefault = "wooloo"
     }
 
     /// One option a role gets, with where it came from. `values` is one entry for a single value
@@ -67,9 +73,9 @@ struct CrewClaudeOptions: Equatable, Sendable {
         let arguments: [String]
     }
 
-    /// Every Claude role of the crew, and nil when the file sets nothing.
+    /// Every Claude role of the crew; none for a crew with no Claude role.
     var roles: [Role] = []
-    /// A digest of every option set, for every role; nil when the file sets nothing.
+    /// A digest of every option set, for every role; nil for a crew with no Claude role.
     var fingerprint: String?
 
     static let none = CrewClaudeOptions()
@@ -296,20 +302,18 @@ struct CrewClaudeOptions: Equatable, Sendable {
                 if let value = source.project[keyPath: path] { return (value, .project) }
                 return nil
             }
-            if let (mode, origin) = pick(\.permissionMode) {
-                let reason: String? = switch mode {
-                case .acceptEdits: "edits files without asking"
-                case .auto: "lets Claude decide which actions need approval"
-                default: nil
-                }
-                // Both spellings of the default are the same start.
-                let isDefault = mode == .default || mode == .manual
-                let value = isDefault ? PermissionMode.default.rawValue : mode.rawValue
-                options.append(Option(key: .permissionMode, values: [value], origin: origin, sensitive: reason))
-                set.append((Key.permissionMode.rawValue, .string(value)))
-            } else {
-                options.append(Option(key: .permissionMode, values: [defaultModeText], origin: .claudeDefault, sensitive: nil))
+            // Nothing sets the mode: wooloo's own default, an option like the others.
+            let (mode, origin) = pick(\.permissionMode) ?? (woolooDefaultMode, Origin.woolooDefault)
+            let reason: String? = switch mode {
+            case .acceptEdits: "edits files without asking"
+            case .auto: "lets Claude decide which actions need approval"
+            default: nil
             }
+            // Both spellings of the default are the same start.
+            let isDefault = mode == .default || mode == .manual
+            let value = isDefault ? PermissionMode.default.rawValue : mode.rawValue
+            options.append(Option(key: .permissionMode, values: [value], origin: origin, sensitive: reason))
+            set.append((Key.permissionMode.rawValue, .string(value)))
             if let (tools, origin) = pick(\.allowedTools) {
                 options.append(Option(key: .allowedTools, values: tools, origin: origin,
                                       sensitive: tools.isEmpty ? nil : "runs these tools without asking"))
@@ -361,7 +365,7 @@ struct CrewClaudeOptions: Equatable, Sendable {
 
     private static func arguments(of options: [Option]) -> [String] {
         var arguments: [String] = []
-        for option in options where option.origin != .claudeDefault {
+        for option in options {
             switch option.key {
             case .permissionMode: arguments += ["--permission-mode"] + option.values
             case .allowedTools: if !option.values.isEmpty { arguments += ["--allowed-tools"] + option.values }
@@ -423,7 +427,7 @@ struct CrewClaudeOptions: Equatable, Sendable {
     // MARK: Loading
 
     /// The options of the crew at `manifest.root`: the file read without following links and applied
-    /// to the manifest. A file that is missing sets nothing; one that does not parse, or sets an
+    /// to the manifest. A file that is missing sets nothing (each role gets the default mode); one that does not parse, or sets an
     /// option wooloo refuses, is an error with its line and column.
     @available(*, noasync, message: "Blocks its thread: call it inside BlockingWork")
     static func load(root: String, manifest: CrewManifest,
@@ -437,7 +441,8 @@ struct CrewClaudeOptions: Equatable, Sendable {
         } catch {
             throw CrewPlanner.Failure("\(CrewBoardPath.join(root, file)): \(error.localizedDescription)")
         }
-        guard let data else { return .none }
+        // No file sets nothing, and a role still starts with wooloo's default mode.
+        guard let data else { return make(Source(), manifest: manifest, canonical: canonical) }
         let bytes = Array(data)
         guard CrewJSON.isValidUTF8(bytes) else { throw CrewPlanner.Failure("\(CrewBoardPath.join(root, file)): not valid UTF-8") }
         let text = String(decoding: bytes, as: UTF8.self)
@@ -499,7 +504,7 @@ extension CrewClaudeSummary.Option {
         switch origin {
         case "project": "project default"
         case "role": "set for this role"
-        default: "Claude default"
+        default: "wooloo default"
         }
     }
 }

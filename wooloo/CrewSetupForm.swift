@@ -73,9 +73,11 @@ struct CrewSetupForm: Equatable, Sendable {
     }
 
     /// The flags `claude` must list for the crew this form makes, before there is a preview to count
-    /// them from: the ones every start line has, and those a models profile adds.
+    /// them from: the ones every start line has, the permission mode wooloo passes unless a file says
+    /// otherwise (every crew has one), and those a models profile adds.
     var requiredFlags: Set<String> {
-        CrewClaudeAvailability.baseFlags.union(models == .inherit ? [] : ["--model", "--effort", "--fallback-model"])
+        CrewClaudeAvailability.baseFlags.union(["--permission-mode"])
+            .union(models == .inherit ? [] : ["--model", "--effort", "--fallback-model"])
     }
 
     /// A reason as Git or the helper words it, capitalised and ended.

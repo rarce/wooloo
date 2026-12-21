@@ -141,6 +141,20 @@ final class CrewOptionsEditorTests: XCTestCase {
         XCTAssertEqual(second.roles[0].options.first { $0.key == .permissionMode }?.sensitive, CrewOptionsText.modeWarning("auto"))
         XCTAssertNil(CrewOptionsText.modeWarning("plan"))
         XCTAssertNil(CrewOptionsText.modeWarning(nil))
+        // Nothing set is Auto, with the same warning in the plan as in the editor.
+        let unset = CrewClaudeOptions.make(CrewClaudeOptions.Source(), manifest: manifest, canonical: { .init(path: $0, complete: true) })
+        XCTAssertEqual(unset.roles[0].options.first { $0.key == .permissionMode }?.sensitive,
+                       CrewOptionsText.modeWarning(CrewOptionsText.effectiveMode(own: nil, inherited: nil)))
+    }
+
+    func testAModeThatIsNotSetReadsAsWoolooDefaultAndNotAsClaudes() {
+        XCTAssertEqual(CrewOptionsText.modeOrigin(inherited: nil), "wooloo default (Auto)")
+        XCTAssertEqual(CrewOptionsText.modeOrigin(inherited: "Plan"), "crew default: Plan")
+        XCTAssertEqual(CrewOptionsText.effectiveMode(own: nil, inherited: nil), "auto")
+        XCTAssertEqual(CrewOptionsText.effectiveMode(own: nil, inherited: "plan"), "plan")
+        XCTAssertEqual(CrewOptionsText.effectiveMode(own: "default", inherited: "plan"), "default")
+        // The model rows still say Claude's: nothing of wooloo's stands behind an unset model.
+        XCTAssertEqual(CrewOptionsText.origin(own: false, inherited: nil), "Claude’s configured default")
     }
 
     func testWhereAValueComesFrom() {

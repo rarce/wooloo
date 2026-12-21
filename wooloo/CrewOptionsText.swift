@@ -82,6 +82,17 @@ enum CrewOptionsText {
         return inherited.map { "crew default: \($0)" } ?? "Claude’s configured default"
     }
 
+    /// What the mode picker's "not set" row says: the crew's mode when this level inherits one, else wooloo's own.
+    static func modeOrigin(inherited: String?) -> String {
+        if let inherited { return "crew default: \(inherited)" }
+        return "wooloo default (\(modeTitle(CrewClaudeOptions.woolooDefaultMode.rawValue)))"
+    }
+
+    /// The mode a level starts with when its own is not set: the crew's, else wooloo's default.
+    static func effectiveMode(own: String?, inherited: String?) -> String {
+        own ?? inherited ?? CrewClaudeOptions.woolooDefaultMode.rawValue
+    }
+
     static let ignoredByHelper = "herdr-crew ignores .herdr/wooloo-crew.toml: a role started with herdr-crew up gets none of the "
         + "permission, tool, directory or agent options. wooloo applies them when it starts the crew."
     static let confirmation = "Options that relax what Claude may do still ask for confirmation at the next start. Saving never accepts them."
