@@ -23,6 +23,49 @@ enum EditorNextFile {
     }
 }
 
+/// One walk of ⌥⌘V after the mark (#481 N11): reads the list when no review is on screen, chooses the file and says what
+/// it found. Everything it reaches is a closure, so it is tested with no window; what it says goes to `announce` and
+/// `say` only, never to the notes' model (whose problem is a modal alert titled "Can't Add a Note").
+@MainActor
+struct EditorNextFileWalk {
+    var read: () async -> Void
+    var state: () -> ReviewState
+    var isViewed: (String) -> Bool
+    /// The last read of the session failed: its list is the one before.
+    var readFailed: () -> Bool
+    /// Where the Space's folder is in its repository is known, so a listed path can be mapped. While it is not, a path
+    /// would be opened as it is listed, which in a subfolder Space is a doubled path.
+    var repositoryKnown: () -> Bool
+    /// Tells assistive technology only.
+    var announce: @MainActor (String) -> Void
+    /// Tells everyone: the editor's status line, and assistive technology.
+    var say: (String) -> Void
+    var open: (String) -> Void
+    /// How long a read takes before it says it is looking.
+    var slowAfter: Duration = .milliseconds(400)
+
+    /// `stillCurrent` is asked once the read has ended: false when the person moved on, which drops the open and says nothing.
+    func run(after path: String, readFirst: Bool, stillCurrent: () -> Bool) async {
+        if readFirst {
+            let slow = Task { @MainActor [announce, slowAfter] in
+                try? await Task.sleep(for: slowAfter)
+                if !Task.isCancelled { announce(EditorNextFile.waiting) }
+            }
+            await read()
+            slow.cancel()
+        }
+        guard stillCurrent() else { return }
+        let failed = readFirst && readFailed()
+        guard repositoryKnown() else { return say(EditorNextFile.couldNotRead) }
+        guard let next = EditorNextFile.next(after: path, in: state(), isViewed: isViewed) else {
+            return say(failed ? EditorNextFile.couldNotRead : EditorNextFile.noMoreFiles)
+        }
+        // A read that failed leaves the old list, and says so; the walk goes on with it.
+        if failed { say(EditorNextFile.couldNotRead) }
+        open(next)
+    }
+}
+
 /// What ⌥⌘V is waiting for, so a second press and a stale answer do nothing (#481 N11). One per editor view. The wait
 /// is for a read of the list that may take a while (an SSH worktree, a large repository); meanwhile the person may
 /// press again, move the caret, change tab or file. The epoch is bumped by every event that makes the answer out of

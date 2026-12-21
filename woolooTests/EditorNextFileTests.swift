@@ -81,6 +81,124 @@ final class EditorNextFileTests: XCTestCase {
         XCTAssertTrue(wait.finish(new))
     }
 
+    // MARK: What the walk says
+
+    /// Everything a walk reaches, recorded. There is no notes model among them: what the walk says goes to `say` and
+    /// `announce`, which the editor wires to its status line and VoiceOver, so no walk message can become the modal
+    /// "Can't Add a Note" alert of `EditorNoteModel.problem`.
+    private final class Recorder {
+        var said: [String] = []
+        var announced: [String] = []
+        var opened: [String] = []
+        var reads = 0
+    }
+
+    private func walk(_ list: ReviewState, viewed: Set<String> = [], failed: Bool = false, repositoryKnown: Bool = true,
+                      _ recorder: Recorder) -> EditorNextFileWalk {
+        EditorNextFileWalk(read: { recorder.reads += 1 }, state: { list }, isViewed: { viewed.contains($0) },
+                           readFailed: { failed }, repositoryKnown: { repositoryKnown },
+                           announce: { recorder.announced.append($0) }, say: { recorder.said.append($0) },
+                           open: { recorder.opened.append($0) })
+    }
+
+    func testTheLastFileSaysSoThroughTheWalksOwnChannel() async {
+        let recorder = Recorder()
+        await walk(state([entry("a.txt")]), recorder).run(after: "a.txt", readFirst: true, stillCurrent: { true })
+        XCTAssertEqual(recorder.said, [EditorNextFile.noMoreFiles])
+        XCTAssertEqual(recorder.opened, [])
+        XCTAssertEqual(recorder.reads, 1)
+    }
+
+    func testAShownReviewIsNotReadAndItsListIsUsedAsItIs() async {
+        let recorder = Recorder()
+        await walk(state([entry("a.txt"), entry("b.txt")]), recorder).run(after: "a.txt", readFirst: false, stillCurrent: { true })
+        XCTAssertEqual(recorder.reads, 0)
+        XCTAssertEqual(recorder.opened, ["b.txt"])
+        XCTAssertEqual(recorder.said, [])
+    }
+
+    func testAFailedReadKeepsTheOldListAndSaysSo() async {
+        let recorder = Recorder()
+        await walk(state([entry("a.txt"), entry("b.txt")]), failed: true, recorder)
+            .run(after: "a.txt", readFirst: true, stillCurrent: { true })
+        XCTAssertEqual(recorder.said, [EditorNextFile.couldNotRead])
+        XCTAssertEqual(recorder.opened, ["b.txt"], "the old list still serves")
+
+        let none = Recorder()
+        await walk(state([entry("a.txt")]), failed: true, none).run(after: "a.txt", readFirst: true, stillCurrent: { true })
+        XCTAssertEqual(none.said, [EditorNextFile.couldNotRead], "a list that may be stale does not claim there are no more files")
+    }
+
+    func testWithoutTheFoldersPlaceInTheRepositoryTheWalkRefusesAndOpensNothing() async {
+        let recorder = Recorder()
+        await walk(state([entry("app/a.swift"), entry("app/b.swift")]), repositoryKnown: false, recorder)
+            .run(after: "app/a.swift", readFirst: true, stillCurrent: { true })
+        XCTAssertEqual(recorder.said, [EditorNextFile.couldNotRead])
+        XCTAssertEqual(recorder.opened, [], "listed as it is, the path would be doubled in a subfolder Space")
+    }
+
+    func testAnAnswerThatIsOutOfDateOpensNothingAndSaysNothing() async {
+        let recorder = Recorder()
+        await walk(state([entry("a.txt"), entry("b.txt")]), recorder).run(after: "a.txt", readFirst: true, stillCurrent: { false })
+        XCTAssertEqual(recorder.opened, [])
+        XCTAssertEqual(recorder.said, [])
+    }
+
+    func testASlowReadAnnouncesThatItIsLooking() async {
+        let recorder = Recorder()
+        var slow = walk(state([entry("a.txt"), entry("b.txt")]), recorder)
+        slow.slowAfter = .milliseconds(10)
+        slow.read = { try? await Task.sleep(for: .milliseconds(200)) }
+        await slow.run(after: "a.txt", readFirst: true, stillCurrent: { true })
+        XCTAssertEqual(recorder.announced, [EditorNextFile.waiting])
+        XCTAssertEqual(recorder.said, [], "the wait is said to VoiceOver only")
+
+        let quick = Recorder()
+        await walk(state([entry("a.txt"), entry("b.txt")]), quick).run(after: "a.txt", readFirst: true, stillCurrent: { true })
+        XCTAssertEqual(quick.announced, [], "a quick read does not talk")
+    }
+
+    // MARK: A read that is under way when ⌥⌘V waits
+
+    @MainActor private final class Hold {
+        var calls = 0
+        private var waiters: [CheckedContinuation<Void, Never>] = []
+        func hook() async {
+            calls += 1
+            guard calls == 1 else { return }
+            await withCheckedContinuation { waiters.append($0) }
+        }
+        func release() { for waiter in waiters { waiter.resume() }; waiters = [] }
+    }
+
+    /// The wait ends with the first read that began after it: not with the read already under way, which listed before the
+    /// file the agent just wrote, and not with a quiet queue, which a review that keeps reading never has.
+    func testTheWaitEndsWithTheFirstReadThatBeganAfterIt() async throws {
+        let sandbox = try WorkspaceGitSandbox()
+        defer { sandbox.tearDown() }
+        _ = try sandbox.repository("repo", files: ["a.txt": "a\n"])
+        try sandbox.write(["a.txt": "a\nmore\n"], in: "repo")
+        let directory = NoteFixture.temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let session = makeSession(sandbox.location("repo"), in: directory)
+        let hold = Hold()
+        session.readHook = { await hold.hook() }
+        session.refresh(manual: true)
+        for _ in 0..<200 where hold.calls < 1 { try await Task.sleep(for: .milliseconds(25)) }
+        XCTAssertEqual(hold.calls, 1, "a read is under way")
+
+        var callsAtEnd: Int?
+        let waiting = Task { @MainActor in
+            await session.readForEditor()
+            callsAtEnd = hold.calls
+        }
+        try await Task.sleep(for: .milliseconds(100))
+        hold.release()
+        await waiting.value
+        XCTAssertEqual(callsAtEnd, 2, "it came back after the second read, which began after it asked")
+        session.close()
+    }
+
     // MARK: The first change
 
     func testATabOpenedByTheWalkGoesToItsFirstChangeOnceTheChangesAreRead() {

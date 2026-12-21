@@ -293,6 +293,7 @@ struct WorkspaceDocumentView: View {
     @State private var lineChangeCoordinator = EditorLineChangeCoordinator()
     /// What ⌥⌘V is waiting for (#481 N11).
     @State private var nextFile = EditorNextFileWait()
+    @StateObject private var walkStatus = EditorWalkStatus()
     @State private var blameCoordinator = EditorGitBlameCoordinator()
     @State private var multiCursorCoordinator = EditorMultiCursorCoordinator()
     @State private var noteMenuCoordinator = EditorNotesMenuCoordinator()
@@ -440,6 +441,10 @@ struct WorkspaceDocumentView: View {
             }
             if let message = document.errorBannerMessage {
                 errorBanner(message)
+                Divider()
+            }
+            if let text = walkStatus.text {
+                walkStatusBar(text)
                 Divider()
             }
             if document.findNoticeAt != nil, document.kind != .file {
@@ -632,6 +637,12 @@ struct WorkspaceDocumentView: View {
         .onChange(of: document.path) { _, _ in nextFile.invalidate() }
         .onChange(of: document.textRevision) { _, _ in nextFile.invalidate() }
         .onChange(of: document.revealsFirstChangeUntil) { _, _ in goToFirstChangeIfAsked() }
+        // The deadline ends the wait for the changes even if no change arrives: the tab does not keep it for a later one.
+        .task(id: document.revealsFirstChangeUntil) {
+            guard let until = document.revealsFirstChangeUntil else { return }
+            do { try await Task.sleep(for: .seconds(max(until.timeIntervalSinceNow, 0) + 0.05)) } catch { return }
+            goToFirstChangeIfAsked()
+        }
         .onDisappear { nextFile.invalidate() }
     }
 
@@ -767,25 +778,16 @@ struct WorkspaceDocumentView: View {
         viewed.mark()
         let (root, path) = (resolved.root, resolved.path)
         let shown = actions.reviewIsShown?(root) ?? false
-        let (wait, model) = (nextFile, notes)
+        let (wait, status) = (nextFile, walkStatus)
+        // What the walk says goes to the status line and to VoiceOver, never to the notes' model: its problem is a modal
+        // alert titled "Can't Add a Note".
+        let walk = EditorNextFileWalk(read: { await session.readForEditor() }, state: { session.state },
+                                      isViewed: { session.isViewed($0) }, readFailed: { session.error != nil },
+                                      repositoryKnown: { session.repository != nil },
+                                      announce: { EditorAnnouncement.post($0) }, say: { status.show($0) },
+                                      open: { open(root, $0) })
         Task { @MainActor in
-            if !shown {
-                // A slow read says so; a quick one does not talk.
-                let slow = Task {
-                    try? await Task.sleep(for: .milliseconds(400))
-                    if !Task.isCancelled { EditorAnnouncement.post(EditorNextFile.waiting) }
-                }
-                await session.readForEditor()
-                slow.cancel()
-            }
-            guard wait.finish(epoch) else { return }
-            let next = EditorNextFile.next(after: path, in: session.state, isViewed: session.isViewed)
-            if !shown, session.error != nil {
-                // A read that failed leaves the old list, and says so.
-                EditorAnnouncement.post(EditorNextFile.couldNotRead)
-            }
-            guard let next else { return model.report(EditorNextFile.noMoreFiles) }
-            open(root, next)
+            await walk.run(after: path, readFirst: !shown, stillCurrent: { wait.finish(epoch) })
         }
     }
 
@@ -1925,6 +1927,19 @@ struct WorkspaceDocumentView: View {
             try? await Task.sleep(nanoseconds: UInt64(EditorFindNotice.duration * 1_000_000_000))
             if document.findNoticeAt == shown { document.findNoticeAt = nil }
         }
+    }
+
+    /// What ⌥⌘V's walk said ("No more files to review"), for a few seconds.
+    private func walkStatusBar(_ text: String) -> some View {
+        HStack(spacing: 8) {
+            Image(systemName: "checkmark.circle").foregroundStyle(.secondary).accessibilityHidden(true)
+            Text(text).font(.system(size: typography.secondary))
+            Spacer(minLength: 0)
+            Button { walkStatus.dismiss() } label: { Image(systemName: "xmark") }
+                .buttonStyle(.plain).foregroundStyle(.secondary).accessibilityLabel("Dismiss")
+        }
+        .padding(.horizontal, 12).padding(.vertical, 6)
+        .background(theme.barBackground)
     }
 
     private var canOpenInReview: Bool { document.kind == .change && document.commit == nil && actions.onOpenInReview != nil }
