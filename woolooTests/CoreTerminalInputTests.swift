@@ -779,19 +779,44 @@ final class CoreTerminalInputTests: XCTestCase {
     @MainActor
     func testTheQueryIsRememberedPerConnectionAndPane() {
         let queries = TerminalFindQueries()
-        let (a, b) = (NSObject(), NSObject())
-        queries.set("needle", connection: ObjectIdentifier(a), pane: "t1")
-        queries.set("other", connection: ObjectIdentifier(a), pane: "t2")
-        queries.set("same pane id", connection: ObjectIdentifier(b), pane: "t1")
-        XCTAssertEqual(queries.query(connection: ObjectIdentifier(a), pane: "t1"), "needle")
-        XCTAssertEqual(queries.query(connection: ObjectIdentifier(b), pane: "t1"), "same pane id")
-        queries.prune(connection: ObjectIdentifier(a), keeping: ["t2"])
-        XCTAssertNil(queries.query(connection: ObjectIdentifier(a), pane: "t1"), "Its pane is gone")
-        XCTAssertEqual(queries.query(connection: ObjectIdentifier(a), pane: "t2"), "other")
-        XCTAssertEqual(queries.query(connection: ObjectIdentifier(b), pane: "t1"), "same pane id", "Another connection's panes are not pruned")
-        queries.set("", connection: ObjectIdentifier(a), pane: "t2")
-        XCTAssertNil(queries.query(connection: ObjectIdentifier(a), pane: "t2"), "An empty query is forgotten")
+        let (a, b) = ("local|one", "ssh|other")
+        queries.set("needle", connection: a, pane: "t1")
+        queries.set("other", connection: a, pane: "t2")
+        queries.set("same pane id", connection: b, pane: "t1")
+        XCTAssertEqual(queries.query(connection: a, pane: "t1"), "needle")
+        XCTAssertEqual(queries.query(connection: b, pane: "t1"), "same pane id")
+        queries.prune(connection: a, keeping: ["t2"])
+        XCTAssertNil(queries.query(connection: a, pane: "t1"), "Its pane is gone")
+        XCTAssertEqual(queries.query(connection: a, pane: "t2"), "other")
+        XCTAssertEqual(queries.query(connection: b, pane: "t1"), "same pane id", "Another connection's panes are not pruned")
+        queries.set("", connection: a, pane: "t2")
+        XCTAssertNil(queries.query(connection: a, pane: "t2"), "An empty query is forgotten")
         XCTAssertEqual(queries.count, 1)
+    }
+
+    /// #485: the key is the connection's id, not its store's address, and a connection the window closes leaves nothing.
+    @MainActor
+    func testTwoConnectionsWithTheSamePaneIdShareNoQueryAndAClosedOneLeavesNoEntries() {
+        let queries = TerminalFindQueries()
+        let (local, remote, third) = ("local|wooloo", "ssh|host|wooloo", "ssh|other|wooloo")
+        queries.set("on this Mac", connection: local, pane: "t1")
+        queries.set("on the host", connection: remote, pane: "t1")
+        queries.set("elsewhere", connection: third, pane: "t1")
+        XCTAssertEqual(queries.openingQuery(connection: local, pane: "t1"), "on this Mac")
+        XCTAssertEqual(queries.openingQuery(connection: remote, pane: "t1"), "on the host")
+        XCTAssertNil(queries.openingQuery(connection: "ssh|new|wooloo", pane: "t1"), "a new connection starts with none")
+        // The bar moving to t1 on another connection carries its text over without taking the other's.
+        let moved = queries.moving(to: "t1", connection: "ssh|new|wooloo", current: "typed")
+        XCTAssertEqual(moved.query, "typed")
+        XCTAssertFalse(moved.changed)
+        XCTAssertEqual(queries.query(connection: remote, pane: "t1"), "on the host")
+        // The window closes two connections: only the one it keeps has entries.
+        queries.keep(connections: [local])
+        XCTAssertEqual(queries.count, 1)
+        XCTAssertEqual(queries.query(connection: local, pane: "t1"), "on this Mac")
+        XCTAssertNil(queries.query(connection: remote, pane: "t1"))
+        queries.keep(connections: [])
+        XCTAssertEqual(queries.count, 0)
     }
 
     /// An input method's marked text is not searched until it is committed.
@@ -818,7 +843,7 @@ final class CoreTerminalInputTests: XCTestCase {
     @MainActor
     func testTheBarRestoresAndCarriesQueries() {
         let queries = TerminalFindQueries()
-        let connection = ObjectIdentifier(NSObject())
+        let connection = "local|one"
         XCTAssertNil(queries.openingQuery(connection: connection, pane: "t1"), "Nothing remembered: the bar opens empty")
         queries.set("needle", connection: connection, pane: "t1")
         XCTAssertEqual(queries.openingQuery(connection: connection, pane: "t1"), "needle")
@@ -841,7 +866,7 @@ final class CoreTerminalInputTests: XCTestCase {
     @MainActor
     func testAnEmptyOrMissingTreeForgetsNoQuery() {
         let queries = TerminalFindQueries()
-        let connection = ObjectIdentifier(NSObject())
+        let connection = "local|one"
         queries.set("a", connection: connection, pane: "t1")
         queries.set("b", connection: connection, pane: "t2")
         queries.prune(connection: connection, loadedPanes: nil)

@@ -23,6 +23,8 @@
 - [x] 4.2 A nil status (the pane closed) clears the label instead of reading "No results"; the label never says it while the total is above zero (alternate screen).
 - [x] 4.3 No search while the field has marked text (IME); searching writes nothing to Core (no bytes, no focus frame); a pruned match leaves the count (small cap); Escape's return of the keyboard is covered by the existing focus test.
 
+- [x] 4.x (#485) The queries are keyed by the connection's `contextID`, not `ObjectIdentifier(store)`: pane ids repeat across connections and a freed store's address is reused. The window forgets a connection's entries when it leaves `destinations.stores` (`TerminalFindQueries.keep(connections:)`).
+
 ## 5. Reach note (F9)
 
 - [x] 5.1 The bar says "Searched the last N lines" once the search is complete, N the emulator's scrollback rows.
