@@ -441,7 +441,6 @@ final class HerdrNotifierTests: XCTestCase {
         }
     }
 
-    /// Herdr reports idle rather than done when a client watched the pane finish.
     /// The last connected window closes while the other is down: nobody follows the context until that one returns, so what
     /// changed meanwhile is a silent baseline, as when both lose the connection (#497).
     func testWhenTheLastConnectedWindowClosesTheOneThatReturnsFeedsWithASilentBaseline() async throws {
@@ -503,6 +502,7 @@ final class HerdrNotifierTests: XCTestCase {
         XCTAssertEqual(sounds.played, 1, "once")
     }
 
+    /// Herdr reports idle rather than done when a client watched the pane finish.
     func testIdenticalPaneIDsKeepIndependentAttentionAcrossDestinations() throws {
         let notifier = HerdrNotifier()
         defer { notifier.reset() }
