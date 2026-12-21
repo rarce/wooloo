@@ -297,9 +297,8 @@ private struct DestinationContentView: View {
         .onChange(of: herdr.selectedPaneID) { _, _ in destinations.acknowledgeVisiblePane() }
         .onChange(of: herdr.surfaceLayout) { _, _ in
             destinations.acknowledgeVisiblePane()
-            if let panes = herdr.snapshot?.panes {
-                window.terminalFindQueries.prune(connection: ObjectIdentifier(herdr), keeping: Set(panes.map(\.paneID)))
-            }
+            window.terminalFindQueries.prune(connection: ObjectIdentifier(herdr),
+                                             loadedPanes: herdr.snapshot?.panes.map(\.paneID))
         }
         .onChange(of: activeDocumentID) { _, _ in destinations.acknowledgeVisiblePane() }
         .onChange(of: destinations.terminalRequestID) { _, _ in showSelectedSpace() }

@@ -30,6 +30,8 @@ struct TerminalFindBar: View, FindNavigation {
     @State private var reach: Int?
     /// Set when `close` clears the field, which is not a query the pane should forget.
     @State private var keepsRemembered = false
+    /// A find that waited for an input method to commit its marked text.
+    @State private var waitsForComposition = false
 
     final class WeakView {
         weak var view: NSView?
@@ -76,6 +78,11 @@ struct TerminalFindBar: View, FindNavigation {
         .task(id: PollKey(active: isPresented && established && !query.isEmpty, paneID: paneID)) {
             guard isPresented, established, !query.isEmpty else { return }
             while !Task.isCancelled {
+                // The composition ended with the same text, so the query did not change: search now.
+                if Self.searchesAfterComposition(waiting: waitsForComposition, composing: Self.isComposing(returnFocus.field)) {
+                    waitsForComposition = false
+                    find(older: true)
+                }
                 let next = await BlockingWork.run(priority: .userInitiated) { store.terminalFindStatus() }
                 let lines = await BlockingWork.run(priority: .userInitiated) { store.terminalSearchedLines() }
                 if next != status { status = next }
@@ -96,9 +103,12 @@ struct TerminalFindBar: View, FindNavigation {
         return Self.reachNote(status: status, lines: reach)
     }
 
+    /// A find put off by marked text runs once the input method has committed it.
+    static func searchesAfterComposition(waiting: Bool, composing: Bool) -> Bool { waiting && !composing }
+
     static func reachNote(status: TerminalFindStatus?, lines: Int?) -> String? {
         guard let status, status.complete, let lines, lines > 0 else { return nil }
-        return "Searched the last \(lines) lines"
+        return "Searched the last \(lines.formatted(.number)) lines"
     }
 
     private var row: some View {
@@ -134,7 +144,7 @@ struct TerminalFindBar: View, FindNavigation {
 
     /// The bar opens on a pane that has a remembered query: it shows it, selected, and searches.
     private func restoreRememberedQuery() {
-        guard let paneID, let kept = queries.query(connection: ObjectIdentifier(store), pane: paneID), !kept.isEmpty else { return }
+        guard let paneID, let kept = queries.openingQuery(connection: ObjectIdentifier(store), pane: paneID) else { return }
         query = kept
         DispatchQueue.main.async { returnFocus.field?.currentEditor()?.selectAll(nil) }
         find(older: true)
@@ -146,11 +156,11 @@ struct TerminalFindBar: View, FindNavigation {
         reach = nil
         searched = false
         guard isPresented, let new else { return }
-        if let kept = queries.query(connection: ObjectIdentifier(store), pane: new), kept != query {
-            query = kept
+        let moved = queries.moving(to: new, connection: ObjectIdentifier(store), current: query)
+        if moved.changed {
+            query = moved.query
             return  // the query's change searches
         }
-        queries.set(query, connection: ObjectIdentifier(store), pane: new)
         find(older: true)
     }
 
@@ -184,7 +194,11 @@ struct TerminalFindBar: View, FindNavigation {
 
     private func find(older: Bool) {
         // An input method's marked text is not a query yet: the search runs when it is committed.
-        guard !Self.isComposing(returnFocus.field) else { return }
+        if Self.isComposing(returnFocus.field) {
+            waitsForComposition = true
+            return
+        }
+        waitsForComposition = false
         searching?.cancel()
         let text = query
         guard !text.isEmpty else {
@@ -242,6 +256,26 @@ final class TerminalFindQueries {
     /// Forgets the queries of panes a connection no longer has.
     func prune(connection: ObjectIdentifier, keeping panes: Set<String>) {
         queries = queries.filter { $0.key.connection != connection || panes.contains($0.key.pane) }
+    }
+
+    /// Prunes with a loaded tree only: no snapshot, or one with no panes (a reconnect in between), forgets nothing.
+    func prune(connection: ObjectIdentifier, loadedPanes panes: [String]?) {
+        guard let panes, !panes.isEmpty else { return }
+        prune(connection: connection, keeping: Set(panes))
+    }
+
+    /// What the bar opens on a pane with: its remembered query, when it has one.
+    func openingQuery(connection: ObjectIdentifier, pane: String) -> String? {
+        guard let kept = query(connection: connection, pane: pane), !kept.isEmpty else { return nil }
+        return kept
+    }
+
+    /// The bar moves to `pane` while showing `current`: the pane's own query if it has a different one (`changed`),
+    /// and otherwise the text carries over and becomes that pane's.
+    func moving(to pane: String, connection: ObjectIdentifier, current: String) -> (query: String, changed: Bool) {
+        if let kept = query(connection: connection, pane: pane), kept != current { return (kept, true) }
+        set(current, connection: connection, pane: pane)
+        return (current, false)
     }
 
     var count: Int { queries.count }

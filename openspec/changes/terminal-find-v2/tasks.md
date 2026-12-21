@@ -29,3 +29,4 @@
 - Follow-up issue (for the lead to file): on the first ⌘F in a pane, re-attach that pane with a bigger `history`. It keeps positions, reuses the re-attach restart (F8a), and replaces the `terminal.read` idea.
 
 ## 6. Archive
+- [x] 6.0 Final corrections: a resize forces a feed (viewport key holds the size); the queries are pruned only with a loaded, non-empty tree; a find put off by marked text runs when it commits; the reach note uses the locale's thousands separator. Tests: `testAResizeAfterASlowFeedForcesAFeedAndNewMatches`, `testAnEmptyOrMissingTreeForgetsNoQuery`, `testTheBarRestoresAndCarriesQueries`, `testAFindPutOffForMarkedTextRunsWhenItIsCommitted`, `testTheBarSaysHowFarTheSearchReaches`.

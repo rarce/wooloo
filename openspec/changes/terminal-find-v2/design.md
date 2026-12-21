@@ -20,7 +20,7 @@ A feed under the lock costs 18–20 ms with 10 MB and a hot one-letter query. Af
 `FindColors` picks each text colour from the actual background (the theme's foreground or background, black or white, whichever reads best: 4.5:1 is always reachable with black or white), raises the yellow share of the match background until it stands out from the plain background (1.5:1), picks the selected background as the theme colour furthest from the match background, and gives the selected match bold and underline so colour is not the only cue. A test loops over every bundled theme.
 
 ### D6. The window's search stays on a pane that is hidden
-A retire without hand-off (another tab, a zoom, the panel toggled) keeps `activeFind` and arms the restart for the pane's next attach; a hidden pane has no status, so the bar shows nothing meanwhile (a zoom is this window's own; Core does not set one). The search ends with the bar, with a find in another pane, or when the terminal leaves the tree.
+A retire without hand-off (another tab, a zoom, the panel toggled) keeps `activeFind` and arms the restart for the pane's next attach; a hidden pane has no status, so the bar shows nothing meanwhile (the zoom comes from `backend.zoomedPane(in:)`, read by `arrange()`, so another client's zoom hides a pane the same way; a hidden pane answers nil, which the bar shows as ""). The search ends with the bar, with a find in another pane, or when the terminal leaves the tree.
 
 ## Risks
 

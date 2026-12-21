@@ -689,13 +689,21 @@ public final class VTTerminal {
     private var lastFeedNanoseconds: UInt64 = 0
 
     /// Where the viewport was at the last feed: a scroll since then makes the cached match list wrong.
-    private var viewportAtFeed = 0
+    private var viewportAtFeed = ViewportKey(place: 0, cols: 0, rows: 0)
 
     /// A key for the viewport's place that output at the bottom does not change: the live screen, or the
     /// first row of the older lines shown.
-    private var viewportKey: Int {
+    private struct ViewportKey: Equatable {
+        let place: Int
+        let cols: Int
+        let rows: Int
+    }
+
+    /// A resize counts as moving the viewport: the cached match list is in the old grid's cells.
+    private var viewportKey: ViewportKey {
         let position = scrollPosition
-        return position.offset + position.length >= position.total ? -1 : position.offset
+        return ViewportKey(place: position.offset + position.length >= position.total ? -1 : position.offset,
+                           cols: cols, rows: rows)
     }
 
     private func timedFeed(_ search: GhosttySearch) -> Bool {
