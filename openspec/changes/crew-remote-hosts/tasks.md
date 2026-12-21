@@ -83,7 +83,7 @@
   today) is the hub, the role is placed on a machine and is neither the target nor the sender; the frame signs the hub and names the role as its
   claim; the hub's prompt names the command instead of "relay it yourself".
 
-- [ ] 3.5 Once #513 is in main: replace the copy of `PromptDraft`'s box rule in `CrewRemoteDelivery` with `PromptDraft` itself (one definition of the input box).
+- [x] 3.5 (#525) Once #513 is in main: replace the copy of `PromptDraft`'s box rule in `CrewRemoteDelivery` with `PromptDraft` itself (one definition of the input box).
 
 ## 4. Star health
 
@@ -155,6 +155,11 @@ the fake core changes only in 1 and 3 (4 uses what 1 adds).
 - [ ] 6.2 Live checks 7-12 and 14 of the doc on a Mac in an isolated session (uncertain delivery and the echo test,
   including a draft held past `draft_wait`; checkout as text; `whois`; relay; unplugged line; restricted transport;
   the hub as a shell and the send recipe).
+  Check 7 also has to settle two screens that read as `delivered` today, which is harmless only while `CrewRemoteDelivery.deliveredByReading` is false. Neither may read
+  as `delivered` when it is turned on:
+  - the message's header quoted in output, on a line that starts with `>` (taken for Claude's echo of a submitted message);
+  - a draft that holds the header, then a rule as wide as the box, then a line that starts with `>`: the box is read from the typed rule down, so the message is
+    above it and still in the input, not submitted.
 - [ ] 6.3 **Single-host regression:** run the whole Crew test suite and live check 13 on a crew with no placed
   role; the output strings of `wooloo-crew send`, labels, launch parameters and files on disk are unchanged.
 - [ ] 6.4 Update `docs/crew.md` and `docs/crew-claude-nativo.md`; archive this change.
