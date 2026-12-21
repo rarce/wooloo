@@ -40,7 +40,8 @@ jobs:
     if: needs.changes.outputs.run_tests == 'true'
     # MarkdownView's manifest needs Swift 6.2, which ships with Xcode 26.
     runs-on: macos-26
-    timeout-minutes: 45
+    # The last green runs took up to 37 minutes (the strict build alone ~12) before the plain build added a second one.
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v5
         with:
@@ -137,20 +138,6 @@ jobs:
             exit 1
           fi
 
-      # The test run above sets SWIFT_STRICT_CONCURRENCY=complete, which accepts code the plain command in CLAUDE.md
-      # rejects (an initializer whose default argument is main-actor isolated built strictly and failed plain). This
-      # compiles the app and the tests the way the plain command in CLAUDE.md does. It has its own derived data, so none of the strict
-      # build's products are reused, and its log is not the audit's: the audit reads build/concurrency.log only.
-      - name: Build without strict concurrency
-        run: |
-          set -eo pipefail
-          xcodebuild build-for-testing \
-            -project wooloo.xcodeproj -scheme wooloo -configuration Debug \
-            -destination 'platform=macOS' -derivedDataPath build/PlainDerivedData \
-            -clonedSourcePackagesDirPath build/DerivedData/SourcePackages \
-            -disableAutomaticPackageResolution -skipPackageUpdates -showBuildTimingSummary \
-            CODE_SIGN_IDENTITY=- CODE_SIGN_STYLE=Manual DEVELOPMENT_TEAM=
-
       - name: Compact Swift package cache
         id: compact-swift-packages
         if: steps.swift-packages.outputs.cache-hit != 'true'
@@ -163,6 +150,25 @@ jobs:
         with:
           path: build/DerivedData/SourcePackages
           key: ${{ steps.swift-packages.outputs.cache-primary-key }}
+
+      # The test run above sets SWIFT_STRICT_CONCURRENCY=complete, which accepts code the plain command in CLAUDE.md
+      # rejects (an initializer whose default argument is main-actor isolated built strictly and failed plain). This
+      # compiles the app and the tests the way the plain command in CLAUDE.md does. It has its own derived data, so
+      # none of the strict build's products are reused, and its log is not the audit's: the audit reads
+      # build/concurrency.log only. It only needs the compile errors, so it writes no index store.
+      - name: Build without strict concurrency
+        # Also when the strict tests failed, so a plain failure is reported with theirs; after the package cache is saved,
+        # so it does not skip that.
+        if: always() && !cancelled()
+        run: |
+          set -eo pipefail
+          xcodebuild build-for-testing \
+            -project wooloo.xcodeproj -scheme wooloo -configuration Debug \
+            -destination 'platform=macOS' -derivedDataPath build/PlainDerivedData \
+            -clonedSourcePackagesDirPath build/DerivedData/SourcePackages \
+            -disableAutomaticPackageResolution -skipPackageUpdates -showBuildTimingSummary \
+            COMPILER_INDEX_STORE_ENABLE=NO \
+            CODE_SIGN_IDENTITY=- CODE_SIGN_STYLE=Manual DEVELOPMENT_TEAM=
 
       - name: Upload compiler log
         if: always()
