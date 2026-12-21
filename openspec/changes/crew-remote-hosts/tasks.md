@@ -39,6 +39,9 @@
   `parent`/`no_parent`, labels incl. `crew.hub`, `keep`, **`outlive_parent: true`** (without it the machine ends the
   role with the hub terminal); `FakeHerdrServer` asserts the params. The remote checkout check reads
   `foreground.cwd`, never the top-level `cwd`.
+  **The consent dialog is not part of 2.1: it comes with 5.3** (the machine picker, when there is UI to place a role). Until then the
+  plan carries the consent (`consents`, `consentsFingerprint`) and `CrewLauncher.start` refuses a start without it ("needs your
+  confirmation first"), which is correct: nothing in the UI can place a role on a machine yet.
 - [ ] 2.2 (**2a: the prerequisites and their warnings, `CrewRemotePlan`, `CrewRemoteFacts`; Revoke is 2b**) Plan prerequisites per remote role (machine connected, `hc` there, root exists, physical path, `claude`
   there, hub alive, no other role on the machine, **the hub's core (`server.status`) and the machine's (`hc machine ls`,
   `version`) at least 0.1.23**, naming the old one) shown before Start. When a role or machine is removed from the
