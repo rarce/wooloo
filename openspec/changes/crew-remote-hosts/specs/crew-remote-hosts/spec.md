@@ -189,7 +189,7 @@ terminal id, including one that does not exist, and read its screen, scrollback 
 
 #### Scenario: A claim that cannot be read still counts
 - **WHEN** a local terminal and a listed one on the role's machine claim the same role, and the machine's line drops
-- **THEN** `peer` and `send` still answer `ambiguous`, and nothing is sent to the one that is left.
+- **THEN** nothing is sent to the one that is left: `peer` and `send` answer `ambiguous` while the list still shows the other, and `unreachable` once it does not.
 
 #### Scenario: Whois of a machine the crew does not declare
 - **WHEN** `wooloo-crew whois <machine>` names a machine the hosts file does not declare, or one with no live role
