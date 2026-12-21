@@ -7,9 +7,9 @@ final class EditorKeepMineTextTests: XCTestCase {
     private let time: (Date) -> String = { _ in "12:03" }
 
     func testTheMessageSaysWhenAndNamesNobody() {
-        XCTAssertEqual(EditorKeepMine.text(changedAt: at, time: time), "Unsaved · will overwrite the disk version from 12:03")
-        XCTAssertEqual(EditorKeepMine.shortText(changedAt: at, time: time), "Overwrites disk · 12:03")
-        XCTAssertTrue(EditorKeepMine.accessibilityLabel(changedAt: at, time: time).contains("12:03"))
+        let text = EditorKeepMine.text(changedAt: at, time: time)
+        XCTAssertEqual(text, "Saving will overwrite the version on disk from 12:03")
+        XCTAssertFalse(text.contains("Unsaved"), "The status bar already says it (#479 N2)")
     }
 
     func testItShowsWhileTheTabKeepsEditsOverAVersionAndStillHasThem() {

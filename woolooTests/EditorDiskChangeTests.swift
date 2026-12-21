@@ -60,14 +60,9 @@ final class EditorDiskChangeNoticeTests: XCTestCase {
     func testTheTextsFollowTheWindow() {
         XCTAssertEqual(EditorDiskChangeNotice.text(changedAt: t0, now: t0.addingTimeInterval(1), time: time), "Changing…")
         XCTAssertEqual(EditorDiskChangeNotice.text(changedAt: t0, now: t0.addingTimeInterval(9), time: time), "Changed on disk · 12:03")
-        XCTAssertEqual(EditorDiskChangeNotice.shortText(changedAt: t0, now: t0.addingTimeInterval(9), time: time), "Changed · 12:03")
-        XCTAssertEqual(EditorDiskChangeNotice.shortText(changedAt: t0, now: t0, time: time), "Changing…")
     }
 
     func testTheAccessibilityTexts() {
-        XCTAssertEqual(EditorDiskChangeNotice.accessibilityLabel(changedAt: t0, changes: 3, time: time), "Changed on disk at 12:03, 3 changes")
-        XCTAssertEqual(EditorDiskChangeNotice.accessibilityLabel(changedAt: t0, changes: 1, time: time), "Changed on disk at 12:03, 1 change")
-        XCTAssertEqual(EditorDiskChangeNotice.accessibilityLabel(changedAt: t0, changes: 0, time: time), "Changed on disk at 12:03")
         XCTAssertEqual(EditorDiskChangeNotice.announcement(changes: 2), "Changed on disk, 2 changes")
     }
 }

@@ -31,7 +31,7 @@ WorkspaceDocumentView (the editor of one tab, WorkspaceDocumentView.swift)
   │    ├─ EditorHunkPeekCoordinator / EditorHunkPeek               the popover and its Revert
   │    └─ EditorReviewEntry                                        Review File, Review Change at Cursor
   ├─ EditorUnseenChanges / EditorDiskChange / EditorUnseenTint / EditorUnseenMarks, EditorUnseenRings     the baseline, the notice, the tint, the gutter rings (WorkspaceDocumentStore holds it)
-  ├─ EditorKeepMine / EditorKeptEditsItem                          Keep Mine and the overwrite message
+  ├─ EditorKeepMine / EditorKeptEditsItem (the strip)               Keep Mine and the overwrite strip
   ├─ EditorViewedModel / EditorViewed → ReviewViewedBoard          the viewed mark, shared with Review
   ├─ EditorNoteModel / EditorNotes / EditorNoteMarks               notes from the editor and their margin marks → ReviewNoteInbox
   ├─ EditorJumpHistory (kept by WorkspaceDocumentStore)            ⌃- and ⌃⇧-
@@ -43,7 +43,7 @@ Everything that can be written without AppKit or Herdr is Foundation-only and te
 ## The chrome (#442)
 
 - **A list of items, each in the file of its feature.** The status bar has *leading* items (outside any width-dependent hiding) and *trailing* items (which compact as the width shrinks); the "…" menu is a list too. Adding an item adds a file, not an edit in another item (`EditorStatusBar.swift`, `EditorDocumentMenu.swift`, `EditorChromeContext.swift`). *Why:* the epic added eight items to one bar; a single view that knew them all would have been edited by every issue.
-- **Order of the leading items:** the document status (which truncates), the save progress, the Keep Mine message, the changed-on-disk notice, the notes count, the position among the changes, the viewed state, and for a Markdown preview the hint about changes. A message that warns the person comes before the counts and keeps its place at a narrow width: it takes its short form after the counts have taken theirs, and is never hidden. The exact order and short forms are the spec's.
+- **Order of the leading items:** the document status (which truncates), the save progress, the notes count, the position among the changes, the viewed state, and for a Markdown preview the hint about changes. The two warnings that ask the person to act, the Keep Mine overwrite message and the changed-on-disk notice, are *strips above the text* (`DocumentBanner`, the conflict banner's component), not items: they were items until #479 and at 360 pt were cut and scrolled out of reach, which broke the rule that they never hide. The exact order and short forms are the spec's.
 - **`EditorHostActions`** is every closure the window passes to the editor, as one value with a default for each field, so an action is one field and the callers and tests that do not use it do not change. The actions that open Review default to nil.
 
 ## The changes of a file (#443)
@@ -66,7 +66,7 @@ The person's side is in [`editor-disk-changes.md`](editor-disk-changes.md). The 
 
 ## Keep Mine (#451)
 
-A tab with unsaved edits is not reloaded when its file changes. **Keep Mine** hides the banner and records the disk version it kept over (`EditorKeptEdits`: `overVersion`, `keptAt`, `changedAt`, in `EditorKeepMine.swift`), and the status bar says "Unsaved · will overwrite the disk version from 12:03" with Compare and Reload…. *Why:* the old Keep Mine made the tab believe the disk was what it had read, so the next ⌘S overwrote a version the person never saw without saying so. Now the overwrite question that exists still asks, and Overwrite writes only the version it asked about; if the file changes again the message goes and the banner returns (`WorkspaceDocument.diskState`'s `didSet` forgets the record). It is the first of the leading warnings: after the document status and the save progress, before the changed-on-disk notice and the counts (`EditorStatusBar.swift`, `leadingItems`: someone's work comes first).
+A tab with unsaved edits is not reloaded when its file changes. **Keep Mine** hides the banner and records the disk version it kept over (`EditorKeptEdits`: `overVersion`, `keptAt`, `changedAt`, in `EditorKeepMine.swift`), and a strip above the text says "Saving will overwrite the version on disk from 12:03" with Compare and Reload…. *Why:* the old Keep Mine made the tab believe the disk was what it had read, so the next ⌘S overwrote a version the person never saw without saying so. Now the overwrite question that exists still asks, and Overwrite writes only the version it asked about; if the file changes again the message goes and the banner returns (`WorkspaceDocument.diskState`'s `didSet` forgets the record). It is the first of the warning strips, before the changed-on-disk strip (`WorkspaceDocumentView.documentColumn`: someone's work comes first).
 
 ## Walking the changes (#445)
 

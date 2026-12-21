@@ -12,7 +12,7 @@ Choosing Keep Mine on a tab with unsaved edits whose file changed on disk SHALL 
 - **THEN** the banner is gone, the tab still counts as changed on disk, and the version kept over is the one on disk.
 #### Scenario: The file changes again
 - **WHEN** after Keep Mine the file is written again
-- **THEN** the banner returns, the message in the status bar is gone, and the tab refers to the newer version.
+- **THEN** the banner returns, the strip is gone, and the tab refers to the newer version.
 #### Scenario: Nothing to keep
 - **WHEN** Keep Mine is chosen for a tab whose edits were undone
 - **THEN** the file is read again.
@@ -26,21 +26,21 @@ Saving a tab that kept its edits SHALL go through the existing overwrite questio
 - **WHEN** the question is shown for one version and the file changes again before the person answers
 - **THEN** nothing is written, the person is told it changed again, and the next save asks about the newer version.
 
-### Requirement: The status bar says the save will overwrite the disk version
-While a tab keeps its edits over a version on disk and still has edits, the status bar SHALL say "Unsaved · will overwrite the disk version from 12:03", with a Compare button that opens the comparison of the buffer with the disk. The time SHALL be this Mac's clock when the change was detected, not the file's modification time, and the message SHALL NOT name who wrote the file. It SHALL be the highest-priority warning of the leading items: it SHALL come before the changed-on-disk notice, SHALL never be hidden, and at a narrow width SHALL take a short form ("Overwrites disk · 12:03"), with the full text in its help and its accessibility label.
-While the banner is hidden, the message SHALL also offer Reload…, which asks whether to discard the edits and, if confirmed, reads the file again; it SHALL be a second accessibility action of the same element, since the comparison is read-only and is no way back to the file on disk.
-#### Scenario: Reload from the message
+### Requirement: A strip says the save will overwrite the disk version
+While a tab keeps its edits over a version on disk and still has edits, a strip above the text SHALL say "Saving will overwrite the version on disk from 12:03", with a Compare button that opens the comparison of the buffer with the disk. The time SHALL be this Mac's clock when the change was detected, not the file's modification time, and the message SHALL NOT name who wrote the file or repeat "Unsaved", which the status bar already says (#479 N2). The strip is the conflict banner's own component (`DocumentBanner`), so at any width, 360 pt included, its text is whole and its buttons are reachable without scrolling. It SHALL be the first of the warning strips: it SHALL come before the changed-on-disk strip and SHALL never be hidden while its condition holds.
+While the banner is hidden, the strip SHALL also offer Reload…, which asks whether to discard the edits and, if confirmed, reads the file again; it SHALL be a second accessibility action of the same element, since the comparison is read-only and is no way back to the file on disk.
+#### Scenario: Reload from the strip
 - **WHEN** the person keeps their edits, presses Reload… and confirms
-- **THEN** the file is read again, the edits are discarded and the message is gone; if they cancel, nothing changes.
+- **THEN** the file is read again, the edits are discarded and the strip is gone; if they cancel, nothing changes.
 #### Scenario: The message
 - **WHEN** the person keeps their edits over a version detected at 12:03
-- **THEN** the status bar says "Unsaved · will overwrite the disk version from 12:03" with Compare.
-#### Scenario: Both messages
+- **THEN** a strip above the text says "Saving will overwrite the version on disk from 12:03" with Compare and Reload….
+#### Scenario: Both strips
 - **WHEN** the tab also has the changed-on-disk notice of an earlier reload
-- **THEN** the overwrite message is first.
+- **THEN** the overwrite strip is first.
 #### Scenario: Narrow window
 - **WHEN** the editor is 360 pt wide
-- **THEN** the message is still shown, in its short form, and is not what is cut.
+- **THEN** the strip's text is whole, over Compare and Reload…, and nothing is cut or scrolled.
 
 ### Requirement: Undoing the edits ends it
 When the edits of a tab that kept them are all undone, the tab SHALL reload the file as a tab without edits does, and the kept version SHALL be forgotten, as it SHALL be by a save, a reload and the file going back to what the tab read.

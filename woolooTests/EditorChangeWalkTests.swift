@@ -126,7 +126,7 @@ final class EditorChangeWalkTests: XCTestCase {
 
     func testShortStatusKeepsTheCountsAndNeverDropsThem() {
         XCTAssertEqual(EditorChangeWalk.shortStatus(line: 10, stops: stops, lineCount: lines, tracking: .tracked), "2/3")
-        XCTAssertEqual(EditorChangeWalk.shortStatus(line: 6, stops: stops, lineCount: lines, tracking: .tracked), "3 ±")
+        XCTAssertEqual(EditorChangeWalk.shortStatus(line: 6, stops: stops, lineCount: lines, tracking: .tracked), "3 changes")
         XCTAssertEqual(EditorChangeWalk.shortStatus(line: 0, stops: [], lineCount: lines, tracking: .tracked), "No changes")
         XCTAssertEqual(EditorChangeWalk.shortStatus(line: 0, stops: [], lineCount: lines, tracking: .untracked), "Not tracked")
         XCTAssertNil(EditorChangeWalk.shortStatus(line: 0, stops: stops, lineCount: lines, tracking: .unknown))

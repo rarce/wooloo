@@ -44,15 +44,15 @@ final class ViewSnapshotTests: XCTestCase {
         for (key, value) in pinned { defaults.set(value, forKey: key) }
         defer { for (key, value) in kept { defaults.set(value, forKey: key) } }
         // And not the Mac's clock format either: a time in a status bar reads "10:13 PM" in every zone.
-        let savedClock = EditorChangedOnDiskItem.clockFormat
-        EditorChangedOnDiskItem.clockFormat = { date in
+        let savedClock = EditorDiskClock.clockFormat
+        EditorDiskClock.clockFormat = { date in
             let formatter = DateFormatter()
             formatter.locale = Locale(identifier: "en_US")
             formatter.timeZone = TimeZone(identifier: "GMT")
             formatter.dateFormat = "h:mm a"
             return formatter.string(from: date)
         }
-        defer { EditorChangedOnDiskItem.clockFormat = savedClock }
+        defer { EditorDiskClock.clockFormat = savedClock }
         let host = NSHostingView(rootView: content
             .defaultAppStorage(defaults)
             .environment(\.woolooTheme, Self.theme)
@@ -1010,7 +1010,7 @@ final class ViewSnapshotTests: XCTestCase {
         let moment = Date(timeIntervalSince1970: 1_700_000_000)
         binding.wrappedValue.kept = EditorKeptEdits(overVersion: theirs, keptAt: moment, changedAt: moment)
         let view = WorkspaceDocumentView(document: binding)
-        try assertSnapshot(render(view, size: NSSize(width: 360, height: 220), settle: 3) { highlightedEditor() != nil },
+        try assertSnapshot(render(view, size: NSSize(width: 360, height: 300), settle: 3) { highlightedEditor() != nil },
                            named: "editor-narrow-keep-mine")
         try skipIfRecorded()
     }
@@ -1025,7 +1025,7 @@ final class ViewSnapshotTests: XCTestCase {
         let moment = Date(timeIntervalSince1970: 1_700_000_000)
         binding.wrappedValue.unseen = UnseenChange(baseline: "before\n", changedAt: moment)
         let view = WorkspaceDocumentView(document: binding)
-        try assertSnapshot(render(view, size: NSSize(width: 360, height: 220), settle: 3) { highlightedEditor() != nil },
+        try assertSnapshot(render(view, size: NSSize(width: 360, height: 300), settle: 3) { highlightedEditor() != nil },
                            named: "editor-narrow-changed-on-disk")
         try skipIfRecorded()
     }

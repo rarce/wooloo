@@ -28,17 +28,15 @@ final class EditorHostActionsTests: XCTestCase {
 }
 
 /// The order in which the status bar gives up room (mac-fixes-editor-chrome): the document status truncates first,
-/// the counts and the viewed item shorten next, then the changed-on-disk notice, then the Keep Mine message, and the
-/// compact trailing items are never cut, so they come before all of them.
+/// the counts and the viewed item shorten next, and the compact trailing items are never cut, so they come before
+/// all of them. (The warnings are strips above the text, #479.)
 final class EditorStatusPriorityTests: XCTestCase {
     func testTheTrailingItemsOutrankEveryLeadingItem() {
-        let leading = [EditorStatusPriority.status, EditorStatusPriority.counts, EditorStatusPriority.changedOnDisk, EditorStatusPriority.keptEdits]
+        let leading = [EditorStatusPriority.status, EditorStatusPriority.counts]
         XCTAssertTrue(leading.allSatisfy { $0 < EditorStatusPriority.trailing })
     }
 
     func testTheLeadingItemsGiveUpRoomInTheSpecsOrder() {
         XCTAssertLessThan(EditorStatusPriority.status, EditorStatusPriority.counts)
-        XCTAssertLessThan(EditorStatusPriority.counts, EditorStatusPriority.changedOnDisk)
-        XCTAssertLessThan(EditorStatusPriority.changedOnDisk, EditorStatusPriority.keptEdits)
     }
 }

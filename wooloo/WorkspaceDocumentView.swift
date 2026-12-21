@@ -440,6 +440,20 @@ struct WorkspaceDocumentView: View {
                 diskBanner(notice)
                 Divider()
             }
+            // The warnings that were status bar items (#479): a strip carries its full text and actions at any width.
+            if document.kind == .file && !document.isLoading {
+                if EditorKeepMine.shows(kept: document.kept, isDirty: document.isDirty), let kept = document.kept {
+                    EditorKeptEditsStrip(title: document.title, changedAt: kept.changedAt, compare: actions.onCompareDisk,
+                                         reload: actions.onReload, confirmsDiscard: $asksToDiscardKeptEdits,
+                                         help: { actions.onOpenHelp(.keepMine) })
+                    Divider()
+                }
+                if let unseen = document.unseen {
+                    EditorChangedOnDiskStrip(unseen: unseen, viewChanges: actions.onViewChanges, dismiss: actions.onDismissChange,
+                                             help: { actions.onOpenHelp(.changedOnDisk) })
+                    Divider()
+                }
+            }
             if let message = document.errorBannerMessage {
                 errorBanner(message)
                 Divider()
@@ -1367,9 +1381,7 @@ struct WorkspaceDocumentView: View {
             notes: notes.inbox(context: noteContext),
             openNotes: openNotes, notesHint: notes.notesHint, noteSession: noteSession,
             showsNotesPopover: $showsNotesPopover,
-            viewed: viewed, viewChanges: actions.onViewChanges, dismissChange: actions.onDismissChange,
-            compareWithDisk: actions.onCompareDisk, reloadFromDisk: actions.onReload,
-            asksToDiscardKeptEdits: $asksToDiscardKeptEdits,
+            viewed: viewed,
             review: reviewEntries, reviewFile: { reviewFile() }, reviewChange: { reviewChange() },
             markdownPreviewChanges: previewChangeCount, showMarkdownSplit: { document.markdownMode = .split },
             makeIndentDefault: { makeIndentDefault() })

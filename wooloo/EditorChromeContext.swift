@@ -44,16 +44,6 @@ struct EditorChromeContext {
     var showsNotesPopover: Binding<Bool> = .constant(false)
     /// The viewed state of the file, shared with Review (#450); nil where no worktree is known.
     var viewed: EditorViewedModel?
-    /// "View Changes" and the notice's close button (#444).
-    var viewChanges: () -> Void = {}
-    var dismissChange: () -> Void = {}
-    /// The comparison of the buffer with the disk, which the kept-edits message offers (#451).
-    var compareWithDisk: () -> Void = {}
-    /// Reads the file again, discarding the unsaved edits; the kept-edits message asks first (#451).
-    var reloadFromDisk: () -> Void = {}
-    /// Whether that question is open. It lives in the editor, not in the item: the status bar rebuilds its items when
-    /// the width crosses a threshold, and an open question must survive that.
-    var asksToDiscardKeptEdits: Binding<Bool> = .constant(false)
     /// The entries to Review (#452); nil where no review can open from the window.
     var review: EditorReviewEntries?
     var reviewFile: () -> Void = {}

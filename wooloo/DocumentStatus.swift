@@ -122,6 +122,13 @@ struct DocumentBanner<Actions: View>: View {
     /// it sat outside `ViewThatFits`, every layout would be measured 28 pt narrower and a banner could fall from one row
     /// of buttons to three (#482).
     var onHelp: (() -> Void)?
+    /// The glyph before the message: the warning triangle, or what a strip of the editor's own kind uses.
+    var symbol = "exclamationmark.triangle.fill"
+    /// The close button's help and VoiceOver label, for a banner whose close means something more particular.
+    var closeHelp = "Close this message"
+    var closeLabel = "Close Message"
+    /// Whether VoiceOver is told when it appears; off where something else announces what it says.
+    var announces = true
     @ViewBuilder var actions: Actions
 
     @ViewBuilder private var helpButton: some View {
@@ -140,7 +147,7 @@ struct DocumentBanner<Actions: View>: View {
 
     var body: some View {
         HStack(spacing: 8) {
-            Image(systemName: "exclamationmark.triangle.fill")
+            Image(systemName: symbol)
                 .foregroundStyle(theme.warning)
                 .accessibilityHidden(true)
             // Buttons beside the message, below it, or stacked, as the panel's width allows.
@@ -155,7 +162,8 @@ struct DocumentBanner<Actions: View>: View {
                 }
                 VStack(alignment: .leading, spacing: 6) {
                     HStack(alignment: .top, spacing: 8) {
-                        text.frame(maxWidth: .infinity, alignment: .leading)
+                        // An ideal width the row can offer, so the message wraps over the buttons in one row.
+                        text.frame(minWidth: 0, idealWidth: typography.metric(220), maxWidth: .infinity, alignment: .leading)
                         helpButton
                     }
                     HStack(spacing: 8) { actions }.fixedSize()
@@ -176,16 +184,16 @@ struct DocumentBanner<Actions: View>: View {
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .help("Close this message")
-                .accessibilityLabel("Close Message")
+                .help(closeHelp)
+                .accessibilityLabel(closeLabel)
             }
         }
         .font(.system(size: typography.body))
         .padding(.horizontal, 12)
         .padding(.vertical, 6)
         .background(theme.warning.opacity(0.12))
-        .onAppear { AccessibilityNotification.Announcement(message).post() }
-        .onChange(of: message) { _, message in AccessibilityNotification.Announcement(message).post() }
+        .onAppear { if announces { AccessibilityNotification.Announcement(message).post() } }
+        .onChange(of: message) { _, message in if announces { AccessibilityNotification.Announcement(message).post() } }
     }
 
     private var text: some View {
