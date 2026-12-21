@@ -1242,8 +1242,9 @@ final class HerdrStore: ObservableObject {
                 .map(\.woolooAgent)
         }
         let agents = (session?.agents ?? []).filter { !spaceOnly || $0.spaceID == selectedWorkspaceID }
-        // Pinned agents first, each group in the backend's order.
-        return agents.filter(\.pinned) + agents.filter { !$0.pinned }
+        // The order of the tabs, pinned agents first, each group in it: a state never moves a row (#500).
+        guard let session else { return agents.filter(\.pinned) + agents.filter { !$0.pinned } }
+        return AgentOrder.listed(agents, in: session)
     }
 
     func reloadAgentViewSettings() {

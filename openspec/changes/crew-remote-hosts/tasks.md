@@ -15,20 +15,22 @@
 
 ## 1. Local state and identity (pure, testable without a Mac)
 
-- [ ] 1.1 `wooloo-crew-hosts.json` in the Git common directory (format 1, hub, machine → role + root + launching session): read and
+- [x] 1.1 `wooloo-crew-hosts.json` in the Git common directory (format 1, hub, machine → role + root + launching session): read and
   write under the project lock, atomic, size limit, **unreadable counts as absent**; reject relative roots and
   `..`; **refuse a second role on one machine**. No versioned file is read or written for this.
-- [ ] 1.2 The consent text (a process of the account on the machine can type into the hub as the person and read
+- [x] 1.2 The consent text (a process of the account on the machine can type into the hub as the person and read
   its screen and scrollback and read its record (command line with the conversation's id); it survives restarts of the
   core and of the lead in the same terminal; removing the machine only suspends it; it ends only when the hub's terminal
   is replaced by a new one, which the Revoke button does and which closing the lead's tab does by deleting its record)
   is required when a machine is assigned and before the first start of that role.
-- [ ] 1.3 The crew id is unchanged: test that `crewID(root)` and existing `crew.project` labels are unchanged and
+- [x] 1.3 The crew id is unchanged: test that `crewID(root)` and existing `crew.project` labels are unchanged and
   that two clones keep different ids.
-- [ ] 1.4 **No-change test:** with no hosts file, or no role placed, the plan, launch parameters (`no_parent`,
+- [x] 1.4 **No-change test:** with no hosts file, or no role placed, the plan, launch parameters (`no_parent`,
   labels), `crewTerminals` result, `crewID`, and the files on disk are identical to before this change (golden
   comparison against fixtures); no hosts file is created by reading.
-- [ ] 1.5 Lexical path normalization and the text comparison of a checkout, with tests for `//`, `.`, trailing
+  (Done as `CrewHostsNoChangeTests`: the same code compared with itself across the hosts states with the random parts fixed, plus
+  the recorded helper fixtures of `CrewPlannerTests`/`CrewLauncherTests`; it needs the Mac and runs in CI.)
+- [x] 1.5 Lexical path normalization and the text comparison of a checkout, with tests for `//`, `.`, trailing
   `/`, `..`, symlink-written roots.
 
 ## 2. Launch
