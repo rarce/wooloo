@@ -68,7 +68,11 @@ A pure `CrewRestart.Verdict.make(…)` over what one `terminal.get` says plus th
    (nothing, or only the dim placeholder), `.text`, or `.unknown` (no box found). `.text` and `.unknown` both refuse
    ("has a draft" / "can't tell whether a draft is typed"). An unknown screen refuses rather than risks a message.
    This parser is the weakest piece: it is tested on captured screens, and the Mac check (4.1) is what decides whether it
-   reads the current Claude. If it cannot be made reliable, the fallback is to rely on 1 alone and say so in the docs.
+   reads the current Claude. **Decided with the lead: refuse when it does not know**, never fall back to core's hold alone.
+   The reason says so in these words: "can't tell whether something is typed in its prompt; exit it by hand and press
+   Bring Up", so the manual way stays obvious. The Mac check must show that the parser recognizes an empty prompt in the
+   normal case (a fresh idle role, one just finished, the lead); if it cannot, the feature would be useless and this
+   decision is reopened.
 
 *Busy roles are not queued.* The issue allows "waits until it finishes". We do not: a deferred restart acts later, when the
 person may have started typing, so each of these rules would have to hold again at a moment nobody asked for. A busy role
@@ -134,7 +138,6 @@ steps and their warnings). Then `Run.execute` runs the steps, so `resumeAgent` i
 - A restart of the lead while it is running a tool call is refused by the state rule (`working`); a lead that is idle but
   has another role waiting on a message from it loses nothing (messages to a stopped tab are rejected by `identify`).
 
-## Open question for the lead
+## Open questions
 
-None blocks the spec; the one that may change it is whether a roster that cannot read the prompt box reliably should still
-offer the restart (rely on core's hold only) or refuse; decision 3 says refuse.
+None. (The prompt box that cannot be read refuses, decided with the lead; `CrewSpaceView` is this change's.)

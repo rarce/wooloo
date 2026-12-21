@@ -4,7 +4,8 @@
   `.ready`, `.busy(reason)`, `.refused(reason)`; the steps (`exit`, `waitForShell`, `resume`) and their outcomes
   (`CrewRestart.Outcome`). Tests: version comparison (`Version` already), the notice (older / same / newer / unknown / foreign
   pid), the verdict (state × question × draft × foreground), the outcomes.
-- [ ] 1.2 `PromptDraft` (pure): reads a screen text and says `.empty`, `.text` or `.unknown`. Tests with real captures.
+- [ ] 1.2 `PromptDraft` (pure): reads a screen text and says `.empty`, `.text` or `.unknown`; `.unknown` refuses with "can't
+  tell whether something is typed in its prompt; exit it by hand and press Bring Up". Tests with real captures.
 
 ## 2. Launch and plan
 
@@ -26,5 +27,6 @@
 ## 4. Checks
 
 - [ ] 4.1 CI green. On the Mac: `/exit` ends cleanly with an empty prompt and with the slash menu open; `--resume` on the new
-  binary keeps the conversation and the prompt; with a draft (just typed, and one older than 60 s) the restart is refused;
+  binary keeps the conversation and the prompt; the parser recognizes an empty prompt in the normal case (fresh idle role, one just finished, the lead; if not, reopen
+  the draft decision); with a draft (just typed, and one older than 60 s) the restart is refused;
   the same for the lead; a role in a worktree. Archive the change.

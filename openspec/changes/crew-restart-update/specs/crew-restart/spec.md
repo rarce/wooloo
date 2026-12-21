@@ -33,6 +33,10 @@ not running. A role that is busy SHALL NOT be queued: the person asks again when
 - **WHEN** a person has typed in the role's prompt and not sent it
 - **THEN** the restart is refused ("has a draft") and nothing is typed into the terminal.
 
+#### Scenario: The prompt cannot be read
+- **WHEN** the screen shows no prompt box that can be recognized
+- **THEN** the restart is refused with "can't tell whether something is typed in its prompt; exit it by hand and press Bring Up", and nothing is typed.
+
 #### Scenario: Restart Idle Roles
 - **WHEN** the person restarts the idle roles of a crew where two roles are idle, one works and one asks
 - **THEN** the two idle roles restart and the others are listed as left alone, with why.
