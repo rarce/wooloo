@@ -49,10 +49,10 @@ final class CrewClaudeOptionsTests: XCTestCase {
     private let same: (String) -> CrewClaudeOptions.Resolved? = { .init(path: CrewClaudeOptions.lexicalPath($0), complete: true) }
 
     /// The options `text` gives the roles of the test manifest, paths taken as written.
-    private func options(_ text: String, root: String = "/repo") throws -> CrewClaudeOptions {
+    private func options(_ text: String, root: String = "/repo", autoMode: CrewClaudeOptions.AutoMode = .unknown) throws -> CrewClaudeOptions {
         let parsed = CrewClaudeOptions.parse(text, roleNames: ["fx-lead", "fx-dev"])
         XCTAssertEqual(parsed.problems, [], "\(parsed.problems)")
-        return CrewClaudeOptions.make(parsed.source, manifest: try crew(root: root), canonical: same)
+        return CrewClaudeOptions.make(parsed.source, manifest: try crew(root: root), autoMode: autoMode, canonical: same)
     }
 
     private func problems(_ text: String) -> [String] {
@@ -73,7 +73,9 @@ final class CrewClaudeOptionsTests: XCTestCase {
             let mode = try option(made, role, .permissionMode)
             XCTAssertEqual(mode.values, ["auto"], role)
             XCTAssertEqual(mode.origin, .woolooDefault, role)
-            XCTAssertEqual(mode.sensitive, "lets Claude decide which actions need approval", "Confirmed once, like a mode set in the file")
+            XCTAssertEqual(mode.sensitive, CrewClaudeOptions.autoReason(defaulted: true), "Confirmed once, like a mode set in the file")
+            XCTAssertTrue(try XCTUnwrap(mode.sensitive).contains("the repository's .claude/settings.json defaultMode does not apply"),
+                          "The person is told that a repository's own mode no longer decides")
             XCTAssertEqual(made.arguments(role: role), ["--permission-mode", "auto"], role)
             XCTAssertEqual(made.roles.first { $0.name == role }?.options.count, 1, "Nothing else is set")
         }
@@ -440,6 +442,63 @@ final class CrewClaudeOptionsTests: XCTestCase {
         // A path is what it resolves to.
         XCTAssertEqual(try options("[claude]\nadd_dir = [\"/x/../shared\"]").fingerprint,
                        try options("[claude]\nadd_dir = [\"/shared\"]").fingerprint)
+    }
+
+    // MARK: A claude without auto (#505)
+
+    func testWithoutAutoTheDefaultModeIsLeftToClaudeAndTheCrewIsToldSo() throws {
+        let made = try options("", autoMode: .notOffered)
+        for role in ["fx-lead", "fx-dev"] {
+            XCTAssertEqual(made.arguments(role: role), [], "No flag: Claude's configured default mode, as this claude would exit on auto")
+            XCTAssertNil(made.roles.first { $0.name == role }?.options.first { $0.key == .permissionMode }, role)
+        }
+        XCTAssertEqual(made.notices, [CrewClaudeOptions.noAutoNotice])
+        XCTAssertEqual(CrewClaudeOptions.noAutoNotice,
+                       "this claude has no auto mode; roles start in Claude's default mode. Update claude to start them in auto.")
+        XCTAssertFalse(made.hasSensitive, "Nothing relaxed is nothing to confirm")
+        XCTAssertNil(made.fingerprint)
+        XCTAssertNil(made.summary)
+        XCTAssertEqual(made.roles.map(\.name), ["fx-lead", "fx-dev"], "Still the crew's Claude roles")
+        // What is written still starts as written; only the default is dropped.
+        let mixed = try options("[roles.fx-lead]\npermission_mode = \"plan\"\n[roles.fx-dev]\nallowed_tools = [\"Read\"]", autoMode: .notOffered)
+        XCTAssertEqual(mixed.arguments(role: "fx-lead"), ["--permission-mode", "plan"])
+        XCTAssertEqual(mixed.arguments(role: "fx-dev"), ["--allowed-tools", "Read"])
+        XCTAssertEqual(mixed.notices, [CrewClaudeOptions.noAutoNotice], "fx-dev still got the default left out")
+        let project = try options("[claude]\npermission_mode = \"default\"", autoMode: .notOffered)
+        XCTAssertEqual(project.arguments(role: "fx-lead"), ["--permission-mode", "default"])
+        XCTAssertEqual(project.notices, [], "Nothing was left out")
+        // Offered or unknown is the default as ever.
+        for mode in [CrewClaudeOptions.AutoMode.offered, .unknown] {
+            let made = try options("", autoMode: mode)
+            XCTAssertEqual(made.arguments(role: "fx-lead"), ["--permission-mode", "auto"], "\(mode)")
+            XCTAssertEqual(made.notices, [])
+        }
+        XCTAssertEqual(CrewClaudeOptions.none.notices, [], "No Claude role: nothing to say")
+        XCTAssertEqual(try options("", autoMode: .notOffered).fingerprint, nil)
+    }
+
+    func testAnAutoThatTheFileSetsIsAnErrorWithoutAutoAndNotALaunchThatExits() throws {
+        let root = try temporary()
+        try FileManager.default.createDirectory(atPath: root + "/.herdr", withIntermediateDirectories: true)
+        let manifest = try crew(root: root)
+        func load(_ text: String?, _ mode: CrewClaudeOptions.AutoMode) throws -> CrewClaudeOptions {
+            let path = root + "/" + CrewClaudeOptions.file
+            if let text { try text.write(toFile: path, atomically: true, encoding: .utf8) } else { try? FileManager.default.removeItem(atPath: path) }
+            return try CrewClaudeOptions.load(root: root, manifest: manifest, autoMode: mode)
+        }
+        for text in ["[claude]\npermission_mode = \"auto\"", "[roles.fx-dev]\npermission_mode = \"auto\""] {
+            XCTAssertThrowsError(try load(text, .notOffered), text) {
+                XCTAssertTrue("\($0)".contains("this claude has no auto mode: update it, or set permission_mode"), "\($0)")
+                XCTAssertTrue("\($0)".contains(CrewClaudeOptions.file), "\($0)")
+            }
+            XCTAssertNoThrow(try load(text, .offered))
+            XCTAssertNoThrow(try load(text, .unknown), "An unreadable help passes auto, as before")
+        }
+        // An auto that another mode replaces is not used, so it is no error.
+        XCTAssertNoThrow(try load("[claude]\npermission_mode = \"auto\"\n[roles.fx-lead]\npermission_mode = \"plan\"\n[roles.fx-dev]\npermission_mode = \"plan\"", .notOffered))
+        // No file, or one that sets other things: the default is dropped, not refused.
+        XCTAssertEqual(try load(nil, .notOffered).arguments(role: "fx-lead"), [])
+        XCTAssertEqual(try load("[claude]\ntools = []", .notOffered).arguments(role: "fx-lead"), ["--tools", ""])
     }
 
     func testTheDefaultModeIsInTheFingerprintSoACrewIsAskedOnceWhenItArrives() throws {

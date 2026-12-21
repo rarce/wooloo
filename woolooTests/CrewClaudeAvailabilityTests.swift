@@ -324,6 +324,60 @@ final class CrewClaudeAvailabilityTests: XCTestCase {
         XCTAssertEqual(probe().problems, [])
     }
 
+    // MARK: The choices of --permission-mode (#505)
+
+    /// The help of claude 2.1.353: the choices follow the description on the option's own line.
+    static let helpWithAuto = """
+    Usage: claude [options] [command] [prompt]
+      --dangerously-skip-permissions   Bypass all permission checks. Safer than --permission-mode bypassPermissions.
+      --permission-mode <mode>         Permission mode to use for the session (choices: "acceptEdits", "auto", "bypassPermissions", "default", "dontAsk", "plan")
+      --plugin-dir <path>              Load plugins
+    """
+    static let helpWithoutAuto = """
+    Options:
+      --permission-mode <mode>         Permission mode to use for the session (choices: "acceptEdits", "bypassPermissions", "default", "plan")
+      -p, --print                      Print and exit
+    """
+
+    func testTheChoicesOfThePermissionModeAreReadFromTheHelp() {
+        XCTAssertEqual(CrewClaudeAvailability.permissionModes(in: Self.helpWithAuto),
+                       ["acceptEdits", "auto", "bypassPermissions", "default", "dontAsk", "plan"])
+        XCTAssertEqual(CrewClaudeAvailability.permissionModes(in: Self.helpWithoutAuto), ["acceptEdits", "bypassPermissions", "default", "plan"])
+        // Wrapped onto the next line, and with the short spelling in front.
+        let wrapped = """
+          --permission-mode <mode>         Permission mode to use for the session
+                                           (choices: "acceptEdits",
+                                           "auto", "plan")
+          --other                          Not this option ("auto")
+        """
+        XCTAssertEqual(CrewClaudeAvailability.permissionModes(in: wrapped), ["acceptEdits", "auto", "plan"])
+        // Only the option's own entry counts: another option's choices, and a mention of the flag, are not it.
+        let elsewhere = """
+          --permission-mode <mode>         Permission mode
+          --effort <level>                 Effort (choices: "auto", "low")
+          --dangerously-skip-permissions   See --permission-mode (choices: "auto")
+        """
+        XCTAssertNil(CrewClaudeAvailability.permissionModes(in: elsewhere))
+        XCTAssertNil(CrewClaudeAvailability.permissionModes(in: ""))
+        XCTAssertNil(CrewClaudeAvailability.permissionModes(in: "  --permission-mode <mode>  Permission mode (choices:"), "No closing parenthesis")
+        XCTAssertNil(CrewClaudeAvailability.permissionModes(in: "  --effort <level>  (choices: \"auto\")"), "No such option")
+    }
+
+    func testTheReportSaysWhetherAutoCanBePassed() throws {
+        for (help, expected) in [(Self.helpWithAuto, CrewClaudeOptions.AutoMode.offered), (Self.helpWithoutAuto, .notOffered),
+                                 (Self.allFlags, .unknown)] {
+            try help.write(toFile: sandbox.path("help.txt"), atomically: true, encoding: .utf8)
+            try fake(help: "/bin/cat '\(sandbox.path("help.txt"))'")
+            // `fake` rewrites the file it was given the text of: write the fixture after it.
+            try help.write(toFile: sandbox.path("help.txt"), atomically: true, encoding: .utf8)
+            let report = probe()
+            XCTAssertEqual(report.autoMode, expected, help)
+            XCTAssertEqual(report.problems, [], "Whether auto is offered is not a problem of the flags")
+        }
+        XCTAssertEqual(CrewClaudeAvailability.Report(path: nil, version: nil, login: .notChecked, helpFlags: nil, checkedAt: Date()).autoMode,
+                       .unknown, "No claude: nothing known, so auto is passed as it was")
+    }
+
     func testHelpThatCannotBeReadIsUnknown() throws {
         for help in ["echo", "echo 'no options here'", "exit 2", "echo 'Error' >&2; exit 1"] {
             try fake(help: help)

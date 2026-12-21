@@ -1553,6 +1553,54 @@ final class CrewLauncherTests: XCTestCase {
         _ = try h.start(preview: again.preview)
     }
 
+    /// #505: a `claude` whose help lists no `auto` would exit on the flag, so the default is not passed to it.
+    func testAClaudeWithoutAutoStartsAndResumesInItsDefaultModeAndThePlanSaysSo() throws {
+        let h = try harness()
+        h.tools.host.autoMode = { .notOffered }
+        let plan = try h.plan()
+        XCTAssertTrue(plan.warnings.contains(CrewClaudeOptions.noAutoNotice), "\(plan.warnings)")
+        XCTAssertNil(plan.claude, "Nothing is set and nothing relaxed: there is nothing to confirm")
+        _ = try h.start(preview: plan.preview)
+        let lead = try XCTUnwrap(h.labels("fx-lead")?["crew.session"])
+        XCTAssertEqual(h.sent("fx-lead"), [
+            "claude --session-id \(lead) -n fx-lead --append-system-prompt-file \(h.root)/.herdr/prompts/fx-lead.txt "
+                + "--effort high 'Confirm your role in one line and wait for instructions from fx-lead.'"])
+        XCTAssertFalse(FileManager.default.fileExists(atPath: acceptancePath(h)), "Nothing was confirmed")
+        gone(h)
+        _ = try h.start(preview: try h.plan().preview)
+        XCTAssertEqual(h.sent("fx-lead"), ["claude --resume \(lead) -n fx-lead --append-system-prompt-file \(h.root)/.herdr/prompts/fx-lead.txt --effort high"])
+        // The same crew with a claude that has auto, or whose help could not be read, is started in auto as before.
+        for mode in [CrewClaudeOptions.AutoMode.offered, .unknown] {
+            let other = try harness()
+            other.tools.host.autoMode = { mode }
+            let plan = try other.plan()
+            XCTAssertFalse(plan.warnings.contains(CrewClaudeOptions.noAutoNotice))
+            _ = try other.start(preview: plan.preview, acceptedOptions: plan.claude?.fingerprint)
+            XCTAssertTrue(try XCTUnwrap(other.sent("fx-lead").first).contains(" --effort high --permission-mode auto "), "\(mode)")
+        }
+    }
+
+    func testAnAutoTheFileSetsIsAPlanErrorWithAClaudeWithoutAuto() throws {
+        let h = try harness()
+        h.tools.host.autoMode = { .notOffered }
+        try writeOptions("[roles.fx-dev]\npermission_mode = \"auto\"\n", h)
+        XCTAssertThrowsError(try h.plan()) {
+            XCTAssertTrue($0.localizedDescription.contains("this claude has no auto mode: update it, or set permission_mode"), $0.localizedDescription)
+        }
+        h.confirmsOptions = false
+        XCTAssertThrowsError(try h.start(preview: "any")) {
+            XCTAssertTrue($0.localizedDescription.contains("this claude has no auto mode"), $0.localizedDescription)
+        }
+        XCTAssertEqual(h.terminals().count, 0, "Nothing started to exit")
+        // With another mode written for that role, the plan is back, the other role going without a flag.
+        try writeOptions("[roles.fx-dev]\npermission_mode = \"plan\"\n", h)
+        let plan = try h.plan()
+        XCTAssertTrue(plan.warnings.contains(CrewClaudeOptions.noAutoNotice), "fx-lead still has the default")
+        _ = try h.start(preview: plan.preview)
+        XCTAssertTrue(try XCTUnwrap(h.sent("fx-dev").first).contains(" --permission-mode plan "))
+        XCTAssertFalse(try XCTUnwrap(h.sent("fx-lead").first).contains("--permission-mode"))
+    }
+
     func testAModeThePersonWritesReplacesTheDefaultInTheStartAndTheResumeLine() throws {
         // A project `default` brings Claude's own mode back, by name.
         let h = try harness()

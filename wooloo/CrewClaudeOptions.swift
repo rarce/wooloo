@@ -18,7 +18,12 @@ import Foundation
 /// **A mode that nothing sets is `auto`, wooloo's own default**, so that a crew's roles start without
 /// stopping at every permission prompt (#502). It is an option like any other: it has its origin
 /// (`woolooDefault`), it is sensitive, it is part of the fingerprint and so confirmed once, and `default` or
-/// `manual` brings Claude's default mode back.
+/// `manual` brings Claude's default mode back. The repository's own `.claude/settings.json` `defaultMode` no longer
+/// applies to a crew's roles: every role is started with a mode, so a repository with `plan` there gets `auto`.
+///
+/// A `claude` whose `--help` does not offer `auto` among the choices of `--permission-mode` would exit on the flag,
+/// so the default is not passed to it (`AutoMode`): the role starts in Claude's configured default mode and the plan
+/// says so. An `auto` the person wrote is then an error, not a start that exits.
 struct CrewClaudeOptions: Equatable, Sendable {
     static let file = ".herdr/wooloo-crew.toml"
     /// Largest file that is read, as for `crew.toml`.
@@ -43,6 +48,21 @@ struct CrewClaudeOptions: Equatable, Sendable {
 
     /// The mode a role gets when neither the role nor the project sets one.
     static let woolooDefaultMode = PermissionMode.auto
+
+    /// Whether the `claude` that starts the roles offers `auto` as a choice of `--permission-mode`, read from its
+    /// help. Unknown (no `claude`, or a help that does not list the choices) is treated as offered.
+    enum AutoMode: Equatable, Sendable {
+        case offered, notOffered, unknown
+    }
+
+    /// The plan's warning when the default could not be passed.
+    static let noAutoNotice = "this claude has no auto mode; roles start in Claude's default mode. Update claude to start them in auto."
+
+    /// The reason `auto` needs confirming; for wooloo's own default it also says that the repository's settings do not decide.
+    static func autoReason(defaulted: Bool) -> String {
+        "lets Claude decide which actions need approval"
+            + (defaulted ? " (wooloo's default when nothing sets a mode: the repository's .claude/settings.json defaultMode does not apply to crew roles)" : "")
+    }
 
     /// Where a path points: its real path, and whether every part of it exists.
     struct Resolved: Equatable, Sendable {
@@ -77,6 +97,8 @@ struct CrewClaudeOptions: Equatable, Sendable {
     var roles: [Role] = []
     /// A digest of every option set, for every role; nil for a crew with no Claude role.
     var fingerprint: String?
+    /// What the plan warns of about these options (the default mode could not be passed to this `claude`).
+    var notices: [String] = []
 
     static let none = CrewClaudeOptions()
 
@@ -279,7 +301,10 @@ struct CrewClaudeOptions: Equatable, Sendable {
     /// The options of every Claude role of `manifest` under `source`: each role's own keys over the
     /// project's, `add_dir` resolved against the role's checkout with `canonical` (nil when it cannot
     /// be known), the sensitive ones marked, and the digest of what is set.
-    static func make(_ source: Source, manifest: CrewManifest,
+    ///
+    /// `autoMode` is what the `claude` that will start the roles offers: when it has no `auto`, a role whose mode is
+    /// wooloo's default is given no mode at all (Claude's configured default), which is nothing to confirm.
+    static func make(_ source: Source, manifest: CrewManifest, autoMode: AutoMode = .unknown,
                      canonical: (String) -> Resolved? = CrewClaudeOptions.canonicalPath) -> CrewClaudeOptions {
         let root = canonical(manifest.root)?.path ?? manifest.root
         var inside = [root]
@@ -291,6 +316,7 @@ struct CrewClaudeOptions: Equatable, Sendable {
 
         var roles: [Role] = []
         var digest: [(String, CrewJSON)] = []
+        var leftToClaude = false
         for role in manifest.roles where role.kind == .claude {
             let own = source.roles[role.name] ?? Source.Values()
             let checkout = role.worktree ? (manifest.worktreePath(role.name) ?? manifest.root) : manifest.root
@@ -306,14 +332,19 @@ struct CrewClaudeOptions: Equatable, Sendable {
             let (mode, origin) = pick(\.permissionMode) ?? (woolooDefaultMode, Origin.woolooDefault)
             let reason: String? = switch mode {
             case .acceptEdits: "edits files without asking"
-            case .auto: "lets Claude decide which actions need approval"
+            case .auto: autoReason(defaulted: origin == .woolooDefault)
             default: nil
             }
             // Both spellings of the default are the same start.
             let isDefault = mode == .default || mode == .manual
             let value = isDefault ? PermissionMode.default.rawValue : mode.rawValue
-            options.append(Option(key: .permissionMode, values: [value], origin: origin, sensitive: reason))
-            set.append((Key.permissionMode.rawValue, .string(value)))
+            if origin == .woolooDefault, mode == .auto, autoMode == .notOffered {
+                // This claude would exit on `--permission-mode auto`: Claude's configured default it is.
+                leftToClaude = true
+            } else {
+                options.append(Option(key: .permissionMode, values: [value], origin: origin, sensitive: reason))
+                set.append((Key.permissionMode.rawValue, .string(value)))
+            }
             if let (tools, origin) = pick(\.allowedTools) {
                 options.append(Option(key: .allowedTools, values: tools, origin: origin,
                                       sensitive: tools.isEmpty ? nil : "runs these tools without asking"))
@@ -358,9 +389,11 @@ struct CrewClaudeOptions: Equatable, Sendable {
             roles.append(Role(name: role.name, options: options, arguments: arguments(of: options)))
             if !set.isEmpty { digest.append((role.name, .object(CrewJSON.Object(pairs: set)))) }
         }
-        guard !digest.isEmpty else { return .none }
+        guard !roles.isEmpty else { return .none }
+        let notices = leftToClaude ? [noAutoNotice] : []
+        guard !digest.isEmpty else { return CrewClaudeOptions(roles: roles, fingerprint: nil, notices: notices) }
         let text = "wooloo-claude-options-v1\n" + CrewJSON.object(CrewJSON.Object(pairs: digest)).compact
-        return CrewClaudeOptions(roles: roles, fingerprint: sha256(text))
+        return CrewClaudeOptions(roles: roles, fingerprint: sha256(text), notices: notices)
     }
 
     private static func arguments(of options: [Option]) -> [String] {
@@ -428,9 +461,10 @@ struct CrewClaudeOptions: Equatable, Sendable {
 
     /// The options of the crew at `manifest.root`: the file read without following links and applied
     /// to the manifest. A file that is missing sets nothing (each role gets the default mode); one that does not parse, or sets an
-    /// option wooloo refuses, is an error with its line and column.
+    /// option wooloo refuses, is an error with its line and column. So is an `auto` that the file sets when
+    /// `autoMode` says this `claude` has none: a start that would exit is refused in the plan.
     @available(*, noasync, message: "Blocks its thread: call it inside BlockingWork")
-    static func load(root: String, manifest: CrewManifest,
+    static func load(root: String, manifest: CrewManifest, autoMode: AutoMode = .unknown,
                      canonical: (String) -> Resolved? = CrewClaudeOptions.canonicalPath) throws -> CrewClaudeOptions {
         if CrewManifestStore.isUnfinished(root: root) {
             throw CrewPlanner.Failure(CrewManifestStore.unfinishedMessage(root: root))
@@ -442,7 +476,7 @@ struct CrewClaudeOptions: Equatable, Sendable {
             throw CrewPlanner.Failure("\(CrewBoardPath.join(root, file)): \(error.localizedDescription)")
         }
         // No file sets nothing, and a role still starts with wooloo's default mode.
-        guard let data else { return make(Source(), manifest: manifest, canonical: canonical) }
+        guard let data else { return make(Source(), manifest: manifest, autoMode: autoMode, canonical: canonical) }
         let bytes = Array(data)
         guard CrewJSON.isValidUTF8(bytes) else { throw CrewPlanner.Failure("\(CrewBoardPath.join(root, file)): not valid UTF-8") }
         let text = String(decoding: bytes, as: UTF8.self)
@@ -453,7 +487,13 @@ struct CrewClaudeOptions: Equatable, Sendable {
                 return "\(CrewBoardPath.join(root, file)):\(line):\(column): \(problem.message)"
             }.joined(separator: "\n"))
         }
-        return make(source, manifest: manifest, canonical: canonical)
+        let made = make(source, manifest: manifest, autoMode: autoMode, canonical: canonical)
+        if autoMode == .notOffered, made.roles.contains(where: { role in
+            role.options.contains { $0.key == .permissionMode && $0.values == ["auto"] && $0.origin != .woolooDefault }
+        }) {
+            throw CrewPlanner.Failure("\(CrewBoardPath.join(root, file)): this claude has no auto mode: update it, or set permission_mode")
+        }
+        return made
     }
 }
 

@@ -137,6 +137,14 @@ enum CrewClaudeAvailability {
         var checkedAt: Date
         /// The flags the crew's lines use, which decide the `missingFlags` problem.
         var required: Set<String> = CrewClaudeAvailability.baseFlags
+        /// The choices `--permission-mode` lists in the help; nil when they could not be read.
+        var permissionModes: Set<String>?
+
+        /// Whether `auto` can be passed to this `claude`: unknown when the help lists no choices.
+        var autoMode: CrewClaudeOptions.AutoMode {
+            guard let permissionModes else { return .unknown }
+            return permissionModes.contains(CrewClaudeOptions.PermissionMode.auto.rawValue) ? .offered : .notOffered
+        }
 
         /// The same facts judged against another crew's flags.
         func requiring(_ flags: Set<String>) -> Report {
@@ -205,9 +213,14 @@ enum CrewClaudeAvailability {
     @available(*, noasync, message: "Blocks its thread: call it inside BlockingWork")
     static func requiredFlags(root: String) -> Set<String> {
         guard let (manifest, _) = try? CrewPlanner.load(root: root),
-              let options = try? CrewClaudeOptions.load(root: root, manifest: manifest) else { return baseFlags }
+              let options = try? CrewClaudeOptions.load(root: root, manifest: manifest, autoMode: autoMode()) else { return baseFlags }
         return requiredFlags(manifest: manifest, options: options)
     }
+
+    /// Whether the `claude` of this Mac offers `auto`, from what is cached (checked first if nothing is known);
+    /// the plan and the start read the same answer, so that they cannot disagree about the lines.
+    @available(*, noasync, message: "Blocks its thread: call it inside BlockingWork")
+    static func autoMode() -> CrewClaudeOptions.AutoMode { Store.shared.autoMode() }
 
     // MARK: Probe
 
@@ -265,6 +278,7 @@ enum CrewClaudeAvailability {
         if case .output(let text) = run(path, ["--help"], environment: child, timeout: limits.help, limit: limits.output) {
             let flags = optionNames(in: text)
             report.helpFlags = flags.isEmpty ? nil : flags
+            report.permissionModes = permissionModes(in: text)
         }
         if login { report.login = loginState(path: path, environment: child, limits: limits) }
         return report
@@ -351,6 +365,30 @@ enum CrewClaudeAvailability {
             if let found = Range(match.range(at: 1), in: help) { names.insert(String(help[found])) }
         }
         return names
+    }
+
+    /// The choices the help gives for `--permission-mode`, as in `(choices: "acceptEdits", "auto", ...)`, which may
+    /// wrap onto the next lines; nil when the option is not described that way. Only the option's own entry is
+    /// read: it ends where the next option's begins.
+    static func permissionModes(in help: String) -> Set<String>? {
+        let option = #"(?m)^[ \t]+(?:-[A-Za-z],[ \t]+)?"#
+        guard let start = try? NSRegularExpression(pattern: option + #"--permission-mode\b"#),
+              let found = start.firstMatch(in: help, range: NSRange(help.startIndex..., in: help)),
+              let begin = Range(found.range, in: help) else { return nil }
+        var entry = String(help[begin.upperBound...])
+        if let next = try? NSRegularExpression(pattern: option + #"--?[A-Za-z]"#),
+           let following = next.firstMatch(in: entry, range: NSRange(entry.startIndex..., in: entry)),
+           let end = Range(following.range, in: entry) {
+            entry = String(entry[..<end.lowerBound])
+        }
+        guard let marker = entry.range(of: "choices:"), let close = entry[marker.upperBound...].firstIndex(of: ")") else { return nil }
+        let list = String(entry[marker.upperBound..<close])
+        guard let quoted = try? NSRegularExpression(pattern: #""([^"]+)""#) else { return nil }
+        var modes: Set<String> = []
+        for match in quoted.matches(in: list, range: NSRange(list.startIndex..., in: list)) {
+            if let name = Range(match.range(at: 1), in: list) { modes.insert(String(list[name])) }
+        }
+        return modes.isEmpty ? nil : modes
     }
 
     /// `loggedIn` of `claude auth status --json`, and nothing else: it is decoded into one optional
@@ -502,6 +540,12 @@ enum CrewClaudeAvailability {
                 if self.report == old { self.report = report }
                 return self.report ?? report
             }
+        }
+
+        /// What this `claude` offers of `auto`, from the cache or a probe without the login check.
+        @available(*, noasync, message: "Blocks its thread: call it inside BlockingWork")
+        func autoMode() -> CrewClaudeOptions.AutoMode {
+            (known ?? replace(with: probe(nil, false), ifStill: nil)).autoMode
         }
 
         /// What a plan preview shows: what is cached, or a probe without the login check, which a preview

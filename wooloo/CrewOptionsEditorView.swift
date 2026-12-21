@@ -122,7 +122,8 @@ struct CrewClaudeSettingsEditor: View {
             // What the roles start with is confirmed, set or not: the default mode is Auto.
             if let reason = CrewOptionsText.modeWarning(
                 level == "crew" || settings.permissionMode != nil
-                    ? CrewOptionsText.effectiveMode(own: settings.permissionMode, inherited: nil) : nil) {
+                    ? CrewOptionsText.effectiveMode(own: settings.permissionMode, inherited: nil) : nil,
+                defaulted: settings.permissionMode == nil) {
                 Label("Confirmed before a start: \(reason).", systemImage: "exclamationmark.triangle.fill")
                     .font(.system(size: typography.caption)).foregroundStyle(theme.warningText)
             }

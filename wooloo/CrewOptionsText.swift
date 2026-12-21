@@ -25,10 +25,11 @@ enum CrewOptionsText {
     }
 
     /// Why a mode needs confirming before a start, in the words of the plan; nil when it does not.
-    static func modeWarning(_ raw: String?) -> String? {
+    /// `defaulted` is for the mode wooloo applies when nothing sets one.
+    static func modeWarning(_ raw: String?, defaulted: Bool = false) -> String? {
         switch raw {
         case "acceptEdits": "edits files without asking"
-        case "auto": "lets Claude decide which actions need approval"
+        case "auto": CrewClaudeOptions.autoReason(defaulted: defaulted)
         default: nil
         }
     }

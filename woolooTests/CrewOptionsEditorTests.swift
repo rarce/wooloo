@@ -144,7 +144,7 @@ final class CrewOptionsEditorTests: XCTestCase {
         // Nothing set is Auto, with the same warning in the plan as in the editor.
         let unset = CrewClaudeOptions.make(CrewClaudeOptions.Source(), manifest: manifest, canonical: { .init(path: $0, complete: true) })
         XCTAssertEqual(unset.roles[0].options.first { $0.key == .permissionMode }?.sensitive,
-                       CrewOptionsText.modeWarning(CrewOptionsText.effectiveMode(own: nil, inherited: nil)))
+                       CrewOptionsText.modeWarning(CrewOptionsText.effectiveMode(own: nil, inherited: nil), defaulted: true))
     }
 
     func testAModeThatIsNotSetReadsAsWoolooDefaultAndNotAsClaudes() {
