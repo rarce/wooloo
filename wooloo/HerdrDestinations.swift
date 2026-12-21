@@ -318,7 +318,7 @@ final class HerdrDestinations: ObservableObject {
             store.stop()
             if let source = store.metadataSource { pool?.release(source) }
             store.metadataSource = nil
-            if store.backendKind == .core, pool != nil { notifier.forget(contextID: store.contextID) }
+            if store.backendKind == .core, pool != nil { notifier.detach(contextID: store.contextID, owner: windowID) }
         }
     }
 
@@ -333,9 +333,13 @@ final class HerdrDestinations: ObservableObject {
         subscriptions[key] = store.snapshotPublisher.sink { [weak self, weak store] snapshot in
             guard let self, let store else { return }
             // The pool alerts for TUI sessions through the store it holds; it never takes a herdr-core one, so this
-            // window's own store does (#497). The notifier compares states by context, so a window that shows
-            // the same core session as another does not alert twice.
-            if self.pool == nil || store.backendKind == .core {
+            // window's own store does (#497). With several windows on one core session, the notifier follows the first
+            // that attached (`attach`), so they do not alert twice or clear each other's marks.
+            if store.backendKind == .core, self.pool != nil {
+                notifier.attach(contextID: store.contextID, owner: windowID)
+                notifier.process(session: snapshot?.session(backend: .tui(contextID: store.contextID)), selectedPaneID: nil,
+                                 contextID: store.contextID, owner: windowID)
+            } else if self.pool == nil {
                 notifier.process(session: snapshot?.session(backend: .tui(contextID: store.contextID)), selectedPaneID: nil,
                                  contextID: store.contextID)
             }
@@ -397,7 +401,7 @@ final class HerdrDestinations: ObservableObject {
         store.setDestinationEnabled(false, reason: "Connection closed in this window. Open it again in Connections.")
         if let source = store.metadataSource { pool?.release(source) }
         store.metadataSource = nil
-        if store.backendKind == .core, pool != nil { notifier.forget(contextID: store.contextID) }
+        if store.backendKind == .core, pool != nil { notifier.detach(contextID: store.contextID, owner: windowID) }
         subscriptions.removeValue(forKey: ObjectIdentifier(store))
         stores.removeAll { $0 === store }
         onConnectionsChanged()

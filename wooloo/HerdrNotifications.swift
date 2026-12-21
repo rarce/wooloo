@@ -156,7 +156,13 @@ final class HerdrNotifier: NSObject, ObservableObject, UNUserNotificationCenterD
     private var hasBaseline = false
     /// Questions the person has seen and that still wait: a reconnect's baseline must not mark them again (#497). Kept
     /// through the loss of a destination's connection, and forgotten once the agent stops being blocked.
-    private var seenWaiting: Set<String> = []
+    /// The agent's `progress` (its turn) when the person saw the question: a new question in a new turn, asked while the
+    /// connection was down, is marked again. The limit: a second question within the same turn is not.
+    private var seenWaiting: [String: UInt64] = [:]
+    /// The windows that show a herdr-core context, in the order they attached. Each has a store of its own for the one
+    /// session, and their snapshots are the same facts a moment apart: only the first one feeds `process`, so a skew
+    /// between them gives no double alert and no cleared mark, and the one that detaches does not wipe the others' marks.
+    private var feeders: [String: [UUID]] = [:]
     private var sounds: [String: NSSound] = [:]
 
     override init() {
@@ -185,7 +191,8 @@ final class HerdrNotifier: NSObject, ObservableObject, UNUserNotificationCenterD
         statuses = [:]
         progresses = [:]
         hasBaseline = false
-        seenWaiting = []
+        seenWaiting = [:]
+        feeders = [:]
         contextBaselines = []
         contextEpochs = [:]
         statusScopes = [:]
@@ -201,8 +208,39 @@ final class HerdrNotifier: NSObject, ObservableObject, UNUserNotificationCenterD
                 contextID: contextID)
     }
 
-    /// Compares agent states with the previous session and raises alerts on transitions.
-    func process(session: WoolooSession?, selectedPaneID: String?, contextID: String = "") {
+    /// A window starts to show `contextID` (a herdr-core session, whose store each window owns). Idempotent.
+    func attach(contextID: String, owner: UUID) {
+        guard feeders[contextID]?.contains(owner) != true else { return }
+        feeders[contextID, default: []].append(owner)
+    }
+
+    /// A window stops showing `contextID`. The next owner takes over feeding; the last one to leave forgets the context
+    /// (`forget`), which is what `true` says.
+    @discardableResult
+    func detach(contextID: String, owner: UUID) -> Bool {
+        guard var owners = feeders[contextID], let index = owners.firstIndex(of: owner) else { return false }
+        owners.remove(at: index)
+        guard owners.isEmpty else {
+            feeders[contextID] = owners
+            return false
+        }
+        feeders[contextID] = nil
+        forget(contextID: contextID)
+        return true
+    }
+
+    /// Whether a snapshot of `owner` is the one to follow: with several windows on a context, the first attached feeds,
+    /// and a lost connection (`nil`) of it is not the end of the others' (the feeder's next snapshot resumes).
+    private func accepts(_ session: WoolooSession?, from owner: UUID?, contextID: String) -> Bool {
+        guard let owner, let owners = feeders[contextID], !owners.isEmpty else { return true }
+        guard owners.first == owner else { return false }
+        return session != nil || owners.count == 1
+    }
+
+    /// Compares agent states with the previous session and raises alerts on transitions. `owner` is the window feeding a
+    /// context that several windows show (`attach`); the others' snapshots are ignored.
+    func process(session: WoolooSession?, selectedPaneID: String?, contextID: String = "", owner: UUID? = nil) {
+        guard accepts(session, from: owner, contextID: contextID) else { return }
         guard let session else {
             // A disconnected destination retains unread marks; reconnect establishes a baseline.
             if contextID.isEmpty { reset() }
@@ -227,7 +265,7 @@ final class HerdrNotifier: NSObject, ObservableObject, UNUserNotificationCenterD
             hasBaseline = true
             contextBaselines.insert(contextID)
             statusScopes[contextID] = Set(next.keys)
-            seenWaiting = seenWaiting.filter { pane in
+            seenWaiting = seenWaiting.filter { pane, _ in
                 guard scoped.contains(pane) || next[pane] != nil else { return true }
                 return next[pane]?.needsYou == true
             }
@@ -272,7 +310,7 @@ final class HerdrNotifier: NSObject, ObservableObject, UNUserNotificationCenterD
         var marked = false
         for agent in session.agents where agent.state.needsYou {
             let paneKey = key(agent.paneID, context: contextID)
-            guard attention[paneKey] != .request, !seenWaiting.contains(paneKey),
+            guard attention[paneKey] != .request, seenWaiting[paneKey] != agent.progress,
                   !isWatching(agent, selectedPaneID: selectedPaneID, contextID: contextID) else { continue }
             attention[paneKey] = .request
             marked = true
@@ -294,7 +332,7 @@ final class HerdrNotifier: NSObject, ObservableObject, UNUserNotificationCenterD
         guard let paneID, isAppActive() else { return }
         let id = key(paneID, context: contextID)
         guard let kind = attention[id] else { return }
-        if kind == .request { seenWaiting.insert(id) }
+        if kind == .request { seenWaiting[id] = progresses[id] ?? 0 }
         attention[id] = nil
         updateDockBadge()
     }
@@ -310,7 +348,7 @@ final class HerdrNotifier: NSObject, ObservableObject, UNUserNotificationCenterD
 
     func forget(contextID: String) {
         let scoped = statusScopes.removeValue(forKey: contextID) ?? []
-        for id in scoped { statuses[id] = nil; progresses[id] = nil; attention[id] = nil; seenWaiting.remove(id) }
+        for id in scoped { statuses[id] = nil; progresses[id] = nil; attention[id] = nil; seenWaiting[id] = nil }
         contextBaselines.remove(contextID)
         contextEpochs[contextID] = UUID()
         toasts.removeAll { $0.contextID == contextID }

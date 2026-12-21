@@ -47,8 +47,15 @@ lists background commands, monitors and MCP tasks as records.
   blocked root only, so typing into a role whose subagent has a dialog open would answer it. The roster's "needs you"
   (`CrewRosterRow.needsYou`) is `AgentState.needsYou` as well: an error is urgent, not a question.
 - **Core sessions reach the notifier.** `HerdrMetadataPool` only takes TUI sessions, so a window's `observe` feeds its
-  own herdr-core store to `HerdrNotifier` (sound, toast, badge, baseline); the notifier compares states by context ID, so a
-  second window on the same session adds no alert.
+  own herdr-core store to `HerdrNotifier` (sound, toast, badge, baseline). Each window has a store of its own for the one
+  session, so the notifier keeps the windows that show a context in the order they attached (`attach`/`detach`) and
+  follows only the first: the others' snapshots are ignored, so a skew between stores gives no double alert and no
+  cleared mark. When the first detaches the next takes over; only the last to detach forgets the context (its marks,
+  statuses and baseline). A lost connection (`nil`) of the feeder resets nothing while other windows are attached: its
+  next snapshot resumes. The cost: if the feeder's store is disconnected while another's is not, marks wait for it.
+  What is guaranteed is one feeder per context and no wipe by a window that leaves; not that two windows' views agree.
+- **A seen question is keyed by its turn.** The acknowledged set remembers the agent's `progress` (turn), so a new question
+  in a later turn, asked while the connection was down, is marked again; a second question within the same turn is not.
 - **The words of a blocked child are its own** (`msg`, `kind`), never the root's message ("Editing Foo.swift"); a rootless
   record's row is named for its program, never for what it waits for. A blocked child in a hidden pane reveals it.
 

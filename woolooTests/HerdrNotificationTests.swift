@@ -140,14 +140,15 @@ final class HerdrNotifierTests: XCTestCase {
         config.restore()
     }
 
-    private func snapshot(_ statuses: [String: String]) throws -> HerdrSnapshot {
+    private func snapshot(_ statuses: [String: String], seq: UInt64? = nil) throws -> HerdrSnapshot {
         let panes = statuses.keys.sorted()
         let object: [String: Any] = [
             "workspaces": [["workspace_id": "w1", "label": "project"], ["workspace_id": "w2", "label": "other"]],
             "tabs": [["tab_id": "w1:t1", "workspace_id": "w1", "label": "1"], ["tab_id": "w2:t1", "workspace_id": "w2", "label": "1"]],
             "panes": panes.map { ["pane_id": $0, "workspace_id": String($0.prefix(2)), "tab_id": String($0.prefix(2)) + ":t1"] },
             "agents": panes.map { ["pane_id": $0, "workspace_id": String($0.prefix(2)), "tab_id": String($0.prefix(2)) + ":t1",
-                                   "agent": "claude", "display_agent": "Claude", "agent_status": statuses[$0]!] },
+                                   "agent": "claude", "display_agent": "Claude", "agent_status": statuses[$0]!]
+                .merging(seq.map { ["state_change_seq": $0] } ?? [:]) { $1 } },
             "layouts": []
         ]
         return try JSONDecoder().decode(HerdrSnapshot.self, from: JSONSerialization.data(withJSONObject: object))
@@ -282,6 +283,85 @@ final class HerdrNotifierTests: XCTestCase {
         notifier.process(nil, selectedPaneID: nil, contextID: "remote")
         notifier.process(try snapshot(["w1:p1": "blocked"]), selectedPaneID: nil, contextID: "remote")
         XCTAssertEqual(notifier.attention.count, 1, "a pane that came back is a new question")
+    }
+
+    /// A new question in a new turn, asked while the connection was down, is marked again; the same turn is the same question.
+    func testAReconnectMarksANewQuestionOfANewTurnButNotTheSameOne() throws {
+        let notifier = HerdrNotifier()
+        defer { notifier.reset() }
+        notifier.isAppActive = { false }
+        notifier.process(try snapshot(["w1:p1": "blocked"], seq: 4), selectedPaneID: nil, contextID: "remote")
+        notifier.isAppActive = { true }
+        notifier.acknowledge(paneID: "w1:p1", contextID: "remote")
+        notifier.isAppActive = { false }
+        notifier.process(nil, selectedPaneID: nil, contextID: "remote")
+        notifier.process(try snapshot(["w1:p1": "blocked"], seq: 4), selectedPaneID: nil, contextID: "remote")
+        XCTAssertTrue(notifier.attention.isEmpty, "the same turn: the question the person saw")
+        notifier.process(nil, selectedPaneID: nil, contextID: "remote")
+        notifier.process(try snapshot(["w1:p1": "blocked"], seq: 6), selectedPaneID: nil, contextID: "remote")
+        XCTAssertEqual(notifier.attention.count, 1, "a later turn asked again while the connection was down")
+    }
+
+    // MARK: Windows on one herdr-core session
+
+    private let core = "core:s"
+
+    /// Each window has a store of its own for the one session: marks belong to the context, not to the window.
+    func testDetachingOneWindowKeepsTheMarksOfTheOthers() throws {
+        let notifier = HerdrNotifier()
+        defer { notifier.reset() }
+        notifier.isAppActive = { false }
+        let (a, b) = (UUID(), UUID())
+        notifier.attach(contextID: core, owner: a)
+        notifier.attach(contextID: core, owner: b)
+        notifier.attach(contextID: core, owner: b)
+        notifier.process(session: try snapshot(["w1:p1": "working", "w1:p2": "working"]).session(backend: .tui(contextID: core)),
+                         selectedPaneID: nil, contextID: core, owner: a)
+        notifier.process(session: try snapshot(["w1:p1": "done", "w1:p2": "blocked"]).session(backend: .tui(contextID: core)),
+                         selectedPaneID: nil, contextID: core, owner: a)
+        XCTAssertEqual(notifier.attention.count, 2)
+        XCTAssertFalse(notifier.detach(contextID: core, owner: b), "the first still shows the context")
+        XCTAssertEqual(notifier.attention.count, 2, "the marks stay")
+        XCTAssertFalse(notifier.detach(contextID: core, owner: b), "not attached any more")
+        XCTAssertTrue(notifier.detach(contextID: core, owner: a), "the last one forgets the context")
+        XCTAssertTrue(notifier.attention.isEmpty)
+    }
+
+    func testOnlyTheFirstWindowFeedsAContextAndTheNextTakesOver() async throws {
+        let notifier = HerdrNotifier()
+        defer { notifier.reset() }
+        let sounds = listen(to: notifier)
+        notifier.isAppActive = { false }
+        let (a, b) = (UUID(), UUID())
+        notifier.attach(contextID: core, owner: a)
+        notifier.attach(contextID: core, owner: b)
+        func feed(_ statuses: [String: String]?, as owner: UUID) throws {
+            notifier.process(session: try statuses.map { try snapshot($0).session(backend: .tui(contextID: core)) },
+                             selectedPaneID: nil, contextID: core, owner: owner)
+        }
+        try feed(["w1:p1": "working"], as: a)
+        // The second window's store lags: a skew that would otherwise clear and repeat the question.
+        try feed(["w1:p1": "blocked"], as: a)
+        try feed(["w1:p1": "working"], as: b)
+        try feed(["w1:p1": "blocked"], as: b)
+        await waitUntil { notifier.toasts.count == 1 }
+        XCTAssertEqual(notifier.attention.count, 1, "the second window's snapshots are ignored")
+        XCTAssertEqual(sounds.played, 1, "one alert, not two")
+        // A lost connection of the feeder does not reset what the other window still shows.
+        try feed(nil, as: a)
+        try feed(["w1:p1": "blocked"], as: a)
+        XCTAssertEqual(notifier.attention.count, 1)
+        await settle()
+        XCTAssertEqual(sounds.played, 1)
+
+        XCTAssertFalse(notifier.detach(contextID: core, owner: a))
+        try feed(["w1:p1": "working"], as: a)
+        XCTAssertEqual(notifier.attention.count, 1, "a window that detached is no longer followed")
+        try feed(["w1:p1": "working"], as: b)
+        XCTAssertTrue(notifier.attention.isEmpty, "the second window feeds now")
+        try feed(["w1:p1": "blocked"], as: b)
+        await waitUntil { sounds.played == 2 }
+        XCTAssertEqual(notifier.attention.count, 1)
     }
 
     /// Herdr reports idle rather than done when a client watched the pane finish.
