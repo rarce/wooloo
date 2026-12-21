@@ -860,10 +860,32 @@ final class EditorMultiCursorCoordinator: TextViewCoordinator {
             return undoSelection()
         case .redoSelection:
             return redoSelection()
-        case .save, .find, .findAndReplace, .findNext, .findPrevious, .goToLine:
+        case .toggleLineComment:
+            toggleLineComment()
+        case .indentLines:
+            controller?.handleIndent()
+        case .outdentLines:
+            controller?.handleIndent(inwards: true)
+        case .save, .find, .findAndReplace, .findNext, .findPrevious, .goToLine, .showChange, .reviewFile, .reviewChange, .goBack,
+             .goForward, .toggleOutline, .toggleBlame:
             return false
         }
         return true
+    }
+
+    /// The marks Toggle Line Comment writes for the syntax shown: its line comment, else its range comment, else none.
+    var lineCommentMarks: EditorLineComment.Marks?
+
+    /// Every selection's lines, decided once (`EditorLineComment`), in one undo group. The selections are the text view's own
+    /// (`selectionManager.textSelections`), which are never behind the text as the `cursorPositions` binding can be.
+    private func toggleLineComment() {
+        guard let textView = controller?.textView, let marks = lineCommentMarks else { return }
+        let edits = EditorLineComment.toggle(textView.selectionManager.textSelections.map(\.range),
+                                             in: textView.textStorage.string as NSString, marks: marks)
+        guard !edits.isEmpty else { return }
+        textView.undoManager?.beginUndoGrouping()
+        for edit in edits { textView.replaceCharacters(in: edit.range, with: edit.string) }
+        textView.undoManager?.endUndoGrouping()
     }
 
     private func selectOccurrence(_ selection: MultiCursorSelection, text: NSString, backward: Bool,

@@ -355,7 +355,7 @@ struct DocumentFindBar: View {
                 toggle(".*", help: "Use Regular Expression", isOn: $model.options.regex)
             } actions: {
                 if let onSelectAll, allowsReplace {
-                    iconButton("character.cursor.ibeam", help: "Select All Matches (⌥↩)", action: onSelectAll)
+                    iconButton("text.badge.checkmark", help: "Select All Matches (⌥↩)", action: onSelectAll)
                         .keyboardShortcut(.return, modifiers: .option)
                         .disabled(model.count == 0)
                 }

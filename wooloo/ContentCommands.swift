@@ -232,14 +232,17 @@ struct ContentCommands {
     var availability: WoolooCommandAvailability {
         let document = focusedDocumentID.flatMap(documents.document)
         let hasFileDocument = document.map { $0.kind == .file && !$0.isImage && !$0.isLoading && ($0.version != nil || $0.isUntitled) } ?? false
+        let hasDiffDocument = document.map { $0.kind == .change || $0.kind == .commit } ?? false
         let showsSource = document.map {
             $0.isEditable && (!$0.supportsPreview || $0.markdownMode != .preview)
         } ?? false
         var availability = WoolooCommandAvailability(isConnected: herdr.isConnected, hasSpace: herdr.selectedWorkspace != nil,
                                          tabCount: herdr.selectedTabs.count, hasPane: herdr.selectedPaneID != nil && herdr.surfaceLayout?.popupTerminalID == nil,
-                                         hasFiles: explorerLocation != nil && acceptsFileAction(at: explorerLocation), hasFileDocument: hasFileDocument,
+                                         hasFiles: explorerLocation != nil && acceptsFileAction(at: explorerLocation), hasFileDocument: hasFileDocument, hasDiffDocument: hasDiffDocument,
                                          hasReadOnlyDocument: document?.isReadOnly ?? false,
                                          showsSource: showsSource,
+                                         editorActions: Set(EditorCommand.allCases.filter(\.editorDecides)
+                                             .filter(window.editor.isAvailable).map(\.rawValue)),
                                          explorerActions: Set(ExplorerFileCommand.paletteCommands
                                              .filter(window.explorer.isAvailable).map(\.paletteAction)),
                                          reviewActions: Set(ReviewCommand.allCases.filter(window.review.isAvailable).map(\.rawValue)),
@@ -427,7 +430,17 @@ struct ContentCommands {
                                          symbolSource: current.map { QuickOpenModel.SymbolSource(document: $0) }, query: "#")
             }
         case .editor(let command):
-            guard WoolooCommandItem.named(command.rawValue)?.isAvailable(availability) == true else { return }
+            // From the palette, what applied when it opened: its own field has the keyboard now, and Go Back applies only while
+            // the editor has it (#453).
+            var applicable: WoolooCommandAvailability = availability
+            if window.commandPalette.isRunningSelection, let opened = window.commandPalette.openedWith { applicable = opened }
+            guard WoolooCommandItem.named(command.rawValue)?.isAvailable(applicable) == true else { return }
+            // One path for the key, the menu and the palette: a diff tab is not searched, and says where to search.
+            if command.isFind, let id = focusedDocumentID, let document = documents.document(id),
+               document.kind == .change || document.kind == .commit {
+                documents.showFindNotice(id)
+                return
+            }
             window.editor.perform(command)
         // Listed only while the tree had focus; the explorer checks its selection again.
         case .explorer(let command):
@@ -694,11 +707,24 @@ struct ContentCommands {
     }
 
     /// Opens, or shows, the review of the worktree at `root`, a tab per worktree.
-    func openReview(root: String, revealing target: (path: String, line: Int)? = nil) {
+    /// `showingNotes` also shows its notes tray, whether the review was open or opens now (#448).
+    func openReview(root: String, revealing target: (path: String, line: Int)? = nil, showingNotes: Bool = false) {
         guard let space = explorerLocation, acceptsFileAction(at: space) else { return }
         let location = reviewLocation(root: root, in: space)
         documents.open(.review, path: ".", at: location, focus: true)
         if let target { window.reviews.session(for: location, spaceRoot: space.root).requestReveal(path: target.path, line: target.line) }
+        if showingNotes { window.reviews.session(for: location, spaceRoot: space.root).showsNotesOnAppear = true }
+    }
+
+    /// Opens, or shows, the review of the worktree of a file the editor has open, at a 1-based line of that file (#452). The
+    /// root and the path are the worktree helper's, so the tab is the one `openReview(root:)` gives the worktree; a change
+    /// that is only staged enters the Staged scope, which lists it, instead of Review's default.
+    func openReview(from worktree: EditorWorktree.Resolved, line: Int, scope: ReviewScope) {
+        if scope == .staged {
+            openReview(root: worktree.root, entering: ReviewEntry.Target(path: worktree.path, stagedOnly: true), line: line)
+        } else {
+            openReview(root: worktree.root, revealing: (worktree.path, line))
+        }
     }
 
     /// Opens, or shows, the review of `root` from where changes are listed (the Changes tab's button, its rows, the Git
@@ -721,7 +747,14 @@ struct ContentCommands {
     /// Opens a file of a reviewed worktree in an editor tab.
     func openReviewFile(_ path: String, line: Int? = nil, in worktree: WorkspaceFileLocation) {
         guard let space = explorerLocation, acceptsFileAction(at: space) else { return }
-        documents.open(.file, path: path, at: worktree, reveal: line.map { WorkspaceDocumentReveal(line: $0, range: nil) }, focus: true)
+        // The line is the saved file's. A tab with unsaved edits shows the line where a note's mark is: the saved
+        // line moved onto the buffer (a line the edits removed stays as it was, as nothing better is known).
+        var target = line
+        let id = WorkspaceDocument(space: documents.space, location: worktree, path: path, kind: .file).id
+        if let line, let open = documents.documents.first(where: { $0.id == id }), open.isDirty {
+            target = EditorNoteProjection.line(line, saved: open.savedText, buffer: open.text) ?? line
+        }
+        documents.open(.file, path: path, at: worktree, reveal: target.map { WorkspaceDocumentReveal(line: $0, range: nil) }, focus: true)
     }
 
     /// What a review's notes need from this window: who the send would go to, and the paste that shows the terminal

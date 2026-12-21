@@ -303,16 +303,19 @@ Checks. CI (Docker-checked where Foundation-only): `ReviewWorktreesTests`, `Revi
 Checks (actions and undo, #392). CI (Docker-checked where Foundation-only): `ReviewActionsTests` (availability matrix, discard plan, tab paths, staleness), `ReviewUndoTests` (guarded undo and redo, partial undo, caps, entry names); macOS CI: `GitRestoreTests` (whole-file stage, unstage, discard, restores, modes, symlinks, filters, `index.lock`), `ReviewActionsFlowTests` (index-line ids, Stage all viewed through a session, one undo for several files, the one busy state, staleness), `ReviewUndoManagerTests`, `ReviewUndoWindowTests` (the window answers undo only for the focused review), `WorkspaceDocumentStoreTests` (guarded tab reload after a discard, its undo and redo). Mac, unticked and collected in #397: the real-repository flows, ⌘Z in the review and not in the editor or explorer, a refused undo after an agent edit, the 2 MB discard and the Trash.
 
 ### Requirement: Review commands have keys that fall through elsewhere
-Wooloo SHALL give the review's movement, action, note, context and find commands the keys of one table (⌃⌘↓/↑ change, ⌃⌘⇧↓/↑ file, ⌘Y stage and next, ⇧⌘Y unstage and next, ⌘⌫ discard, ⌥⌘V mark viewed and next file, ⌥⌘N add note, ⌃⌘→/← expand or collapse context, ⌘F find in review), SHALL enable a keyed command only while the review's diff table has the keyboard, and SHALL leave every other key, text fields included, to the editor, the terminal or the field that has the keyboard. No two commands available at the same time SHALL share a key.
+Wooloo SHALL give the review's movement, action, note, context and find commands the keys of one table (⌃⌘↓/↑ change, ⌃⌘⇧↓/↑ file, ⌘Y stage and next, ⇧⌘Y unstage and next, ⌘⌫ discard, ⌥⌘V mark viewed and next file, ⌥⌘N add note, ⌃⌘→/← expand or collapse context, ⌘F find in review), SHALL enable a keyed command only while the review's diff table has the keyboard, except Add Note…, Next Change, Previous Change and Mark Viewed and Go to Next File, which the editor also serves while its text has the keyboard: Add Note when it applies (review-notes), the walks when its file has changes (and then they walk the editor's changes, not the review's), and Mark Viewed when the file can be marked (editor-viewed-marks: in the editor it only marks), and SHALL leave every other key, text fields included, to the editor, the terminal or the field that has the keyboard. No two commands available at the same time SHALL share a key.
 #### Scenario: The review has the keyboard
 - **WHEN** the diff table of the focused review is the first responder and the person presses ⌘Y with lines selected
 - **THEN** the selection is staged and the selection moves to the next change.
 #### Scenario: A terminal has the keyboard
 - **WHEN** a terminal pane has the keyboard and the person presses ⌘⌫ or ⌘Y
 - **THEN** the review's commands are unavailable and the terminal receives the key, as does every Herdr direct binding.
+#### Scenario: The editor has the keyboard
+- **WHEN** the editor of a file with changes is the first responder and the person presses ⌃⌘↓
+- **THEN** the cursor goes to the next change of the file, and ⌘Y and ⌘⌫ are unavailable and reach the editor.
 #### Scenario: The palette
 - **WHEN** the command palette is opened from the review's table and the person runs Stage and Go to Next
-- **THEN** it runs, and the table has the keyboard again afterwards; opened from a terminal or the editor, the keyed review commands are not listed.
+- **THEN** it runs, and the table has the keyboard again afterwards; opened from a terminal or the editor, the keyed review commands are not listed, except Add Note…, Next and Previous Change and Mark Viewed from an editor that has the keyboard and where they apply.
 #### Scenario: A text field of the review has the keyboard
 - **WHEN** the find bar or a note field has the keyboard and the person presses ⌘⌫
 - **THEN** the field deletes to the start of the line and nothing is discarded.
@@ -351,13 +354,19 @@ Wooloo SHALL offer Find in Review (⌘F) only while a review is the focused docu
 - **THEN** exactly that place's find opens.
 
 ### Requirement: Add Note has a key and says why not
-Wooloo SHALL open the note composer on the selected lines with ⌥⌘N while the review's diff table has the keyboard, SHALL leave the key to the explorer, the editor and the terminal anywhere else, and SHALL refuse it, saying why, with nothing selected, while whitespace is ignored and for lines revealed from between hunks or of two files.
+Wooloo SHALL open the note composer on the selected lines with ⌥⌘N while the review's diff table has the keyboard, and SHALL open it on the editor's selected lines with the same key while an editor's text view has the keyboard (the editor's command is the one of "A note can be written from the editor" in review-notes: it serves the key only then, and says why when it does not apply). Anywhere else, including the explorer's tree, which has its own ⌥⌘N, and the terminal, wooloo SHALL leave the key to that place. In the review it SHALL refuse the key, saying why, with nothing selected, while whitespace is ignored and for lines revealed from between hunks or of two files.
 #### Scenario: Lines selected
 - **WHEN** a changed line is selected and the person presses ⌥⌘N
 - **THEN** the composer opens on those lines, quoted as the diff shows them.
 #### Scenario: Whitespace ignored
 - **WHEN** whitespace is ignored and the person presses ⌥⌘N
 - **THEN** no composer opens and the reason of the note action is shown.
+#### Scenario: The editor has the keyboard
+- **WHEN** an editor's text view has the keyboard and the person presses ⌥⌘N
+- **THEN** the composer opens on the lines of the editor's selection, and the review's table is not asked.
+#### Scenario: The explorer has the keyboard
+- **WHEN** the explorer's tree has the keyboard while an editor is the panel clicked last and the person presses ⌥⌘N
+- **THEN** the explorer's New Folder runs and no composer opens.
 
 ### Requirement: The result of an action is seen, with Undo
 After a stage, unstage or discard that wrote something, the review SHALL show what it did, with the text it announces to VoiceOver, in its message strip with an Undo button, and SHALL show an undo or redo step's result in the same place. The strip SHALL float over the top of the diff, so that showing or hiding a message never moves the diff. The strip SHALL hold one message at a time, the newest. A result SHALL expire after a few seconds and a refusal after ten. The announcement to VoiceOver SHALL be unchanged.
@@ -407,10 +416,13 @@ After a stage, unstage or discard that wrote something, the review SHALL show wh
 Checks. CI: `ReviewCritiqueFixesTests` (the text, Undo through the manager with and without the table's focus, the refusal, expiry of results and refusals, one grace at a time, replacement both ways, the announcer once, the file list's responder). Mac: the strip after ⌘⌫, Undo from it, ⌘Z and the keys after pressing it.
 
 ### Requirement: Review Changes has visible entry points
-Wooloo SHALL offer Review Changes where changes are listed: a "Review" button in the header of the Changes tab and one in the Git bar, each opening the review of that view's worktree, disabled with its reason (no repository, no changes) in its help and its accessibility hint; the key ⇧⌘R for Open Review Changes, in the Review menu and the command palette, available from any view of the window; and opening a file of the Changes list (double click, ⏎ or Open, ⌘↓) SHALL open the review revealed at that file, in a scope that holds it, while a single click and Space keep the preview diff tab and the context menu keeps "Open Diff in Tab". ⇧⌘R SHALL be shared by no other command.
+Wooloo SHALL offer Review Changes where changes are listed: a "Review" button in the header of the Changes tab and one in the Git bar, each opening the review of that view's worktree (the Git bar's button SHALL give up its label and show its symbol alone before the branch name shortens at all, and then the sync button SHALL show its icon and chevron alone, each keeping its help and accessibility label), disabled with its reason (no repository, no changes) in its help and its accessibility hint; the key ⇧⌘R for Open Review Changes, in the Review menu and the command palette, available from any view of the window; and opening a file of the Changes list (double click, ⏎ or Open, ⌘↓) SHALL open the review revealed at that file, in a scope that holds it, while a single click and Space keep the preview diff tab and the context menu keeps "Open Diff in Tab". ⇧⌘R SHALL be shared by no other command.
 #### Scenario: The button opens the worktree's review
 - **WHEN** the Changes tab lists changes and the person chooses Review in its header or in the Git bar
 - **THEN** the review tab of that worktree opens, or is shown if it is open.
+#### Scenario: Little room in the Git bar
+- **WHEN** the Git bar is too narrow for the worktree, the branch, the Review label and Sync
+- **THEN** the Review button shows its symbol alone and, if that is not enough, the sync button shows its icon alone; the branch name is shown whole, and truncates only when it does not fit even then.
 #### Scenario: Nothing to review
 - **WHEN** the worktree is not a Git repository, or has no changes
 - **THEN** the buttons are disabled and say "Not a Git repository" or "No changes to review".
@@ -505,3 +517,15 @@ A file's change tab (not a commit's) SHALL show "Open in Review Changes", which 
 #### Scenario: From a tab
 - **WHEN** the person clicks "Open in Review Changes" in latin1.txt's change tab, the review tab being in the background
 - **THEN** the review shows with latin1.txt at the top.
+
+### Requirement: The viewed marks of a worktree are one object shared in the process
+The viewed marks of a worktree SHALL be kept in one object per file and root for the whole process, which every Review tab and every editor of that worktree reads and writes, so that a mark made in one is seen by the others at once and a tab that saves its marks writes the shared marks and not a copy it loaded earlier. A file that cannot be read SHALL still keep the marks made meanwhile in memory, and save them once it can be read, without replacing other worktrees' marks.
+#### Scenario: Two Review tabs of one worktree
+- **WHEN** a file is marked viewed in one Review tab of a worktree
+- **THEN** another Review tab of the same worktree shows it viewed without reopening, and neither tab's save drops the mark.
+#### Scenario: A tab opens before another's save
+- **WHEN** a mark is made in one tab, and a Review of the same worktree opens before the mark has been written
+- **THEN** the mark is still there in both, and it is written; opening a Review does not read the file over the marks in memory.
+#### Scenario: An unreadable marks file
+- **WHEN** the marks file cannot be read when a tab opens, and a file is marked
+- **THEN** the mark is in memory, nothing is written over the file, and it is saved once the file can be read.

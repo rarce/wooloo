@@ -646,6 +646,7 @@ final class EditorSessionCoordinator: @preconcurrency TextViewCoordinator {
 
     private func attach() {
         guard let textView = controller?.textView, let scrollView = textView.enclosingScrollView else { return }
+        applyBackground()
         let clip = scrollView.contentView
         if let (position, anchor) = restoration {
             restoration = nil
@@ -701,6 +702,23 @@ final class EditorSessionCoordinator: @preconcurrency TextViewCoordinator {
     private func removeObserver() {
         if let observer { NotificationCenter.default.removeObserver(observer) }
         observer = nil
+    }
+
+    /// The theme's background for the scroll view's own drawing (#454): the square where two legacy scrollers meet is drawn
+    /// by the scroll view, and with the system's gray it is a gray block at the lower right. With wrap on there is no
+    /// horizontal scroller and so no corner; the scroller style is never overridden ("Always show scroll bars" is the
+    /// person's). Whether this is enough is checked on a Mac (#455); if the corner still shows, it is how the system looks.
+    func setBackground(_ color: NSColor) {
+        backgroundColor = color
+        applyBackground()
+    }
+
+    private var backgroundColor: NSColor?
+
+    private func applyBackground() {
+        guard let backgroundColor, let scrollView = controller?.textView.enclosingScrollView else { return }
+        scrollView.drawsBackground = true
+        scrollView.backgroundColor = backgroundColor
     }
 
     func destroy() {

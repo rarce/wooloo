@@ -11,10 +11,14 @@ struct WoolooCommandAvailability: Equatable {
     var hasFiles = false
     /// The main panel shows a loaded file in the editor or, for Markdown, its preview.
     var hasFileDocument = false
+    /// A Git or commit diff is the focused document: Find stays available there and says where to search (#454).
+    var hasDiffDocument = false
     /// The loaded file is a preview-only binary document.
     var hasReadOnlyDocument = false
     /// That file's source is shown, so its editor can take cursors.
     var showsSource = false
+    /// The palette actions of the editor commands that the shown editor says apply now (see `EditorCommand.editorDecides`).
+    var editorActions: Set<String> = []
     /// The palette actions of the explorer commands that apply to its selection; empty unless
     /// the Files or Changes tree has focus.
     var explorerActions: Set<String> = []
@@ -59,6 +63,21 @@ enum EditorCommand: String, CaseIterable {
     case addCursorBelow = "editor_add_cursor_below"
     case undoSelection = "editor_undo_selection"
     case redoSelection = "editor_redo_selection"
+    /// The peek at the change the cursor is in, else the next one (#446). No default shortcut: ⌥⌘↓ is taken twice already.
+    case showChange = "editor_show_change"
+    /// Review on the file's worktree, at the file (#452). No default shortcut.
+    case reviewFile = "editor_review_file"
+    /// Review at the change the cursor is in, else the next one (#452). No default shortcut.
+    case reviewChange = "editor_review_change"
+    /// Back and forward through the places the editor jumped from (#453). Named apart from Herdr's "Back to Previous Context".
+    case goBack = "editor_go_back"
+    case goForward = "editor_go_forward"
+    /// The Outline and Inline Git Blame toggles, and the text commands ⌘/, ⌘] and ⌘[ that the editor already took by key (#454).
+    case toggleOutline = "editor_toggle_outline"
+    case toggleBlame = "editor_toggle_blame"
+    case toggleLineComment = "editor_toggle_comment"
+    case indentLines = "editor_indent"
+    case outdentLines = "editor_outdent"
 
     var title: String {
         switch self {
@@ -75,10 +94,20 @@ enum EditorCommand: String, CaseIterable {
         case .addCursorBelow: return "Add Cursor Below"
         case .undoSelection: return "Undo Selection"
         case .redoSelection: return "Redo Selection"
+        case .showChange: return "Show Change"
+        case .reviewFile: return "Review File"
+        case .reviewChange: return "Review Change at Cursor"
+        case .goBack: return "Go Back in Editor"
+        case .goForward: return "Go Forward in Editor"
+        case .toggleOutline: return "Toggle Outline"
+        case .toggleBlame: return "Toggle Inline Git Blame"
+        case .toggleLineComment: return "Toggle Line Comment"
+        case .indentLines: return "Indent"
+        case .outdentLines: return "Outdent"
         }
     }
 
-    var shortcut: KeyboardShortcut {
+    var shortcut: KeyboardShortcut? {
         switch self {
         case .save: return KeyboardShortcut("s", modifiers: .command)
         case .find: return KeyboardShortcut("f", modifiers: .command)
@@ -94,14 +123,39 @@ enum EditorCommand: String, CaseIterable {
         case .addCursorBelow: return KeyboardShortcut(.downArrow, modifiers: [.command, .option])
         case .undoSelection: return KeyboardShortcut("u", modifiers: .command)
         case .redoSelection: return KeyboardShortcut("u", modifiers: [.command, .shift])
+        case .showChange, .reviewFile, .reviewChange: return nil
+        case .goBack: return KeyboardShortcut("-", modifiers: .control)
+        case .goForward: return KeyboardShortcut("-", modifiers: [.control, .shift])
+        case .toggleOutline, .toggleBlame: return nil
+        case .toggleLineComment: return KeyboardShortcut("/", modifiers: .command)
+        case .indentLines: return KeyboardShortcut("]", modifiers: .command)
+        case .outdentLines: return KeyboardShortcut("[", modifiers: .command)
         }
     }
 
     /// Cursor commands and Go to Line need the source editor; saving and finding also work on a
     /// preview.
+    /// The commands whose availability the shown editor decides (it knows whether the file has changes, a worktree, unsaved
+    /// edits): the palette lists them as available only when the editor says so (`WoolooCommandAvailability.editorActions`).
+    var editorDecides: Bool {
+        switch self {
+        case .showChange, .reviewFile, .reviewChange, .goBack, .goForward, .toggleLineComment, .indentLines, .outdentLines:
+            return true
+        default: return false
+        }
+    }
+
+    /// The four Find commands, which a diff tab answers with a notice.
+    var isFind: Bool {
+        switch self {
+        case .find, .findAndReplace, .findNext, .findPrevious: return true
+        default: return false
+        }
+    }
+
     var needsSource: Bool {
         switch self {
-        case .save, .find, .findAndReplace, .findNext, .findPrevious: return false
+        case .save, .find, .findAndReplace, .findNext, .findPrevious, .reviewFile: return false
         default: return true
         }
     }
@@ -238,6 +292,8 @@ struct WoolooCommandItem: Identifiable, Equatable {
         case window, connected, space, pane, files
         /// A file open in the main panel.
         case fileDocument
+        /// A file open in the main panel, or a diff (Find).
+        case findable
         /// A file's source shown in the editor.
         case source
         /// The focused explorer tree, with a selection the command applies to.
@@ -296,6 +352,8 @@ struct WoolooCommandItem: Identifiable, Equatable {
         if availability.layoutLocked, Self.changesLayout.contains(action) { return false }
         // With a locked layout, ⌘W has no terminal tab to close: only a document.
         if availability.layoutLocked, action == "close_current_tab", !availability.hasFocusedDocument { return false }
+        // What the shown editor decides it does not do, wherever it is shown (#446, #452).
+        if let command = EditorCommand(rawValue: action), command.editorDecides, !availability.editorActions.contains(action) { return false }
         switch requirement {
         case .window: return true
         case .connected: return availability.isConnected
@@ -303,6 +361,7 @@ struct WoolooCommandItem: Identifiable, Equatable {
         case .pane: return availability.isConnected && availability.hasPane
         case .files: return availability.hasFiles
         case .fileDocument: return availability.hasFileDocument
+        case .findable: return availability.hasFileDocument || availability.hasDiffDocument
         case .source: return availability.hasFileDocument && availability.showsSource
         case .explorer: return availability.explorerActions.contains(action)
         case .tabs(let count): return availability.isConnected && availability.hasSpace && availability.tabCount >= count
@@ -339,7 +398,7 @@ struct WoolooCommandItem: Identifiable, Equatable {
 
     /// Every command: the menu bar's in menu order, then the editor's and the explorer's.
     static let all: [Self] = appCommands + EditorCommand.allCases.map {
-        Self($0.rawValue, "Editor", $0.title, $0.shortcut, requires: $0.needsSource ? .source : .fileDocument)
+        Self($0.rawValue, "Editor", $0.title, $0.shortcut, requires: $0.needsSource ? .source : $0.isFind ? .findable : .fileDocument)
     } + ExplorerFileCommand.paletteCommands.map {
         Self($0.paletteAction, "Explorer", $0.paletteTitle, $0.shortcut, requires: .explorer)
     } + ReviewCommand.allCases.map {

@@ -88,6 +88,8 @@ private struct WoolooCommands: Commands {
                 item("go_to_symbol")
                 item("go_to_workspace_symbol")
                 item(EditorCommand.goToLine.rawValue)
+                item(EditorCommand.goBack.rawValue)
+                item(EditorCommand.goForward.rawValue)
             }
 
             // Command-W closes the tab in the main panel rather than the window.
@@ -112,6 +114,13 @@ private struct WoolooCommands: Commands {
             Divider()
             item(EditorCommand.undoSelection.rawValue)
             item(EditorCommand.redoSelection.rawValue)
+            // A result builder takes at most ten children: the text commands are one `Group`.
+            Group {
+                Divider()
+                item(EditorCommand.toggleLineComment.rawValue)
+                item(EditorCommand.indentLines.rawValue)
+                item(EditorCommand.outdentLines.rawValue)
+            }
         }
 
         CommandGroup(after: .sidebar) {
@@ -123,6 +132,10 @@ private struct WoolooCommands: Commands {
             item("refresh_files")
             Divider()
             toggle("toggle_wrap_lines", title: "Wrap Lines", isOn: wrapsLines)
+            Group {
+                item(EditorCommand.toggleOutline.rawValue)
+                item(EditorCommand.toggleBlame.rawValue)
+            }
             Divider()
         }
 

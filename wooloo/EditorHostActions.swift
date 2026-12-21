@@ -1,0 +1,50 @@
+import AppKit
+
+/// What the window lets the editor do. One value instead of a closure per action, so a feature that needs
+/// another action adds one field here and the editor's call sites do not change; every field has a default,
+/// so tests and previews set only what they check.
+struct EditorHostActions {
+    var onSave: () -> Void = {}
+    var onReload: () -> Void = {}
+    /// The file changed on disk under unsaved edits: keep them, so the next save overwrites it.
+    var onKeepEdits: () -> Void = {}
+    var onCompareDisk: () -> Void = {}
+    var onOpenFile: (String) -> Void = { _ in }
+    var onOpenInDefaultApp: (String) -> Void = { NSWorkspace.shared.open(URL(fileURLWithPath: $0)) }
+    var defaultAppName: (String) -> String? = WorkspaceDocumentView.defaultApplicationName(for:)
+    /// Records where the editor is scrolled. The document store looks the document up by id:
+    /// the editor's `document`, a binding to its index, can outlive that index when a tab before it closes.
+    var onScroll: (CGPoint, EditorScrollAnchor?) -> Void = { _, _ in }
+    /// Replaces a range of the document's text while its `textRevision` is still the one given,
+    /// by id like `onScroll`, and returns the new revision; nil when the text changed since. Undo
+    /// of a cell edit made in a notebook preview goes through it, so it never overwrites other
+    /// changes.
+    var onReplaceText: (Int, NSRange, String) -> Int? = { _, _, _ in nil }
+    /// Opens the review of a file's worktree at a 1-based line of the file, in the scope that lists the change (Staged for
+    /// a change that is only staged, else Unstaged). The worktree is the one `EditorWorktree` found for the file: its
+    /// root as the Space spells it and the file's path from the repository's top level, for a file on this Mac and on an
+    /// SSH machine alike. nil where no review can open from the window.
+    var onReviewChange: ((EditorWorktree.Resolved, Int, ReviewScope) -> Void)?
+    /// A change tab's link to Review Changes, at the selected change's new line (#417 N2); nil where no review opens.
+    var onOpenInReview: ((Int?) -> Void)?
+    /// The worktree of a file of the Space, by its path in it: the root as the Space spells it and the file's path
+    /// in that worktree (`EditorWorktree.worktree(ofFile:at:)`); nil outside a Git repository.
+    var worktreeOfFile: (String) async -> EditorWorktree.Resolved? = { _ in nil }
+    /// The file as it is on disk now, by its path in the Space; nil when that cannot be told.
+    var diskVersion: (String) async -> WorkspaceDiskVersion? = { _ in nil }
+    /// Opens Review on the worktree at this root with its notes tray visible (#448); nil where no review opens.
+    var onOpenNotes: ((String) -> Void)?
+    /// "View Changes" of a file that changed on disk, and dismissing its notice (#444).
+    var onViewChanges: () -> Void = {}
+    var onDismissChange: () -> Void = {}
+    /// Notes the place the person is at, just before the editor jumps within a tab (Go to Line, Go to Symbol, Next Change):
+    /// the jump history (#453). The store records the jumps that open a file.
+    var onJump: () -> Void = {}
+    /// A step of Next/Previous Change that lands on this 1-based line: consecutive steps are one jump, from where the walk began.
+    var onWalk: (_ landingLine: Int) -> Void = { _ in }
+    /// Go Back and Go Forward in the editor, and whether each has somewhere to go.
+    var onGoBack: () -> Void = {}
+    var onGoForward: () -> Void = {}
+    var canGoBack: () -> Bool = { false }
+    var canGoForward: () -> Bool = { false }
+}

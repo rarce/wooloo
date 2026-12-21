@@ -743,7 +743,7 @@ final class WorkspaceDocumentStoreTests: XCTestCase {
     func testAShownEditorTakesTheTextFromDiskOnlyWhenClean() async throws {
         struct Shown: View {
             @ObservedObject var store: WorkspaceDocumentStore
-            var body: some View { WorkspaceDocumentView(document: $store.documents[0], onSave: {}) }
+            var body: some View { WorkspaceDocumentView(document: $store.documents[0]) }
         }
         let opened = await open("a.txt")
         XCTAssertNotNil(opened)
@@ -822,17 +822,22 @@ final class WorkspaceDocumentStoreTests: XCTestCase {
         XCTAssertFalse(store.documents[0].isDirty)
     }
 
-    /// Keep Mine makes the next save overwrite the file without asking.
-    func testKeepingEditsLetsTheNextSaveOverwrite() async throws {
+    /// Keep Mine keeps the edits and leaves the tab marked as changed on disk, so the next save still asks (#451).
+    func testKeepingEditsAsksBeforeTheNextSaveOverwrites() async throws {
         _ = await open("a.txt")
         edit("a.txt", "mine\n")
         try sandbox.write(["a.txt": "theirs\n"], in: "repo")
         await checkDisk()
+        let theirs = try XCTUnwrap(store.documents[0].diskState.changedVersion)
         store.keepEdits(store.documents[0].id)
-        XCTAssertEqual(store.documents[0].diskState, .current)
+        XCTAssertEqual(store.documents[0].diskState, .changed(version: theirs), "it is still the changed version")
         await checkDisk()
-        XCTAssertEqual(store.documents[0].diskState, .current, "The kept version is the one on disk")
+        XCTAssertEqual(store.documents[0].diskState, .changed(version: theirs), "the kept version is not taken for the disk's")
         store.save(store.documents[0].id)
+        await settle()
+        XCTAssertTrue(store.documents[0].asksToOverwrite)
+        XCTAssertEqual(try sandbox.read("a.txt", in: "repo"), "theirs\n", "nothing is written before the answer")
+        store.overwrite(store.documents[0].id)
         await settle()
         XCTAssertEqual(try sandbox.read("a.txt", in: "repo"), "mine\n")
     }

@@ -23,6 +23,13 @@ final class ReviewShortcutsTests: XCTestCase {
         return [
             ("a terminal", state { $0.findsInTerminal = true }),
             ("an editor", state { $0.hasFileDocument = true; $0.showsSource = true; $0.hasFocusedDocument = true }),
+            // An editor with the keyboard, notes it can take and changes to walk: it serves these three on the review's target (#448, #445).
+            ("an editor with the keyboard and changes", state {
+                $0.hasFileDocument = true; $0.showsSource = true; $0.hasFocusedDocument = true
+                $0.reviewActions = [ReviewCommand.addNote, .nextChange, .previousChange].map(\.rawValue).reduce(into: Set<String>()) { $0.insert($1) }
+            }),
+            // The editor is the focused panel, but the explorer or a field has the keyboard: it serves nothing.
+            ("an editor panel without the keyboard", state { $0.hasFileDocument = true; $0.showsSource = true; $0.hasFocusedDocument = true }),
             ("the explorer tree", state { $0.explorerActions = Set(ExplorerFileCommand.paletteCommands.map(\.paletteAction)) }),
             ("the review's table", state { $0.hasFocusedDocument = true; $0.reviewActions = allKeyed }),
             ("the review's find bar", state { $0.hasFocusedDocument = true; $0.reviewActions = [ReviewCommand.find.rawValue] }),
@@ -44,11 +51,31 @@ final class ReviewShortcutsTests: XCTestCase {
     }
 
     func testKeyedReviewCommandsAreOffWhereAnotherViewHasTheKeyboard() {
+        let served: Set<ReviewCommand> = [.addNote, .nextChange, .previousChange]
         for (name, availability) in states where !name.contains("review") && !name.contains("palette opened from the table") {
             for command in ReviewCommand.allCases where command.shortcut != nil && command.requirement == .reviewView {
-                XCTAssertFalse(WoolooCommandItem.named(command.rawValue)?.isAvailable(availability) == true, "\(command) in \(name)")
+                // The one exception: an editor with the keyboard serves its notes and walks its changes with the review's keys.
+                let serves = name == "an editor with the keyboard and changes" && served.contains(command)
+                XCTAssertEqual(WoolooCommandItem.named(command.rawValue)?.isAvailable(availability) == true, serves, "\(command) in \(name)")
             }
         }
+    }
+
+    /// ⌥⌘N and ⌃⌘↓ are available together in an editor with the keyboard and changes, each once, and no other command shares their keys.
+    func testAddNoteAndNextChangeAreBothAvailableInAnEditorWithTheKeyboard() throws {
+        let (_, editor) = try XCTUnwrap(states.first { $0.name == "an editor with the keyboard and changes" })
+        let notes = try XCTUnwrap(WoolooCommandItem.named(ReviewCommand.addNote.rawValue))
+        let next = try XCTUnwrap(WoolooCommandItem.named(ReviewCommand.nextChange.rawValue))
+        let previous = try XCTUnwrap(WoolooCommandItem.named(ReviewCommand.previousChange.rawValue))
+        XCTAssertTrue(notes.isAvailable(editor) && next.isAvailable(editor) && previous.isAvailable(editor))
+        for item in [notes, next, previous] {
+            let sharing = WoolooCommandItem.all.filter { $0.isAvailable(editor) && $0.shortcutLabel == item.shortcutLabel }
+            XCTAssertEqual(sharing.map(\.action), [item.action], item.shortcutLabel ?? "")
+        }
+        // The panel is the editor's but the explorer or a field has the keyboard: neither is available.
+        let (_, withoutKeyboard) = try XCTUnwrap(states.first { $0.name == "an editor panel without the keyboard" })
+        XCTAssertFalse(next.isAvailable(withoutKeyboard))
+        XCTAssertFalse(notes.isAvailable(withoutKeyboard))
     }
 
     /// Open Review Changes (#415) is the one keyed command that works wherever the keyboard is, and its key is nobody else's:

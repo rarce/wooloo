@@ -16,7 +16,9 @@ final class ReviewSession: ObservableObject {
     /// A base branch to use in place of the crew's (tests).
     let crewBase: String?
     let live: ReviewLiveUpdates
-    private let viewedFile: ReviewViewedFile
+    /// The viewed marks of this worktree, shared with every other review and editor of it in the process (#450).
+    let marks: ReviewViewedMarks
+    private var marksObservation: ReviewViewedObservation?
 
     @Published private(set) var scope = ReviewScope.unstaged
     /// What the Branch scope compares with, once a read has looked (on open, on a manual refresh and when Branch is read).
@@ -24,9 +26,9 @@ final class ReviewSession: ObservableObject {
     @Published private(set) var state = ReviewState()
     @Published private(set) var isLoading = true
     @Published private(set) var error: String?
-    @Published private(set) var viewed: ReviewViewedStore
+    var viewed: ReviewViewedStore { marks.store }
     /// The viewed file could not be read (anything but "not there"): marks are not saved until it can.
-    var viewedLoadFailed = false
+    var viewedLoadFailed: Bool { marks.loadFailed }
     @Published private(set) var diff = ParsedDiff("")
     /// Changes only for another diff: a scope change. A refresh or a lazy load changes `diffRevision`, and a viewed
     /// mark `inputsRevision`, so the table keeps its revealed gaps and sides (design 5).
@@ -54,6 +56,9 @@ final class ReviewSession: ObservableObject {
     @Published var composer: ReviewNoteDraft?
     @Published var composerError: String?
     @Published var notesShown = false
+    /// The notes tray is to be shown as soon as this review's surface is: set by the editor's count of waiting notes
+    /// (#448), which opens a review that may not be on screen yet. The surface clears it when it honours it.
+    @Published var showsNotesOnAppear = false
     /// What the diff shown says about each note of this scope; empty while whitespace is ignored.
     @Published var noteResolutions: [UUID: ReviewNoteResolution] = [:]
     @Published var noteTarget: ReviewNoteTargets.Choice?
@@ -67,6 +72,12 @@ final class ReviewSession: ObservableObject {
     /// The inputs of the last full look at the window, which cheap refreshes update in place.
     var cachedNoteInputs: ReviewNoteTargets.Inputs?
     private var noteSubscription: AnyCancellable?
+    /// The text of the files that have notes on the file (#447), by content hash; see `ReviewSession+WorkTreeNotes.swift`.
+    var workTreeFiles = ReviewWorkTreeFiles()
+    /// The work-tree hashes of noted files the last read did not list (no change in the scope).
+    var workTreeExtraHashes: [String: String] = [:]
+    /// Counts the reads of those files: a result older than the newest call is dropped.
+    var workTreeEpoch = 0
 
     let controller = DiffTableController()
     /// Find in Review (#394); see ReviewSession+Find.swift.
@@ -192,23 +203,27 @@ final class ReviewSession: ObservableObject {
 
     init(location: WorkspaceFileLocation, spaceRoot: String? = nil, crewBase: String? = nil,
          viewedFile: ReviewViewedFile = .standard, notesFile: ReviewNotesFile = .standard,
-         inboxes: ReviewNoteInboxes = .shared) {
+         inboxes: ReviewNoteInboxes = .shared, viewedBoard: ReviewViewedBoard = .shared) {
         self.location = location
         self.spaceRoot = spaceRoot
         self.crewBase = crewBase
-        self.viewedFile = viewedFile
         live = ReviewLiveUpdates(location: location)
-        switch viewedFile.loadResult() {
-        case .store(let found): viewed = found
-        case .missing: viewed = ReviewViewedStore()
-        case .unreadable:
-            // Not "no marks": marks made now are kept in memory and saved once the file can be read (m2 of #394).
-            viewed = ReviewViewedStore()
-            viewedLoadFailed = true
-        }
+        // An unreadable file is not "no marks": marks made now are kept in memory and saved once the file can be read.
+        marks = viewedBoard.marks(root: location.root, file: viewedFile)
         notes = inboxes.inbox(context: location.machine?.contextID(session: location.session),
                               root: ReviewWorktrees.normalized(location.root), file: notesFile)
-        noteSubscription = notes.$list.sink { [weak self] list in self?.refreshNoteResolutions(list.notes) }
+        noteSubscription = notes.$list.sink { [weak self] list in
+            self?.refreshNoteResolutions(list.notes)
+            self?.refreshWorkTreeFiles(for: list.notes, afterRead: false)
+            // `$list` fires before the list is set: the marks are made again once it is.
+            Task { @MainActor [weak self] in self?.refreshDecorations() }
+        }
+        // A mark made elsewhere (another review, an editor) shows here at once; one made here is drawn by its own path.
+        marksObservation = marks.observe { [weak self] origin in
+            guard let self else { return }
+            objectWillChange.send()
+            if origin !== self { viewedMarksChangedElsewhere() }
+        }
         live.onChange = { [weak self] paths in self?.submit(Request(paths: paths)) }
         live.onPoll = { [weak self] in await self?.pollOnce() ?? false }
         configureUndo()
@@ -235,15 +250,7 @@ final class ReviewSession: ObservableObject {
     func open() {
         guard !hasOpened else { return }
         hasOpened = true
-        if viewedLoadFailed {
-            if viewedFile.recover(root: root, into: &viewed) { viewedLoadFailed = false }
-        } else {
-            switch viewedFile.loadResult() {
-            case .store(let found): viewed.adopt(root: root, from: found)
-            case .missing: viewed.adopt(root: root, from: ReviewViewedStore())
-            case .unreadable: viewedLoadFailed = true
-            }
-        }
+        marks.reloadForOpen(from: self)
         live.start()
         submit(Request(initial: true, manual: true))
     }
@@ -322,7 +329,8 @@ final class ReviewSession: ObservableObject {
         var errorDescription: String? { reason }
     }
 
-    func read(scope: ReviewScope, cache: ReviewHashCache) async -> Result<Read, Error> {
+    /// `extraPaths`: files with notes on the file, to hash in the same batch when the scope does not list them.
+    func read(scope: ReviewScope, cache: ReviewHashCache, extraPaths: [String] = []) async -> Result<Read, Error> {
         let (location, spaceRoot, crewBase) = (location, spaceRoot, crewBase)
         return await WorkspaceFiles.blocking(at: location, priority: .userInitiated) {
             Result { () throws -> Read in
@@ -337,7 +345,7 @@ final class ReviewSession: ObservableObject {
                     case nil: break
                     }
                 }
-                let listing = try WorkspaceFiles.reviewListing(scope: scope, revision: revision, head: head, cache: cache, at: location)
+                let listing = try WorkspaceFiles.reviewListing(scope: scope, revision: revision, head: head, cache: cache, extraPaths: extraPaths, at: location)
                 return Read(head: head, revision: revision, listing: listing, branchBase: resolved)
             }
         }
@@ -379,11 +387,12 @@ final class ReviewSession: ObservableObject {
         let startedRead = readsStarted
         if let paths = request.paths { cache.invalidate(paths) } else { cache.invalidateAll() }
         var chosen = scope
-        var result = await read(scope: chosen, cache: cache)
+        let noted = ReviewNoteWorkTree.paths(of: notes.notes)
+        var result = await read(scope: chosen, cache: cache, extraPaths: noted)
         // A tab opens on the first scope that has changes: Unstaged, Staged, then Branch. All holds the first two.
         if request.initial, case .success(let first) = result, first.listing.entries.isEmpty {
             for candidate in [ReviewScope.staged, .branch] {
-                guard case .success(let next) = await read(scope: candidate, cache: cache), !next.listing.entries.isEmpty else { continue }
+                guard case .success(let next) = await read(scope: candidate, cache: cache, extraPaths: noted), !next.listing.entries.isEmpty else { continue }
                 chosen = candidate
                 result = .success(next)
                 break
@@ -420,7 +429,9 @@ final class ReviewSession: ObservableObject {
             let outcome = state.apply(read.listing.entries, manual: request.manual)
             for path in outcome.invalidated + outcome.gone { patches[path] = nil; stagedPatches[path] = nil }
             pruneViewed(read.listing)
+            workTreeExtraHashes = read.listing.extraHashes
             rebuild()
+            refreshWorkTreeFiles(afterRead: true)
             // Only a read of the whole scope settles a reveal: a path-limited refresh did not list the others.
             if request.paths == nil { settleReveal(listed: Set(read.listing.entries.map(\.path)), startedRead: startedRead) }
             loadPatches()
@@ -453,8 +464,7 @@ final class ReviewSession: ObservableObject {
     private func pruneViewed(_ listing: WorkspaceFiles.ReviewListing) {
         let computed = listing.entries.compactMap { $0.viewedKey(root: root) }
         let present = listing.statusPaths.union(listing.entries.map(\.path))
-        viewed.prune(root: root, computed: computed, absent: scope == .branch ? { !present.contains($0) } : nil)
-        saveViewed()
+        marks.prune(computed: computed, absent: scope == .branch ? { !present.contains($0) } : nil, from: self)
     }
 
     private func refreshQuietFolders() {
@@ -602,7 +612,8 @@ final class ReviewSession: ObservableObject {
                 }
             }
         }
-        for (id, mark) in ReviewNoteAnchors.markers(notes.notes.filter { $0.scope == scope }, resolutions: noteResolutions, in: diff) {
+        for (id, mark) in ReviewNoteAnchors.markers(notes.notes.filter { $0.anchoring == .workTree || $0.scope == scope },
+                                                      resolutions: noteResolutions, scope: scope, in: diff) {
             var line = next.lines[id] ?? DiffLineDecoration()
             line.noteCount = mark.noteCount
             line.outdated = mark.outdated
@@ -665,13 +676,7 @@ final class ReviewSession: ObservableObject {
 
     /// Saves this worktree's marks. After a load that failed it first tries the file again; while it cannot be read,
     /// nothing is written, so no other worktree's marks are lost, and the marks stay in memory.
-    func saveViewed() {
-        if viewedLoadFailed {
-            guard viewedFile.recover(root: root, into: &viewed) else { return }
-            viewedLoadFailed = false
-        }
-        viewedFile.saveLater(root: root, from: viewed)
-    }
+    func saveViewed() { marks.save(from: self) }
 
     /// The files the list and the diff show: all of them, or those not viewed while the filter is on.
     var listedFiles: [ReviewFileEntry] {
@@ -686,8 +691,13 @@ final class ReviewSession: ObservableObject {
 
     /// A mark changed: the decorations follow it, and, while only files not viewed are shown, the diff too.
     private func viewedChanged() {
-        saveViewed()
         if showsOnlyNotViewed { rebuild() } else { refreshDecorations() }
+    }
+
+    /// Another review or an editor changed this worktree's marks: this review draws them (its own save is theirs).
+    private func viewedMarksChangedElsewhere() {
+        guard hasOpened else { return }
+        viewedChanged()
     }
 
     /// The table's top row moved to another file or hunk.
@@ -712,7 +722,7 @@ final class ReviewSession: ObservableObject {
     /// Marks the file viewed (never unmarks it), for the commands that go on to the next file.
     func markViewed(_ path: String) {
         guard let key = state.entry(path)?.viewedKey(root: root) else { return }
-        viewed.mark(key)
+        marks.mark(key, from: self)
         viewedChanged()
     }
 
@@ -744,7 +754,7 @@ final class ReviewSession: ObservableObject {
 
     func toggleViewed(_ path: String) {
         guard let key = state.entry(path)?.viewedKey(root: root) else { return }
-        _ = viewed.toggle(key)
+        marks.toggle(key, from: self)
         viewedChanged()
     }
 
@@ -930,7 +940,10 @@ struct ReviewSurfaceView: View {
             session.live.isVisible = true
             session.live.windowIsActive = controlActive != .inactive
             register()
+            showNotesIfAsked()
         }
+        // Asked while the surface is already shown.
+        .onChange(of: session.showsNotesOnAppear) { _, _ in showNotesIfAsked() }
         .onDisappear {
             session.live.isVisible = false
             commandTarget?.unregister(commandToken)
@@ -1153,6 +1166,12 @@ struct ReviewSurfaceView: View {
         case .stageFile, .unstageFile, .discardFile: session.fileCommands.contains(command)
         default: false
         }
+    }
+
+    private func showNotesIfAsked() {
+        guard session.showsNotesOnAppear else { return }
+        session.showsNotesOnAppear = false
+        session.notesShown = true
     }
 
     private func register() {

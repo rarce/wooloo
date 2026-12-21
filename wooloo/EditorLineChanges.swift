@@ -14,35 +14,59 @@ enum EditorLineChanges {
     /// Changes of `text` for its Git bases, sorted by line. Nothing when the index has no version
     /// of the file (untracked, ignored, or outside a repository).
     static func changes(text: String, head: String?, index: String?) -> [GutterView.LineChange] {
-        guard let index else { return [] }
-        let unstaged = hunks(from: index, to: text)
-        guard head != index else { return unstaged }
-        // Hunks against HEAD that no unstaged hunk touches are entirely staged.
-        let all = hunks(from: head ?? "", to: text)
-        var result = all.map { hunk in
-            var hunk = hunk
-            hunk.isStaged = !unstaged.contains { touches($0, hunk) }
-            return hunk
-        }
-        // Unstaged hunks with no HEAD hunk, e.g. a staged change reverted in the editor.
-        result += unstaged.filter { hunk in !all.contains { touches($0, hunk) } }
-        return result.sorted { $0.line < $1.line }
+        analyse(text: text, head: head, index: index).changes
     }
 
-    private static func touches(_ a: GutterView.LineChange, _ b: GutterView.LineChange) -> Bool {
-        a.line < b.line + max(b.count, 1) && b.line < a.line + max(a.count, 1)
+    /// The gutter's bars and the editor's hunks of `text` for its Git bases, from one pair of diffs (the text
+    /// against the index, and against HEAD when HEAD differs from the index).
+    ///
+    /// - `changes`: every changed line, once. A HEAD hunk that no unstaged hunk touches is entirely staged and is
+    ///   drawn as an outline; one that an unstaged hunk touches is drawn as unstaged, shaped by the HEAD hunk;
+    ///   an unstaged hunk with no HEAD hunk (a staged change reverted in the editor) is drawn as it is.
+    /// - `hunks`: every hunk of the index diff (base `.index`) and the HEAD hunks that no unstaged hunk touches
+    ///   (base `.head`), sorted by line. Where they touch, only the unstaged hunk is kept, so the lines of a
+    ///   staged hunk that overlaps it only in part are in `changes` but not in `hunks`.
+    static func analyse(text: String, head: String?, index: String?)
+        -> (changes: [GutterView.LineChange], hunks: [EditorHunk]) {
+        guard let index else { return ([], []) }
+        let unstaged = spans(from: index, to: text, base: .index)
+        guard head != index else { return (unstaged.map { bar($0, isStaged: false) }, unstaged) }
+        // Hunks against HEAD that no unstaged hunk touches are entirely staged.
+        let all = spans(from: head ?? "", to: text, base: .head)
+        var changes = all.map { hunk in bar(hunk, isStaged: !unstaged.contains { $0.touches(hunk) }) }
+        // Unstaged hunks with no HEAD hunk, e.g. a staged change reverted in the editor.
+        changes += unstaged.filter { hunk in !all.contains { $0.touches(hunk) } }.map { bar($0, isStaged: false) }
+        changes.sort { $0.line < $1.line }
+        let stagedOnly = all.filter { hunk in !unstaged.contains { $0.touches(hunk) } }
+        return (changes, (unstaged + stagedOnly).sorted { $0.newLine < $1.newLine })
+    }
+
+    private static func bar(_ hunk: EditorHunk, isStaged: Bool) -> GutterView.LineChange {
+        .init(line: hunk.newLine, count: hunk.newCount,
+              kind: hunk.isDeletion ? .deleted : (hunk.isAddition ? .added : .modified), isStaged: isStaged)
     }
 
     /// Line hunks turning `base` into `text`, positioned in `text`'s lines.
     static func hunks(from base: String, to text: String) -> [GutterView.LineChange] {
-        let old = base.split(separator: "\n", omittingEmptySubsequences: false)
-        let new = text.split(separator: "\n", omittingEmptySubsequences: false)
+        spans(from: base, to: text, base: .index).map { bar($0, isStaged: false) }
+    }
+
+    /// The lines of `text`, split at LF only (a "\r", a U+2028 or any other separator stays in its line). Splitting the
+    /// `String` would not do: Swift reads "\r\n" as one `Character` that is not "\n", so a CRLF file would be one line.
+    static func lines(of text: String) -> [Substring] {
+        text.unicodeScalars.split(separator: "\n", omittingEmptySubsequences: false).map { Substring($0) }
+    }
+
+    /// The same hunks with both sides, tagged with the base they were made against.
+    static func spans(from base: String, to text: String, base tag: EditorHunk.Base) -> [EditorHunk] {
+        let old = lines(of: base)
+        let new = lines(of: text)
         let edits = lineEdits(from: old, to: new)
         let (prefix, removed, inserted) = (edits.prefix, edits.removed, edits.inserted)
-        var result: [GutterView.LineChange] = []
+        var result: [EditorHunk] = []
         var i = 0, j = 0
         while i < removed.count || j < inserted.count {
-            let start = j
+            let (oldStart, start) = (i, j)
             var removedCount = 0, insertedCount = 0
             while (i < removed.count && removed[i]) || (j < inserted.count && inserted[j]) {
                 if i < removed.count && removed[i] { i += 1; removedCount += 1 } else { j += 1; insertedCount += 1 }
@@ -51,8 +75,8 @@ enum EditorLineChanges {
                 i += 1; j += 1
                 continue
             }
-            let kind: GutterView.LineChange.Kind = insertedCount == 0 ? .deleted : (removedCount == 0 ? .added : .modified)
-            result.append(.init(line: prefix + start, count: insertedCount, kind: kind, isStaged: false))
+            result.append(EditorHunk(newLine: prefix + start, newCount: insertedCount,
+                                     oldLine: prefix + oldStart, oldCount: removedCount, base: tag))
         }
         return result
     }
@@ -134,12 +158,32 @@ enum EditorLineChanges {
 
 /// Keeps the editor's gutter change bars current: the diff runs off the main thread shortly after
 /// typing pauses, and again when the Git bases are reloaded.
-final class EditorLineChangeCoordinator: TextViewCoordinator {
+///
+/// What it finds is published: `changes` (the gutter's bars) and `hunks` (with their base, `EditorHunk`), only
+/// when they differ from the last ones, then `onChange` runs. The editor view holds it in `@State`, not as an
+/// observed object, so a publication does not redraw the whole editor; a view that shows something from it
+/// observes it itself (`@ObservedObject`), as `EditorStatusBar` does.
+final class EditorLineChangeCoordinator: TextViewCoordinator, ObservableObject {
+    @Published private(set) var changes: [GutterView.LineChange] = []
+    @Published private(set) var hunks: [EditorHunk] = []
+    /// Whether Git has a version of the file in its index, once its bases were read (#445).
+    @Published private(set) var tracking: EditorGitTracking = .unknown
+    /// Runs on the main queue after `changes` or `hunks` took a new value. It has one owner, the editor view, which uses
+    /// it to tell the menu that availability changed; a feature that reacts to the text uses its own hook.
+    var onChange: (() -> Void)?
+    /// Runs on the main queue with the text this coordinator is about to diff, once typing paused (#449): others that
+    /// need the buffer's text take it from here instead of copying it again. It has one owner (`EditorNoteModel`,
+    /// through the editor), so assign it only from there.
+    var onText: ((String) -> Void)?
+
     private weak var controller: TextViewController?
-    private var bases: (head: String?, index: String?)?
+    /// The texts the changes are against; nil until they are read.
+    private(set) var bases: (head: String?, index: String?)?
     private var colors: (added: NSColor, modified: NSColor, deleted: NSColor)?
     private var pending: DispatchWorkItem?
-    private var generation = 0
+    /// Incremented whenever the text or the bases change; a result is for the generation it was computed in (#446).
+    private(set) var generation = 0
+    private var publishedGeneration = -1
     weak var overview: EditorGitOverviewView? {
         didSet { refreshOverview() }
     }
@@ -149,7 +193,8 @@ final class EditorLineChangeCoordinator: TextViewCoordinator {
         overview?.changes = controller?.gutterView?.lineChanges ?? []
         if let colors { overview?.colors = colors }
     }
-    private static let queue = DispatchQueue(label: "dev.wooloo.line-changes", qos: .userInitiated)
+    /// Shared with `EditorLineChanges.unseenHunks` (#444): one queue for the diffs of the editor.
+    static let queue = DispatchQueue(label: "dev.wooloo.line-changes", qos: .userInitiated)
 
     func prepareCoordinator(controller: TextViewController) {
         self.controller = controller
@@ -171,6 +216,11 @@ final class EditorLineChangeCoordinator: TextViewCoordinator {
 
     func setBases(head: String?, index: String?) {
         bases = (head, index)
+        let known: EditorGitTracking = index == nil ? .untracked : .tracked
+        if tracking != known {
+            tracking = known
+            onChange?()
+        }
         update(after: 0)
     }
 
@@ -178,6 +228,38 @@ final class EditorLineChangeCoordinator: TextViewCoordinator {
         colors = (added, modified, deleted)
         controller?.gutterView?.lineChangeColors = (added, modified, deleted)
         refreshOverview()
+    }
+
+    /// Publishes what the diff found when it is not what was last published, and then calls `onChange`.
+    private func publish(changes newChanges: [GutterView.LineChange], hunks newHunks: [EditorHunk]) {
+        guard Self.differs(changes, newChanges, hunks, newHunks) else { return }
+        changes = newChanges
+        hunks = newHunks
+        onChange?()
+    }
+
+    /// Whether a diff's result is news.
+    static func differs(_ changes: [GutterView.LineChange], _ next: [GutterView.LineChange],
+                        _ hunks: [EditorHunk], _ nextHunks: [EditorHunk]) -> Bool {
+        changes != next || hunks != nextHunks
+    }
+
+    /// The hunks of the buffer as it is now, with the text they are for, for the peek (#446). The published hunks when they
+    /// were computed for the current generation (no diff); else a diff on this coordinator's queue, called back on the main
+    /// queue only if the text and the bases did not change meanwhile; otherwise the result is dropped and nothing is called
+    /// (there is no retry: the person opens the change again).
+    func currentHunks(_ completion: @escaping (_ hunks: [EditorHunk], _ text: String) -> Void) {
+        guard let controller, let bases else { return }
+        let text = controller.textView.string
+        if publishedGeneration == generation { return completion(hunks, text) }
+        let generation = generation
+        Self.queue.async {
+            let hunks = EditorLineChanges.analyse(text: text, head: bases.head, index: bases.index).hunks
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.generation == generation else { return }
+                completion(hunks, text)
+            }
+        }
     }
 
     private func update(after delay: TimeInterval) {
@@ -191,12 +273,16 @@ final class EditorLineChangeCoordinator: TextViewCoordinator {
             refreshOverview()
             guard let bases else { return }
             let text = controller.textView.string
+            onText?(text)
             Self.queue.async {
-                let changes = EditorLineChanges.changes(text: text, head: bases.head, index: bases.index)
+                let (changes, hunks) = EditorLineChanges.analyse(text: text, head: bases.head, index: bases.index)
                 DispatchQueue.main.async { [weak self] in
                     guard let self, self.generation == generation else { return }
                     self.controller?.gutterView?.lineChanges = changes
                     self.refreshOverview()
+                    self.publish(changes: changes, hunks: hunks)
+                    // Current even when nothing changed, so a peek can use the hunks without a diff.
+                    self.publishedGeneration = generation
                 }
             }
         }
@@ -234,21 +320,40 @@ final class GitDirectoryWatcher {
     }
 }
 
+extension EditorChangeStop {
+    init(_ change: GutterView.LineChange) {
+        switch change.kind {
+        case .added: self.init(line: change.line, count: change.count, kind: .added)
+        case .modified: self.init(line: change.line, count: change.count, kind: .modified)
+        case .deleted: self.init(line: change.line, count: 0, kind: .deleted)
+        }
+    }
+
+    /// The gutter's changes as the keyboard walks them, in the order of the walk.
+    static func stops(from changes: [GutterView.LineChange], lineCount: Int) -> [EditorChangeStop] {
+        EditorChangeWalk.normalized(changes.map(EditorChangeStop.init), lineCount: lineCount)
+    }
+}
+
 /// A separate rail leaves the native scroller usable with both overlay and legacy scrollbars.
 struct EditorGitOverview: NSViewRepresentable {
     let coordinator: EditorLineChangeCoordinator
-    /// Opens the review at a change, by its 1-based line; nil while no review can open.
-    var onReview: ((Int) -> Void)?
+    /// Opens the review at a change, by its 1-based line and the scope it is in; nil while no review can open.
+    var onReview: ((Int, ReviewScope) -> Void)?
+    /// Opens the peek at a change of the ruler (#446): with the focus for a VoiceOver press, without it for a click.
+    var onPeek: ((GutterView.LineChange, _ takesFocus: Bool) -> Void)?
 
     func makeNSView(context: Context) -> EditorGitOverviewView {
         let view = EditorGitOverviewView()
         view.onReview = onReview
+        view.onPeek = onPeek
         coordinator.overview = view
         return view
     }
 
     func updateNSView(_ view: EditorGitOverviewView, context: Context) {
         view.onReview = onReview
+        view.onPeek = onPeek
         coordinator.overview = view
     }
 }
@@ -274,7 +379,12 @@ final class EditorGitOverviewView: NSView {
             needsDisplay = true
         }
     }
-    var changes: [GutterView.LineChange] = [] { didSet { needsDisplay = true } }
+    var changes: [GutterView.LineChange] = [] {
+        didSet {
+            needsDisplay = true
+            if changes != oldValue { NSAccessibility.post(element: self, notification: .valueChanged) }
+        }
+    }
     var colors: (added: NSColor, modified: NSColor, deleted: NSColor)
         = (.systemGreen, .systemYellow, .systemRed) { didSet { needsDisplay = true } }
     private var observers: [NSObjectProtocol] = []
@@ -289,6 +399,32 @@ final class EditorGitOverviewView: NSView {
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    // MARK: Accessibility (#445)
+
+    private var lineCount: Int { textView?.layoutManager?.lineCount ?? 0 }
+
+    override func accessibilityValue() -> Any? {
+        EditorChangeWalk.rulerValue(stops: EditorChangeStop.stops(from: changes, lineCount: lineCount), lineCount: lineCount)
+    }
+
+    /// One button for each marker, made when asked so they follow the ruler's changes and layout.
+    override func accessibilityChildren() -> [Any]? {
+        let total = lineCount
+        let stops = EditorChangeStop.stops(from: changes, lineCount: total)
+        return markers().compactMap { marker -> EditorChangeMarkerElement? in
+            let change = marker.change
+            // A change that shares its first line with another was folded into it: it has no button of its own.
+            guard let index = stops.firstIndex(of: EditorChangeStop(change)) else { return nil }
+            let element = EditorChangeMarkerElement()
+            element.setAccessibilityParent(self)
+            element.setAccessibilityFrame(window?.convertToScreen(convert(marker.rect, to: nil)) ?? .zero)
+            element.setAccessibilityRole(.button)
+            element.setAccessibilityLabel(EditorChangeWalk.announcement(index: index, of: stops.count, stop: stops[index], lineCount: total))
+            element.onPress = { [weak self] in self?.revealMarker(marker, peeking: true) }
+            return element
+        }
+    }
 
     /// Minimum height keeps single-line changes and deletions visible, including at EOF.
     static func markerRect(top: CGFloat, bottom: CGFloat, documentHeight: CGFloat,
@@ -334,13 +470,15 @@ final class EditorGitOverviewView: NSView {
         }
     }
 
-    /// Opens the review at a change (⌥-click or the menu); a plain click reveals the marker.
-    var onReview: ((Int) -> Void)?
+    /// Opens the review at a change (⌥-click or the menu); a plain click reveals the marker and opens its peek.
+    var onReview: ((Int, ReviewScope) -> Void)?
+    /// Opens the peek at a change, once it is scrolled into view (#446).
+    var onPeek: ((GutterView.LineChange, _ takesFocus: Bool) -> Void)?
 
     override func mouseDown(with event: NSEvent) {
         let point = convert(event.locationInWindow, from: nil)
         if event.modifierFlags.contains(.option), let onReview, let marker = marker(at: point) {
-            onReview(marker.change.line + 1)
+            onReview(marker.change.line + 1, marker.change.isStaged ? .staged : .unstaged)
             return
         }
         revealMarker(at: point)
@@ -348,17 +486,16 @@ final class EditorGitOverviewView: NSView {
 
     override func menu(for event: NSEvent) -> NSMenu? {
         guard onReview != nil, let marker = marker(at: convert(event.locationInWindow, from: nil)) else { return nil }
-        let line = marker.change.line + 1
         let menu = NSMenu()
         let item = NSMenuItem(title: "Review This Change", action: #selector(reviewChange(_:)), keyEquivalent: "")
         item.target = self
-        item.representedObject = line
+        item.representedObject = marker.change
         menu.addItem(item)
         return menu
     }
 
     @objc private func reviewChange(_ item: NSMenuItem) {
-        if let line = item.representedObject as? Int { onReview?(line) }
+        if let change = item.representedObject as? GutterView.LineChange { onReview?(change.line + 1, change.isStaged ? .staged : .unstaged) }
     }
 
     private func marker(at point: CGPoint) -> (change: GutterView.LineChange, rect: CGRect)? {
@@ -367,9 +504,15 @@ final class EditorGitOverviewView: NSView {
     }
 
     func revealMarker(at point: CGPoint) {
+        guard let marker = markers().filter({ $0.rect.insetBy(dx: -2, dy: -3).contains(point) })
+            .min(by: { abs($0.rect.midY - point.y) < abs($1.rect.midY - point.y) }) else { return }
+        revealMarker(marker, peeking: false)
+    }
+
+    /// Scrolls the marker's change to the middle of the editor, and opens its peek once it is there (#446): `peeking` says
+    /// whether the peek takes the focus (a VoiceOver press) or not (a click); nil opens none.
+    func revealMarker(_ marker: (change: GutterView.LineChange, rect: CGRect), peeking takesFocus: Bool? = nil) {
         guard let textView, let scrollView = textView.enclosingScrollView,
-              let marker = markers().filter({ $0.rect.insetBy(dx: -2, dy: -3).contains(point) })
-                .min(by: { abs($0.rect.midY - point.y) < abs($1.rect.midY - point.y) }),
               let line = textView.layoutManager.textLineForIndex(
                 min(max(marker.change.line, 0), textView.layoutManager.lineCount - 1)) else { return }
         let offset = marker.change.line >= textView.layoutManager.lineCount ? textView.length : line.range.location
@@ -379,9 +522,22 @@ final class EditorGitOverviewView: NSView {
             clip.scroll(to: clip.constrainBoundsRect(CGRect(origin: origin, size: clip.bounds.size)).origin)
             scrollView.reflectScrolledClipView(clip)
         }
+        // On the next main turn, once the scroll has settled, so the peek is anchored to the rect the change has after it.
+        if let takesFocus { DispatchQueue.main.async { [weak self] in self?.onPeek?(marker.change, takesFocus) } }
     }
 
     override func scrollWheel(with event: NSEvent) { textView?.scrollWheel(with: event) }
 
     deinit { observers.forEach { NotificationCenter.default.removeObserver($0) } }
+}
+
+/// A marker of the changes ruler as VoiceOver sees it: a button that does what a click on the marker does.
+final class EditorChangeMarkerElement: NSAccessibilityElement {
+    var onPress: (() -> Void)?
+
+    override func accessibilityPerformPress() -> Bool {
+        guard let onPress else { return false }
+        onPress()
+        return true
+    }
 }

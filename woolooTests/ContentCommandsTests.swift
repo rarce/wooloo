@@ -937,6 +937,29 @@ final class ContentCommandsTests: XCTestCase {
         XCTAssertEqual(documents.documents.first { $0.kind == .review }?.location.root, ReviewWorktrees.normalized(repo.root))
     }
 
+    // MARK: Review from the editor (#452)
+
+    /// The editor opens the worktree's one review tab, the one the Changes tab opens, at the helper's path, and a change
+    /// that is only staged enters Staged; none of them opens a second tab.
+    func testReviewFromTheEditorReusesTheWorktreesTab() async throws {
+        await connect()
+        try sandbox.write(["a.txt": "uno\n"], in: "repo")
+        commands.openReview(root: repo.root, entering: nil)
+        await waitUntil("the review opens") { documents.documents.contains { $0.kind == .review } }
+        commands.openReview(from: EditorWorktree.Resolved(root: repo.root, path: "a.txt"), line: 1, scope: .unstaged)
+        XCTAssertEqual(documents.documents.filter { $0.kind == .review }.count, 1, "the Changes tab's review is shown")
+        let review = try XCTUnwrap(documents.documents.first { $0.kind == .review })
+        let session = window.reviews.session(for: review.location, spaceRoot: nil)
+        session.open()
+        await waitUntil("the listing") { !session.isLoading && session.state.files.count == 1 }
+        await waitUntil("the file is revealed") { session.selectedPath == "a.txt" }
+        _ = try sandbox.sh("git add a.txt", in: "repo")
+        commands.openReview(from: EditorWorktree.Resolved(root: repo.root, path: "a.txt"), line: 1, scope: .staged)
+        XCTAssertEqual(documents.documents.filter { $0.kind == .review }.count, 1, "a staged change opens no second tab")
+        await waitUntil("the staged scope") { session.scope == .staged }
+        session.close()
+    }
+
     // MARK: Review keyboard (#394)
 
     /// A keyed review command is offered only while the diff table has the keyboard, and the window builds its

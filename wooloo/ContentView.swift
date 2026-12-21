@@ -259,6 +259,7 @@ private struct DestinationContentView: View {
     private var windowBehavior: some View {
         followingPanels(windowContent)
         .onAppear { [destinations, documentStore, window] in
+            documentStore.jumpsChanged = { [weak window] in window?.editor.invalidate() }
             documentStore.permitsBackgroundAccess = { [weak destinations] location in
                 destinations?.canAccessFiles(at: location) == true
             }
@@ -1183,33 +1184,52 @@ private struct DestinationContentView: View {
 
     private func editorView(at index: Int, focused: Bool) -> some View {
         let id = documentStore.documents[index].id
-        return WorkspaceDocumentView(document: $documentStore.documents[index], onSave: {
-            saveDocument(id)
-        }, onReload: {
-            documentStore.revert(id)
-        }, onKeepEdits: {
-            documentStore.keepEdits(id)
-        }, onCompareDisk: {
-            documentStore.compareWithDisk(id)
-        }, onOpenFile: { [sourceID = documentStore.documents[index].backupID] path in
+        let document = documentStore.documents[index]
+        var actions = EditorHostActions()
+        actions.onSave = { saveDocument(id) }
+        actions.onReload = { documentStore.revert(id) }
+        actions.onKeepEdits = { documentStore.keepEdits(id) }
+        actions.onCompareDisk = { documentStore.compareWithDisk(id) }
+        actions.onViewChanges = { documentStore.compareUnseen(id) }
+        actions.onDismissChange = { documentStore.clearUnseen(id) }
+        actions.onOpenFile = { [sourceID = document.backupID] path in
             commands.openRelatedDocument(.file, path: path, sourceID: sourceID)
-        }, onScroll: { position, anchor in
+        }
+        actions.onJump = { documentStore.recordJump() }
+        actions.onWalk = { documentStore.recordWalk(landingOn: $0) }
+        actions.onGoBack = { documentStore.goBackInHistory() }
+        actions.onGoForward = { documentStore.goForwardInHistory() }
+        actions.canGoBack = { documentStore.canGoBackInHistory }
+        actions.canGoForward = { documentStore.canGoForwardInHistory }
+        actions.onScroll = { position, anchor in
             documentStore.recordScroll(id, position: position, anchor: anchor)
-        }, onReplaceText: { revision, range, text in
+        }
+        actions.onReplaceText = { revision, range, text in
             documentStore.replaceText(id, in: range, with: text, ifRevision: revision)
-        }, previewScroll: documentStore.documents[index].supportsPreview
-            ? documentStore.previewScroll(for: documentStore.documents[index].backupID) : nil,
-        commandTarget: window.editor, symbolTarget: window.symbols, isFocused: focused,
-        onReviewChange: documentStore.documents[index].kind == .file && documentStore.documents[index].location.isLocal
-            ? { [document = documentStore.documents[index]] line in
-                commands.openReview(root: document.location.root, revealing: (document.path, line))
-            } : nil,
-        onOpenInReview: documentStore.documents[index].kind == .change
-            ? { [document = documentStore.documents[index]] line in
+        }
+        // Review also opens for a file on an SSH machine (#452): the worktree's root and the file's path come from the
+        // helper, and `openReview(root:)` shows the worktree's one tab.
+        actions.onReviewChange = document.kind == .file && !document.isUntitled
+            ? { worktree, line, scope in commands.openReview(from: worktree, line: line, scope: scope) } : nil
+        if document.kind == .file && !document.isUntitled {
+            let location = document.location
+            // The worktree as Review spells it and the file's path in it, so a note is in Review's inbox (#448).
+            actions.worktreeOfFile = { await EditorWorktree.worktree(ofFile: $0, at: location) }
+            actions.diskVersion = { path in
+                (try? await WorkspaceFiles.blocking(at: location) { WorkspaceFiles.diskVersions([path], at: location)[path] }) ?? nil
+            }
+            actions.onOpenNotes = { commands.openReview(root: $0, showingNotes: true) }
+        }
+        actions.onOpenInReview = document.kind == .change
+            ? { [document] line in
                 commands.openReview(root: document.location.root,
                                     entering: ReviewEntry.Target(path: document.path, stagedOnly: document.diffScope == .staged),
                                     line: line ?? 0)
-            } : nil)
+            } : nil
+        return WorkspaceDocumentView(
+            document: $documentStore.documents[index], actions: actions,
+            previewScroll: document.supportsPreview ? documentStore.previewScroll(for: document.backupID) : nil,
+            commandTarget: window.editor, symbolTarget: window.symbols, reviewTarget: window.review, isFocused: focused)
         .id(id)
     }
 
@@ -1219,7 +1239,7 @@ private struct DestinationContentView: View {
         let focused = commands.focusedPanel == content
         return HStack(spacing: 5) {
             Image(systemName: document?.icon ?? "magnifyingglass")
-                .foregroundStyle(theme.accent)
+                .foregroundStyle(focused ? theme.accent : Color.secondary)
             Text(document?.title ?? search.title).lineLimit(1)
                 .strikethrough(document?.isDeletedOnDisk == true)
                 .foregroundStyle(focused ? .primary : .secondary)
@@ -1458,7 +1478,7 @@ private struct DestinationContentView: View {
                 Section("Documents") {
                     ForEach(documents) { document in
                         Button { commands.selectTab(document.id) } label: {
-                            Label(tabMenuTitle(document.tabTitle(among: documents), id: document.id) + (document.isDirty ? " • Unsaved" : ""),
+                            Label(documentMenuTitle(document),
                                   systemImage: tabIsFocused(document.id) ? "checkmark" : document.icon)
                         }
                     }
@@ -1620,16 +1640,44 @@ private struct DestinationContentView: View {
         }
     }
 
+    /// Whether a tab that is not the one shown has a file that changed on disk since the person last looked.
+    private func changedOnDisk(_ document: WorkspaceDocument) -> Bool {
+        document.unseen != nil && !tabIsVisible(document.id)
+    }
+
+    /// The tab menu's line for a document. Built from parts, not a chain of `+` and ternaries, which the compiler
+    /// cannot type-check in reasonable time once a feature adds one more.
+    private func documentMenuTitle(_ document: WorkspaceDocument) -> String {
+        var title = tabMenuTitle(document.tabTitle(among: documents), id: document.id)
+        if document.isDirty { title += " • Unsaved" }
+        if changedOnDisk(document) { title += " • \(EditorDiskChangeNotice.tabLabel)" }
+        return title
+    }
+
+    /// What VoiceOver reads for a document's tab: its title, then what is true of it, each after a comma.
+    private func documentTabAccessibilityLabel(_ document: WorkspaceDocument) -> String {
+        var parts = ["Document: \(document.tabTitle(among: documents))"]
+        if document.isDirty { parts.append("unsaved changes") }
+        if document.isPreview { parts.append("preview") }
+        if document.isDeletedOnDisk { parts.append("deleted on disk") }
+        if changedOnDisk(document) { parts.append(EditorDiskChangeNotice.tabLabel.lowercased()) }
+        return parts.joined(separator: ", ")
+    }
+
     private func documentTab(_ document: WorkspaceDocument, index: Int) -> some View {
         HStack(spacing: 0) {
             Button { commands.selectTab(document.id) } label: {
                 HStack(spacing: 5) {
                     Image(systemName: document.icon)
-                        .foregroundStyle(theme.accent)
+                        .foregroundStyle(tabIsFocused(document.id) ? theme.accent : Color.secondary)
                     Text(document.tabTitle(among: documents)).lineLimit(1).truncationMode(.middle)
                         .italic(document.isPreview).strikethrough(document.isDeletedOnDisk)
                         .frame(maxWidth: textScale.base * 12)
                     if document.isDirty { Circle().fill(theme.warning).frame(width: 5, height: 5) }
+                    // A tab that is not shown and whose file changed on disk (#444): a ring, not the unsaved dot.
+                    if changedOnDisk(document) {
+                        Circle().strokeBorder(theme.accent, lineWidth: 1.5).frame(width: 6, height: 6)
+                    }
                 }
                 .font(.system(size: textScale.body))
                 .padding(.leading, 8)
@@ -1637,10 +1685,7 @@ private struct DestinationContentView: View {
                 .frame(height: textScale.metric(30))
             }
             .buttonStyle(.plain)
-            .accessibilityLabel("Document: \(document.tabTitle(among: documents))" +
-                                (document.isDirty ? ", unsaved changes" : "") +
-                                (document.isPreview ? ", preview" : "") +
-                                (document.isDeletedOnDisk ? ", deleted on disk" : ""))
+            .accessibilityLabel(documentTabAccessibilityLabel(document))
             .accessibilityValue(tabAccessibilityState(document.id))
             .accessibilityAddTraits(tabIsFocused(document.id) ? .isSelected : [])
             .simultaneousGesture(TapGesture(count: 2).onEnded { keepDocumentOpen(document.id) })
