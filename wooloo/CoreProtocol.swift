@@ -155,6 +155,14 @@ struct CoreStatus: Codable, Equatable, Sendable {
     let app: String?
     let msg: String?
     let title: String?
+    /// What a `blocked` record waits for, when the program said: `permission`, `question` or `auth` (core 0.1.23's list).
+    var kind: String? = nil
+}
+
+/// A status record that may not decode: it is dropped, never the terminal it belongs to (#497).
+private struct LossyCoreStatus: Decodable {
+    let value: CoreStatus?
+    init(from decoder: Decoder) throws { value = try? CoreStatus(from: decoder) }
 }
 
 struct CoreTerminal: Codable, Equatable, Sendable {
@@ -184,15 +192,18 @@ struct CoreTerminal: Codable, Equatable, Sendable {
     /// Whether the core starts a new shell at this address when the program is lost.
     var keep: Bool? = nil
     var createdMs: UInt64? = nil
+    /// The other OSC 7501 records by id (core 0.1.23's `records`; a program reporting on several things, such as a
+    /// subagent or a startup dialog). Empty from a core that does not list them.
+    var records: [String: CoreStatus] = [:]
 
     enum CodingKeys: String, CodingKey {
-        case address, argv, cols, rows, cwd, foreground, labels, name, state, status, title, turn, reason, keep
+        case address, argv, cols, rows, cwd, foreground, labels, name, state, status, title, turn, reason, keep, records
         case createdMs = "created_ms"
     }
 
     init(address: String, argv: [String] = [], cols: Int = 80, rows: Int = 24, cwd: String = "/",
          labels: [String: String] = [:], name: String? = nil, state: String = "live",
-         status: CoreStatus? = nil, title: String? = nil, turn: UInt64? = 0) {
+         status: CoreStatus? = nil, title: String? = nil, turn: UInt64? = 0, records: [String: CoreStatus] = [:]) {
         self.address = address
         self.argv = argv
         self.cols = cols
@@ -204,6 +215,7 @@ struct CoreTerminal: Codable, Equatable, Sendable {
         self.status = status
         self.title = title
         self.turn = turn
+        self.records = records
     }
 
     /// Records may leave out fields the schema gives defaults for.
@@ -218,7 +230,9 @@ struct CoreTerminal: Codable, Equatable, Sendable {
         labels = try values.decodeIfPresent([String: String].self, forKey: .labels) ?? [:]
         name = try values.decodeIfPresent(String.self, forKey: .name)
         state = try values.decodeIfPresent(String.self, forKey: .state) ?? "live"
-        status = try values.decodeIfPresent(CoreStatus.self, forKey: .status)
+        // A status that does not decode reads as absent: the terminal and its pane stay (#497).
+        status = (try? values.decode(LossyCoreStatus.self, forKey: .status))?.value
+        records = (try? values.decode([String: LossyCoreStatus].self, forKey: .records))?.compactMapValues(\.value) ?? [:]
         title = try values.decodeIfPresent(String.self, forKey: .title)
         turn = try values.decodeIfPresent(UInt64.self, forKey: .turn)
         reason = try values.decodeIfPresent(String.self, forKey: .reason)

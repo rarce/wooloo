@@ -695,7 +695,7 @@ enum SpaceAttention {
     /// Blocked agents per Space.
     static func blockedAgents(in agents: [WoolooAgent]) -> [String: Int] {
         var counts: [String: Int] = [:]
-        for agent in agents where agent.state == .blocked {
+        for agent in agents where agent.state.needsYou {
             if let space = agent.spaceID { counts[space, default: 0] += 1 }
         }
         return counts

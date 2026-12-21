@@ -59,6 +59,10 @@ enum AgentState: Hashable, Sendable {
     /// Whether a person is needed: the states that raise an attention alert.
     var needsAttention: Bool { self == .blocked || self == .error }
 
+    /// Whether the agent is asking the person something: the one rule behind the Space's bell, the sidebar's "Needs you" group
+    /// and the next-waiting key (#497). An error is urgent (it has its own dot) but is not a question, so it is not counted.
+    var needsYou: Bool { self == .blocked }
+
     /// The state in words, for VoiceOver where only its mark is drawn.
     var spokenName: String {
         switch self {
@@ -175,9 +179,9 @@ struct AgentListGroups: Equatable {
     let others: [WoolooAgent]
 
     init(_ agents: [WoolooAgent]) {
-        needsYou = agents.filter { $0.state == .blocked }
+        needsYou = agents.filter { $0.state.needsYou }
         readyToReview = agents.filter { $0.state == .done }
-        others = agents.filter { $0.state != .blocked && $0.state != .done }
+        others = agents.filter { !$0.state.needsYou && $0.state != .done }
     }
 
     var isEmpty: Bool { needsYou.isEmpty && readyToReview.isEmpty && others.isEmpty }

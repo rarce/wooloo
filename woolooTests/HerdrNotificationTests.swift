@@ -161,13 +161,57 @@ final class HerdrNotifierTests: XCTestCase {
     func testTransitionsRaiseAlertsAfterTheFirstSnapshot() throws {
         let notifier = HerdrNotifier()
         defer { notifier.reset() }
-        // The first snapshot is only a baseline: agents already blocked do not alert again.
+        // The first snapshot is only a baseline: agents already blocked do not alert again, but they are marked (#497).
         notifier.process(try snapshot(["w1:p1": "working", "w1:p2": "working", "w1:p3": "blocked"]), selectedPaneID: nil)
-        XCTAssertTrue(notifier.attention.isEmpty)
+        XCTAssertEqual(notifier.attention, ["w1:p3": .request])
+        XCTAssertTrue(notifier.toasts.isEmpty, "the mark of the baseline is silent")
 
         notifier.process(try snapshot(["w1:p1": "blocked", "w1:p2": "done", "w1:p3": "blocked"]), selectedPaneID: nil)
-        XCTAssertEqual(notifier.attention, ["w1:p1": .request, "w1:p2": .done])
+        XCTAssertEqual(notifier.attention, ["w1:p1": .request, "w1:p2": .done, "w1:p3": .request])
         XCTAssertEqual(notifier.attentionCount(inWorkspace: "w1", snapshot: try snapshot(["w1:p1": "blocked", "w1:p2": "done"])).requests, 1)
+    }
+
+    /// A question that waits while wooloo connects is marked, silently, and the mark ends as an alert's does (#497).
+    func testAQuestionThatWasWaitingOnConnectIsMarkedWithoutAnAlert() throws {
+        let notifier = HerdrNotifier()
+        defer { notifier.reset() }
+        notifier.isAppActive = { false }
+        notifier.process(try snapshot(["w1:p1": "blocked", "w2:p1": "working"]), selectedPaneID: nil)
+        XCTAssertEqual(notifier.attention, ["w1:p1": .request])
+        XCTAssertTrue(notifier.toasts.isEmpty)
+        // Still blocked: no second mark, no alert.
+        notifier.process(try snapshot(["w1:p1": "blocked", "w2:p1": "working"]), selectedPaneID: nil)
+        XCTAssertEqual(notifier.attention, ["w1:p1": .request])
+        XCTAssertTrue(notifier.toasts.isEmpty)
+        // Answered: the mark goes.
+        notifier.process(try snapshot(["w1:p1": "working", "w2:p1": "working"]), selectedPaneID: nil)
+        XCTAssertTrue(notifier.attention.isEmpty)
+        // Asked again: an alert as usual.
+        notifier.process(try snapshot(["w1:p1": "blocked", "w2:p1": "working"]), selectedPaneID: nil)
+        XCTAssertEqual(notifier.attention, ["w1:p1": .request])
+    }
+
+    func testTheBaselineMarksNothingForThePaneBeingWatched() throws {
+        let notifier = HerdrNotifier()
+        defer { notifier.reset() }
+        notifier.isAppActive = { true }
+        notifier.process(try snapshot(["w1:p1": "blocked", "w1:p2": "blocked"]), selectedPaneID: "w1:p1")
+        XCTAssertEqual(notifier.attention, ["w1:p2": .request], "the watched pane's question is in view")
+    }
+
+    func testAReconnectMarksTheQuestionThatWaitedMeanwhile() throws {
+        let notifier = HerdrNotifier()
+        defer { notifier.reset() }
+        notifier.isAppActive = { false }
+        notifier.process(try snapshot(["w1:p1": "working"]), selectedPaneID: nil, contextID: "remote")
+        notifier.process(nil, selectedPaneID: nil, contextID: "remote")
+        notifier.process(try snapshot(["w1:p1": "blocked"]), selectedPaneID: nil, contextID: "remote")
+        let blocked = try snapshot(["w1:p1": "blocked"])
+        XCTAssertEqual(notifier.attentionCount(inWorkspace: "w1", snapshot: blocked, contextID: "remote").requests, 1,
+                       "marked on the new baseline")
+        notifier.isAppActive = { true }
+        notifier.acknowledge(paneID: "w1:p1", contextID: "remote")
+        XCTAssertTrue(notifier.attention.isEmpty, "viewing it clears the mark")
     }
 
     /// Herdr reports idle rather than done when a client watched the pane finish.
@@ -276,7 +320,9 @@ final class HerdrNotifierTests: XCTestCase {
 
         notifier.process(nil, selectedPaneID: nil)
         notifier.process(try snapshot(["w1:p1": "blocked"]), selectedPaneID: nil)
-        XCTAssertTrue(notifier.attention.isEmpty, "After a reset the next snapshot is a new baseline")
+        XCTAssertEqual(notifier.attention, ["w1:p1": .request],
+                       "After a reset the next snapshot is a new baseline: no alert, but a question that waits is marked")
+        XCTAssertTrue(notifier.toasts.isEmpty)
     }
 
     func testToastsNameTheAgentAndItsPlace() async throws {

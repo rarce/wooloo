@@ -234,7 +234,11 @@ final class HerdrNotifier: NSObject, ObservableObject, UNUserNotificationCenterD
                 updateDockBadge()
             }
         }
-        guard contextID.isEmpty ? hasBaseline : contextBaselines.contains(contextID) else { return }
+        guard contextID.isEmpty ? hasBaseline : contextBaselines.contains(contextID) else {
+            // No alert for what was already there, but a question that waits is not lost either (#497).
+            markWaiting(in: session, selectedPaneID: selectedPaneID, contextID: contextID)
+            return
+        }
         for agent in session.agents {
             let paneKey = key(agent.paneID, context: contextID)
             let status = next[paneKey] ?? .unknown
@@ -252,6 +256,29 @@ final class HerdrNotifier: NSObject, ObservableObject, UNUserNotificationCenterD
             }
             raise(kind, agent: agent, session: session, selectedPaneID: selectedPaneID, contextID: contextID)
         }
+    }
+
+    /// The first snapshot of a connection: agents that already need the person get the request mark, silently (no sound,
+    /// toast or Dock bounce), unless they are the pane being watched. Answering or viewing one clears it as an alert's.
+    private func markWaiting(in session: WoolooSession, selectedPaneID: String?, contextID: String) {
+        var marked = false
+        for agent in session.agents where agent.state.needsYou {
+            let paneKey = key(agent.paneID, context: contextID)
+            guard attention[paneKey] == nil,
+                  !isWatching(agent, selectedPaneID: selectedPaneID, contextID: contextID) else { continue }
+            attention[paneKey] = .request
+            marked = true
+        }
+        if marked { updateDockBadge() }
+    }
+
+    /// Whether this agent's pane is in view in the active app, so what happens to it needs no mark.
+    private func isWatching(_ agent: WoolooAgent, selectedPaneID: String?, contextID: String) -> Bool {
+        let registeredWatch = windows.values.contains { registration in
+            guard let watched = registration.watched() else { return false }
+            return watched.0 == contextID && watched.1 == agent.paneID
+        }
+        return isAppActive() && (registeredWatch || (contextID.isEmpty && agent.paneID == selectedPaneID))
     }
 
     /// The user is looking at this pane, so its alert has been seen.
@@ -314,11 +341,7 @@ final class HerdrNotifier: NSObject, ObservableObject, UNUserNotificationCenterD
         HangWatchdog.shared.record("alert raised kind=\(kind) pane=\(agent.paneID) context=\(contextID)")
         // Herdr's terminal UI shows one workspace at a time, so it sounds only for background
         // workspaces. wooloo shows one pane, so any pane out of view counts as background.
-        let registeredWatch = windows.values.contains { registration in
-            guard let watched = registration.watched() else { return false }
-            return watched.0 == contextID && watched.1 == agent.paneID
-        }
-        let isWatched = isAppActive() && (registeredWatch || (contextID.isEmpty && agent.paneID == selectedPaneID))
+        let isWatched = isWatching(agent, selectedPaneID: selectedPaneID, contextID: contextID)
         let paneKey = key(agent.paneID, context: contextID)
         if !isWatched {
             attention[paneKey] = kind

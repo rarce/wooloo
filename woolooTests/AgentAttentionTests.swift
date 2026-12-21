@@ -1,0 +1,85 @@
+import XCTest
+@testable import wooloo
+
+/// What reaches the sidebar from herdr-core's status records (#497, `agent-attention`): the agent rows, the Space's bell,
+/// the "Needs you" group and the next-waiting key all use one rule.
+final class AgentAttentionTests: XCTestCase {
+    private func status(_ state: String, kind: String? = nil, msg: String? = nil) -> CoreStatus {
+        CoreStatus(state: state, app: "claude-code", msg: msg, title: nil, kind: kind)
+    }
+
+    private let structure = CoreStructure(spaces: [
+        .init(id: "s1", name: "api", folder: "/src/api", tabs: [
+            .init(id: "a", name: nil, root: .split(.right, ratio: 0.5, first: .terminal("t1"), second: .terminal("t2"))),
+            .init(id: "b", name: nil, root: .split(.right, ratio: 0.5, first: .terminal("t3"), second: .terminal("t4"))),
+        ]),
+        .init(id: "s2", name: "docs", folder: "/src/docs", tabs: [.init(id: "c", name: nil, root: .terminal("t5"))]),
+    ])
+
+    private func session(_ terminals: [CoreTerminal]) -> WoolooSession {
+        CoreSessionBackend.snapshot(of: structure, terminals: terminals, core: nil)
+            .session(backend: .core(coreID: "core", session: "test"), capabilities: CoreSessionBackend.capabilities)
+    }
+
+    private var terminals: [CoreTerminal] {
+        [
+            // A subagent asks while the root works.
+            CoreTerminal(address: "t1", argv: ["claude"], cwd: "/src/api", status: status("working"),
+                         records: ["agent/1": status("blocked", kind: "permission")]),
+            // A startup dialog before any root report.
+            CoreTerminal(address: "t2", argv: ["claude"], cwd: "/src/api",
+                         records: ["startup/trust": status("blocked", kind: "question", msg: "Trust this folder?")]),
+            // A failure.
+            CoreTerminal(address: "t3", argv: ["claude"], cwd: "/src/api", status: status("error")),
+            // Working, with a record that is not a question.
+            CoreTerminal(address: "t4", argv: ["claude"], cwd: "/src/api", status: status("working"),
+                         records: ["bg/1": status("working")]),
+            // Not an agent: no report at all.
+            CoreTerminal(address: "t5", argv: ["/bin/zsh"], cwd: "/src/docs"),
+        ]
+    }
+
+    func testAChildRecordsQuestionMakesTheAgentNeedYou() throws {
+        let agents = session(terminals).agents
+        XCTAssertEqual(agents.map(\.paneID), ["t1", "t2", "t3", "t4"], "t5 reported nothing and is no agent")
+        XCTAssertEqual(agents.map(\.state), [.blocked, .blocked, .error, .working])
+        XCTAssertEqual(agents[0].detail, "Waiting for permission", "no message: what it waits for")
+        XCTAssertEqual(agents[1].detail, "Trust this folder?", "the message of the question")
+    }
+
+    func testAPaneKeepsTheStateOfItsAgent() {
+        let panes = session(terminals).panes
+        XCTAssertEqual(panes.first { $0.id == "t2" }?.state, .blocked)
+        XCTAssertNil(panes.first { $0.id == "t5" }?.state)
+    }
+
+    func testTheWiringReadsTheRecordsAndTheSeenLabel() {
+        let terminal = CoreTerminal(address: "t", labels: ["herdr.seen": "9"], status: status("done"), turn: 9,
+                                    records: ["q": status("blocked")])
+        XCTAssertEqual(CoreSessionBackend.agentState(terminal), "blocked", "the seen label does not hide a question")
+        let finished = CoreTerminal(address: "t", labels: ["herdr.seen": "9"], status: status("done"), turn: 9)
+        XCTAssertEqual(CoreSessionBackend.agentState(finished), "idle")
+        XCTAssertEqual(CoreSessionBackend.agentState(CoreTerminal(address: "t", status: status("waiting"), turn: 9)), "waiting")
+    }
+
+    func testTheBellTheGroupAndTheKeyCountTheSameAgents() throws {
+        let session = session(terminals)
+        XCTAssertEqual(SpaceAttention.blockedAgents(in: session.agents), ["s1": 2], "the error and the worker are not counted")
+        let groups = AgentListGroups(session.agents)
+        XCTAssertEqual(groups.needsYou.map(\.paneID), ["t1", "t2"])
+        XCTAssertEqual(groups.others.map(\.paneID), ["t3", "t4"])
+        XCTAssertEqual(groups.nextWaiting(after: nil)?.paneID, "t1")
+        XCTAssertEqual(groups.nextWaiting(after: "t1")?.paneID, "t2")
+        XCTAssertEqual(groups.nextWaiting(after: "t2")?.paneID, "t1")
+        XCTAssertEqual(session.agents.filter { $0.state.needsYou }.count, 2)
+        XCTAssertEqual(AgentState.mostUrgent(session.agents.map(\.state)), .blocked)
+    }
+
+    func testAnErrorIsUrgentButNotAQuestion() {
+        XCTAssertTrue(AgentState.error.needsAttention)
+        XCTAssertFalse(AgentState.error.needsYou)
+        XCTAssertTrue(AgentState.blocked.needsYou)
+        for state in [AgentState.working, .done, .idle, .unknown, .other("waiting")] { XCTAssertFalse(state.needsYou) }
+        XCTAssertEqual(AgentState.mostUrgent([.working, .error]), .error)
+    }
+}
