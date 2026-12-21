@@ -25,7 +25,7 @@ Wooloo SHALL run Review's "Mark Viewed and Go to Next File" (⌥⌘V) in the edi
 - **THEN** the editor opens `b.swift` of the Space, through the same helper as Review's own opening.
 #### Scenario: A listed file outside the Space
 - **WHEN** the Space is `app/` and the next file Review lists is `lib/y.swift`
-- **THEN** it opens at a worktree-rooted location, as Review opens it.
+- **THEN** it opens exactly the way `ReviewRepositoryPaths.opening` opens it, at the worktree's top-level location, and so has the limit that issue #489 fixes: the editor shows it under another root than the Space's, so its viewed mark, its notes and "Open in Review" are keyed to that root. This change does not solve it.
 #### Scenario: One session for both
 - **WHEN** the editor and a Review tab of the same worktree ask for the session
 - **THEN** both get the one session, created with the tab's rule for its Space root (the Space's root only when the Space is local), whichever asked first.

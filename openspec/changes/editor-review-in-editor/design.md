@@ -32,7 +32,8 @@ that has changes and is not viewed. It SHALL NOT unmark.
   fixes `openReviewFile` with it; N11 sends every next path through that helper and writes no mapping of its own.
   A Space inside the worktree (`app/` of a repository) therefore opens `app/x.swift` as `x.swift` of the Space; a
   listed file outside the Space's subfolder (`lib/y.swift` in a Space at `app/`) opens at a worktree-rooted
-  location, as Review does after #458.
+  location, as Review does after #458 (`ReviewRepositoryPaths.opening`). That file lands under another root in the editor,
+  so its viewed mark, notes and "Open in Review" use that root: a stated limit that issue #489 fixes, not solved here.
 - **Dependency and order.** The N11 code goes on top of #458 once it merges (main merged into this branch, no
   rebase); N4, N13 and N18 are written first. Nothing here touches `WorkspaceFiles+Review.swift` or
   `ReviewWorkTree*`.
