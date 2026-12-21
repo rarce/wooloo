@@ -194,8 +194,9 @@ extension ReviewSession {
         if !onFile.isEmpty {
             // The file as it is now, hashed first, never the cache: the message says what is true when it is made.
             let asks = ReviewNoteWorkTree.paths(of: onFile).map { (path: $0, hash: String?.none) }
+            let repository = repository
             let found = (try? await WorkspaceFiles.blocking(at: location, priority: .userInitiated) {
-                WorkspaceFiles.reviewWorkTreeFiles(asks, at: location)
+                WorkspaceFiles.reviewWorkTreeFiles(asks, repository: repository, at: location)
             }) ?? [:]
             for note in onFile {
                 let resolved = ReviewNoteWorkTree.resolve(note, file: found[note.path]?.file ?? .unreadable)

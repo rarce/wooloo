@@ -28,6 +28,9 @@ struct ReviewActionContext: Sendable {
     var ignoresWhitespace = false
     var whitespaceReason = DiffOptions.hunkActionsOffReason
     var isBusy = false
+    /// Where the Space's folder is in its repository is known (`ReviewSession.repository`). A discard maps paths through
+    /// it (the unsaved tabs, the editor tabs it reloads, the Trash), so it does not run on a guess.
+    var repositoryIsKnown = true
     /// The Trash is this Mac's only.
     var isLocal = true
     var file: @Sendable (DiffFileKey) -> ReviewActionFile?
@@ -52,6 +55,7 @@ struct ReviewActions: DiffActions {
     }
 
     static let working = "Working…"
+    static let repositoryUnknown = "Git did not say where the repository is"
     static let readOnlyReason = "This view only reads"
 
     func perform(_ action: DiffAction, on target: DiffTarget) async throws {
@@ -92,6 +96,7 @@ struct ReviewActions: DiffActions {
         if case .lines(let ids) = target, ids.isEmpty { return .unavailable(reason: nil) }
         guard let key = Self.fileKey(of: target) else { return .unavailable(reason: "Select lines in one file") }
         guard let file = context.file(key) else { return .unavailable(reason: nil) }
+        if action == .discard, !context.repositoryIsKnown { return .unavailable(reason: Self.repositoryUnknown) }
         if file.isUnmerged { return .unavailable(reason: "Resolve the conflict first") }
         if file.kind == .submodule { return .unavailable(reason: "Submodules change as a whole: use Git in a terminal") }
         if file.isStale { return .unavailable(reason: "The file changed; reading its new version") }

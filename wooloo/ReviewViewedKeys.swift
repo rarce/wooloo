@@ -87,6 +87,17 @@ struct ReviewHashCache: Sendable {
 
     mutating func invalidateAll() { entries.removeAll() }
 
+    /// Forgets the hashes of the paths that do not start with `prefix` (the listing's paths outside a Space's folder).
+    /// In a Space that is a folder of its repository nothing watches the files outside it, so a read named by an event
+    /// is also when an edit of those is noticed. The cost: every such read hashes the changed files outside the folder
+    /// again, one batched `hash-object` for the few files the listing shows there, at the pace of the events'
+    /// throttle. That is acceptable because it happens only in a subfolder Space, and the alternative is a viewed mark that
+    /// stays on a file edited without changing its counts. At the top `prefix` is empty and nothing is dropped.
+    mutating func invalidate(outside prefix: String) {
+        guard !prefix.isEmpty else { return }
+        entries = entries.filter { $0.key.hasPrefix(prefix) }
+    }
+
     /// The paths of `signatures` whose hash is missing or stale.
     func missing(_ signatures: [String: String]) -> [String] {
         signatures.filter { hash(for: $0.key, signature: $0.value) == nil }.map(\.key).sorted()

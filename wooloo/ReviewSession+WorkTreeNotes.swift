@@ -25,10 +25,10 @@ extension ReviewSession {
         guard !asks.isEmpty else { return }
         workTreeEpoch += 1
         let epoch = workTreeEpoch
-        let location = location
+        let (location, repository) = (location, repository)
         Task {
             let found = (try? await WorkspaceFiles.blocking(at: location, priority: .utility) {
-                WorkspaceFiles.reviewWorkTreeFiles(asks, at: location)
+                WorkspaceFiles.reviewWorkTreeFiles(asks, repository: repository, at: location)
             }) ?? [:]
             // A newer call asked for what this one did not have yet, and its result is the fresher.
             guard epoch == workTreeEpoch else { return }

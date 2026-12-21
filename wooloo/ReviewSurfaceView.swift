@@ -61,6 +61,12 @@ final class ReviewSession: ObservableObject {
     @Published var showsNotesOnAppear = false
     /// What the diff shown says about each note of this scope; empty while whitespace is ignored.
     @Published var noteResolutions: [UUID: ReviewNoteResolution] = [:]
+    /// Where the Space's folder is in its repository, once git has said (it is read when the review opens, and
+    /// again by whatever needs it while it is unknown). Review lists paths from the repository top; the watcher, the
+    /// editor tabs and the file reads name them from the Space's folder: this converts (`ReviewRepositoryPaths`).
+    @Published private(set) var repository: ReviewRepositoryPaths?
+    /// How the place is looked up (tests: a lookup that fails, as an SSH connection that dropped does).
+    var repositoryLookup: @Sendable (WorkspaceFileLocation) -> ReviewRepositoryPaths? = { WorkspaceFiles.reviewRepository(of: $0) }
     @Published var noteTarget: ReviewNoteTargets.Choice?
     @Published var noteCandidates: [ReviewNoteTargets.Choice] = []
     /// The agent the person picked for the next send; the rules choose again when it is nil.
@@ -224,7 +230,10 @@ final class ReviewSession: ObservableObject {
             objectWillChange.send()
             if origin !== self { viewedMarksChangedElsewhere() }
         }
-        live.onChange = { [weak self] paths in self?.submit(Request(paths: paths)) }
+        live.onChange = { [weak self] paths in
+            guard let self else { return }
+            self.submit(Request(paths: self.listedPaths(fromSpace: paths)))
+        }
         live.onPoll = { [weak self] in await self?.pollOnce() ?? false }
         configureUndo()
         configureKeyboard()
@@ -252,6 +261,7 @@ final class ReviewSession: ObservableObject {
         hasOpened = true
         marks.reloadForOpen(from: self)
         live.start()
+        Task { _ = await repositoryPaths() }
         submit(Request(initial: true, manual: true))
     }
 
@@ -368,6 +378,24 @@ final class ReviewSession: ObservableObject {
         }
     }
 
+    /// Where the Space's folder is in its repository: known once git has said, asked again while it is not.
+    func repositoryPaths() async -> ReviewRepositoryPaths? {
+        if let repository { return repository }
+        let location = location
+        let lookup = repositoryLookup
+        let found = try? await WorkspaceFiles.blocking(at: location, priority: .utility) { lookup(location) }
+        if repository == nil, let found { repository = found }
+        return repository
+    }
+
+    /// The paths a file event names (from the Space's folder) as the listing names them (from the repository top), once,
+    /// where they enter the review: the staleness, the hash cache and the actions' own paths all take the listing's. Nil,
+    /// every path, while the folder's place is not known: any of them may be the one.
+    private func listedPaths(fromSpace paths: [String]?) -> [String]? {
+        guard let paths, let repository else { return nil }
+        return paths.map(repository.listed)
+    }
+
     private func reload(_ request: Request) async {
         // What was named before this read began is answered by it; what arrives during it waits for the next.
         readingStale = pendingStale
@@ -385,7 +413,17 @@ final class ReviewSession: ObservableObject {
         let token = generation
         readsStarted += 1
         let startedRead = readsStarted
-        if let paths = request.paths { cache.invalidate(paths) } else { cache.invalidateAll() }
+        // A first lookup that failed is asked again by every read, whatever it names (everything is named while it is unknown).
+        if repository == nil { _ = await repositoryPaths() }
+        if let paths = request.paths, let repository {
+            // The paths are the listing's already. The watcher sees the Space's folder only, and a refresh is also when an
+            // edit outside it is noticed, so what the cache holds for those files is read again (a same-size edit keeps
+            // the status and counts the hash was stored under; nothing else would tell).
+            cache.invalidate(paths)
+            cache.invalidate(outside: repository.prefix)
+        } else {
+            cache.invalidateAll()
+        }
         var chosen = scope
         let noted = ReviewNoteWorkTree.paths(of: notes.notes)
         var result = await read(scope: chosen, cache: cache, extraPaths: noted)
@@ -877,6 +915,9 @@ final class ReviewSessions {
         return session
     }
 
+    /// Where the worktree's folder is in its repository, once its review has found out; nil before, or without a review.
+    func repository(for location: WorkspaceFileLocation) -> ReviewRepositoryPaths? { sessions[location.identity]?.repository }
+
     func close(_ location: WorkspaceFileLocation) {
         sessions.removeValue(forKey: location.identity)?.close()
     }
@@ -891,8 +932,12 @@ struct ReviewSurfaceView: View {
     var isFocused = true
     var commandTarget: ReviewCommandTarget?
     var noteContext: ReviewNoteSendContext?
-    /// Paths of this worktree with an editor tab that has unsaved changes.
-    var unsavedPaths: Set<String> = []
+    /// The editor tabs with unsaved changes (machine and absolute path): the files among them that Review lists are not
+    /// discarded. Converted to the listing's paths here, where the repository's place is known.
+    var unsavedTabs: [(machine: String?, absolute: String)] = []
+    private var unsavedPaths: Set<String> {
+        ReviewTabPaths.unsavedPaths(tabs: unsavedTabs, space: session.location, repository: session.repository)
+    }
     @AppStorage(DiffDisplayMode.storageKey) private var mode = DiffDisplayMode.unified
     @AppStorage(EditorLineWrapping.storageKey) private var wraps = false
     /// The file list's width and whether it shows (#417 N9), for every review.
@@ -1214,7 +1259,7 @@ struct ReviewTab: View {
     var focused = true
     var commandTarget: ReviewCommandTarget?
     var noteContext: ReviewNoteSendContext?
-    var unsavedPaths: Set<String> = []
+    var unsavedTabs: [(machine: String?, absolute: String)] = []
     /// Files an action wrote, so the window can reload the clean editor tabs of them.
     var onFilesChanged: ([ReviewChangedFile]) -> Void = { _ in }
     var onOpenWorktree: (String) -> Void = { _ in }
@@ -1226,7 +1271,7 @@ struct ReviewTab: View {
     var body: some View {
         ReviewSurfaceView(session: session, worktrees: worktrees, onSwitchWorktree: onOpenWorktree, onOpenFile: onOpenFile,
                           isFocused: focused, commandTarget: commandTarget, noteContext: noteContext,
-                          unsavedPaths: unsavedPaths)
+                          unsavedTabs: unsavedTabs)
             .onAppear {
                 session.didChangeFiles = onFilesChanged
                 session.openFileAtLine = onOpenFileAtLine
