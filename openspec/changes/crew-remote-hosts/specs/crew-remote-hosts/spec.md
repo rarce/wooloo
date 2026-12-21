@@ -13,6 +13,10 @@ local state in Git's common directory and never in a versioned file, with at mos
 - **WHEN** an edit would change the roster, board writer or a prompt of a crew with a remote role that was started from a session other than the selected one
 - **THEN** the edit is refused with "<role> was started from session <s>; edit from there or stop it first", unless the same machine (by its core's id, not by its name) is connected in the selected session and answers that the role is not running.
 
+#### Scenario: A placed role with no recorded session
+- **WHEN** such an edit is made, the placement records no session, and its machine is connected and answers that it has a live terminal of the role
+- **THEN** the edit is refused as for a live role; when the machine answers that there is none, or cannot be asked, the edit is saved.
+
 #### Scenario: A live remote role
 - **WHEN** such an edit is made while the role has a live terminal on its declared machine
 - **THEN** the edit is refused as for a local role, and the refusal names the machine and the session.
@@ -73,7 +77,15 @@ Wooloo SHALL start a remote role as a child of the crew's hub terminal so the ro
 
 #### Scenario: The hub is a shell or another program
 - **WHEN** a remote role is about to send to the hub and the hub's `status.app` is not `claude-code`
-- **THEN** its prompt has it not send, say so in its own terminal and wait; Bring Up resumes the lead in the same terminal when a shell is in front, without relaunching the remote roles, and only warns when another program is.
+- **THEN** its prompt has it not send, say so in its own terminal and wait; Bring Up resumes the lead in the same terminal when a shell is in front, without relaunching the remote roles, and only warns when another program is, naming it; no remote role is started while it is.
+
+#### Scenario: The hub is resumed after its core was restarted
+- **WHEN** the core restarted the hub's terminal with a shell of its own and Bring Up resumes the lead in it
+- **THEN** the lead's shell has again the variables its terminal was created with, and the lead can send to the remote roles.
+
+#### Scenario: The hub may only be suspended
+- **WHEN** the plan resumes a hub whose shell is in front
+- **THEN** the plan says that a Claude suspended with Ctrl+Z cannot be told from one that ended, by saying what to do if it is only suspended.
 
 #### Scenario: Hub replaced
 - **WHEN** the hub a remote role names (its address and nonce) is finished, absent or not the crew's hub any more
@@ -97,12 +109,24 @@ list leaves out, without an error, the terminals of a machine that does not answ
 - **THEN** the plan leaves that role alone and says why.
 
 #### Scenario: A role of another session
-- **WHEN** a remote role was started from a session other than the selected one and is not known to have stopped
+- **WHEN** a remote role was started from a session other than the selected one, by the label of its run or else by the hosts file, and is not known to have stopped
 - **THEN** the plan and Revoke leave it alone and name the session, whatever its hub's address means in this one.
+
+#### Scenario: A live role of unknown origin
+- **WHEN** a live remote role has no recorded session and the hub it names is not found, with its nonce, on the selected session's core
+- **THEN** the plan and Revoke leave it alone and say that its origin is not known.
+
+#### Scenario: Another machine with the same name
+- **WHEN** the placement records the id of the machine's core and the connected machine of that name has another id
+- **THEN** the role is not taken as absent: nothing is started, replaced or edited, and the reason says to take the role off the machine and place it again if it no longer runs there.
+
+#### Scenario: Another role of the crew on the machine
+- **WHEN** a placed role has no terminal on its machine and another role of the crew has a live one there
+- **THEN** the placed role is not started, and the reason names the other role.
 
 #### Scenario: The launch is noted first
 - **WHEN** a role is about to be started on a machine
-- **THEN** the session that starts it is recorded before the run, with the id of the machine's core, and the run is not sent if they cannot be recorded.
+- **THEN** the session that starts it is recorded before the run, with the id of the machine's core, and the run is not sent if they cannot be recorded; the run itself carries the session as a label.
 
 #### Scenario: A send to a machine that is down
 - **WHEN** a role sends to a remote role whose machine is not connected or does not answer

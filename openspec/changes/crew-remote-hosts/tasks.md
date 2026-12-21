@@ -90,11 +90,13 @@
 - [ ] 4.1 (design.md "Phase 4" H1-H7) Star health. Each is its own commit with its tests:
   - [ ] 4.1a The fake core leaves the terminals of a machine that does not answer out of `terminal.list`, as core 0.1.23 does; `CrewMachines.presence`
     (H1): a placed role that is not listed is created or resumed only when its own machine answers that it is absent, in the plan and in the start.
+    "Running" is per role and not per machine, in `CrewLauncher`, `planBundle` and the early return of `CrewRemoteFacts.input`; another role of the crew on the machine leaves the placed one alone.
   - [ ] 4.1b `CrewStarHealth` (H2, H3), pure and compiled by the helper: the role's link to the hub, moved out of `CrewRemoteHub.judge` with no new
-    condition for a replacement, and the hub's five states (`ended`, `unknown`, `shell`, `agent`, `other`).
-  - [ ] 4.1c The plan (H4): a hub at a shell is resumed in its terminal and the roles on machines stay; a hub with another program gets a warning only; a hub or a
-    role with no `pid` or `foreground` is left alone.
-  - [ ] 4.1d Sessions (H5, H6): the launching session and the machine's core id are noted before the run, as a precondition; a role started from another session is
+    condition for a replacement, and the hub's five states (`ended`, `unknown`, `shell`, `agent`, `other`). `Identity`, `Status`, `claimed`, the label names, `claudeArguments` and the choice of the current hub move with it.
+  - [ ] 4.1c The plan (H4): a hub at a shell is resumed in its terminal and the roles on machines stay; a hub with another program gets a warning only, and no role is started on a machine meanwhile; a hub or a
+    role with no `pid` or `foreground` is left alone. Needs #520 in main, with a test that a hub resumed after a core restart can send.
+  - [ ] 4.1d Sessions (H5, H6): the launching session and the machine's core id are noted before the run, as a precondition, and the run carries the session as a label (`crew.hub.session`); a machine with another core id is
+    `unknown`, with its own sentence; a live role of unknown origin is left alone unless its hub is on this core; a role started from another session is
     left alone by the plan and by Revoke until it is released.
   - [ ] 4.1e `wooloo-crew` (H7): the `warning` of `peer`, `send` and `whois`, and what is said when the machine is down or cannot be read;
     a local terminal of a placed role is not a ready recipient, nor a sender, until its machine answers `absent`.
@@ -102,17 +104,18 @@
 - [ ] 4.2 (design.md "Phase 4" T1-T4; needs 4.1a and 4.1d) `CrewManifestTransition` (`validate_transition`): a live role on a declared machine blocks a roster, board-writer or
   prompt change like a local one; one whose machine cannot be asked refuses the edit with "<role> runs on <machine>, which cannot be checked"; one started from
   another session, and not released, with "<role> was started from session <s>; edit from there or stop it first" (other sessions' records never show a role on a machine, so they
-  are not a condition); a hosts file that cannot be read refuses too. A crew with no placed role gets exactly the old result, with no call added.
+  are not a condition); a hosts file that cannot be read refuses too; a placement with no session asks its machine when it is connected, and refuses when the role runs there. A crew with no placed role gets exactly the old result, with no call added.
   Tests: every row of T2, released by core id and not by name, an edit that would not block a local role, and no placed role.
 
-**PRs of this phase** (proposed). 1 first and alone; 3 and 4 share no file and can be done side by side after 2; 5 is last.
+**PRs of this phase** (proposed). 1 first and alone; 3 and 4 share no file of the app and can be done side by side after 2; 5 is last. `presence` takes the placement, so 4 gets the check of the core id from 3 with no change of its own;
+the fake core changes only in 1 and 3 (4 uses what 1 adds).
 
 | PR | Tasks | Needs | Files (each with its tests) |
 |---|---|---|---|
-| 1 | 4.1a | this spec accepted, #519 in main | `CrewMachines`, `CrewMachinesClient`, `CrewRemoteFacts`, `CrewRemotePlan`, `CrewPlannerRemote`, `CrewPlanner`; `FakeCoreServer` |
-| 2 | 4.1b, 4.1c | 1 | new `CrewStarHealth` (app and helper targets, `project.pbxproj`), `CrewRemoteHub`, `CrewPlanner`, `CrewPlannerRemote`, `CrewPlanModel` |
-| 3 | 4.1d | 1, 2 | `CrewHosts`, `CrewLauncher`, `CrewLauncherRun`, `CrewLauncherReply`, `CrewLauncherRevoke`, `CrewRemoteFacts`, `CrewPlannerRemote`, `CrewNative` |
-| 4 | 4.1e, 3.5 | 1, 2, #513 in main (3.5) | `CrewMessaging`, `CrewRemoteMessaging`, `CrewRemoteDelivery`; for 3.5 `PromptDraft` in a file that the helper compiles (`project.pbxproj`) |
+| 1 | 4.1a | this spec accepted, #519 in main | `CrewMachines`, `CrewMachinesClient`, `CrewRemoteFacts`, `CrewRemotePlan`, `CrewPlannerRemote`, `CrewPlanner`, and `CrewLauncher`, `CrewLauncherReply`, `CrewLauncherRevoke` for `running` per role; `FakeCoreServer` |
+| 2 | 4.1b, 4.1c | 1, #520 in main | new `CrewStarHealth` (app and helper targets, `project.pbxproj`), `CrewRemoteHub`, `CrewRemoteLaunch` (label names), `CrewRemoteFacts`, `CrewRemotePlan` (`hubBusy`), `CrewPlanner`, `CrewPlannerRemote`, `CrewPlanModel` |
+| 3 | 4.1d | 1, 2 | `CrewHosts`, `CrewMachines` (the machine's `id`), `CrewRemoteLaunch` (the label), `CrewLauncher`, `CrewLauncherRun`, `CrewLauncherReply`, `CrewLauncherRevoke`, `CrewRemoteFacts`, `CrewPlannerRemote`, `CrewNative`; `FakeCoreServer` |
+| 4 | 4.1e, 3.5 | 1, 2, #513 in main (3.5) | `CrewMessaging`, `CrewRemoteMessaging`, `CrewRemoteDelivery`; for 3.5 `PromptDraft` moves out of `CrewRestart` to a file that the helper compiles (`CrewRestart`, `project.pbxproj`) |
 | 5 | 4.2 | 1, 3 | `CrewManifestTransition`, `CrewManifestStore`, `CrewNative` |
 
 ## 5. Board and UI

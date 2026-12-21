@@ -174,16 +174,16 @@ A remote role's way back dies when the hub terminal is replaced. Decision, in th
    another terminal at the same address, or no longer the chosen one marks the role **"cannot reach the hub"**. The record's `parent` is not
    compared: it is an address with no nonce, so it cannot tell a reused one. A hub that is **alive but no longer an agent** (after
    `hc server stop` and start it is a plain shell at the same address, §2c) is one whose `foreground.pid` is its shell's `pid`; one with no
-   `pid` or no foreground is not known yet.
+   `pid` or no foreground is not known yet. A Claude suspended with Ctrl+Z looks the same as one that ended, so the plan says what to do in that case; an editor that Claude opened looks like Claude.
    **"Machine unreachable" is not "stopped"**: `terminal.list` leaves out, with no error, the terminals of a machine that does not answer
    within 3 s, also while `machine.list` says it is connected (checked on 0.1.23). A placed role that is not listed is absent only when its own
-   machine says so (`machine.exec` of `hc ls`); a read that failed never starts, resumes or replaces anything.
+   machine says so (`machine.exec` of `hc ls`), and only if it is still the machine the role was started on (its core's id, §4); a read that failed never starts, resumes or replaces anything.
 3. **Recovery: relaunch with resume.** herdr-core cannot re-parent, so the recovery is the one wooloo already
    plans for any role with a recorded session: **Bring Up** plans the replacement of the role (only when it is idle, in its directory
    and with a conversation to resume), kills its terminal on the machine, and starts it again with `--resume <conversation>` and the current hub as
    `caller`. The conversation is preserved; the terminal address changes. Nothing is restarted without the
    plan being shown, as today. For a hub that came back as a shell, Bring Up resumes **the lead** with
-   `--resume` **in the same terminal** (as any local role whose tab is at a shell), and the remote roles are not relaunched, after which the remote roles'
+   `--resume` **in the same terminal** (as any local role whose tab is at a shell), with the shell and variables its terminal was made with put back first (#520), and the remote roles are not relaunched, after which the remote roles'
    `hc send` reaches an agent again; the grant (`afar`) and the address are unchanged.
 4. **Refusal until then.** `wooloo-crew send` to a role marked "cannot reach the hub" still delivers (the
    lead→role direction does not depend on the way back) but adds a warning that the role's replies will not
@@ -218,7 +218,7 @@ live in **per-checkout local state in Git's common directory**, `wooloo-crew-hos
   to 64 bytes, starting with a letter or digit (`core-src/crates/herdr-core/src/addr.rs`, `network.rs`, v0.1.23).
 - Each placed role also records the **session that launched it** (`"session": "<name>"`) and the permanent id of the
   machine's core (`"core"`, from `hc machine ls`), both written before the run and used by the plan and the transition
-  check (§9). The id is what lets another session know that a machine is the same one: names belong to each core.
+  check (§9). The run also carries the session as a label (`crew.hub.session`), so a listed role says where it came from; one that says nothing is touched only when its hub is on the selected core. The id is what lets another session know that a machine is the same one: names belong to each core.
 - `hub` is optional; default: the board writer role if it is local, else the first local role.
 - `root` is absolute with no `..`; the machine must be in `hc machine ls` and connected, or the plan marks the
   role "machine unavailable" and does not start it.
@@ -513,7 +513,7 @@ on the machine with the same rules as local (never over a dirty one), and the pl
 | Site | Decision | Reason |
 |---|---|---|
 | `CrewManifestTransition.swift:58` (herdr-crew's `validate_transition`: which live roles block a roster, board-writer or prompt change) | declared machine | A live remote role must block the change like a local one, or the edit lands under a running role. **A role placed in the local state counts as live when the list shows its terminal or its machine says so. If the machine does not answer, the edit is refused: "<role> runs on <machine>, which cannot be checked".** Only edits that would block a local role are refused. |
-| `CrewManifestTransition.checkOtherSessions` (reads other sessions' `terminals.json`, no address filter) | stays as is; the gap becomes a check | It sees only what other sessions persisted, and a core keeps the terminals of its machines in memory only (checked on 0.1.23), so those records never show a remote role. The hosts file records the session that launched each remote role (§4), and the transition refuses an edit for a placed role started from a session that is not the selected one: "<role> was started from session <s>; edit from there or stop it first". It is allowed once the same machine (by its core's id) is connected in the selected session and says that the role is not running. |
+| `CrewManifestTransition.checkOtherSessions` (reads other sessions' `terminals.json`, no address filter) | stays as is; the gap becomes a check | It sees only what other sessions persisted, and a core keeps the terminals of its machines in memory only (checked on 0.1.23), so those records never show a remote role. The hosts file records the session that launched each remote role (§4), and the transition refuses an edit for a placed role started from a session that is not the selected one: "<role> was started from session <s>; edit from there or stop it first". It is allowed once the same machine (by its core's id) is connected in the selected session and says that the role is not running. A placed role with no recorded session blocks only when its connected machine says that it runs. |
 | `CrewPlanLive.swift:22` (completing a terminal's record with `terminal.get`) | declared machine | The plan needs `foreground.argv` of a remote role as of a local one; `terminal.get machine/tN` works. |
 | `CrewPlanner.swift:72` (`crewTerminals`: the live terminals a plan reads) | declared machine | A remote role is part of the crew's state and plan. |
 | `CrewPlanner.swift:482` (warning that another live Claude is named like the role) | stays local | The warning is about `SendMessage` finding peers by name on this host; a session on another host is not a peer there. |

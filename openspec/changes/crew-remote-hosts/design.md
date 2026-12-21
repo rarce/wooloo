@@ -264,29 +264,45 @@ of a plan that the person sees and starts. `CrewRestart.swift` is not touched.
     with `--session` (its `HC_SESSION` is in the command's environment). Seen: the role's row, and `{"hidden_finished":0,"terminals":[]}` for a role that is not there.
   - *A hub after `hc server stop` and start*: `state` live, same address and labels (nonce and mark included), `status` null, `foreground.pid` equal to
     `pid`. `status` is also null once Claude dies inside its login shell. A program such as `sleep` in front: `foreground.pid` different, `status` null.
+  - *A Claude that is suspended looks like one that ended.* Ctrl+Z puts the shell in front and core sets `status` to null, as when Claude exits or is killed;
+    after `fg` it is in front again and `status` stays null until it reports. With a child in Claude's own process group in front (an editor it opened), the record still shows Claude.
+  - *The rows of `hc --json ls` have no labels*, so a machine can only be asked about a role with `--label crew.tab=<role>`.
+  - *What a restarted core gives back to a kept terminal* (#520): its labels, `HC_SESSION` and `HC_TERMINAL_*`, but not the variables of the `env` that made it, and a shell that on Linux is no login shell.
   - *Correction to Phase 2b, 0:* `afar` is **not** cleared by that restart (it is still in the saved record, and `kept.rs` of the tag has no such line).
     No decision relied on it.
 - **H1. A role is absent only when its own machine says so (4.1; closes a gap of 2a).** Today a placed role that the list omits goes on to the
   prerequisites; if the machine answers the probe (it was slow for 3 s, or came back) the plan resumes the recorded conversation in a **second** terminal.
-  New rule, one function `CrewMachines.presence(of:crew:on:)` for the plan, the start's own plan, the helper and the save. For a placed role that the
-  list does not show on its machine:
+  New rule, one function `CrewMachines.presence(of:crew:on:)` for the plan, the start's own plan, the helper and the save; it takes the placement (role, root, session, `core`).
+  *"Not listed" is a fact about a role, not about its machine.* Today it is the machine's: `running` (in `CrewLauncher.start` and `planBundle`) is the set of machines
+  with **any** terminal of the crew, `CrewRemoteFacts.input` returns early when it covers every placement, and only the others are probed. So with a terminal of another
+  role still on M (the placement changed from `fx-old` to `fx-dev`), nothing is asked about `fx-dev`. `running` becomes the set of placed roles with a live terminal whose `crew.tab` is that role
+  on that role's machine; the early return and the probes use it. And because a machine holds one role, a live terminal of **another** role of the crew on M leaves the placed one alone:
+  *"fx-dev: build-box still runs fx-old, another role of this crew; stop it first"* (seen in the list only: `hc ls` rows do not say their role).
+  For a placed role that the list does not show on its machine, in this order:
 
   | Read | Result |
   |---|---|
   | `machine.list` fails, does not name M, or M is not `connected` | `unknown`, with the state and `why` when there are |
+  | the placement has `core` (H6) and M's `id` is another one, or missing | `unknown`, as `anotherMachine`: M answers, but it is not the machine the role was started on, so its "none" says nothing about the role |
   | `machine.exec on:M` of `hc --json ls --label crew.project=<crew> --label crew.tab=<role>` (`posix`, 10 s) fails, times out, is truncated, exits non-zero or is not an object with a `terminals` array | `unknown` |
   | it answers with a live row whose address has no `/` | `unlisted`: it runs, this core's list missed it |
   | it answers with none | `absent` |
 
   Only `absent` may be created or resumed in a new terminal. `unknown` on a connected machine: left alone, *"fx-dev: the terminals of build-box could not
   be read, so nothing says whether it runs there; its role is left as it is"*. `unlisted`: left alone, *"fx-dev: build-box has a terminal of it that this core did not list;
-  its role is left as it is. Preview again"*. A machine that is not connected keeps today's sentence (`machineNotConnected`). It costs one more `machine.exec`,
+  its role is left as it is. Preview again"*. A machine that is not connected keeps today's sentence (`machineNotConnected`).
+  `anotherMachine` has its own, with the way out: *"fx-dev was started on another machine that was called build-box; its role is left as it is. If it no longer runs there, take the role off the machine and
+  place it again"*. Placing it again gives a placement with no `session` and no `core`, so nothing else has to be forgiven. The same comparison is made before a replacement (2b), which already reads `machine.list`. It costs one more `machine.exec`,
   only for a placed role that is not in the list; a role that is listed, or a replacement (2b), asks nothing new.
   *A local terminal of a placed role* (one left from before it was placed) is not the role's only claim until the machine says so: with nothing of
   it listed on M, `absent` leaves the local one as the only claim, and `unknown` or `unlisted` do not (H7). This is the rule of M1 for a claim that the list does not even show.
 - **H2. A role's link to the hub is 2b's rule, taken apart and not written twice.** The first half of `CrewRemoteHub.judge` (which hub the role names, what
   that hub is now) moves to a Foundation-only `CrewStarHealth.link(claimed:status:chosen:)`, which the helper can compile; `judge` calls it and keeps the
   second half (Claude role, UUID, idle, directory), and `dropRemoteTab` keeps the draft and the re-read. **No new condition replaces a role**; 2b's tests pass unchanged.
+  *What moves with it.* The helper compiles neither `CrewRemoteHub`, `CrewRemoteLaunch` nor `CrewPlanner`, so `CrewStarHealth` also gets `Identity`, `Status`, `claimed(by:)`, the label names
+  (`crew.hub` is `CrewRemoteLaunch.hubLabel` today) and `claudeArguments`, which takes an `argv` and not a `CrewPlanTerminal`; the old names stay as forwards, so their callers do not change. So does the choice of the crew's
+  current hub (`chosenHub`, `liveHubs`), over addresses, states and labels: H7 needs it to say "another hub is chosen". The hub's role comes from `CrewHosts.hubRole`, which the helper already compiles.
+  `Status.finished` gets the nonce of the record (`finished(core:)`), which H5 needs.
   Results: `reaches`, `cannotReach(why)` (the hub is finished or gone, its address is another terminal's, or another hub is chosen) and
   `unknown(why)` (no `crew.hub`, a hub that could not be read, no single hub). *The record's `parent` is not read*: it is an address with no nonce, so it cannot tell a
   reused address, and it is spelled with the hub's name at launch. This replaces "compare `parent`" of the doc's §3; `crew.hub` and `crew.hub.core` say the same and more.
@@ -298,31 +314,47 @@ of a plan that the person sees and starts. `CrewRestart.swift` is not touched.
   | `unknown` | the call failed, or `pid` or `foreground.pid` is missing (core is bringing it back, or has not looked yet) |
   | `shell` | `foreground.pid` equals `pid`, **whatever `status` says** |
   | `agent` | another process in front, and `status.app` is `claude-code` or the process is `claude` by its argv (`claudeArguments`; it may not have reported yet) |
-  | `other(name)` | another process in front that is neither |
+  | `other(name)` | another process in front that is neither; `name` is the last component of its program |
+
+  *Two limits, accepted.* (1) **A Claude suspended with Ctrl+Z reads as `shell`**, and nothing in the record tells it from one that ended (H0), so a resume would open the same conversation in a second
+  Claude while the first is stopped. The plan cannot detect it, so it cannot warn only then; the sentence of H4 for a hub at a shell always says it. A local role
+  at a shell has this limit today, with no sentence. (2) **An editor that Claude opened reads as `agent`**, so what a machine sends then goes to the editor, and no warning is given.
 
 - **H4. What the plan does with each**, only in a crew with a placed role; any other crew's plan is unchanged.
 
   | Hub | Plan |
   |---|---|
   | `agent` | nothing |
-  | `shell` | the lead is resumed **in the same terminal** with `--resume`, as the plan already does for a stopped tab. Address, nonce, mark and `afar` stay, so the roles on machines are `reaches` and are **not** relaunched. It adds *"fx-lead (t1) is at a shell, not Claude: what a role on a machine sends to it is typed there as a command until this plan resumes it"* |
-  | `other` | nothing typed, nothing killed: *"fx-lead (t1) has vim in front, not Claude: what a role on a machine sends to it is typed there. Exit it and press Bring Up"* |
+  | `shell` | the lead is resumed **in the same terminal** with `--resume`, as the plan already does for a stopped tab. Address, nonce, mark and `afar` stay, so the roles on machines are `reaches` and are **not** relaunched. It adds *"fx-lead (t1) is at a shell, not Claude: what a role on a machine sends to it is typed there as a command until this plan resumes it. If Claude is only suspended there (Ctrl+Z), type fg in it instead of starting this plan"* |
+  | `other` | nothing typed, nothing killed: *"fx-lead (t1) has vim in front, not Claude: what a role on a machine sends to it is typed there. Exit it and press Bring Up"*. A role to be started on a machine is refused, as for `unknown`, with a new problem `hubBusy(hub, program)`: *"the hub fx-lead has vim in front, not Claude, so fx-dev would have no one to call back to"* |
   | `unknown` | the hub's role is left alone (*"fx-lead: t1 has no program yet, or it could not be read; its role is left as it is. Preview again"*), and a role to be started is refused with the existing `hubUnknown`, not "not running" |
   | `ended` | a new lead terminal with `--resume`, then 2b's replacement of each role that names the old hub |
 
-  The rule for a missing `pid` or `foreground` is the same for a **role on a machine**: left alone, not "stopped". A role on a machine with its shell in front is resumed in its terminal, as today.
+  The rule for a missing `pid` or `foreground` is the same for a **role on a machine**: left alone, not "stopped". A role on a machine with its shell in front is resumed in its terminal, as the plan already says; the start of ba506f1 fails there with "no pane for …", which PR #521 (#520) fixes.
+  **Prerequisite: #520.** A hub resumed at a shell after a core restart is in a shell without `WOOLOO_CREW_INSTANCE`, so its `wooloo-crew` would refuse every `peer`, `send` and `whois`: Claude would be back and the star would still be cut.
+  #520 puts back the shell the terminal was made with, before the resume line, and 4.1c needs it in main. 4.1c has its own test of it for the **hub**: after a core restart, `t1` gets the restoring line with
+  the nonce of its `crew.core` label and then the resume, and a `send` by the hub to a role on a machine is accepted with that instance.
   A failed or partial read therefore ends in "left alone" on every path: the hub (H3), the role (`unread`, H1), the machine (H1).
 - **H5. A role started from another session is not touched from this one (closes a gap of 2b).** `crew.hub` is an address on the core that launched the role.
   From another session that also added M, the role is listed (H0) and its `t1` is looked up on **this** core, where it is gone or is another terminal, so today's plan would
-  replace an idle role whose hub is alive. The plan and Revoke therefore compare the placement's `session` first: when it is not the selected one, the
-  role is left alone, listed or not: *"fx-dev was started from session a; bring it up from there or stop it first"*. A placement with no session is
-  judged as today. `planBundle`, `planReply` and `revocation` receive the session, as `start` already does.
+  replace an idle role whose hub is alive. The plan and Revoke therefore settle first **where a listed role comes from**:
+  - *The run says it.* Every run on a machine gets the label `crew.hub.session`, the launching session, beside `crew.hub` and `crew.hub.core`, so any listed role says where it came from, also in a session or a checkout
+    whose hosts file does not. The label wins over the placement's `session`, which is used for a role that has none (started before this phase).
+    It is the machine's word, as `crew.hub` is: one that is not a valid session name counts as none, and a false one gets the role left alone or judged by H2, never more.
+  - *Another session:* left alone, listed or not: *"fx-dev was started from session a; bring it up from there or stop it first"*.
+  - *The selected session:* judged by H2.
+  - *Neither says (unknown origin):* it is this core's only if its hub is **found here**: the record at `crew.hub`, live or finished, has the nonce of `crew.hub.core`. Then it is judged by H2. When it is not found (no such terminal, another nonce, or a role that names no nonce),
+    a hub that is gone and a hub of another core look the same, so the role is left alone: *"nothing says which session started fx-dev, and its hub t1 is not on this core; bring it up from the session that started it, or stop it"*.
+    A hub that could not be read is `unknown`, as in H2.
+
+  A drop reads the origin again with the rest (`dropRemoteTab`). `planBundle`, `planReply` and `revocation` receive the session, as `start` already does.
 - **H6. The launch is noted before the run, not after the start.** Today the session is written only once the whole start succeeded, so a start that fails after the
   `run on:M` leaves a live role with no session, or an old one. It moves next to the hub's mark (2b, 4): under the lock the start holds, before
   the run, and **as a precondition** (if it cannot be written the run is not sent). With it goes `core`, M's id from `machine.list` (the permanent id of
   its core), as an optional key of the placement in `wooloo-crew-hosts.json`. `core` is what makes "stop it first" possible: a session is **released** when the selected
   session's machine with that same id is connected and answers `absent` (H1). The name alone is not enough: names belong to each core, and `build-box` may be another host in another session.
-  Then the role can be edited and brought up from here. *Format:* still 1: no released UI
+  Then the role can be edited and brought up from here. For the session that did launch it, a different id is `anotherMachine` (H1): never `absent`, so nothing is started and nothing is edited on the word of another host.
+  Changing a placement's root keeps `session` and `core`; taking the role off and placing it again drops both. *Format:* still 1: no released UI
   writes the file, so there is none that an older wooloo would misread (it would take one with `core` as absent). A placement without `core` is never released by another session.
 - **H7. What `wooloo-crew` says.** `peer`, `send` and `whois` to a role on a machine add one `terminal.get` of the hub it names. The message is delivered as
   always (lead to role does not depend on the way back); the reply gets a `warning` key, also printed on stderr as `wooloo-crew: warning: …`, with exit status 0. The key
@@ -330,12 +362,13 @@ of a plan that the person sees and starts. `CrewRestart.swift` is not touched.
   - `cannotReach`: *"fx-dev cannot reach the hub (its hub t1 is gone): the message goes through, but its reply will not arrive until Bring Up relaunches it. Read its answer in ADDR."*
     The parenthesis is the `why` of H2.
   - another session: *"fx-dev was started from session a: the message goes through, but its reply goes to that session's hub. Read its answer in ADDR."*
-  - hub `shell` or `other` (the sender is another local role): *"the hub fx-lead (t1) is not running Claude (a shell is in front): fx-dev's reply will not arrive until Claude runs there again. Read its answer in ADDR."*
-  - `unknown`: *"could not check whether fx-dev can reach the hub, so its reply may not arrive. Read its answer in ADDR."*
+  - hub `shell` or `other` (the sender is another local role): *"the hub fx-lead (t1) is not running Claude (a shell is in front): fx-dev's reply will not arrive until Claude runs there again. Read its answer in ADDR."*;
+    for `other` the parenthesis names the program, *"(vim is in front)"*, with what H3 read, cleaned as any text of another terminal (no control characters, 40 characters at most).
+  - `unknown`, and an unknown origin whose hub is not on this core (H5): *"could not check whether fx-dev can reach the hub, so its reply may not arrive. Read its answer in ADDR."*
 
   An `uncertain` result (M4) that tells the sender to "ask the role" ends with the same sentence. **Not delivered** (`unreachable`, exit 1, no reservation in the send history),
   by H1, instead of today's "No local instance of fx-dev in this crew": *"fx-dev runs on build-box, which is not connected (unreachable: refused); nothing was sent"*;
-  *"fx-dev runs on build-box, whose terminals could not be read now; nothing was sent"* (`unknown` or `unlisted`); and, only for `absent`, *"No live role on build-box (the crew places fx-dev there)"*,
+  *"fx-dev runs on build-box, whose terminals could not be read now; nothing was sent"* (`unknown` or `unlisted`); *"fx-dev was started on another machine that was called build-box; nothing was sent"* (`anotherMachine`); and, only for `absent`, *"No live role on build-box (the crew places fx-dev there)"*,
   which `whois` says today also for a machine that is down.
   *A local terminal that claims a placed role* is neither a recipient nor a sender while its machine is `unknown` or `unlisted`; `peer` and `send` answer before anything is
   read from it or typed. `unlisted` is `ambiguous`: *"fx-dev also runs on build-box, and t4 claims it here; nothing was sent"*. `unknown` is `unreachable`: *"t4 claims fx-dev here, but the crew
@@ -350,10 +383,12 @@ of a plan that the person sees and starts. `CrewRestart.swift` is not touched.
 
   | Found | Edit |
   |---|---|
-  | a live terminal of the crew on a **declared** machine in the list, whose `crew.tab` is a role of the old manifest | refused: *"Close the terminal for fx-dev on build-box in session S before changing its instructions, peers or board writer."*; S is the placement's session, else the selected one |
-  | no `session` in the placement (never launched, H6) | allowed; nothing is asked |
+  | a live terminal of the crew on a **declared** machine in the list, whose `crew.tab` is a role of the old manifest | refused: *"Close the terminal for fx-dev on build-box in session S before changing its instructions, peers or board writer."*; S is the session of its label, else the placement's (H5); with neither, "in session S" is left out |
+  | no `session` in the placement, and its machine is not connected or does not answer | allowed: a launch notes its session before the run (H6), so nothing says it ever ran |
+  | no `session`, and the machine answers (it is asked when it is connected) | `unlisted`: refused as live, with no session named (one started before this phase, or by another checkout or session); `absent`: allowed |
   | `session` is not the selected one, and not released (H6) | refused: *"fx-dev was started from session a; edit from there or stop it first"* |
-  | `session` is the selected one, and H1 says `unknown` | refused: *"fx-dev runs on build-box, which cannot be checked"* |
+  | `session` is the selected one, and H1 says `anotherMachine` | refused: *"fx-dev was started on another machine that was called build-box, which cannot be checked; if it no longer runs there, take the role off the machine and place it again"* |
+  | the same, any other `unknown` | refused: *"fx-dev runs on build-box, which cannot be checked"* |
   | the same, `unlisted` | refused as live |
   | `absent` | allowed |
 
@@ -361,22 +396,28 @@ of a plan that the person sees and starts. `CrewRestart.swift` is not touched.
   "records show the mirror" condition of the task and of the doc's §9 is dropped. A terminal on a machine the file does not declare does not block, as §9 says.
 - **T3. Shape.** The rule is pure, `CrewManifestTransition.remoteRefusal(old:new:placed:session:)` over values read by the caller; `check` takes a closure that defaults to
   none, called only when T1 says so, and `CrewNative` gives it the connection of the save. Bounded: 3 s for the list, 10 s for each affected machine.
-- **T4. Tests.** *Pure* (Linux scratch and CI), `CrewStarHealthTests`: every row of H3, with a stale `claude-code` status over a shell; the three links, and `judge` with the same results as
-  before; each warning text. `CrewMachinesTests`: every row of H1, with a banner before the JSON, a truncated answer and a row with a `/`. `CrewHostsTests`: `core` round trip, a file without it unchanged byte for byte.
+- **T4. Tests.** *Pure* (Linux scratch and CI), `CrewStarHealthTests`: every row of H3, with a stale `claude-code` status over a shell, and Claude in front with a null `status` (after `fg`); the three links, and `judge` with the same results as
+  before; each warning text. `CrewMachinesTests`: every row of H1, `anotherMachine` with another id and with none, with a banner before the JSON, a truncated answer and a row with a `/`. `CrewHostsTests`: `core` round trip, a file without it unchanged byte for byte.
   *On the fake core*, which must first behave as the real one: `unreachableMachines` leaves the terminals out of the list, a new `slowMachines` does so while `machine.list` says `connected`, and today's
   behavior (listed, then lost) stays as its own switch.
   - Plan (`CrewPlannerTests`, `CrewLauncherTests`): a slow machine with a recorded conversation starts nothing, in the plan and when it turns slow between the plan and the start; `absent` still
     resumes; a hub at a shell resumes in `t1` with no `terminal.run`, `kill` or `rm`, and the roles on machines stay; a hub with `vim`, or with no foreground, gets nothing typed; a role on a machine with no foreground is left alone;
-    from another session an idle role is neither dropped nor started, also in a Revoke; the note is written before the run, a failed note sends no run, and a start that fails later leaves the note.
+    a machine with a terminal of another role of the crew is asked nothing it cannot answer and starts nothing, also when it is the only machine (the early return); a role is not started while the hub has `vim` in front;
+    the hub after a core restart gets its variables back and can send (H4, #520); from another session an idle role is neither dropped nor started, also in a Revoke, whether its label or only the placement says so;
+    with no session at all, it is replaced when its hub's record is here with its nonce, and left alone when it is not; the run carries `crew.hub.session`; a machine with another core id starts and replaces nothing, and does once the role is placed again; the note is written before the run, a failed note sends no run, and a start that fails later leaves the note.
   - Helper (`CrewRemoteMessagingFlowTests`): each warning with exit 0 and one `terminal.send`; the three not-delivered texts with an empty history;
     a local terminal of a placed role, as recipient and as sender, with the machine left out of the list: `unknown` (down, and slow while `machine.list` says `connected`) and `unlisted` send nothing, `absent` delivers to the local one; no `warning` key for a role that reaches the hub or for a local one.
-  - Save (`CrewManifestEditorSaveTests`): every row of T2; released by the same id, not by the same name with another id; an edit of another role's prompt, or of options only, asks no machine; an unreadable hosts file; a refused save writes nothing.
+  - Save (`CrewManifestEditorSaveTests`): every row of T2, a placement with no session among them (machine connected with and without the role, and not connected); released by the same id, not by the same name with another id; an edit of another role's prompt, or of options only, asks no machine; an unreadable hosts file; a refused save writes nothing.
   - **No placed role**: the plan, the token, the calls to core, the helper's output and every existing case of the save are identical, also with a `/` terminal of the crew in the list.
 
   *Mac (6.2):* the hub at a shell with the real Claude (check 14), and a line unplugged during a plan, a send and a save (check 11).
 
 **Decided (2026-12-21, wooloo-lead).** The hosts file records the machine's core id (H6). The not-delivered texts stay in this phase (H7), and #519 counts the
-claims that the list does show. 4.1a goes first, in its own PR, once this spec is accepted and #519 is in main; the other PRs are in `tasks.md`. No open question is left.
+claims that the list does show. 4.1a goes first, in its own PR, once this spec is accepted and #519 is in main; the other PRs are in `tasks.md`.
+
+**Open (found while amending H5).** A session name does not say which Mac. Two Macs with the checkout at the same path have the same crew id (`CrewRoot.crewID` is made from the path), and with sessions of the same name that both added M, each lists the
+other's role as its own: H5 reads "the selected session" and H2 then finds another nonce at `t1` and may replace an idle role of the other Mac. A second label with the launching core's permanent id
+(`server.status`, which the start already reads), compared instead of the name, closes it. Proposed for 4.1d; not in the text above until it is decided.
 
 ## Risks / Trade-offs
 
