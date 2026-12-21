@@ -1,7 +1,7 @@
 import XCTest
 @testable import wooloo
 
-/// The order of the agent list (#500, `agent-list-order`): Space, tab, pane, and never the state. Foundation-only.
+/// The order of the agent list (#500, `agent-list-order`): Space, tab, pane, and never the state.
 final class AgentOrderTests: XCTestCase {
     private func agent(_ pane: String, space: String? = "s1", tab: String? = "t1", _ state: AgentState = .working,
                        pinned: Bool = false) -> WoolooAgent {
@@ -61,6 +61,13 @@ final class AgentOrderTests: XCTestCase {
         let agents = [agent("p4", space: "s2", tab: "t3"), agent("p3", tab: "t2", pinned: true), agent("p1"),
                       agent("p2", pinned: true)]
         XCTAssertEqual(listed(agents), ["p2", "p3", "p1", "p4"])
+    }
+
+    /// An agent that does not say its Space or tab is placed by its pane.
+    func testAnAgentWithoutASpaceOrTabTakesThemFromItsPane() {
+        let agents = [agent("p4", space: "s2", tab: "t3"), agent("p3", space: nil, tab: nil), agent("p1", space: nil, tab: "t1"),
+                      agent("p2", space: "s1", tab: nil)]
+        XCTAssertEqual(listed(agents), ["p1", "p2", "p3", "p4"])
     }
 
     func testAnUnknownSpaceOrTabGoesAfterTheKnownOnes() {

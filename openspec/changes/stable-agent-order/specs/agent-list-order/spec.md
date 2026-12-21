@@ -16,22 +16,55 @@ their order, within a tab its panes in their order. A change of an agent's state
 ### Requirement: The state is shown, not sorted
 
 A blocked or finished agent SHALL still show its dot, its detail and its request or done mark. The list SHALL have no
-"Needs you" or "Ready to review" sections. A counter "Needs you · N" with a button SHALL go to the first waiting agent
-in the list, and a line above the list SHALL say how many waiting and finished agents the Space filter or the Herdr
-view hides.
+"Needs you" or "Ready to review" sections.
 
 #### Scenario: Waiting agents
 - **WHEN** two agents of a list of five ask something
-- **THEN** both stay where the tabs put them, with the blocked dot and their question, and the counter says 2.
+- **THEN** both stay where the tabs put them, with the blocked dot and their question.
 
-### Requirement: The keys walk the list order
+### Requirement: Counters stand for the sections
 
-Next Agent Needing You (⌥⌘J) and Next Finished Agent (⇧⌥⌘J) SHALL go to the agent after the current one among the blocked
-(or the finished) agents in the order of the list, wrapping around, and to the first when the current agent is not one.
+A counter "Needs you · N" SHALL show when the list is hidden by Crew or Board, or when any waiting row of the list is not
+fully in view (not only the first); its button SHALL go to the first waiting row that is not in view, or to the first
+waiting row when the list is hidden. N SHALL be the waiting agents of the list, after the filters. A counter "Ready · N"
+SHALL do the same for the finished agents (with ⇧⌥⌘J), less prominent. A counter SHALL NOT show for agents the Space
+filter or the Herdr view hides: a line above the list SHALL say "N waiting hidden" (and "N ready hidden"), and SHALL NOT
+show when nothing is hidden.
+
+#### Scenario: A waiting row out of view
+- **WHEN** the list has two waiting rows, the first in view and the second scrolled out
+- **THEN** "Needs you · 2" shows and its button goes to the second.
+
+#### Scenario: The list is hidden
+- **WHEN** Crew or Board takes the place of the list and an agent waits
+- **THEN** "Needs you · N" shows, and its button goes to the first waiting agent.
+
+#### Scenario: Every waiting agent is filtered out
+- **WHEN** the Space filter or the Herdr view hides every waiting agent
+- **THEN** no counter shows, the line says "N waiting hidden", and ⌥⌘J still reaches them.
+
+#### Scenario: A finished row out of view
+- **WHEN** a finished row is scrolled out of view
+- **THEN** "Ready · N" shows and its button goes to the first finished row that is not in view.
+
+#### Scenario: Nothing is hidden
+- **WHEN** no agent is hidden by a filter
+- **THEN** the hidden line does not show.
+
+### Requirement: The keys walk the tab order
+
+Next Agent Needing You (⌥⌘J) and Next Finished Agent (⇧⌥⌘J) SHALL walk the blocked (or the finished) agents in tab order,
+pins first, over every agent of the connection, whatever the Space filter, the Herdr view's filter, its `sort` or
+`ui.agent_panel_sort`; they go to the agent after the current one, wrapping around, and to the first when the current agent is
+not one.
 
 #### Scenario: Wrapping
-- **WHEN** the agents in list order are a (blocked), b (working), c (blocked) and the current pane is c
+- **WHEN** the agents in tab order are a (blocked), b (working), c (blocked) and the current pane is c
 - **THEN** ⌥⌘J goes to a.
+
+#### Scenario: A view sorted by state
+- **WHEN** a Herdr view sorts by `state_change_seq` and hides an agent that is blocked
+- **THEN** ⌥⌘J still walks in tab order and reaches the hidden agent.
 
 ### Requirement: What the person chose stays
 
