@@ -170,6 +170,8 @@ final class EditorCritiquePolishTests: XCTestCase {
             XCTAssertGreaterThanOrEqual(WoolooTheme.contrastRatio(editor.text, fill), 4.5, "text, \(theme.id)")
             XCTAssertGreaterThanOrEqual(WoolooTheme.contrastRatio(editor.comments, fill), 4.5, "comments, \(theme.id)")
             XCTAssertNotEqual(fill, editor.background, "the match is told apart from the ground, \(theme.id)")
+            XCTAssertGreaterThanOrEqual(WoolooTheme.contrastRatio(NSColor(theme.activeMatchOutline), editor.background), 3,
+                                        "the outline reads against the ground (non-text 3:1), \(theme.id)")
         }
     }
 

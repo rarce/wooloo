@@ -193,7 +193,16 @@ extension WoolooTheme {
         return isDark ? EditorContrast.mix(ground, NSColor(srgbRed: 0, green: 0, blue: 0, alpha: 1), amount: 0.6)
             : EditorContrast.mix(ground, NSColor(srgbRed: 1, green: 1, blue: 1, alpha: 1), amount: 0.8)
     }
-    var activeMatchOutline: Color { Self.color(herdr.peach) }
+    /// The theme's peach, darkened (in a light theme) or lightened until it reads at 3:1, the non-text floor, on the ground.
+    var activeMatchOutline: Color {
+        let peach = Self.nsColor(herdr.peach)
+        let ground = sourceEditorTheme.background
+        guard Self.contrastRatio(peach, ground) < 3 else { return Color(nsColor: peach) }
+        let groundLuminance = EditorContrast.luminance(ground)
+        let target = isDark ? (groundLuminance + 0.05) * 3 - 0.05 : (groundLuminance + 0.05) / 3 - 0.05
+        let endpoint = NSColor(srgbRed: isDark ? 1 : 0, green: isDark ? 1 : 0, blue: isDark ? 1 : 0, alpha: 1)
+        return Color(nsColor: EditorContrast.adjust(peach, toward: endpoint, to: target))
+    }
 
     /// Herdr agent states: working, blocked, done (finished, not yet seen), idle (seen).
     /// Colors follow Herdr's `status_color` (herdr src/client/shell.rs, v0.9.3).

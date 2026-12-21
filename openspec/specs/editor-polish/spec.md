@@ -111,10 +111,10 @@ A binary file on an SSH machine SHALL offer Copy Path, and a notebook edit that 
 - **THEN** the alert reads "The notebook was not changed. <reason>" and not the raw error.
 
 ### Requirement: The corner square is gone and Compare is prominent
-The editor's scroll view SHALL hide a scroller that has nothing to scroll (`autohidesScrollers`), so that with wrapping off and nothing wider than the view no horizontal scroller and no gray corner square is drawn where the two scrollers meet, which was the case in every editor snapshot (#480 N6). It SHALL NOT change the scroller style, which is the person's setting ("Always show scroll bars"). Compare in the changed-on-disk banner and in the overwrite strip SHALL be the prominent button, drawn as the theme's accent fill with a black or white label that reads on it at 4.5:1 (`DocumentProminentButtonStyle`), so that it stands out whether or not its window is the key window: the system's `.borderedProminent` turns gray in an inactive window (#480 N7).
+The editor's scroll view SHALL hide a scroller that has nothing to scroll (`autohidesScrollers`), and when both legacy scrollers show it SHALL hide the square the system draws where they meet (`CornerlessScrollView`), so the theme's background shows there and no gray corner square is drawn in the editor snapshots (#480 N6). It SHALL NOT change the scroller style, which is the person's setting ("Always show scroll bars"). Compare in the changed-on-disk banner and in the overwrite strip SHALL be the prominent button, drawn as the theme's accent fill with a black or white label that reads on it at 4.5:1 (`DocumentProminentButtonStyle`), so that it stands out whether or not its window is the key window: the system's `.borderedProminent` turns gray in an inactive window (#480 N7).
 #### Scenario: The corner
-- **WHEN** a source file is shown with wrapping off and every line fits
-- **THEN** the lower right of the text area has no square.
+- **WHEN** a source file is shown with both scrollers visible
+- **THEN** the lower right of the text area has no square, the theme's background shows there.
 #### Scenario: Compare in an inactive window
 - **WHEN** the changed-on-disk banner is shown in a window that is not the key window
 - **THEN** Compare is filled with the theme's accent and the other buttons are not.

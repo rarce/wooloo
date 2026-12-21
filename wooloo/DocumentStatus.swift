@@ -210,6 +210,7 @@ struct DocumentBanner<Actions: View>: View {
 struct DocumentProminentButtonStyle: ButtonStyle {
     @Environment(\.woolooTheme) private var theme
     @Environment(\.woolooTypography) private var typography
+    @Environment(\.isEnabled) private var isEnabled
 
     /// Black or white, whichever reads better on the accent.
     static func foreground(on accent: NSColor) -> NSColor {
@@ -224,6 +225,7 @@ struct DocumentProminentButtonStyle: ButtonStyle {
             .padding(.vertical, 4)
             .foregroundStyle(Color(nsColor: Self.foreground(on: accent)))
             .background(theme.accent.opacity(configuration.isPressed ? 0.8 : 1), in: RoundedRectangle(cornerRadius: 6))
+            .opacity(isEnabled ? 1 : 0.4)
             .contentShape(RoundedRectangle(cornerRadius: 6))
     }
 }
