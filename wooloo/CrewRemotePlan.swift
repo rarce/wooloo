@@ -166,9 +166,7 @@ enum CrewRemotePlan {
     /// The crew's hub: the role that remote roles call back to. What the hosts file says, else the board writer when it
     /// runs here, else the first role that does (`docs/crew-remote-hosts.md` §4).
     static func hubRole(hosts: CrewHosts, writer: String, roles: [Role]) -> String? {
-        if let hub = hosts.hub { return hub }
-        let local = roles.filter { hosts.machine(of: $0.name) == nil }
-        return local.first { $0.name == writer }?.name ?? local.first?.name
+        hosts.hubRole(writer: writer, roles: roles.map(\.name))
     }
 
     /// A verdict for each role the hosts file places, in the crew's order of roles (roles it names that the crew

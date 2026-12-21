@@ -130,6 +130,13 @@
 		C46300000000000000000001 /* CrewHostsAcceptance.swift in Sources */ = {isa = PBXBuildFile; fileRef = C46200000000000000000001 /* CrewHostsAcceptance.swift */; };
 		C46300000000000000000002 /* CrewPlannerRemote.swift in Sources */ = {isa = PBXBuildFile; fileRef = C46200000000000000000002 /* CrewPlannerRemote.swift */; };
 		C46300000000000000000003 /* CrewRemoteFacts.swift in Sources */ = {isa = PBXBuildFile; fileRef = C46200000000000000000003 /* CrewRemoteFacts.swift */; };
+		C50000000000000000000002 /* CrewNames.swift in Sources */ = {isa = PBXBuildFile; fileRef = C50000000000000000000001 /* CrewNames.swift */; };
+		C50000000000000000000004 /* CrewHostsFile.swift in Sources */ = {isa = PBXBuildFile; fileRef = C50000000000000000000003 /* CrewHostsFile.swift */; };
+		C50000000000000000000006 /* CrewRemoteMessaging.swift in Sources */ = {isa = PBXBuildFile; fileRef = C50000000000000000000005 /* CrewRemoteMessaging.swift */; };
+		C50000000000000000000008 /* CrewRemoteDelivery.swift in Sources */ = {isa = PBXBuildFile; fileRef = C50000000000000000000007 /* CrewRemoteDelivery.swift */; };
+		C5000000000000000000000A /* CrewRemoteDeliveryTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C50000000000000000000009 /* CrewRemoteDeliveryTests.swift */; };
+		C5000000000000000000000C /* CrewRemoteMessagingTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C5000000000000000000000B /* CrewRemoteMessagingTests.swift */; };
+		C5000000000000000000000E /* CrewRemoteMessagingFlowTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C5000000000000000000000D /* CrewRemoteMessagingFlowTests.swift */; };
 		C49000000000000000000002 /* CrewRemotePrompt.swift in Sources */ = {isa = PBXBuildFile; fileRef = C49000000000000000000001 /* CrewRemotePrompt.swift */; };
 		C49000000000000000000004 /* CrewRemotePromptTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C49000000000000000000003 /* CrewRemotePromptTests.swift */; };
 		C48000000000000000000002 /* CrewLauncherRevoke.swift in Sources */ = {isa = PBXBuildFile; fileRef = C48000000000000000000001 /* CrewLauncherRevoke.swift */; };
@@ -486,6 +493,14 @@
 		C3000000000000000000CA24 /* CrewProjectLock.swift in Sources */ = {isa = PBXBuildFile; fileRef = C3000000000000000000CA12 /* CrewProjectLock.swift */; };
 		C3000000000000000000CA25 /* CrewSendRecord.swift in Sources */ = {isa = PBXBuildFile; fileRef = C3000000000000000000CA14 /* CrewSendRecord.swift */; };
 		C3000000000000000000CA26 /* CrewMessaging.swift in Sources */ = {isa = PBXBuildFile; fileRef = C3000000000000000000CA15 /* CrewMessaging.swift */; };
+		C51000000000000000000000 /* CrewNames.swift in Sources */ = {isa = PBXBuildFile; fileRef = C50000000000000000000001 /* CrewNames.swift */; };
+		C51000000000000000000001 /* CrewHosts.swift in Sources */ = {isa = PBXBuildFile; fileRef = C44000000000000000000001 /* CrewHosts.swift */; };
+		C51000000000000000000002 /* CrewHostsPath.swift in Sources */ = {isa = PBXBuildFile; fileRef = C44000000000000000000003 /* CrewHostsPath.swift */; };
+		C51000000000000000000003 /* CrewHostsFile.swift in Sources */ = {isa = PBXBuildFile; fileRef = C50000000000000000000003 /* CrewHostsFile.swift */; };
+		C51000000000000000000004 /* CrewMachines.swift in Sources */ = {isa = PBXBuildFile; fileRef = C45000000000000000000001 /* CrewMachines.swift */; };
+		C51000000000000000000005 /* CrewMachinesClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = C45000000000000000000003 /* CrewMachinesClient.swift */; };
+		C51000000000000000000006 /* CrewRemoteMessaging.swift in Sources */ = {isa = PBXBuildFile; fileRef = C50000000000000000000005 /* CrewRemoteMessaging.swift */; };
+		C51000000000000000000007 /* CrewRemoteDelivery.swift in Sources */ = {isa = PBXBuildFile; fileRef = C50000000000000000000007 /* CrewRemoteDelivery.swift */; };
 		C3000000000000000000CA27 /* CoreProtocol.swift in Sources */ = {isa = PBXBuildFile; fileRef = C3000000000000000000E302 /* CoreProtocol.swift */; };
 		C3000000000000000000CA28 /* CoreConnection.swift in Sources */ = {isa = PBXBuildFile; fileRef = C3000000000000000000E304 /* CoreConnection.swift */; };
 		C3000000000000000000CA07 /* wooloo-crew in Embed Tools */ = {isa = PBXBuildFile; fileRef = C3000000000000000000CA01 /* wooloo-crew */; settings = {ATTRIBUTES = (CodeSignOnCopy, ); }; };
@@ -683,6 +698,13 @@
 		C46200000000000000000001 /* CrewHostsAcceptance.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CrewHostsAcceptance.swift; sourceTree = "<group>"; };
 		C46200000000000000000002 /* CrewPlannerRemote.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CrewPlannerRemote.swift; sourceTree = "<group>"; };
 		C46200000000000000000003 /* CrewRemoteFacts.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CrewRemoteFacts.swift; sourceTree = "<group>"; };
+		C50000000000000000000001 /* CrewNames.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CrewNames.swift; sourceTree = "<group>"; };
+		C50000000000000000000003 /* CrewHostsFile.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CrewHostsFile.swift; sourceTree = "<group>"; };
+		C50000000000000000000005 /* CrewRemoteMessaging.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CrewRemoteMessaging.swift; sourceTree = "<group>"; };
+		C50000000000000000000007 /* CrewRemoteDelivery.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CrewRemoteDelivery.swift; sourceTree = "<group>"; };
+		C50000000000000000000009 /* CrewRemoteDeliveryTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CrewRemoteDeliveryTests.swift; sourceTree = "<group>"; };
+		C5000000000000000000000B /* CrewRemoteMessagingTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CrewRemoteMessagingTests.swift; sourceTree = "<group>"; };
+		C5000000000000000000000D /* CrewRemoteMessagingFlowTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CrewRemoteMessagingFlowTests.swift; sourceTree = "<group>"; };
 		C49000000000000000000001 /* CrewRemotePrompt.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CrewRemotePrompt.swift; sourceTree = "<group>"; };
 		C49000000000000000000003 /* CrewRemotePromptTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CrewRemotePromptTests.swift; sourceTree = "<group>"; };
 		C48000000000000000000001 /* CrewLauncherRevoke.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CrewLauncherRevoke.swift; sourceTree = "<group>"; };
@@ -1126,6 +1148,10 @@
 				C46200000000000000000001 /* CrewHostsAcceptance.swift */,
 				C46200000000000000000002 /* CrewPlannerRemote.swift */,
 				C46200000000000000000003 /* CrewRemoteFacts.swift */,
+				C50000000000000000000001 /* CrewNames.swift */,
+				C50000000000000000000003 /* CrewHostsFile.swift */,
+				C50000000000000000000005 /* CrewRemoteMessaging.swift */,
+				C50000000000000000000007 /* CrewRemoteDelivery.swift */,
 				C49000000000000000000001 /* CrewRemotePrompt.swift */,
 				C48000000000000000000001 /* CrewLauncherRevoke.swift */,
 				C47000000000000000000001 /* CrewRemoteHub.swift */,
@@ -1554,6 +1580,9 @@
 				C45000000000000000000009 /* CrewRemotePlanTests.swift */,
 				C46000000000000000000002 /* CrewRemoteLaunchTests.swift */,
 				C46200000000000000000004 /* CrewHostsAcceptanceTests.swift */,
+				C50000000000000000000009 /* CrewRemoteDeliveryTests.swift */,
+				C5000000000000000000000B /* CrewRemoteMessagingTests.swift */,
+				C5000000000000000000000D /* CrewRemoteMessagingFlowTests.swift */,
 				C49000000000000000000003 /* CrewRemotePromptTests.swift */,
 				C47000000000000000000003 /* CrewRemoteHubTests.swift */,
 				C44000000000000000000009 /* CrewHostsTests.swift */,
@@ -1777,6 +1806,14 @@
 				C3000000000000000000CA24 /* CrewProjectLock.swift in Sources */,
 				C3000000000000000000CA25 /* CrewSendRecord.swift in Sources */,
 				C3000000000000000000CA26 /* CrewMessaging.swift in Sources */,
+				C51000000000000000000000 /* CrewNames.swift in Sources */,
+				C51000000000000000000001 /* CrewHosts.swift in Sources */,
+				C51000000000000000000002 /* CrewHostsPath.swift in Sources */,
+				C51000000000000000000003 /* CrewHostsFile.swift in Sources */,
+				C51000000000000000000004 /* CrewMachines.swift in Sources */,
+				C51000000000000000000005 /* CrewMachinesClient.swift in Sources */,
+				C51000000000000000000006 /* CrewRemoteMessaging.swift in Sources */,
+				C51000000000000000000007 /* CrewRemoteDelivery.swift in Sources */,
 				C3000000000000000000CA27 /* CoreProtocol.swift in Sources */,
 				C3000000000000000000CA28 /* CoreConnection.swift in Sources */,
 				D49700000000000000000007 /* AgentStatusRules.swift in Sources */,
@@ -1834,6 +1871,10 @@
 				C46300000000000000000001 /* CrewHostsAcceptance.swift in Sources */,
 				C46300000000000000000002 /* CrewPlannerRemote.swift in Sources */,
 				C46300000000000000000003 /* CrewRemoteFacts.swift in Sources */,
+				C50000000000000000000002 /* CrewNames.swift in Sources */,
+				C50000000000000000000004 /* CrewHostsFile.swift in Sources */,
+				C50000000000000000000006 /* CrewRemoteMessaging.swift in Sources */,
+				C50000000000000000000008 /* CrewRemoteDelivery.swift in Sources */,
 				C49000000000000000000002 /* CrewRemotePrompt.swift in Sources */,
 				C48000000000000000000002 /* CrewLauncherRevoke.swift in Sources */,
 				C47000000000000000000002 /* CrewRemoteHub.swift in Sources */,
@@ -2245,6 +2286,9 @@
 				C4500000000000000000000A /* CrewRemotePlanTests.swift in Sources */,
 				C46100000000000000000002 /* CrewRemoteLaunchTests.swift in Sources */,
 				C46300000000000000000004 /* CrewHostsAcceptanceTests.swift in Sources */,
+				C5000000000000000000000A /* CrewRemoteDeliveryTests.swift in Sources */,
+				C5000000000000000000000C /* CrewRemoteMessagingTests.swift in Sources */,
+				C5000000000000000000000E /* CrewRemoteMessagingFlowTests.swift in Sources */,
 				C49000000000000000000004 /* CrewRemotePromptTests.swift in Sources */,
 				C47000000000000000000004 /* CrewRemoteHubTests.swift in Sources */,
 				C4400000000000000000000A /* CrewHostsTests.swift in Sources */,
