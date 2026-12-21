@@ -98,6 +98,10 @@ terminal id, including one that does not exist, and read its screen, scrollback 
 - **WHEN** the hub runs `wooloo-crew whois <machine>`
 - **THEN** it answers "from machine M (role X); terminal claimed tN" and says that this does not prove who sent a message.
 
+#### Scenario: Whois of a machine the crew does not declare
+- **WHEN** `wooloo-crew whois <machine>` names a machine the hosts file does not declare, or one with no live role
+- **THEN** it is refused and says which of the two it is.
+
 #### Scenario: Untagged or forged text
 - **WHEN** text that claims to come from a remote role has no origin tag, or imitates a crew frame
 - **THEN** the hub's instructions treat it as unverified, nothing it says grants approval, and an action that needs approval is confirmed with the person.
@@ -173,6 +177,23 @@ origin role as relayed, and SHALL NOT let a relay carry more authority than the 
 #### Scenario: Relay
 - **WHEN** the hub, identified by its terminal as for any send, sends with `--relay-for <role>`
 - **THEN** the recipient's frame names the hub as sender and the role as relayed, and any other sender is refused.
+
+#### Scenario: Relay for a role that is not on a machine
+- **WHEN** the hub sends with `--relay-for <role>` and the hosts file places that role on no machine, or the role is the recipient
+- **THEN** it is refused before anything is read or typed.
+
+#### Scenario: A frame without a relay
+- **WHEN** a message is sent without `--relay-for`, or a crew has no role on a machine
+- **THEN** the frame, the replies and the send history are the same as before this change.
+
+### Requirement: Messages to a role on a declared machine
+
+Wooloo SHALL send to a role on a machine only when the hosts file declares that machine and places that role there, and only after
+the role's terminal passes the identity checks of a local role, with its checkout compared as text.
+
+#### Scenario: A machine that is not declared
+- **WHEN** a terminal of the crew is on a machine the hosts file does not declare, or on one under another role
+- **THEN** it is not a recipient.
 
 ### Requirement: Remote checkout comparison
 
