@@ -442,6 +442,67 @@ final class HerdrNotifierTests: XCTestCase {
     }
 
     /// Herdr reports idle rather than done when a client watched the pane finish.
+    /// The last connected window closes while the other is down: nobody follows the context until that one returns, so what
+    /// changed meanwhile is a silent baseline, as when both lose the connection (#497).
+    func testWhenTheLastConnectedWindowClosesTheOneThatReturnsFeedsWithASilentBaseline() async throws {
+        let notifier = HerdrNotifier()
+        defer { notifier.reset() }
+        let sounds = listen(to: notifier)
+        notifier.isAppActive = { false }
+        let (a, b) = (UUID(), UUID())
+        notifier.attach(contextID: core, owner: a)
+        notifier.attach(contextID: core, owner: b)
+        func feed(_ statuses: [String: String]?, as owner: UUID) throws {
+            notifier.process(session: try statuses.map { try snapshot($0).session(backend: .tui(contextID: core)) },
+                             selectedPaneID: nil, contextID: core, owner: owner)
+        }
+        try feed(["w1:p1": "working", "w1:p2": "working", "w1:p3": "working"], as: a)
+        try feed(nil, as: a)
+        try feed(["w1:p1": "working", "w1:p2": "working", "w1:p3": "done"], as: b)
+        await waitUntil { sounds.played == 1 }
+        XCTAssertFalse(notifier.detach(contextID: core, owner: b), "the first still shows the context")
+        XCTAssertEqual(notifier.attention(for: "w1:p3", contextID: core), .done, "the unread mark stays")
+        // While nobody was connected, one agent asked a question and another finished.
+        try feed(["w1:p1": "blocked", "w1:p2": "done", "w1:p3": "done"], as: a)
+        await settle()
+        XCTAssertEqual(sounds.played, 1, "a silent baseline, not an alert for each change")
+        XCTAssertEqual(notifier.attention(for: "w1:p1", contextID: core), .request, "the question is marked")
+        XCTAssertNil(notifier.attention(for: "w1:p2", contextID: core))
+        XCTAssertEqual(notifier.attention(for: "w1:p3", contextID: core), .done)
+        // From there it is compared again.
+        try feed(["w1:p1": "blocked", "w1:p2": "blocked", "w1:p3": "done"], as: a)
+        await waitUntil { sounds.played == 2 }
+        // The last window to leave still forgets the context, also when it is down.
+        try feed(nil, as: a)
+        XCTAssertFalse(notifier.attention.isEmpty)
+        XCTAssertTrue(notifier.detach(contextID: core, owner: a))
+        XCTAssertTrue(notifier.attention.isEmpty)
+    }
+
+    /// With another window still connected, the context is followed without a gap: it takes over and what changed alerts once.
+    func testAWindowThatClosesHandsOverToAConnectedOneAndKeepsTheBaseline() async throws {
+        let notifier = HerdrNotifier()
+        defer { notifier.reset() }
+        let sounds = listen(to: notifier)
+        notifier.isAppActive = { false }
+        let (a, b, c) = (UUID(), UUID(), UUID())
+        for owner in [a, b, c] { notifier.attach(contextID: core, owner: owner) }
+        func feed(_ statuses: [String: String]?, as owner: UUID) throws {
+            notifier.process(session: try statuses.map { try snapshot($0).session(backend: .tui(contextID: core)) },
+                             selectedPaneID: nil, contextID: core, owner: owner)
+        }
+        try feed(["w1:p1": "working"], as: a)
+        try feed(nil, as: a)
+        try feed(["w1:p1": "working"], as: b)
+        XCTAssertFalse(notifier.detach(contextID: core, owner: b))
+        try feed(["w1:p1": "blocked"], as: c)
+        await waitUntil { sounds.played == 1 }
+        XCTAssertEqual(notifier.attention(for: "w1:p1", contextID: core), .request)
+        try feed(["w1:p1": "blocked"], as: a)
+        await settle()
+        XCTAssertEqual(sounds.played, 1, "once")
+    }
+
     func testIdenticalPaneIDsKeepIndependentAttentionAcrossDestinations() throws {
         let notifier = HerdrNotifier()
         defer { notifier.reset() }
