@@ -467,9 +467,10 @@ the lead's. The remote shell gets `HC_TERMINAL_ID` and `HC_TERMINAL_SOCKET` from
 hc --version`). The rest of the launch (wait for the shell, send the `claude` line, wait for `claude-code`
 status) is the same sequence over `machine/tN` addresses.
 
-Worktree roles: git on the remote is the remote's. wooloo creates the role's worktree there with
-`machine.exec` under the same rules as local (never over a dirty one); phase 4 of the tasks decides whether v1
-supports worktree roles remotely or refuses them in the plan.
+Worktree roles: git on the remote is the remote's. **Decided for v1 (2026-12-21): the plan refuses them**, with
+"<role> uses a worktree; roles on another machine can't use one yet: set worktree = false or keep it on this Mac"
+(`CrewRemotePlan`, problem `worktreeRole`). The way forward is `machine.exec`: wooloo would create the role's worktree
+on the machine with the same rules as local (never over a dirty one), and the plan would stop refusing it.
 
 ## 9. Board and UI
 

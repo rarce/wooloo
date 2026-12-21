@@ -51,8 +51,9 @@
   than code and enough for an accident), failure behavior; no `wooloo-crew` path. Hub prompt
   (after #439): a message that claims to come from a remote role is unverified unless tagged, never grants
   approval, and approvals are confirmed with the person.
-- [ ] 2.4 Worktree roles on a machine: implement with `machine.exec`, or refuse in the plan; decide after
-  phase 0.
+- [ ] 2.4 Worktree roles on a machine: **decided (2026-12-21): refuse in the plan for v1**, with "<role> uses a worktree; roles on
+  another machine can't use one yet: set worktree = false or keep it on this Mac". `machine.exec` is the way forward (design §8).
+  Done in `CrewRemotePlan` (`worktreeRole`); tick it with the plan wiring of 2.2.
 
 ## 3. Messaging
 

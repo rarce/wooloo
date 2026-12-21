@@ -1,0 +1,214 @@
+import Foundation
+
+/// What a plan must know before it starts a role on another machine (`docs/crew-remote-hosts.md` §4 and §8,
+/// task 2.2): the machine is connected, `hc` and `claude` are there, the root is there and physical, the hub's
+/// core and the machine's are new enough, the hub is alive, and the role does not use a worktree.
+///
+/// Pure: what was found is given in (`CrewMachines` asks), and the answer is a verdict for each placed role. A
+/// fact that cannot be told is a reason not to start, never a reason to go on: the machine can reach the hub's
+/// terminal, so a guess is not good enough. A crew whose hosts file places no role has no verdict, and its plan
+/// is what it was.
+enum CrewRemotePlan {
+    /// The oldest herdr-core that keeps a remote role alive and the hub's paste bracketed (checks 5d and 5e of
+    /// the design; `outlive_parent` is honoured from here).
+    static let minimumCore = "0.1.23"
+
+    /// A role of the crew, as the plan reads it.
+    struct Role: Equatable, Sendable {
+        let name: String
+        /// It runs in a git worktree of its own, which a role on another machine cannot (yet).
+        let worktree: Bool
+
+        init(name: String, worktree: Bool = false) {
+            self.name = name
+            self.worktree = worktree
+        }
+    }
+
+    /// Whether the hub's terminal is there for a remote role to call back to.
+    enum Hub: Equatable, Sendable {
+        /// Its terminal is running.
+        case live
+        /// This plan starts it before the remote roles.
+        case startsWithThePlan
+        /// Not running, and the plan does not start it.
+        case absent
+        /// Its state could not be read.
+        case unknown
+    }
+
+    /// What asking a machine came to.
+    enum Probed: Equatable, Sendable {
+        case answered(CrewMachines.Probe)
+        /// It could not be asked or did not answer (a command that failed, a timeout, output that says nothing).
+        case unanswered
+    }
+
+    /// What the plan was told about the world.
+    struct Facts: Equatable, Sendable {
+        /// `machine.list`; nil when it could not be read.
+        var machines: [CrewMachines.Machine]?
+        /// `server.status` of the hub's core; nil when it could not be read.
+        var hubVersion: String?
+        var hub: Hub
+        /// By machine name; a machine that was not asked has no entry.
+        var probes: [String: Probed]
+
+        init(machines: [CrewMachines.Machine]?, hubVersion: String?, hub: Hub, probes: [String: Probed] = [:]) {
+            self.machines = machines
+            self.hubVersion = hubVersion
+            self.hub = hub
+            self.probes = probes
+        }
+    }
+
+    enum Problem: Equatable, Sendable {
+        case worktreeRole
+        /// The hosts file names a role the crew does not have.
+        case unknownRole
+        /// The role placed on a machine is the crew's hub.
+        case isTheHub
+        case machinesUnreadable
+        case unknownMachine
+        case machineNotConnected(state: String, why: String?)
+        case hubCoreUnknown
+        case hubCoreOld(String)
+        case machineCoreUnknown
+        case machineCoreOld(String)
+        case hubNotRunning(String)
+        case hubUnknown(String)
+        /// It was not asked, or it did not answer.
+        case machineUnanswered
+        case hcMissing
+        case claudeMissing
+        case rootMissing(String)
+
+        /// One plain sentence, for a plan's warning; `role` and `machine` name who it is about.
+        func message(role: String, machine: String) -> String {
+            switch self {
+            case .worktreeRole:
+                "\(role) uses a worktree; roles on another machine can't use one yet: set worktree = false or keep it on this Mac"
+            case .unknownRole:
+                "the hosts file places \(role) on \(machine), but the crew has no such role"
+            case .isTheHub:
+                "\(role) is the crew's hub, the lead the remote roles call back to; it runs on this Mac, not on \(machine)"
+            case .machinesUnreadable:
+                "could not read the machines of this core, so \(machine) cannot be checked"
+            case .unknownMachine:
+                "\(machine) is not among the machines of this core: add it with `hc machine add`"
+            case .machineNotConnected(let state, let why):
+                "\(machine) is not connected (\(state)\(why.map { ": \($0)" } ?? ""))"
+            case .hubCoreUnknown:
+                "could not tell which version of herdr-core runs the hub; remote roles need \(CrewRemotePlan.minimumCore) or newer"
+            case .hubCoreOld(let version):
+                "the hub's herdr-core is \(version); remote roles need \(CrewRemotePlan.minimumCore) or newer. Update it with `hc update`"
+            case .machineCoreUnknown:
+                "could not tell which version of herdr-core runs on \(machine); remote roles need \(CrewRemotePlan.minimumCore) or newer"
+            case .machineCoreOld(let version):
+                "herdr-core on \(machine) is \(version); remote roles need \(CrewRemotePlan.minimumCore) or newer. Update it there with `hc update`"
+            case .hubNotRunning(let hub):
+                "the hub \(hub) is not running, and nothing in this plan starts it, so \(role) would have nothing to call back to"
+            case .hubUnknown(let hub):
+                "could not tell whether the hub \(hub) is running"
+            case .machineUnanswered:
+                "\(machine) did not answer the check of its `hc`, `claude` and checkout, so \(role) cannot be started there"
+            case .hcMissing:
+                "`hc` is not on the PATH of \(machine)"
+            case .claudeMissing:
+                "`claude` is not on the PATH of \(machine)"
+            case .rootMissing(let root):
+                "the checkout \(root) does not exist on \(machine), or cannot be entered"
+            }
+        }
+    }
+
+    /// What the plan found about one placed role.
+    struct Verdict: Equatable, Sendable {
+        let role: String
+        let machine: String
+        let problems: [Problem]
+        /// What the machine says the root is (`pwd -P`): a root written through a link is accepted when the role's
+        /// process is found there (`CrewHostsPath.compare`). Nil when it was not asked or cannot be entered.
+        let resolvedRoot: String?
+        /// The role may be started on its machine.
+        var ready: Bool { problems.isEmpty }
+    }
+
+    /// The crew's hub: the role that remote roles call back to. What the hosts file says, else the board writer when it
+    /// runs here, else the first role that does (`docs/crew-remote-hosts.md` §4).
+    static func hubRole(hosts: CrewHosts, writer: String, roles: [Role]) -> String? {
+        if let hub = hosts.hub { return hub }
+        let local = roles.filter { hosts.machine(of: $0.name) == nil }
+        return local.first { $0.name == writer }?.name ?? local.first?.name
+    }
+
+    /// A verdict for each role the hosts file places, in the crew's order of roles (roles it names that the crew
+    /// does not have come last, in machine order). Nothing for a crew with no placed role.
+    static func verdicts(hosts: CrewHosts, writer: String, roles: [Role], facts: Facts) -> [Verdict] {
+        guard !hosts.isEmpty else { return [] }
+        let hub = hubRole(hosts: hosts, writer: writer, roles: roles) ?? ""
+        let placed = hosts.machines.sorted { $0.key < $1.key }
+        var ordered: [(machine: String, placement: CrewHosts.Placement)] = []
+        for role in roles {
+            if let entry = placed.first(where: { $0.value.role == role.name }) { ordered.append((entry.key, entry.value)) }
+        }
+        for entry in placed where !roles.contains(where: { $0.name == entry.value.role }) { ordered.append((entry.key, entry.value)) }
+
+        return ordered.map { machine, placement in
+            var problems: [Problem] = []
+            var resolvedRoot: String?
+            let role = roles.first { $0.name == placement.role }
+            if role == nil { problems.append(.unknownRole) }
+            if role?.worktree == true { problems.append(.worktreeRole) }
+            if placement.role == hub { problems.append(.isTheHub) }
+
+            // The machine itself.
+            let known = facts.machines?.first { $0.name == machine }
+            if facts.machines == nil {
+                problems.append(.machinesUnreadable)
+            } else if let known {
+                if !known.isConnected { problems.append(.machineNotConnected(state: known.state, why: known.why)) }
+                switch known.knownVersion {
+                case nil: problems.append(.machineCoreUnknown)
+                case let version?: if !CoreProtocol.version(version, isAtLeast: minimumCore) { problems.append(.machineCoreOld(version)) }
+                }
+            } else {
+                problems.append(.unknownMachine)
+            }
+
+            // The hub's core and terminal.
+            switch facts.hubVersion {
+            case nil: problems.append(.hubCoreUnknown)
+            case let version?: if !CoreProtocol.version(version, isAtLeast: minimumCore) { problems.append(.hubCoreOld(version)) }
+            }
+            switch facts.hub {
+            case .live, .startsWithThePlan: break
+            case .absent: problems.append(.hubNotRunning(hub))
+            case .unknown: problems.append(.hubUnknown(hub))
+            }
+
+            // What the machine said about `hc`, `claude` and the checkout; only a machine that is there can be asked.
+            if known?.isConnected == true {
+                switch facts.probes[machine] ?? .unanswered {
+                case .unanswered: problems.append(.machineUnanswered)
+                case .answered(let probe):
+                    if !probe.hc { problems.append(.hcMissing) }
+                    if !probe.claude { problems.append(.claudeMissing) }
+                    if let physical = probe.physicalRoot {
+                        if case .success(let normalized) = CrewHostsPath.normalize(physical) { resolvedRoot = normalized }
+                    } else {
+                        problems.append(.rootMissing(placement.root))
+                    }
+                }
+            }
+            return Verdict(role: placement.role, machine: machine, problems: problems, resolvedRoot: resolvedRoot)
+        }
+    }
+
+    /// The plan's warnings: each problem of each role as its sentence, once (the hub's problems are the same for every role).
+    static func warnings(_ verdicts: [Verdict]) -> [String] {
+        var seen: Set<String> = []
+        return verdicts.flatMap { verdict in verdict.problems.map { $0.message(role: verdict.role, machine: verdict.machine) } }
+            .filter { seen.insert($0).inserted }
+    }
+}
