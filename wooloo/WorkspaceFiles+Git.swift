@@ -1129,21 +1129,35 @@ extension WorkspaceFiles {
     /// printed every section, whatever their statuses, so each command fails on its own.
     static func remoteBatchScript(_ commands: [(words: [String], gate: Bool)], otherwise: [String]? = nil) -> String {
         // `start` runs a command in the background and `run` in the foreground, each into files
-        // numbered by its section; `emit` prints sections. A signal stops the jobs still running,
-        // and the exit then removes the folder. SIGPIPE is among them: without a terminal, sshd
-        // sends no SIGHUP when the client goes away, so the script only learns it when `emit`
-        // writes, and dash or BusyBox would otherwise die there without running the EXIT trap.
-        // The folder is named from a template, which every `mktemp` takes and macOS needs to
-        // honor TMPDIR, and the name shows what left it behind.
+        // numbered by its section; `emit` prints sections. The traps come first, before the folder
+        // exists, so a signal at any moment finds the script either with nothing to remove or able
+        // to remove it. A signal makes the script exit, and the EXIT trap stops the jobs still
+        // running, waits for them, and removes the folder. Waiting matters: a job that is still
+        // running creates its files after `rm` listed the folder, which then cannot be removed.
+        // `run` redirects a group, not the command, so the job's own shell opens the files and
+        // cannot do so after it was killed, as the command it forks would. `start` records the
+        // job's process id with signals only noted, since one that arrived between `&` and the
+        // record would leave a job nobody stops; `jobs -p` cannot replace the record, as dash
+        // prints nothing from a command substitution and bash 3.2 sometimes nothing directly.
+        // The wait ends after a second at most: a watchdog sends KILL to what ignored the signal,
+        // so a job stuck in disk I/O cannot keep the connection busy. SIGPIPE is among the
+        // signals: without a terminal, sshd sends no SIGHUP when the client goes away, so the
+        // script only learns it when `emit` writes, and dash or BusyBox would otherwise die there
+        // without running the EXIT trap. The folder is named from a template, which every `mktemp`
+        // takes and macOS needs to honor TMPDIR, and the name shows what left it behind.
         var lines = [
-            #"d=$(mktemp -d "${TMPDIR:-/tmp}/wooloo-batch.XXXXXX") || exit 1"#,
+            #"d="#,
             #"p="#,
-            #"trap 'rm -rf "$d"' EXIT"#,
-            #"trap 'kill $p 2>/dev/null; exit 1' HUP INT PIPE TERM"#,
+            #"trap 'if [ -n "$p" ]; then kill $p 2>/dev/null; "#
+                + #"(sleep 1; kill -KILL $p 2>/dev/null) </dev/null >/dev/null 2>&1 & w=$!; "#
+                + #"wait $p; kill $w 2>/dev/null; fi; [ -z "$d" ] || rm -rf "$d"' EXIT"#,
+            #"trap 'exit 1' HUP INT PIPE TERM"#,
+            #"d=$(mktemp -d "${TMPDIR:-/tmp}/wooloo-batch.XXXXXX") || exit 1"#,
             #"export GIT_OPTIONAL_LOCKS=0"#,
-            #"run() { i=$1; shift; "$@" >"$d/o$i" 2>"$d/e$i"; r=$?; echo "$r" >"$d/r$i"; return $r; }"#,
+            #"run() { i=$1; shift; { "$@"; } >"$d/o$i" 2>"$d/e$i"; r=$?; echo "$r" >"$d/r$i"; return $r; }"#,
             #"start() { if [ "${c:-0}" -gt 0 ] 2>/dev/null && [ "$n" -ge $((c * 2)) ]; then wait; n=0; p=; fi; "#
-                + #"run "$@" & p="$p $!"; n=$((n + 1)); }"#,
+                + #"trap 'sig=1' HUP INT PIPE TERM; run "$@" & p="$p $!"; trap 'exit 1' HUP INT PIPE TERM; "#
+                + #"[ -z "$sig" ] || exit 1; n=$((n + 1)); }"#,
             #"emit() { for i do r=$(cat "$d/r$i" 2>/dev/null); "#
                 + #"printf 'wooloo-section %s %s %s\n' "${r:-1}" $(wc -c <"$d/o$i") $(wc -c <"$d/e$i"); "#
                 + #"cat "$d/o$i" "$d/e$i"; done; }"#,
@@ -1161,9 +1175,9 @@ extension WorkspaceFiles {
             let printed = Array(0...index) + (otherwise == nil ? [] : [index + 1])
             lines.append("run \(index) " + words(command.words) + " || { "
                 + (otherwise.map { "run \(index + 1) " + words($0) + "; " } ?? "")
-                + "wait; emit " + printed.map(String.init).joined(separator: " ") + "; exit 0; }")
+                + "wait; p=; emit " + printed.map(String.init).joined(separator: " ") + "; exit 0; }")
         }
-        lines.append("wait")
+        lines.append("wait; p=")
         if !commands.isEmpty { lines.append("emit " + commands.indices.map(String.init).joined(separator: " ")) }
         lines.append("exit 0")
         return lines.joined(separator: "\n") + "\n"

@@ -1979,20 +1979,56 @@ final class WorkspaceFilesRemoteTests: XCTestCase {
 
     /// The script removes its temporary folder when the connection closes before it printed
     /// everything, which it learns from SIGPIPE, or when it is stopped while its commands run.
+    /// Stopped at once, as the first command shows it started: a job forked as the signal
+    /// arrives, or one that has not yet opened its files, must not leave one behind (#517).
     func testBatchScriptCleansUpWhenCutShort() throws {
         try sandbox.repository("repo")
+        let started = WorkspaceFiles.quote(sandbox.path("started"))
         let script = WorkspaceFiles.remoteBatchScript([
             // More than a pipe holds, so writing it blocks until the reader goes away.
-            (["sh", "-c", "sleep 0.2; yes line | head -n 100000"], false),
+            (["sh", "-c", ": > \(started); sleep 0.2; yes line | head -n 100000"], false),
             (["git", "rev-parse", "--show-toplevel"], true),
             (["sh", "-c", "sleep 0.3; echo late"], false),
         ])
         try FileManager.default.createDirectory(atPath: sandbox.path("tmp"), withIntermediateDirectories: true)
         let shells = ["sh"] + (FileManager.default.isExecutableFile(atPath: "/bin/dash") ? ["/bin/dash"] : [])
         for shell in shells {
+            let tmp = WorkspaceFiles.quote(sandbox.path("tmp"))
+            let run = "TMPDIR=" + tmp + " " + shell + " -c " + WorkspaceFiles.quote(script)
+            // The reader goes away after ten bytes.
+            try sandbox.sh("cd repo && " + run + " | head -c 10 > /dev/null")
+            XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: sandbox.path("tmp")), [], shell)
+            // A TERM as soon as a command started, twenty times: each time at another point of the script.
+            try sandbox.sh("cd repo; i=0; while [ $i -lt 20 ]; do i=$((i + 1)); rm -f \(started); "
+                           + run + " > /dev/null 2>&1 & pid=$!; n=0; "
+                           + "while [ ! -e \(started) ] && [ $n -lt 2000 ]; do sleep 0.005; n=$((n + 1)); done; "
+                           + "[ -e \(started) ]; kill $pid; status=0; wait $pid || status=$?; [ $status -ne 0 ]; "
+                           + "[ -z \"$(ls -A \(tmp))\" ] || exit 1; done")
+            XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: sandbox.path("tmp")), [], shell)
+        }
+    }
+
+    /// A job that does not die when told to must not keep the script, and with it the connection,
+    /// for more than about a second: the script kills it, and still removes its folder. Here the
+    /// jobs' own shells ignore TERM, which no command can arrange, so the script is edited to.
+    func testBatchScriptDoesNotWaitForeverForAJobThatIgnoresTerm() throws {
+        let started = WorkspaceFiles.quote(sandbox.path("started"))
+        var script = WorkspaceFiles.remoteBatchScript([
+            (["sh", "-c", ": > \(started); trap '' TERM; sleep 6"], false),
+            (["sh", "-c", "trap '' TERM; sleep 6"], false),
+        ])
+        let before = script
+        script = script.replacingOccurrences(of: "run() { ", with: "run() { trap '' TERM; ")
+        XCTAssertNotEqual(script, before, "the test edits the script's run function")
+        try FileManager.default.createDirectory(atPath: sandbox.path("tmp"), withIntermediateDirectories: true)
+        let shells = ["sh"] + (FileManager.default.isExecutableFile(atPath: "/bin/dash") ? ["/bin/dash"] : [])
+        for shell in shells {
             let run = "TMPDIR=" + WorkspaceFiles.quote(sandbox.path("tmp")) + " " + shell + " -c " + WorkspaceFiles.quote(script)
-            try sandbox.sh("cd repo && " + run + " | head -c 10 > /dev/null; " + run + " > /dev/null & pid=$!; "
-                           + "sleep 0.1; kill $pid; status=0; wait $pid || status=$?; [ $status -ne 0 ]")
+            let began = Date()
+            try sandbox.sh("rm -f \(started); " + run + " > /dev/null 2>&1 & pid=$!; n=0; "
+                           + "while [ ! -e \(started) ] && [ $n -lt 200 ]; do sleep 0.05; n=$((n + 1)); done; "
+                           + "[ -e \(started) ]; kill $pid; status=0; wait $pid || status=$?; [ $status -ne 0 ]")
+            XCTAssertLessThan(Date().timeIntervalSince(began), 4, shell)
             XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: sandbox.path("tmp")), [], shell)
         }
     }
