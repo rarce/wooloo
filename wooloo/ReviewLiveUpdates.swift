@@ -5,7 +5,9 @@ import Foundation
 /// while the review is hidden or its window is inactive; what happened meanwhile is read once when it is shown.
 @MainActor
 final class ReviewLiveUpdates {
-    /// A local change. `paths` are relative to the worktree, and nil when events said to rescan everything.
+    /// A local change. `paths` are relative to the Space's folder (`location.root`), which is not the repository's top
+    /// level when the Space is a folder of it: the listing's paths are (`ReviewRepositoryPaths`). Nil when events said to
+    /// rescan everything.
     var onChange: (_ paths: [String]?) -> Void = { _ in }
     /// One poll; returns whether it found a change (and has refreshed the review).
     var onPoll: () async -> Bool = { false }

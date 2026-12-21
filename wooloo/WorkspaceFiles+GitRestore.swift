@@ -456,6 +456,22 @@ extension WorkspaceFiles {
         try validateRelativePath(path)
         guard location.isLocal else { throw GitStagingError.refused("The Trash is only available on this Mac") }
         _ = try reviewVerdict(gitScript(reviewCheckScript(path: path, token: token), at: location, label: "git review check", limit: 4_000))
-        return WorkspaceTrashedItem(path: path, trashPath: try trash(path, at: location))
+        // The check above ran at the top level, where the listed path is; the Trash takes it from there too, not from
+        // the Space's folder, where the same words name another file (or none).
+        return WorkspaceTrashedItem(path: path, trashPath: try trash(path, at: reviewTopLocation(of: location)))
+    }
+
+    /// Puts what `reviewTrashFile` trashed back, at the listed path from the repository's top level.
+    @available(*, noasync, message: "Blocks its thread: call it inside WorkspaceFiles.blocking")
+    static func reviewRestoreTrashed(_ item: WorkspaceTrashedItem, at location: WorkspaceFileLocation) throws {
+        try restore(item.trashPath, to: item.path, at: reviewTopLocation(of: location))
+    }
+
+    /// `location` at the repository's top level, for the writes of a listed path. Throws when git cannot say where
+    /// that is: a write at a guess could reach another file.
+    @available(*, noasync, message: "Blocks its thread: call it inside WorkspaceFiles.blocking")
+    private static func reviewTopLocation(of location: WorkspaceFileLocation) throws -> WorkspaceFileLocation {
+        guard let repository = reviewRepository(of: location) else { throw GitStagingError.refused("Git did not say where the repository is") }
+        return repository.topLocation(in: location)
     }
 }

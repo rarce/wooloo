@@ -744,17 +744,19 @@ struct ContentCommands {
                               backend: space.backend)
     }
 
-    /// Opens a file of a reviewed worktree in an editor tab.
+    /// Opens a file of a reviewed worktree in an editor tab. `path` is the review's: relative to the repository's top
+    /// level, which a Space in a folder of its repository is not (`ReviewRepositoryPaths.opening`).
     func openReviewFile(_ path: String, line: Int? = nil, in worktree: WorkspaceFileLocation) {
         guard let space = explorerLocation, acceptsFileAction(at: space) else { return }
+        let opened = window.reviews.repository(for: worktree)?.opening(path, in: worktree) ?? (worktree, path)
         // The line is the saved file's. A tab with unsaved edits shows the line where a note's mark is: the saved
         // line moved onto the buffer (a line the edits removed stays as it was, as nothing better is known).
         var target = line
-        let id = WorkspaceDocument(space: documents.space, location: worktree, path: path, kind: .file).id
+        let id = WorkspaceDocument(space: documents.space, location: opened.location, path: opened.path, kind: .file).id
         if let line, let open = documents.documents.first(where: { $0.id == id }), open.isDirty {
             target = EditorNoteProjection.line(line, saved: open.savedText, buffer: open.text) ?? line
         }
-        documents.open(.file, path: path, at: worktree, reveal: target.map { WorkspaceDocumentReveal(line: $0, range: nil) }, focus: true)
+        documents.open(.file, path: opened.path, at: opened.location, reveal: target.map { WorkspaceDocumentReveal(line: $0, range: nil) }, focus: true)
     }
 
     /// What a review's notes need from this window: who the send would go to, and the paste that shows the terminal

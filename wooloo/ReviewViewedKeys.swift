@@ -87,6 +87,12 @@ struct ReviewHashCache: Sendable {
 
     mutating func invalidateAll() { entries.removeAll() }
 
+    /// Forgets the hashes of the paths that do not start with `prefix` (the listing's paths outside a Space's folder).
+    mutating func invalidate(outside prefix: String) {
+        guard !prefix.isEmpty else { return }
+        entries = entries.filter { $0.key.hasPrefix(prefix) }
+    }
+
     /// The paths of `signatures` whose hash is missing or stale.
     func missing(_ signatures: [String: String]) -> [String] {
         signatures.filter { hash(for: $0.key, signature: $0.value) == nil }.map(\.key).sorted()

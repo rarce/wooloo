@@ -190,7 +190,7 @@ struct ReviewRepositoryIO: ReviewUndoIO {
     func untrash(_ item: WorkspaceTrashedItem) async throws {
         let location = location
         try await WorkspaceFiles.blocking(at: location, priority: .userInitiated) {
-            try WorkspaceFiles.restore(item.trashPath, to: item.path, at: location)
+            try WorkspaceFiles.reviewRestoreTrashed(item, at: location)
         }
     }
 

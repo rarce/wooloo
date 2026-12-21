@@ -12,6 +12,7 @@ final class ReviewSubfolderSpaceTests: XCTestCase {
     private var top: WorkspaceFileLocation!
     private var space: WorkspaceFileLocation!
     private var directory: URL!
+    private var savedTrash: (@Sendable (URL) throws -> URL)?
     private let notes = (1...6).map { "b line \($0)" }
 
     override func setUpWithError() throws {
@@ -29,6 +30,7 @@ final class ReviewSubfolderSpaceTests: XCTestCase {
     }
 
     override func tearDown() {
+        if let savedTrash { WorkspaceFiles.trashItem = savedTrash }
         ReviewNotesFile.flush()
         try? FileManager.default.removeItem(at: directory)
         sandbox.tearDown()
@@ -118,24 +120,27 @@ final class ReviewSubfolderSpaceTests: XCTestCase {
         XCTAssertEqual(entry.viewedKey(root: ReviewWorktrees.normalized(space.root)), key.key)
     }
 
+    func testTheEditorAndReviewAgreeOnTheRootAndThePathOfAFileInASubfolderSpace() async throws {
+        let location = space!
+        let found = try await WorkspaceFiles.blocking(at: location) { WorkspaceFiles.reviewRepository(of: location) }
+        let repository = try XCTUnwrap(found)
+        // The editor's answer for a file in the Space's folder: the Space's own root, and the path from the top.
+        let root = EditorWorktree.root(forToplevel: repository.toplevel, directory: space.root, known: [space.root], canonical: { $0 })
+        XCTAssertEqual(root, ReviewWorktrees.normalized(space.root))
+        XCTAssertEqual(repository.listed("x.swift"), "app/x.swift", "the path Review lists the file under")
+        let parsed = EditorWorktree.parse(Data("\(repository.toplevel)\n\(repository.prefix)\n".utf8))
+        XCTAssertEqual(parsed?.prefix, repository.prefix)
+        XCTAssertEqual(parsed?.toplevel, repository.toplevel)
+    }
+
     func testTheSpaceAndTheTopNameTheTopAndTheFolder() async throws {
         let (location, topLocation) = (space!, top!)
-        let found = try await WorkspaceFiles.blocking(at: location) { (WorkspaceFiles.reviewTop(of: location), WorkspaceFiles.reviewTop(of: topLocation)) }
+        let found = try await WorkspaceFiles.blocking(at: location) {
+            (WorkspaceFiles.reviewRepository(of: location), WorkspaceFiles.reviewRepository(of: topLocation))
+        }
         XCTAssertEqual(found.0?.prefix, "app/")
         XCTAssertEqual(found.1?.prefix, "")
         XCTAssertEqual(found.0?.toplevel, found.1?.toplevel)
-    }
-
-    func testTheEditorAndReviewAgreeOnTheRootAndThePathOfAFileInASubfolderSpace() async throws {
-        let location = space!
-        let found = try await WorkspaceFiles.blocking(at: location) { WorkspaceFiles.reviewTop(of: location) }
-        let git = try XCTUnwrap(found)
-        // The editor's answer for a file in the Space's folder: the Space's own root, and the path from the top.
-        let root = EditorWorktree.root(forToplevel: git.toplevel, directory: space.root, known: [space.root], canonical: { $0 })
-        XCTAssertEqual(root, ReviewWorktrees.normalized(space.root))
-        XCTAssertEqual(git.prefix + "x.swift", "app/x.swift", "the path Review lists the file under")
-        let parsed = EditorWorktree.parse(Data("\(git.toplevel)\n\(git.prefix)\n".utf8))
-        XCTAssertEqual(parsed?.prefix, git.prefix)
     }
 
     func testTheQuietFoldersAreTheSpacesOwnAndFromItsFolder() async throws {
@@ -156,6 +161,78 @@ final class ReviewSubfolderSpaceTests: XCTestCase {
         XCTAssertNotEqual(before, after, "the signature covers what the listing lists: the whole repository")
     }
 
+    // MARK: Reached through a symlink
+
+    func testASpaceReachedThroughASymlinkReadsFromTheRealTopLevel() async throws {
+        // `cd` into the link is logical, and `../` of it leaves the folder that holds the link, not the repository.
+        _ = try sandbox.sh("ln -s repo/app link")
+        let linked = sandbox.location("link")
+        let read = try await listing(at: linked, extra: ["app/b.txt"])
+        let entries = Dictionary(uniqueKeysWithValues: read.entries.map { ($0.path, $0) })
+        XCTAssertEqual(entries["app/x.swift"]?.contentHash, try hash("app/x.swift"))
+        XCTAssertEqual(entries["top.txt"]?.contentHash, try hash("top.txt"))
+        XCTAssertEqual(entries["app/new.swift"]?.counts, ReviewLineCounts(additions: 1, deletions: 0))
+        XCTAssertEqual(read.extraHashes["app/b.txt"], try hash("app/b.txt"))
+        let signature = try await WorkspaceFiles.blocking(at: linked) { try WorkspaceFiles.reviewSignature(scope: .unstaged, revision: "HEAD", at: linked) }
+        XCTAssertFalse(signature.isEmpty)
+    }
+
+    // MARK: What is written
+
+    private func useSandboxTrash() throws {
+        let trash = sandbox.path("Trash")
+        try FileManager.default.createDirectory(atPath: trash, withIntermediateDirectories: true)
+        savedTrash = WorkspaceFiles.trashItem
+        WorkspaceFiles.trashItem = { url in
+            let destination = URL(fileURLWithPath: trash).appendingPathComponent(UUID().uuidString + "-" + url.lastPathComponent)
+            try FileManager.default.moveItem(at: url, to: destination)
+            return destination
+        }
+    }
+
+    func testTheTrashTakesTheListedFileAndNotAnotherAtTheDoubledPath() async throws {
+        try useSandboxTrash()
+        // The listed path read from the Space's folder would be app/app/new.swift: a file there is not Review's.
+        try sandbox.write(["app/app/new.swift": "decoy\n"], in: "repo")
+        let location = space!
+        let expected = try hash("app/new.swift")
+        let item = try await WorkspaceFiles.blocking(at: location) {
+            try WorkspaceFiles.reviewTrashFile(path: "app/new.swift", expecting: expected, at: location)
+        }
+        XCTAssertFalse(FileManager.default.fileExists(atPath: sandbox.path("repo/app/new.swift")), "the listed file is in the Trash")
+        XCTAssertEqual(try sandbox.read("app/app/new.swift", in: "repo"), "decoy\n", "the file at the doubled path is untouched")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: item.trashPath))
+
+        try await WorkspaceFiles.blocking(at: location) { try WorkspaceFiles.reviewRestoreTrashed(item, at: location) }
+        XCTAssertEqual(try sandbox.read("app/new.swift", in: "repo"), "new\n", "it comes back where it was")
+        XCTAssertEqual(try sandbox.read("app/app/new.swift", in: "repo"), "decoy\n")
+    }
+
+    func testTheTrashAtTheTopIsAsBefore() async throws {
+        try useSandboxTrash()
+        let location = top!
+        let expected = try hash("app/new.swift")
+        let item = try await WorkspaceFiles.blocking(at: location) {
+            try WorkspaceFiles.reviewTrashFile(path: "app/new.swift", expecting: expected, at: location)
+        }
+        XCTAssertFalse(FileManager.default.fileExists(atPath: sandbox.path("repo/app/new.swift")))
+        try await WorkspaceFiles.blocking(at: location) { try WorkspaceFiles.reviewRestoreTrashed(item, at: location) }
+        XCTAssertEqual(try sandbox.read("app/new.swift", in: "repo"), "new\n")
+    }
+
+    // MARK: Unsaved tabs
+
+    func testTheUnsavedTabsOfASubfolderSpaceAreNamedAsTheListingNamesThem() async throws {
+        let location = space!
+        let found = try await WorkspaceFiles.blocking(at: location) { WorkspaceFiles.reviewRepository(of: location) }
+        let repository = try XCTUnwrap(found)
+        let tabs: [(machine: String?, absolute: String)] = [(nil, sandbox.path("repo/app/x.swift")), (nil, sandbox.path("repo/top.txt"))]
+        XCTAssertEqual(ReviewTabPaths.unsavedPaths(tabs: tabs, space: space, repository: repository), ["app/x.swift", "top.txt"],
+                       "also a file of the repository outside the Space's folder")
+        XCTAssertEqual(ReviewTabPaths.unsavedPaths(tabs: tabs, space: space, repository: nil), ["x.swift"],
+                       "until the place of the folder is known, from the Space's root")
+    }
+
     // MARK: A session
 
     private func openSession() async -> ReviewSession {
@@ -164,7 +241,7 @@ final class ReviewSubfolderSpaceTests: XCTestCase {
                                     notesFile: ReviewNotesFile(url: directory.appendingPathComponent("review-notes.json")),
                                     inboxes: ReviewNoteInboxes())
         session.open()
-        await waitUntil("listing") { !session.isLoading && !session.state.files.isEmpty }
+        await waitUntil("listing") { !session.isLoading && !session.state.files.isEmpty && session.repository != nil }
         return session
     }
 
@@ -180,7 +257,7 @@ final class ReviewSubfolderSpaceTests: XCTestCase {
         session.markViewed("app/x.swift")
         XCTAssertTrue(session.isViewed("app/x.swift"))
         session.refresh(manual: true)
-        try? await Task.sleep(for: .milliseconds(500))
+        await waitUntil("refreshed") { !session.isLoading && !session.isStale("app/x.swift") }
         XCTAssertTrue(session.isViewed("app/x.swift"), "an unchanged file keeps its mark")
 
         // Same number of lines, so only the content hash tells.
@@ -198,6 +275,60 @@ final class ReviewSubfolderSpaceTests: XCTestCase {
         try session.notes.add(note)
         await waitUntil("located") { session.noteResolutions[note.id] == .inFile(start: 3, end: 3) }
         XCTAssertEqual(session.display(of: note).state, "In the file")
+        session.close()
+    }
+
+    func testAnEventOfTheWatcherNamesTheListedFileStaleAndNotAnother() async throws {
+        let session = await openSession()
+        await waitUntil("settled") { !session.isStale("app/x.swift") && !session.isStale("top.txt") }
+        // The watcher names the path from the Space's folder.
+        session.live.onChange(["x.swift"])
+        XCTAssertTrue(session.isStale("app/x.swift"), "the listed path, not the watcher's")
+        XCTAssertFalse(session.isStale("x.swift"))
+        XCTAssertFalse(session.isStale("top.txt"), "not everything: the prefix was known")
+        await waitUntil("read") { !session.isStale("app/x.swift") }
+        session.close()
+    }
+
+    func testAnEventRereadsAnEditThatKeepsTheCounts() async throws {
+        let session = await openSession()
+        try sandbox.write(["app/x.swift": "one\ntwo\nTHREE\n"], in: "repo")
+        session.live.onChange(["x.swift"])
+        let expected = try hash("app/x.swift")
+        await waitUntil("hash of the new text") { session.state.entry("app/x.swift")?.contentHash == expected }
+        session.close()
+    }
+
+    func testAnActionsRefreshInvalidatesTheListedPathOnce() async throws {
+        let session = await openSession()
+        // What an action names is the listing's path already: it must not get the folder's prefix a second time.
+        try sandbox.write(["app/x.swift": "one\ntwo\nTHREE\n"], in: "repo")
+        session.refreshReleasingBusy(paths: ["app/x.swift"])
+        let expected = try hash("app/x.swift")
+        await waitUntil("hash of the new text") { session.state.entry("app/x.swift")?.contentHash == expected }
+        session.close()
+    }
+
+    func testARefreshOfOneFileAlsoReadsAgainTheFilesOutsideTheFolder() async throws {
+        let session = await openSession()
+        // No event reaches the review from outside the folder, so the next refresh is when this edit is noticed: the
+        // counts stay the same, which is all the stored hash is keyed by.
+        try sandbox.write(["top.txt": "top\nMORE\n"], in: "repo")
+        session.refresh(manual: false, paths: ["app/x.swift"])
+        let expected = try hash("top.txt")
+        await waitUntil("hash of the new text") { session.state.entry("top.txt")?.contentHash == expected }
+        session.close()
+    }
+
+    func testADiscardOfAFileWithAnUnsavedTabIsRefusedInASubfolderSpace() async throws {
+        let session = await openSession()
+        session.visibleFilesChanged(Set(session.diff.files.map(\.key)))
+        await waitUntil("patch") { session.diff.files.first { $0.path == "app/x.swift" }?.hunks.isEmpty == false }
+        let key = try XCTUnwrap(session.diff.files.first { $0.path == "app/x.swift" }?.key)
+        await waitUntil("available") { session.actions.availability(of: .discard, for: .file(key)) == .available }
+        let tabs: [(machine: String?, absolute: String)] = [(nil, sandbox.path("repo/app/x.swift"))]
+        session.setUnsavedPaths(ReviewTabPaths.unsavedPaths(tabs: tabs, space: space, repository: session.repository))
+        XCTAssertEqual(session.actions.availability(of: .discard, for: .file(key)), .unavailable(reason: "Save or close the editor tab first"))
         session.close()
     }
 }

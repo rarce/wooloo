@@ -7,7 +7,8 @@ import Foundation
 /// A Space can sit in a folder of its repository (`<repo>/app`), and then a command runs there, not at the top.
 /// Every path Review lists is relative to the repository top level (`status`, `diff-index` and `diff-files` name
 /// it so, whatever the directory), so a read that opens a path itself must start there: a script with
-/// `repositoryTop`, a pathspec with `:(top,literal)`, a file read at `reviewTop`. The key's root stays the Space's.
+/// `repositoryTop`, a pathspec with `:(top,literal)`, a file read at `ReviewRepositoryPaths.topLocation`. The
+/// viewed keys' root stays the Space's. `ReviewRepositoryPaths` converts between the two kinds of path.
 extension WorkspaceFiles {
     /// What a read of a scope found.
     struct ReviewListing: Sendable {
@@ -35,27 +36,17 @@ extension WorkspaceFiles {
     }
 
     /// The first line of a script that opens paths the listing named: the repository top level, where they are
-    /// relative to. At the top it is `cd ./`; outside a repository the command prints nothing and the script
-    /// stays where it is.
-    static let repositoryTop = #"cd "./$(git rev-parse --show-cdup)" || exit 1"#
+    /// relative to. At the top it is `cd -P ./`; outside a repository the command prints nothing and the script
+    /// stays where it is. `-P`: the script has entered the Space's folder through whatever spelling its root has, a
+    /// symlink included, and `../` of a logical `cd` leaves the folder that holds the link, not the repository.
+    static let repositoryTop = #"cd -P "./$(git rev-parse --show-cdup)" || exit 1"#
 
-    /// The top level of the repository `location` is in and the Space's folder within it (`app/`, empty at the top),
-    /// as `git rev-parse --show-toplevel --show-prefix` prints them. Nil when git cannot say.
+    /// Where the Space's folder is in its repository, as `git rev-parse --show-toplevel --show-prefix` says. Nil when
+    /// git cannot say (an SSH connection that dropped, not a repository).
     @available(*, noasync, message: "Blocks its thread: call it inside WorkspaceFiles.blocking")
-    static func reviewTop(of location: WorkspaceFileLocation) -> (toplevel: String, prefix: String)? {
+    static func reviewRepository(of location: WorkspaceFileLocation) -> ReviewRepositoryPaths? {
         guard let data = try? git(location, ["rev-parse", "--show-toplevel", "--show-prefix"], limit: 16_000, optionalLocks: false) else { return nil }
-        let lines = String(decoding: data, as: UTF8.self).split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
-        guard lines.count >= 2, !lines[0].isEmpty else { return nil }
-        return (lines[0], lines[1])
-    }
-
-    /// `location` moved to the repository top level, to read a path the listing named; `location` itself at the top
-    /// or when git cannot say.
-    @available(*, noasync, message: "Blocks its thread: call it inside WorkspaceFiles.blocking")
-    static func reviewTopLocation(of location: WorkspaceFileLocation) -> WorkspaceFileLocation {
-        guard let top = reviewTop(of: location), !top.prefix.isEmpty else { return location }
-        return WorkspaceFileLocation(machine: location.machine, session: location.session, workspaceID: location.workspaceID,
-                                     workspaceLabel: location.workspaceLabel, root: top.toplevel, backend: location.backend)
+        return ReviewRepositoryPaths.parse(data)
     }
 
     /// A patch read with its diff options: the arguments and the decoding take the same `DiffOptions`, so a
@@ -240,9 +231,12 @@ extension WorkspaceFiles {
     /// The text of the files that have notes on the file, up to `maximumFileBytes`, for `asks`: a path and the
     /// content hash the caller knows for it, or nil, in which case it is hashed here first. A hash of `-` is a file
     /// that is gone (no read). The text must be UTF-8 without NUL bytes, else it is unreadable. A path that cannot be
-    /// asked about or cannot be read is `unreadable`; nothing is claimed about its lines.
+    /// asked about or cannot be read is `unreadable`; nothing is claimed about its lines. The paths are the listing's,
+    /// relative to the repository top: `repository` says where the Space's folder is when the caller knows; otherwise
+    /// it is asked here, once. When git cannot say, a path has no result at all (not `unreadable`), so the caller
+    /// reads it again instead of keeping a failure under a hash that is right.
     @available(*, noasync, message: "Blocks its thread: call it inside WorkspaceFiles.blocking")
-    static func reviewWorkTreeFiles(_ asks: [(path: String, hash: String?)],
+    static func reviewWorkTreeFiles(_ asks: [(path: String, hash: String?)], repository: ReviewRepositoryPaths? = nil,
                                     at location: WorkspaceFileLocation) -> [String: ReviewWorkTreeRead] {
         let valid = asks.filter { (try? validateRelativePath($0.path)) != nil }
         var hashes = Dictionary(valid.compactMap { ask in ask.hash.map { (ask.path, $0) } }, uniquingKeysWith: { first, _ in first })
@@ -253,13 +247,17 @@ extension WorkspaceFiles {
                 hashes.merge(parseHashes(data)) { _, found in found }
             }
         }
+        var top: WorkspaceFileLocation? = location
+        if !valid.isEmpty {
+            let place = repository ?? reviewRepository(of: location)
+            top = place?.topLocation(in: location)
+        }
         var found: [String: ReviewWorkTreeRead] = [:]
-        // The paths are the listing's: relative to the repository top level, which a Space in a folder of it is not.
-        let top = valid.isEmpty ? location : reviewTopLocation(of: location)
         for ask in asks {
             let hash = hashes[ask.path] ?? ""
             guard (try? validateRelativePath(ask.path)) != nil else { found[ask.path] = ReviewWorkTreeRead(hash: hash, file: .unreadable); continue }
             if hash == "-" { found[ask.path] = ReviewWorkTreeRead(hash: hash, file: .missing); continue }
+            guard let top else { continue }
             guard let data = try? readData(ask.path, at: top, limit: maximumFileBytes), !isBinaryData(data) else {
                 found[ask.path] = ReviewWorkTreeRead(hash: hash, file: .unreadable)
                 continue
@@ -362,8 +360,9 @@ extension WorkspaceFiles {
     /// filter, the link text of a symlink, `-` for a path that is not there), the work tree's and the index's
     /// `diff-index -M --raw` of the whole repository, whose left oid is the path's HEAD blob also for a renamed
     /// file, and, for a path they do not name, `headBlobSection`. The version the editor read is not used: it hashes
-    /// what the editor opened, which for a symlink is the target. `path` is relative to `location.root`, as the
-    /// listing names it. Nil when a part is unknown: a path with a newline or that does not validate, or a lookup
+    /// what the editor opened, which for a symlink is the target. `path` is the listing's: relative to the repository
+    /// top level (`app/x.swift` for a Space at `<repo>/app`), not to `location.root`, which only roots the key.
+    /// Nil when a part is unknown: a path with a newline or that does not validate, or a lookup
     /// that failed. `status` (with `GIT_OPTIONAL_LOCKS=0`, as every batch read) says whether the listing has the path at all.
     @available(*, noasync, message: "Blocks its thread: call it inside WorkspaceFiles.blocking")
     static func reviewViewedKey(path: String, at location: WorkspaceFileLocation) throws -> ReviewViewedFileKey? {

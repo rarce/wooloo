@@ -30,6 +30,15 @@ enum ReviewTabPaths {
         return result
     }
 
+    /// The listing's paths of the tabs among `tabs` that are files of the repository `space` is in: relative to its top
+    /// level, like the files Review lists (`app/x.swift`), also for a file outside the Space's folder. Before the
+    /// repository's place is known (`repository` is nil) they are relative to the Space's root.
+    static func unsavedPaths(tabs: [(machine: String?, absolute: String)], space: WorkspaceFileLocation,
+                             repository: ReviewRepositoryPaths?) -> Set<String> {
+        paths(in: repository?.toplevel ?? space.root, machine: space.machine?.id, tabs: tabs,
+              resolve: space.isLocal ? localResolver : standardized)
+    }
+
     /// Whether a tab's file is the file `path` of the worktree `root`.
     static func isSameFile(tab: (machine: String?, absolute: String), root: String, machine: String?, path: String,
                            resolve: (String) -> String) -> Bool {
