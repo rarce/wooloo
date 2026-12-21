@@ -33,8 +33,10 @@ struct AgentQueues: Equatable, Sendable {
             guard let outOfView = rows.first(where: { notFullyInView.contains($0.paneID) }) else { return nil }
             return Counter(count: rows.count, target: outOfView.paneID)
         }
-        needsYou = counter(listed.filter { $0.state == .blocked })
-        ready = counter(listed.filter { $0.state == .done })
+        // One source for who waits and who finished: the list's own groups (`AgentListGroups`).
+        let groups = AgentListGroups(listed)
+        needsYou = counter(groups.needsYou)
+        ready = counter(groups.readyToReview)
         let parts = [hiddenWaiting > 0 ? "\(hiddenWaiting) waiting hidden" : nil,
                      hiddenFinished > 0 ? "\(hiddenFinished) ready hidden" : nil].compactMap { $0 }
         hiddenLine = parts.isEmpty ? nil : parts.joined(separator: " · ")

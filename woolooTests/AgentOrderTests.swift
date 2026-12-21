@@ -76,6 +76,26 @@ final class AgentOrderTests: XCTestCase {
         XCTAssertEqual(AgentOrder.order(places), [3, 2, 1, 0])
     }
 
+    /// The keys read the one list in its order: a state change in between moves nothing, and they wrap.
+    func testTheKeysWalkTheListInTabOrderWhateverTheStates() {
+        let arrival = [agent("p4", space: "s2", tab: "t3", .done), agent("p3", tab: "t2", .blocked), agent("p2", .done),
+                       agent("p1", .blocked)]
+        var groups = AgentListGroups(AgentOrder.listed(arrival, in: session()))
+        XCTAssertEqual(groups.all.map(\.paneID), ["p1", "p2", "p3", "p4"])
+        XCTAssertEqual(groups.nextWaiting(after: nil)?.paneID, "p1")
+        XCTAssertEqual(groups.nextWaiting(after: "p1")?.paneID, "p3")
+        XCTAssertEqual(groups.nextWaiting(after: "p3")?.paneID, "p1", "wraps")
+        XCTAssertEqual(groups.nextFinished(after: "p2")?.paneID, "p4")
+        XCTAssertEqual(groups.nextFinished(after: "p4")?.paneID, "p2")
+        // p4 asks and p1 finishes: the rows stay, the keys follow.
+        let changed = [agent("p4", space: "s2", tab: "t3", .blocked), agent("p3", tab: "t2", .blocked), agent("p2", .done),
+                       agent("p1", .done)]
+        groups = AgentListGroups(AgentOrder.listed(changed, in: session()))
+        XCTAssertEqual(groups.all.map(\.paneID), ["p1", "p2", "p3", "p4"])
+        XCTAssertEqual(groups.nextWaiting(after: "p3")?.paneID, "p4")
+        XCTAssertEqual(groups.nextFinished(after: "p1")?.paneID, "p2")
+    }
+
     /// The order is a pure function of the places: a permutation of any input sorts to the same list.
     func testAnyArrivalOrderGivesTheSameList() {
         let all = [agent("p1"), agent("p2"), agent("p3", tab: "t2"), agent("p4", space: "s2", tab: "t3")]
