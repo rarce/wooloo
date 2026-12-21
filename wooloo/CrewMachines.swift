@@ -124,8 +124,10 @@ enum CrewMachines {
         case machinesUnreadable
         case unknownMachine
         case notConnected(state: String, why: String?)
-        /// It is connected, and it did not answer, or said something that is not a list of terminals.
+        /// It is connected, and it did not answer in time: it is not asked anything else.
         case unanswered
+        /// It answered, with a command that failed (a machine without `hc`, for one) or something that is not a list of terminals.
+        case unusable
     }
 
     /// A terminal as this core's list shows it, of what `presence` reads.
@@ -170,7 +172,8 @@ enum CrewMachines {
     /// What the answer of `machine` to `terminalsLine` makes of `role` (nil: it could not be asked). A row with a `/` is a terminal of
     /// another machine that this one mirrors. A row that `listed` shows live as another role's is known, and is not this role.
     static func presence(of role: String, on machine: String, answer: Exec?, listed: [Listed]) -> Presence {
-        guard let answer, answer.succeeded, let live = liveTerminals(in: answer.stdout) else { return .unknown(.unanswered) }
+        guard let answer, !answer.timedOut else { return .unknown(.unanswered) }
+        guard answer.succeeded, let live = liveTerminals(in: answer.stdout) else { return .unknown(.unusable) }
         let others = Set(listed.compactMap { terminal -> String? in
             guard terminal.isLive, let tab = terminal.tab, !tab.isEmpty, tab != role else { return nil }
             return terminal.address

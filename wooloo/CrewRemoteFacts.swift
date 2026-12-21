@@ -56,7 +56,9 @@ enum CrewRemoteFacts {
             if absent.contains(machine) {
                 let found = CrewMachines.presence(of: placement, crew: crew, on: machine, machines: machines, listed: listed, connection: connection)
                 presence[machine] = found
-                guard found == .absent else { continue }
+                // A machine that answered something unusable is asked for its prerequisites too: `hc` may be what is missing. One that did
+                // not answer is not asked twice.
+                guard found == .absent || found == .unknown(.unusable) else { continue }
             }
             if let probe = (try? CrewMachines.probe(on: connection, machine: machine, root: placement.root)) ?? nil {
                 probes[machine] = .answered(probe)

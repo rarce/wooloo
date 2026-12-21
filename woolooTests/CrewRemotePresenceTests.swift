@@ -162,6 +162,30 @@ final class CrewRemotePresenceTests: XCTestCase {
         }
     }
 
+    func testAMachineWithoutHcIsNamedAsSuch() throws {
+        let h = try harness()
+        h.core.update { core in
+            core.terminalsAnswer = ["build-box": (127, "", "sh: hc: not found")]
+            core.machineExec = { params in
+                (params["line"] as? String ?? "").contains("hc --version") ? (0, "hc=0\nclaude=1\nroot=/home/ci/wooloo\n", "") : (127, "", "")
+            }
+        }
+        let plan = try plan(h)
+        XCTAssertEqual(plan.warnings, ["`hc` is not on the PATH of build-box"])
+        try assertLeftAlone(h, "`hc` is not on the PATH of build-box", lead: "create")
+    }
+
+    func testAMachineThatDoesNotAnswerIsAskedOnce() throws {
+        let h = try harness()
+        h.core.update { $0.overrides["machine.exec"] = { _ in nil } }
+        let plan = try plan(h)
+        XCTAssertEqual(plan.actions.map(\.action), ["create", "skip"])
+        XCTAssertEqual(plan.warnings, [Self.unread])
+        XCTAssertEqual(h.core.callsTo("machine.exec").count, 1, "each question can take seconds")
+        XCTAssertEqual(questions(h).count, 1)
+        try assertLeftAlone(h, Self.unread, lead: "create")
+    }
+
     func testAMachineThatIsDownKeepsItsOwnSentenceAndIsNotAsked() throws {
         let h = try started()
         h.core.update { $0.unreachableMachines = ["build-box"] }

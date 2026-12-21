@@ -183,7 +183,7 @@ enum CrewRemotePlan {
     }
 
     /// Why the role placed on `machine`, which the core's list does not show there, may not be started: nil only when the machine
-    /// answered that it does not run there (`CrewMachines.Presence.absent`).
+    /// answered that it does not run there (`CrewMachines.Presence.absent`). A machine without `hc` cannot say it, and that is the reason then.
     static func presenceProblem(on machine: String, facts: Facts) -> Problem? {
         switch facts.presence[machine] ?? .unknown(CrewMachines.doubt(about: machine, in: facts.machines) ?? .unanswered) {
         case .absent: nil
@@ -192,6 +192,8 @@ enum CrewRemotePlan {
         case .unknown(.unknownMachine): .unknownMachine
         case .unknown(.notConnected(let state, let why)): .machineNotConnected(state: state, why: why)
         case .unknown(.unanswered): .terminalsUnreadable
+        case .unknown(.unusable):
+            if case .answered(let probe)? = facts.probes[machine], !probe.hc { .hcMissing } else { .terminalsUnreadable }
         }
     }
 
@@ -245,9 +247,9 @@ enum CrewRemotePlan {
             if !CrewHostsPath.shellSafe(placement.root) { problems.append(.unsafeRoot) }
 
             // What the machine said about the role, and then about `hc`, `claude` and the checkout; only a machine that is there can
-            // be asked, and one that did not say that the role is absent is asked nothing else.
+            // be asked. When it did not say that the role is absent, that is the reason, unless it has no `hc`: then what it lacks is said.
             if known?.isConnected == true, CrewHostsPath.shellSafe(placement.root) {
-                if !listed.contains(placement.role), let problem = presenceProblem(on: machine, facts: facts) {
+                if !listed.contains(placement.role), let problem = presenceProblem(on: machine, facts: facts), problem != .hcMissing {
                     return Verdict(role: placement.role, machine: machine, problems: problems + [problem], resolvedRoot: nil)
                 }
                 switch facts.probes[machine] ?? .unanswered {

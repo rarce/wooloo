@@ -285,9 +285,18 @@ of a plan that the person sees and starts. `CrewRestart.swift` is not touched.
   |---|---|
   | `machine.list` fails, does not name M, or M is not `connected` | `unknown`, with the state and `why` when there are |
   | the placement has `core` (H6) and M's `id` is another one, or missing | `unknown`, as `anotherMachine`: M answers, but it is not the machine the role was started on, so its "none" says nothing about the role |
-  | `machine.exec on:M` of `hc --json ls --label crew.project=<crew>` (`posix`, 10 s; **not** filtered by `crew.tab`: a machine holds one role, so any live terminal of the crew there counts) fails, times out, is truncated, exits non-zero or is not an object with a `terminals` array | `unknown` |
+  | `machine.exec on:M` of `hc --json ls --label crew.project=<crew>` (`posix`, 10 s; **not** filtered by `crew.tab`: a machine holds one role, so any live terminal of the crew there counts) fails, times out, is truncated, exits non-zero or is not an object with a `terminals` array | `unknown`: `unanswered` when nothing came back in time, `unusable` when it answered something else |
   | it answers with a live row `tN` (no `/`), other than one that the list shows live as `M/tN` with the `crew.tab` of another role | `unlisted`: a terminal of the crew runs there and this core's list missed it, the role's or another role's (H0: the row does not say). One that the list shows with no `crew.tab`, or as finished, counts too |
   | it answers with no such row | `absent` |
+
+  A machine that answered something `unusable` is still asked for its prerequisites, since without `hc` this question fails first: when it has no `hc`, that is the
+  reason given (*"`hc` is not on the PATH of build-box"*, with the rest of what it lacks). One that did not answer is not asked twice: each question can take seconds.
+
+  Two rules that follow from "a machine holds one role" and "only its machine says that a role is absent":
+  - *Another live role of the crew on the machine* also stops the replacement of 2b and the resume of a stopped tab of the placed role there, not only a new terminal.
+    A placed role that runs is still shown as running.
+  - *A stopped tab of a placed role on this Mac* (one left from before it was placed) is not resumed until the machine answers `absent`, also while the machine is down: the same
+    conversation would be open twice. The way out is to take the role off the machine.
 
   Only `absent` may be created or resumed in a new terminal. `unknown` on a connected machine: left alone, *"fx-dev: the terminals of build-box could not
   be read, so nothing says whether it runs there; its role is left as it is"*. `unlisted`: left alone, *"fx-dev: build-box has a terminal of this crew that this core did not list;

@@ -132,8 +132,11 @@ final class CrewMachinesTests: XCTestCase {
         XCTAssertEqual(presence(answer(none)), .absent)
         XCTAssertEqual(presence(answer(#"{"terminals":[{"address":"mac/t4","state":"live"}]}"#)), .absent, "a terminal the machine mirrors is another machine's")
         XCTAssertEqual(presence(answer(one)), .unlisted)
-        for doubtful in [nil, answer(none, code: 1), answer(none, code: nil), answer(none, truncated: true), answer(none, timedOut: true), answer("")] {
-            XCTAssertEqual(presence(doubtful), .unknown(.unanswered))
+        for silent in [nil, answer(none, timedOut: true), answer("", code: nil, timedOut: true)] {
+            XCTAssertEqual(presence(silent), .unknown(.unanswered))
+        }
+        for unusable in [answer(none, code: 1), answer("", code: 127), answer(none, code: nil), answer(none, truncated: true), answer("")] {
+            XCTAssertEqual(presence(unusable), .unknown(.unusable), "it answered")
         }
     }
 
