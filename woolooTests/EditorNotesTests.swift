@@ -146,6 +146,7 @@ final class EditorNoteAvailabilityTests: XCTestCase {
         XCTAssertFalse(EditorNoteSave.proceeds(before: "a\nb\n", savedText: "a\nb\n", isDirty: true), "typed again while saving")
         XCTAssertFalse(EditorNoteSave.proceeds(before: "a\nb\n", savedText: "a\n", isDirty: false), "the save wrote another text")
         XCTAssertEqual(EditorNoteSave.textChanged, "The text changed while it was saved; no note was made")
+        XCTAssertEqual(EditorNoteSave.notSaved, "Not saved, so no note was made", "a save that did not start says so")
     }
 }
 

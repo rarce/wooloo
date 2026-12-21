@@ -709,13 +709,15 @@ struct WorkspaceDocumentView: View {
     /// if that wrote exactly this buffer; a save that asks first or fails opens no composer.
     private func saveThenNote(selection: NSRange) {
         let before = document.text
-        actions.onSaveThen {
+        let started = actions.onSaveThen {
             EditorAnnouncement.post("Saved")
             guard EditorNoteSave.proceeds(before: before, savedText: document.savedText, isDirty: document.isDirty) else {
                 return notes.report(EditorNoteSave.textChanged)
             }
             makeNote(selection: selection)
         }
+        // A save that was refused, or stopped to ask about a newer file on disk, writes nothing and runs no closure.
+        if !started { notes.report(EditorNoteSave.notSaved) }
     }
 
     private func makeNote(selection: NSRange) {

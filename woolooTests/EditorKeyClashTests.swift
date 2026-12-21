@@ -110,6 +110,12 @@ final class EditorKeyClashTests: XCTestCase {
         XCTAssertEqual(WoolooCommandItem.named(EditorCommand.revertChange.rawValue)?.shortcutLabel, "⌃⌘⌫")
         // ⌃⌘P is the text view's alias of Add Cursor Above: the reason Show Change is not on it.
         XCTAssertEqual(EditorKeyTable.aliases.first { chord($0)?.text == "⌃⌘p" }?.action, .command(.addCursorAbove))
+        // No command of the menu bar, the explorer or Review has them either.
+        for command in [EditorCommand.showChange, .revertChange] {
+            let label = WoolooCommandItem.named(command.rawValue)?.shortcutLabel
+            let holders = WoolooCommandItem.all.filter { $0.shortcutLabel == label }.map(\.action)
+            XCTAssertEqual(holders, [command.rawValue], "\(label ?? "") is only \(command.title)'s")
+        }
         for command in [EditorCommand.showChange, .revertChange] {
             XCTAssertTrue(command.editorDecides)
             XCTAssertTrue(command.needsSource)

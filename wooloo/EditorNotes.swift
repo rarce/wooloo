@@ -119,6 +119,9 @@ enum EditorNoteCopy {
 /// What a save made for a note leaves the command to do (#481 N13): the note quotes the saved text, so it is made only
 /// when the save wrote exactly the buffer the person selected in.
 enum EditorNoteSave {
+    /// Said when the save did not start: one is in flight, the machine cannot be reached, or the file changed on disk and
+    /// the tab asks first. Without it the command would seem to do nothing.
+    static let notSaved = "Not saved, so no note was made"
     static let textChanged = "The text changed while it was saved; no note was made"
 
     /// `before` is the buffer when the command was given; `savedText` and `isDirty` are the document's after the save.
