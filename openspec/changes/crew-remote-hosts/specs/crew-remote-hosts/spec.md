@@ -74,11 +74,11 @@ finding the message's nonce in the role's screen or recent scrollback together w
 
 #### Scenario: Nonce and submission
 - **WHEN** the nonce is found outside the input box, on a line that begins with the message's frame header, and the role's turn or status changed after the send, or the nonce appears as a submitted message
-- **THEN** the send is reported delivered and recorded.
+- **THEN** the send is reported delivered and recorded, once live check 7 has validated the echo (`deliveredByReading`); until then it is reported as typed, not confirmed submitted. Working with a changed status counts only together with that header line outside the box.
 
 #### Scenario: Nonce joined to a draft
 - **WHEN** the nonce is found on a submitted line that does not begin with the frame header, because core appended the message to text that was already in the input
-- **THEN** the send is reported as submitted joined to that text, not as delivered, and is not resent.
+- **THEN** the send is reported as submitted joined to that text, not as delivered, and is not resent (until check 7 has validated the echo it is reported as typed, not confirmed submitted).
 
 #### Scenario: Nonce only
 - **WHEN** the nonce is found without that evidence
