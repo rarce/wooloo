@@ -1,0 +1,30 @@
+## 1. Pure rules
+
+- [ ] 1.1 `CrewRestart`: `Notice.make(recorded:pid:foregroundPid:installed:)`; `Verdict.make(terminal facts, draft)` with
+  `.ready`, `.busy(reason)`, `.refused(reason)`; the steps (`exit`, `waitForShell`, `resume`) and their outcomes
+  (`CrewRestart.Outcome`). Tests: version comparison (`Version` already), the notice (older / same / newer / unknown / foreign
+  pid), the verdict (state × question × draft × foreground), the outcomes.
+- [ ] 1.2 `PromptDraft` (pure): reads a screen text and says `.empty`, `.text` or `.unknown`. Tests with real captures.
+
+## 2. Launch and plan
+
+- [ ] 2.1 `CrewLauncherRun`: write `crew.claude_version` and `crew.claude_pid` after a launch that reports (start and resume),
+  from a version read once per run. Tests with `FakeCoreServer`.
+- [ ] 2.2 `CrewPlan.restricted(to:)` and `CrewLauncher.restart(roles:)`: the plan Bring Up makes, kept to the chosen roles, each
+  of which must be a resume. Tests: only those roles' steps; a role that would start new is refused; options not confirmed
+  are refused as in Bring Up.
+- [ ] 2.3 The exit: `terminal.send` of `/exit` with core's draft hold and its cancel; the wait for the shell. Tests: sent text,
+  `if`, cancel on the budget, the 20 s timeout, nothing sent after `/exit`.
+
+## 3. UI and docs
+
+- [ ] 3.1 `CrewClaudeAvailability`: the installed version with its own age (5 min), shared by concurrent callers. Tests.
+- [ ] 3.2 Roster: the notice, the per-role action and its reasons, **Restart Idle Roles** in the ⋯ menu, progress and result
+  through the existing start progress. VoiceOver labels and announcement.
+- [ ] 3.3 `docs/crew.md`: the action, what it needs, the manual workaround.
+
+## 4. Checks
+
+- [ ] 4.1 CI green. On the Mac: `/exit` ends cleanly with an empty prompt and with the slash menu open; `--resume` on the new
+  binary keeps the conversation and the prompt; with a draft (just typed, and one older than 60 s) the restart is refused;
+  the same for the lead; a role in a worktree. Archive the change.

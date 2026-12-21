@@ -1,0 +1,61 @@
+## ADDED Requirements
+
+### Requirement: A role's started version is known
+
+Every launch of a Claude role (start or resume) SHALL record, on the role's terminal, the version of the `claude` it ran and
+the pid of that process. The roster SHALL compare the recorded version only while the terminal's foreground process is that
+pid.
+
+#### Scenario: A role started on an older version
+- **WHEN** a role's terminal says it started on 2.1.69 and the installed `claude` is 2.1.70
+- **THEN** the roster shows "Claude 2.1.70 installed · restart to apply" on that role.
+
+#### Scenario: A role Claude was restarted by hand
+- **WHEN** the foreground pid is not the recorded one
+- **THEN** the recorded version is not used: the role shows no notice, and its menu still offers the restart.
+
+#### Scenario: A role from before this feature
+- **WHEN** the terminal has no recorded version
+- **THEN** the roster shows no notice, and the role's menu offers the restart.
+
+### Requirement: A role may be restarted only when it is safe
+
+A role SHALL be restartable only when all hold: its terminal is live, the foreground process is the Claude of the role,
+its state is idle or done, no question is open (its own or a child record's), and no draft is typed in its prompt. Any
+other role SHALL be left alone and the roster SHALL say why: working, asks a question, has a draft, Claude not in front,
+not running. A role that is busy SHALL NOT be queued: the person asks again when it is free.
+
+#### Scenario: Working
+- **WHEN** a role is working
+- **THEN** its restart is unavailable and says "working".
+
+#### Scenario: A draft
+- **WHEN** a person has typed in the role's prompt and not sent it
+- **THEN** the restart is refused ("has a draft") and nothing is typed into the terminal.
+
+#### Scenario: Restart Idle Roles
+- **WHEN** the person restarts the idle roles of a crew where two roles are idle, one works and one asks
+- **THEN** the two idle roles restart and the others are listed as left alone, with why.
+
+### Requirement: A restart exits, waits and resumes the same conversation
+
+A restart SHALL send `/exit` to the role's Claude, wait until the shell is in the foreground (at most 20 s), and then resume
+the recorded conversation with the arguments Bring Up uses. It SHALL NOT start a new conversation: a role whose plan is not
+a resume is left stopped with that said. It SHALL NOT send anything else to the terminal after `/exit`.
+
+#### Scenario: A clean restart
+- **WHEN** an idle role restarts
+- **THEN** its tab shows the same conversation on the new binary with the role's prompt, and the recorded version is the new one.
+
+#### Scenario: Claude does not exit
+- **WHEN** the shell is not back in 20 s
+- **THEN** the role is not resumed, no second Claude is started, and the roster says "did not exit; check its tab".
+
+#### Scenario: The lead
+- **WHEN** the lead is restarted
+- **THEN** it behaves as any other role: same conversation, same prompt.
+
+### Requirement: A restart happens only when asked
+
+wooloo SHALL NOT restart a role, exit a Claude or resume a conversation because a newer version is installed. Only the
+person's action does.
