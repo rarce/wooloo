@@ -56,8 +56,16 @@ final class CrewClaudeAcceptanceTests: XCTestCase {
     /// A restart relaunches what was started: no preview, and sensitive options only as accepted.
     func testARestartNeedsNoPreviewButSensitiveOptionsMustBeTheAcceptedOnes() throws {
         XCTAssertNoThrow(try registry.authorizeRestart(.none, crew: crew), "no options")
-        let plain = try options("[claude]\ndisallowed_tools = [\"Bash\"]")
+        // #502: a crew that sets no mode has wooloo's Auto, which is sensitive, so only a mode that relaxes nothing is "plain".
+        let plain = try options("[claude]\npermission_mode = \"plan\"\ndisallowed_tools = [\"Bash\"]")
+        XCTAssertFalse(plain.hasSensitive)
         XCTAssertNoThrow(try registry.authorizeRestart(plain, crew: crew), "options that set nothing sensitive restart as they are")
+        let unset = try options("")
+        XCTAssertTrue(unset.hasSensitive)
+        XCTAssertThrowsError(try registry.authorizeRestart(unset, crew: crew), "the default Auto is confirmed once, before a restart too")
+        try registry.record(crew, "/repo", try XCTUnwrap(unset.fingerprint))
+        XCTAssertNoThrow(try registry.authorizeRestart(unset, crew: crew), "a crew that confirmed it at its start")
+        try registry.clear(crew)
         let risky = try options(sensitive)
         XCTAssertThrowsError(try registry.authorizeRestart(risky, crew: crew)) {
             XCTAssertTrue($0.localizedDescription.contains("Press Bring Up and confirm them"), $0.localizedDescription)

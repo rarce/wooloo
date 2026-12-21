@@ -1741,7 +1741,7 @@ final class CrewLauncherTests: XCTestCase {
         XCTAssertEqual(h.sent("fx-dev"), [
             launch, "/exit",
             "claude --resume \(session) -n fx-dev --append-system-prompt-file \(h.root)/.herdr/prompts/fx-dev.txt "
-                + "--model sonnet --effort high --fallback-model haiku"])
+                + "--model sonnet --effort high --fallback-model haiku --permission-mode auto"])
         let labels = try XCTUnwrap(h.labels("fx-dev"))
         XCTAssertEqual(labels["crew.session"], session)
         XCTAssertEqual(labels[CrewRestart.versionLabel], "2.1.70")
@@ -1750,6 +1750,46 @@ final class CrewLauncherTests: XCTestCase {
         XCTAssertEqual(h.labels("fx-lead")?[CrewRestart.versionLabel], "2.1.69")
         XCTAssertEqual(h.terminals().count, 2, "the same tabs")
         XCTAssertEqual(CrewPlanSessions.read(path: h.common + "/" + CrewPlanSessions.file)["fx-dev"]?.session, session)
+    }
+
+    /// #502: every Claude crew has the sensitive Auto by default; a crew that confirmed it at its start restarts without
+    /// a preview or a prompt, relaunching with exactly what it was confirmed with, and a crew that did not is refused
+    /// before `/exit` with nothing typed.
+    func testACrewThatAlreadyConfirmedItsOptionsRestartsWithNoPromptAndOneThatDidNotIsRefusedFirst() throws {
+        let h = try startedOnAnOlderClaude()
+        let plan = try h.plan()
+        let claude = try XCTUnwrap(plan.claude)
+        XCTAssertTrue(claude.hasSensitive, "the default mode is Auto, which is sensitive")
+        let record = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: URL(fileURLWithPath: acceptancePath(h)))) as? [String: Any])
+        XCTAssertEqual(record["fingerprint"] as? String, claude.fingerprint, "the start recorded what the person confirmed")
+        let entry = try XCTUnwrap(h.restart(["fx-lead"]).entries.first)
+        XCTAssertEqual(entry.outcome, .restarted(CrewClaudeAvailability.Version(2, 1, 70)), "no token, no fingerprint, no prompt")
+        XCTAssertTrue(try XCTUnwrap(h.sent("fx-lead").last).hasSuffix(" --effort high --permission-mode auto"), "\(h.sent("fx-lead"))")
+        let after = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: URL(fileURLWithPath: acceptancePath(h)))) as? [String: Any])
+        XCTAssertEqual(after["fingerprint"] as? String, claude.fingerprint, "a restart records nothing")
+
+        // The same crew whose confirmation is gone: Bring Up has to ask again, and nothing is exited.
+        try FileManager.default.removeItem(atPath: acceptancePath(h))
+        let refused = try XCTUnwrap(h.restart(["fx-dev"]).entries.first)
+        guard case .leftAlone(let why) = refused.outcome else { return XCTFail("\(refused.outcome)") }
+        XCTAssertTrue(why.contains("Press Bring Up and confirm them"), why)
+        XCTAssertEqual(h.sent("fx-dev").count, 1, "only the launch: no /exit")
+    }
+
+    /// #505: the options are read with the same Claude as the plan, so the auto mode it offers does not change a
+    /// fingerprint between the first check and the one after the exit.
+    func testARestartReadsTheOptionsWithTheSameAutoModeAsTheStart() throws {
+        let h = try harness()
+        h.tools.host.autoMode = { .notOffered }
+        h.tools.claudeVersion = { "2.1.69" }
+        let plan = try h.plan()
+        XCTAssertNil(plan.claude, "a claude without auto: nothing set, nothing to confirm")
+        _ = try h.start(preview: plan.preview)
+        h.tools.claudeVersion = { "2.1.70" }
+        for role in ["fx-lead", "fx-dev"] { h.screen(role, Self.emptyPrompt) }
+        let entry = try XCTUnwrap(h.restart(["fx-lead"]).entries.first)
+        XCTAssertEqual(entry.outcome, .restarted(CrewClaudeAvailability.Version(2, 1, 70)))
+        XCTAssertFalse(try XCTUnwrap(h.sent("fx-lead").last).contains("--permission-mode"), "\(h.sent("fx-lead"))")
     }
 
     func testTheIdleRolesRestartOneAfterTheOther() throws {
