@@ -780,7 +780,14 @@ final class ContentCommandsTests: XCTestCase {
         window.showsSettings = true
         commands.showEditorHelp()
         XCTAssertFalse(window.showsEditorHelp, "no help is queued behind another sheet")
+        XCTAssertTrue(commands.availability.hasOtherSheet)
         window.showsSettings = false
+        window.saveAsDocumentID = "a-document"
+        XCTAssertTrue(window.showsOtherSheet, "Save As is a sheet too")
+        commands.showEditorHelp()
+        XCTAssertFalse(window.showsEditorHelp, "nor behind Save As")
+        window.saveAsDocumentID = nil
+        XCTAssertFalse(window.showsOtherSheet)
         window.showsSettings = false
         commands.perform("remote_access")
         XCTAssertTrue(window.showsSettings)

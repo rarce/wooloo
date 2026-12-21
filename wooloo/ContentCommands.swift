@@ -102,6 +102,9 @@ final class ContentWindowModel: ObservableObject {
     @Published var pendingCloseDocumentID: String?
     /// The untitled document the Save As sheet asks a path for.
     @Published var saveAsDocumentID: String?
+    /// A sheet of the window other than the editor help is shown: SwiftUI shows one at a time, so the help is not offered
+    /// then. One answer for the availability and for the command itself, so the two cannot diverge (#482).
+    var showsOtherSheet: Bool { showsSettings || showsSessionPicker || saveAsDocumentID != nil }
     /// Bumped to reload the explorer and repository views.
     @Published var fileRefreshVersion = 0
     @Published var showsSearchTab = false
@@ -265,7 +268,7 @@ struct ContentCommands {
                                          hasCrew: hasCrew)
         // Somewhere to open a review: the selected Space's files, which are a Git worktree or say why not.
         availability.canOpenReview = canOpenReview
-        availability.hasOtherSheet = window.showsSettings || window.showsSessionPicker
+        availability.hasOtherSheet = window.showsOtherSheet
         return availability
     }
 
@@ -305,7 +308,7 @@ struct ContentCommands {
     /// Opens the in-app help for the editor and Review, at a topic (the first one from the Help menu).
     func showEditorHelp(_ topic: EditorHelp.Topic = .changedOnDisk) {
         // One sheet at a time: with Settings or Connections shown the flag would stay set and the help appear when they close.
-        guard !window.showsSettings, !window.showsSessionPicker else { return }
+        guard !window.showsOtherSheet else { return }
         window.editorHelpTopic = topic
         window.showsEditorHelp = true
     }
