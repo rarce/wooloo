@@ -299,8 +299,12 @@ private struct DestinationContentView: View {
         .onChange(of: herdr.selectedPaneID) { _, _ in destinations.acknowledgeVisiblePane() }
         .onChange(of: herdr.surfaceLayout) { _, _ in
             destinations.acknowledgeVisiblePane()
-            window.terminalFindQueries.prune(connection: ObjectIdentifier(herdr),
+            window.terminalFindQueries.prune(connection: herdr.contextID,
                                              loadedPanes: herdr.snapshot?.panes.map(\.paneID))
+        }
+        // A connection the window closed takes its remembered queries with it (#485).
+        .onChange(of: destinations.stores.map(\.contextID)) { _, _ in
+            window.terminalFindQueries.keep(connections: Set(destinations.stores.map(\.contextID)).union([herdr.contextID]))
         }
         .onChange(of: activeDocumentID) { _, _ in destinations.acknowledgeVisiblePane() }
         .onChange(of: destinations.terminalRequestID) { _, _ in showSelectedSpace() }

@@ -28,7 +28,7 @@ While a search is open, the terminal SHALL draw every match in the visible rows 
 - **THEN** the highlighted rows change with the text.
 
 ### Requirement: Each pane remembers its query
-The window SHALL remember the query last searched in each pane of each connection, forget it when the pane leaves the connection's tree, and show it, selected, when the bar opens on that pane. With the bar open, moving to a pane that has a query uses it; otherwise the text carries over. Nothing SHALL be searched while the field holds an input method's marked text, and searching SHALL write nothing to the terminal's program (no bytes, no focus report).
+The window SHALL remember the query last searched in each pane of each connection, identified by the connection's own id (its store's `contextID`, so that the same pane id on two connections, or a new store at a freed store's address, never shares a query), forget it when the pane leaves the connection's tree and when the window no longer has the connection, and show it, selected, when the bar opens on that pane. With the bar open, moving to a pane that has a query uses it; otherwise the text carries over. Nothing SHALL be searched while the field holds an input method's marked text, and searching SHALL write nothing to the terminal's program (no bytes, no focus report).
 
 ### Requirement: The bar says how far the search reaches
 Once a search is complete the bar SHALL say "Searched the last N lines", N being the lines the emulator holds (screen and scrollback).

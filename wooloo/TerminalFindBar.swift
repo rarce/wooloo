@@ -139,12 +139,12 @@ struct TerminalFindBar: View, FindNavigation {
             return
         }
         guard let paneID else { return }
-        queries.set(text, connection: ObjectIdentifier(store), pane: paneID)
+        queries.set(text, connection: store.contextID, pane: paneID)
     }
 
     /// The bar opens on a pane that has a remembered query: it shows it, selected, and searches.
     private func restoreRememberedQuery() {
-        guard let paneID, let kept = queries.openingQuery(connection: ObjectIdentifier(store), pane: paneID) else { return }
+        guard let paneID, let kept = queries.openingQuery(connection: store.contextID, pane: paneID) else { return }
         query = kept
         DispatchQueue.main.async { returnFocus.field?.currentEditor()?.selectAll(nil) }
         find(older: true)
@@ -156,7 +156,7 @@ struct TerminalFindBar: View, FindNavigation {
         reach = nil
         searched = false
         guard isPresented, let new else { return }
-        let moved = queries.moving(to: new, connection: ObjectIdentifier(store), current: query)
+        let moved = queries.moving(to: new, connection: store.contextID, current: query)
         if moved.changed {
             query = moved.query
             return  // the query's change searches
@@ -235,44 +235,54 @@ struct TerminalFindBar: View, FindNavigation {
 
 /// The query each pane of each connection last searched, so reopening the bar (or coming back to the pane)
 /// shows it again. Owned by the window and not published: nothing draws it.
+///
+/// A connection is its `HerdrStore.contextID` (machine, session and backend: the id `HerdrConnectionCatalog` and the
+/// window's saved state use), never the store's address. Core pane ids (`t1`) repeat across connections, so a pane id
+/// alone is not a key, and a freed store's address can be handed to the next store, which would then inherit the queries
+/// of a connection that is gone (#485). The window forgets a connection's entries when the connection leaves it.
 @MainActor
 final class TerminalFindQueries {
     private struct Key: Hashable {
-        let connection: ObjectIdentifier
+        let connection: String
         let pane: String
     }
 
     private var queries: [Key: String] = [:]
 
-    func query(connection: ObjectIdentifier, pane: String) -> String? {
+    func query(connection: String, pane: String) -> String? {
         queries[Key(connection: connection, pane: pane)]
     }
 
-    func set(_ query: String, connection: ObjectIdentifier, pane: String) {
+    func set(_ query: String, connection: String, pane: String) {
         let key = Key(connection: connection, pane: pane)
         if query.isEmpty { queries[key] = nil } else { queries[key] = query }
     }
 
     /// Forgets the queries of panes a connection no longer has.
-    func prune(connection: ObjectIdentifier, keeping panes: Set<String>) {
+    func prune(connection: String, keeping panes: Set<String>) {
         queries = queries.filter { $0.key.connection != connection || panes.contains($0.key.pane) }
     }
 
     /// Prunes with a loaded tree only: no snapshot, or one with no panes (a reconnect in between), forgets nothing.
-    func prune(connection: ObjectIdentifier, loadedPanes panes: [String]?) {
+    func prune(connection: String, loadedPanes panes: [String]?) {
         guard let panes, !panes.isEmpty else { return }
         prune(connection: connection, keeping: Set(panes))
     }
 
+    /// Forgets every query of the connections the window no longer has.
+    func keep(connections: Set<String>) {
+        queries = queries.filter { connections.contains($0.key.connection) }
+    }
+
     /// What the bar opens on a pane with: its remembered query, when it has one.
-    func openingQuery(connection: ObjectIdentifier, pane: String) -> String? {
+    func openingQuery(connection: String, pane: String) -> String? {
         guard let kept = query(connection: connection, pane: pane), !kept.isEmpty else { return nil }
         return kept
     }
 
     /// The bar moves to `pane` while showing `current`: the pane's own query if it has a different one (`changed`),
     /// and otherwise the text carries over and becomes that pane's.
-    func moving(to pane: String, connection: ObjectIdentifier, current: String) -> (query: String, changed: Bool) {
+    func moving(to pane: String, connection: String, current: String) -> (query: String, changed: Bool) {
         if let kept = query(connection: connection, pane: pane), kept != current { return (kept, true) }
         set(current, connection: connection, pane: pane)
         return (current, false)

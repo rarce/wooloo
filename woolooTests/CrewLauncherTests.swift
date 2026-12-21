@@ -1770,10 +1770,12 @@ final class CrewLauncherTests: XCTestCase {
 
         // The same crew whose confirmation is gone: Bring Up has to ask again, and nothing is exited.
         try FileManager.default.removeItem(atPath: acceptancePath(h))
+        let sends = h.core.callsTo("terminal.send").count
         let refused = try XCTUnwrap(h.restart(["fx-dev"]).entries.first)
         guard case .leftAlone(let why) = refused.outcome else { return XCTFail("\(refused.outcome)") }
         XCTAssertTrue(why.contains("Press Bring Up and confirm them"), why)
         XCTAssertEqual(h.sent("fx-dev").count, 1, "only the launch: no /exit")
+        XCTAssertEqual(h.core.callsTo("terminal.send").count, sends, "no terminal.send of any kind reached the core")
     }
 
     /// #505: the options are read with the same Claude as the plan, so the auto mode it offers does not change a
