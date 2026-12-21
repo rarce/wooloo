@@ -1,5 +1,6 @@
 import XCTest
 import CodeEditTextView
+import CodeEditSourceEditor
 @testable import wooloo
 
 /// The polish list's behaviours that need AppKit (#454): Return in a CRLF file, the new commands, Find in a diff, the brackets.
@@ -187,5 +188,40 @@ final class EditorCritiquePolishTests: XCTestCase {
     /// N15: the replace chevron's spoken name is its help without the shortcut.
     func testTheReplaceChevronHasASpokenName() {
         XCTAssertEqual(SpokenName.fromHelp("Show or hide replace (⌥⌘F)"), "Show or hide replace")
+    }
+}
+
+/// The editor's scroll view leaves no gray square where its two legacy scrollers meet (#480 N6). The per-version snapshots
+/// would not notice a future macOS bringing it back; this does, with no window.
+@MainActor
+final class CornerlessScrollViewTests: XCTestCase {
+    func testNoCornerSquareIsLeftWithBothLegacyScrollers() {
+        let scrollView = CornerlessScrollView(frame: NSRect(x: 0, y: 0, width: 300, height: 200))
+        scrollView.scrollerStyle = .legacy
+        scrollView.hasVerticalScroller = true
+        scrollView.hasHorizontalScroller = true
+        scrollView.autohidesScrollers = true
+        scrollView.documentView = NSView(frame: NSRect(x: 0, y: 0, width: 2000, height: 2000))
+        scrollView.tile()
+        scrollView.layoutSubtreeIfNeeded()
+        XCTAssertFalse(scrollView.verticalScroller?.isHidden ?? true)
+        XCTAssertFalse(scrollView.horizontalScroller?.isHidden ?? true)
+        for subview in scrollView.subviews where !(subview is NSScroller) && !(subview is NSClipView) && !(subview is NSRulerView) {
+            let isSquare = abs(subview.frame.width - subview.frame.height) < 0.5 && (8...24).contains(subview.frame.width)
+            XCTAssertFalse(isSquare && !subview.isHidden, "a visible square is left in the corner: \(type(of: subview)) \(subview.frame)")
+        }
+    }
+
+    func testTheCornerIsRecognisedWhateverTheFlip() {
+        for flipped in [false, true] {
+            final class Flipped: NSScrollView { var flip = false; override var isFlipped: Bool { flip } }
+            let scrollView = Flipped(frame: NSRect(x: 0, y: 0, width: 300, height: 200))
+            scrollView.flip = flipped
+            let corner = NSView(frame: NSRect(x: 283, y: flipped ? 183 : 0, width: 17, height: 17))
+            let other = NSView(frame: NSRect(x: 283, y: flipped ? 0 : 183, width: 17, height: 17))
+            XCTAssertTrue(CornerlessScrollView.isCorner(corner, in: scrollView), "flipped \(flipped)")
+            XCTAssertFalse(CornerlessScrollView.isCorner(other, in: scrollView), "the top right is not the corner, flipped \(flipped)")
+            XCTAssertFalse(CornerlessScrollView.isCorner(NSScroller(frame: corner.frame), in: scrollView))
+        }
     }
 }
