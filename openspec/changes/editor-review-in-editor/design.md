@@ -112,7 +112,7 @@ change), ⌥⌘P (read it), ⌃⌘⌫ (revert).
   Add Cursor Below (`EditorMultiCursor.swift:513-515`), and those aliases live only in that handler, so a test over
   the command tables would not have seen them. The only "p" chords are ⌘P, ⇧⌘P and that alias; ⌥⌘P is free. ⌃⌘⌫ is
   checked free.
-- **The aliases become a table.** `EditorMultiCursor.keyAliases` (key, modifiers, the command it stands for) is read
+- **The aliases become a table.** `EditorKeyTable.aliases` (in `EditorMultiCursor.swift`; a top-level table, not a member of the main-actor coordinator, so tests read it) (key, modifiers, the command it stands for) is read
   by the handler and by the clash test, so an alias cannot be added without the test seeing it. The test lists every
   `EditorCommand`, `ReviewCommand` and alias key and fails on a duplicate, on a key of `HerdrKeyChord.editorOwned`
   and on a short list of macOS keys (⌃⌘Q, ⌃⌘F, ⌃⌘D, ⌃⌘Space, ⌘Space, ⌥⌘D, ⌘H, ⌘M), because

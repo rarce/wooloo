@@ -162,6 +162,33 @@ final class EditorHunkPeekTests: XCTestCase {
         XCTAssertEqual(EditorHunkPeek.status("Unsaved", afterRevert: true, isPrioritised: true), "Unsaved", "a conflict or a failed save wins")
     }
 
+    func testRevertChangeIsInThePaletteAndNeedsAChange() throws {
+        let items = WoolooCommandItem.all.filter { $0.action == EditorCommand.revertChange.rawValue }
+        XCTAssertEqual(items.count, 1)
+        let item = try XCTUnwrap(items.first)
+        XCTAssertEqual(item.label, "Editor: Revert Change")
+        XCTAssertEqual(item.shortcutLabel, "⌃⌘⌫")
+        var state = WoolooCommandAvailability(isConnected: true, hasSpace: true, tabCount: 1, hasPane: true, hasFiles: true)
+        state.hasFileDocument = true
+        state.showsSource = true
+        XCTAssertFalse(item.isAvailable(state), "the editor says whether the caret is in a change to revert")
+        state.editorActions = [EditorCommand.revertChange.rawValue]
+        XCTAssertTrue(item.isAvailable(state))
+        state.showsSource = false
+        XCTAssertFalse(item.isAvailable(state), "a preview has no caret")
+    }
+
+    func testRevertChangeTakesOnlyTheUnstagedChangeTheCaretIsIn() {
+        let hunks = [EditorHunk(newLine: 2, newCount: 3, oldLine: 2, oldCount: 3, base: .index),
+                     EditorHunk(newLine: 10, newCount: 0, oldLine: 10, oldCount: 2, base: .index),
+                     EditorHunk(newLine: 20, newCount: 1, oldLine: 20, oldCount: 1, base: .head)]
+        XCTAssertEqual(EditorHunkPeek.revertible(atCursor: 3, in: hunks), hunks[0], "inside")
+        XCTAssertEqual(EditorHunkPeek.revertible(atCursor: 10, in: hunks), hunks[1], "a deletion is on the line it precedes")
+        XCTAssertNil(EditorHunkPeek.revertible(atCursor: 7, in: hunks), "between two changes there is nothing: no fallback to the next")
+        XCTAssertNil(EditorHunkPeek.revertible(atCursor: 20, in: hunks), "a staged change is not reverted in the buffer")
+        XCTAssertNil(EditorHunkPeek.revertible(atCursor: 0, in: []))
+    }
+
     func testTheHunkForACursor() {
         let hunks = [EditorHunk(newLine: 2, newCount: 3, oldLine: 2, oldCount: 3, base: .index),
                      EditorHunk(newLine: 10, newCount: 0, oldLine: 10, oldCount: 2, base: .index),
@@ -173,13 +200,13 @@ final class EditorHunkPeekTests: XCTestCase {
         XCTAssertNil(EditorHunkPeek.hunk(atCursor: 0, in: []))
     }
 
-    /// Show Change is in the palette once, has no key, and applies only to a shown source whose file has changes (#446).
+    /// Show Change is in the palette once, has ⌥⌘P, and applies only to a shown source whose file has changes (#446, #481).
     func testShowChangeIsInThePaletteAndNeedsAChange() throws {
         let items = WoolooCommandItem.all.filter { $0.action == EditorCommand.showChange.rawValue }
         XCTAssertEqual(items.count, 1)
         let item = try XCTUnwrap(items.first)
         XCTAssertEqual(item.label, "Editor: Show Change")
-        XCTAssertNil(item.shortcut, "⌥⌘↓ is taken twice already")
+        XCTAssertEqual(item.shortcutLabel, "⌥⌘P", "⌥⌘↓ is taken twice already and ⌃⌘P is the text view's alias of Add Cursor Above")
         var state = WoolooCommandAvailability(isConnected: true, hasSpace: true, tabCount: 1, hasPane: true, hasFiles: true)
         state.hasFileDocument = true
         state.showsSource = true

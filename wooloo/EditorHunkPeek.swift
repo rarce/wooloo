@@ -32,6 +32,13 @@ enum EditorHunkPeek {
             ?? hunks.first { $0.newLine > line } ?? hunks.first
     }
 
+    /// The unstaged hunk the cursor's line is in, and no other: what Revert Change reverts. Unlike `hunk(atCursor:)` it
+    /// does not fall back to the next one, since reverting a change the caret is not in would surprise; a staged hunk is
+    /// not reverted in the buffer, because the index and HEAD already hold it.
+    static func revertible(atCursor line: Int, in hunks: [EditorHunk]) -> EditorHunk? {
+        hunks.first { $0.newLine <= line && line < $0.newLine + max($0.newCount, 1) && !$0.isStaged }
+    }
+
     /// "Lines 12–18", "Line 30" or, for a deletion, "Removed above line 40": 1-based lines.
     static func title(of hunk: EditorHunk) -> String {
         if hunk.isDeletion { return "Removed above line \(hunk.newLine + 1)" }

@@ -75,7 +75,7 @@ A tab with unsaved edits is not reloaded when its file changes. **Keep Mine** hi
 
 ## Peek and revert (#446)
 
-- **A popover over the gutter bar**, from a click on the bar, the ruler or the palette's Show Change (no default shortcut): the lines as they were (from the index, or from HEAD for a staged hunk), the whitespace shown (`·` for a space, `→` for a tab, `␍` for a CR), and "Whitespace only" when the two sides differ only by it.
+- **A popover over the gutter bar**, from a click on the bar, the ruler or the palette's Show Change (⌥⌘P): the lines as they were (from the index, or from HEAD for a staged hunk), the whitespace shown (`·` for a space, `→` for a tab, `␍` for a CR), and "Whitespace only" when the two sides differ only by it.
 - **Revert puts the old lines back as one edit of the buffer** that ⌘Z undoes; nothing is saved and the status bar says "Unsaved: ⌘S writes the file". It is offered only for an unstaged hunk of an editable file, and it refuses, with an announcement, when the text changed since the popover opened (`EditorHunkPeek.revertEdit`). *Why:* staging belongs to Review, which has undo and marks; the editor only undoes what it can take back.
 - **Add Note… and Open in Review** are in the popover, so reading a change, answering it and handing it to Review are one gesture. Typing closes the popover.
 
@@ -120,7 +120,9 @@ The editor owns no key of the review: it answers four `ReviewCommand`s (`EditorR
 | ⌥⌘V | Mark Viewed and Go to Next File | Marks the file viewed; does not move on |
 | ⌃- / ⌃⇧- | Go Back / Go Forward in Editor | The jump history (File menu) |
 | ⌘/ ⌘] ⌘[ | Toggle Line Comment, Indent, Outdent | Edit menu |
-| none | Show Change, Review File, Review Change at Cursor | Palette; the last two also in the "…" menu |
+| ⌥⌘P | Show Change | The peek at the change the caret is in, else the next (Edit menu, palette) |
+| ⌃⌘⌫ | Revert Change | The peek's Revert on the change the caret is in: a buffer edit, ⌘Z undoes it, nothing is written (Edit menu, palette) |
+| none | Review File, Review Change at Cursor | Palette; both also in the "…" menu |
 
 ## Limits
 

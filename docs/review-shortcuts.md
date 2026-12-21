@@ -15,6 +15,8 @@ fails when they drift apart.
 | ⌥⌘V | Mark the file Viewed and go to the next file (in the editor it only marks the file: #450) |
 | ⌃⌘→ / ⌃⌘← | Expand / Collapse Context around the selected hunk |
 | ⌥⌘N | Add Note… on the selected lines (off with nothing selected, while whitespace is ignored and over revealed context; with the key unhandled it says why). In the editor, a note on the selected lines of the saved file (#448) |
+| ⌥⌘P | Show Change (editor only: the peek at the change the caret is in, else the next; #481) |
+| ⌃⌘⌫ | Revert Change (editor only: the peek's Revert on the change the caret is in, a buffer edit that ⌘Z undoes; #481) |
 | ⏎ or double click | Open the file at the selected line |
 | ⌥↑ / ⌥↓ | Move the selection by hunk |
 | ⌘F | Find in the changes (⌘G / ⇧⌘G for the next and previous match, ⎋ closes) |
@@ -34,6 +36,11 @@ fails when they drift apart.
   review never takes a review key. A prefix typed just before the keyboard leaves the terminal is dropped.
 - The command palette lists and runs the commands against what applied when it opened, then gives the table the
   keyboard back. Opened from a terminal, the keyed commands are not listed.
+- ⌥⌘P and ⌃⌘⌫ are `EditorCommand`s, not review keys, and the editor answers them only while its text has the keyboard.
+  ⌃⌘P is not Show Change's because the text view takes it as an Emacs alias of Add Cursor Above: every key the text
+  view takes is one table, `EditorKeyTable.aliases`, and `EditorKeyClashTests` lists it with the other tables and
+  fails on two commands sharing a key or on a key macOS keeps (⌃⌘D, the alias of Add Previous Occurrence, is the one
+  documented exemption).
 - No review key is a default of Herdr's or uses ⌃ and ⌥ together (that is Move Space). One is shared with a menu
   of another view: ⌥⌘N is also the explorer's New Folder, which is why the editor serves it only while its text has
   the keyboard.

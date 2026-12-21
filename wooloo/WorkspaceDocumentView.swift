@@ -794,6 +794,8 @@ struct WorkspaceDocumentView: View {
             stepSelectionHistory(command)
         case .showChange:
             showChange()
+        case .revertChange:
+            revertChange()
         case .reviewFile:
             reviewFile()
         case .reviewChange:
@@ -1368,7 +1370,9 @@ struct WorkspaceDocumentView: View {
     /// Whether a command that the editor decides applies now (the palette asks through the registered target).
     private func editorCommandApplies(_ command: EditorCommand) -> Bool {
         switch command {
-        case .showChange: return !lineChangeCoordinator.changes.isEmpty
+        // The keys (⌥⌘P, ⌃⌘⌫, #481) are the editor's only while its text view has the keyboard, like Go Back above.
+        case .showChange: return keyboard.hasKeyboard && !lineChangeCoordinator.changes.isEmpty
+        case .revertChange: return keyboard.hasKeyboard && canRevertChange
         case .reviewFile: return reviewEntries?.file.isAvailable == true
         case .reviewChange: return reviewEntries?.change.isAvailable == true
         // Only while the text view has the keyboard: with a terminal focused ⌃− is its C-_, and a menu item that does not
@@ -1473,6 +1477,25 @@ struct WorkspaceDocumentView: View {
                 openInReview: { reviewHere?(hunk.newLine + 1, hunk.isStaged ? .staged : .unstaged) },
                 close: {}),
             at: hunk, takesFocus: takesFocus)
+    }
+
+    /// The 0-based line the caret is on.
+    private var caretLine: Int { document.metadata.position(at: cursorPositions.first?.range.location ?? 0).line - 1 }
+
+    /// Whether the caret is in an unstaged change of an editable source: what Revert Change reverts, and nothing else.
+    private var canRevertChange: Bool {
+        showsSource && document.isEditable && EditorHunkPeek.revertible(atCursor: caretLine, in: lineChangeCoordinator.hunks) != nil
+    }
+
+    /// Revert Change (⌃⌘⌫, #481): the peek's Revert on the change the caret is in, with no peek. The hunks are the ones
+    /// of the buffer as it is now, and the revert is refused, as the peek's is, if the text moved meanwhile.
+    private func revertChange() {
+        guard showsSource, document.isEditable, let bases = lineChangeCoordinator.bases else { return }
+        let line = caretLine
+        lineChangeCoordinator.currentHunks { hunks, text in
+            guard let hunk = EditorHunkPeek.revertible(atCursor: line, in: hunks) else { return }
+            revert(hunk, base: bases.index ?? "", text: text, generation: lineChangeCoordinator.generation)
+        }
     }
 
     /// Puts the hunk's old lines back as a buffer edit: ⌘Z undoes it and nothing is written to disk.

@@ -120,6 +120,10 @@ private struct WoolooCommands: Commands {
                 item(EditorCommand.toggleLineComment.rawValue)
                 item(EditorCommand.indentLines.rawValue)
                 item(EditorCommand.outdentLines.rawValue)
+                // The file's changes (#481): read the change the caret is in, or put its old lines back.
+                Divider()
+                item(EditorCommand.showChange.rawValue)
+                item(EditorCommand.revertChange.rawValue)
             }
         }
 

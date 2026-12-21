@@ -1,19 +1,19 @@
 ## 1. N4: status bar controls that look pressable
 
-- [ ] 1.1 `EditorStatusButtonStyle` (hover fill, pressed fill, none when disabled, pointing-hand cursor pushed on
+- [x] 1.1 `EditorStatusButtonStyle` (hover fill, pressed fill, none when disabled, pointing-hand cursor pushed on
   enter and popped on leave and on disappear) replacing `.buttonStyle(.plain)` on the bar, and a modifier with the
   same fill and cursor for the bar's `Menu`s. Pure parts (fill alpha by state) in a Foundation-only type.
-- [ ] 1.2 Tests: the state table (hover, pressed, disabled), and that the cursor push/pop is balanced when the control
+- [x] 1.2 Tests: the state table (hover, pressed, disabled), and that the cursor push/pop is balanced when the control
   disappears while hovered (fake cursor).
 
 ## 2. N13: Save and Add Note…
 
-- [ ] 2.1 `EditorNoteAvailability`: a dirty file on disk is `.saveAndAdd`, an untitled one stays
+- [x] 2.1 `EditorNoteAvailability`: a dirty file on disk is `.saveAndAdd`, an untitled one stays
   `.unavailable("Save first…")`; titles "Save and Add Note…" for the menu, palette, context menu and key.
-- [ ] 2.2 The command saves through the editor's own save, announces "Saved" (VoiceOver and the status line), then
+- [x] 2.2 The command saves through the editor's own save, announces "Saved" (VoiceOver and the status line), then
   opens the composer only if the save succeeded and the saved text is the buffer's; otherwise it says why and keeps
-  the edits. Tests: dirty, untitled, refused save, failed save, a save that changes the text, "Saved" before the
-  composer.
+  the edits. Tests: dirty, untitled and the save-then-note rule (`EditorNoteSave`); the refused and failed saves are
+  the store's own paths (`onSaved` runs only on success), left to the Mac check.
 
 ## 3. N11: ⌥⌘V goes to the next file (after #458 merges; main merged into the branch, no rebase)
 
@@ -57,14 +57,14 @@
 
 ## 5. N18: keys for Show Change and Revert Change
 
-- [ ] 5.1 `EditorCommand.revertChange` (the peek's revert on the caret's change; unstaged hunk of an editable source;
+- [x] 5.1 `EditorCommand.revertChange` (the peek's revert on the caret's change; unstaged hunk of an editable source;
   buffer only, undoable), `showChange` ⌥⌘P and `revertChange` ⌃⌘⌫, in `editorDecides` and `needsSource`, in the
   editor's menu and palette.
-- [ ] 5.2 `EditorMultiCursor.keyAliases`: the Emacs aliases (⌃⌘P above, ⌃⌘N below, ⌃⌘G and ⌃⌘D previous occurrence)
+- [x] 5.2 `EditorKeyTable.aliases` (in `EditorMultiCursor.swift`; a top-level table, not a member of the main-actor coordinator, so tests read it): the Emacs aliases (⌃⌘P above, ⌃⌘N below, ⌃⌘G and ⌃⌘D previous occurrence)
   as one table that the handler (`EditorMultiCursor.swift:505-520`) and the test read. The clash test lists every
   `EditorCommand`, `ReviewCommand` and alias key and fails on a duplicate, on a key of `HerdrKeyChord.editorOwned`
   and on the macOS keys the design names; and the menu test that every command is listed once.
-- [ ] 5.3 Document both keys in `docs/review-shortcuts.md` and `docs/editor.md` ("Where a key applies" included).
+- [x] 5.3 Document both keys in `docs/review-shortcuts.md` and `docs/editor.md` ("Where a key applies" included).
 
 ## 6. N10: the unseen-change ring in the gutter
 
