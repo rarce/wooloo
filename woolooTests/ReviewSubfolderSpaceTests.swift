@@ -320,6 +320,29 @@ final class ReviewSubfolderSpaceTests: XCTestCase {
         session.close()
     }
 
+    func testAFailedFirstLookupIsAskedAgainAndDiscardWaitsForIt() async throws {
+        let session = ReviewSession(location: space,
+                                    viewedFile: ReviewViewedFile(url: directory.appendingPathComponent("review-viewed.json")),
+                                    notesFile: ReviewNotesFile(url: directory.appendingPathComponent("review-notes.json")),
+                                    inboxes: ReviewNoteInboxes())
+        // As an SSH connection that dropped: git does not say where the repository is.
+        session.repositoryLookup = { _ in nil }
+        session.open()
+        await waitUntil("listing") { !session.isLoading && !session.state.files.isEmpty }
+        XCTAssertNil(session.repository)
+        session.visibleFilesChanged(Set(session.diff.files.map(\.key)))
+        await waitUntil("patch") { session.diff.files.first { $0.path == "app/x.swift" }?.hunks.isEmpty == false }
+        let key = try XCTUnwrap(session.diff.files.first { $0.path == "app/x.swift" }?.key)
+        await waitUntil("refused") { session.actions.availability(of: .discard, for: .file(key)) == .unavailable(reason: ReviewActions.repositoryUnknown) }
+
+        // The next read asks again, whatever it names.
+        session.repositoryLookup = { WorkspaceFiles.reviewRepository(of: $0) }
+        session.refresh(manual: true)
+        await waitUntil("known") { session.repository?.prefix == "app/" }
+        await waitUntil("available") { session.actions.availability(of: .discard, for: .file(key)) == .available }
+        session.close()
+    }
+
     func testADiscardOfAFileWithAnUnsavedTabIsRefusedInASubfolderSpace() async throws {
         let session = await openSession()
         session.visibleFilesChanged(Set(session.diff.files.map(\.key)))

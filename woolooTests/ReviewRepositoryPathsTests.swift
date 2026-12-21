@@ -71,4 +71,43 @@ final class ReviewRepositoryPathsTests: XCTestCase {
         cache.invalidate(outside: "")
         XCTAssertEqual(cache.hash(for: "top.txt", signature: "s"), "h")
     }
+
+    // MARK: Tabs and reloads of a Space reached through a symlink
+
+    func testTheUnsavedTabsOfASymlinkedSubfolderSpaceAreMatchedAsTheSpaceSpellsItsRoot() {
+        // Over SSH nothing is resolved (`standardized`), and Git names the top level with its symlinks resolved.
+        let linked = WorkspaceFileLocation(machine: nil, session: "s", workspaceID: "w", workspaceLabel: "w", root: "/work/link/app")
+        let tabs: [(machine: String?, absolute: String)] = [(nil, "/work/link/app/x.swift"), (nil, "/work/real/top.txt"),
+                                                            (nil, "/work/link/app/src/y.swift")]
+        let found = ReviewTabPaths.unsavedPaths(tabs: tabs, space: linked, repository: inFolder.with(toplevel: "/work/real"),
+                                                resolve: ReviewTabPaths.standardized)
+        XCTAssertEqual(found, ["app/x.swift", "app/src/y.swift", "top.txt"])
+    }
+
+    func testTheUnsavedTabsOfASymlinkedTopLevelSpaceAreMatchedAsTheSpaceSpellsItsRoot() {
+        let linked = WorkspaceFileLocation(machine: nil, session: "s", workspaceID: "w", workspaceLabel: "w", root: "/work/linkrepo")
+        let tabs: [(machine: String?, absolute: String)] = [(nil, "/work/linkrepo/top.txt"), (nil, "/work/linkrepo/app/x.swift")]
+        let found = ReviewTabPaths.unsavedPaths(tabs: tabs, space: linked, repository: atTop.with(toplevel: "/work/real"),
+                                                resolve: ReviewTabPaths.standardized)
+        XCTAssertEqual(found, ["top.txt", "app/x.swift"], "Git's spelling of the top level is not used for the Space's own files")
+    }
+
+    func testTheUnsavedTabsBeforeTheRepositoryIsKnownAreFromTheSpacesRoot() {
+        let tabs: [(machine: String?, absolute: String)] = [(nil, "/work/repo/app/x.swift"), (nil, "/work/repo/top.txt")]
+        XCTAssertEqual(ReviewTabPaths.unsavedPaths(tabs: tabs, space: space, repository: nil, resolve: ReviewTabPaths.standardized), ["x.swift"])
+    }
+
+    func testTheFilesAnActionWroteAreReloadedWhereTheirTabsAre() {
+        let files = [ReviewChangedFile(path: "app/x.swift", replaced: Data("a".utf8)), ReviewChangedFile(path: "top.txt", replaced: nil)]
+        let placed = ReviewTabPaths.placed(files, in: space, repository: inFolder)
+        XCTAssertEqual(placed.map(\.file.path), ["x.swift", "top.txt"])
+        XCTAssertEqual(placed.map(\.location.root), ["/work/repo/app", "/work/repo"])
+        XCTAssertEqual(placed[0].file.replaced, Data("a".utf8))
+        let unknown = ReviewTabPaths.placed(files, in: space, repository: nil)
+        XCTAssertEqual(unknown.map(\.file.path), ["app/x.swift", "top.txt"], "as named, until the place is known")
+    }
+}
+
+private extension ReviewRepositoryPaths {
+    func with(toplevel: String) -> ReviewRepositoryPaths { ReviewRepositoryPaths(toplevel: toplevel, prefix: prefix) }
 }

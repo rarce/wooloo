@@ -65,6 +65,8 @@ final class ReviewSession: ObservableObject {
     /// again by whatever needs it while it is unknown). Review lists paths from the repository top; the watcher, the
     /// editor tabs and the file reads name them from the Space's folder: this converts (`ReviewRepositoryPaths`).
     @Published private(set) var repository: ReviewRepositoryPaths?
+    /// How the place is looked up (tests: a lookup that fails, as an SSH connection that dropped does).
+    var repositoryLookup: @Sendable (WorkspaceFileLocation) -> ReviewRepositoryPaths? = { WorkspaceFiles.reviewRepository(of: $0) }
     @Published var noteTarget: ReviewNoteTargets.Choice?
     @Published var noteCandidates: [ReviewNoteTargets.Choice] = []
     /// The agent the person picked for the next send; the rules choose again when it is nil.
@@ -380,7 +382,8 @@ final class ReviewSession: ObservableObject {
     func repositoryPaths() async -> ReviewRepositoryPaths? {
         if let repository { return repository }
         let location = location
-        let found = try? await WorkspaceFiles.blocking(at: location, priority: .utility) { WorkspaceFiles.reviewRepository(of: location) }
+        let lookup = repositoryLookup
+        let found = try? await WorkspaceFiles.blocking(at: location, priority: .utility) { lookup(location) }
         if repository == nil, let found { repository = found }
         return repository
     }
@@ -410,7 +413,9 @@ final class ReviewSession: ObservableObject {
         let token = generation
         readsStarted += 1
         let startedRead = readsStarted
-        if let paths = request.paths, let repository = await repositoryPaths() {
+        // A first lookup that failed is asked again by every read, whatever it names (everything is named while it is unknown).
+        if repository == nil { _ = await repositoryPaths() }
+        if let paths = request.paths, let repository {
             // The paths are the listing's already. The watcher sees the Space's folder only, and a refresh is also when an
             // edit outside it is noticed, so what the cache holds for those files is read again (a same-size edit keeps
             // the status and counts the hash was stored under; nothing else would tell).

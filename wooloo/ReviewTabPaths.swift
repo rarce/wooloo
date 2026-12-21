@@ -31,12 +31,33 @@ enum ReviewTabPaths {
     }
 
     /// The listing's paths of the tabs among `tabs` that are files of the repository `space` is in: relative to its top
-    /// level, like the files Review lists (`app/x.swift`), also for a file outside the Space's folder. Before the
+    /// level, like the files Review lists (`app/x.swift`). The files inside the Space's folder are matched as the Space
+    /// spells its root, whatever `resolve` does with a symlink there (over SSH nothing is resolved, so Git's own spelling
+    /// of the top level would not match a tab opened through a link); only the files of the repository outside the
+    /// folder, which no tab of the Space can have opened in its spelling, are matched from the top level. Before the
     /// repository's place is known (`repository` is nil) they are relative to the Space's root.
+    /// `resolve` is the folder resolver of the tabs' machine: the local one, `standardized` over SSH.
     static func unsavedPaths(tabs: [(machine: String?, absolute: String)], space: WorkspaceFileLocation,
-                             repository: ReviewRepositoryPaths?) -> Set<String> {
-        paths(in: repository?.toplevel ?? space.root, machine: space.machine?.id, tabs: tabs,
-              resolve: space.isLocal ? localResolver : standardized)
+                             repository: ReviewRepositoryPaths?,
+                             resolve: ((String) -> String)? = nil) -> Set<String> {
+        let resolve = resolve ?? (space.isLocal ? localResolver : standardized)
+        let machine = space.machine?.id
+        let inside = paths(in: space.root, machine: machine, tabs: tabs, resolve: resolve)
+        guard let repository else { return inside }
+        let listedInside = Set(inside.map(repository.listed))
+        guard !repository.isAtTop else { return listedInside }
+        let outside = paths(in: repository.toplevel, machine: machine, tabs: tabs, resolve: resolve).filter { repository.inSpace($0) == nil }
+        return listedInside.union(outside)
+    }
+
+    /// Where each file an action wrote is, to reload the clean tabs of it: a file in the Space's folder in the Space's
+    /// own location and path, a file of the repository outside it at the top level (`ReviewRepositoryPaths.opening`).
+    static func placed(_ files: [ReviewChangedFile], in space: WorkspaceFileLocation,
+                       repository: ReviewRepositoryPaths?) -> [(location: WorkspaceFileLocation, file: ReviewChangedFile)] {
+        files.map { file in
+            guard let opened = repository?.opening(file.path, in: space) else { return (space, file) }
+            return (opened.location, ReviewChangedFile(path: opened.path, replaced: file.replaced))
+        }
     }
 
     /// Whether a tab's file is the file `path` of the worktree `root`.
