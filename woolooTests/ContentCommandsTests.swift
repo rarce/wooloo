@@ -995,6 +995,23 @@ final class ContentCommandsTests: XCTestCase {
         session.close()
     }
 
+    // MARK: Mark Viewed and Go to Next File (#481 N11)
+
+    /// ⌥⌘V's next file opens in an editor tab, focused, with the deadline of its first change; a plain open has none.
+    func testTheNextFileOpensWithTheDeadlineOfItsFirstChange() async throws {
+        await connect()
+        commands.openNextReviewFile("a.txt", root: repo.root)
+        let opened = try XCTUnwrap(documents.documents.first { $0.path == "a.txt" })
+        XCTAssertEqual(documents.activeID, opened.id)
+        let deadline = try XCTUnwrap(opened.revealsFirstChangeUntil)
+        XCTAssertGreaterThan(deadline, Date())
+        XCTAssertLessThanOrEqual(deadline.timeIntervalSinceNow, EditorFirstChange.window)
+
+        commands.openReviewFile("b.txt", in: try XCTUnwrap(commands.explorerLocation))
+        let plain = try XCTUnwrap(documents.documents.first { $0.path == "b.txt" })
+        XCTAssertNil(plain.revealsFirstChangeUntil, "Review's own open does not wait for a first change")
+    }
+
     // MARK: Save and Add Note (#481 N13)
 
     /// A tab before the saved one closes while the save is under way (a slow SSH save): the completion still gets the document

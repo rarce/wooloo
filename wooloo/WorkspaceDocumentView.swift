@@ -147,6 +147,8 @@ struct WorkspaceDocument: Identifiable {
     /// A `.change` or `.commit` document whose diff was over the read limit: the placeholder it shows in place of
     /// the diff ("Too large to show (2 MB)"), as the review does.
     var diffPlaceholder: String?
+    /// Set by the walk of ⌥⌘V: the tab goes to its first change once the gutter has read the changes, until this time.
+    var revealsFirstChangeUntil: Date?
     var reveal: WorkspaceDocumentReveal? {
         didSet { if reveal != nil, markdownMode == .preview { markdownMode = .source } }
     }
@@ -289,6 +291,8 @@ struct WorkspaceDocumentView: View {
     @State private var sessionCoordinator = EditorSessionCoordinator()
     @State private var revealCoordinator = EditorRevealCoordinator()
     @State private var lineChangeCoordinator = EditorLineChangeCoordinator()
+    /// What ⌥⌘V is waiting for (#481 N11).
+    @State private var nextFile = EditorNextFileWait()
     @State private var blameCoordinator = EditorGitBlameCoordinator()
     @State private var multiCursorCoordinator = EditorMultiCursorCoordinator()
     @State private var noteMenuCoordinator = EditorNotesMenuCoordinator()
@@ -622,6 +626,13 @@ struct WorkspaceDocumentView: View {
         // counter that the watcher, `repositoryDidChange` and activation bump (in `reviewEntryHooks`, so also in the Markdown
         // preview, which has no source editor); when it moves, so does this.
         .onChange(of: gitBasesVersion) { _, _ in updateViewed() }
+        // What ⌥⌘V's wait for the next file depends on (#481 N11): the caret, the file, the text and the tab. Any of them
+        // moving drops the open that is waiting; a second press then starts a new walk.
+        .onChange(of: cursorPositions.first?.range) { _, _ in nextFile.invalidate() }
+        .onChange(of: document.path) { _, _ in nextFile.invalidate() }
+        .onChange(of: document.textRevision) { _, _ in nextFile.invalidate() }
+        .onChange(of: document.revealsFirstChangeUntil) { _, _ in goToFirstChangeIfAsked() }
+        .onDisappear { nextFile.invalidate() }
     }
 
     private var noteProblemShown: Binding<Bool> {
@@ -660,10 +671,11 @@ struct WorkspaceDocumentView: View {
             // Next and Previous Change (#445): the file has changes to walk.
             .nextChange: .init(isAvailable: walks, perform: { walkChanges(forward: true) }),
             .previousChange: .init(isAvailable: walks, perform: { walkChanges(forward: false) }),
-            // Only the editor that has the keyboard serves it, which also settles split panes. In the editor it only marks (#450).
+            // Only the editor that has the keyboard serves it, which also settles split panes. As in Review it marks the file
+            // (never unmarks) and goes on to the next one that is not viewed (#450, #481 N11).
             .markViewedAndNextFile: .init(
                 isAvailable: { EditorViewedItem.commandApplies(viewed.item, hasKeyboard: keyboard.hasKeyboard) },
-                perform: { viewed.mark() })])
+                perform: { markViewedAndGoToNext() })])
     }
 
     // MARK: Notes for the agent (#448)
@@ -740,6 +752,62 @@ struct WorkspaceDocumentView: View {
 
     // MARK: Viewed (#450)
 
+    /// ⌥⌘V (#481 N11): marks this file viewed, then opens the next file of the worktree that is not viewed, from the
+    /// worktree's one Review session. With no Review tab of the worktree on screen the list is read once first, off the
+    /// main thread. A second press during that wait is ignored, and the open is dropped if the person moved the caret, the
+    /// file or the tab meanwhile (`EditorNextFileWait`); the mark stays. Nothing here reads `document` after the wait.
+    private func markViewedAndGoToNext() {
+        guard let resolved = notes.resolved, let session = actions.reviewSession?(resolved.root),
+              let open = actions.onOpenNextFile else {
+            // No review opens from here: the key still marks.
+            viewed.mark()
+            return
+        }
+        guard let epoch = nextFile.begin() else { return }
+        viewed.mark()
+        let (root, path) = (resolved.root, resolved.path)
+        let shown = actions.reviewIsShown?(root) ?? false
+        let (wait, model) = (nextFile, notes)
+        Task { @MainActor in
+            if !shown {
+                // A slow read says so; a quick one does not talk.
+                let slow = Task {
+                    try? await Task.sleep(for: .milliseconds(400))
+                    if !Task.isCancelled { EditorAnnouncement.post(EditorNextFile.waiting) }
+                }
+                await session.readForEditor()
+                slow.cancel()
+            }
+            guard wait.finish(epoch) else { return }
+            let next = EditorNextFile.next(after: path, in: session.state, isViewed: session.isViewed)
+            if !shown, session.error != nil {
+                // A read that failed leaves the old list, and says so.
+                EditorAnnouncement.post(EditorNextFile.couldNotRead)
+            }
+            guard let next else { return model.report(EditorNextFile.noMoreFiles) }
+            open(root, next)
+        }
+    }
+
+    /// A tab opened by ⌥⌘V goes to its first change once the gutter has read the changes, within the tab's deadline.
+    private func goToFirstChangeIfAsked() {
+        let decision = EditorFirstChange.decide(until: document.revealsFirstChangeUntil, now: Date(),
+                                                hasChanges: showsSource && !lineChangeCoordinator.changes.isEmpty)
+        switch decision {
+        case .none, .wait: return
+        case .drop: document.revealsFirstChangeUntil = nil
+        case .go:
+            document.revealsFirstChangeUntil = nil
+            let lineCount = document.metadata.lineStarts.count
+            guard let stop = EditorChangeStop.stops(from: lineChangeCoordinator.changes, lineCount: lineCount).first,
+                  let range = document.metadata.contentRange(ofLine: stop.landing(lineCount: lineCount) + 1,
+                                                             in: document.text as NSString) else { return }
+            document.reveal = WorkspaceDocumentReveal(line: stop.landing(lineCount: lineCount) + 1, range: nil,
+                                                      absoluteRange: NSRange(location: range.location, length: 0))
+            document.focusRequest = UUID()
+        }
+    }
+
     private func connectViewed() {
         // Viewed, here or in Review, is the person having seen what changed on disk.
         viewed.onBecameViewed = { [onDismiss = actions.onDismissChange] in onDismiss() }
@@ -787,7 +855,10 @@ struct WorkspaceDocumentView: View {
         keyboard.onChange = { _ in reviewTarget?.invalidate(); commandTarget?.invalidate() }
         // And when the file's changes appear or go (#445).
         // `onChange` has one owner, this one: another feature that reacts to the text uses its own hook (`onText`).
-        lineChangeCoordinator.onChange = { reviewTarget?.invalidate(); commandTarget?.invalidate(); changesVersion += 1 }
+        lineChangeCoordinator.onChange = {
+            reviewTarget?.invalidate(); commandTarget?.invalidate(); changesVersion += 1
+            goToFirstChangeIfAsked()
+        }
         noteMenuCoordinator.perform = { beginNote(selection: $0) }
         noteMenuCoordinator.entries = { reviewMenuEntries }
         peekCoordinator.changes = { lineChangeCoordinator.changes }

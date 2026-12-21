@@ -20,24 +20,24 @@
 - [x] 3.0 One helper in `ContentCommands`/`ContentView` that returns the worktree's `ReviewSession` with the review
   tab's `spaceRoot` rule (the Space's root only when the Space is local, else nil) and its `ReviewNoteSendContext`
   for the review document's worktree location (`reviewLocation(root:in:)`); the review tab and the editor both use it.
-- [ ] 3.1 Share `ReviewState.file(after:matching:)` as the one function (no copy in the editor).
-- [ ] 3.2 `EditorViewedModel`/`EditorReviewCommands`: ⌥⌘V marks (if not viewed) and chooses the next file that is not
+- [x] 3.1 Share `ReviewState.file(after:matching:)` as the one function (no copy in the editor).
+- [x] 3.2 `EditorViewedModel`/`EditorReviewCommands`: ⌥⌘V marks (if not viewed) and chooses the next file that is not
   viewed and openable from the worktree's session; when no Review tab of that worktree is on screen it refreshes the
   session once first, off the main thread; maps the path with #458's helper (no mapping of its own); opens it at its
   first change in the same pane; skips deleted files; at the last file only marks. Does not touch
   `WorkspaceFiles+Review.swift` or `ReviewWorkTree*`.
-- [ ] 3.3 Availability is synchronous and does not wait for the list: on whenever the file can be marked or is viewed
+- [x] 3.3 Availability is synchronous and does not wait for the list: on whenever the file can be marked or is viewed
   and the buffer is clean, off for "Save first", no worktree or a file Review does not list. A press that finds nowhere
   to go says "No more files to review".
-- [ ] 3.4 Tests with a fake session list: the same next file as Review's command for the same list and viewed set
+- [x] 3.4 Tests with a fake session list: the same next file as Review's command for the same list and viewed set
   (a viewed file between, a deleted next file, the last file, an already viewed file, a session that has read
   nothing, a stale list refreshed when no tab is on screen and used as is when one is), a Space inside the worktree
   (`app/`), a listed file outside the Space (`lib/y.swift`), one session for the editor and the tab whoever asked
   first, and the key served by the focused editor only.
-- [ ] 3.5 Everything that says "it only marks" (R4): the comments of `ReviewCommand.shortcut` and
+- [x] 3.5 Everything that says "it only marks" (R4): the comments of `ReviewCommand.shortcut` and
   `EditorReviewCommands`; `openspec/specs/change-review/spec.md:306` (the delta of this change);
   `docs/editor-viewed-marks.md:8`; `docs/editor.md:96`; `docs/review-shortcuts.md:15` (the table row) and `:27`
-  (the list of what the editor serves). `CLAUDE.md:70` says it too (and the Editor shortcuts line): not edited here;
+  (the list of what the editor serves). `CLAUDE.md:70` says it too (and the Editor shortcuts line): not edited by this commit: the wording ("⌥⌘V marks the file viewed and goes to the next file that is not viewed, as in Review") waits for the user to confirm it to the editor session itself;
   the proposed text goes in the PR for the user to confirm.
 
 ## 4. N12: send the notes from the editor

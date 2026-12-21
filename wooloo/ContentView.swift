@@ -1225,6 +1225,13 @@ private struct DestinationContentView: View {
             }
             actions.onOpenNotes = { commands.openReview(root: $0, showingNotes: true) }
             actions.reviewSession = { commands.reviewNoteSession(root: $0) }
+            actions.reviewIsShown = { root in
+                guard let space = explorerLocation else { return false }
+                let review = WorkspaceDocument(space: documentStore.space, location: commands.reviewLocation(root: root, in: space),
+                                               path: ".", kind: .review)
+                return tabIsVisible(review.id)
+            }
+            actions.onOpenNextFile = { commands.openNextReviewFile($1, root: $0) }
         }
         actions.onOpenInReview = document.kind == .change
             ? { [document] line in

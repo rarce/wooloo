@@ -53,10 +53,11 @@ final class EditorViewedItemTests: XCTestCase {
         XCTAssertEqual(pending?.disabledReason, EditorViewedItem.checking)
     }
 
-    func testTheCommandOnlyMarksAndOnlyWithTheKeyboard() {
+    func testTheCommandAppliesToAMarkableOrViewedFileAndOnlyWithTheKeyboard() {
         XCTAssertTrue(EditorViewedItem.commandApplies(item(key()), hasKeyboard: true))
         XCTAssertFalse(EditorViewedItem.commandApplies(item(key()), hasKeyboard: false), "the explorer or Review has the key")
-        XCTAssertFalse(EditorViewedItem.commandApplies(item(key(), viewed: true), hasKeyboard: true), "it does not unmark")
+        XCTAssertTrue(EditorViewedItem.commandApplies(item(key(), viewed: true), hasKeyboard: true),
+                      "a viewed file goes on to the next one, as in Review; nothing is unmarked")
         XCTAssertFalse(EditorViewedItem.commandApplies(item(key(), dirty: true), hasKeyboard: true))
         XCTAssertFalse(EditorViewedItem.commandApplies(nil, hasKeyboard: true))
     }

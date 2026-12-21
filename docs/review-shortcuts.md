@@ -12,7 +12,7 @@ fails when they drift apart.
 | ⌘Y | Stage the selection and go to the next change |
 | ⇧⌘Y | Unstage the selection and go to the next change |
 | ⌘⌫ | Discard the selection (asks first when it cannot be undone, or for a whole file) |
-| ⌥⌘V | Mark the file Viewed and go to the next file (in the editor it only marks the file: #450) |
+| ⌥⌘V | Mark the file Viewed and go to the next file (the same in the editor, #481: it opens the next file of the worktree's review that is not viewed, at its first change) |
 | ⌃⌘→ / ⌃⌘← | Expand / Collapse Context around the selected hunk |
 | ⌥⌘N | Add Note… on the selected lines (off with nothing selected, while whitespace is ignored and over revealed context; with the key unhandled it says why). In the editor, a note on the selected lines of the saved file (#448) |
 | ⏎ or double click | Open the file at the selected line |
@@ -35,7 +35,7 @@ The cycle is ⌃⌘↓ (next change), ⌥⌘P (read it), ⌃⌘⌫ (revert it, f
 - The keyed commands fire only while the diff table is the first responder of the key window, except four that the
   editor also serves while its text is the first responder (not merely the panel shown: with the explorer or a field
   focused they are off): Next and Previous Change (in a file with uncommitted changes), Add Note… (a saved file) and
-  Mark Viewed (a file Review lists, not viewed yet; it only marks there). The editor registers them in
+  Mark Viewed and Go to Next File (a file Review lists that can be marked or is viewed already; it marks and goes on, as in Review). The editor registers them in
   `EditorReviewCommands` (`WorkspaceDocumentView.reviewCommands`). In a terminal, the explorer or a text field of the
   review (the find bar) the same key does what it always did there: ⌘⌫ deletes the line in a terminal and trashes in
   the explorer, ⌥⌘N is New Folder in the explorer.

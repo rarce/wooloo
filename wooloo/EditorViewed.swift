@@ -36,9 +36,11 @@ struct EditorViewedItem: Equatable {
 
     var accessibilityValue: String { isViewed ? "Viewed" : "Not viewed" }
 
-    /// ⌥⌘V in the editor: it only marks, so it applies to a file that is not viewed and can be marked, and only while
-    /// the editor's text view has the keyboard.
-    func commandApplies(hasKeyboard: Bool) -> Bool { hasKeyboard && isEnabled && !isViewed }
+    /// ⌥⌘V in the editor, as in Review: it marks the file if it is not viewed (never unmarks) and goes on to the next one
+    /// (#481 N11). It applies to a file that can be marked or is viewed already, and only while the editor's text view has
+    /// the keyboard; whether there is a next file is not known here (the list may be unread), so pressing it with nowhere
+    /// to go says so.
+    func commandApplies(hasKeyboard: Bool) -> Bool { hasKeyboard && isEnabled }
 
     static func commandApplies(_ item: EditorViewedItem?, hasKeyboard: Bool) -> Bool {
         item?.commandApplies(hasKeyboard: hasKeyboard) ?? false

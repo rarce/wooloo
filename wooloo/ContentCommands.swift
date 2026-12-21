@@ -778,15 +778,21 @@ struct ContentCommands {
         return session
     }
 
-    private func reviewLocation(root: String, in space: WorkspaceFileLocation) -> WorkspaceFileLocation {
+    func reviewLocation(root: String, in space: WorkspaceFileLocation) -> WorkspaceFileLocation {
         WorkspaceFileLocation(machine: space.machine, session: space.session, workspaceID: space.workspaceID,
                               workspaceLabel: space.workspaceLabel, root: ReviewWorktrees.normalized(root),
                               backend: space.backend)
     }
 
+    /// ⌥⌘V's next file: the listed `path` of the worktree at `root`, in an editor tab at its first change (#481 N11).
+    func openNextReviewFile(_ path: String, root: String) {
+        guard let space = explorerLocation, acceptsFileAction(at: space) else { return }
+        openReviewFile(path, atFirstChange: true, in: reviewLocation(root: root, in: space))
+    }
+
     /// Opens a file of a reviewed worktree in an editor tab. `path` is the review's: relative to the repository's top
     /// level, which a Space in a folder of its repository is not (`ReviewRepositoryPaths.opening`).
-    func openReviewFile(_ path: String, line: Int? = nil, in worktree: WorkspaceFileLocation) {
+    func openReviewFile(_ path: String, line: Int? = nil, atFirstChange: Bool = false, in worktree: WorkspaceFileLocation) {
         guard let space = explorerLocation, acceptsFileAction(at: space) else { return }
         let opened = window.reviews.repository(for: worktree)?.opening(path, in: worktree) ?? (location: worktree, path: path)
         // The line is the saved file's. A tab with unsaved edits shows the line where a note's mark is: the saved
@@ -797,6 +803,9 @@ struct ContentCommands {
             target = EditorNoteProjection.line(line, saved: open.savedText, buffer: open.text) ?? line
         }
         documents.open(.file, path: opened.path, at: opened.location, reveal: target.map { WorkspaceDocumentReveal(line: $0, range: nil) }, focus: true)
+        if atFirstChange, let index = documents.documents.firstIndex(where: { $0.id == id }) {
+            documents.documents[index].revealsFirstChangeUntil = Date().addingTimeInterval(EditorFirstChange.window)
+        }
     }
 
     /// What a review's notes need from this window: who the send would go to, and the paste that shows the terminal

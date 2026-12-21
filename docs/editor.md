@@ -94,7 +94,7 @@ The person's side and the file format are in [`review-notes.md`](review-notes.md
 The mark is Review's: one `ReviewViewedMarks` per marks file and worktree in the process (`ReviewViewedBoard`), keyed by `ReviewViewedKey(root, path, headBlob, contentHash)`, so a mark made in the editor shows in every Review tab and the other way round. The details and limits are in [`editor-viewed-marks.md`](editor-viewed-marks.md). In the editor:
 
 - **The status item** says "Mark Viewed" or "Viewed" and exists only for a file Review lists. A buffer with unsaved edits shows it disabled, "Save first": the mark is of the file on disk.
-- **⌥⌘V is `ReviewCommand.markViewedAndNextFile`.** In Review it marks and goes to the next file; in the editor **it only marks** (`EditorViewedModel.mark`), and only while the editor has the keyboard and the file is not viewed yet. It never unmarks; the status item does.
+- **⌥⌘V is `ReviewCommand.markViewedAndNextFile`.** In Review it marks and goes to the next file; the editor does the same (#481 N11): it marks (`EditorViewedModel.mark`, never unmarks; the status item does) and opens the next file that is not viewed, from the worktree's one `ReviewSession` (`EditorNextFile`, `docs/editor-viewed-marks.md`), and only while the editor has the keyboard and the file can be marked or is viewed.
 - **A mark ends the baseline of "changed on disk"**, in this tab or another; unmarking does not bring it back.
 
 ## Review from the editor (#452)
