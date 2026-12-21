@@ -107,15 +107,15 @@
   are not a condition); a hosts file that cannot be read refuses too; a placement with no session asks its machine when it is connected, and refuses when the machine has a terminal of the crew that the list does not show as another role's (`unlisted`, with T2's sentence), or saves with a warning when the machine cannot be asked; a live role of another core refuses with its own sentence. A crew with no placed role gets exactly the old result, with no call added.
   Tests: every row of T2, released by core id and not by name, an edit that would not block a local role, and no placed role.
 
-**PRs of this phase** (proposed). 1 first and alone; 3 and 4 share no file of the app and can be done side by side after 2; 5 is last. `presence` takes the placement, so 4 gets the check of the core id from 3 with no change of its own;
-the fake core changes only in 1 and 3 (4 uses what 1 adds).
+**PRs of this phase** (proposed). 1 first and alone; 3 and 4 share no file of the app and can be done side by side after 2; 5 is last. `presence` takes the placement, so 4 gets the check of the core id from 3 with no change of its own,
+but not its sentence: **whichever of 3 and 4 lands second adds the helper's text for `anotherMachine` (H7), with its test**; the fake core changes only in 1 and 3 (4 uses what 1 adds).
 
 | PR | Tasks | Needs | Files (each with its tests) |
 |---|---|---|---|
 | 1 | 4.1a | this spec accepted, #519 in main | `CrewMachines`, `CrewMachinesClient`, `CrewRemoteFacts`, `CrewRemotePlan`, `CrewPlannerRemote`, `CrewPlanner`, and `CrewLauncher`, `CrewLauncherReply`, `CrewLauncherRevoke` for `running` per role; `FakeCoreServer` |
 | 2 | 4.1b, 4.1c | 1, #520 in main | new `CrewStarHealth` (app and helper targets, `project.pbxproj`), `CrewRemoteHub`, `CrewRemoteLaunch` (label names), `CrewRemoteFacts`, `CrewRemotePlan` (`hubBusy`), `CrewPlanner`, `CrewPlannerRemote`, `CrewPlanModel` |
-| 3 | 4.1d | 1, 2 | `CrewHosts`, `CrewMachines` (the machine's `id`), `CrewRemoteLaunch` (the label), `CrewLauncher`, `CrewLauncherRun`, `CrewLauncherReply`, `CrewLauncherRevoke`, `CrewRemoteFacts`, `CrewPlannerRemote`, `CrewNative`; `FakeCoreServer` |
-| 4 | 4.1e, 3.5 | 1, 2, #513 in main (3.5) | `CrewMessaging`, `CrewRemoteMessaging`, `CrewRemoteDelivery`; for 3.5 `PromptDraft` moves out of `CrewRestart` to a file that the helper compiles (`CrewRestart`, `project.pbxproj`) |
+| 3 | 4.1d | 1, 2 | `CrewHosts`, `CrewMachines` (the machine's `id`), `CrewRemoteLaunch` (the label), `CrewLauncher`, `CrewLauncherRun`, `CrewLauncherReply`, `CrewLauncherRevoke`, `CrewRemoteFacts`, `CrewPlannerRemote`, `CrewNative`; `FakeCoreServer`; if 4 is in main, `CrewRemoteMessaging` (the `anotherMachine` sentence) |
+| 4 | 4.1e, 3.5 | 1, 2, #513 in main (3.5) | `CrewMessaging`, `CrewRemoteMessaging`, `CrewRemoteDelivery`; for 3.5 `PromptDraft` moves out of `CrewRestart` to a file that the helper compiles (`CrewRestart`, `project.pbxproj`). If 3 is in main, also the `anotherMachine` sentence |
 | 5 | 4.2 | 1, 3 | `CrewManifestTransition`, `CrewManifestStore` (`Saved.warnings`), `CrewNative`, `CrewSpaceView` (shows them in its message line) |
 
 ## 5. Board and UI

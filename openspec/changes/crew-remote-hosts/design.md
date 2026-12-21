@@ -386,17 +386,34 @@ of a plan that the person sees and starts. `CrewRestart.swift` is not touched.
     for `other` the parenthesis names the program, *"(vim is in front)"*, with what H3 read, cleaned as any text of another terminal (no control characters, 40 characters at most).
   - `unknown`, and an unknown origin whose hub is not on this core (H5): *"could not check whether fx-dev can reach the hub, so its reply may not arrive. Read its answer in ADDR."*
 
-  An `uncertain` result (M4) that tells the sender to "ask the role" ends with the same sentence. **Not delivered** (exit 1, nothing in the send history). *A role that another core
+  `whois` sends nothing, so its warnings do not speak of a message:
+  - `cannotReach`: *"fx-dev cannot reach the hub (its hub t1 is gone) until Bring Up relaunches it."*
+  - another session: *"fx-dev was started from session a, so it answers to that session's hub."*
+  - hub `shell` or `other`: *"the hub fx-lead (t1) is not running Claude (a shell is in front): what fx-dev sends will not arrive until Claude runs there again."*
+  - `unknown`, and an unknown origin whose hub is not on this core: *"could not check whether fx-dev can reach the hub."*
+  - a role that another core launched: *"fx-dev was started by another herdr-core (its session is called a; it may be on another Mac), so it answers to that core's hub."*, with the parenthesis
+    of H5 when there is no valid session. The answer is otherwise the one of today, with exit status 0 and `identified` as `identify` says.
+
+  An `uncertain` result (M4) that tells the sender to "ask the role" ends with the sentence of `send`. **The order for `peer` and `send`**, once the sender is known: the number of claims of the role (two or more: `ambiguous`, as today),
+  then its origin (another core: `rejected`), then `identify` and the rest. The origin goes before `identify` so that a role of another core with, say, another checkout gets the real reason and not "Checkout mismatch". It is
+  a label that the machine reports, so **it can refuse and never vouches**: with an id that matches, `identify` skips nothing. **Not delivered** (exit 1, nothing in the send history). *A role that another core
   launched* (its `crew.hub.server` is there and is not the `hello` id of the helper's own connection, H5) is **refused**, not warned about, with the status `rejected`, since trying again cannot help: it answers to that core's hub, which may be on another Mac, so a message from here would only interrupt it.
-  `peer` gives no token and `send` types nothing; `whois` may still describe it. *"fx-dev was started by another herdr-core (its session is called a; it may be on another Mac), so it answers to that core's hub; nothing was sent."*, with the parenthesis of H5 when there is no valid session.
+  `peer` gives no token and `send` types nothing; `whois` still describes it, with the warning above. *"fx-dev was started by another herdr-core (its session is called a; it may be on another Mac), so it answers to that core's hub; nothing was sent."*, with the parenthesis of H5 when there is no valid session.
   *A role that is not listed* (`unreachable`), by H1, instead of today's "No local instance of fx-dev in this crew": *"fx-dev runs on build-box, which is not connected (unreachable: refused); nothing was sent"*;
   *"fx-dev runs on build-box, whose terminals could not be read now; nothing was sent"* (`unknown` or `unlisted`); *"fx-dev was started on another machine that was called build-box; nothing was sent"* (`anotherMachine`); and, only for `absent`, *"No live role on build-box (the crew places fx-dev there)"*,
-  which `whois` says today also for a machine that is down.
-  *A local terminal that claims a placed role* is neither a recipient nor a sender while its machine is `unknown` or `unlisted`; `peer` and `send` answer before anything is
-  read from it or typed. `unlisted` is `ambiguous`: *"build-box has a terminal of this crew that this core did not list, and t4 claims fx-dev here; nothing was sent"*. `unknown` is `unreachable`: *"t4 claims fx-dev here, but the crew
+  which `whois` says today also for a machine that is down. `whois` answers these with the same sentences and status, without "; nothing was sent". The sentence of `anotherMachine` comes with the check of the machine's id (H6):
+  whichever of 4.1d and 4.1e lands second adds it to the helper, with its test.
+  *Left as they are:* a role that is listed but whose `terminal.get` fails (*"fx-dev runs on build-box, which cannot be reached now; nothing was sent"*), and two claims of a placed role, one local and one listed on the machine
+  (`ambiguous`). Neither asks the machine anything.
+  *A local terminal that claims a placed role* is neither a recipient nor a sender while its machine is `unknown` or `unlisted`; `peer` and `send` answer before
+  it is identified, its screen is read or anything is typed (the `terminal.get` of each live terminal of the crew, which the helper makes before it looks at any role, stays). `unlisted` is `ambiguous`: *"build-box has a terminal of this crew that this core did not list, and t4 claims fx-dev here; nothing was sent"*. `unknown` is `unreachable`: *"t4 claims fx-dev here, but the crew
   places it on build-box, whose terminals could not be read now; nothing was sent"* (with the machine's state when it is not connected). As a sender, the same
-  sentences without "nothing was sent": *"build-box has a terminal of this crew that this core did not list, and t4 claims fx-dev here"* for `unlisted` (`ambiguous`), and *"The crew places fx-dev on build-box, whose terminals could not be read now, so this terminal cannot be taken for it"* for `unknown`.
-  With `absent` it is what it is today. The question is asked only when a local terminal claims a placed role, so no other send makes a new call for it.
+  sentences without "nothing was sent": *"build-box has a terminal of this crew that this core did not list, and t4 claims fx-dev here"* for `unlisted` (`ambiguous`), and *"The crew places fx-dev on build-box, whose terminals could not be read now, so this terminal cannot be taken for it"* for `unknown` (`unreachable`, as for the recipient).
+  The sender is judged so after today's checks of it (`identify` and the number of claims), for `whois` too. With `absent` it is what it is today. The machine is asked for its terminals only when a local terminal claims a placed role, or when the
+  recipient, or the role of a `whois`, is a placed role that is not listed.
+  *What `presence` is given* is every live terminal of the crew in the list: the helper drops today a machine's terminal labelled as another role before anything else sees it, and `presence` needs that row to tell another role
+  from `unlisted` (H1). Which terminals can be a recipient does not change.
+  **A crew with no placed role makes exactly the same calls and gets the same replies as today**, byte for byte: no `machine.list`, no `machine.exec`, no read of a hub and no `warning` key.
 - **T1. When an edit asks about roles on machines (4.2).** The condition is the one a local role has: the roster or the board writer changed, or that role's
   prompt did. Any other edit reads no machine. The hosts file is read under the save's lock with `CrewHostsStore.load`: **missing, or with no placement: the check is
   exactly today's**, `/` addresses ignored, no call added. *Unreadable*: refused, *"wooloo-crew-hosts.json cannot be read, so roles on other machines cannot be checked; move
@@ -435,8 +452,12 @@ of a plan that the person sees and starts. `CrewRestart.swift` is not touched.
     the hub after a core restart gets its variables back and can send (H4, #520); from another session an idle role is neither dropped nor started, also in a Revoke, whether its label or only the placement says so;
     with no session at all, it is replaced when its hub's record is here with its nonce, and left alone when it is not; the run carries `crew.hub.server` and `crew.hub.session`, and is not sent when the core has no id;
     **the same crew id and session name with another core's id**: an idle role whose `t1` here is another terminal is neither dropped nor started, in the plan, in the start and in a Revoke that ends the hub, and neither is a role placed beside another role of that core; with two live terminals of the role, in both orders; a machine with another core id starts and replaces nothing, and does once the role is placed again; the note is written before the run, a failed note sends no run, and a start that fails later leaves the note.
-  - Helper (`CrewRemoteMessagingFlowTests`): each warning, with exit 0 and one `terminal.send`; the not-delivered texts with exit 1, no `terminal.send` and an empty history, a role with another core's id and the same session name among them (no token from `peer`; `whois` may still describe it);
-    a local terminal of a placed role, as recipient and as sender, with the machine left out of the list: `unknown` (down, and slow while `machine.list` says `connected`) and `unlisted` send nothing, `absent` delivers to the local one; no `warning` key for a role that reaches the hub or for a local one.
+  - Helper (`CrewRemoteMessagingFlowTests`): each warning, with exit 0 and one `terminal.send`; the not-delivered texts with exit 1, no `terminal.send` and an empty history, a role with another core's id and the same session name among them (no token from `peer`);
+    the order: two claims, one of them another core's, are `ambiguous`; one of another core with another checkout is `rejected` with the sentence of H5 and not "Checkout mismatch"; one with this core's id and another checkout is still "Checkout mismatch";
+    `whois`: each of its warnings, with exit 0 and nothing about a message, a role of another core among them (described, `identified` as its checks say), and a role that is not listed, without "nothing was sent";
+    a local terminal of a placed role, as recipient and as sender, with the machine left out of the list: `unknown` (down, and slow while `machine.list` says `connected`) and `unlisted` send nothing, `absent` delivers to the local one; no `warning` key for a role that reaches the hub or for a local one;
+    as a sender, the status of each (`ambiguous`, `unreachable`); a listed role whose `terminal.get` fails, and a local claim beside a listed one, keep today's reply and make no `machine.exec`; a terminal on the machine that the list shows as another role's is not `unlisted`;
+    with no placed role, the list of calls to core and the output of `peer`, `send` and `whois` are compared whole with today's.
   - Save (`CrewManifestEditorSaveTests`): every row of T2, a placement with no session among them (machine connected with and without the role, and not connected, which saves and returns the warning); a role with the same crew id and session name and another core's id, refused with its own sentence; released by the same id, not by the same name with another id; an edit of another role's prompt, or of options only, asks no machine; an unreadable hosts file; a refused save writes nothing.
   - **No placed role**: the plan, the token, the calls to core, the helper's output and every existing case of the save are identical, also with a `/` terminal of the crew in the list.
 
