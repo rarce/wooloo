@@ -11,16 +11,20 @@ Needs Docker and network access to `releases.herdr.dev`.
 ```sh
 scripts/crew-remote-checks/all.sh 0.1.22      # every check on a fresh pair of hosts per group, about 4 minutes
 scripts/crew-remote-checks/all.sh 0.1.23
-OUT=/some/dir scripts/crew-remote-checks/all.sh 0.1.23      # transcripts go to $OUT/<version>/ (default /tmp/wooloo-crew-remote-checks)
+OUT=/some/dir scripts/crew-remote-checks/all.sh 0.1.23      # transcripts go to $OUT/<version>/ (default `${TMPDIR:-/tmp}/wooloo-crew-remote-checks`)
 
 scripts/crew-remote-checks/run.sh up 0.1.23   # just the two hosts, linked; then run one script from checks/ by hand
 scripts/crew-remote-checks/checks/check3.sh
 scripts/crew-remote-checks/run.sh down        # removes the containers and the network (`down images` also the images)
 ```
 
-The version is a published herdr-core release. The SHA-256 of its `linux-x86_64` archive is read from
-`wooloo/HerdrCoreInstall.swift` when it is the version the app pins, and from the release's `manifest.json` otherwise;
-the image build refuses an archive that does not match.
+The version is a published herdr-core release: the one the app pins (`wooloo/HerdrCoreInstall.swift`, whose SHA-256 for the
+Docker host's architecture, `linux-x86_64` or `linux-aarch64` from `docker info`, is read from that file) or 0.1.23 (both
+hashes fixed in `run.sh`, taken once from its manifest). Any other version is refused until its hashes are added. The image
+build refuses an archive that does not match.
+
+`WOOLOO_CREW_CHECKS_PREFIX` (default `wooloo-p0`) names the network, containers and images, so two runs can coexist. `all.sh`
+removes its hosts when it ends, also on an error or an interrupt.
 
 What it creates, and only this: a Docker network `wooloo-p0-net` (`--internal`), containers `wooloo-p0-hub` and
 `wooloo-p0-m` (user `agent`; M runs sshd with keys only), and images `wooloo-p0:<version>`. The ssh key is generated inside the
@@ -36,7 +40,7 @@ session is used or touched, and the machines have no route out (the image downlo
 | `checks/check3.sh` | 3 (B1): from a plain shell on M, send with no `caller` and with forged ones, read and get of the hub, and what else M can reach |
 | `checks/check4.sh` | 4: labels, `foreground.argv`, `status.app`, `cwd` vs `foreground.cwd`, the lag after a launch |
 | `checks/check5.sh` | 5: hub core restarts (`restart`, `kill -9`, `stop` + `start`) with a kept hub |
-| `checks/check5d.sh`, `checks/check5e.sh` | 5: the hub terminal is closed (`terminal.kill`), with and without `outlive_parent`; `terminal.rm` of a live one |
+| `checks/check5d.sh`, `checks/check5e.sh` | 5: the hub terminal is closed (`terminal.kill` without `rm`, as the app closes a tab), with and without `outlive_parent`; what M can still read or send to the finished record, and after `hc rm` of it; `terminal.rm` of a live one |
 | `checks/check6.sh` | 6: how long M keeps access to the hub (role finished, `hc rm`, `hc machine rm` and add, hub replaced) |
 
 Each line of a transcript is `$ (hub|m) <command>` followed by its literal output. The results, by version, are in

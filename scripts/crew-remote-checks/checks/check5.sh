@@ -6,7 +6,8 @@ state() {  # what the hub knows now, and whether the role can still reach it
   R hub hc ls
   R hub python3 -c 'import json,os; d=json.load(open(os.path.expanduser("~/.local/state/herdr-core/default/terminals.json"))); print({k:(v.get("address"),v.get("state"),v.get("afar"),v.get("keep")) for k,v in d["terminals"].items()})'
   R hub hc machine ls
-  H bash -c 'rm -f /tmp/fake-claude.log'
+  H bash -c 'rm -f /tmp/fake-claude.log'; Mx rm -f /tmp/c5.out
+  for _ in $(seq 1 40); do H hc machine ls 2>/dev/null | grep -q '"state":"connected"' && break; sleep 1; done   # the line first
   in_role "hc send hub/t1 \"$1\" > /tmp/c5.out 2>&1; echo \"rc=\$?\" >> /tmp/c5.out"
   sleep 6
   R m cat /tmp/c5.out

@@ -34,8 +34,11 @@ the doc.
   it extends the trust domain to that account on the machine. The tag proves only "something on machine m": the
   terminal id in it can be forged, even a nonexistent one. The grant lets the machine read the hub's screen,
   scrollback and record (its command line with the conversation's id) and persists until the hub terminal is
-  restarted; `hc machine rm` only **suspends** it and re-adding restores it, so the Remove Machine UI says that the only
-  revocation is restarting the hub. No per-launch token. A dedicated relay role is the alternative, not in v1. Between remote roles the
+  **replaced** (a core restart, `kill -9`, stop and start and Bring Up's resume in the same pane keep it; a closed tab's
+  kept record keeps the read access until removed); `hc machine rm` only **suspends** it and re-adding restores it, so the
+  Remove Machine UI says that the only revocation is replacing the hub's terminal (kill, `rm`, a new lead terminal with
+  `--resume`, then relaunching the remote roles). Whether wooloo also `rm`s the record when it closes the hub's tab is an
+  open proposal (`docs/crew-remote-hosts.md` §6). No per-launch token. A dedicated relay role is the alternative, not in v1. Between remote roles the
   hub relays and signs; `--relay-for` is accepted only from the verified hub and never carries authority.
 - **The remote checkout is compared on `foreground.cwd`** (physical), never the top-level `cwd`, which is the
   directory the run asked for, unresolved.

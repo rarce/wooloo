@@ -68,8 +68,10 @@ the test `hc send hub/t1`; `hc` fills `caller` from `HC_TERMINAL_ID`) and the hu
 `<hc from="m/t1">…</hc>` (inside bracketed-paste markers when the program enabled them). `--if idle` against a
 `working` hub is refused with `status_mismatch` ("t1 is working, not idle", "nothing was typed"). With the hub's
 person typing a draft (a real attached client), the send **blocks until the person presses Enter** and then types after
-the draft's line; a draft left alone makes the send return after `draft_wait` (58 s of 60) and then **the message is
-appended to the person's draft and submitted with it**: one line, `second draft<hc from="m/t1">…</hc>`. That is core's
+the draft's line, and returns normally (`{"started":true,"status":"working","turn":3}`, rc 0, after 10.2 s); a draft left
+alone makes the send return after `draft_wait` (58 s of 60, rc 0, `"status":"idle"`) and then **the message is appended
+to the person's draft and submitted with it**: one line, `second draft<hc from="m/t1">…</hc>` (inside the paste markers).
+A role's own tool call may time out before 58 s; that is the real Claude's (pending Mac). That is core's
 behavior, the same for a local send, and a candidate for an upstream report; it is a risk of the feature (§10) and
 check 7 looks at it. The hub core's name is `server.status`'s `core.name` (the host name on Linux).
 **Pending (Mac):** the same with a real Claude (how its TUI takes the pasted tagged text and a held draft), the name a
@@ -89,8 +91,8 @@ inside the reply are localized to `machine/tN` (`remote.rs:1087-1116`). `Status.
 word in the same line); `status` is `{"app":"claude-code","state":"idle"}` once the program reports it. The
 top-level `cwd` is **the cwd the run asked for, not resolved** (`/home/agent/link` for a symlink) and
 `foreground.cwd` is the process's **physical** directory (`/home/agent/work`); §5 uses `foreground.cwd`. Lag after
-sending the launch line, seen identically from the hub and from the machine at 100 ms polling: `status.app` 0.35-0.38 s,
-`foreground.argv` 0.56-0.69 s (a Python script's start-up; one early hub sample had `status` already set while
+sending the launch line, seen identically from the hub and from the machine at 100 ms polling: `status.app` 0.35-0.36 s,
+`foreground.argv` 0.46 s on both versions (a Python script's start-up; one early hub sample had `status` already set while
 `foreground` was still the shell, so `foreground` can trail `status`).
 **Pending (Mac):** the real Claude's `foreground` (a Node process: name and argv as core reports them), its real
 start-up lag, and `--resume` after a restart.
@@ -106,7 +108,7 @@ the API list (`api.rs:95-160`). What survives a restart:
 - A terminal that **finishes** (the person closes the lead tab, the shell exits) calls `orphaned_afar`
   (`runtime.rs:836`); remote children that end with their parent (`remote.rs:~785-806`, `$/orphaned`) end, the
   others keep a `parent` that names a finished terminal and cannot reach anything. **Correction from the live check
-  (5b):** a remote child ends with its parent **by default**: the machine's own record says `die_with_parent: true`
+  (5d, 5e):** a remote child ends with its parent **by default**: the machine's own record says `die_with_parent: true`
   although the request had no such member, and `die_with_parent: false` in the request is ignored. Only
   `outlive_parent: true` (`hc run --outlive-parent`) makes the child survive. §3 and §8 use it.
 
@@ -165,7 +167,7 @@ A remote role's way back dies when the hub terminal is replaced. Decision, in th
 
 1. **Prevention.** The hub keeps `keep: true` (already so). Remote roles are launched with
    **`outlive_parent: true`** (§8), so a closed hub does not kill work in progress, and without `rm`. Leaving out
-   `die_with_parent` is **not** enough: the machine makes it true by default (§2c, check 5b), so without
+   `die_with_parent` is **not** enough: the machine makes it true by default (§2c, checks 5d and 5e), so without
    `outlive_parent` closing the hub tab ends every remote role.
 2. **Detection.** The plan and the board compare each remote role's `parent` (from `terminal.get machine/tN`,
    localized to the lead's address) with the live hub terminal. A mismatch, or a hub that is `finished`/absent,
@@ -214,7 +216,8 @@ live in **per-checkout local state in Git's common directory**, `wooloo-crew-hos
   show, as a confirmation, what the grant means (§6, "The grant"): *"Any process of that account on <machine>
   can type into <hub>'s terminal as if it were you, and can read its screen, its recent scrollback and its record
   (including the command line, with the conversation's id). It keeps that access until <hub>'s terminal is
-  restarted. Removing the machine only suspends it."* Start does not proceed without it. Because the state is
+  **replaced** by a new one: restarting the core or the agent in the same terminal does not end it, and removing the
+  machine only suspends it."* Start does not proceed without it. Because the state is
   local, no repository can cause a start on a host; the confirmation is about the user's own choice.
 
 ## 5. Identity
@@ -279,15 +282,36 @@ How long it lasts, as observed. The grant is the machine's **core id** in the hu
   ("hub is not connected"), and `afar` is untouched. `hc machine add` of the same machine **restores access with no
   new launch**, because the core id is stable (it was identical before and after, and equal to the machine's own
   `core.json` id). Nothing in the schema clears `afar` on a live terminal.
+- **Restarts do not end it.** A core restart (`hc server restart`), `kill -9` of the core, `hc server stop` and start,
+  and Bring Up's resume of the lead in the same pane (`resumeSteps(… pane: .existing)`) all keep the terminal's address
+  and its `afar` (check 5).
+- **Closing the hub's tab does not end it either.** The app closes a tab with `terminal.kill` and no `rm`
+  (`CoreSessionBackend.swift:695`; the terminal is `keep: true`), so the finished record stays with its `afar`: from a
+  plain shell on M, `hc read hub/t1` still returns the hub's scrollback, `hc get hub/t1` its record (`argv` with the
+  `--session-id`, `reason: killed`) and `terminal.read`/`get` answer the same; a send is refused (`finished`, rc 11).
+  `hc rm` of the finished record ends it: `read`, `get` and `send` are `denied` (check 5d, R2; 0.1.22 and 0.1.23).
 - It ends only when the hub terminal is **replaced**: a new terminal starts with `afar` empty (the replacement was
-  `denied` for the machine, the killed and removed old one too).
+  `denied` for the machine, the killed and removed old one too). **"Replace" means a new terminal: restarting is not
+  replacing.**
 
-Decisions: the read access (screen, scrollback, record), the persistence and the suspension are all in the consent text
-(§4) and in §10. **The Remove Machine UI says so: removing a machine suspends its access to the hub and re-adding it
-restores it; the only real revocation is restarting the hub's terminal (§3, relaunching the remote roles with a new
-grant).** When the plan sees a remote role or machine removed from the local state while the hub's `afar` may still
-hold it, it says "that machine can still reach <hub> until its terminal is restarted" and offers to restart the hub;
-restarting the hub is also what relaunches the remaining remote roles with a new grant (§3).
+Decisions: the read access (screen, scrollback, record), the persistence, the suspension and the survival of restarts
+and of a kept finished record are all in the consent text (§4) and in §10. **The Remove Machine UI says so: removing a
+machine suspends its access to the hub and re-adding it restores it; the only real revocation is replacing the hub's
+terminal.** When the plan sees a remote role or machine removed from the local state while the hub's `afar` may still
+hold it, it says "that machine can still reach <hub> until its terminal is replaced" and offers **Revoke**: kill the
+hub's terminal, `terminal.rm` its record, start a new lead terminal with `--resume` (a new terminal has an empty
+`afar`), then relaunch the remote roles as §3 says for a stale `parent`, which gives the machines that stay a new grant
+and leaves the removed one with none. A restart of the hub, or Bring Up's resume of the lead in the same pane, is **not**
+this offer: it keeps the permission.
+
+**Proposal, open (the lead decides): closing the hub's tab.** Because the app closes with `terminal.kill` and no `rm`, a
+crew with remote roles leaves the closed lead's scrollback and record readable by the machine until someone removes the
+record. Proposed: when the tab of a terminal that is the hub of a crew with a remote role is closed, wooloo also calls
+`terminal.rm` on it once the kill is answered, so closing the tab revokes. Cost: the finished record (and its history in
+the list of finished terminals) goes at once, so nothing can be "resumed in the same record"; the lead's conversation is
+kept by its recorded session id and Bring Up starts a new terminal with `--resume` anyway, which has a new `afar`.
+Alternative: leave it and say in the close confirmation that the machine can still read the closed lead's scrollback until
+its record is removed. Not decided; no task depends on it yet.
 
 ### Who core attests: the machine, not the terminal
 
@@ -365,13 +389,18 @@ recipient's `turn` and `status_ms` before sending), `identify` (§5), frame, rec
   remote recipient `cancelled` and `timedOut` become `uncertain`, never `unreachable`.
 - **Resolving it with `terminal.read machine/tN`** (`lines` = 300, to be validated live). Seeing the nonce
   means **typed, submission unconfirmed**: it can sit in a draft without Enter, or be quoted in output. It is
-  **delivered** only when **both** hold: the nonce is **outside the input box**, and one piece of submission
+  **delivered** only when **all three** hold: the nonce is **outside the input box**; one piece of submission
   evidence: the recipient's `turn` is greater than before the send, or its status is `working` with
-  `status_ms` after the send's timestamp, or the nonce appears where Claude echoes a submitted message. Both are
+  `status_ms` after the send's timestamp, or the nonce appears where Claude echoes a submitted message; and **the
+  line that holds the nonce begins with the frame's header** (`[crew message <nonce> …`). The first two are
   needed because the turn or the working state could come from something else while the nonce still sits in a
-  draft. What "outside the input box" means in the screen text is **defined by live check 7**; until it is,
-  nothing is reported delivered by reading. Anything less stays **uncertain**, reported as "typed, not
-  confirmed submitted".
+  draft. The third is needed because core, after `draft_wait`, **appends** a message to the draft the person left and
+  submits both as one line (`second draft[crew message …]`, check 2): that line is outside the box and the turn
+  advances, but it is the person's text with the message stuck to it, not the message. What "outside the input box"
+  means in the screen text is **defined by live check 7**; until it is, nothing is reported delivered by reading.
+  Anything less stays **uncertain**, reported as "typed, not confirmed submitted"; a nonce on a line that does not
+  begin with the header is reported as "submitted joined to text that was already in the input", never as delivered,
+  and, like the other uncertain results, is not resent.
 - **Rotated scrollback, nonce absent, or `ReadResult.complete == false`:** it **stays uncertain**, is not
   resent, the reservation in the send record is kept, and the user is told with the message id and "ask the
   role, or send again yourself".
@@ -402,7 +431,7 @@ Generated like the local one (`CrewLauncherPrompt`), different in its messaging 
 `wooloo-crew` path; instead
 
 - who the hub is and exactly how to send to it (the address as the remote core names it, `hc send <name>/tN`,
-  to be confirmed live) and that replies are plain text to the hub;
+  verified in check 2; only the name a Mac's core gives itself stays to be seen) and that replies are plain text to the hub;
 - the **send recipe**: `hc get <hub>` first and send only if its `status.app` is `claude-code` (§6, "Is the hub an
   agent"), else say so in the role's own terminal and wait;
 - what to do when that send fails ("say it in your terminal and wait; the lead will relaunch you");
@@ -417,7 +446,7 @@ it.
 `createTerminal` keeps its shape for a remote role: `terminal.run` with `on: <machine>`, `argv` of a login
 shell, `cwd` = the remote root, `labels` as §5, `keep: true`, `no_notify: true`, **`caller: <hub address>`**
 **`outlive_parent: true`** and **neither** `parent` **nor** `no_parent`. Without `outlive_parent` the machine makes the
-child end with its parent terminal (check 5b); `die_with_parent: false` is ignored. `argv` does not carry `CREW_HC_BIN` / `HC_SESSION`: those paths are
+child end with its parent terminal (checks 5d, 5e); `die_with_parent: false` is ignored. `argv` does not carry `CREW_HC_BIN` / `HC_SESSION`: those paths are
 the lead's. The remote shell gets `HC_TERMINAL_ID` and `HC_TERMINAL_SOCKET` from its own core
 (`api/run.rs`, `terminal_env`); `hc` must be on the remote `PATH` (the plan checks with `machine.exec on:<m>
 hc --version`). The rest of the launch (wait for the shell, send the `claude` line, wait for `claude-code`
@@ -457,7 +486,8 @@ supports worktree roles remotely or refuses them in the plan.
 - **Setup and manifest editor.** A role gets a *Machine* picker from `hc machine ls` (and root), saved to the
   local state (§4), with the consent text; the picker refuses a machine that already has a role. No versioned
   file changes, so the existing "herdr-crew ignores `.herdr/wooloo-crew.toml`" warning is unaffected.
-- **Plan.** Per remote role: machine connected, `hc` present there, remote root exists, `claude` present,
+- **Plan.** Per remote role: machine connected, **the hub's core and the machine's are at least 0.1.23** (§10), `hc`
+  present there, remote root exists, `claude` present,
   hub alive; each missing prerequisite is a reason the role is not started, shown before Start.
 
 ## 10. Limits
@@ -466,7 +496,8 @@ supports worktree roles remotely or refuses them in the plan.
 - **The machine is the principal.** Any process of the account on a machine can type into the hub as if it
   were the person (untagged text), forge a role's tag (any `tN`, even one that does not exist), and **read the hub's
   screen, scrollback and record** (its command line with the conversation's id); the grant is **permanent** until the
-  hub's terminal is restarted, and `hc machine rm` only suspends it (re-adding restores it). Stated, not mitigated:
+  hub's terminal is **replaced** (restarting the core or the lead in the same terminal keeps it, and a closed tab's kept
+  record keeps the read access until it is removed), and `hc machine rm` only suspends it (re-adding restores it). Stated, not mitigated:
   it extends the trust domain to that account on the machine.
   If that is not acceptable, the alternative is a dedicated relay role (not in v1).
 - A remote role has no `wooloo-crew`: no rate limit, send history or board writes through the helper.
@@ -478,7 +509,10 @@ supports worktree roles remotely or refuses them in the plan.
 - **Core version: shipping #440 requires the pinned herdr-core to be at least 0.1.23** (`HerdrCoreInstall.swift` pins
   0.1.22 today). On 0.1.22 a `kill -9` of the hub's core restores the screen without bracketed paste, so a multi-line
   message from a role would submit line by line; 0.1.23 does not. The bump is its own issue and goes with the Mac check
-  of #497. Everything else in §12 behaved the same on both versions.
+  of #497. Everything else in §12 behaved the same on both versions. **The pin only constrains what wooloo installs:**
+  `HerdrCoreInstall` never replaces a core that is already there, so a hub or a machine can run an older one. The plan
+  (§9) therefore reads the hub's core version (`server.status`) and each remote machine's (`hc machine ls` reports it as
+  `version`) and **refuses a remote role below 0.1.23**, naming which core is old.
 - **A held draft joins the message.** After `draft_wait` (60 s) a message sent while the person has typed something
   in the hub's input is appended to that draft and submitted with it (check 2). It is core's behavior, also for local
   sends, and a candidate for an upstream report; the design does not work around it, and check 7 records what the
@@ -520,16 +554,18 @@ Claude Code's** (below, "Pending on the Mac").
 | 3 | forged `caller` `t99` (not a terminal), and the role's `t1` | accepted; `<hc from="m/t99">`, `<hc from="m/t1">` | same | confirms: the tag proves the machine only |
 | 3 | `terminal.read` and `terminal.get` of the hub | whole screen text; whole record (`argv` with `--session-id`, cwd, labels, foreground, status) | same | **wider** than the doc said (record) |
 | 3 | other hub terminals; `keys`, `interrupt`, `label`, `kill`; `exec`, `file`, `doc` on the hub | `denied` (not its own); `denied` (only send/read/get/wait); `machine_unknown` | same | **matches** `CALLS_BACK` |
-| 4 | `terminal.get M/tK` over the link | all `crew.*` labels; `foreground.argv` with `--session-id <uuid> -n <name> …`; `status.app` `claude-code`; top-level `cwd` as asked, `foreground.cwd` physical | same; lag status 0.35 s, argv 0.56 s (0.1.22: 0.38 / 0.69 s) | **matches**; use `foreground.cwd` (§5) |
+| 4 | `terminal.get M/tK` over the link | all `crew.*` labels; `foreground.argv` with `--session-id <uuid> -n <name> …`; `status.app` `claude-code`; top-level `cwd` as asked, `foreground.cwd` physical | same; lag status 0.35 s, argv 0.46 s (the same on both) | **matches**; use `foreground.cwd` (§5) |
 | 5 | hub core restarts: `restart`, `kill -9` | same address and `afar`, line `connected`, role's `hc send` works; hub program unchanged; after `kill -9` the message arrives **without bracketed-paste markers** | same, **with** the markers | matches; **0.1.22 differs** (precondition, §10) |
 | 5 | hub core `stop` then start | hub terminal back at the same address and `afar` as a **shell** (`sh`); role's send typed into it | same, as `bash` | **differs**: the hub is no longer an agent (§3, §6) |
 | 5 | hub tab closed (`terminal.kill`) | remote role launched as before **ends** (`die_with_parent` true, `die_with_parent: false` ignored); with `outlive_parent: true` it lives with a stale `parent`; send to the dead hub: `finished`, rc 11; `terminal.rm` of a live hub refused | same | **differs**: `outlive_parent: true` is required (§3, §8) |
-| 6 | access after the role finished; after `hc rm m/tN` | still sends, reads, gets | same | **matches** ("until the hub restarts") |
+| 6 | access after the role finished; after `hc rm m/tN` | still sends, reads, gets | same | **matches** (the grant outlives the role) |
 | 6 | `hc machine rm` and add again | no line: `unavailable`, exit 5; after add, access is back with no launch, `afar` unchanged (M's core id is stable) | same | **differs**: suspends, does not revoke (§6) |
-| 6 | hub terminal replaced | new hub terminal `denied`, `afar` none; old one killed and removed `denied` | same | **matches** |
+| 6 | hub tab closed (`terminal.kill`, no `rm`) | finished record keeps `afar`: M reads the scrollback and the record (`--session-id` in `argv`); a send is `finished`; after `hc rm` of the record all three are `denied` | same | **new** (§6): closing the tab leaves read access |
+| 6 | hub terminal replaced | new hub terminal `denied`, `afar` none; old one killed and removed `denied` | same | **matches for replacement; restarts keep it** (row 5) |
 
 Versions: the two runs differ only in the `kill -9` row (bracketed paste), the shell the kept terminal returns as, and
-a different `identity` string; everything else in the table is identical.
+a different `identity` string; everything else in the table is identical apart from timings (the lag differed by 0.01 s
+between the two runs, and by more between earlier ones: it is run noise).
 
 ### Pending on the Mac (not shown by the fake or by Linux)
 
@@ -566,8 +602,9 @@ marked in "Pending on the Mac":
    again. Close the hub tab: the remote role launched with `outlive_parent: true` keeps a stale `parent` (without it
    the role ends); Bring Up plans a restart with resume. Hub `stop` and start: the hub is a shell; Bring Up
    relaunches the lead with `--resume`.
-6. **Grant lifetime:** after the role finishes, after `hc machine rm` (suspended; re-adding restores it), and after the
-   local state drops the role, M can still `terminal.send`/`read` the hub; after the hub terminal is replaced, it cannot.
+6. **Grant lifetime:** after the role finishes, after `hc machine rm` (suspended; re-adding restores it), after the
+   local state drops the role, after a core restart, and after the hub's tab is closed without `rm` (read and get only),
+   M can still `terminal.send`/`read` the hub; after the hub terminal is replaced, or its record removed, it cannot.
 
 **Phase 6 (validating the implementation):**
 
@@ -575,7 +612,8 @@ marked in "Pending on the Mac":
    `lines: 300`: nonce in a draft only → "typed, not confirmed"; nonce plus `turn` increase → delivered; fill
    the scrollback → stays uncertain. Defines the "echo" test. Also the case phase 0 found: the draft left alone past
    `draft_wait`, where core appends the message to the person's draft and submits both; record what the nonce looks
-   like in that line and that the delivery test does not report it as a clean delivery of the message alone.
+   like in that line and that the delivery test reports it as "submitted joined to text that was already in the input" (the header does not begin the
+   line), not as delivered.
 8. `machine.exec on:M realpath -- <root>` with a symlinked root; text comparison accepts the physical path
    and refuses a swapped one; `..` is refused.
 9. `wooloo-crew whois M` with the role running, a shell on M, no role, and a forged tagged message: the output

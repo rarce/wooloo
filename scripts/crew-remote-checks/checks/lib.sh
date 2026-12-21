@@ -1,5 +1,6 @@
-# Shared by the phase 0 checks. Containers: wooloo-p0-hub (HUB) and wooloo-p0-m (M); both run as the user `agent`.
-P=wooloo-p0
+# Shared by the checks. Containers: $P-hub (HUB) and $P-m (M), both run as the user `agent`. $P is wooloo-p0 unless
+# WOOLOO_CREW_CHECKS_PREFIX says otherwise (the same variable for run.sh, all.sh and the checks), so two runs can coexist.
+P=${WOOLOO_CREW_CHECKS_PREFIX:-wooloo-p0}
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 H() { docker exec -u agent -e HOME=/home/agent "$P-hub" "$@"; }
 Mx() { docker exec -u agent -e HOME=/home/agent "$P-m" "$@"; }
@@ -11,10 +12,12 @@ say() { printf '\n### %s\n' "$*"; }
 HUBSESS=11111111-1111-4111-8111-111111111111
 ROLESESS=22222222-2222-4222-8222-222222222222
 # The role's terminal.run parameters (docs/crew-remote-hosts.md section 8): on m, a login shell, the labels of section 5, keep,
-# no_notify, caller = the hub terminal, and neither parent nor no_parent. $1: extra JSON members, e.g. ',"outlive_parent":true'
-role_params() {
+# no_notify, caller = the hub terminal, outlive_parent, and neither parent nor no_parent. $1: extra JSON members, e.g.
+# ',"die_with_parent":false'. role_params_plain is the same WITHOUT outlive_parent, only for the checks that compare the two.
+role_params_plain() {
   printf '{"on":"m","argv":["/bin/bash","-l"],"cwd":"/home/agent/work","labels":{"crew.project":"p0proj","crew.tab":"dev-remote","crew.kind":"claude","crew.session":"%s","crew.agent":"claude","crew.core":"nonce0001","crew.hub":"t1"},"keep":true,"no_notify":true,"caller":"t1"%s}' "$ROLESESS" "${1:-}"
 }
+role_params() { role_params_plain ',"outlive_parent":true'"${1:-}"; }
 # prelude [extra]: the hub terminal (a kept fake Claude, t1) and the remote role's login shell (m/t1)
 prelude() {
   # idempotent: the hub terminal and the role are made once per pair of hosts

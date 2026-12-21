@@ -31,7 +31,8 @@ for i in range(400):
     time.sleep(0.1)
 print(who, "first sight (seconds after the send):", json.dumps(seen))
 PY
-docker cp "$POLL" $P-hub:/tmp/p0poll.py; docker cp "$POLL" $P-m:/tmp/p0poll.py; rm -f "$POLL"
+# piped in: `docker cp` would keep the mktemp file's owner and 0600 mode, unreadable by the container's user
+for c in hub m; do docker exec -i -u agent $P-$c sh -c 'cat > /tmp/p0poll.py' < "$POLL"; done; rm -f "$POLL"
 T0=$(python3 -c 'import time; print(time.time())')
 H hc send m/t2 "$LINE2" >/dev/null
 H python3 /tmp/p0poll.py "hub, terminal m/t2" m/t2 $T0 &

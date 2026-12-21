@@ -27,7 +27,8 @@ while True:
         line, buf = buf.split(b"\n", 1)
         note(f"line {line!r}")
         report("working")
-        # a line that starts with SLOW keeps it `working` for 20 s (a hub that is mid-turn)
-        time.sleep(20 if line.startswith(b"SLOW") or b">SLOW" in line else float(os.environ.get("P0_WORK", "0.5")))
+        # a line with SLOW in it keeps it `working` for 20 s (a hub that is mid-turn). Core pastes what it types inside bracketed-paste
+        # markers when this program asked for them, so the line begins with ESC[200~: look for the word, not the start of the line.
+        time.sleep(20 if b"SLOW" in line else float(os.environ.get("P0_WORK", "0.5")))
         report("idle")
 note("exit")

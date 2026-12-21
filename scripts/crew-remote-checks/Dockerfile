@@ -1,10 +1,11 @@
-# One image for both HUB and M of the live checks of #440 (docs/crew-remote-hosts.md §12). herdr-core is downloaded at build time and checked against the SHA-256 given as a build argument (run.sh reads it from wooloo/HerdrCoreInstall.swift for the pinned version, else from the release manifest); nothing is installed if it differs.
+# One image for both HUB and M of the live checks of #440 (docs/crew-remote-hosts.md §12). herdr-core is downloaded at build time and checked against the SHA-256 given as a build argument for the host's architecture, TARGET (run.sh reads it from wooloo/HerdrCoreInstall.swift for the pinned version, and has 0.1.23's fixed); nothing is installed if it differs.
 FROM ubuntu:24.04
 ARG VERSION
 ARG SHA256
+ARG TARGET=linux-x86_64
 RUN apt-get update && apt-get install -y --no-install-recommends openssh-server openssh-client curl ca-certificates python3 procps less \
     && rm -rf /var/lib/apt/lists/*
-RUN curl -fsSL "https://releases.herdr.dev/core/${VERSION}/herdr-core-linux-x86_64.tar.gz" -o /tmp/core.tar.gz \
+RUN curl -fsSL "https://releases.herdr.dev/core/${VERSION}/herdr-core-${TARGET}.tar.gz" -o /tmp/core.tar.gz \
     && echo "${SHA256}  /tmp/core.tar.gz" | sha256sum -c - \
     && mkdir /tmp/core && tar -xzf /tmp/core.tar.gz -C /tmp/core && install -m 755 /tmp/core/herdr-core /usr/local/bin/herdr-core \
     && ln -s herdr-core /usr/local/bin/hc && rm -rf /tmp/core /tmp/core.tar.gz
