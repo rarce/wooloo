@@ -1563,9 +1563,6 @@ final class CoreTerminalPresentation: TerminalPresentation, @unchecked Sendable 
     /// The pane a key was typed in whose echo has not arrived yet, for tests.
     var inputEchoPending: String? { lock.withLock { pendingPriorityPane } }
 
-    /// The pane a key was typed in whose echo has not arrived yet, for tests.
-    var inputEchoPending: String? { lock.withLock { pendingPriorityPane } }
-
     /// Wakes the layout loop, so tests that held the drain see what they released.
     func nudge() { wake.signal() }
 

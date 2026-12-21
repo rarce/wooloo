@@ -20,14 +20,15 @@ final class CoreFindHistoryTests: XCTestCase {
         let worker: Task<Void, Error>
         let held = Locked(false)
         let clipboard = Locked([String]())
-        /// The rest of the deep paint, for a test that sends it later.
-        let deepRest: Data
+        /// The parts of the deep paint after the first, for a test that sends them later.
+        let deepRest: [Data]
 
-        init(shallow: Int = 100, deep: Int = 3000, deepFinished: Bool = true, terminals: Int = 1, splitDeep: Bool = false) {
+        init(shallow: Int = 100, deep: Int = 3000, deepFinished: Bool = true, terminals: Int = 1, parts: Int = 1) {
             let all = CoreFindHistoryTests.paint(lines: deep, finished: deepFinished)
-            let cut = splitDeep ? all.count / 2 : all.count
-            let first = Data(all.prefix(cut))
-            deepRest = Data(all.dropFirst(cut))
+            let size = (all.count + parts - 1) / parts
+            let pieces = stride(from: 0, to: all.count, by: size).map { Data(all[$0..<min($0 + size, all.count)]) }
+            let first = pieces[0]
+            deepRest = Array(pieces.dropFirst())
             core.terminals = (1...terminals).map { CoreTerminal(address: "t\($0)", cols: 80, rows: 24) }
             core.initialPaintForAttach = { params in
                 (params["history"] as? Int ?? 0) >= CoreFindWidening.history ? first : CoreFindHistoryTests.paint(lines: shallow)
@@ -266,17 +267,20 @@ final class CoreFindHistoryTests: XCTestCase {
         await h.stop()
     }
 
-    /// A paint that stalls between its halves is still waited for, and still switches.
-    func testAPaintInTwoHalvesAMomentApartStillSwitches() async throws {
-        let h = Harness(splitDeep: true)
+    /// A paint that stalls between its parts is still waited for, and still switches: three parts 0.6 s apart take 1.2 s,
+    /// longer than the quiet interval, so only a deadline pushed back by each part keeps the candidate alive.
+    func testAPaintInThreePartsAMomentApartStillSwitches() async throws {
+        let h = Harness(parts: 3)
         try await h.ready()
         h.presentation.widenHistory(in: "t1")
-        try await h.eventually("the candidate has its first half") { h.deepAttaches == 1 && h.presentation.wideningPanes == ["t1"] }
-        try await Task.sleep(for: .milliseconds(300))
-        XCTAssertEqual(h.presentation.wideningPanes, ["t1"], "still waiting")
+        try await h.eventually("the candidate has its first part") { h.deepAttaches == 1 && h.presentation.wideningPanes == ["t1"] }
         let server = try XCTUnwrap(h.core.lock.withLock { h.core.connections.first })
         let channel = try XCTUnwrap(h.core.lock.withLock { server.attachChannels.last })
-        server.send(h.deepRest, on: channel)
+        for part in h.deepRest {
+            try await Task.sleep(for: .milliseconds(600))
+            XCTAssertEqual(h.presentation.wideningPanes, ["t1"], "still waiting")
+            server.send(part, on: channel)
+        }
         try await h.eventually("the switch") { (h.lines ?? 0) > 2000 }
         XCTAssertEqual(h.presentation.wideningPanes, [])
         await h.stop()
