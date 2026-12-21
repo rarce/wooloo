@@ -19,12 +19,18 @@ final class CoreFindHistoryTests: XCTestCase {
         let backend: CoreSessionBackend
         let worker: Task<Void, Error>
         let held = Locked(false)
+        let clipboard = Locked([String]())
+        /// The rest of the deep paint, for a test that sends it later.
+        let deepRest: Data
 
-        init(shallow: Int = 100, deep: Int = 3000, deepFinished: Bool = true, terminals: Int = 1) {
+        init(shallow: Int = 100, deep: Int = 3000, deepFinished: Bool = true, terminals: Int = 1, splitDeep: Bool = false) {
+            let all = CoreFindHistoryTests.paint(lines: deep, finished: deepFinished)
+            let cut = splitDeep ? all.count / 2 : all.count
+            let first = Data(all.prefix(cut))
+            deepRest = Data(all.dropFirst(cut))
             core.terminals = (1...terminals).map { CoreTerminal(address: "t\($0)", cols: 80, rows: 24) }
             core.initialPaintForAttach = { params in
-                (params["history"] as? Int ?? 0) >= CoreFindWidening.history
-                    ? CoreFindHistoryTests.paint(lines: deep, finished: deepFinished) : CoreFindHistoryTests.paint(lines: shallow)
+                (params["history"] as? Int ?? 0) >= CoreFindWidening.history ? first : CoreFindHistoryTests.paint(lines: shallow)
             }
             let core = core
             backend = CoreSessionBackend(target: .local(hc: "/fake/hc", session: "find-history"), makeTransport: { _ in core.connect() })
@@ -34,9 +40,11 @@ final class CoreFindHistoryTests: XCTestCase {
             presentation.updateHost(theme: WoolooTheme.named(WoolooTheme.fallbackID)!, focused: true)
             presentation.focus(tabID: "tab-t1")
             let presentation = presentation
+            let clipboard = clipboard
             worker = Task.detached {
                 try presentation.run(cols: 80, rows: 24, cellWidth: 8, cellHeight: 16,
-                                     onReady: {}, onSurface: { _ in }, onAgents: nil, onClipboard: nil)
+                                     onReady: {}, onSurface: { _ in }, onAgents: nil,
+                                     onClipboard: { text in clipboard.value.append(text) })
             }
         }
 
@@ -213,6 +221,64 @@ final class CoreFindHistoryTests: XCTestCase {
         try await h.eventually("the new attachment holds the usual history") { (h.lines ?? Int.max) < 2000 }
         h.presentation.widenHistory(in: "t1")
         try await h.eventually("a second deep attach") { h.deepAttaches == 2 }
+        await h.stop()
+    }
+
+    /// After a switch the new stream is the pane's: a query is answered once, on it, and a copy reaches the window.
+    func testAfterASwitchTheQueriesAreAnsweredOnTheNewStreamAndTheClipboardWorks() async throws {
+        let h = Harness()
+        try await h.ready()
+        h.presentation.widenHistory(in: "t1")
+        try await h.eventually("the switch") { (h.lines ?? 0) > 2000 }
+        let server = try XCTUnwrap(h.core.lock.withLock { h.core.connections.first })
+        let channels = h.core.lock.withLock { server.attachChannels }
+        XCTAssertEqual(channels.count, 2)
+        let replies = { (channel: UInt32) in
+            server.recordedFrames().filter { ($0.kind == .data || $0.kind == .automaticInput) && $0.channel == channel }
+        }
+        let before = replies(channels[1]).count
+        // A cursor position request on the new stream: exactly one reply, on that stream.
+        server.send(Data("\u{1b}[6n".utf8), on: channels[1])
+        try await h.eventually("the reply") { replies(channels[1]).count > before }
+        try await Task.sleep(for: .milliseconds(150))
+        let answered = Array(replies(channels[1]).dropFirst(before))
+        XCTAssertEqual(answered.count, 1)
+        XCTAssertTrue(String(decoding: answered.first?.payload ?? Data(), as: UTF8.self).hasSuffix("R"))
+        XCTAssertTrue(replies(channels[0]).isEmpty, "nothing is answered on the old stream")
+        // OSC 52 on the new stream reaches the window's clipboard handler.
+        server.send(Data("\u{1b}]52;c;\(Data("copied".utf8).base64EncodedString())\u{07}".utf8), on: channels[1])
+        try await h.eventually("the copy") { h.clipboard.value == ["copied"] }
+        await h.stop()
+    }
+
+    /// After a switch a key's echo is paced as for any shown stream: it consumes the wait for it.
+    func testAfterASwitchAKeysEchoIsPacedAsForAnyShownStream() async throws {
+        let h = Harness()
+        try await h.ready()
+        h.presentation.widenHistory(in: "t1")
+        try await h.eventually("the switch") { (h.lines ?? 0) > 2000 }
+        let server = try XCTUnwrap(h.core.lock.withLock { h.core.connections.first })
+        let channel = try XCTUnwrap(h.core.lock.withLock { server.attachChannels.last })
+        XCTAssertTrue(h.presentation.sendInput(.text("b"), to: "t1"))
+        XCTAssertEqual(h.presentation.inputEchoPending, "t1")
+        server.send(Data("b".utf8), on: channel)
+        try await h.eventually("the echo clears the wait for it") { h.presentation.inputEchoPending == nil }
+        await h.stop()
+    }
+
+    /// A paint that stalls between its halves is still waited for, and still switches.
+    func testAPaintInTwoHalvesAMomentApartStillSwitches() async throws {
+        let h = Harness(splitDeep: true)
+        try await h.ready()
+        h.presentation.widenHistory(in: "t1")
+        try await h.eventually("the candidate has its first half") { h.deepAttaches == 1 && h.presentation.wideningPanes == ["t1"] }
+        try await Task.sleep(for: .milliseconds(300))
+        XCTAssertEqual(h.presentation.wideningPanes, ["t1"], "still waiting")
+        let server = try XCTUnwrap(h.core.lock.withLock { h.core.connections.first })
+        let channel = try XCTUnwrap(h.core.lock.withLock { server.attachChannels.last })
+        server.send(h.deepRest, on: channel)
+        try await h.eventually("the switch") { (h.lines ?? 0) > 2000 }
+        XCTAssertEqual(h.presentation.wideningPanes, [])
         await h.stop()
     }
 }
