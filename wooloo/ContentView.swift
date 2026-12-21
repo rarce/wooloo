@@ -1943,7 +1943,9 @@ private struct DestinationContentView: View {
     private func agentQueues(_ groups: AgentListGroups) -> AgentQueues {
         let all = allAgentGroups
         let listed = Set(groups.all.map(\.paneID))
-        return AgentQueues(listed: groups.all, listShown: !showsNonAgentTab, notFullyInView: agentRowsNotInView,
+        // Only the rows of this list count: the set also holds rows that left it (or the filter) since they reported.
+        return AgentQueues(listed: groups.all, listShown: !showsNonAgentTab,
+                           notFullyInView: agentRowsNotInView.intersection(listed),
                            hiddenWaiting: all.needsYou.filter { !listed.contains($0.paneID) }.count,
                            hiddenFinished: all.readyToReview.filter { !listed.contains($0.paneID) }.count)
     }
@@ -2007,6 +2009,8 @@ private struct DestinationContentView: View {
                 } action: { clipped in
                     if clipped { agentRowsNotInView.insert(agent.paneID) } else { agentRowsNotInView.remove(agent.paneID) }
                 }
+                // Also when the row stops being waiting or finished, or leaves the list: it no longer reports.
+                .onDisappear { agentRowsNotInView.remove(agent.paneID) }
         } else {
             agentRow(agent)
         }
