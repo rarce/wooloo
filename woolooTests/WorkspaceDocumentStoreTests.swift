@@ -378,7 +378,7 @@ final class WorkspaceDocumentStoreTests: XCTestCase {
         let second = try XCTUnwrap(await open("b.txt"))
         let third = try XCTUnwrap(await open("c.txt"))
         XCTAssertEqual(store.documents.map(\.path), ["a.txt", "b.txt", "c.txt"])
-        let binding = store.binding(for: third.id, fallback: third)
+        let binding = store.binding(for: third.id, backupID: third.backupID, hint: 2, fallback: third)
         XCTAssertTrue(store.close(first.id))
         XCTAssertEqual(store.documents.map(\.path), ["b.txt", "c.txt"], "the third is at index 1 now")
         XCTAssertEqual(binding.wrappedValue.path, "c.txt")
@@ -387,10 +387,27 @@ final class WorkspaceDocumentStoreTests: XCTestCase {
         XCTAssertNil(store.document(second.id)?.findNoticeAt, "the neighbour at the old index is not written")
     }
 
+    /// A hint that points at another tab is not trusted: the tab is found by its `backupID`.
+    func testTheBindingByIdIgnoresAHintThatPointsAtAnotherTab() async throws {
+        let first = try XCTUnwrap(await open("a.txt"))
+        _ = try XCTUnwrap(await open("b.txt"))
+        let third = try XCTUnwrap(await open("c.txt"))
+        let binding = store.binding(for: third.id, backupID: third.backupID, hint: 0, fallback: third)
+        XCTAssertEqual(binding.wrappedValue.path, "c.txt", "the hint is the first tab, which is not it")
+        binding.wrappedValue.findNoticeAt = Date(timeIntervalSince1970: 5)
+        XCTAssertEqual(store.document(third.id)?.findNoticeAt, Date(timeIntervalSince1970: 5))
+        XCTAssertNil(store.document(first.id)?.findNoticeAt)
+        let outOfRange = store.binding(for: third.id, backupID: third.backupID, hint: 99, fallback: third)
+        XCTAssertEqual(outOfRange.wrappedValue.path, "c.txt")
+        let other = store.binding(for: third.id, backupID: UUID(), hint: 2, fallback: third)
+        XCTAssertEqual(other.wrappedValue.findNoticeAt, nil, "a backupID no tab has gives the fallback")
+        XCTAssertEqual(store.position(ofBackupID: third.backupID, hint: 0), 2)
+    }
+
     /// The tab itself closed: a read gives the value known when the binding was made, with no crash.
     func testTheBindingByIdReadsItsFallbackAfterItsTabIsClosed() async throws {
         let only = try XCTUnwrap(await open("a.txt"))
-        let binding = store.binding(for: only.id, fallback: only)
+        let binding = store.binding(for: only.id, backupID: only.backupID, hint: 0, fallback: only)
         XCTAssertTrue(store.close(only.id))
         XCTAssertTrue(store.documents.isEmpty)
         XCTAssertEqual(binding.wrappedValue.id, only.id)
@@ -401,7 +418,7 @@ final class WorkspaceDocumentStoreTests: XCTestCase {
     func testAWriteThroughTheBindingOfAClosedTabIsDropped() async throws {
         let first = try XCTUnwrap(await open("a.txt"))
         let second = try XCTUnwrap(await open("b.txt"))
-        let binding = store.binding(for: first.id, fallback: first)
+        let binding = store.binding(for: first.id, backupID: first.backupID, hint: 0, fallback: first)
         XCTAssertTrue(store.close(first.id))
         let before = try XCTUnwrap(store.document(second.id))
         binding.wrappedValue.findNoticeAt = Date(timeIntervalSince1970: 9)

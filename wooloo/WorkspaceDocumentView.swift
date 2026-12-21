@@ -657,8 +657,8 @@ struct WorkspaceDocumentView: View {
         .onChange(of: document.textRevision) { _, _ in nextFile.invalidate() }
         .onChange(of: document.revealsFirstChangeUntil) { _, _ in goToFirstChangeIfAsked() }
         // The deadline ends the wait for the changes even if no change arrives: the tab does not keep it for a later one.
-        // The task does not touch `document` after the sleep (a binding by index, which a tab closed meanwhile has moved): it
-        // only bumps a counter, and the change of the counter runs the check with the binding as it is then.
+        // The task does not touch `document` after the sleep (a copy taken before the await is of a tab that may be closed or
+        // moved by then): it only bumps a counter, and the change of the counter runs the check with the binding as it is then.
         .task(id: document.revealsFirstChangeUntil) {
             guard let until = document.revealsFirstChangeUntil else { return }
             do { try await Task.sleep(for: .seconds(max(until.timeIntervalSinceNow, 0) + 0.05)) } catch { return }
@@ -716,8 +716,8 @@ struct WorkspaceDocumentView: View {
     /// What Add Note… needs to know of this editor.
     private var noteSource: EditorNoteSource { noteSource(of: document) }
 
-    /// The same of a document as it was handed over, which is not read through this view's binding (it is an index, and
-    /// the tab may be gone or moved by the time a save ends).
+    /// The same of a document as it was handed over, which is not read through this view's binding (a copy
+    /// taken before the await, and the tab may be gone or moved by the time a save ends).
     private func noteSource(of document: WorkspaceDocument) -> EditorNoteSource {
         EditorNoteSource(isTextFile: document.kind == .file, showsSource: showsSource,
                          isUntitled: document.isUntitled, isDirty: document.isDirty,
@@ -762,8 +762,8 @@ struct WorkspaceDocumentView: View {
     /// if that wrote exactly this buffer; a save that asks first or fails opens no composer.
     private func saveThenNote(selection: NSRange) {
         let before = document.text
-        // The closure gets the document as the save left it, looked up by its id: this view's `document` is an index that a
-        // tab closed during a slow save would have moved, and it is not read after the save.
+        // The closure gets the document as the save left it, looked up by its id: a copy taken before the await is of a
+        // tab that a slow save may outlive, and it is not read after the save.
         let started = actions.onSaveThen { saved in
             EditorAnnouncement.post("Saved")
             guard EditorNoteSave.proceeds(before: before, savedText: saved.savedText, isDirty: saved.isDirty) else {
@@ -1939,8 +1939,8 @@ struct WorkspaceDocumentView: View {
         }
         .padding(.horizontal, 12).padding(.vertical, 6)
         .background(theme.barBackground)
-        // Neither the sleep nor the key monitor touches `document` afterwards (a binding by index, which a tab closed meanwhile
-        // has moved): they only say which notice ended, and the `onChange` below clears it with the binding as it is then.
+        // Neither the sleep nor the key monitor touches `document` afterwards (a copy taken before the await is of a tab that may be
+        // closed or moved by then): they only say which notice ended, and the `onChange` below clears it with the binding as it is then.
         .task(id: document.findNoticeAt) {
             guard let shown = document.findNoticeAt else { return }
             // Esc clears the notice wherever the keyboard is in the tab (the diff table has it, and no SwiftUI view of the
@@ -2418,5 +2418,18 @@ enum NotebookUndo {
                      current: previous, previous: current, name: name, replace: replace)
         }
         manager.setActionName(name)
+    }
+}
+
+extension WorkspaceDocumentStore {
+    /// The tab `id` as a binding that follows the tab, not its place (#492). An index binding into `documents` keeps the
+    /// index it had when the view was built, so a tab closed before it moves it: the view, or a task, a key monitor or a
+    /// registered command that holds the binding, then reads past the end or reads and writes another tab. Reads give the
+    /// tab as it is, found by `backupID` with `hint` (the index when the view was built) tried first, so a read is a
+    /// subscript and one comparison of ids; when the tab is closed or is another file, `fallback`, the value known when the
+    /// view was built. Writes go to the tab, and are dropped when it is closed. No state is kept beyond that.
+    func binding(for id: String, backupID: UUID, hint: Int, fallback: WorkspaceDocument) -> Binding<WorkspaceDocument> {
+        Binding(get: { [weak self] in self?.document(backupID: backupID, id: id, hint: hint) ?? fallback },
+                set: { [weak self] in self?.replace($0, id: id, hint: hint) })
     }
 }

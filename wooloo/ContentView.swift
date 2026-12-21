@@ -1255,7 +1255,7 @@ private struct DestinationContentView: View {
         return WorkspaceDocumentView(
             // By id, not by index: a tab closed before this one moves its index, and what the view keeps (tasks, key monitors,
             // registered commands) would read or write another tab (#492).
-            document: documentStore.binding(for: id, fallback: document), actions: actions,
+            document: documentStore.binding(for: id, backupID: document.backupID, hint: index, fallback: document), actions: actions,
             previewScroll: document.supportsPreview ? documentStore.previewScroll(for: document.backupID) : nil,
             commandTarget: window.editor, symbolTarget: window.symbols, reviewTarget: window.review, isFocused: focused)
         .id(id)
