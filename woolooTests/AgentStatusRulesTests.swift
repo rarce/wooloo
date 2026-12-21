@@ -57,6 +57,39 @@ final class AgentStatusRulesTests: XCTestCase {
 
     /// A subagent's question happens inside the main turn: a root back at idle or done with a record still blocked is a
     /// leftover, and does not hold "needs you".
+    /// The words are the child's: the root's message says what it was doing, not what is asked.
+    func testTheBlockedChildSpeaksWithItsOwnWordsNeverTheRoots() {
+        let effective = AgentStatusRules.effective(root: status("working", msg: "Editing Foo.swift"),
+                                                   records: ["sub": status("blocked", kind: "permission")], turn: 0, seen: nil)
+        XCTAssertNil(effective?.msg)
+        XCTAssertEqual(effective.flatMap { AgentStatusRules.detail(of: $0, terminalTitle: "title") }, "Waiting for permission")
+        let spoken = AgentStatusRules.effective(root: status("working", msg: "Editing Foo.swift"),
+                                                records: ["sub": status("blocked", kind: "question", msg: "Which file?")], turn: 0, seen: nil)
+        XCTAssertEqual(spoken.flatMap { AgentStatusRules.detail(of: $0, terminalTitle: nil) }, "Which file?")
+    }
+
+    func testOneRuleSaysWhoNeedsYou() {
+        func needs(_ root: CoreStatus?, _ records: [String: CoreStatus] = [:]) -> Bool {
+            AgentStatusRules.needsYou(root: root, records: records)
+        }
+        XCTAssertTrue(needs(status("blocked")))
+        XCTAssertTrue(needs(status("working"), ["a": status("blocked")]))
+        XCTAssertTrue(needs(nil, ["a": status("blocked")]))
+        XCTAssertFalse(needs(status("idle"), ["a": status("blocked")]))
+        XCTAssertFalse(needs(status("done"), ["a": status("blocked")]))
+        XCTAssertFalse(needs(status("error"), ["a": status("blocked")]))
+        XCTAssertFalse(needs(status("working"), ["a": status("error")]))
+        XCTAssertFalse(needs(nil))
+        // Always as `effective` says.
+        for root in [nil, status("working"), status("idle"), status("done"), status("error"), status("blocked")] as [CoreStatus?] {
+            for child in ["working", "blocked", "error"] {
+                XCTAssertEqual(needs(root, ["c": status(child)]),
+                               AgentStatusRules.effective(root: root, records: ["c": status(child)], turn: 0, seen: nil)?.state == "blocked",
+                               "root \(String(describing: root?.state)), child \(child)")
+            }
+        }
+    }
+
     func testABlockedChildDoesNotCountOnceTheRootIsIdleOrDone() {
         for root in ["idle", "done"] {
             XCTAssertEqual(state(root: status(root), records: ["sub/agent-1": status("blocked")], turn: 3, seen: 3), "idle", "root \(root)")
@@ -186,6 +219,24 @@ final class AgentStatusRulesTests: XCTestCase {
     }
 
     /// One record of the wrong shape is dropped; the terminal, the root and the other records stay.
+    /// A `kind` of another shape is no kind: the record that says the person is asked stays.
+    func testAStrangeKindDoesNotDiscardTheRecord() throws {
+        let text = """
+        {"terminals":[{"address":"t1","argv":[],"cols":80,"rows":24,"cwd":"/","state":"live","labels":{},"turn":1,
+         "status":{"state":"working","app":"claude-code","kind":["x"]},
+         "records":{"a":{"state":"blocked","kind":7,"msg":"Run it?"},"b":{"state":"blocked","kind":{"deep":1}},
+                    "c":{"state":"blocked","kind":"permission"},"d":{"state":"blocked","kind":null}}}]}
+        """
+        let terminal = try XCTUnwrap(JSONDecoder().decode(CoreListResult.self, from: Data(text.utf8)).terminals.first)
+        XCTAssertEqual(terminal.records.keys.sorted(), ["a", "b", "c", "d"])
+        XCTAssertNil(terminal.records["a"]?.kind)
+        XCTAssertEqual(terminal.records["a"]?.msg, "Run it?")
+        XCTAssertEqual(terminal.records["c"]?.kind, "permission")
+        XCTAssertEqual(terminal.status?.state, "working")
+        XCTAssertNil(terminal.status?.kind)
+        XCTAssertEqual(effective(of: terminal)?.msg, "Run it?", "the first by id")
+    }
+
     func testABadRecordNeverLosesTheTerminal() throws {
         let text = """
         {"terminals":[{"address":"t1","argv":[],"cols":80,"rows":24,"cwd":"/","state":"live","labels":{},"turn":1,

@@ -17,6 +17,9 @@
 
 ## 4. Archive
 
+- [x] 3.3 Review of the first round: the child's own words, the stale `.done` replaced by the baseline mark, the hidden pane
+  revealed, core sessions fed to the notifier, the crew's send and launch checks and its roster on the one rule, a strange
+  `kind` kept lenient, the "silent" tests made able to fail, the row named for its program.
 - [ ] 4.1 CI green; the Mac checks of #497 (which layer loses the question, on both backends). Before archiving, note that
   the `records` rule and the kind detail are inert at the 0.1.22 pin, that a child left blocked also blocks note delivery
   (`ReviewNoteDelivery.liveAgent`), and that bumping the pin to 0.1.23 or later needs the Mac check that reads `records`

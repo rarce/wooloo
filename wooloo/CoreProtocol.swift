@@ -160,6 +160,26 @@ struct CoreStatus: Codable, Equatable, Sendable {
     let title: String?
     /// What a `blocked` record waits for, when the program said: `permission`, `question` or `auth` (core 0.1.23's list).
     var kind: String? = nil
+
+    enum CodingKeys: String, CodingKey { case state, app, msg, title, kind }
+
+    init(state: String, app: String?, msg: String?, title: String?, kind: String? = nil) {
+        self.state = state
+        self.app = app
+        self.msg = msg
+        self.title = title
+        self.kind = kind
+    }
+
+    /// A `kind` of another shape is no kind: it must not discard the record that says the person is asked (#497).
+    init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        state = try values.decode(String.self, forKey: .state)
+        app = try values.decodeIfPresent(String.self, forKey: .app)
+        msg = try values.decodeIfPresent(String.self, forKey: .msg)
+        title = try values.decodeIfPresent(String.self, forKey: .title)
+        kind = (try? values.decodeIfPresent(String.self, forKey: .kind)) ?? nil
+    }
 }
 
 /// Says that a status or a record was dropped while decoding a terminal, so something that does not show has a trace

@@ -149,6 +149,8 @@ struct CrewMessaging {
         guard sender.address != peer.address else { throw Refusal.rejected("A role cannot send to itself") }
         if let expected, expected != peer.token { throw Refusal.rejected("Target instance changed; discover it again") }
         let state: String
+        // A subagent's dialog counts as much as the root's: typing into it answers it. Core's own refusal covers the root only.
+        if terminal.needsYou { throw Refusal("blocked", "\(target) is awaiting a user decision; nothing was sent") }
         switch terminal.status?.state {
         case "blocked": throw Refusal("blocked", "\(target) is awaiting a user decision; nothing was sent")
         case "idle": state = "idle"
@@ -192,6 +194,7 @@ struct CrewMessaging {
         guard try identify(current, manifest: manifest, project: project).token == peer.token else {
             throw Refusal.rejected("Recipient changed before submission")
         }
+        if current.needsYou { throw Refusal("blocked", "Recipient blocked; nothing sent") }
         let id = nonce()
         let message = Self.frame(from: "\(sender.role) (claude)", nonce: id, body: body)
         // Reserved before submitting: a crash after core takes the message must not let an
@@ -460,6 +463,12 @@ struct CrewTerminal: Decodable, Equatable {
         let state: String?
         let app: String?
     }
+    /// The child records of the terminal's status (core 0.1.23 and later list them): a program may ask the person from one.
+    /// A record that does not decode is dropped; the terminal stays.
+    private struct LossyStatus: Decodable {
+        let value: Status?
+        init(from decoder: Decoder) throws { value = try? Status(from: decoder) }
+    }
 
     let address: String
     let labels: [String: String]
@@ -468,11 +477,31 @@ struct CrewTerminal: Decodable, Equatable {
     let pid: Int64?
     let foreground: Foreground?
     let status: Status?
+    let records: [String: Status]
     let createdMs: UInt64?
 
     enum CodingKeys: String, CodingKey {
-        case address, labels, cwd, state, pid, foreground, status
+        case address, labels, cwd, state, pid, foreground, status, records
         case createdMs = "created_ms"
+    }
+
+    init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        address = try values.decode(String.self, forKey: .address)
+        labels = try values.decode([String: String].self, forKey: .labels)
+        cwd = try values.decodeIfPresent(String.self, forKey: .cwd)
+        state = try values.decode(String.self, forKey: .state)
+        pid = try values.decodeIfPresent(Int64.self, forKey: .pid)
+        foreground = try values.decodeIfPresent(Foreground.self, forKey: .foreground)
+        status = try values.decodeIfPresent(Status.self, forKey: .status)
+        records = (try? values.decode([String: LossyStatus].self, forKey: .records))?.compactMapValues(\.value) ?? [:]
+        createdMs = try values.decodeIfPresent(UInt64.self, forKey: .createdMs)
+    }
+
+    /// Whether the program asks the person something, by its root or a child record (`AgentStatusRules.needsYou`).
+    var needsYou: Bool {
+        func convert(_ status: Status) -> CoreStatus? { status.state.map { CoreStatus(state: $0, app: status.app, msg: nil, title: nil) } }
+        return AgentStatusRules.needsYou(root: status.flatMap(convert), records: records.compactMapValues(convert))
     }
 
     /// The crew it belongs to (herdr-crew's `crew_of`).

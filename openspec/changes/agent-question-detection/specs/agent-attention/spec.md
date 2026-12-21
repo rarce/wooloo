@@ -66,6 +66,22 @@ sound, toast or Dock bounce, unless the pane is the one being watched in the act
 - **WHEN** a connection starts while an agent is blocked
 - **THEN** its Space shows the request mark and no alert is raised; answering or viewing it clears the mark as an alert's is.
 
+#### Scenario: A stale finished mark
+- **WHEN** a finished mark nobody saw is on an agent that is blocked when the connection comes back
+- **THEN** the mark becomes the request mark.
+
 #### Scenario: Reconnecting after viewing it
 - **WHEN** the person viewed the blocked agent, the connection was lost and came back, and the agent is still blocked
 - **THEN** it is not marked again; once it stops being blocked it is forgotten, and a new question marks as usual.
+
+### Requirement: Nothing is typed into a question
+
+The crew's messages and its launch check SHALL treat an agent as asking the person by the one needs-you rule, so text is never typed into a dialog a subagent holds open; herdr-core sessions SHALL reach the alert path (sound, toast, badge) as TUI sessions do.
+
+#### Scenario: A subagent asks
+- **WHEN** a role's root works and a child record is blocked
+- **THEN** a crew message to it is refused as blocked and its launch reports it as waiting.
+
+#### Scenario: A core session's question
+- **WHEN** an agent on a herdr-core session starts to ask
+- **THEN** it marks its Space and plays the alert as a TUI agent's question does.

@@ -579,8 +579,7 @@ final class CoreSessionBackend: SessionBackend, @unchecked Sendable {
                                                  terminalTitleStripped: nil,
                                                  // `wooloo.name`: the private layout's, Unfiled's, and names given
                                                  // before the shared layout used the app's pane titles.
-                                                 displayAgent: paneTitles[address]
-                                                     ?? terminal.labels["wooloo.name"].flatMap { $0.isEmpty ? nil : $0 } ?? status.app,
+                                                 displayAgent: displayName(of: terminal, status: status, paneTitle: paneTitles[address]),
                                                  agentStatus: state, stateLabels: nil, tokens: nil,
                                                  stateChangeSeq: terminal.turn ?? 0,
                                                  pinned: terminal.labels["herdr.pinned"] == "1"))
@@ -592,6 +591,15 @@ final class CoreSessionBackend: SessionBackend, @unchecked Sendable {
         return HerdrSnapshot(workspaces: workspaces, tabs: tabs, panes: panes, agents: agents, layouts: layouts,
                              focusedWorkspaceID: focus?.space, focusedTabID: focus?.tab, focusedPaneID: focus?.pane,
                              layoutUnreadable: layoutUnreadable, layoutNotice: layoutNotice)
+    }
+
+    /// The name of an agent's row: a name someone gave, else the app it reports, the terminal's name, and the program that
+    /// runs there. Never the row's detail, which for a blocked agent without an app would be "Waiting for permission".
+    private static func displayName(of terminal: CoreTerminal, status: AgentStatusRules.Effective, paneTitle: String?) -> String {
+        if let paneTitle { return paneTitle }
+        if let given = terminal.labels["wooloo.name"], !given.isEmpty { return given }
+        if let app = status.app, !app.isEmpty { return app }
+        return terminal.name ?? CoreProgram(terminal).name
     }
 
     /// An agent's state as wooloo shows it (`AgentStatusRules`, #497): a blocked record, root or child, means blocked;

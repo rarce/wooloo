@@ -272,7 +272,7 @@ final class HerdrNotifier: NSObject, ObservableObject, UNUserNotificationCenterD
         var marked = false
         for agent in session.agents where agent.state.needsYou {
             let paneKey = key(agent.paneID, context: contextID)
-            guard attention[paneKey] == nil, !seenWaiting.contains(paneKey),
+            guard attention[paneKey] != .request, !seenWaiting.contains(paneKey),
                   !isWatching(agent, selectedPaneID: selectedPaneID, contextID: contextID) else { continue }
             attention[paneKey] = .request
             marked = true

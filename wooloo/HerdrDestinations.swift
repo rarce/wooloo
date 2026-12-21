@@ -318,6 +318,7 @@ final class HerdrDestinations: ObservableObject {
             store.stop()
             if let source = store.metadataSource { pool?.release(source) }
             store.metadataSource = nil
+            if store.backendKind == .core, pool != nil { notifier.forget(contextID: store.contextID) }
         }
     }
 
@@ -331,7 +332,10 @@ final class HerdrDestinations: ObservableObject {
         guard subscriptions[key] == nil else { return }
         subscriptions[key] = store.snapshotPublisher.sink { [weak self, weak store] snapshot in
             guard let self, let store else { return }
-            if self.pool == nil {
+            // The pool alerts for TUI sessions through the store it holds; it never takes a herdr-core one, so this
+            // window's own store does (#497). The notifier compares states by context, so a window that shows
+            // the same core session as another does not alert twice.
+            if self.pool == nil || store.backendKind == .core {
                 notifier.process(session: snapshot?.session(backend: .tui(contextID: store.contextID)), selectedPaneID: nil,
                                  contextID: store.contextID)
             }
@@ -393,6 +397,7 @@ final class HerdrDestinations: ObservableObject {
         store.setDestinationEnabled(false, reason: "Connection closed in this window. Open it again in Connections.")
         if let source = store.metadataSource { pool?.release(source) }
         store.metadataSource = nil
+        if store.backendKind == .core, pool != nil { notifier.forget(contextID: store.contextID) }
         subscriptions.removeValue(forKey: ObjectIdentifier(store))
         stores.removeAll { $0 === store }
         onConnectionsChanged()

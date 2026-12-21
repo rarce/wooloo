@@ -190,12 +190,33 @@ extension CrewLauncher {
         struct Facts: Decodable {
             struct Foreground: Decodable { let pid: Int64? }
             struct Status: Decodable { let state: String? }
+            private struct LossyStatus: Decodable {
+                let value: Status?
+                init(from decoder: Decoder) throws { value = try? Status(from: decoder) }
+            }
             let pid: Int64?
             let foreground: Foreground?
             let status: Status?
+            /// Child records, which core 0.1.23 and later list: a dialog may be a subagent's.
+            let records: [String: Status]
             let statusMs: Int64?
 
-            enum CodingKeys: String, CodingKey { case pid, foreground, status, statusMs = "status_ms" }
+            enum CodingKeys: String, CodingKey { case pid, foreground, status, records, statusMs = "status_ms" }
+
+            init(from decoder: Decoder) throws {
+                let values = try decoder.container(keyedBy: CodingKeys.self)
+                pid = try values.decodeIfPresent(Int64.self, forKey: .pid)
+                foreground = try values.decodeIfPresent(Foreground.self, forKey: .foreground)
+                status = try values.decodeIfPresent(Status.self, forKey: .status)
+                records = (try? values.decode([String: LossyStatus].self, forKey: .records))?.compactMapValues(\.value) ?? [:]
+                statusMs = try values.decodeIfPresent(Int64.self, forKey: .statusMs)
+            }
+
+            /// The program asks the person something, from its root or a child record (`AgentStatusRules.needsYou`).
+            var needsYou: Bool {
+                func convert(_ status: Status) -> CoreStatus? { status.state.map { CoreStatus(state: $0, app: nil, msg: nil, title: nil) } }
+                return AgentStatusRules.needsYou(root: status.flatMap(convert), records: records.compactMapValues(convert))
+            }
 
             /// The shell itself is in the foreground: nothing runs in it.
             var shellInFront: Bool {
@@ -430,8 +451,10 @@ extension CrewLauncher {
                 // The status may arrive before core refreshes the foreground sample: an immediate retry
                 // would then try to resume an agent that already runs.
                 let confirmed = current.foreground?.pid != nil && !current.shellInFront
-                if let state = current.status?.state, current.statusMs != before.statusMs || before.status == nil, confirmed {
-                    return .reported(waiting: !["idle", "done", "working"].contains(state))
+                let asking = current.needsYou
+                if let state = current.status?.state ?? (asking ? "blocked" : nil),
+                   current.statusMs != before.statusMs || before.status == nil, confirmed {
+                    return .reported(waiting: asking || !["idle", "done", "working"].contains(state))
                 }
                 if current.shellInFront {
                     if seen || tools.clock() - sent >= timing.exitGrace { return .exited }

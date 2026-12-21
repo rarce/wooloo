@@ -42,6 +42,16 @@ lists background commands, monitors and MCP tasks as records.
   An agent whose mark was acknowledged and is still blocked is not marked again by a reconnect: `HerdrNotifier` keeps the
   acknowledged panes through the reset a lost connection causes, and forgets a pane when it is no longer blocked.
 
+- **The same rule where text is typed.** The crew's `wooloo-send` and its launch check (`CrewMessaging`,
+  `CrewLauncherRun`) read the child records through `AgentStatusRules.needsYou`: core refuses a `terminal.send` to a
+  blocked root only, so typing into a role whose subagent has a dialog open would answer it. The roster's "needs you"
+  (`CrewRosterRow.needsYou`) is `AgentState.needsYou` as well: an error is urgent, not a question.
+- **Core sessions reach the notifier.** `HerdrMetadataPool` only takes TUI sessions, so a window's `observe` feeds its
+  own herdr-core store to `HerdrNotifier` (sound, toast, badge, baseline); the notifier compares states by context ID, so a
+  second window on the same session adds no alert.
+- **The words of a blocked child are its own** (`msg`, `kind`), never the root's message ("Editing Foo.swift"); a rootless
+  record's row is named for its program, never for what it waits for. A blocked child in a hidden pane reveals it.
+
 ## Risks
 
 - **The child-record path and the kind detail are inert at the pinned core.** The pin is herdr-core 0.1.22

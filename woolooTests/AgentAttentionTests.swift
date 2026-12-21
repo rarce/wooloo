@@ -48,6 +48,20 @@ final class AgentAttentionTests: XCTestCase {
         XCTAssertEqual(agents[1].detail, "Trust this folder?", "the message of the question")
     }
 
+    /// A rootless record with no app, in an unnamed terminal, is still named for its program: never for what it waits for.
+    func testARowWithoutAnAppIsNamedForItsProgramNotItsWaitPhrase() throws {
+        let terminal = CoreTerminal(address: "t1", argv: ["claude"], cwd: "/src/api",
+                                    records: ["startup/trust": CoreStatus(state: "blocked", app: nil, msg: nil, title: nil, kind: "permission")])
+        let snapshot = CoreSessionBackend.snapshot(of: structure, terminals: [terminal], core: nil)
+        let agent = try XCTUnwrap(snapshot.agents.first)
+        XCTAssertEqual(agent.detail, "Waiting for permission")
+        XCTAssertEqual(agent.displayName, CoreProgram(terminal).name)
+        XCTAssertNotEqual(agent.displayName, "Waiting for permission")
+        let named = CoreTerminal(address: "t1", argv: ["claude"], cwd: "/src/api", name: "build",
+                                 records: ["q": CoreStatus(state: "blocked", app: nil, msg: nil, title: nil)])
+        XCTAssertEqual(CoreSessionBackend.snapshot(of: structure, terminals: [named], core: nil).agents.first?.displayName, "build")
+    }
+
     func testAPaneKeepsTheStateOfItsAgent() {
         let panes = session(terminals).panes
         XCTAssertEqual(panes.first { $0.id == "t2" }?.state, .blocked)

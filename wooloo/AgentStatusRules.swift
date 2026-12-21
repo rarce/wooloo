@@ -28,9 +28,10 @@ enum AgentStatusRules {
         if let root, root.state == "error" || root.state == "blocked" {
             return Effective(state: root.state, app: root.app, msg: root.msg, title: root.title, kind: root.kind)
         }
-        if root == nil || root?.state == "working",
-           let id = records.keys.sorted().first(where: { records[$0]?.state == "blocked" }), let child = records[id] {
-            return Effective(state: "blocked", app: nonEmpty(root?.app) ?? child.app, msg: nonEmpty(child.msg) ?? root?.msg,
+        if countsBlockedChild(root: root), let id = records.keys.sorted().first(where: { records[$0]?.state == "blocked" }),
+           let child = records[id] {
+            // The words are the child's: the root's message ("Editing Foo.swift") says what it was doing, not what is asked.
+            return Effective(state: "blocked", app: nonEmpty(root?.app) ?? child.app, msg: nonEmpty(child.msg),
                              title: root?.title ?? child.title, kind: child.kind)
         }
         guard let root else { return nil }
@@ -42,6 +43,18 @@ enum AgentStatusRules {
             state = root.state
         }
         return Effective(state: state, app: root.app, msg: root.msg, title: root.title, kind: root.kind)
+    }
+
+    /// Whether the person is being asked, by the root or by a child record: the one rule that the sidebar, the crew's sends
+    /// and its launch share. Core's own `terminal.send` refuses only a blocked root.
+    static func needsYou(root: CoreStatus?, records: [String: CoreStatus]) -> Bool {
+        if root?.state == "blocked" { return true }
+        return countsBlockedChild(root: root) && records.values.contains { $0.state == "blocked" }
+    }
+
+    /// A blocked child counts while there is no root or it works; with the root back at `idle` or `done` it is a leftover.
+    private static func countsBlockedChild(root: CoreStatus?) -> Bool {
+        root == nil || root?.state == "working"
     }
 
     /// What a blocked agent waits for, in words, when its program did not say more.
