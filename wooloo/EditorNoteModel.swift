@@ -142,7 +142,7 @@ final class EditorNoteModel: ObservableObject {
     private var dependencies: Dependencies
     private var target: (inbox: ReviewNoteInbox?, label: String)?
 
-    init(_ dependencies: Dependencies? = nil) { self.dependencies = dependencies ?? Dependencies() }
+    init(_ dependencies: Dependencies = Dependencies()) { self.dependencies = dependencies }
 
     /// Looks the file's worktree up, for the availability and the count. The host's `worktreeOfFile` is
     /// `EditorWorktree.worktree(ofFile:at:)` in the app.
