@@ -1,10 +1,10 @@
 ## 1. Pure rules
 
-- [ ] 1.1 `CrewRestart`: `Notice.make(recorded:pid:foregroundPid:installed:)`; `Verdict.make(terminal facts, draft)` with
+- [x] 1.1 `CrewRestart`: `Notice.make(recorded:pid:foregroundPid:installed:)`; `Verdict.make(terminal facts, draft)` with
   `.ready`, `.busy(reason)`, `.refused(reason)`; the steps (`exit`, `waitForShell`, `resume`) and their outcomes
   (`CrewRestart.Outcome`). Tests: version comparison (`Version` already), the notice (older / same / newer / unknown / foreign
   pid), the verdict (state × question × draft × foreground), the outcomes.
-- [ ] 1.2 `PromptDraft` (pure): reads a screen text and says `.empty`, `.text` or `.unknown`; `.unknown` refuses with "can't
+- [x] 1.2 `PromptDraft` (pure): reads a screen text and says `.empty`, `.text` or `.unknown`; `.unknown` refuses with "can't
   tell whether something is typed in its prompt; exit it by hand and press Bring Up". Tests with real captures.
 
 ## 2. Launch and plan
@@ -34,5 +34,5 @@
   binary keeps the conversation and the prompt; the parser recognizes an empty prompt in the normal case (fresh idle role, one just finished, the lead; if not, reopen
   the draft decision); with a draft (just typed, and one older than 60 s) the restart is refused;
   the same for the lead; a role in a worktree; the notice with an npm and a native install (the probe's `claude` against the
-  role's `PATH`: it may not clear, or clear early); core `restart` and `kill -9` keep the notice right (same pid), a
-  stop and start does not. Archive the change.
+  role's `PATH`: it may not clear, or clear early); core `restart` and `kill -9` keep the notice right (same pid); after a
+  stop and start the terminal is a shell, so there is no Claude in front, no version is used and no notice shows. Archive the change.
