@@ -146,9 +146,13 @@ final class HerdrNotifierTests: XCTestCase {
             "workspaces": [["workspace_id": "w1", "label": "project"], ["workspace_id": "w2", "label": "other"]],
             "tabs": [["tab_id": "w1:t1", "workspace_id": "w1", "label": "1"], ["tab_id": "w2:t1", "workspace_id": "w2", "label": "1"]],
             "panes": panes.map { ["pane_id": $0, "workspace_id": String($0.prefix(2)), "tab_id": String($0.prefix(2)) + ":t1"] },
-            "agents": panes.map { ["pane_id": $0, "workspace_id": String($0.prefix(2)), "tab_id": String($0.prefix(2)) + ":t1",
-                                   "agent": "claude", "display_agent": "Claude", "agent_status": statuses[$0]!]
-                .merging(seq.map { ["state_change_seq": $0] } ?? [:]) { $1 } },
+            "agents": panes.map { pane -> [String: Any] in
+                var agent: [String: Any] = ["pane_id": pane, "workspace_id": String(pane.prefix(2)),
+                                            "tab_id": String(pane.prefix(2)) + ":t1", "agent": "claude",
+                                            "display_agent": "Claude", "agent_status": statuses[pane]!]
+                if let seq { agent["state_change_seq"] = seq }
+                return agent
+            },
             "layouts": []
         ]
         return try JSONDecoder().decode(HerdrSnapshot.self, from: JSONSerialization.data(withJSONObject: object))
