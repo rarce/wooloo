@@ -1,8 +1,9 @@
 import XCTest
 @testable import wooloo
 
-/// The rules of restarting a crew role's Claude to apply an update (#504). The screens are written by hand to the shape of
-/// Claude Code's prompt (a rule, the prompt line, a rule, a footer); the Mac check (tasks 4.1) is what reads a real one.
+/// The rules of restarting a crew role's Claude to apply an update (#504). Most screens are written by hand to the shape of
+/// Claude Code's prompt (a rule, the prompt line, a rule, a footer), to cover the edge cases; `testPromptDraftReadsRealScreens`
+/// reads the ones captured on a Mac, which are the reference for that shape.
 final class CrewRestartTests: XCTestCase {
     private typealias Version = CrewClaudeAvailability.Version
     private let session = "0b1c2d3e-aaaa-bbbb-cccc-0123456789ab"
@@ -213,8 +214,8 @@ final class CrewRestartTests: XCTestCase {
         return (above + [rule] + box + [rule] + footer).joined(separator: "\n")
     }
 
-    /// Real screens of Claude Code 2.1.353 read with `terminal.read {lines: 0}` (Fixtures/PromptDraft/README.md): the ones
-    /// above are written by hand, these are what the parser meets.
+    /// Real screens of Claude Code 2.1.353 read with `terminal.read {lines: 0}` (Fixtures/PromptDraft/README.md): what the
+    /// parser meets. The `role` ones come from a role wooloo started, whose name is in the box's top rule (#512).
     func testPromptDraftReadsRealScreens() throws {
         let dir = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("Fixtures/PromptDraft")
         func read(_ name: String) throws -> PromptDraft.Reading {
@@ -224,6 +225,8 @@ final class CrewRestartTests: XCTestCase {
         XCTAssertEqual(try read("prompt-empty-after-turn"), .empty)
         XCTAssertEqual(try read("prompt-draft"), .text)
         XCTAssertEqual(try read("prompt-slash-menu"), .text)
+        XCTAssertEqual(try read("prompt-role-empty"), .empty)
+        XCTAssertEqual(try read("prompt-role-draft"), .text)
     }
 
     func testAnEmptyPromptIsEmpty() {
@@ -259,9 +262,8 @@ final class CrewRestartTests: XCTestCase {
         XCTAssertEqual(PromptDraft.read(screen(["> half a thought"], above: above)), .text)
     }
 
-    /// `claude -n <role>` writes the session name into the rule above the box (#512). The real screens captured on the Mac
-    /// replace these, built from the issue's description, as the reference once they are in.
-    /// The labelled edge of a box 60 wide, as the bottom edge is.
+    /// The rule above the box of `claude -n <role>`, which carries the session name (#512), for a box 60 wide: both edges
+    /// are as wide, as in the real screens (`prompt-role-empty`, `prompt-role-draft`).
     private func labelledRule(_ name: String = "mc-dev") -> String {
         String(repeating: "─", count: 60 - 3 - (name.count + 2)) + " \(name) " + String(repeating: "─", count: 3)
     }
