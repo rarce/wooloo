@@ -9,6 +9,13 @@ enum EditorFindNotice {
         return now.timeIntervalSince(shownAt) < duration
     }
 
+    /// Whether the end of a notice (its time ran out, or Esc) is the end of the one the tab shows now: a newer notice, from
+    /// another Find, is not cleared by an older one's end.
+    static func ends(_ ended: Date?, current: Date?) -> Bool {
+        guard let ended else { return false }
+        return ended == current
+    }
+
     static let reviewText = "Find works in Review"
     static let commitText = "A commit’s diff cannot be searched here"
 }

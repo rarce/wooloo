@@ -295,6 +295,9 @@ struct WorkspaceDocumentView: View {
     @State private var nextFile = EditorNextFileWait()
     /// Counts the deadlines of a first-change wish that have passed.
     @State private var firstChangeDeadlineTick = 0
+    /// The find notice that ran out of time or was ended with Esc (#492): the task that waits only says which, and the
+    /// `onChange` clears it with the binding as it is then.
+    @State private var endedFindNotice: Date?
     @State private var blameCoordinator = EditorGitBlameCoordinator()
     @State private var multiCursorCoordinator = EditorMultiCursorCoordinator()
     @State private var noteMenuCoordinator = EditorNotesMenuCoordinator()
@@ -1936,17 +1939,23 @@ struct WorkspaceDocumentView: View {
         }
         .padding(.horizontal, 12).padding(.vertical, 6)
         .background(theme.barBackground)
+        // Neither the sleep nor the key monitor touches `document` afterwards (a binding by index, which a tab closed meanwhile
+        // has moved): they only say which notice ended, and the `onChange` below clears it with the binding as it is then.
         .task(id: document.findNoticeAt) {
             guard let shown = document.findNoticeAt else { return }
             // Esc clears the notice wherever the keyboard is in the tab (the diff table has it, and no SwiftUI view of the
             // notice does), so it is caught for as long as the notice is shown; the key goes on to whoever wanted it.
             let monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
-                if event.keyCode == 53 { Task { @MainActor in if document.findNoticeAt == shown { document.findNoticeAt = nil } } }
+                if event.keyCode == 53 { Task { @MainActor in endedFindNotice = shown } }
                 return event
             }
             defer { if let monitor { NSEvent.removeMonitor(monitor) } }
             try? await Task.sleep(nanoseconds: UInt64(EditorFindNotice.duration * 1_000_000_000))
-            if document.findNoticeAt == shown { document.findNoticeAt = nil }
+            guard !Task.isCancelled else { return }
+            endedFindNotice = shown
+        }
+        .onChange(of: endedFindNotice) { _, ended in
+            if EditorFindNotice.ends(ended, current: document.findNoticeAt) { document.findNoticeAt = nil }
         }
     }
 

@@ -40,6 +40,17 @@ WorkspaceDocumentView (the editor of one tab, WorkspaceDocumentView.swift)
 
 Everything that can be written without AppKit or Herdr is Foundation-only and tested without a Mac (`EditorDiskChange`, `EditorKeepMine`, `EditorViewed`, `EditorChangeWalk`, `EditorHunk`, `EditorHunkPeek`, `EditorReviewEntry`, `EditorJumpHistory`, `EditorNoteMarks`, `EditorNoteProjection`, `EditorPolishText`). The tests that need a text view, a window or a real repository run on macOS CI.
 
+### A task never reads `document` after an `await` (#492)
+
+`WorkspaceDocumentView` gets its tab as an index binding into the store, `$documentStore.documents[index]` (`ContentView.editorView(at:)`). A `.task` or `Task {}` keeps the view value it started with, binding included, so after an `await` that binding still holds the tab's index as it was: a tab closed earlier in the meantime moves the index, and the task then reads past the end of `documents` (a crash) or reads and writes another tab.
+
+The rule, for the view and the ones it hosts: **after an `await`, no `document` and no `$document`.** Read what the task needs before the first `await`, into locals. What it does afterwards is one of two things:
+
+- **The tick.** The task only says that something happened: it sets a `@State` value (a counter, or the value that ended, such as `endedFindNotice`) and an `.onChange` of that state does the work with the binding as it is then. `firstChangeDeadlineTick` (the first-change deadline) and `endedFindNotice` (the find notice's five seconds, and Esc) do this; the same goes for an `NSEvent` monitor or any closure stored beyond the body.
+- **The id.** The closure goes through the store by the tab's id (`EditorHostActions`: `onSaveThen`, `onDismissChange`, `onReplaceText`, all built from `id` in `ContentView.editorView`), never by index.
+
+A task may write `@State` and the reference models the view owns (`lineChangeCoordinator`, `blameCoordinator`, `notes`): they do not move. `loadGitBases`, `loadGitBlame`, `loadPreviewHunks` and `watchGitDirectory` are written so. A new `.task` that needs the tab after an `await` takes one of the two ways above.
+
 ## The chrome (#442)
 
 - **A list of items, each in the file of its feature.** The status bar has *leading* items (outside any width-dependent hiding) and *trailing* items (which compact as the width shrinks); the "…" menu is a list too. Adding an item adds a file, not an edit in another item (`EditorStatusBar.swift`, `EditorDocumentMenu.swift`, `EditorChromeContext.swift`). *Why:* the epic added eight items to one bar; a single view that knew them all would have been edited by every issue.
