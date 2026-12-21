@@ -17,19 +17,19 @@ struct EditorNotesPopover: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text(EditorNotesPopoverText.heading(count: notes.notes.count)).font(.headline)
+            Text(EditorNotesPopoverText.heading(count: notes.notes.count)).font(.system(size: typography.emphasis, weight: .semibold))
             Text(ReviewNoteTargets.line(for: session.noteTarget)).foregroundStyle(.secondary)
                 .accessibilityIdentifier("editor-notes-target")
             if hasUnsavedEdits {
-                Text(EditorNotesPopoverText.unsavedRemark).font(.callout).foregroundStyle(.secondary)
+                Text(EditorNotesPopoverText.unsavedRemark).font(.system(size: typography.secondary)).foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
             if let status = session.noteStatus {
-                Text(status).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                Text(status).font(.system(size: typography.secondary)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                     .accessibilityIdentifier("editor-notes-status")
             }
             if let problem = notes.savingProblem {
-                Text(problem).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                Text(problem).font(.system(size: typography.secondary)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
             buttons
         }

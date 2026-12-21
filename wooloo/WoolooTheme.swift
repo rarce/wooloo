@@ -184,7 +184,16 @@ extension WoolooTheme {
     var errorText: Color { Self.errorTextColors[id] ?? error }
     var success: Color { Self.color(herdr.green) }
     var matchHighlight: Color { Self.color(herdr.yellow, opacity: 0.3) }
-    var activeMatchHighlight: Color { Self.color(herdr.peach, opacity: 0.8) }
+    /// The current find match (#480 N14): the text is drawn over the fill, so the fill is the editor's ground moved away from
+    /// the text, darker in a dark theme and lighter in a light one, never toward it, which keeps every token colour at the
+    /// contrast it has on the plain ground (4.5:1); the peach outline says which match it is.
+    var activeMatchHighlight: Color { Color(nsColor: activeMatchFill) }
+    var activeMatchFill: NSColor {
+        let ground = sourceEditorTheme.background
+        return isDark ? EditorContrast.mix(ground, NSColor(srgbRed: 0, green: 0, blue: 0, alpha: 1), amount: 0.6)
+            : EditorContrast.mix(ground, NSColor(srgbRed: 1, green: 1, blue: 1, alpha: 1), amount: 0.8)
+    }
+    var activeMatchOutline: Color { Self.color(herdr.peach) }
 
     /// Herdr agent states: working, blocked, done (finished, not yet seen), idle (seen).
     /// Colors follow Herdr's `status_color` (herdr src/client/shell.rs, v0.9.3).

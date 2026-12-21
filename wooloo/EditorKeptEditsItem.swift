@@ -19,8 +19,7 @@ struct EditorKeptEditsStrip: View {
         DocumentBanner(message: EditorKeepMine.text(changedAt: changedAt, time: EditorDiskClock.time),
                        onHelp: help) {
             Button(EditorHelp.Names.compare, action: compare)
-                .buttonStyle(.borderedProminent)
-                .tint(.accentColor)
+                .buttonStyle(DocumentProminentButtonStyle())
                 .help("Compare a snapshot of your buffer with the file on disk")
                 .accessibilityIdentifier("editor-kept-compare")
             // The comparison only reads: the way back to the file on disk is here, after a question.

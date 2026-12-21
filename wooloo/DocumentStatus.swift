@@ -203,3 +203,27 @@ struct DocumentBanner<Actions: View>: View {
             .help(message)
     }
 }
+
+/// The banner's main button (#480 N7): the theme's accent as a fill, whatever the window's state. The system's
+/// `.borderedProminent` turns gray in a window that is not key, which is how the banner reads in the snapshots and
+/// beside a terminal that has the keyboard.
+struct DocumentProminentButtonStyle: ButtonStyle {
+    @Environment(\.woolooTheme) private var theme
+    @Environment(\.woolooTypography) private var typography
+
+    /// Black or white, whichever reads better on the accent.
+    static func foreground(on accent: NSColor) -> NSColor {
+        let black = NSColor(srgbRed: 0, green: 0, blue: 0, alpha: 1), white = NSColor(srgbRed: 1, green: 1, blue: 1, alpha: 1)
+        return WoolooTheme.contrastRatio(accent, black) >= WoolooTheme.contrastRatio(accent, white) ? black : white
+    }
+
+    func makeBody(configuration: Configuration) -> some View {
+        let accent = NSColor(theme.accent)
+        configuration.label
+            .padding(.horizontal, 10)
+            .padding(.vertical, 4)
+            .foregroundStyle(Color(nsColor: Self.foreground(on: accent)))
+            .background(theme.accent.opacity(configuration.isPressed ? 0.8 : 1), in: RoundedRectangle(cornerRadius: 6))
+            .contentShape(RoundedRectangle(cornerRadius: 6))
+    }
+}

@@ -30,18 +30,21 @@ struct EditorHunkPeekContent {
 /// default action, so Return does not revert.
 struct EditorHunkPeekView: View {
     let content: EditorHunkPeekContent
+    @Environment(\.woolooTypography) private var typography
+    @Environment(\.woolooTheme) private var theme
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(alignment: .firstTextBaseline) {
-                Text(content.title).font(.headline)
-                Text(content.kind).font(.caption).foregroundStyle(.secondary)
+                // The type scale, never above semibold (the system's .headline is bold on macOS).
+                Text(content.title).font(.system(size: typography.emphasis, weight: .semibold))
+                Text(content.kind).font(.system(size: typography.caption)).foregroundStyle(theme.muted)
                 Spacer(minLength: 12)
             }
             Text(content.oldLines.isEmpty ? "These lines were added." : "Before, in \(content.baseName):")
-                .font(.caption).foregroundStyle(.secondary)
+                .font(.system(size: typography.caption)).foregroundStyle(theme.muted)
             if content.isWhitespaceOnly {
-                Text("Whitespace only").font(.caption.weight(.semibold))
+                Text("Whitespace only").font(.system(size: typography.caption, weight: .semibold))
                     .padding(.horizontal, 6).padding(.vertical, 2)
                     .background(.quaternary, in: Capsule())
             }
@@ -50,7 +53,7 @@ struct EditorHunkPeekView: View {
                     VStack(alignment: .leading, spacing: 0) {
                         ForEach(Array(content.oldLines.enumerated()), id: \.offset) { _, line in
                             Text(verbatim: line.isEmpty ? " " : line)
-                                .font(.system(.callout, design: .monospaced))
+                                .font(typography.swiftUICodeFont)
                                 .fixedSize(horizontal: true, vertical: false)
                         }
                     }
@@ -77,6 +80,7 @@ struct EditorHunkPeekView: View {
                 }
             }
         }
+        .font(.system(size: typography.body))
         .padding(12)
         .frame(minWidth: 260, maxWidth: 520, alignment: .leading)
         .accessibilityElement(children: .contain)

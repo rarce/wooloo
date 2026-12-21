@@ -19,6 +19,9 @@ extension TextViewController {
         scrollView.contentView.postsFrameChangedNotifications = true
         scrollView.hasVerticalScroller = true
         scrollView.hasHorizontalScroller = !wrapLines
+        // wooloo patch (#480 N6): a scroller that has nothing to scroll hides, and with it the gray corner square that legacy
+        // scrollers draw where the two meet. The scroller style, which is the person's choice, is not touched.
+        scrollView.autohidesScrollers = true
         scrollView.documentView = textView
         scrollView.contentView.postsBoundsChangedNotifications = true
 

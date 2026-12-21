@@ -1182,6 +1182,7 @@ struct WorkspaceDocumentView: View {
                 .toggleStyle(.button)
                 .help("Show the preview as a white document page instead of in the theme's colors")
                 .accessibilityLabel("Document Page Style")
+                .accessibilityValue(previewStyle == .document ? "On" : "Off")
             }
         }
         if document.diffPatches.count > 1 {
@@ -1587,6 +1588,8 @@ struct WorkspaceDocumentView: View {
         let generation = lineChangeCoordinator.generation
         let availability = noteAvailability
         let canRevert = !hunk.isStaged && document.isEditable
+        peekCoordinator.theme = theme
+        peekCoordinator.typography = typography
         peekCoordinator.show(
             EditorHunkPeekContent(
                 title: EditorHunkPeek.title(of: hunk), kind: EditorHunkPeek.kind(of: hunk), baseName: EditorHunkPeek.baseName(of: hunk),
@@ -1956,7 +1959,7 @@ struct WorkspaceDocumentView: View {
         return DocumentBanner(message: notice, onHelp: help) {
             if case .changed = document.diskState {
                 Button(EditorHelp.Names.compare, action: actions.onCompareDisk)
-                    .buttonStyle(.borderedProminent)
+                    .buttonStyle(DocumentProminentButtonStyle())
                     .help("Compare a snapshot of your buffer with the file on disk")
                 Button(EditorHelp.Names.discardAndReload, role: .destructive) { confirmsDiscard = true }
                     .help("Read the file again, discarding your unsaved edits")
@@ -1993,6 +1996,7 @@ struct WorkspaceDocumentView: View {
                                         deleted: NSColor(theme.vcs(.deleted)))
         blameCoordinator.setColor(NSColor(theme.muted))
         sessionCoordinator.setBackground(NSColor(theme.contentBackground))
+        noteMarksCoordinator.style = EditorNoteMarkStyle(theme: theme, typography: typography)
     }
 
     private var gitLoadID: String {
@@ -2083,7 +2087,7 @@ struct WorkspaceDocumentView: View {
         let ranges = find.isVisible && findTarget == .source ? find.sourceMatches.map(\.range) : []
         revealCoordinator.setFindMatches(ranges, current: find.current,
                                          color: NSColor(theme.matchHighlight),
-                                         currentColor: NSColor(theme.activeMatchHighlight))
+                                         currentColor: theme.activeMatchFill, currentOutline: NSColor(theme.activeMatchOutline))
     }
 
     /// ⌘U or ⇧⌘U, from the editor or the find field: the selection steps through its history, and
@@ -2174,6 +2178,8 @@ final class EditorRevealCoordinator: TextViewCoordinator {
     private var currentFind: Int?
     private var findColor = NSColor.systemYellow
     private var currentFindColor = NSColor.systemOrange
+    /// The outline of the current match, which tells it from the others now that its fill is the ground's own shade.
+    private var findOutline: NSColor?
     private var findLayers: [CALayer] = []
     private var scrollObserver: NSObjectProtocol?
     private var frameObserver: NSObjectProtocol?
@@ -2252,8 +2258,9 @@ final class EditorRevealCoordinator: TextViewCoordinator {
         controller = nil
     }
 
-    func setFindMatches(_ ranges: [NSRange], current: Int?, color: NSColor, currentColor: NSColor) {
+    func setFindMatches(_ ranges: [NSRange], current: Int?, color: NSColor, currentColor: NSColor, currentOutline: NSColor? = nil) {
         findRanges = ranges
+        findOutline = currentOutline
         currentFind = current
         findColor = color
         currentFindColor = currentColor
@@ -2309,7 +2316,9 @@ final class EditorRevealCoordinator: TextViewCoordinator {
             while start < NSMaxRange(range) {
                 let newline = text.range(of: "\n", range: NSRange(location: start, length: NSMaxRange(range) - start))
                 let end = newline.location == NSNotFound ? NSMaxRange(range) : newline.location
-                if end > start { drawFindRows(from: start, to: end, color: color, in: textView) }
+                if end > start {
+                    drawFindRows(from: start, to: end, color: color, outline: index == currentFind ? findOutline : nil, in: textView)
+                }
                 start = end + 1
             }
         }
@@ -2328,7 +2337,7 @@ final class EditorRevealCoordinator: TextViewCoordinator {
 
     /// One rectangle per row of `start..<end`, which lies in one line: with line wrapping on, a
     /// match can cross into the next row.
-    private func drawFindRows(from start: Int, to end: Int, color: NSColor, in textView: TextView) {
+    private func drawFindRows(from start: Int, to end: Int, color: NSColor, outline: NSColor? = nil, in textView: TextView) {
         let layout = textView.layoutManager
         var location = start
         while location < end, let lower = layout?.rectForOffset(location),
@@ -2341,6 +2350,10 @@ final class EditorRevealCoordinator: TextViewCoordinator {
                                  height: lower.height)
             layer.cornerRadius = 2
             layer.backgroundColor = color.cgColor
+            if let outline {
+                layer.borderColor = outline.cgColor
+                layer.borderWidth = 1.5
+            }
             textView.layer?.insertSublayer(layer, at: 1)
             findLayers.append(layer)
             location = rowEnd
