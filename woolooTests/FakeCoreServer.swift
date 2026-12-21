@@ -52,6 +52,8 @@ final class FakeCore: @unchecked Sendable {
     var agentReadyRecords: [String: Any]?
     /// `claude --resume <id>` of these ids exits at once: its shell stays in front.
     var lostConversations: Set<String> = []
+    /// Typing `/exit` at an agent in front does nothing: a Claude that does not exit.
+    var ignoresExit = false
     /// `terminal.list` leaves out what `terminal.get` adds (the foreground and its argv).
     var listOmitsFacts = false
     /// A `terminal.send` is held before it types, as herdr-core does behind a person's unsent draft, until
@@ -96,6 +98,18 @@ final class FakeCore: @unchecked Sendable {
         var fact = facts[address] ?? [:]
         let pid = fact["pid"] as? Int
         let foreground = fact["foreground"] as? [String: Any]
+        // `/exit` ends the agent in front: the shell is in front again and the status is gone.
+        if text == "/exit" {
+            if let pid, let front = foreground?["pid"] as? Int, front != pid, !ignoresExit {
+                fact["foreground"] = ["pid": pid, "argv": ["/bin/zsh", "-l"], "cwd": foreground?["cwd"] ?? NSNull()]
+                fact["status"] = nil
+                fact["records"] = nil
+                statusClock += 1
+                fact["status_ms"] = statusClock
+                facts[address] = fact
+            }
+            return
+        }
         guard let pid, foreground?["pid"] as? Int == pid else { return }
         let words = Self.shellWords(text)
         guard let program = words.first.map({ ($0 as NSString).lastPathComponent }), let app = agentApps[program] else { return }

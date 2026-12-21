@@ -53,6 +53,21 @@ final class CrewClaudeAcceptanceTests: XCTestCase {
         XCTAssertNoThrow(try registry.clear(crew), "Forgetting nothing is fine")
     }
 
+    /// A restart relaunches what was started: no preview, and sensitive options only as accepted.
+    func testARestartNeedsNoPreviewButSensitiveOptionsMustBeTheAcceptedOnes() throws {
+        XCTAssertNoThrow(try registry.authorizeRestart(.none, crew: crew), "no options")
+        let plain = try options("[claude]\nmodel = \"sonnet\"")
+        XCTAssertNoThrow(try registry.authorizeRestart(plain, crew: crew), "options that set nothing sensitive restart as they are")
+        let risky = try options(sensitive)
+        XCTAssertThrowsError(try registry.authorizeRestart(risky, crew: crew)) {
+            XCTAssertTrue($0.localizedDescription.contains("Press Bring Up and confirm them"), $0.localizedDescription)
+        }
+        try registry.record(crew, "/repo", try XCTUnwrap(risky.fingerprint))
+        XCTAssertNoThrow(try registry.authorizeRestart(risky, crew: crew))
+        XCTAssertThrowsError(try registry.authorizeRestart(try options(other), crew: crew), "another options than the accepted")
+        XCTAssertEqual(registry.accepted(crew), risky.fingerprint, "a restart forgets and records nothing")
+    }
+
     func testTheRecordIsPrivateAndSaysWhatWasAcceptedWhen() throws {
         let moment = Date(timeIntervalSince1970: 1_800_000_000)
         try CrewClaudeAcceptance.files(in: directory, now: { moment }).record(crew, "/repo", "f1")

@@ -126,6 +126,7 @@
 		C50000000000000000000022 /* CrewNativeSkill.swift in Sources */ = {isa = PBXBuildFile; fileRef = C50000000000000000000021 /* CrewNativeSkill.swift */; };
 		C70000000000000000000004 /* CrewClaudeAcceptance.swift in Sources */ = {isa = PBXBuildFile; fileRef = C70000000000000000000003 /* CrewClaudeAcceptance.swift */; };
 		E5040000000000000000A002 /* CrewRestart.swift in Sources */ = {isa = PBXBuildFile; fileRef = E5040000000000000000A001 /* CrewRestart.swift */; };
+		E5040000000000000000A006 /* CrewLauncherRestart.swift in Sources */ = {isa = PBXBuildFile; fileRef = E5040000000000000000A005 /* CrewLauncherRestart.swift */; };
 		C9000000000000000000CA02 /* CrewClaudeAvailability.swift in Sources */ = {isa = PBXBuildFile; fileRef = C9000000000000000000CA01 /* CrewClaudeAvailability.swift */; };
 		C80000000000000000000002 /* CrewTOMLEdit.swift in Sources */ = {isa = PBXBuildFile; fileRef = C80000000000000000000001 /* CrewTOMLEdit.swift */; };
 		C80000000000000000000004 /* CrewClaudeOptionsEditor.swift in Sources */ = {isa = PBXBuildFile; fileRef = C80000000000000000000003 /* CrewClaudeOptionsEditor.swift */; };
@@ -649,6 +650,7 @@
 		C50000000000000000000021 /* CrewNativeSkill.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CrewNativeSkill.swift; sourceTree = "<group>"; };
 		C70000000000000000000003 /* CrewClaudeAcceptance.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CrewClaudeAcceptance.swift; sourceTree = "<group>"; };
 		E5040000000000000000A001 /* CrewRestart.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CrewRestart.swift; sourceTree = "<group>"; };
+		E5040000000000000000A005 /* CrewLauncherRestart.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CrewLauncherRestart.swift; sourceTree = "<group>"; };
 		C9000000000000000000CA01 /* CrewClaudeAvailability.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CrewClaudeAvailability.swift; sourceTree = "<group>"; };
 		C80000000000000000000001 /* CrewTOMLEdit.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CrewTOMLEdit.swift; sourceTree = "<group>"; };
 		C80000000000000000000003 /* CrewClaudeOptionsEditor.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CrewClaudeOptionsEditor.swift; sourceTree = "<group>"; };
@@ -1064,6 +1066,7 @@
 				C50000000000000000000021 /* CrewNativeSkill.swift */,
 				C70000000000000000000003 /* CrewClaudeAcceptance.swift */,
 				E5040000000000000000A001 /* CrewRestart.swift */,
+				E5040000000000000000A005 /* CrewLauncherRestart.swift */,
 				C9000000000000000000CA01 /* CrewClaudeAvailability.swift */,
 				C80000000000000000000001 /* CrewTOMLEdit.swift */,
 				C80000000000000000000003 /* CrewClaudeOptionsEditor.swift */,
@@ -1742,6 +1745,7 @@
 				C50000000000000000000022 /* CrewNativeSkill.swift in Sources */,
 				C70000000000000000000004 /* CrewClaudeAcceptance.swift in Sources */,
 				E5040000000000000000A002 /* CrewRestart.swift in Sources */,
+				E5040000000000000000A006 /* CrewLauncherRestart.swift in Sources */,
 				C9000000000000000000CA02 /* CrewClaudeAvailability.swift in Sources */,
 				C80000000000000000000002 /* CrewTOMLEdit.swift in Sources */,
 				C80000000000000000000004 /* CrewClaudeOptionsEditor.swift in Sources */,

@@ -161,6 +161,8 @@ enum CrewRestart {
         case couldNotResume(String)
         /// The plan was not a resume of the conversation that was running.
         case notAResume
+        /// Something else went wrong; the words say what.
+        case failed(String)
 
         func line(role: String) -> String {
             switch self {
@@ -170,13 +172,14 @@ enum CrewRestart {
                 "\(role) did not exit within \(Int(CrewRestart.exitWait)) s; check its tab, and press Bring Up once it has"
             case .couldNotResume(let id): "claude could not resume \(id); see its tab"
             case .notAResume: "\(role) would not resume its conversation; press Bring Up to see its plan"
+            case .failed(let why): "\(role): \(why)"
             }
         }
 
         var isFailure: Bool {
             switch self {
             case .restarted, .leftAlone: false
-            case .didNotExit, .couldNotResume, .notAResume: true
+            case .didNotExit, .couldNotResume, .notAResume, .failed: true
             }
         }
     }

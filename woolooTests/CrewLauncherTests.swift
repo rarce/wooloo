@@ -67,6 +67,18 @@ final class CrewLauncherTests: XCTestCase {
                                    cancellation: cancellation, tools: tools)
         }
 
+        func restart(_ roles: [String]) throws -> CrewLauncher.Restart.Report {
+            try CrewLauncher.restart(roles: roles, root: root, space: "space-1", appSpace: nil, on: connection,
+                                     hc: "/usr/local/bin/hc", session: "crew-test", crewCLI: cli, runtimeRoot: runtime,
+                                     cancellation: cancellation, tools: tools)
+        }
+
+        /// What `terminal.read` answers for `role`'s terminal.
+        func screen(_ role: String, _ text: String) {
+            guard let address = address(role) else { return }
+            core.update { $0.screens[address] = text }
+        }
+
         /// Plans, then starts with the plan's own token, as the Crew sheet does.
         func previewAndStart() throws -> CrewReply {
             try start(preview: try XCTUnwrap(plan().preview))
@@ -1571,5 +1583,145 @@ final class CrewLauncherTests: XCTestCase {
             XCTAssertTrue($0.localizedDescription.contains("wt-dev was not started: its add_dir \(docs) now points to /,"), $0.localizedDescription)
         }
         XCTAssertEqual(h.sent("wt-dev"), [])
+    }
+
+    // MARK: Restarting a role to apply an update (#504)
+
+    private static let emptyPrompt = ["● Done.", String(repeating: "─", count: 60), "> ", String(repeating: "─", count: 60),
+                                      "  ? for shortcuts"].joined(separator: "\n")
+    private static func prompt(typed: String) -> String { emptyPrompt.replacingOccurrences(of: "\n> \n", with: "\n> \(typed)\n") }
+
+    /// A started crew whose claude was 2.1.69, and a claude that is 2.1.70 now.
+    private func startedOnAnOlderClaude() throws -> Harness {
+        let h = try harness()
+        h.tools.claudeVersion = { "2.1.69" }
+        _ = try h.previewAndStart()
+        h.tools.claudeVersion = { "2.1.70" }
+        for role in ["fx-lead", "fx-dev"] { h.screen(role, Self.emptyPrompt) }
+        return h
+    }
+
+    func testALaunchNotesTheVersionAndThePidOfItsClaude() throws {
+        let h = try harness()
+        h.tools.claudeVersion = { "2.1.69" }
+        _ = try h.previewAndStart()
+        let address = try XCTUnwrap(h.address("fx-dev"))
+        let front = h.core.lock.withLock { ((h.core.facts[address]?["foreground"] as? [String: Any])?["pid"] as? Int) ?? -1 }
+        let labels = try XCTUnwrap(h.labels("fx-dev"))
+        XCTAssertEqual(labels[CrewRestart.versionLabel], "2.1.69")
+        XCTAssertEqual(labels[CrewRestart.pidLabel], String(front))
+        // No version read, nothing noted.
+        let bare = try harness()
+        _ = try bare.previewAndStart()
+        XCTAssertNil(bare.labels("fx-dev")?[CrewRestart.versionLabel])
+    }
+
+    func testARestartExitsAndResumesTheSameConversation() throws {
+        let h = try startedOnAnOlderClaude()
+        let session = try XCTUnwrap(h.labels("fx-dev")?["crew.session"])
+        let launch = try XCTUnwrap(h.sent("fx-dev").first)
+        let report = try h.restart(["fx-dev"])
+        XCTAssertEqual(report.entries, [.init(role: "fx-dev", outcome: .restarted(CrewClaudeAvailability.Version(2, 1, 70)))])
+        XCTAssertFalse(report.failed)
+        // The launch, `/exit`, and the resume of the same conversation with Bring Up's arguments and no first message.
+        XCTAssertEqual(h.sent("fx-dev"), [
+            launch, "/exit",
+            "claude --resume \(session) -n fx-dev --append-system-prompt-file \(h.root)/.herdr/prompts/fx-dev.txt "
+                + "--model sonnet --effort high --fallback-model haiku"])
+        let labels = try XCTUnwrap(h.labels("fx-dev"))
+        XCTAssertEqual(labels["crew.session"], session)
+        XCTAssertEqual(labels[CrewRestart.versionLabel], "2.1.70")
+        // The other role was not touched.
+        XCTAssertEqual(h.sent("fx-lead").count, 1)
+        XCTAssertEqual(h.labels("fx-lead")?[CrewRestart.versionLabel], "2.1.69")
+        XCTAssertEqual(h.terminals().count, 2, "the same tabs")
+        XCTAssertEqual(CrewPlanSessions.read(path: h.common + "/" + CrewPlanSessions.file)["fx-dev"]?.session, session)
+    }
+
+    func testTheIdleRolesRestartOneAfterTheOther() throws {
+        let h = try startedOnAnOlderClaude()
+        let report = try h.restart(["fx-lead", "fx-dev"])
+        XCTAssertEqual(report.entries.map(\.role), ["fx-lead", "fx-dev"])
+        XCTAssertEqual(report.entries.map(\.outcome), [.restarted(.init(2, 1, 70)), .restarted(.init(2, 1, 70))])
+        for role in ["fx-lead", "fx-dev"] { XCTAssertEqual(h.sent(role).count, 3, role) }
+    }
+
+    func testARoleThatWorksOrAsksIsLeftAloneAndNothingIsTyped() throws {
+        let h = try startedOnAnOlderClaude()
+        let address = try XCTUnwrap(h.address("fx-dev"))
+        h.core.update { $0.facts[address]?["status"] = ["app": "claude-code", "state": "working"] }
+        var report = try h.restart(["fx-dev"])
+        XCTAssertEqual(report.entries, [.init(role: "fx-dev", outcome: .leftAlone("working"))])
+        h.core.update { $0.facts[address]?["status"] = ["app": "claude-code", "state": "blocked"] }
+        report = try h.restart(["fx-dev"])
+        XCTAssertEqual(report.entries, [.init(role: "fx-dev", outcome: .leftAlone("asks a question"))])
+        XCTAssertEqual(h.sent("fx-dev").count, 1, "only the launch line")
+    }
+
+    func testADraftOnTheScreenRefusesAndAScreenItCannotReadRefuses() throws {
+        let h = try startedOnAnOlderClaude()
+        h.screen("fx-dev", Self.prompt(typed: "fix the"))
+        XCTAssertEqual(try h.restart(["fx-dev"]).entries, [.init(role: "fx-dev", outcome: .leftAlone("has a draft"))])
+        h.screen("fx-dev", "$ ")
+        XCTAssertEqual(try h.restart(["fx-dev"]).entries, [.init(role: "fx-dev", outcome: .leftAlone(CrewRestart.unreadablePrompt))])
+        XCTAssertEqual(h.sent("fx-dev").count, 1)
+    }
+
+    func testADraftThatCoreHoldsCancelsTheExitAndNothingIsTyped() throws {
+        let h = try startedOnAnOlderClaude()
+        h.tools.timing.restartSend = 0.2
+        h.tools.timing.restartCancel = 2
+        h.core.update { $0.holdsSends = true }
+        XCTAssertEqual(try h.restart(["fx-dev"]).entries, [.init(role: "fx-dev", outcome: .leftAlone("has a draft"))])
+        XCTAssertEqual(h.sent("fx-dev").count, 1, "the held /exit was cancelled before it typed")
+    }
+
+    func testAResumeThatFailsLeavesTheRoleStoppedAndStartsNoNewConversation() throws {
+        let h = try startedOnAnOlderClaude()
+        let session = try XCTUnwrap(h.labels("fx-dev")?["crew.session"])
+        h.core.update { $0.lostConversations = [session] }
+        let report = try h.restart(["fx-dev"])
+        XCTAssertEqual(report.entries, [.init(role: "fx-dev", outcome: .couldNotResume(session))])
+        XCTAssertTrue(report.failed)
+        XCTAssertEqual(report.lines, ["claude could not resume \(session); see its tab"])
+        let sent = h.sent("fx-dev")
+        XCTAssertEqual(sent.count, 3, "launch, /exit and one --resume")
+        XCTAssertFalse(sent.contains { $0.contains("--session-id") && sent.firstIndex(of: $0) != 0 }, "no new conversation: \(sent)")
+        let address = try XCTUnwrap(h.address("fx-dev"))
+        let shellInFront = h.core.lock.withLock {
+            (h.core.facts[address]?["pid"] as? Int) == ((h.core.facts[address]?["foreground"] as? [String: Any])?["pid"] as? Int)
+        }
+        XCTAssertTrue(shellInFront, "the role stays stopped")
+    }
+
+    func testAClaudeThatDoesNotExitIsNotResumedAndNothingMoreIsTyped() throws {
+        let h = try startedOnAnOlderClaude()
+        h.tools.timing.exitWait = 0.05
+        h.core.update { $0.ignoresExit = true }
+        XCTAssertEqual(try h.restart(["fx-dev"]).entries, [.init(role: "fx-dev", outcome: .didNotExit)])
+        XCTAssertEqual(h.sent("fx-dev").count, 2, "the launch and /exit: no second Claude, no second Enter")
+    }
+
+    func testAnUnusableConversationIdRefusesBeforeExit() throws {
+        let h = try startedOnAnOlderClaude()
+        let address = try XCTUnwrap(h.address("fx-dev"))
+        h.core.update { core in
+            if let index = core.terminals.firstIndex(where: { $0.address == address }) {
+                var labels = core.terminals[index].labels
+                labels["crew.session"] = "not a session; rm"
+                let old = core.terminals[index]
+                core.terminals[index] = CoreTerminal(address: old.address, argv: old.argv, cwd: old.cwd, labels: labels, state: old.state,
+                                                     status: old.status, turn: old.turn)
+            }
+        }
+        let entry = try XCTUnwrap(h.restart(["fx-dev"]).entries.first)
+        XCTAssertEqual(entry.outcome, .leftAlone("its conversation id is not usable; exit it by hand and press Bring Up"))
+        XCTAssertEqual(h.sent("fx-dev").count, 1, "no /exit")
+    }
+
+    func testARoleWithoutATerminalIsNotRunning() throws {
+        let h = try startedOnAnOlderClaude()
+        gone(h)
+        XCTAssertEqual(try h.restart(["fx-dev"]).entries, [.init(role: "fx-dev", outcome: .leftAlone("not running"))])
     }
 }

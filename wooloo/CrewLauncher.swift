@@ -29,6 +29,11 @@ enum CrewLauncher {
         /// `git fetch` of a worktree's base, which falls back to the local ref when it fails.
         var fetch: TimeInterval = 60
         var worktree: TimeInterval = 300
+        /// A restart's `/exit`: how long core may hold it (a person's draft) before it is cancelled, and how long the
+        /// cancel is given (`CrewMessaging`'s numbers for a send); and how long the shell may take to come back.
+        var restartSend: TimeInterval = CrewMessaging.draftBudget
+        var restartCancel: TimeInterval = CrewMessaging.cancelGrace
+        var exitWait: TimeInterval = CrewRestart.exitWait
     }
 
     /// What the machine provides, replaceable in tests.
@@ -50,6 +55,8 @@ enum CrewLauncher {
         var now: @Sendable () -> String = { CrewLauncher.rfc3339(Date()) }
         var sleep: @Sendable (TimeInterval) -> Void = { Thread.sleep(forTimeInterval: $0) }
         var clock: @Sendable () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }
+        /// The version of the `claude` a launch runs, noted on its terminal (`crew.claude_version`); nil notes nothing.
+        var claudeVersion: @Sendable () -> String? = { nil }
     }
 
     /// Runs `body`, giving any error from the crew's own helpers the words the Crew tab shows.
@@ -200,6 +207,7 @@ extension CrewLauncher.Tools {
                 let environment = ProcessInfo.processInfo.environment["SHELL"].flatMap { $0.hasPrefix("/") ? $0 : nil }
                 let login = getpwuid(getuid()).flatMap { $0.pointee.pw_shell }.map { String(cString: $0) }
                 return environment ?? login ?? "/bin/sh"
-            })
+            },
+            claudeVersion: { CrewClaudeAvailability.probeVersion()?.description })
     }
 }
