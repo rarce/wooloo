@@ -370,6 +370,71 @@ final class WorkspaceDocumentStoreTests: XCTestCase {
         return store.documents.first { $0.path == path && $0.kind == kind }
     }
 
+    // MARK: The binding by id (#492)
+
+    /// Three tabs, the first closed: the binding of the third, built before, still reads and writes the third.
+    func testTheBindingByIdFollowsItsTabWhenAnEarlierTabIsClosed() async throws {
+        let first = try await openTab("a.txt")
+        let second = try await openTab("b.txt")
+        let third = try await openTab("c.txt")
+        XCTAssertEqual(store.documents.map(\.path), ["a.txt", "b.txt", "c.txt"])
+        let binding = store.binding(for: third.id, backupID: third.backupID, hint: 2, fallback: third)
+        XCTAssertTrue(store.close(first.id))
+        XCTAssertEqual(store.documents.map(\.path), ["b.txt", "c.txt"], "the third is at index 1 now")
+        XCTAssertEqual(binding.wrappedValue.path, "c.txt")
+        binding.wrappedValue.findNoticeAt = Date(timeIntervalSince1970: 7)
+        XCTAssertEqual(store.document(third.id)?.findNoticeAt, Date(timeIntervalSince1970: 7))
+        XCTAssertNil(store.document(second.id)?.findNoticeAt, "the neighbour at the old index is not written")
+    }
+
+    /// A hint that points at another tab is not trusted: the tab is found by its `backupID`.
+    func testTheBindingByIdIgnoresAHintThatPointsAtAnotherTab() async throws {
+        let first = try await openTab("a.txt")
+        _ = try await openTab("b.txt")
+        let third = try await openTab("c.txt")
+        let binding = store.binding(for: third.id, backupID: third.backupID, hint: 0, fallback: third)
+        XCTAssertEqual(binding.wrappedValue.path, "c.txt", "the hint is the first tab, which is not it")
+        binding.wrappedValue.findNoticeAt = Date(timeIntervalSince1970: 5)
+        XCTAssertEqual(store.document(third.id)?.findNoticeAt, Date(timeIntervalSince1970: 5))
+        XCTAssertNil(store.document(first.id)?.findNoticeAt)
+        let outOfRange = store.binding(for: third.id, backupID: third.backupID, hint: 99, fallback: third)
+        XCTAssertEqual(outOfRange.wrappedValue.path, "c.txt")
+        let other = store.binding(for: third.id, backupID: UUID(), hint: 2, fallback: third)
+        XCTAssertEqual(other.wrappedValue.findNoticeAt, nil, "a backupID no tab has gives the fallback")
+        XCTAssertEqual(store.position(ofBackupID: third.backupID, hint: 0), 2)
+    }
+
+    /// The tab itself closed: a read gives the value known when the binding was made, with no crash.
+    func testTheBindingByIdReadsItsFallbackAfterItsTabIsClosed() async throws {
+        let only = try await openTab("a.txt")
+        let binding = store.binding(for: only.id, backupID: only.backupID, hint: 0, fallback: only)
+        XCTAssertTrue(store.close(only.id))
+        XCTAssertTrue(store.documents.isEmpty)
+        XCTAssertEqual(binding.wrappedValue.id, only.id)
+        XCTAssertEqual(binding.wrappedValue.path, "a.txt")
+    }
+
+    /// A write to a closed tab changes nothing, in particular not the tab that took its place in the array.
+    func testAWriteThroughTheBindingOfAClosedTabIsDropped() async throws {
+        let first = try await openTab("a.txt")
+        let second = try await openTab("b.txt")
+        let binding = store.binding(for: first.id, backupID: first.backupID, hint: 0, fallback: first)
+        XCTAssertTrue(store.close(first.id))
+        let before = try XCTUnwrap(store.document(second.id))
+        binding.wrappedValue.findNoticeAt = Date(timeIntervalSince1970: 9)
+        binding.wrappedValue = first
+        XCTAssertEqual(store.documents.count, 1)
+        XCTAssertEqual(store.document(second.id)?.findNoticeAt, before.findNoticeAt)
+        XCTAssertEqual(store.document(second.id)?.path, "b.txt")
+        XCTAssertFalse(store.replace(first), "replace says that nothing was written")
+    }
+
+    /// `open`, unwrapped; the `await` stays outside `XCTUnwrap`'s autoclosure, which does not support concurrency.
+    private func openTab(_ path: String) async throws -> WorkspaceDocument {
+        let opened = await open(path)
+        return try XCTUnwrap(opened)
+    }
+
     private func edit(_ path: String, _ text: String) {
         guard let index = store.documents.firstIndex(where: { $0.path == path && $0.kind == .file }) else {
             return XCTFail("\(path) is not open")

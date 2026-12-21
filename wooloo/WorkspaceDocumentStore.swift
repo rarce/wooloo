@@ -404,6 +404,33 @@ final class WorkspaceDocumentStore: ObservableObject {
         documents.first { $0.id == id }
     }
 
+    /// Where the tab with this `backupID` is. `backupID` is unique among the open tabs (a restore skips one that is open, and
+    /// Save keeps it), and a comparison of UUIDs builds nothing, unlike `id`, a string made on each read. `hint` is the
+    /// place the caller last knew it at, tried first, so the usual read is one subscript (#492).
+    func position(ofBackupID backupID: UUID, hint: Int) -> Int? {
+        if documents.indices.contains(hint), documents[hint].backupID == backupID { return hint }
+        return documents.firstIndex { $0.backupID == backupID }
+    }
+
+    /// The tab that has this `backupID`, as it is now; nil when it is closed. It does not compare `id`, a string built on each
+    /// read (on SSH it hashes the machine's profile) while a body reads hundreds of times: a stale view whose tab became
+    /// another file reads that tab's current state, which is harmless, and `replace` still rejects its writes.
+    func document(backupID: UUID, hint: Int) -> WorkspaceDocument? {
+        position(ofBackupID: backupID, hint: hint).map { documents[$0] }
+    }
+
+    /// Writes `document` over its tab, whichever place it has now, if that tab is still the one with `id` (the document's
+    /// own by default); false, and nothing written, when it is closed or is another file now (never another tab's).
+    @discardableResult
+    func replace(_ document: WorkspaceDocument, id: String? = nil, hint: Int = -1) -> Bool {
+        // Computed once: `id` is a string built on each read (on SSH it hashes the machine's profile).
+        let expected = id ?? document.id
+        guard let index = position(ofBackupID: document.backupID, hint: hint),
+              documents[index].id == expected else { return false }
+        documents[index] = document
+        return true
+    }
+
     /// Shows another Space's tabs; the previous Space's stay open, hidden, until it is shown
     /// again. Documents opened before any Space was known join the first one shown.
     func showSpace(_ space: String?, legacySpace: String? = nil, machine: HerdrMachineProfile? = nil) {

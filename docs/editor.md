@@ -40,6 +40,17 @@ WorkspaceDocumentView (the editor of one tab, WorkspaceDocumentView.swift)
 
 Everything that can be written without AppKit or Herdr is Foundation-only and tested without a Mac (`EditorDiskChange`, `EditorKeepMine`, `EditorViewed`, `EditorChangeWalk`, `EditorHunk`, `EditorHunkPeek`, `EditorReviewEntry`, `EditorJumpHistory`, `EditorNoteMarks`, `EditorNoteProjection`, `EditorPolishText`). The tests that need a text view, a window or a real repository run on macOS CI.
 
+### The tab is a binding by id, and a task does not hold a copy across an `await` (#492)
+
+`WorkspaceDocumentView` used to get its tab as an index binding into the store, `$documentStore.documents[index]`. A `.task`, a `Task {}`, a key monitor or a registered command (`registerTargets`) keeps the view value it started with, binding included, so it kept the tab's index as it was: a tab closed earlier in the meantime moved the index, and the closure then read past the end of `documents` (a crash) or read and wrote another tab. The find notice's task (5 s) was the one found.
+
+Now `ContentView.editorView(at:)` gives the view `WorkspaceDocumentStore.binding(for:backupID:hint:fallback:)` (an extension at the end of `WorkspaceDocumentView.swift`): a read finds the tab by its `backupID`, a UUID that is unique among the open tabs and compares without building anything (`id` is a string made on each read), trying the index the view was built with first, so the usual read is one subscript and builds no id. If the tab is closed, a read gives the value known when the view was built; a write goes to the tab and is dropped if it is closed or has become another file (only a write compares `id`, which on SSH costs a hash). Nothing is kept beyond that, so nothing can go stale. This closes the whole class, closures that live beyond the body included.
+
+The rules that remain, since the binding cannot stop a task from using a value it copied:
+
+- **A task does not act on a `document` copied before an `await`.** Read what it needs into locals before the first `await` and, after it, either write only `@State` and the reference models the view owns (`lineChangeCoordinator`, `blameCoordinator`, `notes`), or let the task only say that something happened: set a `@State` tick (`firstChangeDeadlineTick`, `endedFindNotice`) and let an `.onChange` do the work with the binding as it is then.
+- **Closures built in `ContentView.editorView(at:)` go through the store by the tab's id** (`EditorHostActions`: `onSaveThen`, `onDismissChange`, `onReplaceText`), never by index.
+
 ## The chrome (#442)
 
 - **A list of items, each in the file of its feature.** The status bar has *leading* items (outside any width-dependent hiding) and *trailing* items (which compact as the width shrinks); the "…" menu is a list too. Adding an item adds a file, not an edit in another item (`EditorStatusBar.swift`, `EditorDocumentMenu.swift`, `EditorChromeContext.swift`). *Why:* the epic added eight items to one bar; a single view that knew them all would have been edited by every issue.
