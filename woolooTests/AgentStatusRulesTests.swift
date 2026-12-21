@@ -196,7 +196,7 @@ final class AgentStatusRulesTests: XCTestCase {
                 "bg/2":{"state":"working","app":"claude-code","title":"","msg":""}}}]}
     """
 
-    /// Core 0.1.22 (the pin) has neither `kind` nor `records` in the list.
+    /// Core 0.1.22 (the pin before 0.1.23) has neither `kind` nor `records` in the list.
     private let list0122 = """
     {"terminals":[{"address":"t7","argv":["claude"],"cols":120,"rows":40,"cwd":"/src","state":"live","labels":{},
      "turn":3,"status":{"state":"blocked","app":"claude-code","title":"","msg":"Allow?"}}]}

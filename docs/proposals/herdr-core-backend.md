@@ -563,7 +563,7 @@ The assessment on 2026-11-28 was to keep Core in preview. The [migration status]
 | A wooloo user asks for app/Core sessions | — |
 
 **Since then (same day):**
-- **A local core from the wizard.** When no `hc` is found, the first-run wizard offers **Install herdr-core 0.1.22…**: the same pinned, checked install as on SSH hosts, after confirmation (D3, revised). It is checked on Linux in an isolated home: the first run installs `hc 0.1.22`, the second finds it and changes nothing. The macOS path (`Herdr Core.app`) is manual case 7.5.
+- **A local core from the wizard.** When no `hc` is found, the first-run wizard offers **Install herdr-core 0.1.23…** (0.1.22 until #507): the same pinned, checked install as on SSH hosts, after confirmation (D3, revised). It is checked on Linux in an isolated home: the first run installs `hc 0.1.22`, the second finds it and changes nothing. The macOS path (`Herdr Core.app`) is manual case 7.5.
 - **Resume needs nothing from wooloo.** Core restarts a kept terminal's program from its OSC 7577 report, and wooloo already starts its terminals with `keep`. What is missing is a release with #429, and agents that report it (it names pi; Claude Code and Codex do not yet).
 - **Scrollback selection, indicator, and Core benchmark (2026-11-30):**
   - Added a right-edge overlay scrollback thumb on `HerdrTerminalTextView` for scrolled-back Core panes (driven by `HerdrPaneScrollback`, leaving TUI bitmaps identical) alongside absolute-row scrollback selection, off-screen `Copy` / lazy `Select All`, and edge drag autoscroll.
