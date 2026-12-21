@@ -790,6 +790,9 @@ final class HerdrStoreCoreTests: XCTestCase {
         await waitUntil("connected") { store.isConnected }
         store.select(workspaceID: CoreStructure.unfiledID, tabID: "tab-t1", paneID: "t1")
         await waitUntil("attached") { attachedServer() != nil }
+        let (server, channel) = try XCTUnwrap(attachedServer())
+        server.send(Data("alpha beta\r\n".utf8), on: channel)
+        await waitUntil("output") { store.surface.map { $0.cells.row(0).prefix(5).map(\.symbol).joined() } == "alpha" }
         _ = await store.findInTerminal("zzz-not-there", older: true)
         let status = store.terminalFindStatus()
         XCTAssertEqual(status, TerminalFindStatus(total: 0, index: nil, complete: true))
