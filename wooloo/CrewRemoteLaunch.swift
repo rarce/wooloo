@@ -26,9 +26,12 @@ enum CrewRemoteLaunch {
     /// The command line of the role's terminal: a login shell of the machine's own, with the nonce a local launch
     /// gives and **without** `CREW_HC_BIN` and `HC_SESSION`, which are paths of the lead's Mac. The shell is the one the
     /// account has there (`$SHELL`), since the lead does not know where it lives.
-    static func argv(instance: String) -> [String] {
+    ///
+    /// `interactive` is the same shell with `-i`, for the line that puts it back in a terminal whose shell core replaced
+    /// (`CrewLauncher.Run.restoringShell`).
+    static func argv(instance: String, interactive: Bool = false) -> [String] {
         ["/usr/bin/env", "-u", "HC_SOCKET", "WOOLOO_CREW_INSTANCE=\(instance)", "CREW_HOST=herdr-core",
-         "/bin/sh", "-c", "exec \"${SHELL:-/bin/sh}\" -l"]
+         "/bin/sh", "-c", "exec \"${SHELL:-/bin/sh}\" -l" + (interactive ? " -i" : "")]
     }
 
     /// The parameters of the `terminal.run` that starts the role's shell on its machine.

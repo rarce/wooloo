@@ -132,7 +132,7 @@ extension CrewLauncher {
                     panes[label] = try createRemoteTerminal(on: machine, in: workspace, label: label, cwd: cwd)
                 case .writePrompt(let name, let path):
                     if isRemote(name) {
-                        try writeRemote(try remotePrompt(for: name, pane: try address(of: CrewPlanPane.ofTab(name))), to: path, role: name)
+                        try writeRemote(try remotePrompt(for: name, pane: try address(of: Self.pane(of: name, in: plan))), to: path, role: name)
                     } else {
                         // The hub of a crew with roles on machines says where they run (the other prompts are as they were).
                         let placed = name == remote.hub
@@ -152,6 +152,17 @@ extension CrewLauncher {
                 case .seedStatus(let path): try write(path, CrewBoardSchema.seed(writer: manifest.board.writer, now: tools.now()))
                 }
             }
+        }
+
+        /// The terminal in which the plan starts or resumes `name`: the one made for it, or the one it already has.
+        private static func pane(of name: String, in plan: CrewPlan) -> CrewPlanPane {
+            for step in plan.steps {
+                switch step {
+                case .startAgent(_, name, let pane, _, _), .resumeAgent(_, name, let pane, _, _): return pane
+                default: continue
+                }
+            }
+            return .ofTab(name)
         }
 
         private func address(of pane: CrewPlanPane) throws -> String {
@@ -196,8 +207,7 @@ extension CrewLauncher {
         private func createTerminal(in workspace: String, label: String, cwd: String) throws -> String {
             let instance = tools.hex(8)
             let labels = terminalLabels(in: workspace, label: label, instance: instance)
-            let argv = ["/usr/bin/env", "-u", "HC_SOCKET", "CREW_HC_BIN=\(hc)", "HC_SESSION=\(session)",
-                        "WOOLOO_CREW_INSTANCE=\(instance)", "CREW_HOST=herdr-core", tools.shell(), "-l"]
+            let argv = shellArgv(instance: instance)
             do {
                 return try connection.call("terminal.run", ["argv": argv, "cwd": cwd, "labels": labels,
                                                             "no_parent": true, "no_notify": true, "keep": true],
@@ -205,6 +215,31 @@ extension CrewLauncher {
             } catch {
                 throw Failure("could not create tab \"\(label)\": \(Self.describe(error))")
             }
+        }
+
+        /// The program of a role's terminal on this core: a login shell with the variables the role's `wooloo-crew` reads.
+        private func shellArgv(instance: String) -> [String] {
+            ["/usr/bin/env", "-u", "HC_SOCKET", "CREW_HC_BIN=\(hc)", "HC_SESSION=\(session)",
+             "WOOLOO_CREW_INSTANCE=\(instance)", "CREW_HOST=herdr-core", tools.shell(), "-l"]
+        }
+
+        /// What ends the command line of a shell that `restoringShell` put back, which is how it is told from the one core started.
+        private static let restoredFlags = ["-l", "-i"]
+
+        /// The line that makes the shell of a role's terminal the one it was created with, nil when it still is (#520).
+        ///
+        /// Core starts a kept terminal again, after `hc server stop` and start or a lost holder, at the same address and with its labels, but with
+        /// a plain shell of its own: the variables that the creating `env` set are gone, so the role's `wooloo-crew` refuses to send,
+        /// and on Linux it is no login shell, so `claude` may not be in its `PATH`. The terminal's record tells: its `argv` is then that shell's.
+        /// `exec` keeps the shell's pid, and what is typed next (`launchLine`) is the same as in a new terminal. The instance is the terminal's
+        /// `crew.core` label; one without it was never bound, and stays as it is (`CrewPlanner.warnUnbound`).
+        private func restoringShell(of name: String, _ facts: Facts) -> String? {
+            guard let instance = facts.labels["crew.core"], !instance.isEmpty, let created = facts.argv, !created.isEmpty,
+                  !created.contains("WOOLOO_CREW_INSTANCE=\(instance)"),
+                  facts.foreground?.argv?.suffix(2) != Self.restoredFlags[...] else { return nil }
+            let argv = isRemote(name) ? CrewRemoteLaunch.argv(instance: instance, interactive: true)
+                : shellArgv(instance: instance).dropLast() + Self.restoredFlags
+            return (["exec"] + argv).map(CrewPlanner.shellWord).joined(separator: " ")
         }
 
         /// `terminal.get`'s facts that the launch reads.
@@ -216,6 +251,8 @@ extension CrewLauncher {
                 init(from decoder: Decoder) throws { value = try? Status(from: decoder) }
             }
             let pid: Int64?
+            /// The program the terminal was started with, or the shell core replaced it with.
+            let argv: [String]?
             let foreground: Foreground?
             let status: Status?
             /// Child records, which core 0.1.23 and later list: a dialog may be a subagent's.
@@ -226,11 +263,12 @@ extension CrewLauncher {
             let state: String?
             let turn: UInt64?
 
-            enum CodingKeys: String, CodingKey { case pid, foreground, status, records, statusMs = "status_ms", labels, state, turn }
+            enum CodingKeys: String, CodingKey { case pid, argv, foreground, status, records, statusMs = "status_ms", labels, state, turn }
 
             init(from decoder: Decoder) throws {
                 let values = try decoder.container(keyedBy: CodingKeys.self)
                 pid = try values.decodeIfPresent(Int64.self, forKey: .pid)
+                argv = try? values.decodeIfPresent([String].self, forKey: .argv)
                 foreground = try values.decodeIfPresent(Foreground.self, forKey: .foreground)
                 status = try values.decodeIfPresent(Status.self, forKey: .status)
                 records = (try? values.decode([String: LossyStatus].self, forKey: .records))?.compactMapValues(\.value) ?? [:]
@@ -582,27 +620,55 @@ extension CrewLauncher {
             }
         }
 
-        /// Waits for the pane's shell, types `line` and waits for the agent's first status report
-        /// after it: a status left by an earlier program does not count.
-        private func launch(name: String, pane: String, line: String) throws -> Launch {
-            let timing = tools.timing
+        /// Waits until the pane's shell is in front, and says what the terminal is then.
+        private func awaitShell(name: String, pane: String) throws -> Facts {
             let since = tools.clock()
-            var before: Facts
             while true {
                 try checkCancelled()
-                before = try facts(of: pane, for: name)
-                if before.shellInFront { break }
-                if tools.clock() - since >= timing.shellWait {
+                let now = try facts(of: pane, for: name)
+                if now.shellInFront { return now }
+                if tools.clock() - since >= tools.timing.shellWait {
                     throw Failure("could not start \(name) in \(pane): its shell is not in the foreground")
                 }
-                tools.sleep(timing.poll)
+                tools.sleep(tools.timing.poll)
             }
+        }
+
+        private func type(_ line: String, name: String, pane: String) throws {
             do {
                 // Core pastes the line and presses Enter once the person stops typing.
                 _ = try connection.call("terminal.send", ["terminal": pane, "text": line], as: CrewLauncher.Accepted.self, timeout: 90)
             } catch {
                 throw Failure("could not start \(name) in \(pane): \(Self.describe(error))")
             }
+        }
+
+        /// Types `line` (`restoringShell`) and waits until the new shell is in front: typed sooner, the next line could be read by the old one.
+        /// One that does not appear is a warning, not a failure: the role still starts, without being able to send.
+        private func restoreShell(name: String, pane: String, line: String) throws {
+            try type(line, name: name, pane: pane)
+            let since = tools.clock()
+            while true {
+                try checkCancelled()
+                let now = try facts(of: pane, for: name)
+                if now.shellInFront, now.foreground?.argv?.suffix(2) == Self.restoredFlags[...] { return }
+                if tools.clock() - since >= tools.timing.exitGrace { break }
+                tools.sleep(tools.timing.poll)
+            }
+            warnings.append("core replaced the shell of \(name) in \(pane) and its variables could not be set again, so \(name) may not be able to "
+                + "message its peers; close the tab and start again to give \(name) a new one")
+        }
+
+        /// Waits for the pane's shell, puts it back when core replaced it, types `line` and waits for the agent's first
+        /// status report after it: a status left by an earlier program does not count.
+        private func launch(name: String, pane: String, line: String) throws -> Launch {
+            let timing = tools.timing
+            var before = try awaitShell(name: name, pane: pane)
+            if let restoring = restoringShell(of: name, before) {
+                try restoreShell(name: name, pane: pane, line: restoring)
+                before = try awaitShell(name: name, pane: pane)
+            }
+            try type(line, name: name, pane: pane)
             let sent = tools.clock()
             var seen = false
             while true {

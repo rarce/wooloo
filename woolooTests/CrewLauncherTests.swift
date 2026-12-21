@@ -1715,6 +1715,168 @@ final class CrewLauncherTests: XCTestCase {
         return h
     }
 
+    // MARK: A shell that core replaced (#520)
+
+    /// What `hc server stop` and start leave (herdr-core 0.1.23): the same address and labels, and a plain shell that core started, which has
+    /// none of the variables of the `env` that created the terminal. `running` leaves Claude in front, as an older wooloo resumed it.
+    private func coreRestarted(_ h: Harness, only role: String? = nil, running: Bool = false, shell: [String] = ["/bin/zsh", "-l"]) {
+        h.core.update { core in
+            for terminal in core.terminals where role == nil || terminal.labels["crew.tab"] == role {
+                guard var fact = core.facts[terminal.address], let pid = fact["pid"] as? Int else { continue }
+                fact["argv"] = shell
+                if !running {
+                    fact["foreground"] = ["pid": pid, "argv": shell, "cwd": terminal.cwd] as [String: Any]
+                    fact["status"] = nil
+                }
+                core.facts[terminal.address] = fact
+            }
+            core.sent = [:]
+        }
+    }
+
+    private func restoring(_ h: Harness, _ role: String) throws -> String {
+        "exec /usr/bin/env -u HC_SOCKET 'CREW_HC_BIN=/usr/local/bin/hc' 'HC_SESSION=crew-test' "
+            + "'WOOLOO_CREW_INSTANCE=\(try XCTUnwrap(h.labels(role)?["crew.core"]))' 'CREW_HOST=herdr-core' /bin/zsh -l -i"
+    }
+
+    private func resumeLine(_ h: Harness, _ role: String) throws -> String {
+        "claude --resume \(try XCTUnwrap(h.labels(role)?["crew.session"])) -n \(role) --append-system-prompt-file \(h.root)/.herdr/prompts/\(role).txt "
+            + (role == "fx-dev" ? "--model sonnet --effort high --fallback-model haiku" : "--effort high") + " --permission-mode auto"
+    }
+
+    func testARoleResumedAfterACoreRestartGetsTheShellItsTerminalWasCreatedWith() throws {
+        // On this Mac core's shell is a login shell, whose command line is the one the terminal had; on Linux it is not.
+        for shell in [["/bin/zsh", "-l"], ["/bin/sh"]] {
+            let h = try harness()
+            _ = try h.previewAndStart()
+            let created = try XCTUnwrap(h.runs().first?.params["argv"] as? [String])
+            coreRestarted(h, shell: shell)
+            let addresses = h.terminals().map(\.address)
+            let plan = try h.plan()
+            XCTAssertEqual(plan.actions.map(\.action), ["resume", "resume"])
+            let reply = try h.start(preview: plan.preview)
+            XCTAssertEqual(reply.warnings, [])
+            XCTAssertEqual(h.terminals().map(\.address), addresses, "in its own terminal")
+            for role in ["fx-lead", "fx-dev"] { XCTAssertEqual(h.sent(role), [try restoring(h, role), try resumeLine(h, role)]) }
+            // Nothing that the creating `env` set or unset is left out, whatever it is later.
+            XCTAssertEqual(FakeCore.shellWords(try XCTUnwrap(h.sent("fx-lead").first)), ["exec"] + created + ["-i"])
+            XCTAssertEqual(try h.plan().actions.map(\.action), ["running", "running"], "Claude is still the terminal's program")
+        }
+    }
+
+    func testAShellThatWasPutBackOrThatCoreNeverReplacedIsNotTouchedAgain() throws {
+        let h = try harness()
+        _ = try h.previewAndStart()
+        func stop() {
+            h.core.update { core in
+                for terminal in core.terminals { core.type("/exit", into: terminal.address) }
+                core.sent = [:]
+            }
+        }
+        stop()
+        _ = try h.start()
+        XCTAssertEqual(h.sent("fx-dev"), [try resumeLine(h, "fx-dev")], "the shell it was created with")
+        coreRestarted(h)
+        _ = try h.start()
+        XCTAssertEqual(h.sent("fx-dev").count, 2)
+        // Claude ends: the shell in front is the one put back, though the terminal's record still names core's.
+        h.core.update { core in
+            for terminal in core.terminals {
+                guard let pid = core.facts[terminal.address]?["pid"] as? Int else { continue }
+                core.facts[terminal.address]?["foreground"] = ["pid": pid, "argv": ["/bin/zsh", "-l", "-i"], "cwd": terminal.cwd] as [String: Any]
+                core.facts[terminal.address]?["status"] = nil
+            }
+            core.sent = [:]
+        }
+        _ = try h.start()
+        XCTAssertEqual(h.sent("fx-dev"), [try resumeLine(h, "fx-dev")])
+    }
+
+    func testARestartToUpdateClaudeAlsoPutsBackAShellThatCoreReplaced() throws {
+        let h = try startedOnAnOlderClaude()
+        coreRestarted(h, running: true)
+        let report = try h.restart(["fx-dev"])
+        XCTAssertEqual(report.entries, [.init(role: "fx-dev", outcome: .restarted(CrewClaudeAvailability.Version(2, 1, 70)))])
+        XCTAssertEqual(h.sent("fx-dev"), ["/exit", try restoring(h, "fx-dev"), try resumeLine(h, "fx-dev")])
+    }
+
+    func testAConversationStartedAnewInAReplacedShellPutsItBackOnce() throws {
+        let h = try harness()
+        _ = try h.previewAndStart()
+        coreRestarted(h)
+        let session = try XCTUnwrap(h.labels("fx-dev")?["crew.session"])
+        h.core.update { $0.lostConversations = [session] }
+        _ = try h.start()
+        let resume = try resumeLine(h, "fx-dev")
+        XCTAssertEqual(h.sent("fx-dev"), [try restoring(h, "fx-dev"), resume, resume.replacingOccurrences(of: "--resume", with: "--session-id")])
+    }
+
+    func testANewConversationInAReplacedShellPutsItBackToo() throws {
+        let h = try harness()
+        _ = try h.previewAndStart()
+        coreRestarted(h)
+        _ = try h.start(freshRoles: ["fx-dev"])
+        XCTAssertEqual(h.sent("fx-dev").first, try restoring(h, "fx-dev"))
+        XCTAssertEqual(h.sent("fx-dev").count, 2)
+        XCTAssertTrue(h.sent("fx-dev").last?.hasPrefix("claude --session-id ") == true, "\(h.sent("fx-dev"))")
+    }
+
+    func testAReplacedShellOfATerminalWithNoInstanceIsLeftAsItIs() throws {
+        let h = try harness()
+        _ = try h.previewAndStart()
+        coreRestarted(h)
+        h.core.update { core in
+            core.terminals = core.terminals.map { terminal in
+                var labels = terminal.labels
+                labels["crew.core"] = nil
+                return CoreTerminal(address: terminal.address, argv: terminal.argv, cwd: terminal.cwd, labels: labels)
+            }
+        }
+        let reply = try h.start()
+        XCTAssertEqual(h.sent("fx-dev"), [try resumeLine(h, "fx-dev")])
+        XCTAssertTrue(reply.warnings.contains { $0.contains("tab fx-dev is not bound to this core") }, "\(reply.warnings)")
+    }
+
+    func testAShellThatCannotBePutBackStillStartsTheRoleAndSaysSo() throws {
+        let h = try harness()
+        _ = try h.previewAndStart()
+        coreRestarted(h)
+        h.core.update { $0.ignoresExec = true }
+        let reply = try h.start()
+        XCTAssertEqual(h.sent("fx-dev"), [try restoring(h, "fx-dev"), try resumeLine(h, "fx-dev")])
+        XCTAssertTrue(reply.warnings.contains { $0.contains("fx-dev may not be able to message its peers") }, "\(reply.warnings)")
+    }
+
+    func testARoleOnAMachineGetsBackTheShellOfItsMachine() throws {
+        // The machine's core was restarted; the lead's was not.
+        let h = try remoteStarted()
+        coreRestarted(h, only: "fx-dev", shell: ["/bin/bash"])
+        let plan = try planAgain(h)
+        XCTAssertEqual(plan.actions.map(\.action), ["running", "resume"], "\(plan.warnings)")
+        _ = try startRemote(h, plan)
+        let instance = try XCTUnwrap(h.labels("fx-dev")?["crew.core"])
+        XCTAssertEqual(h.sent("fx-dev").count, 2, "\(h.sent("fx-dev"))")
+        XCTAssertEqual(FakeCore.shellWords(try XCTUnwrap(h.sent("fx-dev").first)),
+                       ["exec"] + CrewRemoteLaunch.argv(instance: instance, interactive: true))
+        XCTAssertTrue(h.sent("fx-dev").last?.hasPrefix("claude --resume ") == true)
+        XCTAssertEqual(h.runs().count, 2, "no terminal was made again")
+    }
+
+    /// A role on a machine whose Claude ended is resumed in the terminal it has; its prompt used to be looked for only in a tab made by the same start.
+    func testARoleOnAMachineWhoseClaudeEndedResumesInItsTerminal() throws {
+        let h = try remoteStarted()
+        h.core.update { core in
+            core.type("/exit", into: "build-box/t2")
+            core.sent = [:]
+        }
+        let plan = try planAgain(h)
+        XCTAssertEqual(plan.actions.map(\.action), ["running", "resume"], "\(plan.warnings)")
+        _ = try startRemote(h, plan)
+        XCTAssertEqual(h.sent("fx-dev").count, 1, "its own shell is still there")
+        XCTAssertTrue(h.sent("fx-dev").last?.hasPrefix("claude --resume ") == true, "\(h.sent("fx-dev"))")
+        XCTAssertEqual(h.runs().count, 2)
+    }
+
     func testALaunchNotesTheVersionAndThePidOfItsClaude() throws {
         let h = try harness()
         h.tools.claudeVersion = { "2.1.69" }

@@ -54,6 +54,8 @@ final class FakeCore: @unchecked Sendable {
     var lostConversations: Set<String> = []
     /// Typing `/exit` at an agent in front does nothing: a Claude that does not exit.
     var ignoresExit = false
+    /// `exec` typed at a shell changes nothing.
+    var ignoresExec = false
     /// Called, under the core's lock, once `/exit` has ended an agent.
     var afterExit: (() -> Void)?
     /// Called, under the core's lock, after each `terminal.get` is answered, with the address.
@@ -126,7 +128,7 @@ final class FakeCore: @unchecked Sendable {
 
     /// Records `text` typed into `address` and, at a shell in front, simulates an agent the
     /// line starts. Called under the lock.
-    fileprivate func type(_ text: String, into address: String) {
+    func type(_ text: String, into address: String) {
         sent[address, default: []].append(text)
         var fact = facts[address] ?? [:]
         let pid = fact["pid"] as? Int
@@ -146,6 +148,15 @@ final class FakeCore: @unchecked Sendable {
         }
         guard let pid, foreground?["pid"] as? Int == pid else { return }
         let words = Self.shellWords(text)
+        // `exec` of another shell keeps the pid; the record's `argv` stays what core started.
+        if words.first == "exec" {
+            if !ignoresExec {
+                let shell = words.contains("/bin/sh") ? ["/bin/bash", "-l", "-i"] : Array(words.suffix(3))
+                fact["foreground"] = ["pid": pid, "argv": shell, "cwd": foreground?["cwd"] ?? NSNull()]
+                facts[address] = fact
+            }
+            return
+        }
         guard let program = words.first.map({ ($0 as NSString).lastPathComponent }), let app = agentApps[program] else { return }
         if let index = words.firstIndex(of: "--resume"), index + 1 < words.count,
            lostConversations.contains(words[index + 1]) { return }
@@ -426,7 +437,7 @@ final class FakeCoreServer: CoreTransport, @unchecked Sendable {
                 core.terminals.append(terminal)
                 let pid = 1000 * core.terminals.count
                 let physical = machine.flatMap { core.reportedCwd[$0] } ?? terminal.cwd
-                if core.tracksShells { core.facts[terminal.address] = ["pid": pid, "foreground": ["pid": pid, "argv": ["/bin/zsh", "-l"], "cwd": physical]] }
+                if core.tracksShells { core.facts[terminal.address] = ["pid": pid, "argv": params["argv"] ?? [], "foreground": ["pid": pid, "argv": ["/bin/zsh", "-l"], "cwd": physical]] }
                 result = try encoded(terminal)
             case "machine.list": result = ["machines": core.machines]
             case "server.status": result = ["core": ["id": core.coreID, "name": "fake"], "version": core.version, "pid": 1, "uptime_ms": 1]

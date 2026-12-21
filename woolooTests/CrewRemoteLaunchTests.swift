@@ -36,6 +36,8 @@ final class CrewRemoteLaunchTests: XCTestCase {
             XCTAssertFalse(word.contains("CREW_HC_BIN") || word.contains("HC_SESSION"), word)
         }
         XCTAssertEqual(CrewRemoteLaunch.runParameters(terminal)["argv"] as? [String], argv)
+        // Put back in a terminal whose shell core replaced: the same shell, told from core's by its `-i`.
+        XCTAssertEqual(CrewRemoteLaunch.argv(instance: "ab12cd34", interactive: true), argv.dropLast() + ["exec \"${SHELL:-/bin/sh}\" -l -i"])
     }
 
     func testTheTokenSaysMachineLaunchAndConversation() {
