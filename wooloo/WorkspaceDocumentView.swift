@@ -295,6 +295,11 @@ struct WorkspaceDocumentView: View {
     @State private var nextFile = EditorNextFileWait()
     /// Counts the deadlines of a first-change wish that have passed.
     @State private var firstChangeDeadlineTick = 0
+    /// The find notice that ran out of time or was ended with Esc (#492): the task that waits only says which, and the
+    /// `onChange` clears it with the binding as it is then.
+    @State private var endedFindNotice: Date?
+    /// The window the find notice is in, for the key monitor that must hear only that one (#492).
+    @State private var noticeWindow = EditorWindowBox()
     @State private var blameCoordinator = EditorGitBlameCoordinator()
     @State private var multiCursorCoordinator = EditorMultiCursorCoordinator()
     @State private var noteMenuCoordinator = EditorNotesMenuCoordinator()
@@ -654,8 +659,8 @@ struct WorkspaceDocumentView: View {
         .onChange(of: document.textRevision) { _, _ in nextFile.invalidate() }
         .onChange(of: document.revealsFirstChangeUntil) { _, _ in goToFirstChangeIfAsked() }
         // The deadline ends the wait for the changes even if no change arrives: the tab does not keep it for a later one.
-        // The task does not touch `document` after the sleep (a binding by index, which a tab closed meanwhile has moved): it
-        // only bumps a counter, and the change of the counter runs the check with the binding as it is then.
+        // The binding goes by id; what is not safe after the sleep is a value copied before it. The task copies none: it only
+        // bumps a counter, and the change of the counter runs the check with the document as it is then.
         .task(id: document.revealsFirstChangeUntil) {
             guard let until = document.revealsFirstChangeUntil else { return }
             do { try await Task.sleep(for: .seconds(max(until.timeIntervalSinceNow, 0) + 0.05)) } catch { return }
@@ -713,8 +718,8 @@ struct WorkspaceDocumentView: View {
     /// What Add Note… needs to know of this editor.
     private var noteSource: EditorNoteSource { noteSource(of: document) }
 
-    /// The same of a document as it was handed over, which is not read through this view's binding (it is an index, and
-    /// the tab may be gone or moved by the time a save ends).
+    /// The same of a document as it was handed over, which is not read through this view's binding: it is a
+    /// copy taken before the await, and the tab may be gone or have changed by the time a save ends.
     private func noteSource(of document: WorkspaceDocument) -> EditorNoteSource {
         EditorNoteSource(isTextFile: document.kind == .file, showsSource: showsSource,
                          isUntitled: document.isUntitled, isDirty: document.isDirty,
@@ -759,8 +764,8 @@ struct WorkspaceDocumentView: View {
     /// if that wrote exactly this buffer; a save that asks first or fails opens no composer.
     private func saveThenNote(selection: NSRange) {
         let before = document.text
-        // The closure gets the document as the save left it, looked up by its id: this view's `document` is an index that a
-        // tab closed during a slow save would have moved, and it is not read after the save.
+        // The closure gets the document as the save left it, looked up by its id: the binding goes by id too, but `before`
+        // and the view's own values are copies from before the save, so nothing else of the tab is read after it.
         let started = actions.onSaveThen { saved in
             EditorAnnouncement.post("Saved")
             guard EditorNoteSave.proceeds(before: before, savedText: saved.savedText, isDirty: saved.isDirty) else {
@@ -1936,17 +1941,32 @@ struct WorkspaceDocumentView: View {
         }
         .padding(.horizontal, 12).padding(.vertical, 6)
         .background(theme.barBackground)
+        // The binding goes by id, so it is safe to use after the sleep; what is not is a copy taken before it. Neither the sleep
+        // nor the key monitor holds one: they say which notice ended, and the `onChange` below clears it with the document as
+        // it is then.
+        .background(EditorWindowProbe(box: noticeWindow))
+        // A notice does not outlive its tab on screen: leaving the tab (the view goes, and its task is cancelled with it)
+        // clears it, so coming back does not show it for another five seconds. Esc and the end of the time do it earlier.
+        .onDisappear { if document.findNoticeAt != nil { document.findNoticeAt = nil } }
         .task(id: document.findNoticeAt) {
             guard let shown = document.findNoticeAt else { return }
             // Esc clears the notice wherever the keyboard is in the tab (the diff table has it, and no SwiftUI view of the
-            // notice does), so it is caught for as long as the notice is shown; the key goes on to whoever wanted it.
+            // notice does), so it is caught for as long as the notice is shown; the key goes on to whoever wanted it. Only
+            // this editor's window: Esc in another window of the app does not end it.
+            let window = noticeWindow
             let monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
-                if event.keyCode == 53 { Task { @MainActor in if document.findNoticeAt == shown { document.findNoticeAt = nil } } }
+                if event.keyCode == 53, let own = window.window, event.window === own {
+                    Task { @MainActor in endedFindNotice = shown }
+                }
                 return event
             }
             defer { if let monitor { NSEvent.removeMonitor(monitor) } }
             try? await Task.sleep(nanoseconds: UInt64(EditorFindNotice.duration * 1_000_000_000))
-            if document.findNoticeAt == shown { document.findNoticeAt = nil }
+            guard !Task.isCancelled else { return }
+            endedFindNotice = shown
+        }
+        .onChange(of: endedFindNotice) { _, ended in
+            if EditorFindNotice.ends(ended, current: document.findNoticeAt) { document.findNoticeAt = nil }
         }
     }
 
@@ -2409,5 +2429,42 @@ enum NotebookUndo {
                      current: previous, previous: current, name: name, replace: replace)
         }
         manager.setActionName(name)
+    }
+}
+
+extension WorkspaceDocumentStore {
+    /// The tab `id` as a binding that follows the tab, not its place (#492). An index binding into `documents` keeps the
+    /// index it had when the view was built, so a tab closed before it moves it: the view, or a task, a key monitor or a
+    /// registered command that holds the binding, then reads past the end or reads and writes another tab. Reads give the
+    /// tab as it is, found by `backupID` with `hint` (the index when the view was built) tried first, so a read is a
+    /// subscript and builds no id; when the tab is closed, `fallback`, the value known when the view was built. Writes go to
+    /// the tab, and are dropped when it is closed or has become another file (`replace` compares `id`). No state is kept beyond that.
+    func binding(for id: String, backupID: UUID, hint: Int, fallback: WorkspaceDocument) -> Binding<WorkspaceDocument> {
+        Binding(get: { [weak self] in self?.document(backupID: backupID, hint: hint) ?? fallback },
+                set: { [weak self] in self?.replace($0, id: id, hint: hint) })
+    }
+}
+
+/// The window a view is in, read by a key monitor that must hear only its own window's keys (#492). One box per editor view;
+/// the probe clears it when the notice goes (the view leaves its window).
+final class EditorWindowBox {
+    weak var window: NSWindow?
+}
+
+/// Puts the window of the view it backs into `box`, as the view moves in and out of windows.
+struct EditorWindowProbe: NSViewRepresentable {
+    let box: EditorWindowBox
+
+    func makeNSView(context: Context) -> ProbeView { ProbeView(box) }
+    func updateNSView(_ view: ProbeView, context: Context) { view.box = box }
+
+    final class ProbeView: NSView {
+        var box: EditorWindowBox
+        init(_ box: EditorWindowBox) {
+            self.box = box
+            super.init(frame: .zero)
+        }
+        required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+        override func viewDidMoveToWindow() { box.window = window }
     }
 }

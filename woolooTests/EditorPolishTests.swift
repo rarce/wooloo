@@ -163,6 +163,15 @@ final class EditorPolishTextTests: XCTestCase {
         XCTAssertFalse(EditorFindNotice.isVisible(shownAt: shown, now: shown.addingTimeInterval(5)))
     }
 
+    func testTheEndOfAFindNoticeClearsOnlyTheNoticeShownNow() {
+        let first = Date(timeIntervalSince1970: 1_000), newer = Date(timeIntervalSince1970: 1_003)
+        XCTAssertTrue(EditorFindNotice.ends(first, current: first))
+        XCTAssertFalse(EditorFindNotice.ends(first, current: newer), "a newer notice outlives the end of an older one")
+        XCTAssertFalse(EditorFindNotice.ends(first, current: nil), "nothing is shown")
+        XCTAssertFalse(EditorFindNotice.ends(nil, current: first))
+        XCTAssertFalse(EditorFindNotice.ends(nil, current: nil))
+    }
+
     func testTheMatchCountIsAnnounced() {
         XCTAssertEqual(EditorFindAnnouncement.text(forStatus: "1 of 12"), "1 of 12 matches")
         XCTAssertEqual(EditorFindAnnouncement.text(forStatus: "12"), "12 matches")
