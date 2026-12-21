@@ -923,11 +923,13 @@ final class CoreConnectionTests: XCTestCase {
         let core = hubCore([CoreTerminal(address: "t1", labels: marked), CoreTerminal(address: "t2", labels: marked, state: "finished")])
         let backend = backend(core)
         _ = try backend.snapshot()
-        // Core answers with no record at all: the labels are the ones the backend read.
-        core.overrides["terminal.kill"] = { params in ["address": params["terminal"] ?? ""] }
+        // Core ends the terminal but answers with no record: the labels are the ones the backend read. (An override that did not end it
+        // would leave a live terminal that `terminal.rm` refuses.)
+        core.killAnswersWithoutTheRecord = true
         try backend.perform(.closePane(paneID: "t1"))
         XCTAssertTrue(core.callsTo("terminal.rm").compactMap { $0.params["terminal"] as? String }.contains("t2"), "the sweep ran")
         XCTAssertTrue(core.callsTo("terminal.rm").compactMap { $0.params["terminal"] as? String }.contains("t1"))
+        XCTAssertTrue(core.terminals.isEmpty, "both records are gone")
     }
 
     func testClosingAMarkedHubThatHadAlreadyFinishedRemovesItsRecordToo() throws {

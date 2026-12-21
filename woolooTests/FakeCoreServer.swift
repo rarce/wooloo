@@ -97,6 +97,8 @@ final class FakeCore: @unchecked Sendable {
     var nextTerminalID = 1
     /// Called, under the lock, as each request is taken, before it is answered: a test changes the world between two steps of a start.
     var onCall: ((String, [String: Any]) -> Void)?
+    /// A core whose `terminal.kill` ends the terminal but answers only with its address, not its record.
+    var killAnswersWithoutTheRecord = false
     /// `terminal.get` of these addresses fails (a read that does not answer), whatever the terminal is.
     var failingGets: Set<String> = []
     /// Takes the next id, counting the terminals the core already holds as before. Called under the lock.
@@ -444,7 +446,7 @@ final class FakeCoreServer: CoreTransport, @unchecked Sendable {
                     } else {
                         core.terminals.remove(at: index)
                     }
-                    result = record.merging(["address": params["terminal"] ?? ""]) { $1 }
+                    result = core.killAnswersWithoutTheRecord ? ["address": params["terminal"] ?? ""] : record.merging(["address": params["terminal"] ?? ""]) { $1 }
                 } else {
                     errorKind = "not_found"
                     result = nil
