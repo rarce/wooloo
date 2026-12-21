@@ -13,8 +13,8 @@ cleanup() {
 }
 trap cleanup EXIT
 
-curl -fsSL https://releases.herdr.dev/core/0.1.22/herdr-core-linux-aarch64.tar.gz -o "$fixture/core.tgz"
-echo "98757985245d45f8d73dd85e68b139b7f167c28488bb89edd9834c3f5a5cf4cf  $fixture/core.tgz" | shasum -a 256 -c -
+curl -fsSL https://releases.herdr.dev/core/0.1.23/herdr-core-linux-aarch64.tar.gz -o "$fixture/core.tgz"
+echo "7ea2d4a3ed1d5b8b93331f72666aabf6e219dc73c1791a84ab4ff4a6ef93483d  $fixture/core.tgz" | shasum -a 256 -c -
 curl -fsSL https://registry.npmjs.org/@openai/codex/-/codex-0.172.0-linux-arm64.tgz -o "$fixture/codex.tgz"
 digest=$(openssl dgst -sha512 -binary "$fixture/codex.tgz" | openssl base64 -A)
 [[ "$digest" == 'qLH5VdeTkPlknWgKkU11IlGMyyxKXp9vcj65libT3Zp4P3Kt7gEbK4YDXlDBqWtA09+fGnIUpWERs6BaNo86DA==' ]]

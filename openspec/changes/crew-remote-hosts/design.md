@@ -58,4 +58,4 @@ the doc.
   relay-role alternative documented.
 - No rate limit or history on the way back.
 - The relaunch changes a remote role's terminal address.
-- The pinned core is 0.1.22 today; the design needs 0.1.23 or later (see above).
+- The pinned core is 0.1.23 (#507), the version the design needs (see above); 0.1.22 was the pin when phase 0 ran.

@@ -7,8 +7,8 @@ spec delta). Everything about single-host crews stays as `docs/crew.md` and `doc
 
 The research below was done against herdr-core **v0.1.23** (`crates/herdr-core/src`, tag `v0.1.23`), the
 version `CrewMessaging.swift` already cites. Phase 0 (live checks 1-6 of §12) then ran against two real
-herdr-core instances on Linux, in Docker, on **0.1.22** (the version the app pins today,
-`HerdrCoreInstall.swift`) and **0.1.23**; §12 has the results version by version and
+herdr-core instances on Linux, in Docker, on **0.1.22** (the version the app pinned then;
+`HerdrCoreInstall.swift` pins 0.1.23 since #507) and **0.1.23**; §12 has the results version by version and
 `scripts/crew-remote-checks/` the harness. Where a result changed a decision, the section says so. What needs a
 real Claude or a Mac is marked **pending (Mac)** in §12. References are `file:line` in that tree.
 
@@ -521,8 +521,8 @@ supports worktree roles remotely or refuses them in the plan.
 - Text-compared checkout (§5) is a consistency check.
 - A machine that needs a login typed by a person (`NeedsLogin`, `remote.rs:~930`) or a protocol update
   (`NeedsUpdate`) is "machine unavailable".
-- **Core version: shipping #440 requires the pinned herdr-core to be at least 0.1.23** (`HerdrCoreInstall.swift` pins
-  0.1.22 today). On 0.1.22 a `kill -9` of the hub's core restores the screen without bracketed paste, so a multi-line
+- **Core version: shipping #440 requires the pinned herdr-core to be at least 0.1.23** (`HerdrCoreInstall.swift` pinned
+  0.1.22 when this was written and pins 0.1.23 since #507). On 0.1.22 a `kill -9` of the hub's core restores the screen without bracketed paste, so a multi-line
   message from a role would submit line by line; 0.1.23 does not. The bump is its own issue and goes with the Mac check
   of #497. Everything else in §12 behaved the same on both versions. **The pin only constrains what wooloo installs:**
   `HerdrCoreInstall` never replaces a core that is already there, so a hub or a machine can run an older one. The plan
