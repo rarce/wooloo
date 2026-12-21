@@ -50,6 +50,17 @@ final class EditorHelpTests: XCTestCase {
         XCTAssertFalse(keys.contains("{"), "a token was left")
     }
 
+    /// ⌥⌘P and ⌃⌘⌫ are the editor's alone: what the text says of Review names only Review's commands.
+    func testWhatTheTextSaysOfReviewNamesOnlyReviewCommands() throws {
+        let paragraph = try XCTUnwrap(EditorHelp.section(.keys).paragraphs.first { $0.hasPrefix("In Review") })
+        let named = EditorHelp.tokens(in: paragraph)
+        XCTAssertEqual(Set(named), [ReviewCommand.nextChange.rawValue, ReviewCommand.previousChange.rawValue,
+                                    ReviewCommand.addNote.rawValue, ReviewCommand.markViewedAndNextFile.rawValue])
+        for action in named { XCTAssertNotNil(ReviewCommand(rawValue: action), "{\(action)} is not a Review command") }
+        XCTAssertFalse(named.contains(EditorCommand.showChange.rawValue))
+        XCTAssertFalse(named.contains(EditorCommand.revertChange.rawValue))
+    }
+
     func testTheViewedMarksTopicTellsOnlyOptionCommandVMarksAndGoesOn() {
         XCTAssertEqual(tokens(of: .viewedMarks), [ReviewCommand.markViewedAndNextFile.rawValue])
         let text = EditorHelp.section(.viewedMarks).paragraphs.joined(separator: " ")

@@ -52,7 +52,7 @@ enum EditorHelp {
         Section(topic: .keys, title: "Keys", paragraphs: [
             "While the editor's text has the keyboard: {review_next_change} and {review_previous_change} walk the file's changes. {editor_show_change} shows what the change said before. {editor_revert_change} puts the old lines back; Edit › Undo takes them away again, and nothing is saved.",
             "{review_add_note} writes a note for the agent on the selected lines. With unsaved edits it is \"Save and Add Note…\", and outside a Git repository it copies the note. {review_mark_viewed_next} marks the file viewed and goes on.",
-            "In Review the same keys work while its list of changes has the keyboard."
+            "In Review, {review_next_change}, {review_previous_change}, {review_add_note} and {review_mark_viewed_next} work the same while its list of changes has the keyboard."
         ])
     ]
 
@@ -72,7 +72,7 @@ enum EditorHelp {
     }
 
     /// `text` with each token replaced by `label(action)`, the key of that command; a command with no key reads as its
-    /// own id's words, so a text never shows a brace. `joined`: how two keys of one tip read together.
+    /// own id's words, so a text never shows a brace.
     static func rendered(_ text: String, label: (String) -> String?) -> String {
         var result = text
         for token in Set(tokens(in: text)) {

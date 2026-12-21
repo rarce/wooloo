@@ -14,9 +14,11 @@ does not know the editor's keys.
   only *name* the Help item.
 - **The banner gets an icon-only Help button**, because it is the one notice with room and the one where a wrong guess
   costs edits (Keep Mine and Discard Mine). It is `questionmark.circle` with the tooltip "Editor and Review Help" and the
-  accessibility label "Help", placed with the close button, **outside** the group of actions that `DocumentBanner`
-  lays out with `ViewThatFits` (side by side, then stacked, then each on its own row): a fourth action would add a row
-  at 360 pt, where it already stacks. The sheet opens at the topic of the notice (`EditorHelp.Topic`). The status
+  accessibility label "Help", on the message's own line **inside each layout** of `ViewThatFits` (side by side, then
+  stacked, then each action on its own row), not among the actions and not outside it: a fourth action would add a
+  row at 360 pt, where it already stacks, and an icon outside would take ~28 pt from every layout's measure, so
+  between ~387 and ~415 pt the banner would fall from one row of buttons to three. Inside, at most the "beside" layout
+  gives way to "below" slightly wider. The sheet opens at the topic of the notice (`EditorHelp.Topic`). The status
   bar's items already shrink at narrow widths; they only get a tooltip. #479 reworks those warnings: whichever of the
   two merges second re-checks where the button and the tooltips sit.
 
@@ -55,7 +57,7 @@ Tests (Foundation-only where they can, the label lookup on the Mac):
 - *Keys.* While the editor's text has the keyboard: ⌃⌘↓/↑ walk the file's changes; ⌥⌘P shows what the change said before;
   ⌃⌘⌫ puts the old lines back (Edit › Undo takes them away again, nothing is saved); ⌥⌘N writes a note for the agent on
   the lines (with unsaved edits it is "Save and Add Note…", and outside a repository it copies the note); ⌥⌘V marks and
-  goes on. In Review the same keys work while its list of changes has the keyboard.
+  goes on. In Review, ⌃⌘↓/↑, ⌥⌘N and ⌥⌘V work the same while its list of changes has the keyboard (⌥⌘P and ⌃⌘⌫ are the editor's alone).
 
 ## Risks
 

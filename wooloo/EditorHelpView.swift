@@ -39,7 +39,8 @@ struct EditorHelpView: View {
                 }
                 .padding(16)
             }
-            .onAppear { proxy.scrollTo(topic, anchor: .top) }
+            // After the first layout: a scroll asked in `onAppear` can run before the sections have a place.
+            .task { await Task.yield(); proxy.scrollTo(topic, anchor: .top) }
         }
     }
 

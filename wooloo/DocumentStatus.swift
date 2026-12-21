@@ -117,10 +117,26 @@ struct DocumentBanner<Actions: View>: View {
     @Environment(\.woolooTheme) private var theme
     let message: String
     var onClose: (() -> Void)?
-    /// An icon-only Help button beside the close button, outside `actions`: it never adds a row to a banner that already
-    /// stacks at narrow widths (#482).
+    /// An icon-only Help button on the message's own line, in each layout and not among `actions`: it adds no row. It takes
+    /// its ~28 pt inside the layout it belongs to, so at most the "beside" layout gives way to "below" slightly wider; had
+    /// it sat outside `ViewThatFits`, every layout would be measured 28 pt narrower and a banner could fall from one row
+    /// of buttons to three (#482).
     var onHelp: (() -> Void)?
     @ViewBuilder var actions: Actions
+
+    @ViewBuilder private var helpButton: some View {
+        if let onHelp {
+            Button(action: onHelp) {
+                Image(systemName: "questionmark.circle")
+                    .font(.system(size: typography.tiny))
+                    .frame(width: typography.metric(20), height: typography.metric(20))
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .help(EditorHelp.title)
+            .accessibilityLabel("Help")
+        }
+    }
 
     var body: some View {
         HStack(spacing: 8) {
@@ -130,29 +146,27 @@ struct DocumentBanner<Actions: View>: View {
             // Buttons beside the message, below it, or stacked, as the panel's width allows.
             ViewThatFits(in: .horizontal) {
                 HStack(spacing: 8) {
-                    text.frame(minWidth: typography.metric(220), idealWidth: typography.metric(220),
-                               maxWidth: .infinity, alignment: .leading)
+                    HStack(alignment: .top, spacing: 8) {
+                        text.frame(minWidth: typography.metric(220), idealWidth: typography.metric(220),
+                                   maxWidth: .infinity, alignment: .leading)
+                        helpButton
+                    }
                     HStack(spacing: 8) { actions }.fixedSize()
                 }
                 VStack(alignment: .leading, spacing: 6) {
-                    text.frame(maxWidth: .infinity, alignment: .leading)
+                    HStack(alignment: .top, spacing: 8) {
+                        text.frame(maxWidth: .infinity, alignment: .leading)
+                        helpButton
+                    }
                     HStack(spacing: 8) { actions }.fixedSize()
                 }
                 VStack(alignment: .leading, spacing: 6) {
-                    text.frame(maxWidth: .infinity, alignment: .leading)
+                    HStack(alignment: .top, spacing: 8) {
+                        text.frame(maxWidth: .infinity, alignment: .leading)
+                        helpButton
+                    }
                     actions
                 }
-            }
-            if let onHelp {
-                Button(action: onHelp) {
-                    Image(systemName: "questionmark.circle")
-                        .font(.system(size: typography.tiny))
-                        .frame(width: typography.metric(20), height: typography.metric(20))
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .help(EditorHelp.title)
-                .accessibilityLabel("Help")
             }
             if let onClose {
                 Button(action: onClose) {

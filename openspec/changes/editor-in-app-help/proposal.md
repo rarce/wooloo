@@ -12,8 +12,8 @@ understand, without leaving the app, what an agent did to the file and what thei
   a short sheet in the window with four topics: *Changed on disk*, *Keep Mine*, *Viewed marks* and *Keys*. Each is a few
   sentences in the words the app uses ("Changed on disk · 12:03", "View Changes", "Keep Mine", "Mark Viewed").
 - **The notices point to it.** The banner of a file that changed under unsaved edits (Compare, Discard Mine and
-  Reload, Keep Mine) gets an icon-only Help button (`questionmark.circle`, "Help" for VoiceOver, tooltip "Editor and Review Help") beside its close
-  button, outside the group of actions, so it never adds a row to the banner that already stacks at narrow widths; it opens the sheet at its topic; the status bar's "Changed on disk", the
+  Reload, Keep Mine) gets an icon-only Help button (`questionmark.circle`, "Help" for VoiceOver, tooltip "Editor and Review Help") on the message's line,
+  not among the actions, so it never adds a row to the banner that already stacks at narrow widths; it opens the sheet at its topic; the status bar's "Changed on disk", the
   "Unsaved · will overwrite the disk version" message and the viewed item name the Help item in their tooltips. The status
   bar gets no new control: a layout that is already narrow does not grow.
 - **The text cannot go stale on keys.** It is a pure, Foundation-only model (`EditorHelp`): topics whose text holds
