@@ -111,14 +111,45 @@ final class EditorUnseenMarksTests: XCTestCase {
 
     // MARK: When a caret counts
 
-    func testASelectionChangeCountsOnlyAfterTheRingsSettled() {
+    private let t0 = Date(timeIntervalSince1970: 1_000)
+    private let one = UUID()
+    private let two = UUID()
+    private func place(_ location: Int) -> [NSRange] { [NSRange(location: location, length: 0)] }
+
+    func testThePersonsOwnCaretCountsAtOnce() {
         var gate = EditorUnseenSeenGate()
-        let drawn = Date(timeIntervalSince1970: 1_000)
-        XCTAssertTrue(gate.accepts(at: drawn), "nothing was drawn yet")
-        gate.armed(at: drawn)
-        XCTAssertFalse(gate.accepts(at: drawn.addingTimeInterval(0.1)), "the reload's own selection")
-        XCTAssertTrue(gate.accepts(at: drawn.addingTimeInterval(EditorUnseenSeenGate.settling)))
-        gate.armed(at: drawn.addingTimeInterval(10))
-        XCTAssertFalse(gate.accepts(at: drawn.addingTimeInterval(10.1)), "new rings wait again")
+        XCTAssertTrue(gate.admits(place(4), at: t0, marksGeneration: one, currentGeneration: one))
+    }
+
+    func testTheSelectionAReloadResetsBeforeItsMarksArriveIsNotTheirs() {
+        // A first reload drew marks for `one`; a second began (`two`), its text replaced, its selection reset to the top.
+        var gate = EditorUnseenSeenGate()
+        gate.textReplaced(at: t0)
+        XCTAssertFalse(gate.admits(place(0), at: t0.addingTimeInterval(0.05), marksGeneration: one, currentGeneration: two),
+                       "the marks are of the text before")
+        // Its marks arrive; the reset is long over, and a click counts.
+        XCTAssertTrue(gate.admits(place(40), at: t0.addingTimeInterval(1), marksGeneration: two, currentGeneration: two))
+    }
+
+    func testTheSelectionThatComesWithAReplacementWaitsAMoment() {
+        var gate = EditorUnseenSeenGate()
+        gate.textReplaced(at: t0)
+        XCTAssertFalse(gate.admits(place(0), at: t0.addingTimeInterval(0.1), marksGeneration: one, currentGeneration: one))
+        XCTAssertTrue(gate.admits(place(0), at: t0.addingTimeInterval(EditorUnseenSeenGate.settling),
+                                  marksGeneration: one, currentGeneration: one))
+    }
+
+    func testAMarkSetThatNeverArrivedSeesNothing() {
+        var gate = EditorUnseenSeenGate()
+        XCTAssertFalse(gate.admits(place(3), at: t0, marksGeneration: nil, currentGeneration: one))
+    }
+
+    func testTheSelectionAShownTabWasRestoredWithIsNotThePerson() {
+        var gate = EditorUnseenSeenGate()
+        gate.shown(with: place(12), at: t0)
+        // Applied late, well after the wait: still the restore.
+        XCTAssertFalse(gate.admits(place(12), at: t0.addingTimeInterval(5), marksGeneration: one, currentGeneration: one))
+        // The next change is the person's.
+        XCTAssertTrue(gate.admits(place(30), at: t0.addingTimeInterval(6), marksGeneration: one, currentGeneration: one))
     }
 }

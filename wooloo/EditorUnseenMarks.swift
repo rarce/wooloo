@@ -91,19 +91,36 @@ enum EditorUnseenMarks {
     }
 }
 
-/// When a selection change may make a hunk seen: not while the reload that drew the rings is still settling its own
-/// selection (a reload resets it), only afterwards (#481 N10: "a selection change after the ring appeared").
+/// When a selection change may make a hunk seen (#481 N10): when a person made it, which is told from the events that make
+/// selection changes of their own: a text replacement (a reload resets the selection with it), a new reload whose hunks have not
+/// arrived (the marks are of the one before), and a tab that has just been shown with its selection restored. Only these
+/// events open a short wait for the selection change that comes with them; the person's own are never time-gated.
 struct EditorUnseenSeenGate: Equatable {
-    /// How long after a ring is drawn the selection changes are the reload's own.
-    static let settling: TimeInterval = 0.5
+    /// How long the selection change that comes with a text replacement or a tab being shown may take to arrive.
+    static let settling: TimeInterval = 0.3
 
-    private var armedAt: Date?
+    private var settlingUntil: Date?
+    /// The selection the tab was restored with: the text view applying it again is not the person.
+    private var restoredSelection: [NSRange]?
 
-    /// The rings changed (new hunks, or the first draw): selection changes are the reload's until `settling` has passed.
-    mutating func armed(at now: Date) { armedAt = now }
+    /// The text was replaced, or a reload began.
+    mutating func textReplaced(at now: Date) { settlingUntil = now.addingTimeInterval(Self.settling) }
 
-    func accepts(at now: Date) -> Bool {
-        guard let armedAt else { return true }
-        return now.timeIntervalSince(armedAt) >= Self.settling
+    /// The tab was shown with `selection`.
+    mutating func shown(with selection: [NSRange], at now: Date) {
+        restoredSelection = selection
+        settlingUntil = now.addingTimeInterval(Self.settling)
+    }
+
+    /// Whether the selection change to `selection` may see a hunk. `marksGeneration` is the reload the hunks were computed
+    /// for and `currentGeneration` the latest reload: while they differ the hunks are of the text before.
+    mutating func admits(_ selection: [NSRange], at now: Date, marksGeneration: UUID?, currentGeneration: UUID?) -> Bool {
+        if let restored = restoredSelection {
+            restoredSelection = nil
+            if restored == selection { return false }
+        }
+        guard let marksGeneration, marksGeneration == currentGeneration else { return false }
+        if let settlingUntil, now < settlingUntil { return false }
+        return true
     }
 }

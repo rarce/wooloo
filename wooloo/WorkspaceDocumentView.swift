@@ -1615,9 +1615,15 @@ struct WorkspaceDocumentView: View {
         let rings = currentUnseenRings
         let carets = cursorPositions.map(\.range)
         return content
-        .onAppear { applyUnseenRings(to: rings) }
+        .onAppear {
+            unseenGate.shown(with: carets, at: Date())
+            applyUnseenRings(to: rings)
+        }
         .onChange(of: rings) { _, next in applyUnseenRings(to: next) }
         .onChange(of: carets) { _, next in markUnseenSeen(by: next) }
+        // The selection that comes with a text replacement or a new reload is the reload's, not the person's.
+        .onChange(of: document.textRevision) { _, _ in unseenGate.textReplaced(at: Date()) }
+        .onChange(of: document.unseen?.generation) { _, _ in unseenGate.textReplaced(at: Date()) }
     }
 
     /// The rings now: none while the buffer has unsaved edits or without a baseline.
@@ -1627,17 +1633,15 @@ struct WorkspaceDocumentView: View {
                                        lineCount: document.metadata.lineStarts.count, isDirty: document.isDirty)
     }
 
-    /// Draws them; rings that were not there before start the wait before a caret counts, so the selection a reload resets
-    /// is not taken for the person looking.
     private func applyUnseenRings(to rings: [EditorUnseenRing]) {
-        let before = Set(unseenRingsCoordinator.rings.map(\.identity))
-        if !Set(rings.map(\.identity)).isSubset(of: before) { unseenGate.armed(at: Date()) }
         unseenRingsCoordinator.rings = rings
     }
 
     /// A selection change that puts a caret in an unseen hunk ends that hunk's ring. It does not touch the baseline.
     private func markUnseenSeen(by ranges: [NSRange]) {
-        guard unseenGate.accepts(at: Date()), !document.isDirty, let unseen = document.unseen, !unseen.marks.isEmpty else { return }
+        guard !document.isDirty, let unseen = document.unseen, !unseen.marks.isEmpty,
+              unseenGate.admits(ranges, at: Date(), marksGeneration: unseen.marksGeneration,
+                                currentGeneration: unseen.generation) else { return }
         let lines = ranges.map { document.metadata.position(at: $0.location).line - 1 }
         let hit = EditorUnseenMarks.hunks(at: lines, in: unseen.marks).subtracting(unseen.seen)
         guard !hit.isEmpty else { return }

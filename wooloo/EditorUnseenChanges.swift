@@ -20,6 +20,9 @@ struct UnseenChange: Equatable {
     var tint: UUID?
     /// The same hunks with their identities, for the gutter's rings (#481 N10).
     var marks: [EditorUnseenHunk] = []
+    /// The reload `marks` were computed for. While it differs from `generation`, a newer reload is being read and the marks
+    /// are of the text before it, so no caret change may see a hunk by them.
+    var marksGeneration: UUID?
     /// The hunks the person has put the caret in: their rings are gone. It lives and goes with the baseline, so ending the
     /// baseline clears every ring, and a hunk that a later reload changes has another identity and is unseen again.
     var seen: Set<String> = []
@@ -68,6 +71,7 @@ extension WorkspaceDocumentStore {
             } else {
                 self.documents[current].unseen?.hunks = hunks
                 self.documents[current].unseen?.marks = marks
+                self.documents[current].unseen?.marksGeneration = generation
                 self.documents[current].unseen?.tint = UUID()
             }
         }
