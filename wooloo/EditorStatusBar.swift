@@ -95,7 +95,7 @@ struct EditorStatusBar: View {
         }
         .font(.system(size: typography.secondary))
         .foregroundStyle(.secondary)
-        .buttonStyle(.plain)
+        .buttonStyle(EditorStatusButtonStyle())
         .padding(.horizontal, 11)
         .frame(height: 25)
     }
@@ -208,7 +208,7 @@ extension EditorStatusBar {
                     indentationControls
                 }
             } label: { Image(systemName: "ellipsis.circle") }
-            .menuStyle(.borderlessButton).fixedSize()
+            .menuStyle(.borderlessButton).fixedSize().editorStatusHover()
             .help("Encoding, line endings and editing options")
             .accessibilityLabel("Editor Options")
         } else if context.showsSource {
@@ -235,7 +235,7 @@ extension EditorStatusBar {
                 Image(systemName: "chevron.down").font(.system(size: typography.tiny, weight: .semibold))
             }
         }
-        .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize()
+        .menuStyle(.button).buttonStyle(EditorStatusButtonStyle()).menuIndicator(.hidden).fixedSize()
         .help("Indentation for this file; existing text is preserved")
     }
 

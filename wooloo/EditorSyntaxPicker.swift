@@ -47,7 +47,7 @@ struct EditorSyntaxPicker: View {
                 Image(systemName: "chevron.down").font(.system(size: typography.tiny, weight: .semibold))
             }
         }
-        .buttonStyle(.plain)
+        .buttonStyle(EditorStatusButtonStyle())
         .help(highlights ? "Select the file's syntax or configure file associations" : Self.longLineNote)
         .accessibilityLabel(accessibleTitle)
         .accessibilityIdentifier("editor-syntax-picker")
