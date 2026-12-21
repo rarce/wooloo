@@ -278,6 +278,7 @@ enum PromptDraft {
     enum Reading: Equatable, Sendable { case empty, text, unknown }
 
     private static let marks: Set<Character> = [">", "❯", "›"]
+    private static let sides: Set<Character> = ["│", "┃", "|"]
     private static let ruleCharacters: Set<Character> = ["─", "━", "═", "╌", "┄", "╭", "╮", "╰", "╯", "┌", "┐", "└", "┘"]
 
     static func read(_ screen: String) -> Reading {
@@ -288,7 +289,7 @@ enum PromptDraft {
         // Claude Code draws both edges of the box the full width, so a ruled line typed in a draft almost never matches the
         // other edge: a box whose edges differ in width is not read (it could be a draft that holds a rule).
         guard width(lines[top]) == width(lines[bottom]) else { return .unknown }
-        let inside = lines[(top + 1)..<bottom].map(content)
+        let inside = contents(lines[(top + 1)..<bottom])
         guard let first = inside.first, let mark = first.first, marks.contains(mark) else { return .unknown }
         let typed = ([String(first.dropFirst())] + inside.dropFirst()).map { $0.trimmingCharacters(in: .whitespaces) }
         let text = typed.filter { !$0.isEmpty }
@@ -314,17 +315,18 @@ enum PromptDraft {
         return !name.isEmpty && name.count <= 64 && !name.contains(where: { ruleCharacters.contains($0) })
     }
 
-    /// A line without the box's side borders.
-    private static func content(_ line: String) -> String {
-        var text = line.trimmingCharacters(in: .whitespaces)
-        for side in ["│", "┃", "|"] {
-            if text.hasPrefix(side) { text.removeFirst() }
-            if text.hasSuffix(side) { text.removeLast() }
+    /// The lines of a box without its side borders, which it has only when every line starts and ends with the same one.
+    /// The prompt line of a box without sides starts with the mark, so a `|` or `│` in it, or on a line under it, was typed.
+    private static func contents(_ lines: ArraySlice<String>) -> [String] {
+        let trimmed = lines.map { $0.trimmingCharacters(in: .whitespaces) }
+        let hasSides = trimmed.allSatisfy { line in
+            line.count >= 2 && line.first == line.last && line.first.map { sides.contains($0) } == true
         }
-        return text.trimmingCharacters(in: .whitespaces)
+        return hasSides ? trimmed.map { $0.dropFirst().dropLast().trimmingCharacters(in: .whitespaces) } : trimmed
     }
 
-    /// The dim suggestion Claude shows in an empty prompt: `Try "…"`.
+    /// The dim suggestion Claude shows in an empty prompt: `Try "…"`. The text of a screen has no colors, so a draft typed
+    /// as exactly `Try "…"` cannot be told from it and reads as empty: a known limit.
     private static func isPlaceholder(_ text: String) -> Bool {
         text.hasPrefix("Try \"") && text.hasSuffix("\"")
     }

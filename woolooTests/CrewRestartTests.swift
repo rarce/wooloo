@@ -255,6 +255,31 @@ final class CrewRestartTests: XCTestCase {
         XCTAssertEqual(PromptDraft.read(["old", top, "│ > draft                                                  │", bottom].joined(separator: "\n")), .text)
     }
 
+    func testABorderThatWasTypedIsText() {
+        for box in [["❯ |"], ["❯ │"], ["❯ ┃"], ["❯ ||"], ["❯ |a|"], ["❯|"], ["❯ ", "  |"], ["❯ ", "  │"], ["❯ ", "  ||"], ["❯ ", "  | |"],
+                    ["❯ ", "  |", "  |"], ["❯ Try \"fix the test\"", "  |"]] {
+            XCTAssertEqual(PromptDraft.read(roleScreen(box)), .text, "\(box)")
+            XCTAssertEqual(PromptDraft.read(screen(box)), .text, "\(box)")
+        }
+    }
+
+    func testABoxWithSidesLosesOnlyItsOwn() {
+        let top = "╭" + String(repeating: "─", count: 58) + "╮", bottom = "╰" + String(repeating: "─", count: 58) + "╯"
+        func read(_ lines: [String], side: String = "│") -> PromptDraft.Reading {
+            let box = lines.map { side + $0.padding(toLength: 58, withPad: " ", startingAt: 0) + side }
+            return PromptDraft.read((["old", top] + box + [bottom]).joined(separator: "\n"))
+        }
+        for side in ["│", "┃", "|"] {
+            XCTAssertEqual(read([" > "], side: side), .empty, side)
+            XCTAssertEqual(read([" > ", "   "], side: side), .empty, side)
+            XCTAssertEqual(read([" > Try \"fix the failing test\""], side: side), .empty, side)
+            XCTAssertEqual(read([" > draft"], side: side), .text, side)
+            XCTAssertEqual(read([" > \(side)"], side: side), .text, side)
+            XCTAssertEqual(read([" > ", "   \(side)"], side: side), .text, side)
+        }
+        XCTAssertEqual(PromptDraft.read([top, "│ >", bottom].joined(separator: "\n")), .unknown, "one border is not a pair")
+    }
+
     func testTheLastBoxIsTheOneThatCounts() {
         // An earlier message of the person is shown with the mark, above the box.
         let above = ["> run the tests", "● Running…", String(repeating: "─", count: 60), "  a rule of the output", "● Done."]
