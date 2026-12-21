@@ -422,8 +422,10 @@ final class WorkspaceDocumentStore: ObservableObject {
     /// own by default); false, and nothing written, when it is closed or is another file now (never another tab's).
     @discardableResult
     func replace(_ document: WorkspaceDocument, id: String? = nil, hint: Int = -1) -> Bool {
+        // Computed once: `id` is a string built on each read (on SSH it hashes the machine's profile).
+        let expected = id ?? document.id
         guard let index = position(ofBackupID: document.backupID, hint: hint),
-              documents[index].id == (id ?? document.id) else { return false }
+              documents[index].id == expected else { return false }
         documents[index] = document
         return true
     }
