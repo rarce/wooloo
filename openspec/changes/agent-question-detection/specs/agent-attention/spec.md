@@ -1,0 +1,63 @@
+## ADDED Requirements
+
+### Requirement: An agent needs you when any of its status records is blocked
+wooloo SHALL show an agent as needing the person (`blocked`) when the root OSC 7501 record of its herdr-core terminal is
+`blocked`, when there is no root and a child record is `blocked`, or when the root is `working`, `idle` or `done` and a child
+record is `blocked`. A root `error` SHALL stay `error`. A terminal with a blocked child and no root SHALL have an agent
+row.
+
+#### Scenario: A question on the root record
+- **WHEN** the root record says `blocked`
+- **THEN** the agent needs you, whatever `herdr.seen` and the turn say.
+
+#### Scenario: A question on a child record
+- **WHEN** the root says `working` and a child record says `blocked`
+- **THEN** the agent needs you, with that record's message and kind.
+
+#### Scenario: A startup dialog
+- **WHEN** a terminal has no root record and a blocked child record
+- **THEN** it has an agent row that needs you.
+
+#### Scenario: An error is not a question
+- **WHEN** the root says `error` and a child record is blocked
+- **THEN** the agent shows `error`.
+
+### Requirement: A status wooloo does not know is not read as finished
+Only `idle` and `done` SHALL be read through `herdr.seen` and the turn. A state word wooloo does not know SHALL be kept as it
+came, and `blocked`, `working` and `error` SHALL never become `idle` or `done`.
+
+#### Scenario: Every combination of seen and turn
+- **WHEN** a report is `blocked`, `working` or `error`, with any turn and any `herdr.seen`
+- **THEN** the state is the report's.
+
+### Requirement: A malformed record does not lose the terminal
+A status or a child record of a core terminal that cannot be decoded SHALL be dropped, and the terminal, its pane and its
+other records SHALL remain.
+
+#### Scenario: A bad record
+- **WHEN** one record of `records` has a state that is not a string
+- **THEN** the terminal is listed, the other records count, and the bad one does not.
+
+### Requirement: A blocked agent's row says what it waits for
+The detail of a blocked agent SHALL be its program's message; without one, "Waiting for your answer" for a `question`,
+"Waiting for permission" for a `permission` and "Waiting for you to sign in" for an `auth` kind.
+
+#### Scenario: A message wins
+- **WHEN** a blocked record has a message and a kind
+- **THEN** the row shows the message.
+
+### Requirement: One rule says who needs you
+The Space's bell, the sidebar's "Needs you" group and the next-waiting key SHALL count the same agents: those that are
+`blocked`, root or child. `error` SHALL keep its urgent dot and SHALL NOT be counted.
+
+#### Scenario: The counts agree
+- **WHEN** a Space has one blocked agent, one agent with an error and one that is working
+- **THEN** its bell counts one, the "Needs you" group lists the blocked one, and the next-waiting key goes to it.
+
+### Requirement: A question that was waiting when the connection started is marked
+When the first snapshot of a connection shows an agent already `blocked`, wooloo SHALL mark it as needing you without a
+sound, toast or Dock bounce, unless the pane is the one being watched in the active app.
+
+#### Scenario: Reconnecting during a question
+- **WHEN** a connection starts while an agent is blocked
+- **THEN** its Space shows the request mark and no alert is raised; answering or viewing it clears the mark as an alert's is.
