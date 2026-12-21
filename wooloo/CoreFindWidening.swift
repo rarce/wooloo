@@ -6,8 +6,10 @@ enum CoreFindWidening {
     /// The lines the candidate asks Core for: more than the emulator can hold (10 MB: about 16,000 rows of 80 columns),
     /// so Core's own `history_mb` and the emulator's cap are the limits.
     static let history = 50_000
-    /// The candidate's paint is late when no byte of it arrived for this long.
-    static let paintQuiet: TimeInterval = 0.2
+    /// The candidate's paint is late when no byte of it arrived for this long. A candidate costs memory while it waits and
+    /// nothing else (the displayed pane keeps working), and one dropped spends the try, so the wait is generous: a 5 MB
+    /// replay over a slow link can stall for a moment between chunks.
+    static let paintQuiet: TimeInterval = 1
     /// The longest a candidate lives, whatever arrives.
     static let hardLimit: TimeInterval = 10
 

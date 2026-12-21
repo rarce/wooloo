@@ -35,7 +35,7 @@ final class CoreFindWideningTests: XCTestCase {
     }
 
     func testTheQuietEndIsPushedBackByBytesAndCappedByTheLimit() {
-        XCTAssertEqual(CoreFindWidening.quietUntil(now: 1, hadBytes: true, current: 0.2, started: 0), 1.2, accuracy: 1e-9)
+        XCTAssertEqual(CoreFindWidening.quietUntil(now: 1, hadBytes: true, current: 0.2, started: 0), 1 + CoreFindWidening.paintQuiet, accuracy: 1e-9)
         XCTAssertEqual(CoreFindWidening.quietUntil(now: 1, hadBytes: false, current: 0.2, started: 0), 0.2, accuracy: 1e-9)
         XCTAssertEqual(CoreFindWidening.quietUntil(now: 9.95, hadBytes: true, current: 9.9, started: 0), 10, accuracy: 1e-9)
         XCTAssertEqual(CoreFindWidening.nextCheck(quietUntil: 3, started: 0), 3, accuracy: 1e-9)

@@ -441,6 +441,8 @@ final class CoreTerminalPresentation: TerminalPresentation, @unchecked Sendable 
         /// A new find has tried (or is trying) a deeper attach for this attachment, and one a switch made is born so:
         /// opening the bar again never starts another replay (#483).
         var findTried = false
+        /// Whether the whole path takes AUTOMATIC_INPUT frames: the replies of a candidate that took the pane's place.
+        var automatic = false
         /// For a candidate (`widening`): the id of the displayed attachment it would replace, when it began, and the
         /// time its paint may stay quiet until.
         var replacesID: UInt64 = 0
@@ -1538,6 +1540,32 @@ final class CoreTerminalPresentation: TerminalPresentation, @unchecked Sendable 
         if dropped { wake.signal() }
     }
 
+    /// Called with `lock` held: output of the stream that is shown for `terminal` reaches its inbox, with what the drain
+    /// paces by: the first byte's time, the end of the initial wait and the echo of a key (which composes at once). The
+    /// route of every shown stream goes through here, a switched candidate's included.
+    private func appendToShown(_ data: Data, terminal: String) {
+        if attachments[terminal]?.firstDataAt == nil, TerminalPipelineMetrics.shared != nil {
+            attachments[terminal]?.firstDataAt = TerminalPipelineMetrics.now()
+        }
+        if !data.isEmpty {
+            if attachments[terminal]?.receivedInitialBytes == false {
+                attachments[terminal]?.receivedInitialBytes = true
+                attachments[terminal]?.initialComposeDeadline = ProcessInfo.processInfo.systemUptime + 0.005
+            }
+            if pendingPriorityPane == terminal {
+                if ProcessInfo.processInfo.systemUptime <= priorityExpiresAt { priorityProgress = true }
+                pendingPriorityPane = nil
+            }
+        }
+        attachments[terminal]?.inbox.append(data)
+    }
+
+    /// The pane a key was typed in whose echo has not arrived yet, for tests.
+    var inputEchoPending: String? { lock.withLock { pendingPriorityPane } }
+
+    /// The pane a key was typed in whose echo has not arrived yet, for tests.
+    var inputEchoPending: String? { lock.withLock { pendingPriorityPane } }
+
     /// Wakes the layout loop, so tests that held the drain see what they released.
     func nudge() { wake.signal() }
 
@@ -1620,7 +1648,18 @@ final class CoreTerminalPresentation: TerminalPresentation, @unchecked Sendable 
         candidate.draining = live.draining
         candidate.sizesSent = live.sizesSent
         candidate.findTried = true
+        candidate.barrierSeq = max(live.barrierSeq, candidate.barrierSeq)
         candidate.grid = Self.blankGrid(cols: candidate.emulator.cols, rows: candidate.emulator.rows)
+        // The candidate answered nothing while it was beside the shown pane. Taking its place, it answers Core's queries and
+        // copies for the program, as `attach` sets up for every active attachment.
+        if let connection, let generation = candidate.channelGeneration {
+            let (channel, automatic) = (candidate.channel, candidate.automatic)
+            candidate.emulator.onReply = { [weak connection] reply in
+                try? connection?.send(CoreFrame(channel: channel, kind: automatic ? .automaticInput : .data, payload: reply),
+                                      ifActiveGeneration: generation)
+            }
+        }
+        candidate.emulator.onClipboard = { [weak self] text in self?.copyToClipboard(text) }
         attachments[terminal] = candidate
         updateFocusedViewers()
         dirty = true
@@ -1683,6 +1722,7 @@ final class CoreTerminalPresentation: TerminalPresentation, @unchecked Sendable 
                                        emulator: emulator, rect: rect, observing: false, history: CoreFindWidening.history,
                                        grid: [], measurementConnection: connection, measurementGeneration: generation)
             candidate.findTried = true
+            candidate.automatic = connection.hello?.features.contains("automatic_input") == true && result.automaticInput == true
             candidate.replacesID = state.live.id
             candidate.candidateStartedAt = now
             candidate.candidateQuietUntil = now + CoreFindWidening.paintQuiet
@@ -1704,7 +1744,7 @@ final class CoreTerminalPresentation: TerminalPresentation, @unchecked Sendable 
                         now: now, hadBytes: !data.isEmpty, current: candidate.candidateQuietUntil, started: candidate.candidateStartedAt)
                 } else if self.attachments[terminal]?.channel == channel, self.attachments[terminal]?.channelGeneration == channelGeneration {
                     // After a switch this stream is the pane's.
-                    self.attachments[terminal]?.inbox.append(data)
+                    self.appendToShown(data, terminal: terminal)
                 }
             }
             self.wake.signal()
@@ -1885,20 +1925,7 @@ final class CoreTerminalPresentation: TerminalPresentation, @unchecked Sendable 
             // A stream this presentation closed may still deliver; only the current one counts.
             self.lock.withLock {
                 if self.attachments[terminal]?.channel == channel && self.attachments[terminal]?.channelGeneration == channelGeneration {
-                    if self.attachments[terminal]?.firstDataAt == nil, TerminalPipelineMetrics.shared != nil {
-                        self.attachments[terminal]?.firstDataAt = TerminalPipelineMetrics.now()
-                    }
-                    if !data.isEmpty {
-                        if self.attachments[terminal]?.receivedInitialBytes == false {
-                            self.attachments[terminal]?.receivedInitialBytes = true
-                            self.attachments[terminal]?.initialComposeDeadline = ProcessInfo.processInfo.systemUptime + 0.005
-                        }
-                        if self.pendingPriorityPane == terminal {
-                            if ProcessInfo.processInfo.systemUptime <= self.priorityExpiresAt { self.priorityProgress = true }
-                            self.pendingPriorityPane = nil
-                        }
-                    }
-                    self.attachments[terminal]?.inbox.append(data)
+                    self.appendToShown(data, terminal: terminal)
                 } else {
                     if let idx = self.pendingDrainClosed.firstIndex(where: { $0.attachment.channel == channel && $0.attachment.channelGeneration == channelGeneration }) {
                         self.pendingDrainClosed[idx].attachment.inbox.append(data)
