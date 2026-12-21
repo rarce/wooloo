@@ -293,10 +293,19 @@ enum PromptDraft {
         return .text
     }
 
-    /// A line of nothing but rule characters (a box's edge), at least 8 wide.
+    /// A box's edge: a line of nothing but rule characters, at least 8 wide, or one that carries a label, as Claude Code
+    /// started with `-n <name>` draws it (`──── mc-dev ─`): rule characters, a space, the name, a space, rule characters.
+    /// A line that merely contains rule characters (a prompt, a message) is not an edge.
     private static func isRule(_ line: String) -> Bool {
         let trimmed = line.trimmingCharacters(in: .whitespaces)
-        return trimmed.count >= 8 && trimmed.allSatisfy { ruleCharacters.contains($0) }
+        if trimmed.count >= 8, trimmed.allSatisfy({ ruleCharacters.contains($0) }) { return true }
+        let leading = trimmed.prefix(while: { ruleCharacters.contains($0) })
+        let trailing = trimmed.reversed().prefix(while: { ruleCharacters.contains($0) })
+        guard leading.count >= 3, !trailing.isEmpty, leading.count + trailing.count < trimmed.count else { return false }
+        let label = trimmed.dropFirst(leading.count).dropLast(trailing.count)
+        guard label.first == " ", label.last == " " else { return false }
+        let name = label.trimmingCharacters(in: .whitespaces)
+        return !name.isEmpty && name.count <= 64 && !name.contains(where: { ruleCharacters.contains($0) })
     }
 
     /// A line without the box's side borders.

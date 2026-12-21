@@ -246,6 +246,45 @@ final class CrewRestartTests: XCTestCase {
         XCTAssertEqual(PromptDraft.read(screen(["> half a thought"], above: above)), .text)
     }
 
+    /// `claude -n <role>` writes the session name into the rule above the box (#512). The real screens captured on the Mac
+    /// replace these, built from the issue's description, as the reference once they are in.
+    private func roleScreen(_ box: [String], name: String = "mc-dev", above: [String] = ["● Done. The tests pass."]) -> String {
+        let labelled = String(repeating: "─", count: 52) + " \(name) " + String(repeating: "─", count: 3)
+        return (above + [labelled] + box + [String(repeating: "─", count: 60), "  ⏵⏵ accept edits on (shift+tab to cycle)"])
+            .joined(separator: "\n")
+    }
+
+    func testARuleThatCarriesTheRolesNameIsTheBoxsEdge() {
+        XCTAssertEqual(PromptDraft.read(roleScreen(["> "])), .empty)
+        XCTAssertEqual(PromptDraft.read(roleScreen(["> Try \"fix the failing test\""])), .empty)
+        XCTAssertEqual(PromptDraft.read(roleScreen(["> half a thought"])), .text)
+        XCTAssertEqual(PromptDraft.read(roleScreen(["> ", "  second line"])), .text)
+        XCTAssertEqual(PromptDraft.read(roleScreen(["> "], name: "my role")), .empty, "a name with a space")
+        XCTAssertEqual(PromptDraft.read("old\n──── mc-dev ─\n> \n" + String(repeating: "─", count: 20)), .empty, "a short rule, as the issue shows it")
+    }
+
+    func testALabelledRuleAboveAnOlderBoxDoesNotConfuseWhichBoxIsTheLast() {
+        // An older box, closed by its bottom rule, then output, then the live box under a labelled rule.
+        let older = [String(repeating: "─", count: 52) + " mc-dev " + String(repeating: "─", count: 3), "> an older message",
+                      String(repeating: "─", count: 60), "● Working…", "● Done."]
+        XCTAssertEqual(PromptDraft.read(roleScreen(["> "], above: older)), .empty)
+        XCTAssertEqual(PromptDraft.read(roleScreen(["> half a thought"], above: older)), .text)
+        // The older box alone (its labelled top, its bottom) is a box too: it is what the last pair of edges says.
+        XCTAssertEqual(PromptDraft.read(older.joined(separator: "\n")), .text)
+    }
+
+    func testALineThatMerelyContainsRuleCharactersIsNotAnEdge() {
+        let rule = String(repeating: "─", count: 60)
+        // The prompt's own line, a message and a heading with rules in them are not edges.
+        XCTAssertEqual(PromptDraft.read([rule, "> a ─── b", rule].joined(separator: "\n")), .text, "the box is read, its line is not an edge")
+        XCTAssertEqual(PromptDraft.read(["> a ─── b ──── c ─", "> hello", rule].joined(separator: "\n")), .unknown, "a prompt line with a rule in it")
+        XCTAssertEqual(PromptDraft.read(["text ──── name ─", "> hello", rule].joined(separator: "\n")), .unknown, "rule characters not at the start")
+        XCTAssertEqual(PromptDraft.read(["──── name─", "> hello", rule].joined(separator: "\n")), .unknown, "no space around the name")
+        XCTAssertEqual(PromptDraft.read(["──── ─── ─", "> hello", rule].joined(separator: "\n")), .unknown, "rule characters in the name")
+        XCTAssertEqual(PromptDraft.read(["── name ─", "> hello", rule].joined(separator: "\n")), .unknown, "too short a run before the name")
+        XCTAssertEqual(PromptDraft.read(["──── name", "> hello", rule].joined(separator: "\n")), .unknown, "no rule after the name")
+    }
+
     func testAScreenWithoutAPromptBoxIsUnknown() {
         XCTAssertEqual(PromptDraft.read(""), .unknown)
         XCTAssertEqual(PromptDraft.read("$ "), .unknown, "a shell")
