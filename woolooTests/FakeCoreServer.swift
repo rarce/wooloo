@@ -77,6 +77,15 @@ final class FakeCore: @unchecked Sendable {
     private var statusClock: UInt64 = 0
     /// Documents by name: the value (nil when deleted or never written) and its version.
     var documents: [String: (value: Any?, version: Int)] = [:]
+    /// What `machine.list` says (`MachineView`: at least `name`, `state` and `version`).
+    var machines: [[String: Any]] = []
+    /// What `machine.exec` answers for its params: the exit code and the output (the fake never runs a shell).
+    var machineExec: (([String: Any]) -> (code: Int, stdout: String, stderr: String))?
+    /// The `foreground.cwd` a terminal started `on` a machine reports, by machine: the process's physical directory,
+    /// which is the run's `cwd` unless a link was written there.
+    var reportedCwd: [String: String] = [:]
+    /// Machines whose terminals `terminal.get` cannot read (the line is down), though `terminal.list` still shows them.
+    var unreachableMachines: Set<String> = []
     private(set) var connections: [FakeCoreServer] = []
 
     func connect() -> FakeCoreServer {
@@ -339,7 +348,11 @@ final class FakeCoreServer: CoreTransport, @unchecked Sendable {
                 result = ["terminals": core.facts.isEmpty || core.listOmitsFacts ? try encoded(core.terminals) : try core.terminals.map(core.raw),
                           "hidden_finished": 0, "machines": []]
             case "terminal.get":
-                if let terminal = core.terminals.first(where: { $0.address == params["terminal"] as? String }) {
+                if let machine = (params["terminal"] as? String).flatMap({ address in address.firstIndex(of: "/").map { String(address[..<$0]) } }),
+                   core.unreachableMachines.contains(machine) {
+                    errorKind = "unavailable"
+                    result = nil
+                } else if let terminal = core.terminals.first(where: { $0.address == params["terminal"] as? String }) {
                     result = try core.raw(terminal)
                     core.afterGet?(terminal.address)
                 } else {
@@ -379,13 +392,22 @@ final class FakeCoreServer: CoreTransport, @unchecked Sendable {
             case "terminal.read":
                 result = ["text": core.screens[params["terminal"] as? String ?? ""] ?? "", "complete": true, "how": "screen"]
             case "terminal.run":
-                let terminal = CoreTerminal(address: "t\(core.terminals.count + 1)", argv: ["/bin/zsh"],
+                // A terminal `on` a machine has that machine's address, `machine/tN`.
+                let machine = params["on"] as? String
+                let terminal = CoreTerminal(address: (machine.map { "\($0)/" } ?? "") + "t\(core.terminals.count + 1)", argv: ["/bin/zsh"],
                                             cwd: params["cwd"] as? String ?? "/",
                                             labels: params["labels"] as? [String: String] ?? [:])
                 core.terminals.append(terminal)
                 let pid = 1000 * core.terminals.count
-                if core.tracksShells { core.facts[terminal.address] = ["pid": pid, "foreground": ["pid": pid, "argv": ["/bin/zsh", "-l"], "cwd": terminal.cwd]] }
+                let physical = machine.flatMap { core.reportedCwd[$0] } ?? terminal.cwd
+                if core.tracksShells { core.facts[terminal.address] = ["pid": pid, "foreground": ["pid": pid, "argv": ["/bin/zsh", "-l"], "cwd": physical]] }
                 result = try encoded(terminal)
+            case "machine.list": result = ["machines": core.machines]
+            case "server.status": result = ["core": ["id": core.coreID, "name": "fake"], "version": core.version, "pid": 1, "uptime_ms": 1]
+            case "machine.exec":
+                let answered = core.machineExec?(params) ?? (code: 0, stdout: "", stderr: "")
+                result = ["code": answered.code, "stdout": Data(answered.stdout.utf8).base64EncodedString(),
+                          "stderr": Data(answered.stderr.utf8).base64EncodedString(), "truncated": false, "timed_out": false, "ms": 1]
             case "terminal.kill":
                 if let index = core.terminals.firstIndex(where: { $0.address == params["terminal"] as? String }) {
                     core.terminals.remove(at: index)

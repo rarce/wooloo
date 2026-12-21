@@ -249,7 +249,8 @@ extension CrewPlan {
             switch step {
             case .writePrompt(let name, _), .resumeAgent(_, let name, _, _, _): chosen(name)
             case .warn(let message): names(message)
-            case .createWorktree, .createTab, .startAgent, .writeSchema, .seedStatus: false
+            // A restart never creates a tab, here or on a machine: it does not reach a role that runs on one.
+            case .createWorktree, .createTab, .createRemoteTab, .startAgent, .writeSchema, .seedStatus: false
             }
         }
         return plan

@@ -46,6 +46,10 @@ struct CrewReply: Decodable, Sendable {
     var warnings: [String]
     /// The Claude options the roles start with, when the crew sets any (native plans only).
     var claude: CrewClaudeSummary?
+    /// What the person must accept before a role runs on another machine, and the fingerprint a start presents once they did
+    /// (native plans only; nil for a crew with no role on a machine).
+    var consents: [CrewHostsConsent.Request]?
+    var consentsFingerprint: String?
     /// What the editor can change beyond names and prompts (native inspections and saves only).
     var editable: Editable?
 
@@ -586,12 +590,12 @@ extension CoreSessionBackend {
     /// roles are given a copy of.
     func crew(_ operation: CrewOperation, root: String, space: String, crewCLI: URL = CrewRuntime.bundledCLI,
               draft: CrewDraft? = nil, revision: String? = nil, preview: String? = nil, acceptedOptions: String? = nil,
-              freshRoles: Set<String> = [], runtimeRoot: URL = HerdrRuntimePaths.supportRoot,
+              acceptedRemote: String? = nil, freshRoles: Set<String> = [], runtimeRoot: URL = HerdrRuntimePaths.supportRoot,
               cancellation: ProcessCancellation? = nil, runs: CrewNativeRuns = .live) async throws -> CrewReply {
         try checkLocalCrewTarget()
         return try await nativeCrew(
             operation, root: root, space: space, draft: draft, revision: revision, preview: preview,
-            acceptedOptions: acceptedOptions, freshRoles: freshRoles, crewCLI: crewCLI,
+            acceptedOptions: acceptedOptions, acceptedRemote: acceptedRemote, freshRoles: freshRoles, crewCLI: crewCLI,
             runtimeRoot: runtimeRoot, cancellation: cancellation, runs: runs)
     }
 }

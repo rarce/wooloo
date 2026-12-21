@@ -7,6 +7,8 @@ struct CrewNativeRuns: Sendable {
         let appSpace, preview, revision: String?
         /// The fingerprint of the Claude options the person confirmed, if they did.
         var acceptedOptions: String?
+        /// The fingerprint of what the person accepted about roles that run on another machine (`CrewReply.consentsFingerprint`).
+        var acceptedRemote: String?
         /// The roles the person chose to start a new conversation for, over resuming their recorded one.
         var freshRoles: Set<String> = []
         /// The `hc` executable and its session, which each role's terminal is given.
@@ -35,8 +37,8 @@ struct CrewNativeRuns: Sendable {
         },
         start: { run, connection, cancellation in
             try CrewLauncher.start(root: run.root, space: run.space, appSpace: run.appSpace, preview: run.preview,
-                                   revision: run.revision, acceptedOptions: run.acceptedOptions, freshRoles: run.freshRoles, on: connection,
-                                   hc: run.hc, session: run.session, crewCLI: run.crewCLI, runtimeRoot: run.runtimeRoot,
+                                   revision: run.revision, acceptedOptions: run.acceptedOptions, acceptedRemote: run.acceptedRemote,
+                                   freshRoles: run.freshRoles, on: connection, hc: run.hc, session: run.session, crewCLI: run.crewCLI, runtimeRoot: run.runtimeRoot,
                                    cancellation: cancellation)
         },
         restart: { roles, run, connection, cancellation in
@@ -149,8 +151,8 @@ extension CoreSessionBackend {
 
     /// `crew` without the helper, once the connection is known to be local.
     func nativeCrew(_ operation: CrewOperation, root directory: String, space: String, draft: CrewDraft?,
-                    revision: String?, preview: String?, acceptedOptions: String? = nil, freshRoles: Set<String> = [],
-                    crewCLI: URL, runtimeRoot: URL,
+                    revision: String?, preview: String?, acceptedOptions: String? = nil, acceptedRemote: String? = nil,
+                    freshRoles: Set<String> = [], crewCLI: URL, runtimeRoot: URL,
                     cancellation: ProcessCancellation?, runs: CrewNativeRuns) async throws -> CrewReply {
         let session = target.arguments[2]
         switch operation {
@@ -210,7 +212,8 @@ extension CoreSessionBackend {
                     root: manifest.root, confirmed: acceptedOptions, preview: preview)
                 let run = CrewNativeRuns.Start(
                     root: manifest.root, space: space, appSpace: self.appSpaceID(of: space), preview: preview,
-                    revision: revision, acceptedOptions: acceptedOptions, freshRoles: freshRoles, hc: self.target.executable, session: session,
+                    revision: revision, acceptedOptions: acceptedOptions, acceptedRemote: acceptedRemote, freshRoles: freshRoles,
+                    hc: self.target.executable, session: session,
                     crewCLI: crewCLI, runtimeRoot: runtimeRoot)
                 return try self.startClaimedCrew(manifest.crew, in: space, cancellation: cancellation) {
                     try runs.start(run, connection, cancellation)

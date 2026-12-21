@@ -43,6 +43,13 @@ enum CrewHostsPath {
         return .success(String(decoding: out, as: UTF8.self))
     }
 
+    /// Whether wooloo can put `path` in a command for the machine: no `'` and no `\`. `machine.exec` runs its line through the
+    /// account's login shell, and a quoted word holding either is read differently by sh, fish and nushell, so such a root is
+    /// refused rather than quoted (`docs/crew-remote-hosts.md` §8).
+    static func shellSafe(_ path: String) -> Bool {
+        !path.utf8.contains { $0 == UInt8(ascii: "'") || $0 == UInt8(ascii: "\\") }
+    }
+
     /// Whether `path` is a root that may be stored: absolute, no `..`.
     static func validRoot(_ path: String) -> Bool {
         if case .success = normalize(path) { return true }

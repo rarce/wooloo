@@ -119,6 +119,13 @@ final class CrewHostsPathTests: XCTestCase {
         XCTAssertTrue(try XCTUnwrap(CrewHostsPath.explain(.unreported, machine: "box")).contains("has not reported"))
     }
 
+    func testOnlyAQuoteOrABackslashMakesAPathUnsafeForTheMachinesShell() {
+        XCTAssertTrue(CrewHostsPath.shellSafe("/home/ci/wooloo"))
+        XCTAssertTrue(CrewHostsPath.shellSafe("/home/ci/a b $x `y` \"z\" ñ"))
+        XCTAssertFalse(CrewHostsPath.shellSafe("/home/ci/it's"))
+        XCTAssertFalse(CrewHostsPath.shellSafe(#"/home/ci/a\b"#))
+    }
+
     func testAValidRootIsAnAbsolutePathWithoutParentSegments() {
         XCTAssertTrue(CrewHostsPath.validRoot("/home/ci/wooloo"))
         XCTAssertTrue(CrewHostsPath.validRoot("/"))

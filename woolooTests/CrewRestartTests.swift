@@ -187,6 +187,14 @@ final class CrewRestartTests: XCTestCase {
         XCTAssertTrue(plan().restricted(to: []).steps.isEmpty)
     }
 
+    func testRestrictedDropsATabCreatedOnAMachineWhoseRoleIsChosen() {
+        var remote = plan()
+        remote.steps.insert(.createRemoteTab(machine: "build-box", workspace: "w1", label: "dev", cwd: "/home/ci/wooloo"), at: 0)
+        let restricted = remote.restricted(to: ["dev"])
+        XCTAssertFalse(restricted.steps.contains { if case .createRemoteTab = $0 { true } else { false } })
+        XCTAssertEqual(restricted.steps, plan().restricted(to: ["dev"]).steps)
+    }
+
     func testARestartResumesOnlyTheConversationThatWasRunning() {
         XCTAssertNil(CrewRestart.firstNotResumed(plan(), roles: ["dev": "s-dev", "lead": "s-lead"]))
         XCTAssertEqual(CrewRestart.firstNotResumed(plan(), roles: ["dev": "other"]), "dev", "another conversation")

@@ -50,6 +50,8 @@ struct CrewHosts: Equatable, Sendable {
         case roleName(String)
         case sessionName(String)
         case root(String, CrewHostsPath.Refusal)
+        /// The root has a `'` or a `\`: wooloo cannot run commands in it on a machine safely (`CrewHostsPath.shellSafe`).
+        case unsafeRoot(machine: String, root: String)
         /// `machine` already holds `role`, so a second one cannot be placed there.
         case machineTaken(machine: String, role: String)
         /// `role` already runs on `machine`.
@@ -86,7 +88,8 @@ struct CrewHosts: Equatable, Sendable {
     /// `role` placed on `machine`, in `root`. Placing the role again on the machine it already has changes
     /// its root and keeps what the launch recorded; the same role on another machine, or another role on a
     /// machine that holds one, is refused.
-    func placing(role: String, on machine: String, root: String, session: String? = nil) throws -> CrewHosts {
+    /// `unchecked` is for a file that already holds the root, read as it is so that the plan can say what is wrong with it.
+    func placing(role: String, on machine: String, root: String, session: String? = nil, unchecked: Bool = false) throws -> CrewHosts {
         guard Self.validMachine(machine) else { throw Failure.machineName(machine) }
         guard CrewPlanSessions.validName(role) else { throw Failure.roleName(role) }
         if let session, !CrewPlanSessions.validName(session) { throw Failure.sessionName(session) }
@@ -95,6 +98,7 @@ struct CrewHosts: Equatable, Sendable {
         case .success(let text): normalized = text
         case .failure(let why): throw Failure.root(root, why)
         }
+        if !unchecked, !CrewHostsPath.shellSafe(normalized) { throw Failure.unsafeRoot(machine: machine, root: normalized) }
         if let held = machines[machine], held.role != role { throw Failure.machineTaken(machine: machine, role: held.role) }
         if let elsewhere = self.machine(of: role), elsewhere != machine { throw Failure.roleElsewhere(role: role, machine: elsewhere) }
         var next = self
@@ -150,7 +154,7 @@ struct CrewHosts: Equatable, Sendable {
             }
             // Stored normalized: a file that holds something else was not written by `encode`.
             guard case .success(let normalized) = CrewHostsPath.normalize(root), normalized == root,
-                  let next = try? result.placing(role: role, on: entry.key, root: root, session: session) else { return nil }
+                  let next = try? result.placing(role: role, on: entry.key, root: root, session: session, unchecked: true) else { return nil }
             result = next
         }
         return result
