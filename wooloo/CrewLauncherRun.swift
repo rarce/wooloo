@@ -643,18 +643,38 @@ extension CrewLauncher {
             }
         }
 
-        /// Waits until the pane's shell is in front, and says what the terminal is then.
-        private func awaitShell(name: String, pane: String) throws -> Facts {
+        /// Waits until the pane's shell is in front, and has been for `steady`, and says what the terminal is then. `starting` is one that may
+        /// still run its startup files, whose programs core does not always tell from the shell (`CrewMachines.programReads`).
+        private func awaitShell(name: String, pane: String, starting: Bool = false, steady: TimeInterval = 0) throws -> Facts {
             let since = tools.clock()
+            var inFront: TimeInterval?
             while true {
                 try checkCancelled()
                 let now = try facts(of: pane, for: name)
-                if now.shellInFront { return now }
-                if tools.clock() - since >= tools.timing.shellWait {
+                let looked = tools.clock()
+                if now.shellInFront {
+                    let start = inFront ?? looked
+                    inFront = start
+                    if looked - start >= steady {
+                        if !starting || !programReads(now, pane: pane) { return now }
+                        inFront = nil
+                    }
+                } else {
+                    inFront = nil
+                }
+                if inFront == nil, looked - since >= tools.timing.shellWait {
                     throw Failure("could not start \(name) in \(pane): its shell is not in the foreground")
                 }
                 tools.sleep(tools.timing.poll)
             }
+        }
+
+        /// False when it could not be asked: what core says is all there is then.
+        private func programReads(_ facts: Facts, pane: String) -> Bool {
+            guard let shell = facts.pid,
+                  let answer = try? CrewMachines.exec(on: connection, machine: CrewRemoteMessaging.machine(of: pane),
+                                                      line: CrewMachines.inputLine(shell: shell), timeout: 5) else { return false }
+            return CrewMachines.programReads(answer, shell: shell) ?? false
         }
 
         private func type(_ line: String, name: String, pane: String) throws {
@@ -669,10 +689,12 @@ extension CrewLauncher {
         /// What the shell in front said of itself (`shellCheck`).
         private enum Shell { case restored, bare, silent }
 
-        /// Types `shellCheck` and waits for its label as long as a new shell is given.
-        private func askShell(name: String, pane: String, instance: String) throws -> Shell {
+        /// Types `shellCheck` once the shell has been in front for `steady`, and waits for its label as long as a new shell is given. A program that
+        /// the startup files run (`ssh-add` asking for a passphrase) would take the line for its answer: nothing is typed while one is in front.
+        private func askShell(name: String, pane: String, instance: String, steady: TimeInterval = 0) throws -> Shell {
             // What an earlier check left would be taken for this one's answer.
             if try facts(of: pane, for: name).labels[Self.shellLabel] != nil { try label(pane, [Self.shellLabel: ""], for: name) }
+            _ = try awaitShell(name: name, pane: pane, starting: true, steady: steady)
             try type(shellCheck(of: name, instance: instance), name: name, pane: pane)
             let since = tools.clock()
             while tools.clock() - since < tools.timing.shellWait {
@@ -693,16 +715,12 @@ extension CrewLauncher {
             let instance = before.labels["crew.core"] ?? ""
             var shell = Self.isRestored(before) ? try askShell(name: name, pane: pane, instance: instance) : .bare
             if shell == .bare {
+                _ = try awaitShell(name: name, pane: pane, starting: true)
                 try type(line, name: name, pane: pane)
-                // A shell may read ahead, and what the old one has read is lost with it: it is given the time to go. On a Mac nothing shows
-                // when it did, since core's shell has the same command line.
-                let replaced = tools.clock()
-                while tools.clock() - replaced < min(1, tools.timing.exitGrace) {
-                    try checkCancelled()
-                    if try facts(of: pane, for: name).foreground?.argv != before.foreground?.argv { break }
-                    tools.sleep(tools.timing.poll)
-                }
-                shell = try askShell(name: name, pane: pane, instance: instance)
+                // One look is not enough here. A shell may read ahead, and what the old one has read is lost with it, so it is given the time to
+                // go (on a Mac nothing shows when it did: core's shell has the same command line). And core looks at what is in front only every
+                // half second, so a program that the startup files have just run may not show yet.
+                shell = try askShell(name: name, pane: pane, instance: instance, steady: min(1, tools.timing.exitGrace))
             }
             if shell == .restored { return true }
             warnings.append("core replaced the shell of \(name) in \(pane), and it could not be told that its variables were set again, so \(name) may not be able to "
@@ -719,7 +737,7 @@ extension CrewLauncher {
             var reads = true
             if let restoring = restoringShell(of: name, before) {
                 reads = try restoreShell(name: name, pane: pane, line: restoring, before: before)
-                before = try awaitShell(name: name, pane: pane)
+                before = try awaitShell(name: name, pane: pane, starting: true)
             }
             try type(line, name: name, pane: pane)
             let sent = tools.clock()

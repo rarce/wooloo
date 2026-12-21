@@ -95,6 +95,26 @@ enum CrewMachines {
             + "if p=$(cd -- \(quoted) 2>/dev/null && pwd -P); then echo \"root=$p\"; else echo root-missing; fi; exit 0"
     }
 
+    /// The line that asks what core's `foreground` cannot tell of the terminal whose shell is `shell`: its mode, and the processes with their
+    /// groups. One `-o` for each column: the `ps` of a Mac takes what follows a `=` as the column's title, commas included.
+    static func inputLine(shell: Int64) -> String {
+        posix("t=$(ps -o tty= -p \(shell) | tr -d ' ') && [ -n \"$t\" ] && stty -a < \"/dev/$t\" && echo processes && ps -ax -o pid= -o pgid= -o stat=")
+    }
+
+    /// Whether a program that is not `shell` reads that terminal while core says that the shell is in front. Bash and fish run what is in their
+    /// startup files in their own process group, and core names a group by its leader. The terminal is then in line mode (`icanon`), which they
+    /// turn off at their prompt; a background program that the files left has the shell's group too, but not that mode. Nil when it was not told.
+    static func programReads(_ answer: Exec, shell: Int64) -> Bool? {
+        let parts = answer.stdout.components(separatedBy: "\nprocesses\n")
+        guard answer.succeeded, parts.count == 2 else { return nil }
+        let mode = parts[0].split { " ;\n\t".contains($0) }
+        guard mode.contains("icanon") else { return mode.contains("-icanon") ? false : nil }
+        return parts[1].split(separator: "\n").contains { row in
+            let columns = row.split(separator: " ", omittingEmptySubsequences: true)
+            return columns.count == 3 && Int64(columns[1]) == shell && Int64(columns[0]) != shell && !columns[2].hasPrefix("Z")
+        }
+    }
+
     /// The shell line that writes its stdin to `path`, in a directory it creates, replacing what was there. Nothing of `path` reaches the
     /// shell unquoted.
     static func writeLine(path: String) -> String { posix(writeScript(path: path)) }

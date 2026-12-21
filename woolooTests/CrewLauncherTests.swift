@@ -1883,6 +1883,57 @@ final class CrewLauncherTests: XCTestCase {
         for role in ["fx-lead", "fx-dev"] { XCTAssertEqual(h.sent(role), [try restoring(h, role), try check(h, role), try resumeLine(h, role)]) }
     }
 
+    /// A program of the startup files is in front (`ssh-add` asking for a passphrase): it would take what is typed for its answer. Core tells it
+    /// from a shell with job control there (zsh, tcsh), and not from one without (bash, fish).
+    func testNothingIsTypedToAProgramThatTheStartupFilesRun() throws {
+        for hidden in [false, true] {
+            let h = try harness()
+            _ = try h.previewAndStart()
+            coreRestarted(h)
+            h.core.update { core in
+                core.startupProgram = ["ssh-add"]
+                core.startupProgramIsHidden = hidden
+                core.shellStartup = 0.3
+            }
+            XCTAssertEqual(try h.start().warnings, [], "it ended in time")
+            XCTAssertEqual(h.core.lock.withLock { h.core.typedAtPrograms }, [], "hidden: \(hidden)")
+            for role in ["fx-lead", "fx-dev"] { XCTAssertEqual(h.sent(role), [try restoring(h, role), try check(h, role), try resumeLine(h, role)]) }
+        }
+    }
+
+    func testAProgramOfTheStartupFilesThatNeverEndsGetsNothingAndTheStartSaysSo() throws {
+        for hidden in [false, true] {
+            let h = try harness()
+            _ = try h.previewAndStart()
+            coreRestarted(h)
+            h.tools.timing.shellWait = 0.2
+            h.core.update { core in
+                core.startupProgram = ["ssh-add"]
+                core.startupProgramIsHidden = hidden
+                core.shellStartup = 60
+            }
+            XCTAssertThrowsError(try h.start()) {
+                XCTAssertTrue($0.localizedDescription.contains("could not start fx-lead in t1: its shell is not in the foreground"), $0.localizedDescription)
+            }
+            XCTAssertEqual(h.core.lock.withLock { h.core.typedAtPrograms }, [], "hidden: \(hidden)")
+            XCTAssertEqual(h.sent("fx-lead"), [try restoring(h, "fx-lead")])
+            XCTAssertEqual(h.sent("fx-dev"), [])
+        }
+    }
+
+    func testAProgramOfTheStartupFilesOfAMachineIsAskedAboutThere() throws {
+        let h = try remoteStarted()
+        coreRestarted(h, only: "fx-dev", shell: ["/bin/bash"])
+        h.core.update { core in
+            core.startupProgram = ["ssh-add"]
+            core.startupProgramIsHidden = true
+            core.shellStartup = 0.3
+        }
+        _ = try startRemote(h, try planAgain(h))
+        XCTAssertEqual(h.core.lock.withLock { h.core.typedAtPrograms }, [])
+        XCTAssertEqual(h.sent("fx-dev").count, 3, "\(h.sent("fx-dev"))")
+    }
+
     /// One that does not answer in the time a new shell is given: its line may still be read, so no second one follows it.
     func testAShellThatNeverAnswersGetsOneLineAndTheStartSaysToLook() throws {
         let h = try harness()

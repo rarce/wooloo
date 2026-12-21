@@ -60,6 +60,15 @@ final class FakeCore: @unchecked Sendable {
     var startupExec: [String]?
     /// How long an `exec`ed shell takes to read its startup files: what is typed meanwhile is read after them.
     var shellStartup: TimeInterval = 0
+    /// A program that the startup files of an `exec`ed shell run in front for `shellStartup`, such as one that asks for a passphrase.
+    var startupProgram: [String]?
+    /// The shell runs it in its own process group, as bash and fish do: core says that the shell is in front, and only the terminal's mode and
+    /// its processes tell.
+    var startupProgramIsHidden = false
+    /// What was typed while such a program was in front, which it reads as its answer.
+    var typedAtPrograms: [String] = []
+    /// By address: when such a program ends, and the shell that is in front then.
+    private var programs: [String: (until: Date, shell: [String: Any])] = [:]
     /// Shells that take `-l` only alone, as tcsh does: one started with more ends, and its terminal with it.
     var shellRefusesMoreThanLogin = false
     /// By address: the crew instance in the environment of the shell in front, when it was `exec`ed with one.
@@ -141,11 +150,29 @@ final class FakeCore: @unchecked Sendable {
     func type(_ text: String, into address: String) {
         sent[address, default: []].append(text)
         read(address)
+        if programs[address] != nil { typedAtPrograms.append(text); return }
         if unread[address] != nil { unread[address]?.lines.append(text) } else { run(text, in: address) }
     }
 
     /// The shell of `address` reads what was typed while it started, once it is past its startup files.
+    /// What `CrewMachines.inputLine` prints of a terminal whose shell runs such a program, or is at its prompt with a background one left.
+    fileprivate func inputAnswer(_ params: [String: Any]) -> (code: Int, stdout: String, stderr: String)? {
+        guard startupProgramIsHidden, let line = params["line"] as? String, let machine = params["on"] as? String? else { return nil }
+        for (address, fact) in facts {
+            guard let pid = fact["pid"] as? Int, line == CrewMachines.inputLine(shell: Int64(pid)),
+                  machine.map({ address.hasPrefix($0 + "/") }) ?? !address.contains("/") else { continue }
+            read(address)
+            let mode = programs[address] == nil ? "-icanon" : "icanon"
+            return (0, "speed 38400 baud;\nisig \(mode) -echo\nprocesses\n \(pid) \(pid) Ss+\n \(pid + 1) \(pid) S+\n", "")
+        }
+        return nil
+    }
+
     fileprivate func read(_ address: String) {
+        if let program = programs[address], program.until <= Date() {
+            programs[address] = nil
+            facts[address]?["foreground"] = program.shell
+        }
         guard let waiting = unread[address], waiting.until <= Date() else { return }
         unread[address] = nil
         for line in waiting.lines { run(line, in: address) }
@@ -180,9 +207,13 @@ final class FakeCore: @unchecked Sendable {
             }
             let shell = words.contains("/bin/sh") ? ["/bin/bash", "-l"] : Array(words.drop { $0 != "CREW_HOST=herdr-core" }.dropFirst())
             fact["foreground"] = ["pid": pid, "argv": startupExec ?? shell, "cwd": foreground?["cwd"] ?? NSNull()]
+            if let startupProgram, let shell = fact["foreground"] as? [String: Any] {
+                programs[address] = (Date().addingTimeInterval(shellStartup), shell)
+                if !startupProgramIsHidden { fact["foreground"] = ["pid": pid + 1, "argv": startupProgram, "cwd": foreground?["cwd"] ?? NSNull()] }
+            }
             facts[address] = fact
             shellInstances[address] = words.first { $0.hasPrefix("WOOLOO_CREW_INSTANCE=") }.map { String($0.dropFirst(21)) }
-            if shellStartup > 0 { unread[address] = (Date().addingTimeInterval(shellStartup), []) }
+            if shellStartup > 0, startupProgram == nil { unread[address] = (Date().addingTimeInterval(shellStartup), []) }
             return
         }
         // The launcher's check of the shell: it labels the terminal with the shell's pid when the shell has the instance.
@@ -486,7 +517,7 @@ final class FakeCoreServer: CoreTransport, @unchecked Sendable {
             case "machine.list": result = ["machines": core.machines]
             case "server.status": result = ["core": ["id": core.coreID, "name": "fake"], "version": core.version, "pid": 1, "uptime_ms": 1]
             case "machine.exec":
-                let answered = core.machineExec?(params) ?? (code: 0, stdout: "", stderr: "")
+                let answered = core.inputAnswer(params) ?? core.machineExec?(params) ?? (code: 0, stdout: "", stderr: "")
                 result = ["code": answered.code, "stdout": Data(answered.stdout.utf8).base64EncodedString(),
                           "stderr": Data(answered.stderr.utf8).base64EncodedString(), "truncated": false, "timed_out": false, "ms": 1]
             case "terminal.kill":

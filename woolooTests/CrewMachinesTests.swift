@@ -94,4 +94,22 @@ final class CrewMachinesTests: XCTestCase {
                        "mkdir -p -- '/home/ci/wooloo/.herdr/prompts' && cat > '/home/ci/wooloo/.herdr/prompts/dev.txt'")
         XCTAssertEqual(CrewMachines.writeScript(path: "/it's/a b/x.txt"), #"mkdir -p -- '/it'\''s/a b' && cat > '/it'\''s/a b/x.txt'"#)
     }
+
+    // MARK: What reads a terminal
+
+    func testAProgramInTheShellsGroupReadsTheTerminalOnlyInLineMode() {
+        func reads(_ mode: String, _ rows: String, code: Int = 0) -> Bool? {
+            CrewMachines.programReads(.init(code: code, stdout: "speed 38400 baud; rows 40;\nisig \(mode) iexten -echo\nprocesses\n\(rows)\n", stderr: "",
+                                            truncated: false, timedOut: false), shell: 41)
+        }
+        let shell = "    1     1 Ss\n   41    41 Ss+"
+        XCTAssertEqual(reads("icanon", shell + "\n   57    41 S+"), true, "the passphrase that bash's profile asks for")
+        XCTAssertEqual(reads("-icanon", shell + "\n   57    41 S+"), false, "left in the background, and the shell is at its prompt")
+        XCTAssertEqual(reads("icanon", shell), false, "a shell with no line editor of its own")
+        XCTAssertEqual(reads("icanon", shell + "\n   57    41 Z+"), false, "ended")
+        XCTAssertEqual(reads("icanon", shell + "\n   57    57 S"), false, "in a group of its own")
+        XCTAssertNil(reads("icanon", shell, code: 1))
+        XCTAssertNil(reads("", shell))
+        XCTAssertNil(CrewMachines.programReads(.init(code: 0, stdout: "", stderr: "", truncated: false, timedOut: false), shell: 41))
+    }
 }
