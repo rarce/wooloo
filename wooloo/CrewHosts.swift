@@ -1,0 +1,169 @@
+import Foundation
+
+/// Where the roles of a crew run when some of them run on another machine: `wooloo-crew-hosts.json`
+/// in the repository's common Git directory (`docs/crew-remote-hosts.md` §4).
+///
+/// It is **personal, per-checkout state**, never a versioned file: the machines are the person's own, so
+/// another clone, or another person, has other ones, and `.herdr/crew.toml` (herdr-crew's, which rejects
+/// unknown keys) is not touched. Someone who runs herdr-crew on the same repository sees nothing of it.
+///
+/// ```json
+/// { "format": 1, "hub": "lead",
+///   "machines": { "build-box": { "role": "dev-2", "root": "/home/ci/wooloo", "session": "wooloo" } } }
+/// ```
+///
+/// **A file that cannot be read counts as absent**: a crew with no remote roles, so every role runs where
+/// it ran before. That is also what a file in a newer format, a half-written one or one with a rule broken
+/// is: it is never half believed. A machine holds **one** role, and a role runs on **one** machine: the
+/// machine is the only principal core attests (§6), so two roles on one machine could not be told apart.
+struct CrewHosts: Equatable, Sendable {
+    static let file = "wooloo-crew-hosts.json"
+    static let format: UInt64 = 1
+    /// A larger file is not ours (or is broken): it is ignored.
+    static let maxFile = 64 * 1024
+
+    /// One role on one machine.
+    struct Placement: Equatable, Sendable {
+        let role: String
+        /// Absolute, as the machine sees it, with no `..` (see `CrewHostsPath`). Stored normalized.
+        let root: String
+        /// The Crew session that launched the role, once it has been launched (the transition check, §9).
+        let session: String?
+    }
+
+    /// The lead's role that the remote roles call back to; `nil` means the default of §4.
+    var hub: String?
+    /// By machine name (the name `hc machine ls` shows).
+    private(set) var machines: [String: Placement] = [:]
+
+    init(hub: String? = nil, machines: [String: Placement] = [:]) {
+        self.hub = hub
+        self.machines = machines
+    }
+
+    /// No placed role: the crew runs as before.
+    var isEmpty: Bool { machines.isEmpty }
+
+    /// Why a placement or a file was refused.
+    enum Failure: Error, Equatable, Sendable {
+        case machineName(String)
+        case roleName(String)
+        case sessionName(String)
+        case root(String, CrewHostsPath.Refusal)
+        /// `machine` already holds `role`, so a second one cannot be placed there.
+        case machineTaken(machine: String, role: String)
+        /// `role` already runs on `machine`.
+        case roleElsewhere(role: String, machine: String)
+    }
+
+    /// The machine a role runs on, if any.
+    func machine(of role: String) -> String? { machines.first { $0.value.role == role }?.key }
+
+    func placement(on machine: String) -> Placement? { machines[machine] }
+
+    /// The machines in name order, so what is shown and what is written never depend on a dictionary.
+    var sorted: [(machine: String, placement: Placement)] {
+        machines.keys.sorted { Array($0.utf8).lexicographicallyPrecedes(Array($1.utf8)) }.map { ($0, machines[$0]!) }
+    }
+
+    // MARK: Changing
+
+    /// A machine name as `hc machine ls` can show one and as it can sit in an address (`name/t1`): ASCII
+    /// letters, digits, `.`, `_` and `-`, starting with a letter or digit, up to 64 bytes.
+    static func validMachine(_ name: String) -> Bool {
+        let bytes = Array(name.utf8)
+        guard let first = bytes.first, bytes.count <= 64, isAlphanumeric(first) else { return false }
+        return bytes.allSatisfy { isAlphanumeric($0) || $0 == UInt8(ascii: ".") || $0 == UInt8(ascii: "_") || $0 == UInt8(ascii: "-") }
+    }
+
+    private static func isAlphanumeric(_ byte: UInt8) -> Bool {
+        (byte >= 0x30 && byte <= 0x39) || (byte >= 0x41 && byte <= 0x5A) || (byte >= 0x61 && byte <= 0x7A)
+    }
+
+    /// `role` placed on `machine`, in `root`. Placing the role again on the machine it already has changes
+    /// its root and keeps what the launch recorded; the same role on another machine, or another role on a
+    /// machine that holds one, is refused.
+    func placing(role: String, on machine: String, root: String, session: String? = nil) throws -> CrewHosts {
+        guard Self.validMachine(machine) else { throw Failure.machineName(machine) }
+        guard CrewPlanSessions.validName(role) else { throw Failure.roleName(role) }
+        if let session, !CrewPlanSessions.validName(session) { throw Failure.sessionName(session) }
+        let normalized: String
+        switch CrewHostsPath.normalize(root) {
+        case .success(let text): normalized = text
+        case .failure(let why): throw Failure.root(root, why)
+        }
+        if let held = machines[machine], held.role != role { throw Failure.machineTaken(machine: machine, role: held.role) }
+        if let elsewhere = self.machine(of: role), elsewhere != machine { throw Failure.roleElsewhere(role: role, machine: elsewhere) }
+        var next = self
+        let kept = machines[machine]?.session
+        next.machines[machine] = Placement(role: role, root: normalized, session: session ?? kept)
+        return next
+    }
+
+    /// The session that launched the role on `machine`, recorded when it is launched.
+    func launched(on machine: String, by session: String) throws -> CrewHosts {
+        guard CrewPlanSessions.validName(session) else { throw Failure.sessionName(session) }
+        guard let held = machines[machine] else { throw Failure.machineName(machine) }
+        var next = self
+        next.machines[machine] = Placement(role: held.role, root: held.root, session: session)
+        return next
+    }
+
+    /// Nothing runs on `machine` any more (the role was moved or the machine taken out of the crew).
+    func removing(machine: String) -> CrewHosts {
+        var next = self
+        next.machines[machine] = nil
+        return next
+    }
+
+    func removing(role: String) -> CrewHosts {
+        var next = self
+        for (machine, placement) in machines where placement.role == role { next.machines[machine] = nil }
+        return next
+    }
+
+    // MARK: The file
+
+    /// `nil` for a file that is not exactly the format (an unknown key, another format, a bad name or root,
+    /// two roles on a machine, a role on two machines), so that half of one is never believed.
+    static func decode(_ bytes: [UInt8]) -> CrewHosts? {
+        guard bytes.count <= maxFile, let value = try? CrewJSON.parse(bytes), case .object(let object) = value,
+              case .number(.unsigned(format))? = object["format"],
+              object.entries.allSatisfy({ ["format", "hub", "machines"].contains($0.key) }),
+              case .object(let machines)? = object["machines"] else { return nil }
+        var result = CrewHosts()
+        if let hub = object["hub"] {
+            guard case .string(let name) = hub, CrewPlanSessions.validName(name) else { return nil }
+            result.hub = name
+        }
+        for entry in machines.entries {
+            guard case .object(let item) = entry.value,
+                  item.entries.allSatisfy({ ["role", "root", "session"].contains($0.key) }),
+                  case .string(let role)? = item["role"], case .string(let root)? = item["root"] else { return nil }
+            var session: String?
+            if let value = item["session"] {
+                guard case .string(let name) = value else { return nil }
+                session = name
+            }
+            // Stored normalized: a file that holds something else was not written by `encode`.
+            guard case .success(let normalized) = CrewHostsPath.normalize(root), normalized == root,
+                  let next = try? result.placing(role: role, on: entry.key, root: root, session: session) else { return nil }
+            result = next
+        }
+        return result
+    }
+
+    /// The text of the file; the machines in name order, one per line.
+    func encode() -> String {
+        var text = "{\n  \"format\": \(Self.format)"
+        if let hub { text += ",\n  \"hub\": \(CrewJSON.string(hub).compact)" }
+        let items = sorted.map { machine, placement -> String in
+            var line = "    \(CrewJSON.string(machine).compact): {\"role\": \(CrewJSON.string(placement.role).compact), "
+                + "\"root\": \(CrewJSON.string(placement.root).compact)"
+            if let session = placement.session { line += ", \"session\": \(CrewJSON.string(session).compact)" }
+            return line + "}"
+        }.joined(separator: ",\n")
+        text += ",\n  \"machines\": " + (items.isEmpty ? "{}" : "{\n\(items)\n  }")
+        return text + "\n}\n"
+    }
+}
