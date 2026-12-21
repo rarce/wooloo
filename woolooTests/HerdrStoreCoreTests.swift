@@ -993,6 +993,95 @@ final class HerdrStoreCoreTests: XCTestCase {
         XCTAssertNil(presentation.findStatus(in: "t1"))
     }
 
+    // MARK: A new find's deeper attach (#483)
+
+    /// A paint of `lines` lines, every tenth holding "needle", whose size depends on the history the attach asked for.
+    private func paintsByDepth(shallow: Int = 100, deep: Int = 3000) {
+        func paint(_ lines: Int) -> Data {
+            Data(("\u{18}\u{1b}[!p\u{1b}[?2004l" + (0..<lines).map { $0 % 10 == 0 ? "needle \($0)\r\n" : "line \($0)\r\n" }.joined()
+                  + "\u{1b}[?9001l").utf8)
+        }
+        let (shallowPaint, deepPaint) = (paint(shallow), paint(deep))
+        core.initialPaintForAttach = { params in
+            (params["history"] as? Int ?? 0) >= CoreFindWidening.history ? deepPaint : shallowPaint
+        }
+    }
+
+    private func deepAttaches() -> Int {
+        core.callsTo("terminal.attach").filter { ($0.params["history"] as? Int ?? 0) >= CoreFindWidening.history }.count
+    }
+
+    /// The search goes on in the deeper attachment, and the note says how far it now reaches.
+    func testTheSearchContinuesOnTheDeeperAttachmentAndTheNoteReadsTheNewReach() async throws {
+        paintsByDepth()
+        store.updateTerminalHost(theme: WoolooTheme.named(WoolooTheme.fallbackID)!, focused: true)
+        store.connect(toCore: "wooloo-ui-test")
+        store.setPresentationActive(true)
+        await waitUntil("connected") { store.isConnected }
+        store.select(workspaceID: CoreStructure.unfiledID, tabID: "tab-t1", paneID: "t1")
+        await waitUntil("painted") { (store.terminalSearchedLines() ?? 0) > 100 }
+        let first = await store.findInTerminal("needle", older: true)
+        XCTAssertEqual(first?.total, 10)
+        let reach = try XCTUnwrap(store.terminalSearchedLines())
+        XCTAssertLessThan(reach, 2000)
+        store.widenTerminalFindHistory()
+        await waitUntil("the deeper attachment is shown") { (self.store.terminalSearchedLines() ?? 0) > 2000 }
+        await waitUntil("the search runs on it") {
+            self.store.terminalFindStatus() == TerminalFindStatus(total: 300, index: 1, complete: true)
+        }
+        let lines = try XCTUnwrap(store.terminalSearchedLines())
+        XCTAssertEqual(TerminalFindBar.reachNote(status: store.terminalFindStatus(), lines: lines),
+                       "Searched the last \(lines.formatted(.number)) lines")
+        XCTAssertGreaterThan(lines, reach)
+        XCTAssertEqual(deepAttaches(), 1)
+    }
+
+    /// Only a local core is asked: replaying up to 5 MB over SSH is not measured.
+    func testAPaneOfAnSSHCoreIsNotAskedForADeeperAttach() async throws {
+        paintsByDepth()
+        let theme = WoolooTheme.named(WoolooTheme.fallbackID)!
+        let remote = HerdrStore()
+        defer { remote.stop() }
+        remote.updateTerminalHost(theme: theme, focused: true)
+        remote.connect(toCore: "wooloo-ui-test",
+                       machine: HerdrMachineProfile(id: "dev", label: "Dev", target: "dev-host", session: "wooloo-ui-test", enabled: true))
+        remote.setPresentationActive(true)
+        await waitUntil("connected") { remote.isConnected }
+        remote.select(workspaceID: CoreStructure.unfiledID, tabID: "tab-t1", paneID: "t1")
+        await waitUntil("painted") { (remote.terminalSearchedLines() ?? 0) > 100 }
+        remote.widenTerminalFindHistory()
+        try await Task.sleep(for: .milliseconds(400))
+        XCTAssertEqual(deepAttaches(), 0)
+        XCTAssertLessThan(remote.terminalSearchedLines() ?? 0, 2000, "the note keeps its reach")
+        // The same core as a local connection is asked.
+        store.updateTerminalHost(theme: theme, focused: true)
+        store.connect(toCore: "wooloo-ui-test")
+        store.setPresentationActive(true)
+        await waitUntil("connected") { store.isConnected }
+        store.select(workspaceID: CoreStructure.unfiledID, tabID: "tab-t1", paneID: "t1")
+        await waitUntil("painted") { (store.terminalSearchedLines() ?? 0) > 100 }
+        store.widenTerminalFindHistory()
+        await waitUntil("a local pane is asked") { self.deepAttaches() == 1 }
+    }
+
+    /// Nothing but a new find asks: a pane change and the connection becoming established do not.
+    func testAPaneChangeAndAnEstablishedConnectionDoNotAskForADeeperAttach() async throws {
+        paintsByDepth()
+        core.terminals = [CoreTerminal(address: "t1", cols: 100, rows: 30), CoreTerminal(address: "t2", cols: 100, rows: 30)]
+        store.updateTerminalHost(theme: WoolooTheme.named(WoolooTheme.fallbackID)!, focused: true)
+        store.connect(toCore: "wooloo-ui-test")
+        store.setPresentationActive(true)
+        await waitUntil("connected") { store.isConnected }
+        store.select(workspaceID: CoreStructure.unfiledID, tabID: "tab-t1", paneID: "t1")
+        await waitUntil("painted") { (store.terminalSearchedLines() ?? 0) > 100 }
+        store.select(workspaceID: CoreStructure.unfiledID, tabID: "tab-t2", paneID: "t2")
+        await waitUntil("t2 painted") { (store.terminalSearchedLines() ?? 0) > 100 && core.callsTo("terminal.attach").count >= 2 }
+        try await Task.sleep(for: .milliseconds(400))
+        XCTAssertEqual(deepAttaches(), 0)
+        store.widenTerminalFindHistory()
+        await waitUntil("a new find asks") { self.deepAttaches() == 1 }
+    }
+
     /// A restart that was put off on its way (the bar closed, or the query changed) does nothing when it
     /// finally runs.
     func testAPutOffRestartNeverOvertakesTheBarsSearch() async throws {
