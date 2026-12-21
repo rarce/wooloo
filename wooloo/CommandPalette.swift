@@ -25,6 +25,8 @@ struct WoolooCommandAvailability: Equatable {
     /// The palette actions of the review commands that apply now; empty unless a review view is shown
     /// and registered (none is yet).
     var reviewActions: Set<String> = []
+    /// The titles a shown view gives its commands now, by action, where they differ from the usual ones (#481).
+    var titles: [String: String] = [:]
     /// A review can be opened from here; false until the review surface exists.
     var canOpenReview = false
     /// Sparkle runs (Release builds) and no check or update is under way.
@@ -175,6 +177,7 @@ final class PaletteCommandTarget<Command> {
     private var owner: UUID?
     private var handler: ((Command) -> Void)?
     private var available: ((Command) -> Bool)?
+    private var titles: ((Command) -> String?)?
     /// Called when what the target answers may have changed, so the window rebuilds its menu and palette lists:
     /// the menu's availability is a snapshot taken when the window re-evaluates, not a live question.
     var onChange: (() -> Void)?
@@ -182,10 +185,13 @@ final class PaletteCommandTarget<Command> {
     var restoreFocus: (() -> Void)?
 
     /// `owner` identifies the view, so a view going away does not unregister its replacement.
+    /// `titles` is what the view calls a command now where that differs from its usual title ("Save and Add Note…"): a menu
+    /// item that writes to disk has to say so.
     func register(_ owner: UUID, available: @escaping (Command) -> Bool = { _ in true },
-                  _ handler: @escaping (Command) -> Void) {
+                  titles: ((Command) -> String?)? = nil, _ handler: @escaping (Command) -> Void) {
         self.owner = owner
         self.available = available
+        self.titles = titles
         self.handler = handler
         onChange?()
     }
@@ -195,12 +201,16 @@ final class PaletteCommandTarget<Command> {
         self.owner = nil
         handler = nil
         available = nil
+        titles = nil
         onChange?()
     }
 
     func invalidate() { onChange?() }
 
     func isAvailable(_ command: Command) -> Bool { available?(command) ?? false }
+
+    /// The title the view gives the command now, nil for its usual one.
+    func title(for command: Command) -> String? { titles?(command) }
 
     func perform(_ command: Command) { handler?(command) }
 }
@@ -351,6 +361,12 @@ struct WoolooCommandItem: Identifiable, Equatable {
         self.title = title
         self.shortcut = shortcut
         self.requirement = requirement
+    }
+
+    /// The same command under the title a view gives it now; itself when there is none.
+    func titled(_ title: String?) -> Self {
+        guard let title else { return self }
+        return Self(action, category, title, shortcut, requires: requirement)
     }
 
     func isAvailable(_ availability: WoolooCommandAvailability) -> Bool {

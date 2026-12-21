@@ -206,7 +206,10 @@ private struct WoolooCommands: Commands {
 
     private func item(_ action: String, title: String? = nil) -> some View {
         let command = WoolooCommandItem.named(action)
-        return Button(title ?? command?.title ?? action) { context?.perform(action) }
+        var shown = command?.title ?? action
+        if let given = context?.availability.titles[action] { shown = given }
+        if let title { shown = title }
+        return Button(shown) { context?.perform(action) }
             .keyboardShortcut(command?.shortcut)
             .disabled(context.map { command?.isAvailable($0.availability) != true } ?? true)
     }

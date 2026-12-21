@@ -18,5 +18,5 @@ Wooloo SHALL give Show Change the key ⌥⌘P and a new command, Revert Change, 
 - **WHEN** the shortcut tables of `EditorCommand` and `ReviewCommand` and the text view's alias table are listed
 - **THEN** no two commands share a key and none is a macOS key the test knows.
 #### Scenario: The Emacs alias keeps its key
-- **WHEN** the person presses ⌃⌘P or ⌃⌘N in the text view
-- **THEN** a cursor is added above or below, as before, and Show Change is not run.
+- **WHEN** the person presses ⌃⌘P in the text view
+- **THEN** a cursor is added above, as before, and Show Change is not run. ⌃⌘N is not an alias any more: it is New Untitled File, which the text view's handler used to take first.

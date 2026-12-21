@@ -8,6 +8,9 @@ struct EditorReviewCommands {
     struct Row {
         var isAvailable: () -> Bool
         var perform: () -> Void
+        /// What the command is called now, where that differs from its usual title: Add Note… of a buffer with unsaved edits
+        /// is "Save and Add Note…" (#481).
+        var title: () -> String? = { nil }
     }
 
     var rows: [ReviewCommand: Row]
@@ -16,10 +19,12 @@ struct EditorReviewCommands {
 
     func perform(_ command: ReviewCommand) { rows[command]?.perform() }
 
+    func title(_ command: ReviewCommand) -> String? { rows[command]?.title() }
+
     /// The one registration: the target asks this table what applies and what to run.
     @MainActor
     func register(on target: ReviewCommandTarget, owner: UUID) {
         let table = self
-        target.register(owner, available: { table.isAvailable($0) }) { table.perform($0) }
+        target.register(owner, available: { table.isAvailable($0) }, titles: { table.title($0) }) { table.perform($0) }
     }
 }

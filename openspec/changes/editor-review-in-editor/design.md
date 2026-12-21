@@ -116,6 +116,10 @@ change), ⌥⌘P (read it), ⌃⌘⌫ (revert).
   Add Cursor Below (`EditorMultiCursor.swift:513-515`), and those aliases live only in that handler, so a test over
   the command tables would not have seen them. The only "p" chords are ⌘P, ⇧⌘P and that alias; ⌥⌘P is free. ⌃⌘⌫ is
   checked free.
+- **The peek keeps the keyboard.** Show Change opens the peek with the keyboard, so ⌃⌘⌫ would be off right after
+  ⌥⌘P; the peek's Revert button takes the command's key (`EditorCommand.revertChange.shortcut`) and runs the same
+  closure, so the cycle finishes where it is. ⌃⌘N stops being an alias of Add Cursor Below, since the handler took it
+  before the menu's New Untitled File; ⌃⌘P stays, it clashes with nothing.
 - **The aliases become a table.** `EditorKeyTable.aliases` (in `EditorMultiCursor.swift`; a top-level table, not a member of the main-actor coordinator, so tests read it) (key, modifiers, the command it stands for) is read
   by the handler and by the clash test, so an alias cannot be added without the test seeing it. The test lists every
   `EditorCommand`, `ReviewCommand` and alias key and fails on a duplicate, on a key of `HerdrKeyChord.editorOwned`

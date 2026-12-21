@@ -286,7 +286,7 @@ enum EditorKeyTable {
     }
 
     /// **Every** key the handler takes, including the ones that are only an alias of a command's key (the Emacs
-    /// ⌃⌘P and ⌃⌘N, ⌃⌘D, ⌘F2) and the two that are no command (⌘K, Escape). The handler reads this table and nothing
+    /// ⌃⌘P, ⌃⌘D, ⌘F2) and the two that are no command (⌘K, Escape). The handler reads this table and nothing
     /// else, so a key cannot be added without the clash test (`EditorKeyClashTests`) seeing it.
     static let aliases: [Row] = [
         Row(.command, character: "d", .command(.selectNextOccurrence)),
@@ -299,7 +299,7 @@ enum EditorKeyTable {
         Row([.command, .option], keyCode: kVK_UpArrow, .command(.addCursorAbove)),
         Row([.command, .control], character: "p", .command(.addCursorAbove)),
         Row([.command, .option], keyCode: kVK_DownArrow, .command(.addCursorBelow)),
-        Row([.command, .control], character: "n", .command(.addCursorBelow)),
+        // ⌃⌘N is New Untitled File: the handler runs before the menu, so an alias of Add Cursor Below here took it from the app.
         Row(.command, character: "u", .command(.undoSelection)),
         Row([.command, .shift], character: "u", .command(.redoSelection)),
         Row([], keyCode: kVK_Escape, .collapse),
@@ -556,18 +556,17 @@ final class EditorMultiCursorCoordinator: TextViewCoordinator {
             awaitsChord = false
             guard let row = EditorKeyTable.aliases.first(where: { $0.afterPrefix && $0.matches(flags: flags, character: key, code: code) }),
                   case .command(let command) = row.action else { return false }
-            let backward = command == .selectPreviousOccurrence
-            run { self.selectOccurrence($0, text: $1, backward: backward, replaceNewest: true) }
-            return true
+            // ⌘K then the key: skip this occurrence and take the next or the previous, the command's own way.
+            return perform(command, replacingNewest: true)
         }
         guard let row = EditorKeyTable.aliases.first(where: { !$0.afterPrefix && $0.matches(flags: flags, character: key, code: code) }) else {
             return false
         }
         switch row.action {
         case .command(let command):
-            let done = perform(command)
-            // Undo and Redo Selection say whether there was a selection to step to; the other commands always take the key.
-            return command == .undoSelection || command == .redoSelection ? done : true
+            // What the command says: Undo and Redo Selection say whether there was a selection to step to. A row does nothing
+            // else and swallows nothing, so a future row cannot behave differently from its command.
+            return perform(command)
         case .awaitsChord:
             awaitsChord = true
         case .collapse:
@@ -887,15 +886,15 @@ final class EditorMultiCursorCoordinator: TextViewCoordinator {
     /// Runs a cursor command, from its key or the command palette, giving the editor the keyboard.
     /// Returns false when there is nothing to do, such as no selection to undo.
     @discardableResult
-    func perform(_ command: EditorCommand) -> Bool {
+    func perform(_ command: EditorCommand, replacingNewest: Bool = false) -> Bool {
         guard let textView = controller?.textView, textView.isEditable else { return false }
         if textView.window?.firstResponder !== textView { textView.window?.makeFirstResponder(textView) }
         syncSelection()
         switch command {
         case .selectNextOccurrence:
-            run { self.selectOccurrence($0, text: $1, backward: false, replaceNewest: false) }
+            run { self.selectOccurrence($0, text: $1, backward: false, replaceNewest: replacingNewest) }
         case .selectPreviousOccurrence:
-            run { self.selectOccurrence($0, text: $1, backward: true, replaceNewest: false) }
+            run { self.selectOccurrence($0, text: $1, backward: true, replaceNewest: replacingNewest) }
         case .selectAllOccurrences:
             run { selection, text in
                 let result = MultiCursor.selectAll(selection, in: text, wordwise: self.isWordwise(selection, text))

@@ -654,7 +654,7 @@ struct WorkspaceDocumentView: View {
         let walks = { EditorChangeWalk.appliesToKeys(hasKeyboard: keyboard.hasKeyboard, changes: lineChangeCoordinator.changes.count) }
         return EditorReviewCommands(rows: [
             .addNote: .init(isAvailable: { noteAvailability.appliesToKeys(hasKeyboard: keyboard.hasKeyboard) },
-                            perform: { beginNote() }),
+                            perform: { beginNote() }, title: { noteAvailability.commandTitle }),
             // Send Notes to Agent… (#481 N12): the same send as the tray's, from the notes item's popover.
             .sendNotes: .init(isAvailable: { canSendNotes }, perform: { showsNotesPopover = canSendNotes }),
             // Next and Previous Change (#445): the file has changes to walk.

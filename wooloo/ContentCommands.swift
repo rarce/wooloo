@@ -246,6 +246,7 @@ struct ContentCommands {
                                          explorerActions: Set(ExplorerFileCommand.paletteCommands
                                              .filter(window.explorer.isAvailable).map(\.paletteAction)),
                                          reviewActions: Set(ReviewCommand.allCases.filter(window.review.isAvailable).map(\.rawValue)),
+                                         titles: reviewTitles,
                                          canCheckForUpdates: effects.canCheckForUpdates(),
                                          findsInTerminal: herdr.findsInTerminal && focusedDocumentID == nil,
                                          hasWaitingAgent: !waitingAgents.needsYou.isEmpty,
@@ -462,7 +463,7 @@ struct ContentCommands {
             } else {
                 window.quickOpen.dismiss()
                 let availability = availability
-                let items = WoolooCommandItem.all.filter { $0.isAvailable(availability) }
+                let items = WoolooCommandItem.all.filter { $0.isAvailable(availability) }.map { $0.titled(availability.titles[$0.action]) }
                 let bindings = Dictionary(items.compactMap { item in bindingLabel(item.action).map { (item.action, $0) } },
                                           uniquingKeysWith: { first, _ in first })
                 window.commandPalette.present(items, bindings: bindings, availability: availability)
@@ -643,6 +644,15 @@ struct ContentCommands {
         } else {
             documents.save(id) { [window] in window.fileRefreshVersion += 1 }
         }
+    }
+
+    /// The titles the shown review or editor gives its review commands now ("Save and Add Note…").
+    private var reviewTitles: [String: String] {
+        var titles: [String: String] = [:]
+        for command in ReviewCommand.allCases {
+            if let title = window.review.title(for: command) { titles[command.rawValue] = title }
+        }
+        return titles
     }
 
     /// Saves a document and runs `then` only once the file was written: a save that asks first or fails never does.
