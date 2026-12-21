@@ -60,7 +60,7 @@
 - [x] 5.1 `EditorCommand.revertChange` (the peek's revert on the caret's change; unstaged hunk of an editable source;
   buffer only, undoable), `showChange` ⌥⌘P and `revertChange` ⌃⌘⌫, in `editorDecides` and `needsSource`, in the
   editor's menu and palette.
-- [x] 5.2 `EditorKeyTable.aliases` (in `EditorMultiCursor.swift`; a top-level table, not a member of the main-actor coordinator, so tests read it): the Emacs aliases (⌃⌘P above, ⌃⌘N below, ⌃⌘G and ⌃⌘D previous occurrence)
+- [x] 5.2 `EditorKeyTable.aliases` (in `EditorMultiCursor.swift`; a top-level table, not a member of the main-actor coordinator, so tests read it): the Emacs aliases (⌃⌘P above, ~~⌃⌘N below~~ (dropped: it is New Untitled File), ⌃⌘G and ⌃⌘D previous occurrence)
   as one table that the handler (`EditorMultiCursor.swift:505-520`) and the test read. The clash test lists every
   `EditorCommand`, `ReviewCommand` and alias key and fails on a duplicate, on a key of `HerdrKeyChord.editorOwned`
   and on the macOS keys the design names; and the menu test that every command is listed once.
@@ -90,7 +90,7 @@
 - [ ] 8.1 macOS CI green (the checks only it catches); the Python tooling tests that run here.
 - [ ] 8.2 Mac checks listed for the user (also: send the last note, add a new one, and check that the popover does not
   open by itself; "Send Notes to Agent…" from the palette, while it is being dismissed; the popover over an SSH file;
-  the ring's position next to git's bar and a note mark; VoiceOver reading a ring): the ⌥⌘V walk across a worktree, a send from the popover into a live agent,
+  the ring's position next to git's bar and a note mark; VoiceOver reading a ring; a peek opened without focus (`takesFocus` false), where ⌃⌘⌫ reverts the change under the caret, which may not be the one in the peek: check that this reads correctly; re-recorded editor-* and main-window-editor snapshots: the rings at x 10–16 next to git's bar, and the disabled items dimmed but readable): the ⌥⌘V walk across a worktree, a send from the popover into a live agent,
   a ring after a rewrite while looking at another tab, ⌥⌘P and ⌃⌘⌫ clash-free in a terminal Space, hover and cursor
   on every bar control.
 - [ ] 8.3 **Last commit:** archive this change (`openspec/changes/archive/<date>-editor-review-in-editor`) and fold

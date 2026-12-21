@@ -91,7 +91,6 @@ final class EditorKeyClashTests: XCTestCase {
     private let neverTogether: Set<Set<String>> = [
         // ⌘F: the editor's Find, a review tab's Find in Review, and the terminal's find belong to the view that has the keyboard.
         ["editor:editor_find", "review:review_find", "app:find_in_terminal"],
-        ["editor:editor_find", "review:review_find"],
         // ⌘D: Split Right in a terminal, Add Next Occurrence in the editor's text.
         ["app:split_vertical", "editor:editor_select_next"],
         // ⌥⌘↑ and ⌥⌘↓: Focus Pane Up and Down, or Add Cursor Above and Below while the editor's text has the keyboard.
@@ -112,7 +111,7 @@ final class EditorKeyClashTests: XCTestCase {
     func testTheEditorOwnedControlChordsAreOnlyTheJumpHistoryKeys() {
         let bare = entries.filter { $0.chord.text.hasPrefix("⌃") && !$0.chord.text.contains("⌘") }
         XCTAssertEqual(Set(bare.map(\.owner)), ["editor:\(EditorCommand.goBack.rawValue)", "editor:\(EditorCommand.goForward.rawValue)"])
-        XCTAssertEqual(HerdrKeyChord.editorOwned.count, bare.count)
+        XCTAssertEqual(HerdrShortcutsTesting.editorOwnedChordCount, bare.count)
     }
 
     func testEveryKeyTheTextViewTakesIsInTheTableAndTheTableIsRead() {

@@ -169,6 +169,12 @@ enum HerdrCommand: Equatable {
     }
 }
 
+/// What tests may read of the private `HerdrKeyChord`, without opening the type up.
+enum HerdrShortcutsTesting {
+    /// How many ⌃ chords without ⌘ the editor takes in a terminal's place (`HerdrKeyChord.editorOwned`).
+    static var editorOwnedChordCount: Int { HerdrKeyChord.editorOwned.count }
+}
+
 private struct HerdrKeyChord: Hashable {
     let key: String
     let modifiers: Int
