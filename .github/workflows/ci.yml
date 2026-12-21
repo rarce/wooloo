@@ -137,6 +137,20 @@ jobs:
             exit 1
           fi
 
+      # The test run above sets SWIFT_STRICT_CONCURRENCY=complete, which accepts code the plain command in CLAUDE.md
+      # rejects (an initializer whose default argument is main-actor isolated built strictly and failed plain). This
+      # compiles the app and the tests the way a local build does. It has its own derived data, so none of the strict
+      # build's products are reused, and its log is not the audit's: the audit reads build/concurrency.log only.
+      - name: Build without strict concurrency
+        run: |
+          set -eo pipefail
+          xcodebuild build-for-testing \
+            -project wooloo.xcodeproj -scheme wooloo -configuration Debug \
+            -destination 'platform=macOS' -derivedDataPath build/PlainDerivedData \
+            -clonedSourcePackagesDirPath build/DerivedData/SourcePackages \
+            -disableAutomaticPackageResolution -skipPackageUpdates -showBuildTimingSummary \
+            CODE_SIGN_IDENTITY=- CODE_SIGN_STYLE=Manual DEVELOPMENT_TEAM=
+
       - name: Compact Swift package cache
         id: compact-swift-packages
         if: steps.swift-packages.outputs.cache-hit != 'true'
