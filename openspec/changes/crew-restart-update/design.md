@@ -25,15 +25,24 @@
 resumed-anew path of the latter). The version is read once per `Run` by a fresh `claude --version` just before the first
 launch line, not per role.
 
-- *Which survives what.* A label lives with the terminal. A core restart or an exit ends the process, so there is no running
-  Claude whose version the label could misdescribe; Bring Up resumes and writes both labels again. A person who restarts
-  Claude by hand (`claude -r …`) leaves old labels on a new process: the pid says so (the roster compares the recorded
-  version only while the foreground pid equals `crew.claude_pid`; otherwise the role has no recorded version). So a stale
-  label can only hide a notice, never invent one.
+- *Which survives what* (phase 0 of #440, check 5a). A core restart (`hc server restart`) and `kill -9` of the core keep the
+  same program, with the same pid, in the kept terminal: the labels are still right. Only a core stop and start brings the
+  terminal back as a shell: then the foreground pid is the shell's, not the recorded one, and the role is not running
+  Claude. A resume (restart or Bring Up) writes both labels again. A person who restarts Claude by hand (`claude -r …`)
+  leaves old labels on a new process.
+- *The roster trusts the version only if the process is the one launched:* the foreground pid equals `crew.claude_pid` **and**
+  the `--session-id`/`--resume` value of the foreground `argv` equals `crew.session` (the second guards against pid reuse
+  after a stop and start). Otherwise the role has no recorded version. So a stale label can only hide a notice, never invent
+  one.
 - *Not the session record* (`CrewPlanSessions`): it is the conversation kept beyond the terminal; the version describes a
   process. It would add a field to a frozen format for nothing.
 - Race: an update that lands between the probe and the exec leaves the label older than the process; the notice is then
   false once, and a restart is harmless. Accepted.
+- *Limitation (the `claude` of the probe).* The installed version is read from the `claude` wooloo finds
+  (`CrewClaudeAvailability`), and the launch line types `claude`, which the role's shell resolves with its own `PATH`. When
+  the two differ (an npm install beside the native one), the notice may never clear after a restart (the role starts on the
+  shell's `claude`, older than the probe's) or clear too early. The launch line is not changed. It is documented in
+  `docs/crew.md` and checked on the Mac (npm vs native install).
 - Rejected: reading the version from the process (`argv`, path): the native install has it in the path, an npm install does
   not.
 
@@ -79,7 +88,11 @@ person may have started typing, so each of these rules would have to hold again 
 shows its reason and the person asks again. "Restart Idle Roles" takes the roles that are `ready` at the click and lists the
 rest. The verdict is read again immediately before the `/exit` (a role can start working in between); the `if` of the
 `terminal.send` (`idle`; none for `done`, as `CrewMessaging` does) makes core check it atomically, and `status_mismatch` or
-`blocked` means "left alone, it changed".
+`blocked` means "left alone, it changed". Core's `if` accepts only `idle` or `working` (`docs/crew-claude-nativo.md`), so a
+role that is `done` gets the `/exit` without `if`; core still refuses a `blocked` program there. The one gap: a `done`
+role that went `working` between the verdict and the send gets `/exit` as a prompt Claude queues for after its turn. It
+then exits at the end of the turn, or, if it does not within the 20 s wait, the timeout case applies (not resumed, nothing
+more typed) and the person uses Bring Up after it exits.
 
 ### 4. How to exit
 
@@ -107,14 +120,26 @@ steps and their warnings). Then `Run.execute` runs the steps, so `resumeAgent` i
 `remember`.
 
 - *Never new.* The verdict of each chosen role must be `.resume(session)` with the session the terminal had before the
-  exit. Anything else (`.new`, `.noAgent`, `.occupied`) leaves the role stopped, says why, and points to Bring Up. This is
-  what keeps a restart from replacing a conversation.
+  exit. Anything else (`.new`, `.noAgent`, `.occupied`) leaves the role stopped, says why, and points to Bring Up.
+  `Run.resumeAgent` itself has two ways to a new conversation: an unusable id leads to `startAgent`, and a `--resume` that
+  exits is run again with `--session-id`. Bring Up wants both; a restart must have neither, because a new binary that
+  cannot read the session would replace the role's context with an empty one. So the restart calls a variant,
+  `restartAgent`, that shares the label writing, the line (`launchLine(resume: true)`) and `remember` with `resumeAgent`
+  but has no fallback: on `.exited` the role stays stopped and says "claude could not resume <id>; see its tab", and
+  `CrewPlanSessions.validSession(<id>)` is checked **before** the `/exit`, so an unusable id refuses up front and the role
+  keeps running.
+- *Which conversation.* The one the role was **launched** with (`crew.session`). A `/clear` or a `/resume` inside Claude
+  makes another conversation current, and a restart does not follow it: it resumes the launch's. No heuristic (no
+  transcript check) tries to guess otherwise. The caption's help text and `docs/crew.md` say so, so a person who changed
+  conversation inside the role knows to resume it by hand.
 - *Options.* The acceptance check Bring Up makes (`authorize`) runs as is: a crew whose options the person has not confirmed
   is refused with "confirm in Bring Up", never started silently.
 - *Today's prompt.* As in the manual workaround, the resumed role gets the prompt file as the manifest renders it now; the
   plan's "prompt changed" warning shows in the result.
-- *Lock.* The whole restart (exit, wait, resume) holds the project lock like a start, so a Bring Up and a restart never
-  interleave. The wait for the shell happens inside it, per role, one role at a time, in manifest order.
+- *Lock.* Each role holds the project lock for its own exit, wait and resume, like a start, so a Bring Up and a restart
+  never interleave. In "Restart Idle Roles" the lock is **released between roles**: a `wooloo-crew send` waits for it with a
+  budget, and must not wait for the whole crew. Roles go one at a time, in manifest order, and each is judged again when its
+  turn comes.
 - *Cancel.* After the current role finishes its step. A role cancelled between the exit and the resume stays stopped and
   Bring Up resumes it ("resume dev").
 
