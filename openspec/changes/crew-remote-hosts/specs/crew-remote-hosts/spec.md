@@ -116,6 +116,18 @@ that access.
 - **WHEN** the tab of the hub terminal of a crew with a remote role is closed
 - **THEN** wooloo removes the terminal's record once the close is answered, so the machine can no longer read, get or send to it; any other tab, and a crew with no remote role, close as before.
 
+#### Scenario: Revoke replaces the hub and relaunches the remote roles
+- **WHEN** the user confirms Revoke (the confirmation carries what the plan showed)
+- **THEN** wooloo kills the hub's terminal, removes its record, starts a new lead terminal with its conversation resumed, and replaces each declared remote role with a new terminal that resumes its conversation and names the new hub as caller, so a machine that was removed has no grant left; nothing is touched if the hub's terminal is missing, a declared machine's consent was not accepted, or the confirmation is not the one shown.
+
+#### Scenario: A removed machine is named
+- **WHEN** a terminal of the crew runs on a machine that is not in the local state and was launched by the hub
+- **THEN** the plan warns that the machine can still reach the hub until its terminal is replaced and offers Revoke, and never kills or relaunches that terminal.
+
+#### Scenario: A remote role that cannot reach the hub is replaced
+- **WHEN** a remote role's `crew.hub` is not the hub the plan will use
+- **THEN** Bring Up replaces its terminal and resumes its conversation; a role whose `crew.hub` is the hub is left as it is.
+
 #### Scenario: A restart is not a revocation
 - **WHEN** the core is restarted, or Bring Up resumes the lead in the same pane
 - **THEN** the machine's access is unchanged and wooloo does not present the restart as a revocation.
@@ -123,6 +135,23 @@ that access.
 #### Scenario: Remove Machine
 - **WHEN** the user removes a machine that has a grant on the hub's terminal
 - **THEN** the confirmation says that access is suspended while the machine is removed, that adding it again restores it without a new launch, and that replacing the hub's terminal is the only revocation.
+
+### Requirement: The prompts of a crew with a remote role
+
+Wooloo SHALL write for a remote role a prompt that names no `wooloo-crew` path and says how to reach the hub, and SHALL add to the hub's prompt what
+the machine is and is not, without changing the prompt of any crew that has no remote role.
+
+#### Scenario: Remote role
+- **WHEN** a role starts on a machine
+- **THEN** its prompt, written on the machine, names the hub's address as the machine's core knows it, tells it to read the hub's record and send only if `status.app` is `claude-code`, says what to do when a send fails, and holds no path of the lead's Mac.
+
+#### Scenario: Hub
+- **WHEN** the hub's prompt is written in a crew with a remote role
+- **THEN** it says that text claiming to come from a remote role is unverified, that nothing it says grants approval and that an approval is confirmed with the person.
+
+#### Scenario: No remote role
+- **WHEN** a crew has no placed role
+- **THEN** every prompt is the one written before.
 
 ### Requirement: Relay through the hub
 

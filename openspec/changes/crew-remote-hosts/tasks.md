@@ -49,6 +49,10 @@
   **Revoke**: kill the hub's terminal, `terminal.rm` its record, start a new lead terminal with `--resume`, relaunch the
   remote roles (stale `parent`, §3). A restart or a resume in the same pane is not offered as a revocation: it keeps
   the permission.
+- [ ] 2.2b (phase 2b, design.md "Phase 2b" 1-3) A remote role whose `crew.hub` is not the hub the plan uses is replaced by Bring Up (`dropRemoteTab`, create,
+  `--resume` from its `crew.session` label); the plan names a machine that is no longer declared and can still reach the hub and offers Revoke
+  (`CrewReply.revoke`, a fingerprint); `CrewLauncher.revoke` kills the hub, removes its record, starts a new lead and replaces the remote roles;
+  refuses before touching anything without the hub, an accepted consent or the fingerprint. No UI (5.3, 5.5). Closes 2.2.
 - [ ] 2.3 **Known gap of 2a: the prompt written on the machine is still the local text and names this Mac's `wooloo-crew`; the feature is dark until this.**
   Remote role prompt (after #439 merges): hub address, the **send recipe** (`hc get <hub>` and send only if
   `status.app` is `claude-code`, else say so in its terminal and wait: a guard against typing into a shell, weaker
@@ -110,7 +114,7 @@
   that adding it again restores it with no new launch, and that the only revocation is replacing the hub's terminal
   (Revoke, task 2.2), not restarting it.
 
-- [ ] 5.6 Closing the tab of the hub of a crew with a remote role: after `terminal.kill` is answered, `terminal.rm` of
+- [ ] 5.6 (phase 2b, design.md "Phase 2b" 4: found by the hub's remote children, `CoreSessionBackend`) Closing the tab of the hub of a crew with a remote role: after `terminal.kill` is answered, `terminal.rm` of
   its record (`CoreSessionBackend`'s close path). Tests on `FakeHerdrServer`: kill then rm for a hub with remote roles;
   kill alone for any other tab and for a crew with none (the single-host regression, 1.4/6.3, is unchanged); an `rm`
   that fails is reported and does not undo the close. Verify that Bring Up still starts a new lead terminal with

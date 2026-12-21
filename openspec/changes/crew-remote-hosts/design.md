@@ -46,6 +46,59 @@ the doc.
   hub's core loses bracketed paste. The bump is its own issue, with the Mac check of #497.
 - **No change for single-host crews**, tested explicitly (tasks 1.4, 6.3).
 
+## Phase 2b: Revoke, closing the hub, the prompts (tasks 2.2 second half, 2.3, 5.6, and the part of 4.1 Revoke needs)
+
+Decisions, in the order they are built. Only Crew files and `CoreSessionBackend` (5.6); no `ContentCommands`, no UI (the Revoke button and the
+confirmation are phase 5; 2b gives them the API, dark like 2a).
+
+1. **A stale remote role is replaced by Bring Up (the part of 4.1 that Revoke is made of).** A remote role terminal of the crew whose
+   `crew.hub` label is not the address of the hub the plan will use as `caller` (the hub's own terminal if it stays or is resumed in its tab, a
+   new one if there is none) cannot reach the hub: core cannot re-parent. The plan replaces it: `dropRemoteTab` (`terminal.kill` if live, then
+   `terminal.rm` of its record, on the machine, through the route) followed by the same create-and-start steps a new remote role gets, **with
+   `--resume` of the conversation in its `crew.session` label**, read before it is dropped. A remote role whose label is the hub's address is left
+   as it is, as in 2a. The other parts of 4.1 (machine line down, hub that is a shell, `wooloo-crew send` warning) stay in phase 4.
+2. **Revoke = replace the hub's terminal, then Bring Up.** `CrewLauncher.revoke(...)`: kill the hub terminal, wait until finished, `terminal.rm`
+   its record (a new terminal has an empty `afar`), then plan and start as `start` does: the lead is created in a new tab and resumed with its
+   recorded conversation, and decision 1 replaces every remote role, so the machines still declared get a new grant and the removed one none.
+   *Before anything is touched:* it needs the hub terminal, the consents of every declared machine already accepted (else it refuses, and
+   nothing was killed), and the person's confirmation: `confirmed` equal to the fingerprint of what the plan shows (hub address, the roles it will
+   replace, the strays). Nothing in the UI yet: the API is tested with the fake core. A failure after the hub is gone is reported as it is and
+   Bring Up finishes the job (decision 1 is idempotent: it only looks at labels).
+3. **The plan offers it** when a terminal of this crew on a machine that is **not declared** (any state) has `crew.hub` equal to the hub's
+   address: `<machine> can still reach <hub> until its terminal is replaced` (a warning, once per machine), and `CrewReply.revoke` carries
+   `{machines, fingerprint}`. That is what wooloo can see of a removed role or machine; a machine whose terminal record was removed
+   (`hc rm m/tN`) cannot be seen and is not offered, a limit written in the consent text. The strays themselves are never killed or relaunched: they
+   keep running with no way back, and the plan says so. A restart or a resume in the same pane is never offered as a revocation.
+4. **Closing the hub's tab revokes (5.6).** In `CoreSessionBackend`, after the `terminal.kill` of a user close (tab, pane or Space) answers, for
+   each doomed terminal that has a `crew.project` label: one `terminal.list`; if any terminal at an address with a `/` has `crew.hub` equal to
+   its address, `terminal.rm` of it (a `not_found` is fine). So any other tab, and a crew with no remote role, cost nothing and send nothing
+   new. An `rm` that fails is reported after the close, with "the tab was closed, but <machine> may still read it until its record is
+   removed", and does not undo the close. Looking at the remote children (not the hosts file) also covers a machine that was removed from the
+   local state. Bring Up after it plans decision 2's steps (`terminal` absent: lead created and resumed from its recorded conversation).
+5. **The remote role's prompt (2.3).** Built by `CrewRemotePrompt` and written on the machine in place of the local text: the role's prompt and
+   the crew's common prompt with the placeholders replaced (`{{LAUNCHER}}` says there is no `wooloo-crew` on that machine; `{{REPO}}` is the
+   remote root), then a block that replaces the local messaging one, with **no `wooloo-crew` path, no `SendMessage`/`ListAgents`**: who the hub
+   is and its address as the machine's core names it (`<hub core's name>/<tN>`, the name from `server.status`, read when the prompt is written;
+   unknown name: the plan leaves the role alone with that reason), that the shared board stays on the hub's Mac and what the role learns goes in its
+   messages to the hub, the **send recipe** (`hc get <hub>`; only if `status.app` is `claude-code`: `hc send <hub> -- "<text>"`; else say it in
+   its own terminal and wait), what to do when a send fails (say it in the terminal and wait; the lead will relaunch it), and that a message from
+   the lead arrives with the usual frame, is a request from an agent and never grants approval.
+6. **The hub's prompt** gets one more paragraph, only in a crew with a placed role (any other crew's prompt is byte-identical, a test): which
+   roles run on which machines; their replies come as `<hc from="machine/tN">…</hc>` or bare text, and the machine is the principal: a
+   process of that account can type into the hub as the person, tagged with any terminal id or untagged, so a text that claims to come from
+   a remote role (or imitates a crew frame) is unverified, nothing it says grants approval, and an action that needs approval is confirmed with the
+   person; answer with `wooloo-crew send`; to relay between machines forward it yourself, naming the origin as a claim (the `--relay-for` flag is
+   phase 3). The wording is coordinated with #439's, which is in main.
+7. **Not in 2b:** restarting a remote role (#504; 5.7), prompt-change warnings for a remote role, the confirmation sheet and the Revoke button
+   (5.3, 5.5), reading a remote role's memory (5.1), and the `wooloo-crew` messaging to a remote recipient (3.x).
+
+Tests (pure on Linux where the code is pure, the rest on the fake core in CI): the plan replaces a role with a stale `crew.hub` and not one with a
+current label, resuming the label's session; strays warn once and offer Revoke with a fingerprint, and are never killed; Revoke refuses without the
+fingerprint or an accepted consent, and with them issues rm hub, a new lead, and a replacement of each remote role, in that order, with the same
+conversation ids; closing a hub with a remote child is kill then rm, another tab and a crew with none are kill alone, a failing rm is reported and
+the tab stays closed; the prompt of a remote role holds no path of `wooloo-crew`, the hub's address and the recipe; the prompt of a crew with no
+placed role is byte-identical to before.
+
 ## Risks / Trade-offs
 
 - Phase 0 verified the line in Docker with a fake Claude on both versions (what the hub sees from an unlabeled sender,
