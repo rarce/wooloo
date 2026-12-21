@@ -1774,7 +1774,8 @@ extension CrewLauncherTests {
         let writes = h.core.callsTo("machine.exec").filter { ($0.params["line"] as? String)?.contains("cat >") == true }
         XCTAssertEqual(writes.count, 1)
         XCTAssertEqual(writes.first?.params["on"] as? String, "build-box")
-        XCTAssertTrue((writes.first?.params["line"] as? String)?.contains("cat > '/home/ci/wooloo/.herdr/prompts/fx-dev.txt'") == true)
+        XCTAssertEqual(writes.first?.params["line"] as? String, CrewMachines.writeLine(path: "/home/ci/wooloo/.herdr/prompts/fx-dev.txt"))
+        XCTAssertTrue((writes.first?.params["line"] as? String)?.hasPrefix("/bin/sh -c ") == true, "Not the account's login shell")
         let text = try XCTUnwrap((writes.first?.params["input"] as? String).flatMap { Data(base64Encoded: $0) })
         XCTAssertFalse(text.isEmpty)
         XCTAssertFalse(FileManager.default.fileExists(atPath: h.root + "/.herdr/prompts/fx-dev.txt"))
@@ -1838,5 +1839,24 @@ extension CrewLauncherTests {
         for method in ["machine.list", "machine.exec", "server.status"] {
             XCTAssertEqual(h.core.callsTo(method).count, 0, method)
         }
+    }
+
+    /// A machine whose terminals cannot be read (its line is down while the list still shows them) leaves its role as it is: the list
+    /// has no foreground for it, and planning from that would resume the role there and fail after the local roles were up.
+    func testARolesMachineThatCannotBeReadLeavesItsRoleAsItIsAndTheTokenSaysSo() throws {
+        let h = try remoteHarness()
+        let first = try h.plan()
+        _ = try startRemote(h, first)
+        h.core.update { $0.listOmitsFacts = true }
+        let reachable = try CrewPlanner.planReply(root: h.root, appSpace: nil, fresh: false, on: h.connection, host: h.tools.host,
+                                                  hostsAcceptance: .files(in: CrewHostsAcceptance.directory(in: h.runtime)))
+        h.core.update { $0.unreachableMachines = ["build-box"] }
+        let down = try CrewPlanner.planReply(root: h.root, appSpace: nil, fresh: false, on: h.connection, host: h.tools.host,
+                                             hostsAcceptance: .files(in: CrewHostsAcceptance.directory(in: h.runtime)))
+        XCTAssertEqual(down.actions.map(\.role), ["fx-lead", "fx-dev"])
+        XCTAssertEqual(down.actions.map(\.action), ["running", "skip"])
+        XCTAssertEqual(down.warnings, ["fx-dev: build-box could not be reached; its role is left as it is"])
+        XCTAssertNotEqual(down.preview, reachable.preview, "The token says what the plan says")
+        XCTAssertEqual(h.runs().count, 2, "Planning started nothing")
     }
 }

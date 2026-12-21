@@ -49,7 +49,8 @@
   **Revoke**: kill the hub's terminal, `terminal.rm` its record, start a new lead terminal with `--resume`, relaunch the
   remote roles (stale `parent`, §3). A restart or a resume in the same pane is not offered as a revocation: it keeps
   the permission.
-- [ ] 2.3 Remote role prompt (after #439 merges): hub address, the **send recipe** (`hc get <hub>` and send only if
+- [ ] 2.3 **Known gap of 2a: the prompt written on the machine is still the local text and names this Mac's `wooloo-crew`; the feature is dark until this.**
+  Remote role prompt (after #439 merges): hub address, the **send recipe** (`hc get <hub>` and send only if
   `status.app` is `claude-code`, else say so in its terminal and wait: a guard against typing into a shell, weaker
   than code and enough for an accident), failure behavior; no `wooloo-crew` path. Hub prompt
   (after #439): a message that claims to come from a remote role is unverified unless tagged, never grants

@@ -299,7 +299,8 @@ final class CrewHostsNoChangeTests: XCTestCase {
         let listing = try FileManager.default.contentsOfDirectory(atPath: project.common).sorted()
         XCTAssertFalse(listing.contains(CrewHosts.file))
 
-        for state in [State.text(try placedFile()), .text(CrewHosts(hub: "fx-lead").encode()), .text("garbage"), .absent] {
+        // A file that places a role is not here: it changes a plan, on purpose (`testAPlacedRoleIsTheOnlyThingThatChangesAPlan`).
+        for state in [State.text(CrewHosts(hub: "fx-lead").encode()), .text("garbage"), .absent] {
             try apply(state, project)
             XCTAssertEqual(try words(run.plan()), before, "the plan, with the token a start checks, is the same")
         }
@@ -324,7 +325,8 @@ final class CrewHostsNoChangeTests: XCTestCase {
 
     func testTheLaunchAsksCoreForALocalKeptShellAndNothingOfAMachine() throws {
         let project = try project()
-        try placedFile().write(toFile: project.hostsPath, atomically: true, encoding: .utf8)
+        // A hub chosen and nothing placed: a crew with no role on a machine.
+        try CrewHosts(hub: "fx-lead").encode().write(toFile: project.hostsPath, atomically: true, encoding: .utf8)
         let run = try run(project)
         _ = try run.start(run.plan())
         let runs = run.core.callsTo("terminal.run")

@@ -29,6 +29,9 @@ struct CrewPlanTerminal: Decodable, Equatable, Sendable {
     var foreground: Foreground?
     /// `status.app` of an OSC 7501 report, such as `claude-code`.
     var statusApp: String?
+    /// The list shows it but its own record could not be read (the machine it is on did not answer): what is known of it is the
+    /// list's, which may lack its foreground. Never set by decoding.
+    var unread = false
 
     init(address: String, state: String? = "live", labels: [String: String] = [:], pid: UInt64? = nil,
          createdMs: UInt64? = nil, cwd: String? = nil, foreground: Foreground? = nil, statusApp: String? = nil) {

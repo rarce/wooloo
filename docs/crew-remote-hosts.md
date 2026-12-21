@@ -479,6 +479,12 @@ What the person accepted (`CrewHostsConsent`) is kept on this Mac beside the Cla
 would run a role on a machine whose words were not accepted is refused, and the plan carries them (`consents`, with a fingerprint
 the start presents). **The confirmation dialog itself is not in 2a** (it needs the Crew sheet): until it is, such a start is refused.
 
+`machine.exec` runs its `line` through the account's login shell, which may be fish or nushell, so the probe and the prompt write are POSIX scripts
+given to **`/bin/sh -c '<script>'`** (`CrewMachines.posix`), never a bare line. A machine whose terminals cannot be read (its line is down while the
+list still shows them) keeps its role as it is: the plan leaves it alone with "<machine> could not be reached; its role is left as it is" instead of
+planning from a list entry that has no foreground. A reachable role whose tab is stopped is resumed in it as any role is; when no lead runs or starts
+with the plan, the plan warns "<role> on <machine> has no lead to call back to" and does not block.
+
 Worktree roles: git on the remote is the remote's. **Decided for v1 (2026-12-21): the plan refuses them**, with
 "<role> uses a worktree; roles on another machine can't use one yet: set worktree = false or keep it on this Mac"
 (`CrewRemotePlan`, problem `worktreeRole`). The way forward is `machine.exec`: wooloo would create the role's worktree

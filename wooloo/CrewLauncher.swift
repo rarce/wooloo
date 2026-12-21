@@ -109,6 +109,7 @@ enum CrewLauncher {
         let remoteAcceptance = hostsAcceptance ?? .files(in: CrewHostsAcceptance.directory(in: runtimeRoot))
         let terminals = try CrewPlanTerminal.read(on: connection, crew: crew, machines: machines)
         let running = Set(CrewPlanner.crewTerminals(terminals, crew: crew, machines: machines).compactMap { CrewPlanner.machine(of: $0.address) })
+        let unreached = Set(terminals.filter(\.unread).compactMap { CrewPlanner.machine(of: $0.address) })
         // The options the plan is made from are the ones checked and started.
         var claude = CrewClaudeOptions.none
         var remoteInput: CrewRemotePlan.Input?
@@ -117,7 +118,7 @@ enum CrewLauncher {
                 var environment = try CrewPlanInputs.environment(for: manifest, host: tools.host, freshRoles: freshRoles)
                 claude = environment.claude
                 environment.remote = CrewRemoteFacts.input(hosts: hosts, crew: crew, on: connection, running: running,
-                                                           acceptance: remoteAcceptance)
+                                                           unreachable: unreached, acceptance: remoteAcceptance)
                 remoteInput = environment.remote
                 return environment
             }

@@ -19,11 +19,14 @@ enum CrewRemotePlan {
         var hosts: CrewHosts
         var facts: Facts
         var accepted: [CrewHostsConsent.Accepted]
+        /// The machines whose terminals of this crew could not be read: their roles are left as they are.
+        var unreachable: Set<String>
 
-        init(hosts: CrewHosts, facts: Facts, accepted: [CrewHostsConsent.Accepted] = []) {
+        init(hosts: CrewHosts, facts: Facts, accepted: [CrewHostsConsent.Accepted] = [], unreachable: Set<String> = []) {
             self.hosts = hosts
             self.facts = facts
             self.accepted = accepted
+            self.unreachable = unreachable
         }
     }
 

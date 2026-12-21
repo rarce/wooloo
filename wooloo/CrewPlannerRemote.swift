@@ -39,6 +39,18 @@ extension CrewPlanner {
                 plan.consents.append(request)
             }
         }
+        // A role whose tab is there and stopped is resumed in it as any role is, and still calls the hub back: without a hub
+        // that runs or starts with this plan it has no one to call. A warning, not a refusal.
+        if hubState(hub, in: plan) == .absent {
+            let waiting = Set(deferred.map { $0.role.name })
+            for (role, verdict) in plan.verdicts where !waiting.contains(role) {
+                guard let machine = remote.hosts.machine(of: role) else { continue }
+                switch verdict {
+                case .resume, .new, .create: plan.steps.append(.warn("\(role) on \(machine) has no lead to call back to"))
+                default: break
+                }
+            }
+        }
         // A role the hosts file places that the crew does not have is the file's mistake, said once.
         for verdict in found where verdict.problems.contains(.unknownRole) {
             plan.steps.append(.warn(CrewRemotePlan.Problem.unknownRole.message(role: verdict.role, machine: verdict.machine)))

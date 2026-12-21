@@ -78,6 +78,8 @@ final class FakeCore: @unchecked Sendable {
     /// The `foreground.cwd` a terminal started `on` a machine reports, by machine: the process's physical directory,
     /// which is the run's `cwd` unless a link was written there.
     var reportedCwd: [String: String] = [:]
+    /// Machines whose terminals `terminal.get` cannot read (the line is down), though `terminal.list` still shows them.
+    var unreachableMachines: Set<String> = []
     private(set) var connections: [FakeCoreServer] = []
 
     func connect() -> FakeCoreServer {
@@ -327,7 +329,11 @@ final class FakeCoreServer: CoreTransport, @unchecked Sendable {
                 result = ["terminals": core.facts.isEmpty || core.listOmitsFacts ? try encoded(core.terminals) : try core.terminals.map(core.raw),
                           "hidden_finished": 0, "machines": []]
             case "terminal.get":
-                if let terminal = core.terminals.first(where: { $0.address == params["terminal"] as? String }) {
+                if let machine = (params["terminal"] as? String).flatMap({ $0.firstIndex(of: "/").map { String($0[..<$1]) } }),
+                   core.unreachableMachines.contains(machine) {
+                    errorKind = "unavailable"
+                    result = nil
+                } else if let terminal = core.terminals.first(where: { $0.address == params["terminal"] as? String }) {
                     result = try core.raw(terminal)
                 } else {
                     errorKind = "not_found"

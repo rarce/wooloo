@@ -461,4 +461,56 @@ final class CrewPlannerTests: XCTestCase {
         XCTAssertEqual(CrewPlanner.shellWord("a b"), "'a b'")
         XCTAssertEqual(CrewPlanner.shellWord(""), "''")
     }
+
+    // MARK: Roles on a machine (#440)
+
+    private func remoteEnvironment(unreachable: Set<String> = []) throws -> CrewPlanner.Environment {
+        var environment = CrewPlanner.Environment()
+        let hosts = try CrewHosts().placing(role: "fx-dev", on: "build-box", root: "/home/ci/wooloo")
+        let facts = CrewRemotePlan.Facts(machines: [.init(name: "build-box", state: "connected", version: "0.1.23")],
+                                         hubVersion: "0.1.23", hub: .absent)
+        environment.remote = CrewRemotePlan.Input(hosts: hosts, facts: facts, unreachable: unreachable)
+        return environment
+    }
+
+    private func remotePreview(_ manifest: CrewManifest, text: String, _ terminals: [CrewPlanTerminal],
+                               environment: CrewPlanner.Environment) throws -> CrewPlanner.Preview {
+        try CrewPlanner.preview(manifest, manifestText: text, terminals: terminals, appSpace: "space-1", machines: ["build-box"],
+                                environment: environment)
+    }
+
+    func testAStoppedRemoteTabIsResumedWithAWarningWhenNoLeadWouldRunToCallBack() throws {
+        let (_, crew, text, manifest) = try base()
+        // The lead's tab is there with no agent and nothing recorded: it is not started, so the hub is not running.
+        let stopped = terminal("t1", tab: "fx-lead", kind: nil, crew: crew)
+        let remote = terminal("build-box/t2", tab: "fx-dev", role: "fx-dev", session: dev, crew: crew)
+        let result = try remotePreview(manifest, text: text, [stopped, remote], environment: try remoteEnvironment())
+        XCTAssertEqual(result.plan.verdicts.last?.verdict.text, "resume (session \(dev))", "Reachable, it is resumed as any stopped tab is")
+        XCTAssertTrue(result.warnings.contains("fx-dev on build-box has no lead to call back to"), "\(result.warnings)")
+    }
+
+    func testAStoppedRemoteTabHasNoWarningWhenTheLeadRunsOrIsStartedByThePlan() throws {
+        let (_, crew, text, manifest) = try base()
+        let remote = terminal("build-box/t2", tab: "fx-dev", role: "fx-dev", session: dev, crew: crew)
+        let running = terminal("t1", tab: "fx-lead", role: "fx-lead", session: lead, crew: crew, front: true, name: "fx-lead")
+        let up = try remotePreview(manifest, text: text, [running, remote], environment: try remoteEnvironment())
+        XCTAssertFalse(up.warnings.contains { $0.contains("no lead to call back to") }, "\(up.warnings)")
+        var environment = try remoteEnvironment()
+        environment.recorded = ["fx-lead": .init(kind: .claude, session: lead)]
+        let starts = try remotePreview(manifest, text: text, [remote], environment: environment)
+        XCTAssertEqual(starts.plan.verdicts.first?.verdict.action, "resume")
+        XCTAssertFalse(starts.warnings.contains { $0.contains("no lead to call back to") }, "\(starts.warnings)")
+    }
+
+    func testARoleWhoseMachineCouldNotBeReadIsLeftAloneWhatEverItsListEntryLacks() throws {
+        let (_, crew, text, manifest) = try base()
+        let running = terminal("t1", tab: "fx-lead", role: "fx-lead", session: lead, crew: crew, front: true, name: "fx-lead")
+        var unread = terminal("build-box/t2", tab: "fx-dev", role: "fx-dev", session: dev, crew: crew)
+        unread.unread = true
+        let down = try remotePreview(manifest, text: text, [running, unread], environment: try remoteEnvironment(unreachable: ["build-box"]))
+        XCTAssertEqual(down.plan.verdicts.last?.verdict.text, "leave alone (build-box could not be reached; its role is left as it is)")
+        XCTAssertTrue(down.warnings.contains("fx-dev: build-box could not be reached; its role is left as it is"))
+        let read = try remotePreview(manifest, text: text, [running, unread], environment: try remoteEnvironment())
+        XCTAssertNotEqual(read.token, down.token)
+    }
 }

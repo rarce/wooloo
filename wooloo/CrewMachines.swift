@@ -77,10 +77,19 @@ enum CrewMachines {
         var claude: Bool
     }
 
-    /// The shell line to run on the machine, `sh -c`, with `root` quoted. It prints one `key=value` line for each fact
+    /// `script` for the machine's shell as `/bin/sh -c`: `machine.exec` runs a `line` through the account's login shell, which
+    /// may be fish or nushell, and the scripts below are POSIX.
+    static func posix(_ script: String) -> String { "/bin/sh -c " + quote(script) }
+
+    private static func quote(_ value: String) -> String { "'" + value.replacingOccurrences(of: "'", with: "'\\''") + "'" }
+
+    /// The line to run on the machine: `probeScript` under `/bin/sh -c`.
+    static func probeLine(root: String) -> String { posix(probeScript(root: root)) }
+
+    /// The shell script that asks about a role's place, with `root` quoted. It prints one `key=value` line for each fact
     /// and always exits zero, so that a missing program is an answer and not a failure to ask.
-    static func probeLine(root: String) -> String {
-        let quoted = "'" + root.replacingOccurrences(of: "'", with: "'\\''") + "'"
+    static func probeScript(root: String) -> String {
+        let quoted = quote(root)
         return "if hc --version >/dev/null 2>&1; then echo hc=1; else echo hc=0; fi; "
             + "if command -v claude >/dev/null 2>&1; then echo claude=1; else echo claude=0; fi; "
             + "if p=$(cd -- \(quoted) 2>/dev/null && pwd -P); then echo \"root=$p\"; else echo root-missing; fi; exit 0"
@@ -88,8 +97,9 @@ enum CrewMachines {
 
     /// The shell line that writes its stdin to `path`, in a directory it creates, replacing what was there. Nothing of `path` reaches the
     /// shell unquoted.
-    static func writeLine(path: String) -> String {
-        func quote(_ value: String) -> String { "'" + value.replacingOccurrences(of: "'", with: "'\\''") + "'" }
+    static func writeLine(path: String) -> String { posix(writeScript(path: path)) }
+
+    static func writeScript(path: String) -> String {
         let directory = (path as NSString).deletingLastPathComponent
         return "mkdir -p -- \(quote(directory)) && cat > \(quote(path))"
     }

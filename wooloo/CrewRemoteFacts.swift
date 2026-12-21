@@ -10,12 +10,12 @@ enum CrewRemoteFacts {
     /// asked. Everything that cannot be read becomes "cannot tell", which the plan reads as a refusal.
     @available(*, noasync, message: "Blocks its thread: call it inside BlockingWork")
     static func input(hosts: CrewHosts, crew: String, on connection: CoreConnection, running: Set<String>,
-                      acceptance: CrewHostsAcceptance) -> CrewRemotePlan.Input? {
+                      unreachable: Set<String> = [], acceptance: CrewHostsAcceptance) -> CrewRemotePlan.Input? {
         guard !hosts.isEmpty else { return nil }
         // Every placed role already has its terminal: nothing is started, so no core is asked.
         if hosts.machines.keys.allSatisfy(running.contains) {
             return CrewRemotePlan.Input(hosts: hosts, facts: .init(machines: nil, hubVersion: nil, hub: .absent),
-                                        accepted: acceptance.accepted(crew))
+                                        accepted: acceptance.accepted(crew), unreachable: unreachable)
         }
         let machines = try? CrewMachines.list(on: connection)
         var probes: [String: CrewRemotePlan.Probed] = [:]
@@ -29,6 +29,6 @@ enum CrewRemoteFacts {
         }
         let facts = CrewRemotePlan.Facts(machines: machines, hubVersion: try? CrewMachines.hubVersion(on: connection), hub: .absent,
                                          probes: probes)
-        return CrewRemotePlan.Input(hosts: hosts, facts: facts, accepted: acceptance.accepted(crew))
+        return CrewRemotePlan.Input(hosts: hosts, facts: facts, accepted: acceptance.accepted(crew), unreachable: unreachable)
     }
 }

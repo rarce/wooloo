@@ -67,20 +67,31 @@ final class CrewMachinesTests: XCTestCase {
     }
 
     func testTheProbeLineQuotesTheRootAndAlwaysExitsZero() {
-        let plain = CrewMachines.probeLine(root: "/home/ci/wooloo")
+        let plain = CrewMachines.probeScript(root: "/home/ci/wooloo")
         XCTAssertTrue(plain.contains("cd -- '/home/ci/wooloo'"), plain)
         XCTAssertTrue(plain.hasSuffix("exit 0"), plain)
         for part in ["hc --version", "command -v claude", "pwd -P", "echo hc=1", "echo hc=0", "echo claude=1", "echo claude=0", "root-missing"] {
             XCTAssertTrue(plain.contains(part), part)
         }
         // A root with a quote, a space or shell signs stays one word.
-        let hostile = CrewMachines.probeLine(root: "/it's $(rm -rf ~); `x`")
+        let hostile = CrewMachines.probeScript(root: "/it's $(rm -rf ~); `x`")
         XCTAssertTrue(hostile.contains(#"cd -- '/it'\''s $(rm -rf ~); `x`'"#), hostile)
     }
 
+    /// `machine.exec` runs a line through the account's login shell (fish, nushell): both scripts are POSIX and go under `/bin/sh -c`.
+    func testBothLinesRunUnderBinShellWhateverTheAccountsShellIs() {
+        let script = CrewMachines.probeScript(root: "/home/ci/wooloo")
+        let probe = CrewMachines.probeLine(root: "/home/ci/wooloo")
+        XCTAssertTrue(probe.hasPrefix("/bin/sh -c '"), probe)
+        XCTAssertEqual(probe, "/bin/sh -c '" + script.replacingOccurrences(of: "'", with: "'\\''") + "'")
+        let write = CrewMachines.writeLine(path: "/home/ci/x.txt")
+        let inner = CrewMachines.writeScript(path: "/home/ci/x.txt")
+        XCTAssertEqual(write, "/bin/sh -c '" + inner.replacingOccurrences(of: "'", with: "'\\''") + "'")
+    }
+
     func testTheWriteLineMakesTheDirectoryAndQuotesThePath() {
-        XCTAssertEqual(CrewMachines.writeLine(path: "/home/ci/wooloo/.herdr/prompts/dev.txt"),
+        XCTAssertEqual(CrewMachines.writeScript(path: "/home/ci/wooloo/.herdr/prompts/dev.txt"),
                        "mkdir -p -- '/home/ci/wooloo/.herdr/prompts' && cat > '/home/ci/wooloo/.herdr/prompts/dev.txt'")
-        XCTAssertEqual(CrewMachines.writeLine(path: "/it's/a b/x.txt"), #"mkdir -p -- '/it'\''s/a b' && cat > '/it'\''s/a b/x.txt'"#)
+        XCTAssertEqual(CrewMachines.writeScript(path: "/it's/a b/x.txt"), #"mkdir -p -- '/it'\''s/a b' && cat > '/it'\''s/a b/x.txt'"#)
     }
 }

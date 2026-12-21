@@ -32,8 +32,11 @@ extension CrewPlanTerminal {
                 terminals.append(try connection.call("terminal.get", ["terminal": listed.address], as: CrewPlanTerminal.self))
             } catch CoreProtocolError.remote(kind: "not_found", _) {
             } catch where listed.address.contains("/") {
-                // A machine that cannot be reached does not stop the plan of the crew: its role stays as the list shows it.
-                terminals.append(listed)
+                // A machine that cannot be reached does not stop the plan of the crew: its role stays as the list shows it,
+                // marked, so that the plan leaves it alone instead of planning from what the list lacks.
+                var unread = listed
+                unread.unread = true
+                terminals.append(unread)
             }
         }
         return terminals

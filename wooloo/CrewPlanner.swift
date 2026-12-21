@@ -200,6 +200,11 @@ enum CrewPlanner {
                     plan.verdicts.append((role.name, .occupied(describe(agent))))
                     warnAgentMismatch(&plan.steps, role: role, agent: agent)
                     warnPromptChanged(manifest, role, running: agent, state: state, environment: e, into: &plan)
+                } else if let machine = remote?.hosts.machine(of: role.name), remote?.unreachable.contains(machine) == true {
+                    // Its record could not be read, so nothing in the list says whether anything runs there: nothing is planned.
+                    let why = "\(machine) could not be reached; its role is left as it is"
+                    plan.verdicts.append((role.name, .leaveAlone(why)))
+                    plan.steps.append(.warn("\(role.name): \(why)"))
                 } else {
                     stoppedTab(manifest, role, tabs: sameTabs, workspace: workspace, environment: e, into: &plan)
                 }
