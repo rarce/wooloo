@@ -10,11 +10,23 @@ local state in Git's common directory and never in a versioned file, with at mos
 - **THEN** wooloo shows what the grant allows (a process of the account on the machine can type into the hub as the person and read its screen, scrollback and record (with the conversation's id), and keeps that access through restarts of the core and of the lead in the same terminal; removing the machine only suspends it; it ends only when the hub's terminal is replaced, which Revoke does and closing the lead's tab does by deleting its record), requires confirmation, and Bring Up plans the role there.
 
 #### Scenario: Role started from another session
-- **WHEN** an edit would change the roster, board writer or a prompt of a crew with a remote role that was started from a session other than the selected one, and that session's records do not show it
-- **THEN** the edit is refused with "<role> was started from session <s>; edit from there or stop it first".
+- **WHEN** an edit would change the roster, board writer or a prompt of a crew with a remote role that was started from a session other than the selected one
+- **THEN** the edit is refused with "<role> was started from session <s>; edit from there or stop it first", unless the same machine (by its core's id, not by its name) is connected in the selected session and answers that the role is not running.
+
+#### Scenario: A live remote role
+- **WHEN** such an edit is made while the role has a live terminal on its declared machine
+- **THEN** the edit is refused as for a local role, and the refusal names the machine and the session.
+
+#### Scenario: An edit that would not block a local role
+- **WHEN** an edit changes neither the roster, the board writer nor the prompt of a placed role
+- **THEN** no machine is asked and the edit is saved.
+
+#### Scenario: The local state cannot be read
+- **WHEN** such an edit is made and the hosts file exists but cannot be read
+- **THEN** the edit is refused and says so.
 
 #### Scenario: Unreachable machine
-- **WHEN** such an edit is made while a placed role's machine cannot be checked
+- **WHEN** such an edit is made while the machine of a placed role that was launched from the selected session is not connected, or does not answer which terminals it has
 - **THEN** the edit is refused with "<role> runs on <machine>, which cannot be checked".
 
 #### Scenario: Second role on a machine
@@ -59,13 +71,42 @@ Wooloo SHALL start a remote role as a child of the crew's hub terminal so the ro
 - **WHEN** a remote role starts
 - **THEN** the run names the hub as caller, neither a parent nor no-parent, and `outlive_parent: true`, so closing the hub's tab does not end the role.
 
-#### Scenario: The hub is a shell
+#### Scenario: The hub is a shell or another program
 - **WHEN** a remote role is about to send to the hub and the hub's `status.app` is not `claude-code`
-- **THEN** its prompt has it not send, say so in its own terminal and wait, and Bring Up relaunches the lead with resume.
+- **THEN** its prompt has it not send, say so in its own terminal and wait; Bring Up resumes the lead in the same terminal when a shell is in front, without relaunching the remote roles, and only warns when another program is.
 
 #### Scenario: Hub replaced
-- **WHEN** a remote role's parent is not the live hub
-- **THEN** the board and plan mark it "cannot reach the hub", a send to it warns, and Bring Up plans a restart with resume.
+- **WHEN** the hub a remote role names (its address and nonce) is finished, absent or not the crew's hub any more
+- **THEN** the board and plan mark it "cannot reach the hub", a send to it is delivered with a warning that its reply will not arrive, and Bring Up plans its replacement with resume under the conditions of "A remote role that cannot reach the hub is replaced".
+
+### Requirement: A read that failed is not an absence
+
+Wooloo SHALL treat a remote role as not running only when its own machine answers that it has no live terminal of that role, since the core's
+list leaves out, without an error, the terminals of a machine that does not answer. A failed or partial read SHALL NOT start, resume, replace or kill anything.
+
+#### Scenario: A machine that is slow or frozen
+- **WHEN** the core's list shows no terminal of a placed role, the core says that its machine is connected, and the machine does not answer
+- **THEN** the plan and the start leave the role as it is and say that the machine's terminals could not be read.
+
+#### Scenario: A role that is not running
+- **WHEN** the machine answers that it has no live terminal of the role
+- **THEN** Bring Up may start it, resuming its recorded conversation.
+
+#### Scenario: A terminal with no program yet
+- **WHEN** the hub's or a remote role's terminal is live but its record has no process in front
+- **THEN** the plan leaves that role alone and says why.
+
+#### Scenario: A role of another session
+- **WHEN** a remote role was started from a session other than the selected one and is not known to have stopped
+- **THEN** the plan and Revoke leave it alone and name the session, whatever its hub's address means in this one.
+
+#### Scenario: The launch is noted first
+- **WHEN** a role is about to be started on a machine
+- **THEN** the session that starts it is recorded before the run, and the run is not sent if it cannot be recorded.
+
+#### Scenario: A send to a machine that is down
+- **WHEN** a role sends to a remote role whose machine is not connected or does not answer
+- **THEN** the reply is `unreachable`, names the machine and its state, and says that nothing was sent; it does not say that the role is not running.
 
 ### Requirement: Uncertain remote delivery
 

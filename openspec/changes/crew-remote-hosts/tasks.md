@@ -87,18 +87,22 @@
 
 ## 4. Star health
 
-- [ ] 4.1 Detect a remote role whose `parent` is not the live hub, a machine whose line is down, and a hub terminal
-  that is alive but a plain shell (`status.app` not `claude-code`, as after `hc server stop` and start); the plan
-  schedules a restart with `--resume` and the current hub, or of the lead with `--resume` for a hub that is a shell;
-  `wooloo-crew send` warns meanwhile.
+- [ ] 4.1 (design.md "Phase 4" H1-H7) Star health. Each is its own commit with its tests:
+  - [ ] 4.1a The fake core leaves the terminals of a machine that does not answer out of `terminal.list`, as core 0.1.23 does; `CrewMachines.presence`
+    (H1): a placed role that is not listed is created or resumed only when its own machine answers that it is absent, in the plan and in the start.
+  - [ ] 4.1b `CrewStarHealth` (H2, H3), pure and compiled by the helper: the role's link to the hub, moved out of `CrewRemoteHub.judge` with no new
+    condition for a replacement, and the hub's five states (`ended`, `unknown`, `shell`, `agent`, `other`).
+  - [ ] 4.1c The plan (H4): a hub at a shell is resumed in its terminal and the roles on machines stay; a hub with another program gets a warning only; a hub or a
+    role with no `pid` or `foreground` is left alone.
+  - [ ] 4.1d Sessions (H5, H6): the launching session (and the machine's core id, open question 1) is noted before the run, as a precondition; a role started from another session is
+    left alone by the plan and by Revoke until it is released.
+  - [ ] 4.1e `wooloo-crew` (H7): the `warning` of `peer`, `send` and `whois`, and what is said when the machine is down or cannot be read.
 
-- [ ] 4.2 `CrewManifestTransition` (`validate_transition`): live remote roles of the local state, read through
-  the mirror, block a roster, board-writer or prompt change like local ones; an unreachable machine refuses the
-  edit with "<role> runs on <machine>, which cannot be checked"; a crew with no placed role gets exactly the
-  old result. A placed role whose recorded launching `session` is not the selected one, and whose records do not
-  show the mirror, refuses the edit: "<role> was started from session <s>; edit from there or stop it first".
-  Tests with a fake terminal list for: live remote role, machine down, machine absent from the list, started
-  from another session (shown and not shown), and no remote roles.
+- [ ] 4.2 (design.md "Phase 4" T1-T4; needs 4.1a and 4.1d) `CrewManifestTransition` (`validate_transition`): a live role on a declared machine blocks a roster, board-writer or
+  prompt change like a local one; one whose machine cannot be asked refuses the edit with "<role> runs on <machine>, which cannot be checked"; one started from
+  another session, and not released, with "<role> was started from session <s>; edit from there or stop it first" (other sessions' records never show a role on a machine, so they
+  are not a condition); a hosts file that cannot be read refuses too. A crew with no placed role gets exactly the old result, with no call added.
+  Tests: every row of T2, released by core id and not by name, an edit that would not block a local role, and no placed role.
 
 ## 5. Board and UI
 
