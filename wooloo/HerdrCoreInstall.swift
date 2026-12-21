@@ -6,23 +6,23 @@ import Foundation
 /// release's manifest, and checked on the host before anything is installed. An existing core is never replaced: Core's own updater
 /// (`hc update`) or the official app own it from then on.
 enum HerdrCoreInstall {
-    static let version = "0.1.22"
+    static let version = "0.1.23"
 
     struct Build: Equatable, Sendable {
         let url: String
         let sha256: String
     }
 
-    /// `releases.herdr.dev/core/0.1.22/manifest.json`, by `uname` target.
+    /// `releases.herdr.dev/core/0.1.23/manifest.json`, by `uname` target.
     static let builds: [String: Build] = [
-        "linux-x86_64": Build(url: "https://releases.herdr.dev/core/0.1.22/herdr-core-linux-x86_64.tar.gz",
-                              sha256: "3054ec3992ce80c5715d721caa9dcefa6056721d15dc113f4750afce763ba5df"),
-        "linux-aarch64": Build(url: "https://releases.herdr.dev/core/0.1.22/herdr-core-linux-aarch64.tar.gz",
-                               sha256: "98757985245d45f8d73dd85e68b139b7f167c28488bb89edd9834c3f5a5cf4cf"),
-        "macos-x86_64": Build(url: "https://releases.herdr.dev/core/0.1.22/herdr-core-macos-x86_64.tar.gz",
-                              sha256: "35144041969e870ddb4edcd2fd08fd26dfe5cee7d18e6b48adb276f90a48aa19"),
-        "macos-aarch64": Build(url: "https://releases.herdr.dev/core/0.1.22/herdr-core-macos-aarch64.tar.gz",
-                               sha256: "90798daadefa8d126b90ef0bcdbe9c7dda9c6cfbf011a247065ab5da348f350e"),
+        "linux-x86_64": Build(url: "https://releases.herdr.dev/core/0.1.23/herdr-core-linux-x86_64.tar.gz",
+                              sha256: "c2779a183d8dae5183e08a3492b7fcb24e95d5da26386428365a884a9c02066d"),
+        "linux-aarch64": Build(url: "https://releases.herdr.dev/core/0.1.23/herdr-core-linux-aarch64.tar.gz",
+                               sha256: "7ea2d4a3ed1d5b8b93331f72666aabf6e219dc73c1791a84ab4ff4a6ef93483d"),
+        "macos-x86_64": Build(url: "https://releases.herdr.dev/core/0.1.23/herdr-core-macos-x86_64.tar.gz",
+                              sha256: "e0fb56a1ed6209bfff082ad78344e2b5847fbe3122db55df355d5bbb4c2a8e33"),
+        "macos-aarch64": Build(url: "https://releases.herdr.dev/core/0.1.23/herdr-core-macos-aarch64.tar.gz",
+                               sha256: "42627cb9328d181b80aaa82f64e4f404fd7df12f9f8c723269d7208d5ea76d09"),
     ]
 
     /// The code signature herdr.dev/core's installer requires of `Herdr Core.app` on a Mac.

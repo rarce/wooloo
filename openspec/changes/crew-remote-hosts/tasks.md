@@ -9,7 +9,7 @@
   `--resume` of the lead, `foreground` of a real Claude and its lag, launchd, the core's name for itself, a macOS
   machine's `foreground.cwd`, the `notes` and `draft_wait` settings). Done with the first launch code (phase 2) in an
   isolated session; a result that differs from the Docker one stops the phase and is reported.
-- [ ] 0.3 **Precondition to ship:** the pinned herdr-core is at least 0.1.23 (`HerdrCoreInstall.swift` pins 0.1.22).
+- [x] 0.3 **Precondition to ship:** the pinned herdr-core is at least 0.1.23 (`HerdrCoreInstall.swift` pins 0.1.23 since #507).
   The bump is its own issue, with the Mac check of #497; #440 does not ship before it. The pin does not replace a core
   that is already installed, so task 2.2 also checks the versions that are running.
 

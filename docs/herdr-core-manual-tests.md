@@ -25,7 +25,7 @@ The tests exercise the app's backend and document store. The drag gesture and re
 ## 0. Requirements
 
 - macOS 14 or later with Xcode 26.
-- herdr-core 0.1.22 (`hc --version`; 0.1.21 is the oldest supported) on the `PATH`, from the [official installer](https://herdr.dev/core).
+- herdr-core 0.1.23 (`hc --version`; 0.1.21 is the oldest supported) on the `PATH`, from the [official installer](https://herdr.dev/core).
 - A way to see the app's windows and send clicks, keys and the scroll wheel to it, plus `screencapture` for screenshots.
 - Optional: an SSH host (Linux or macOS) for section 8, and a second Mac for section 9.
 
