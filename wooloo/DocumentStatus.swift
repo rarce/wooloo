@@ -117,6 +117,9 @@ struct DocumentBanner<Actions: View>: View {
     @Environment(\.woolooTheme) private var theme
     let message: String
     var onClose: (() -> Void)?
+    /// An icon-only Help button beside the close button, outside `actions`: it never adds a row to a banner that already
+    /// stacks at narrow widths (#482).
+    var onHelp: (() -> Void)?
     @ViewBuilder var actions: Actions
 
     var body: some View {
@@ -139,6 +142,17 @@ struct DocumentBanner<Actions: View>: View {
                     text.frame(maxWidth: .infinity, alignment: .leading)
                     actions
                 }
+            }
+            if let onHelp {
+                Button(action: onHelp) {
+                    Image(systemName: "questionmark.circle")
+                        .font(.system(size: typography.tiny))
+                        .frame(width: typography.metric(20), height: typography.metric(20))
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .help(EditorHelp.title)
+                .accessibilityLabel("Help")
             }
             if let onClose {
                 Button(action: onClose) {

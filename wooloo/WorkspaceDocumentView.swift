@@ -1938,20 +1938,20 @@ struct WorkspaceDocumentView: View {
     private var canOpenInReview: Bool { document.kind == .change && document.commit == nil && actions.onOpenInReview != nil }
 
     private func diskBanner(_ notice: String) -> some View {
-        DocumentBanner(message: notice) {
+        DocumentBanner(message: notice, onHelp: { actions.onOpenHelp(.keepMine) }) {
             if case .changed = document.diskState {
-                Button("Compare", action: actions.onCompareDisk)
+                Button(EditorHelp.Names.compare, action: actions.onCompareDisk)
                     .buttonStyle(.borderedProminent)
                     .help("Compare a snapshot of your buffer with the file on disk")
-                Button("Discard Mine and Reload", role: .destructive) { confirmsDiscard = true }
+                Button(EditorHelp.Names.discardAndReload, role: .destructive) { confirmsDiscard = true }
                     .help("Read the file again, discarding your unsaved edits")
-                Button("Keep Mine", action: actions.onKeepEdits)
+                Button(EditorHelp.Names.keepMine, action: actions.onKeepEdits)
                     .help("Keep your edits; saving overwrites the file on disk")
             }
         }
         .confirmationDialog("Discard your edits to \(document.title)?", isPresented: $confirmsDiscard,
                             titleVisibility: .visible) {
-            Button("Discard Mine and Reload", role: .destructive, action: actions.onReload)
+            Button(EditorHelp.Names.discardAndReload, role: .destructive, action: actions.onReload)
             Button("Cancel", role: .cancel) {}
         } message: {
             Text("The file is read again from disk, replacing your unsaved edits.")

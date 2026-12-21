@@ -37,7 +37,7 @@ struct EditorKeptEditsItem: View {
                     Text(EditorKeepMine.shortText(changedAt: changedAt, time: EditorChangedOnDiskItem.time)).lineLimit(1)
                 }
             }
-            Button("Compare", action: compare)
+            Button(EditorHelp.Names.compare, action: compare)
                 .fixedSize()
                 .help("Compare a snapshot of your buffer with the file on disk")
                 .accessibilityIdentifier("editor-kept-compare")
@@ -48,18 +48,18 @@ struct EditorKeptEditsItem: View {
                 .accessibilityIdentifier("editor-kept-reload")
         }
         .confirmationDialog("Discard your edits to \(title)?", isPresented: $confirmsDiscard, titleVisibility: .visible) {
-            Button("Discard Mine and Reload", role: .destructive, action: reload)
+            Button(EditorHelp.Names.discardAndReload, role: .destructive, action: reload)
             Button("Cancel", role: .cancel) {}
         } message: {
             Text("The file is read again from disk, replacing your unsaved edits.")
         }
-        .help(EditorKeepMine.text(changedAt: changedAt, time: EditorChangedOnDiskItem.time))
+        .help(EditorKeepMine.text(changedAt: changedAt, time: EditorChangedOnDiskItem.time) + "\n" + EditorHelp.pointer)
         // Above the changed-on-disk notice (2), the counts and the viewed item (1).
         .layoutPriority(EditorStatusPriority.keptEdits)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(EditorKeepMine.accessibilityLabel(changedAt: changedAt, time: EditorChangedOnDiskItem.time))
-        .accessibilityAction(named: "Compare", compare)
-        .accessibilityAction(named: "Discard Mine and Reload") { confirmsDiscard = true }
+        .accessibilityAction(named: EditorHelp.Names.compare, compare)
+        .accessibilityAction(named: EditorHelp.Names.discardAndReload) { confirmsDiscard = true }
         .accessibilityIdentifier("editor-kept-edits")
     }
 }

@@ -29,7 +29,7 @@ struct EditorViewedStatusItem: View {
             }
             .disabled(!item.isEnabled)
             .layoutPriority(EditorStatusPriority.counts)
-            .help(item.help)
+            .help(item.help + "\n" + EditorHelp.pointer)
             .accessibilityElement(children: .ignore)
             .accessibilityLabel("Viewed state")
             .accessibilityValue(item.accessibilityValue)

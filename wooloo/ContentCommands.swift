@@ -89,6 +89,9 @@ final class ContentWindowModel: ObservableObject {
     @Published var showsFilesSidebar = true
     @Published var showsSessionPicker = false
     @Published var showsSettings = false
+    /// The in-app help for the editor and Review, and the topic it opens at (#482).
+    @Published var showsEditorHelp = false
+    var editorHelpTopic = EditorHelp.Topic.changedOnDisk
     @Published var settingsShowShortcuts = false
     @Published var settingsShowRemoteAccess = false
     /// The Settings page last open in this window, to reopen on it: not saved anywhere, and not
@@ -298,6 +301,12 @@ struct ContentCommands {
         perform(command)
     }
 
+    /// Opens the in-app help for the editor and Review, at a topic (the first one from the Help menu).
+    func showEditorHelp(_ topic: EditorHelp.Topic = .changedOnDisk) {
+        window.editorHelpTopic = topic
+        window.showsEditorHelp = true
+    }
+
     func perform(_ command: HerdrCommand) {
         // A herdr-core layout wooloo can't read stays as it is, whatever asked: a menu, the
         // palette, a Herdr key binding, or ⌘W's fall-through to the terminal tab.
@@ -317,6 +326,7 @@ struct ContentCommands {
             window.settingsShowShortcuts = true
             window.settingsShowRemoteAccess = false
             window.showsSettings = true
+        case .editorHelp: showEditorHelp()
         case .settings:
             window.settingsShowShortcuts = false
             window.settingsShowRemoteAccess = false

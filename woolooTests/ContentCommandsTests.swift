@@ -769,6 +769,15 @@ final class ContentCommandsTests: XCTestCase {
         XCTAssertTrue(window.showsSettings)
         XCTAssertFalse(window.settingsShowShortcuts)
         window.showsSettings = false
+        commands.perform("editor_help")
+        XCTAssertTrue(window.showsEditorHelp, "the Help menu's editor help opens its own sheet")
+        XCTAssertEqual(window.editorHelpTopic, .changedOnDisk)
+        XCTAssertFalse(window.showsSettings)
+        window.showsEditorHelp = false
+        commands.showEditorHelp(.keepMine)
+        XCTAssertEqual(window.editorHelpTopic, .keepMine, "the banner's button opens at Keep Mine")
+        window.showsEditorHelp = false
+        window.showsSettings = false
         commands.perform("remote_access")
         XCTAssertTrue(window.showsSettings)
         XCTAssertTrue(window.settingsShowRemoteAccess)

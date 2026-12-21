@@ -438,6 +438,7 @@ struct WoolooCommandItem: Identifiable, Equatable {
         .init("setup_herdr", "Herdr", "Set Up Local Herdr…"),
         .init("remote_access", "Herdr", "Remote Access…"),
         .init("help", "Help", "Keyboard Shortcuts"),
+        .init("editor_help", "Help", EditorHelp.title),
         .init("command_palette", "View", "Command Palette…", KeyboardShortcut("p", modifiers: [.command, .shift])),
         .init("quick_open", "File", "Go to File…", KeyboardShortcut("p", modifiers: .command), requires: .files),
         .init("go_to_symbol", "File", "Go to Symbol in File…", KeyboardShortcut("o", modifiers: [.command, .shift]),

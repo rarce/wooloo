@@ -391,6 +391,9 @@ private struct DestinationContentView: View {
             HerdrConnectionsView(destinations: destinations, documents: documentStore,
                 catalog: catalog, runtime: runtime, closeConnection: removeConnection)
         }
+        .sheet(isPresented: $window.showsEditorHelp) {
+            EditorHelpView(topic: window.editorHelpTopic) { WoolooCommandItem.named($0)?.shortcutLabel }
+        }
         .sheet(isPresented: $window.showsSettings) {
             if destinations.canAccessActiveDestination {
                 // A herdr-core connection has no Herdr TUI to reload: its window edits this Mac's settings.
@@ -1206,6 +1209,7 @@ private struct DestinationContentView: View {
         actions.onOpenFile = { [sourceID = document.backupID] path in
             commands.openRelatedDocument(.file, path: path, sourceID: sourceID)
         }
+        actions.onOpenHelp = { commands.showEditorHelp($0) }
         actions.onJump = { documentStore.recordJump() }
         actions.onWalk = { documentStore.recordWalk(landingOn: $0) }
         actions.onGoBack = { documentStore.goBackInHistory() }

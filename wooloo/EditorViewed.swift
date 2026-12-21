@@ -26,7 +26,7 @@ struct EditorViewedItem: Equatable {
         return EditorViewedItem(isViewed: isViewed, isEnabled: true, disabledReason: nil)
     }
 
-    var title: String { isViewed ? "Viewed" : "Mark Viewed" }
+    var title: String { isViewed ? "Viewed" : EditorHelp.Names.markViewed }
     var symbol: String { isViewed ? "checkmark.circle.fill" : "circle" }
 
     var help: String {

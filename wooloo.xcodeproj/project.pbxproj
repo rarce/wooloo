@@ -472,6 +472,9 @@
 		C9EB00000000000000000003 /* EditorStatusHoverStyle.swift in Sources */ = {isa = PBXBuildFile; fileRef = C9EB00000000000000000004 /* EditorStatusHoverStyle.swift */; };
 		C9EB00000000000000000001 /* EditorStatusHover.swift in Sources */ = {isa = PBXBuildFile; fileRef = C9EB00000000000000000002 /* EditorStatusHover.swift */; };
 		C9EE00000000000000000001 /* EditorNextFile.swift in Sources */ = {isa = PBXBuildFile; fileRef = C9EE00000000000000000002 /* EditorNextFile.swift */; };
+		C9EF00000000000000000005 /* EditorHelpTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C9EF00000000000000000006 /* EditorHelpTests.swift */; };
+		C9EF00000000000000000003 /* EditorHelpView.swift in Sources */ = {isa = PBXBuildFile; fileRef = C9EF00000000000000000004 /* EditorHelpView.swift */; };
+		C9EF00000000000000000001 /* EditorHelp.swift in Sources */ = {isa = PBXBuildFile; fileRef = C9EF00000000000000000002 /* EditorHelp.swift */; };
 		C9EE00000000000000000005 /* EditorWalkStatus.swift in Sources */ = {isa = PBXBuildFile; fileRef = C9EE00000000000000000006 /* EditorWalkStatus.swift */; };
 		C9EE00000000000000000003 /* EditorNextFileTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C9EE00000000000000000004 /* EditorNextFileTests.swift */; };
 		C9EA00000000000000000050 /* EditorJumpHistoryTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C9EA00000000000000000051 /* EditorJumpHistoryTests.swift */; };
@@ -973,6 +976,9 @@
 		C9EB00000000000000000004 /* EditorStatusHoverStyle.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EditorStatusHoverStyle.swift; sourceTree = "<group>"; };
 		C9EB00000000000000000002 /* EditorStatusHover.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EditorStatusHover.swift; sourceTree = "<group>"; };
 		C9EE00000000000000000002 /* EditorNextFile.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EditorNextFile.swift; sourceTree = "<group>"; };
+		C9EF00000000000000000006 /* EditorHelpTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EditorHelpTests.swift; sourceTree = "<group>"; };
+		C9EF00000000000000000004 /* EditorHelpView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EditorHelpView.swift; sourceTree = "<group>"; };
+		C9EF00000000000000000002 /* EditorHelp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EditorHelp.swift; sourceTree = "<group>"; };
 		C9EE00000000000000000006 /* EditorWalkStatus.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EditorWalkStatus.swift; sourceTree = "<group>"; };
 		C9EE00000000000000000004 /* EditorNextFileTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EditorNextFileTests.swift; sourceTree = "<group>"; };
 		C9EA00000000000000000051 /* EditorJumpHistoryTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EditorJumpHistoryTests.swift; sourceTree = "<group>"; };
@@ -1189,6 +1195,8 @@
 				C9EB00000000000000000004 /* EditorStatusHoverStyle.swift */,
 				C9EB00000000000000000002 /* EditorStatusHover.swift */,
 				C9EE00000000000000000002 /* EditorNextFile.swift */,
+				C9EF00000000000000000004 /* EditorHelpView.swift */,
+				C9EF00000000000000000002 /* EditorHelp.swift */,
 				C9EE00000000000000000006 /* EditorWalkStatus.swift */,
 				C9EA0000000000000000005B /* EditorPolishText.swift */,
 				C9EA00000000000000000059 /* EditorBracketHighlight.swift */,
@@ -1403,6 +1411,7 @@
 				C9EB00000000000000000008 /* EditorKeyClashTests.swift */,
 				C9EB00000000000000000006 /* EditorStatusHoverTests.swift */,
 				C9EE00000000000000000004 /* EditorNextFileTests.swift */,
+				C9EF00000000000000000006 /* EditorHelpTests.swift */,
 				C9EA0000000000000000004B /* EditorReviewEntryTests.swift */,
 				C9EA00000000000000000021 /* EditorHunkTests.swift */,
 				C9EA00000000000000000023 /* EditorWorktreeTests.swift */,
@@ -1850,6 +1859,8 @@
 				C9EB00000000000000000003 /* EditorStatusHoverStyle.swift in Sources */,
 				C9EB00000000000000000001 /* EditorStatusHover.swift in Sources */,
 				C9EE00000000000000000001 /* EditorNextFile.swift in Sources */,
+				C9EF00000000000000000003 /* EditorHelpView.swift in Sources */,
+				C9EF00000000000000000001 /* EditorHelp.swift in Sources */,
 				C9EE00000000000000000005 /* EditorWalkStatus.swift in Sources */,
 				C9EA0000000000000000005A /* EditorPolishText.swift in Sources */,
 				C9EA00000000000000000058 /* EditorBracketHighlight.swift in Sources */,
@@ -2054,6 +2065,7 @@
 				C9EB00000000000000000007 /* EditorKeyClashTests.swift in Sources */,
 				C9EB00000000000000000005 /* EditorStatusHoverTests.swift in Sources */,
 				C9EE00000000000000000003 /* EditorNextFileTests.swift in Sources */,
+				C9EF00000000000000000005 /* EditorHelpTests.swift in Sources */,
 				C9EA0000000000000000004A /* EditorReviewEntryTests.swift in Sources */,
 				C9EA00000000000000000020 /* EditorHunkTests.swift in Sources */,
 				C9EA00000000000000000022 /* EditorWorktreeTests.swift in Sources */,
