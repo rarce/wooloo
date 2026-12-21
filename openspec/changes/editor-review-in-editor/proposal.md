@@ -14,10 +14,11 @@ Every decision here is judged as an ADE's: the person reviews and steers what an
   uses (`ReviewSession.sendNotes`, `ReviewNoteDelivery`): a pasted, never submitted message, with the target named
   on the button. Nothing is duplicated.
 - **N11** ⌥⌘V does the same in the editor as in Review: marks the file viewed and opens the next file with changes
-  that is not viewed, from the same list and order Review uses (the worktree's one `ReviewSession`).
+  that is not viewed, from the same list and order Review uses (the worktree's one `ReviewSession`, refreshed once
+  when no Review is on screen), with its paths mapped by the helper of #458.
 - **N10** An unseen change on disk keeps a quiet ring in the gutter on its first line until the person has seen it
-  (the caret reaches it) or the baseline goes; it yields to note marks and does not touch git's change bars.
-- **N18** Show Change and Revert Change get default keys (⌃⌘P, ⌃⌘⌫), tested against every key the app, Herdr
+  (a caret move after the ring appeared reaches it) or the baseline goes; it yields to note marks and does not touch git's change bars.
+- **N18** Show Change and Revert Change get default keys (⌥⌘P, ⌃⌘⌫), tested against every key the app, Herdr
   and macOS use, and written in `docs/review-shortcuts.md`.
 - **N13** Add Note offers "Save and Add Note…" for a file with unsaved edits.
 - **N4** The status bar's buttons and menus fill on hover and show the pointing-hand cursor.
@@ -26,6 +27,8 @@ Every decision here is judged as an ADE's: the person reviews and steers what an
 
 ### Modified Capabilities
 
+- `change-review`: the keyed-commands requirement no longer says that Mark Viewed only marks in the editor, and its
+  "no two available commands share a key" rule covers the text view's own aliases.
 - `editor-viewed-marks`: Mark Viewed in the editor goes to the next file.
 - `review-notes`: Save and Add Note; the editor sends notes; the notes item opens a send popover.
 - `editor-disk-changes`: the unseen-change mark in the gutter.
@@ -36,7 +39,10 @@ Every decision here is judged as an ADE's: the person reviews and steers what an
 
 Touches `EditorViewed*`, `EditorReviewCommands`, `EditorNotes*`, `EditorUnseen*`, `EditorLineChanges`,
 `EditorStatusBar` and its items, `CommandPalette` (`EditorCommand`), `ReviewCommand` titles and comments,
-`WorkspaceDocumentView` (modifier groups), `ContentCommands` (the note context for an editor) and the docs. It
+`EditorMultiCursor` (its key aliases become a table), `WorkspaceDocumentView` (modifier groups),
+`ContentCommands`/`ContentView` (one helper that gives the editor the worktree's session and note context) and the
+docs that say ⌥⌘V only marks. N11's code depends on #458 (dev-2's helper for top-level paths); `CLAUDE.md` also says
+⌥⌘V only marks, and is left to the user to confirm (the proposed text is in the design). It
 does not touch `WorkspaceFiles+Review.swift` or `ReviewWorkTree*` (dev-2's #458); anything that would is a
 question to the lead first. #482 (in-app help for Keep Mine and changes on disk) follows and edits the same status
 bar.

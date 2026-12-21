@@ -1,7 +1,7 @@
 ## MODIFIED Requirements
 
 ### Requirement: A note can be written from the editor
-Wooloo SHALL offer Add Note… (the Review menu's command, its shortcut and the command palette) while an editor has the keyboard, on the selected lines of the file it shows, and in the editor's context menu; it SHALL open the composer of Review with the quotation, and SHALL add the note, anchored to the work tree, to the inbox of the file's worktree, the one the Review tab of that worktree shows. While the buffer of a file that exists on disk has unsaved edits it SHALL be offered as "Save and Add Note…": it saves the tab with the editor's own save, conflict checks included, and only if that succeeds and the saved text is the buffer's opens the composer on the lines that were selected; if the save is refused or fails no composer opens and the editor says why. An untitled document SHALL stay unavailable, saying "Save first: the agent reads the file on disk". For a file that is not in a Git repository it SHALL offer Copy as Note… instead of an inbox.
+Wooloo SHALL offer Add Note… (the Review menu's command, its shortcut and the command palette) while an editor has the keyboard, on the selected lines of the file it shows, and in the editor's context menu; it SHALL open the composer of Review with the quotation, and SHALL add the note, anchored to the work tree, to the inbox of the file's worktree, the one the Review tab of that worktree shows. While the buffer of a file that exists on disk has unsaved edits it SHALL be offered as "Save and Add Note…": it saves the tab with the editor's own save, conflict checks included, says "Saved" (to VoiceOver and in the status line), and only if that succeeds and the saved text is the buffer's opens the composer on the lines that were selected; if the save is refused or fails no composer opens and the editor says why. An untitled document SHALL stay unavailable, saying "Save first: the agent reads the file on disk". For a file that is not in a Git repository it SHALL offer Copy as Note… instead of an inbox.
 #### Scenario: A selection
 - **WHEN** lines 40 to 44 of `src/a.swift` are selected in a saved editor of a worktree and Add Note… is chosen
 - **THEN** the composer shows "src/a.swift, lines 40-44" and the five lines, and confirming with text adds a note on the file to the inbox of that worktree.
@@ -14,6 +14,9 @@ Wooloo SHALL offer Add Note… (the Review menu's command, its shortcut and the 
 #### Scenario: Unsaved edits
 - **WHEN** the buffer of a file on disk has unsaved edits and the person chooses Save and Add Note… (menu, palette, context menu or ⌥⌘N)
 - **THEN** the tab is saved and the composer opens on the selected lines; the context menu's item says "Save and Add Note…".
+#### Scenario: Saved is said
+- **WHEN** the tab was saved for the note
+- **THEN** "Saved" is announced and shown before the composer opens.
 #### Scenario: The save fails
 - **WHEN** the save is refused (the file changed on disk, no permission) or fails
 - **THEN** no composer opens, nothing is added, and the editor says why, with the tab's unsaved edits intact.
@@ -60,13 +63,19 @@ The editor SHALL show, among the status bar's leading items, how many notes wait
 ## ADDED Requirements
 
 ### Requirement: Notes can be sent from the editor
-Wooloo SHALL send the notes waiting in a file's worktree from the editor with the path Review's tray uses, `ReviewSession.sendNotes` of the worktree's one session and `ReviewNoteDelivery`, and SHALL NOT keep a second implementation: the message is built from the same resolution of each note against its own scope or the file as it is on disk now, pasted into the input of a live agent and never submitted, with the clipboard only as the fallback, and the notes leave the inbox only when pasted. The editor SHALL give the session the send context the review tab gives it, built for the file's location. "Send Notes to Agent…" (the Review menu's command and the palette, with no key of its own) SHALL be offered while an editor has the keyboard and its worktree has notes, and SHALL open the notes item's popover. The popover's "Send to <agent>" button SHALL name the agent as the tray's does, the target SHALL be looked up when the popover opens and again on Send, and a send whose target changed SHALL send nothing and say who the target is now. "Send" SHALL be disabled with the tray's reason when there is no agent, and "Copy" SHALL copy the message and keep every note. A buffer with unsaved edits SHALL NOT block a send: the popover says that the notes refer to the file on disk.
+Wooloo SHALL send the notes waiting in a file's worktree from the editor with the path Review's tray uses, `ReviewSession.sendNotes` of the worktree's one session and `ReviewNoteDelivery`, and SHALL NOT keep a second implementation: the message is built from the same resolution of each note against its own scope or the file as it is on disk now, pasted into the input of a live agent and never submitted, with the clipboard only as the fallback, and the notes leave the inbox only when pasted. The editor SHALL give the session the send context the review tab gives it, built for the review document's worktree location (not the editor's Space location, which in a listed worktree names another agent), by the one helper that creates the session. The popover SHALL render the session's target live, SHALL run a full refresh of it when it opens and SHALL follow the window's changes while it is open, so that the button's name and the guard of the send read the same target. "Send Notes to Agent…" (the Review menu's command and the palette, with no key of its own) SHALL be offered while an editor has the keyboard and its worktree has notes, and SHALL open the notes item's popover. The popover's "Send to <agent>" button SHALL name the agent as the tray's does, the target SHALL be looked up when the popover opens and again on Send, and a send whose target changed SHALL send nothing and say who the target is now. "Send" SHALL be disabled with the tray's reason when there is no agent, and "Copy" SHALL copy the message and keep every note. A buffer with unsaved edits SHALL NOT block a send: the popover says that the notes refer to the file on disk.
 #### Scenario: Sending
 - **WHEN** three notes wait, the worktree's agent is live and the person presses "Send to Claude" in the popover
 - **THEN** one message with the three notes is pasted into the agent's input without Enter, the three notes leave the inbox, and the status line says it was pasted.
 #### Scenario: The same message as Review's
 - **WHEN** the same inbox is sent from the editor and, on another occasion, from the tray
 - **THEN** the pasted text is the same.
+#### Scenario: A listed worktree
+- **WHEN** the file belongs to a worktree listed in Review that is not the Space's own
+- **THEN** the popover names the agent of that worktree and a send goes to it, not to the Space's agent.
+#### Scenario: The target moves while the popover is open
+- **WHEN** the worktree's agent is replaced while the popover is open
+- **THEN** the button's name follows it without reopening, and a press sends to the agent it names or to nobody.
 #### Scenario: The target changed
 - **WHEN** the agent was replaced between the popover opening and the press
 - **THEN** nothing is pasted and the popover says the target is now another one.

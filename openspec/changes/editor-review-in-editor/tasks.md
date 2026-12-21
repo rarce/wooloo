@@ -10,68 +10,86 @@
 
 - [ ] 2.1 `EditorNoteAvailability`: a dirty file on disk is `.saveAndAdd`, an untitled one stays
   `.unavailable("Save first…")`; titles "Save and Add Note…" for the menu, palette, context menu and key.
-- [ ] 2.2 The command saves through the editor's own save, then opens the composer only if the save succeeded and
-  the saved text is the buffer's; otherwise it says why and keeps the edits. Tests: dirty, untitled, refused save,
-  failed save, a save that changes the text.
+- [ ] 2.2 The command saves through the editor's own save, announces "Saved" (VoiceOver and the status line), then
+  opens the composer only if the save succeeded and the saved text is the buffer's; otherwise it says why and keeps
+  the edits. Tests: dirty, untitled, refused save, failed save, a save that changes the text, "Saved" before the
+  composer.
 
-## 3. N11: ⌥⌘V goes to the next file
+## 3. N11: ⌥⌘V goes to the next file (after #458 merges; main merged into the branch, no rebase)
 
+- [ ] 3.0 One helper in `ContentCommands`/`ContentView` that returns the worktree's `ReviewSession` with the review
+  tab's `spaceRoot` rule (the Space's root only when the Space is local, else nil) and its `ReviewNoteSendContext`
+  for the review document's worktree location (`reviewLocation(root:in:)`); the review tab and the editor both use it.
 - [ ] 3.1 Share `ReviewState.file(after:matching:)` as the one function (no copy in the editor).
-- [ ] 3.2 `EditorViewedModel`/`EditorReviewCommands`: ⌥⌘V marks (if not viewed) and asks the worktree's
-  `ReviewSession` (`ReviewSessions.session(for:spaceRoot:)`) for the next file that is not viewed and openable;
-  asks it for one read first when it has none; opens the file at its first change in the same pane; skips deleted
-  files; at the last file only marks and says so. Does not touch `WorkspaceFiles+Review.swift` or `ReviewWorkTree*`.
-- [ ] 3.3 Availability: off while dirty ("Save first") and when there is nothing to mark and nowhere to go; an
-  already viewed file still goes to the next one.
+- [ ] 3.2 `EditorViewedModel`/`EditorReviewCommands`: ⌥⌘V marks (if not viewed) and chooses the next file that is not
+  viewed and openable from the worktree's session; when no Review tab of that worktree is on screen it refreshes the
+  session once first, off the main thread; maps the path with #458's helper (no mapping of its own); opens it at its
+  first change in the same pane; skips deleted files; at the last file only marks. Does not touch
+  `WorkspaceFiles+Review.swift` or `ReviewWorkTree*`.
+- [ ] 3.3 Availability is synchronous and does not wait for the list: on whenever the file can be marked or is viewed
+  and the buffer is clean, off for "Save first", no worktree or a file Review does not list. A press that finds nowhere
+  to go says "No more files to review".
 - [ ] 3.4 Tests with a fake session list: the same next file as Review's command for the same list and viewed set
-  (including a viewed file between, a deleted next file, the last file, an already viewed file, a session that has
-  read nothing), and the key is served by the focused editor only.
-- [ ] 3.5 Update `ReviewCommand.shortcut`'s comment, `EditorReviewCommands`' header and the "(in the editor it only
-  marks the file: #450)" lines of `docs/review-shortcuts.md`.
+  (a viewed file between, a deleted next file, the last file, an already viewed file, a session that has read
+  nothing, a stale list refreshed when no tab is on screen and used as is when one is), a Space inside the worktree
+  (`app/`), a listed file outside the Space (`lib/y.swift`), one session for the editor and the tab whoever asked
+  first, and the key served by the focused editor only.
+- [ ] 3.5 Everything that says "it only marks" (R4): the comments of `ReviewCommand.shortcut` and
+  `EditorReviewCommands`; `openspec/specs/change-review/spec.md:306` (the delta of this change);
+  `docs/editor-viewed-marks.md:8`; `docs/editor.md:96`; `docs/review-shortcuts.md:15` (the table row) and `:27`
+  (the list of what the editor serves). `CLAUDE.md:70` says it too (and the Editor shortcuts line): not edited here;
+  the proposed text goes in the PR for the user to confirm.
 
 ## 4. N12: send the notes from the editor
 
-- [ ] 4.1 `ContentCommands.reviewNoteContext(for:)` is what the editor gives the worktree's `ReviewSession` as
-  `noteContext` (the tab keeps setting its own); the editor chrome context carries a `sendNotes` entry that calls
-  `ReviewSession.sendNotes`, `copyNotes` and the target refresh, never a second path.
-- [ ] 4.2 The notes item opens a popover (count, "Send to <agent>", "Copy", "Open in Review" as the default button,
-  the last send's status line, the unsaved-edits remark) and the "Send Notes to Agent…" command opens it; the item
-  stays out of the status bar when there are no notes. Accessibility labels and the announcement of the result as
-  in the tray.
-- [ ] 4.3 Tests: the pasted message equals the tray's for the same notes; a changed target sends nothing; no agent
-  disables Send and keeps Copy; notes leave the inbox only when pasted; a never-shown Review; a dirty buffer allows a
-  send. Use the fakes of `ReviewNoteDelivery`'s tests.
+- [ ] 4.1 The editor chrome context carries a `sendNotes` entry that calls the session's `sendNotes`, `copyNotes` and
+  `refreshNoteTarget`, never a second path; the session's `noteContext` is the one of task 3.0 (the review
+  document's worktree location, not the Space's).
+- [ ] 4.2 The notes item opens a popover (count, "Send to <agent>" rendered from `session.noteTarget` live, "Copy",
+  "Open in Review" as the default button, the last send's status line, the unsaved-edits remark); it runs a full
+  `refreshNoteTarget()` when it opens and subscribes to `noteChanges` while open; "Send Notes to Agent…" opens it.
+  The item stays out of the status bar when there are no notes. Accessibility labels and the announcement of the
+  result as in the tray.
+- [ ] 4.3 Tests: the pasted message equals the tray's for the same notes; a changed target sends nothing; the button
+  follows a target that changes while the popover is open; a listed worktree picks its own agent and the Space's is
+  not used; no agent disables Send and keeps Copy; notes leave the inbox only when pasted; a never-shown Review; a
+  dirty buffer allows a send. Use the fakes of `ReviewNoteDelivery`'s tests.
 
 ## 5. N18: keys for Show Change and Revert Change
 
 - [ ] 5.1 `EditorCommand.revertChange` (the peek's revert on the caret's change; unstaged hunk of an editable source;
-  buffer only, undoable), `showChange` ⌃⌘P and `revertChange` ⌃⌘⌫, in `editorDecides` and `needsSource`, in the
+  buffer only, undoable), `showChange` ⌥⌘P and `revertChange` ⌃⌘⌫, in `editorDecides` and `needsSource`, in the
   editor's menu and palette.
-- [ ] 5.2 A test over `EditorCommand` and `ReviewCommand` shortcuts: no duplicates, none in the list of macOS keys
-  the design names, none in `HerdrKeyChord.editorOwned`; and the menu test that every command is listed once.
+- [ ] 5.2 `EditorMultiCursor.keyAliases`: the Emacs aliases (⌃⌘P above, ⌃⌘N below, ⌃⌘G and ⌃⌘D previous occurrence)
+  as one table that the handler (`EditorMultiCursor.swift:505-520`) and the test read. The clash test lists every
+  `EditorCommand`, `ReviewCommand` and alias key and fails on a duplicate, on a key of `HerdrKeyChord.editorOwned`
+  and on the macOS keys the design names; and the menu test that every command is listed once.
 - [ ] 5.3 Document both keys in `docs/review-shortcuts.md` and `docs/editor.md` ("Where a key applies" included).
 
 ## 6. N10: the unseen-change ring in the gutter
 
-- [ ] 6.1 Pure: `EditorUnseenMarks` (hunk identity by new-side text hash and occurrence index; which hunks are seen
-  given the caret; the line each ring takes given note-mark lines; hidden while dirty). Foundation only.
+- [ ] 6.1 Pure: `EditorUnseenMarks` (hunk identity by new-side text hash and occurrence index, by the old side's hash
+  for a pure deletion; seen only by a selection change after the ring appeared; the line each ring takes given
+  note-mark lines, and the line after the wedge for a deletion; hidden while dirty). Foundation only.
 - [ ] 6.2 The ring view in the gutter's margin beside the note marks (x 10-16, clear of the bars), refreshed with the
-  unseen hunks and the selection; accessibility element, no click.
-- [ ] 6.3 Tests: seen by caret, not by scrolling, identity across text moving above, a reload that changes the hunk,
-  note-mark precedence, no free line, dirty hides and undo restores, baseline dropped clears all.
+  unseen hunks and the selection; `hitTest` returns nil, it is not an `EditorNoteMarkView`; accessibility element.
+- [ ] 6.3 Tests: seen by a later caret move, not by scrolling, not by a caret already inside at the reload or a
+  restored selection, identity across text moving above, a deletion hunk, a reload that changes the hunk, note-mark
+  precedence, no free line, dirty hides and undo restores, baseline dropped clears all, and #446's peek coordinator
+  still takes a click on the change strip of a line with a ring.
 
 ## 7. Wiring and docs
 
 - [ ] 7.1 Every new modifier of `WorkspaceDocumentView` goes in one `reviewInEditorHooks` group with named bindings;
   no inline `Binding(get:set:)`, no `+ (cond ? …)` chains, labelled defaults, qualified statics, `import SwiftUI`
   where SwiftUI types are read, no main-actor initializer in a default parameter.
-- [ ] 7.2 Update `docs/editor.md` and `docs/review-shortcuts.md`; the Spanish/English strings follow the app's.
+- [ ] 7.2 Update `docs/editor.md`, `docs/editor-viewed-marks.md` and `docs/review-shortcuts.md` as 3.5 and 5.3 list; the strings follow the app's.
 
 ## 8. Validation, then archive
 
 - [ ] 8.1 macOS CI green (the checks only it catches); the Python tooling tests that run here.
 - [ ] 8.2 Mac checks listed for the user: the ⌥⌘V walk across a worktree, a send from the popover into a live agent,
-  a ring after a rewrite while looking at another tab, ⌃⌘P and ⌃⌘⌫ clash-free in a terminal Space, hover and cursor
+  a ring after a rewrite while looking at another tab, ⌥⌘P and ⌃⌘⌫ clash-free in a terminal Space, hover and cursor
   on every bar control.
 - [ ] 8.3 **Last commit:** archive this change (`openspec/changes/archive/<date>-editor-review-in-editor`) and fold
   its deltas into `openspec/specs`.
