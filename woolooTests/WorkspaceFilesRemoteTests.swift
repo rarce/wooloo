@@ -1925,6 +1925,10 @@ final class WorkspaceFilesRemoteTests: XCTestCase {
             XCTAssertEqual(try batchSections("repo", WorkspaceFiles.remoteBatchScript([]), shell: shell), [])
             XCTAssertEqual(try batchSections("repo", WorkspaceFiles.remoteBatchScript([(git + ["no-such-command"], false)]),
                                              shell: shell).count, 1)
+            // The account may export variables of the names the script uses; with two commands it never sets `c` itself.
+            XCTAssertEqual(try batchSections("repo", WorkspaceFiles.remoteBatchScript([(["echo", "a"], false), (["echo", "b"], false)]),
+                                             shell: "env d=/none p=1 sig=1 cleaning=1 c=1 n='1 2' " + shell),
+                           ["0 a\n | ", "0 b\n | "], shell)
         }
     }
 
@@ -1994,23 +1998,28 @@ final class WorkspaceFilesRemoteTests: XCTestCase {
         let shells = ["sh"] + (FileManager.default.isExecutableFile(atPath: "/bin/dash") ? ["/bin/dash"] : [])
         for shell in shells {
             let tmp = WorkspaceFiles.quote(sandbox.path("tmp"))
-            let run = "TMPDIR=" + tmp + " " + shell + " -c " + WorkspaceFiles.quote(script)
+            // The account exports `sig`, `p` and `cleaning`, which the script uses: it must set them itself.
+            let run = "sig=1 p=1 cleaning=1 TMPDIR=" + tmp + " " + shell + " -c " + WorkspaceFiles.quote(script)
             // The reader goes away after ten bytes.
             try sandbox.sh("cd repo && " + run + " | head -c 10 > /dev/null")
             XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: sandbox.path("tmp")), [], shell)
-            // A TERM as soon as a command started, twenty times: each time at another point of the script.
-            try sandbox.sh("cd repo; i=0; while [ $i -lt 20 ]; do i=$((i + 1)); rm -f \(started); "
+            // A TERM as soon as a command started, followed at once by a HUP and a TERM, twenty times:
+            // each time at another point of the script. bash can lose a signal that arrives as it changes a
+            // trap, and then ends normally, so not every round has to fail, but each removes the folder.
+            try sandbox.sh("cd repo; stopped=0; i=0; while [ $i -lt 20 ]; do i=$((i + 1)); rm -f \(started); "
                            + run + " > /dev/null 2>&1 & pid=$!; n=0; "
                            + "while [ ! -e \(started) ] && [ $n -lt 2000 ]; do sleep 0.005; n=$((n + 1)); done; "
-                           + "[ -e \(started) ]; kill $pid; status=0; wait $pid || status=$?; [ $status -ne 0 ]; "
-                           + "[ -z \"$(ls -A \(tmp))\" ] || exit 1; done")
+                           + "[ -e \(started) ]; kill $pid; kill -HUP $pid 2>/dev/null || true; kill $pid 2>/dev/null || true; "
+                           + "wait $pid || stopped=$((stopped + 1)); "
+                           + "[ -z \"$(ls -A \(tmp))\" ] || exit 1; done; [ $stopped -gt 0 ]")
             XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: sandbox.path("tmp")), [], shell)
         }
     }
 
     /// A job that does not die when told to must not keep the script, and with it the connection,
-    /// for more than about a second: the script kills it, and still removes its folder. Here the
-    /// jobs' own shells ignore TERM, which no command can arrange, so the script is edited to.
+    /// for more than about a second: the script kills it, and still removes its folder, though
+    /// the signal comes again while it waits, as when wooloo cancels and the channel then drops.
+    /// Here the jobs' own shells ignore TERM, which no command can arrange, so the script is edited to.
     func testBatchScriptDoesNotWaitForeverForAJobThatIgnoresTerm() throws {
         let started = WorkspaceFiles.quote(sandbox.path("started"))
         var script = WorkspaceFiles.remoteBatchScript([
@@ -2024,11 +2033,13 @@ final class WorkspaceFilesRemoteTests: XCTestCase {
         let shells = ["sh"] + (FileManager.default.isExecutableFile(atPath: "/bin/dash") ? ["/bin/dash"] : [])
         for shell in shells {
             let run = "TMPDIR=" + WorkspaceFiles.quote(sandbox.path("tmp")) + " " + shell + " -c " + WorkspaceFiles.quote(script)
-            let began = Date()
+            // TERM when a command started, again 0.3 s and 0.6 s later: the script is then waiting.
+            // The time from the first to the exit is in whole seconds, so at most 3 means under 4.
             try sandbox.sh("rm -f \(started); " + run + " > /dev/null 2>&1 & pid=$!; n=0; "
                            + "while [ ! -e \(started) ] && [ $n -lt 200 ]; do sleep 0.05; n=$((n + 1)); done; "
-                           + "[ -e \(started) ]; kill $pid; status=0; wait $pid || status=$?; [ $status -ne 0 ]")
-            XCTAssertLessThan(Date().timeIntervalSince(began), 4, shell)
+                           + "[ -e \(started) ]; t0=$(date +%s); kill $pid; "
+                           + "sleep 0.3; kill $pid 2>/dev/null || true; sleep 0.3; kill $pid 2>/dev/null || true; "
+                           + "status=0; wait $pid || status=$?; [ $status -ne 0 ]; [ $(($(date +%s) - t0)) -le 3 ]")
             XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: sandbox.path("tmp")), [], shell)
         }
     }

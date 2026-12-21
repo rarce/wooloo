@@ -1131,32 +1131,54 @@ extension WorkspaceFiles {
         // `start` runs a command in the background and `run` in the foreground, each into files
         // numbered by its section; `emit` prints sections. The traps come first, before the folder
         // exists, so a signal at any moment finds the script either with nothing to remove or able
-        // to remove it. A signal makes the script exit, and the EXIT trap stops the jobs still
-        // running, waits for them, and removes the folder. Waiting matters: a job that is still
-        // running creates its files after `rm` listed the folder, which then cannot be removed.
-        // `run` redirects a group, not the command, so the job's own shell opens the files and
-        // cannot do so after it was killed, as the command it forks would. `start` records the
-        // job's process id with signals only noted, since one that arrived between `&` and the
-        // record would leave a job nobody stops; `jobs -p` cannot replace the record, as dash
-        // prints nothing from a command substitution and bash 3.2 sometimes nothing directly.
-        // The wait ends after a second at most: a watchdog sends KILL to what ignored the signal,
-        // so a job stuck in disk I/O cannot keep the connection busy. SIGPIPE is among the
-        // signals: without a terminal, sshd sends no SIGHUP when the client goes away, so the
-        // script only learns it when `emit` writes, and dash or BusyBox would otherwise die there
-        // without running the EXIT trap. The folder is named from a template, which every `mktemp`
-        // takes and macOS needs to honor TMPDIR, and the name shows what left it behind.
+        // to remove it. A signal makes the script clean up and exit, and so does any other exit:
+        // `cleanup` stops the jobs still running, waits for them, and removes the folder. Waiting
+        // matters: a job that is still running creates its files after `rm` listed the folder,
+        // which then cannot be removed. `run` redirects a group, not the command, so the job's own
+        // shell opens the files and cannot do so after it was killed, as the command it forks would.
+        // `start` records the job's process id with signals only noted, since one that arrived
+        // between `&` and the record would leave a job nobody stops; `jobs -p` cannot replace the
+        // record, as dash prints nothing from a command substitution and bash 3.2 sometimes nothing
+        // directly. The wait ends after about a second: a watchdog then sends KILL to a job that did
+        // not die of the first signal, as when the account ignores TERM, so it cannot keep the
+        // connection busy. It sends it only to a process that is still a child of the script, as the
+        // number may have been given to another since; where `ps` does not say (BusyBox's has no
+        // `-p`) it sends it anyway, and it is itself stopped with KILL, as it inherits that TERM is
+        // ignored. A second signal, such as the channel dropping after a cancel, must not end the
+        // script before the folder is removed: `cleanup` ignores them first and runs once, and a
+        // handler that finds it running does nothing. A signal already noted by then can end a
+        // `wait` early, so it is repeated, and bash was still seen, about once in some thousand
+        // stops, to go on before a job had died: `rm` then fails on the file the job added, and is
+        // tried again a second later. SIGPIPE is among the signals: without a terminal, sshd sends
+        // no SIGHUP when the client goes away, so the script only learns it when `emit` writes, and
+        // dash or BusyBox would otherwise die there without running the EXIT trap. SIGINT is
+        // ignored: nothing sends it without a terminal, and bash 3.2, the `sh` of macOS, can spin
+        // forever when one that has a trap arrives as it waits. The variables are set before any is
+        // read, as an account may export one of the same name. The folder is named from a template,
+        // which every `mktemp` takes and macOS needs to honor TMPDIR, and the name shows what left
+        // it behind.
+        let stop = #"[ -n "$cleaning" ] || { cleanup; exit 1; }"#
         var lines = [
             #"d="#,
             #"p="#,
-            #"trap 'if [ -n "$p" ]; then kill $p 2>/dev/null; "#
-                + #"(sleep 1; kill -KILL $p 2>/dev/null) </dev/null >/dev/null 2>&1 & w=$!; "#
-                + #"wait $p; kill $w 2>/dev/null; fi; [ -z "$d" ] || rm -rf "$d"' EXIT"#,
-            #"trap 'exit 1' HUP INT PIPE TERM"#,
+            #"sig="#,
+            #"cleaning="#,
+            #"c="#,
+            #"n=0"#,
+            #"cleanup() { [ -z "$cleaning" ] || return 0; cleaning=1; trap "" HUP PIPE TERM; "#
+                + #"if [ -n "$p" ]; then kill $p 2>/dev/null; "#
+                + #"(sleep 1; for q in $p; do pp=$(ps -o ppid= -p $q 2>/dev/null | tr -d " "); "#
+                + #"[ -z "$pp" ] || [ "$pp" = "$$" ] && kill -KILL $q 2>/dev/null; done) </dev/null >/dev/null 2>&1 & w=$!; "#
+                + #"for k in 1 2 3 4; do wait $p 2>/dev/null; done; kill -KILL $w 2>/dev/null; fi; "#
+                + #"[ -z "$d" ] || rm -rf "$d" 2>/dev/null || { sleep 1; rm -rf "$d"; }; }"#,
+            #"trap cleanup EXIT"#,
+            #"trap "" INT"#,
+            "trap '\(stop)' HUP PIPE TERM",
             #"d=$(mktemp -d "${TMPDIR:-/tmp}/wooloo-batch.XXXXXX") || exit 1"#,
             #"export GIT_OPTIONAL_LOCKS=0"#,
             #"run() { i=$1; shift; { "$@"; } >"$d/o$i" 2>"$d/e$i"; r=$?; echo "$r" >"$d/r$i"; return $r; }"#,
             #"start() { if [ "${c:-0}" -gt 0 ] 2>/dev/null && [ "$n" -ge $((c * 2)) ]; then wait; n=0; p=; fi; "#
-                + #"trap 'sig=1' HUP INT PIPE TERM; run "$@" & p="$p $!"; trap 'exit 1' HUP INT PIPE TERM; "#
+                + #"trap 'sig=1' HUP PIPE TERM; run "$@" & p="$p $!"; trap '\#(stop)' HUP PIPE TERM; "#
                 + #"[ -z "$sig" ] || exit 1; n=$((n + 1)); }"#,
             #"emit() { for i do r=$(cat "$d/r$i" 2>/dev/null); "#
                 + #"printf 'wooloo-section %s %s %s\n' "${r:-1}" $(wc -c <"$d/o$i") $(wc -c <"$d/e$i"); "#
@@ -1165,7 +1187,7 @@ extension WorkspaceFiles {
         func words(_ words: [String]) -> String { words.map(quote).joined(separator: " ") }
         // Two background commands never reach the cap, so their batch skips looking up the processors.
         if commands.filter({ !$0.gate }).count > 2 {
-            lines.append(#"c=$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN 2>/dev/null); n=0"#)
+            lines.append(#"c=$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN 2>/dev/null)"#)
         }
         for (index, command) in commands.enumerated() {
             guard command.gate else {
