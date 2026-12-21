@@ -748,7 +748,7 @@ struct ContentCommands {
     /// level, which a Space in a folder of its repository is not (`ReviewRepositoryPaths.opening`).
     func openReviewFile(_ path: String, line: Int? = nil, in worktree: WorkspaceFileLocation) {
         guard let space = explorerLocation, acceptsFileAction(at: space) else { return }
-        let opened = window.reviews.repository(for: worktree)?.opening(path, in: worktree) ?? (worktree, path)
+        let opened = window.reviews.repository(for: worktree)?.opening(path, in: worktree) ?? (location: worktree, path: path)
         // The line is the saved file's. A tab with unsaved edits shows the line where a note's mark is: the saved
         // line moved onto the buffer (a line the edits removed stays as it was, as nothing better is known).
         var target = line
