@@ -478,6 +478,7 @@
 		C9EF00000000000000000003 /* EditorHelpView.swift in Sources */ = {isa = PBXBuildFile; fileRef = C9EF00000000000000000004 /* EditorHelpView.swift */; };
 		C9EF00000000000000000001 /* EditorHelp.swift in Sources */ = {isa = PBXBuildFile; fileRef = C9EF00000000000000000002 /* EditorHelp.swift */; };
 		D49700000000000000000001 /* AgentStatusRules.swift in Sources */ = {isa = PBXBuildFile; fileRef = D49700000000000000000002 /* AgentStatusRules.swift */; };
+		D49700000000000000000007 /* AgentStatusRules.swift in Sources */ = {isa = PBXBuildFile; fileRef = D49700000000000000000002 /* AgentStatusRules.swift */; };
 		C9EE00000000000000000005 /* EditorWalkStatus.swift in Sources */ = {isa = PBXBuildFile; fileRef = C9EE00000000000000000006 /* EditorWalkStatus.swift */; };
 		C9EE00000000000000000003 /* EditorNextFileTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C9EE00000000000000000004 /* EditorNextFileTests.swift */; };
 		C9EA00000000000000000050 /* EditorJumpHistoryTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C9EA00000000000000000051 /* EditorJumpHistoryTests.swift */; };
@@ -1679,6 +1680,7 @@
 				C3000000000000000000CA26 /* CrewMessaging.swift in Sources */,
 				C3000000000000000000CA27 /* CoreProtocol.swift in Sources */,
 				C3000000000000000000CA28 /* CoreConnection.swift in Sources */,
+				D49700000000000000000007 /* AgentStatusRules.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
