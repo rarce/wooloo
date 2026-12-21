@@ -89,7 +89,7 @@
 
 - [ ] 4.1 (design.md "Phase 4" H1-H7) Star health. Each is its own commit with its tests:
   - [ ] 4.1a The fake core leaves the terminals of a machine that does not answer out of `terminal.list`, as core 0.1.23 does; `CrewMachines.presence`
-    (H1): a placed role that is not listed is created or resumed only when its own machine answers that it is absent, in the plan and in the start.
+    (H1): a placed role that is not listed is created or resumed only when its own machine answers that it has no live terminal of the crew (asked by `crew.project`, not by `crew.tab`), in the plan and in the start.
     "Running" is per role and not per machine, in `CrewLauncher`, `planBundle` and the early return of `CrewRemoteFacts.input`; another role of the crew on the machine leaves the placed one alone.
   - [ ] 4.1b `CrewStarHealth` (H2, H3), pure and compiled by the helper: the role's link to the hub, moved out of `CrewRemoteHub.judge` with no new
     condition for a replacement, and the hub's five states (`ended`, `unknown`, `shell`, `agent`, `other`). `Identity`, `Status`, `claimed`, the label names, `claudeArguments` and the choice of the current hub move with it; so that 4.1d and 4.1e can go side by side, it also has the names of the two new labels and `origin` (H5), which nothing uses until then.
@@ -98,7 +98,7 @@
   - [ ] 4.1d Sessions (H5, H6): the launching session and the machine's core id are noted before the run, as a precondition, and the run carries the launching core's id, which decides whose role it is (`crew.hub.server`, from the connection's `hello`; without it the run is not sent), and the session, for the texts (`crew.hub.session`); a machine with another core id is
     `unknown`, with its own sentence; a live role of unknown origin is left alone unless its hub is on this core; a role started from another session is
     left alone by the plan and by Revoke until it is released.
-  - [ ] 4.1e `wooloo-crew` (H7): the `warning` of `peer`, `send` and `whois`, and what is said when the machine is down or cannot be read;
+  - [ ] 4.1e `wooloo-crew` (H7): the `warning` of `peer`, `send` and `whois`, the refusal for a role that another core launched, and what is said when the machine is down or cannot be read;
     a local terminal of a placed role is not a ready recipient, nor a sender, until its machine answers `absent`.
 
 - [ ] 4.2 (design.md "Phase 4" T1-T4; needs 4.1a and 4.1d) `CrewManifestTransition` (`validate_transition`): a live role on a declared machine blocks a roster, board-writer or
