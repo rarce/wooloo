@@ -94,4 +94,66 @@ final class CrewMachinesTests: XCTestCase {
                        "mkdir -p -- '/home/ci/wooloo/.herdr/prompts' && cat > '/home/ci/wooloo/.herdr/prompts/dev.txt'")
         XCTAssertEqual(CrewMachines.writeScript(path: "/it's/a b/x.txt"), #"mkdir -p -- '/it'\''s/a b' && cat > '/it'\''s/a b/x.txt'"#)
     }
+
+    // MARK: Whether a role runs on a machine
+
+    private func answer(_ output: String, code: Int? = 0, truncated: Bool = false, timedOut: Bool = false) -> CrewMachines.Exec {
+        .init(code: code, stdout: output, stderr: "", truncated: truncated, timedOut: timedOut)
+    }
+
+    private func presence(_ answer: CrewMachines.Exec?, listed: [CrewMachines.Listed] = []) -> CrewMachines.Presence {
+        CrewMachines.presence(of: "fx-dev", on: "build-box", answer: answer, listed: listed)
+    }
+
+    private func listed(_ address: String, tab: String?, live: Bool = true) -> CrewMachines.Listed {
+        .init(address: address, isLive: live, tab: tab)
+    }
+
+    func testTheMachineIsAskedForTheTerminalsOfTheCrewAndNotOfARole() {
+        let line = CrewMachines.terminalsLine(crew: "it's-1")
+        XCTAssertEqual(line, CrewMachines.posix(#"hc --json ls --label 'crew.project=it'\''s-1'"#))
+        XCTAssertFalse(line.contains("crew.tab"), line)
+    }
+
+    func testTheTerminalsAMachineLists() {
+        XCTAssertEqual(CrewMachines.liveTerminals(in: "{\"hidden_finished\":0,\"terminals\":[]}\n"), [])
+        XCTAssertEqual(CrewMachines.liveTerminals(in: #"{"terminals":[{"address":"t4","state":"live"},{"address":"t5","state":"finished"}]}"#), ["t4"])
+        XCTAssertEqual(CrewMachines.liveTerminals(in: #"{"terminals":[{"address":"t4"}]}"#), ["t4"], "a row with no state is not a finished one")
+        XCTAssertEqual(CrewMachines.liveTerminals(in: "Welcome to {box}\n{ not json\n{\n \"terminals\": [\n{\"address\":\"t4\"}]\n}\n"), ["t4"],
+                       "a banner before the JSON, and JSON on several lines")
+        for output in ["", "\n", "Permission denied\n", "[]", "{}", "{\"terminals\":null}", "{\"terminals\":{}}", "{\"terminals\":[{\"address\":\"t4\"}",
+                       "{\"terminals\":[{}]}", "{\"terminals\":[7]}", "{\"terminals\":[{\"address\":\"\"}]}", "{\"error\":\"no core\"}"] {
+            XCTAssertNil(CrewMachines.liveTerminals(in: output), output)
+        }
+    }
+
+    func testARoleIsAbsentOnlyWhenItsMachineSaysSo() {
+        let none = "{\"hidden_finished\":0,\"terminals\":[]}\n", one = #"{"terminals":[{"address":"t4","state":"live"}]}"#
+        XCTAssertEqual(presence(answer(none)), .absent)
+        XCTAssertEqual(presence(answer(#"{"terminals":[{"address":"mac/t4","state":"live"}]}"#)), .absent, "a terminal the machine mirrors is another machine's")
+        XCTAssertEqual(presence(answer(one)), .unlisted)
+        for doubtful in [nil, answer(none, code: 1), answer(none, code: nil), answer(none, truncated: true), answer(none, timedOut: true), answer("")] {
+            XCTAssertEqual(presence(doubtful), .unknown(.unanswered))
+        }
+    }
+
+    func testATerminalListedAsAnotherRolesIsNotThisRole() {
+        let one = #"{"terminals":[{"address":"t4","state":"live"}]}"#
+        let two = #"{"terminals":[{"address":"t4","state":"live"},{"address":"t5","state":"live"}]}"#
+        let other = listed("build-box/t4", tab: "fx-old")
+        XCTAssertEqual(presence(answer(one), listed: [other]), .absent)
+        XCTAssertEqual(presence(answer(two), listed: [other]), .unlisted, "that one is known, and there is one more")
+        for row in [listed("build-box/t4", tab: nil), listed("build-box/t4", tab: ""), listed("build-box/t4", tab: "fx-old", live: false),
+                    listed("build-box/t4", tab: "fx-dev"), listed("other-box/t4", tab: "fx-old"), listed("t4", tab: "fx-old")] {
+            XCTAssertEqual(presence(answer(one), listed: [row]), .unlisted, "\(row)")
+        }
+    }
+
+    func testAMachineThatIsNotConnectedCannotBeAsked() {
+        let down = CrewMachines.Machine(name: "build-box", state: "unreachable", why: "refused")
+        XCTAssertEqual(CrewMachines.doubt(about: "build-box", in: nil), .machinesUnreadable)
+        XCTAssertEqual(CrewMachines.doubt(about: "build-box", in: [.init(name: "other", state: "connected")]), .unknownMachine)
+        XCTAssertEqual(CrewMachines.doubt(about: "build-box", in: [down]), .notConnected(state: "unreachable", why: "refused"))
+        XCTAssertNil(CrewMachines.doubt(about: "build-box", in: [.init(name: "build-box", state: "connected")]))
+    }
 }

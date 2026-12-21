@@ -144,6 +144,7 @@
 		C47000000000000000000004 /* CrewRemoteHubTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C47000000000000000000003 /* CrewRemoteHubTests.swift */; };
 		C45000000000000000000008 /* CrewMachinesTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C45000000000000000000007 /* CrewMachinesTests.swift */; };
 		C4500000000000000000000A /* CrewRemotePlanTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C45000000000000000000009 /* CrewRemotePlanTests.swift */; };
+		C44A0000000000000000000A /* CrewRemotePresenceTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C44A00000000000000000009 /* CrewRemotePresenceTests.swift */; };
 		C46100000000000000000002 /* CrewRemoteLaunchTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C46000000000000000000002 /* CrewRemoteLaunchTests.swift */; };
 		C46300000000000000000004 /* CrewHostsAcceptanceTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C46200000000000000000004 /* CrewHostsAcceptanceTests.swift */; };
 		C44000000000000000000002 /* CrewHosts.swift in Sources */ = {isa = PBXBuildFile; fileRef = C44000000000000000000001 /* CrewHosts.swift */; };
@@ -712,6 +713,7 @@
 		C47000000000000000000003 /* CrewRemoteHubTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CrewRemoteHubTests.swift; sourceTree = "<group>"; };
 		C45000000000000000000007 /* CrewMachinesTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CrewMachinesTests.swift; sourceTree = "<group>"; };
 		C45000000000000000000009 /* CrewRemotePlanTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CrewRemotePlanTests.swift; sourceTree = "<group>"; };
+		C44A00000000000000000009 /* CrewRemotePresenceTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CrewRemotePresenceTests.swift; sourceTree = "<group>"; };
 		C46000000000000000000002 /* CrewRemoteLaunchTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CrewRemoteLaunchTests.swift; sourceTree = "<group>"; };
 		C46200000000000000000004 /* CrewHostsAcceptanceTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CrewHostsAcceptanceTests.swift; sourceTree = "<group>"; };
 		C44000000000000000000001 /* CrewHosts.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CrewHosts.swift; sourceTree = "<group>"; };
@@ -1578,6 +1580,7 @@
 				C3000000000000000000CC06 /* CrewPlannerTests.swift */,
 				C45000000000000000000007 /* CrewMachinesTests.swift */,
 				C45000000000000000000009 /* CrewRemotePlanTests.swift */,
+				C44A00000000000000000009 /* CrewRemotePresenceTests.swift */,
 				C46000000000000000000002 /* CrewRemoteLaunchTests.swift */,
 				C46200000000000000000004 /* CrewHostsAcceptanceTests.swift */,
 				C50000000000000000000009 /* CrewRemoteDeliveryTests.swift */,
@@ -2284,6 +2287,7 @@
 				C3000000000000000000CC16 /* CrewPlannerTests.swift in Sources */,
 				C45000000000000000000008 /* CrewMachinesTests.swift in Sources */,
 				C4500000000000000000000A /* CrewRemotePlanTests.swift in Sources */,
+				C44A0000000000000000000A /* CrewRemotePresenceTests.swift in Sources */,
 				C46100000000000000000002 /* CrewRemoteLaunchTests.swift in Sources */,
 				C46300000000000000000004 /* CrewHostsAcceptanceTests.swift in Sources */,
 				C5000000000000000000000A /* CrewRemoteDeliveryTests.swift in Sources */,

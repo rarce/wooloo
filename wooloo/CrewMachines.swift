@@ -104,6 +104,80 @@ enum CrewMachines {
         return "mkdir -p -- \(quote(directory)) && cat > \(quote(path))"
     }
 
+    // MARK: Whether a role runs on a machine
+
+    /// What is known of a placed role that this core's list does not show on its machine. The list leaves out, with no error, the
+    /// terminals of a machine that did not answer within 3 s, even one that `machine.list` calls connected, so "not in the list" says
+    /// nothing: only the machine's own answer does (`openspec/changes/crew-remote-hosts/design.md`, H1).
+    enum Presence: Equatable, Sendable {
+        /// The machine answered: no live terminal of the crew, other than those the list shows as another role's. It says that the role
+        /// does not run there, not that the machine is free. Only then may the role be started in a new terminal.
+        case absent
+        /// The machine has a live terminal of the crew that the list does not show, the role's or another's: `hc ls` rows do not say.
+        case unlisted
+        case unknown(Doubt)
+    }
+
+    /// Why nothing says whether a role runs on its machine.
+    enum Doubt: Equatable, Sendable {
+        /// `machine.list` could not be read.
+        case machinesUnreadable
+        case unknownMachine
+        case notConnected(state: String, why: String?)
+        /// It is connected, and it did not answer, or said something that is not a list of terminals.
+        case unanswered
+    }
+
+    /// A terminal as this core's list shows it, of what `presence` reads.
+    struct Listed: Equatable, Sendable {
+        let address: String
+        let isLive: Bool
+        /// Its `crew.tab`: the role it was made for.
+        let tab: String?
+    }
+
+    /// The line that asks a machine's own core for the crew's terminals. It asks by crew and not by role: a machine holds one role, so
+    /// another live one there counts, and an answer filtered by role would not tell of it.
+    static func terminalsLine(crew: String) -> String { posix("hc --json ls --label " + quote("crew.project=\(crew)")) }
+
+    /// The addresses of the live terminals in what `terminalsLine` printed, nil when it does not say (not an object with a `terminals`
+    /// array, or a row with no address). Lines before the JSON are a shell's banner. A row counts as live unless it says it finished.
+    static func liveTerminals(in output: String) -> [String]? {
+        var rest = Substring(output)
+        while !rest.isEmpty {
+            if rest.drop(while: \.isWhitespace).first == "{",
+               let object = (try? JSONSerialization.jsonObject(with: Data(rest.utf8))) as? [String: Any], let rows = object["terminals"] as? [Any] {
+                var live: [String] = []
+                for row in rows {
+                    guard let row = row as? [String: Any], let address = row["address"] as? String, !address.isEmpty else { return nil }
+                    if row["state"] as? String != "finished" { live.append(address) }
+                }
+                return live
+            }
+            guard let newline = rest.firstIndex(where: \.isNewline) else { return nil }
+            rest = rest[rest.index(after: newline)...]
+        }
+        return nil
+    }
+
+    /// Why `machine` cannot be asked, nil when it is connected.
+    static func doubt(about machine: String, in machines: [Machine]?) -> Doubt? {
+        guard let machines else { return .machinesUnreadable }
+        guard let known = machines.first(where: { $0.name == machine }) else { return .unknownMachine }
+        return known.isConnected ? nil : .notConnected(state: known.state, why: known.why)
+    }
+
+    /// What the answer of `machine` to `terminalsLine` makes of `role` (nil: it could not be asked). A row with a `/` is a terminal of
+    /// another machine that this one mirrors. A row that `listed` shows live as another role's is known, and is not this role.
+    static func presence(of role: String, on machine: String, answer: Exec?, listed: [Listed]) -> Presence {
+        guard let answer, answer.succeeded, let live = liveTerminals(in: answer.stdout) else { return .unknown(.unanswered) }
+        let others = Set(listed.compactMap { terminal -> String? in
+            guard terminal.isLive, let tab = terminal.tab, !tab.isEmpty, tab != role else { return nil }
+            return terminal.address
+        })
+        return live.contains { !$0.contains("/") && !others.contains("\(machine)/\($0)") } ? .unlisted : .absent
+    }
+
     /// What the probe's output says; nil when it does not say all three (a banner or an error is not an answer:
     /// the plan then cannot tell and does not start the role).
     static func probe(from output: String) -> Probe? {

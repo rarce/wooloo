@@ -6,11 +6,13 @@ enum CrewRemoteFacts {
     /// The plan's input for the crew whose hosts file is `hosts`: nil when it places no role, which is every crew that has not
     /// chosen a machine, and then **nothing is asked of any core**.
     ///
-    /// `running` are the machines that already hold a terminal of the crew: their role is not started, so they are not
-    /// asked. Everything that cannot be read becomes "cannot tell", which the plan reads as a refusal.
+    /// `terminals` are those the core lists. A role that they show on its machine is not started, so its machine is not asked, and
+    /// neither is one that they show with another role of the crew, which leaves the placed one alone. "Not shown" is about a role, not
+    /// about its machine, and it does not say that the role is not there: its machine is asked (`CrewMachines.presence`). Everything
+    /// that cannot be read becomes "cannot tell", which the plan reads as a refusal.
     @available(*, noasync, message: "Blocks its thread: call it inside BlockingWork")
-    static func input(hosts: CrewHosts, crew: String, on connection: CoreConnection, running: Set<String>,
-                      unreachable: Set<String> = [], terminals: [CrewPlanTerminal] = [], revoking: Set<String> = [],
+    static func input(hosts: CrewHosts, crew: String, on connection: CoreConnection,
+                      unreachable: Set<String> = [], terminals: [CrewPlanTerminal], revoking: Set<String> = [],
                       acceptance: CrewHostsAcceptance) -> CrewRemotePlan.Input? {
         guard !hosts.isEmpty else {
             // No role is placed, but a machine the file no longer names may still reach the hub: only the terminals say so, and nothing
@@ -26,25 +28,36 @@ enum CrewRemoteFacts {
         var statuses = hubStatuses(of: terminals, crew: crew, machines: Set(hosts.machines.keys), on: connection)
         // A revocation asks what the plan would be with the hub gone, which is what every role that names it would then see.
         for hub in revoking where statuses[hub] != nil { statuses[hub] = .finished }
-        // A role whose hub is gone is made again, so its machine is asked as one that starts a role.
-        let replaced = Set(terminals.compactMap { terminal -> String? in
-            guard terminal.state == "live", let machine = CrewPlanner.machine(of: terminal.address), running.contains(machine),
-                  CrewPlanner.crew(of: terminal).map({ CrewBoardText.same($0, crew) }) == true,
-                  let claimed = CrewRemoteHub.claimed(by: terminal.labels) else { return nil }
-            if case .live(let core)? = statuses[claimed.address], claimed.matches(.init(address: claimed.address, core: core)) { return nil }
-            return machine
-        })
-        // Every placed role already has its terminal and its hub: nothing is started, so no core is asked.
-        if hosts.machines.keys.allSatisfy(running.contains), replaced.isEmpty {
+        // The machines to ask: those whose role would be started. A role whose hub is gone is made again, so its machine is asked as one
+        // that starts a role, except whether the role is there.
+        var absent: Set<String> = [], replaced: Set<String> = []
+        for (machine, placement) in hosts.machines where CrewPlanner.otherRole(than: placement.role, on: machine, crew: crew, in: terminals) == nil {
+            let own = CrewPlanner.terminals(of: placement.role, on: machine, crew: crew, in: terminals)
+            if own.isEmpty { absent.insert(machine) }
+            let isOrphan = own.contains { terminal in
+                guard let claimed = CrewRemoteHub.claimed(by: terminal.labels) else { return false }
+                if case .live(let core)? = statuses[claimed.address], claimed.matches(.init(address: claimed.address, core: core)) { return false }
+                return true
+            }
+            if isOrphan { replaced.insert(machine) }
+        }
+        // Nothing is started: no core is asked.
+        if absent.isEmpty, replaced.isEmpty {
             return CrewRemotePlan.Input(hosts: hosts, facts: .init(machines: nil, hubVersion: nil, hub: .absent),
                                         accepted: acceptance.accepted(crew), unreachable: unreachable, terminals: terminals,
                                         hubStatuses: statuses)
         }
         let machines = try? CrewMachines.list(on: connection)
-        var probes: [String: CrewRemotePlan.Probed] = [:]
-        for (machine, placement) in hosts.sorted where !running.contains(machine) || replaced.contains(machine) {
+        var probes: [String: CrewRemotePlan.Probed] = [:], presence: [String: CrewMachines.Presence] = [:]
+        let listed = terminals.map { CrewMachines.Listed(address: $0.address, isLive: $0.state == "live", tab: $0.label("crew.tab")) }
+        for (machine, placement) in hosts.sorted where absent.contains(machine) || replaced.contains(machine) {
             guard machines?.first(where: { $0.name == machine })?.isConnected == true else { continue }
             guard CrewHostsPath.shellSafe(placement.root) else { continue }
+            if absent.contains(machine) {
+                let found = CrewMachines.presence(of: placement, crew: crew, on: machine, machines: machines, listed: listed, connection: connection)
+                presence[machine] = found
+                guard found == .absent else { continue }
+            }
             if let probe = (try? CrewMachines.probe(on: connection, machine: machine, root: placement.root)) ?? nil {
                 probes[machine] = .answered(probe)
             } else {
@@ -52,7 +65,7 @@ enum CrewRemoteFacts {
             }
         }
         let facts = CrewRemotePlan.Facts(machines: machines, hubVersion: try? CrewMachines.hubVersion(on: connection), hub: .absent,
-                                         probes: probes)
+                                         probes: probes, presence: presence)
         return CrewRemotePlan.Input(hosts: hosts, facts: facts, accepted: acceptance.accepted(crew), unreachable: unreachable,
                                     terminals: terminals, hubStatuses: statuses)
     }

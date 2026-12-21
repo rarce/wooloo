@@ -19,7 +19,8 @@ extension CrewPlanner {
         let hub = CrewRemotePlan.hubRole(hosts: remote.hosts, writer: manifest.board.writer, roles: roles)
         var facts = remote.facts
         facts.hub = hubState(hub, in: plan)
-        let found = CrewRemotePlan.verdicts(hosts: remote.hosts, writer: manifest.board.writer, roles: roles, facts: facts)
+        let found = CrewRemotePlan.verdicts(hosts: remote.hosts, writer: manifest.board.writer, roles: roles, facts: facts,
+                                            listed: Set(deferred.filter { $0.replacing != nil }.map(\.role.name)))
 
         for (role, recorded, replaced) in deferred {
             guard let verdict = found.first(where: { $0.role == role.name }), verdict.ready else {
@@ -87,15 +88,40 @@ extension CrewPlanner {
         return CrewRemoteHub.Identity(address: hub.address, core: hub.labels["crew.core"])
     }
 
+    /// The live terminals of `role` on `machine`, of those the core lists.
+    static func terminals(of role: String, on machine: String, crew: String, in terminals: [CrewPlanTerminal]) -> [CrewPlanTerminal] {
+        live(on: machine, crew: crew, in: terminals).filter { $0.label("crew.tab") == role }
+    }
+
+    /// The role of a live terminal of the crew on `machine` that is not `role`, of those the core lists. A machine holds one role, so
+    /// nothing is started beside it.
+    static func otherRole(than role: String, on machine: String, crew: String, in terminals: [CrewPlanTerminal]) -> String? {
+        live(on: machine, crew: crew, in: terminals).compactMap { $0.label("crew.tab") }.first { !$0.isEmpty && $0 != role }
+    }
+
+    private static func live(on machine: String, crew: String, in terminals: [CrewPlanTerminal]) -> [CrewPlanTerminal] {
+        terminals.filter {
+            $0.state == "live" && Self.machine(of: $0.address) == machine && Self.crew(of: $0).map { CrewBoardText.same($0, crew) } == true
+        }
+    }
+
+    /// Why a role that the hosts file places on a machine may not be started, resumed or replaced, whatever else the plan says of it: another role of the
+    /// crew runs there, or the core's list does not show it and its machine did not say that it is absent. Nil for a role that is not placed.
+    static func remoteRefusal(_ role: String, crew: String, in remote: CrewRemotePlan.Input) -> String? {
+        guard let machine = remote.hosts.machine(of: role) else { return nil }
+        if let other = otherRole(than: role, on: machine, crew: crew, in: remote.terminals) {
+            return "\(role): \(machine) still runs \(other), another role of this crew; stop it first"
+        }
+        guard terminals(of: role, on: machine, crew: crew, in: remote.terminals).isEmpty else { return nil }
+        return CrewRemotePlan.presenceProblem(on: machine, facts: remote.facts)?.message(role: role, machine: machine)
+    }
+
     /// What `CrewRemoteHub.judge` makes of the role's terminal on its machine, nil when the role has none there (a role that is not
     /// on a machine, or has no live terminal yet).
     static func remoteStanding(_ role: CrewManifest.Role, crew: String, chosen: CrewRemoteHub.Identity?,
                                in remote: CrewRemotePlan.Input) -> CrewRemoteHub.Standing? {
         guard let machine = remote.hosts.machine(of: role.name), let placement = remote.hosts.placement(on: machine),
-              let terminal = remote.terminals.first(where: {
-                  $0.state == "live" && Self.machine(of: $0.address) == machine && $0.labels["crew.tab"] == role.name
-                      && Self.crew(of: $0).map { CrewBoardText.same($0, crew) } == true
-              }) else { return nil }
+              let terminal = terminals(of: role.name, on: machine, crew: crew, in: remote.terminals).first else { return nil }
         let claimed = CrewRemoteHub.claimed(by: terminal.labels)
         let resolved = remote.facts.probes[machine].flatMap { probed -> String? in
             if case .answered(let probe) = probed { return probe.physicalRoot } else { return nil }
