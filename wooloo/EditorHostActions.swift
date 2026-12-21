@@ -53,6 +53,8 @@ struct EditorHostActions {
     /// "View Changes" of a file that changed on disk, and dismissing its notice (#444).
     var onViewChanges: () -> Void = {}
     var onDismissChange: () -> Void = {}
+    /// Opens the in-app help at a topic (#482).
+    var onOpenHelp: (EditorHelp.Topic) -> Void = { _ in }
     /// Notes the place the person is at, just before the editor jumps within a tab (Go to Line, Go to Symbol, Next Change):
     /// the jump history (#453). The store records the jumps that open a file.
     var onJump: () -> Void = {}

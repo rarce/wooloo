@@ -42,7 +42,7 @@ struct EditorChangedOnDiskItem: View {
                     Text(EditorDiskChangeNotice.shortText(changedAt: unseen.changedAt, now: now, time: Self.time)).lineLimit(1)
                 }
             }
-            Button("View Changes", action: viewChanges)
+            Button(EditorHelp.Names.viewChanges, action: viewChanges)
                 .fixedSize()
                 .help("See what changed since you last looked")
                 .accessibilityIdentifier("editor-view-changes")
@@ -58,12 +58,12 @@ struct EditorChangedOnDiskItem: View {
             try? await Task.sleep(nanoseconds: UInt64(remaining * 1_000_000_000) + 50_000_000)
             now = Date()
         }
-        .help(EditorDiskChangeNotice.text(changedAt: unseen.changedAt, now: now, time: Self.time))
+        .help(EditorDiskChangeNotice.text(changedAt: unseen.changedAt, now: now, time: Self.time) + "\n" + EditorHelp.pointer)
         .layoutPriority(EditorStatusPriority.changedOnDisk)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(EditorDiskChangeNotice.accessibilityLabel(changedAt: unseen.changedAt, changes: unseen.hunks.count,
                                                                        time: Self.time))
-        .accessibilityAction(named: "View Changes", viewChanges)
+        .accessibilityAction(named: EditorHelp.Names.viewChanges, viewChanges)
         .accessibilityAction(named: "Dismiss", dismiss)
         .accessibilityIdentifier("editor-changed-on-disk")
     }

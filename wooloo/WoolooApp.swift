@@ -191,6 +191,7 @@ private struct WoolooCommands: Commands {
 
         CommandGroup(before: .help) {
             item("help")
+            item("editor_help")
             Divider()
         }
     }

@@ -18,6 +18,8 @@ The editor does not know who wrote a file. It knows that the file on disk change
 | Jump history | [`editor-jump-history`](../openspec/specs/editor-jump-history/spec.md) | [`editor-jump-history`](../openspec/changes/archive/2026-12-20-editor-jump-history/design.md) | #453 |
 | Polish | [`editor-polish`](../openspec/specs/editor-polish/spec.md) | [`editor-polish`](../openspec/changes/archive/2026-12-20-editor-polish/design.md) | #454 |
 
+**In-app help (#482).** Help › Editor and Review Help (`EditorHelp`, `EditorHelpView`) explains changed-on-disk, Keep Mine, viewed marks and the keys to someone using the app. Its text holds `{action}` tokens, never keys; the sheet fills them from `WoolooCommandItem.shortcutLabel`, and `EditorHelpTests` fails on a key typed by hand. The banner has an icon-only Help button (`DocumentBanner.onHelp`) and the notices' tooltips name the item.
+
 ## The shape of it
 
 ```

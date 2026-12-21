@@ -46,6 +46,8 @@ struct WoolooCommandAvailability: Equatable {
     var hasFocusedDocument = false
     /// The selected Space is a local herdr-core Space with a folder, which Crew works on.
     var hasCrew = false
+    /// A sheet of the window other than the help is shown (Settings, Connections): SwiftUI shows one at a time.
+    var hasOtherSheet = false
 }
 
 /// Actions of the open file's editor that the command palette offers. The document view runs
@@ -325,6 +327,8 @@ struct WoolooCommandItem: Identifiable, Equatable {
         case waitingAgent
         /// An agent in this connection finished and has not been seen.
         case finishedAgent
+        /// No other sheet of the window is shown (the editor help opens only then, so its flag is never left set behind another).
+        case noSheet
         /// The selected Space can shift one place up or down.
         case canMoveSpaceUp, canMoveSpaceDown
         /// The selected Space has a crew to manage, show or bring up.
@@ -388,6 +392,7 @@ struct WoolooCommandItem: Identifiable, Equatable {
         case .source: return availability.hasFileDocument && availability.showsSource
         case .explorer: return availability.explorerActions.contains(action)
         case .tabs(let count): return availability.isConnected && availability.hasSpace && availability.tabCount >= count
+        case .noSheet: return !availability.hasOtherSheet
         case .updates: return availability.canCheckForUpdates
         case .terminalFind: return availability.isConnected && availability.findsInTerminal
         case .waitingAgent: return availability.isConnected && availability.hasWaitingAgent
@@ -438,6 +443,7 @@ struct WoolooCommandItem: Identifiable, Equatable {
         .init("setup_herdr", "Herdr", "Set Up Local Herdr…"),
         .init("remote_access", "Herdr", "Remote Access…"),
         .init("help", "Help", "Keyboard Shortcuts"),
+        .init("editor_help", "Help", EditorHelp.title, requires: .noSheet),
         .init("command_palette", "View", "Command Palette…", KeyboardShortcut("p", modifiers: [.command, .shift])),
         .init("quick_open", "File", "Go to File…", KeyboardShortcut("p", modifiers: .command), requires: .files),
         .init("go_to_symbol", "File", "Go to Symbol in File…", KeyboardShortcut("o", modifiers: [.command, .shift]),

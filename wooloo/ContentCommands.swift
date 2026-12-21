@@ -89,6 +89,9 @@ final class ContentWindowModel: ObservableObject {
     @Published var showsFilesSidebar = true
     @Published var showsSessionPicker = false
     @Published var showsSettings = false
+    /// The in-app help for the editor and Review, and the topic it opens at (#482).
+    @Published var showsEditorHelp = false
+    var editorHelpTopic = EditorHelp.Topic.changedOnDisk
     @Published var settingsShowShortcuts = false
     @Published var settingsShowRemoteAccess = false
     /// The Settings page last open in this window, to reopen on it: not saved anywhere, and not
@@ -99,6 +102,9 @@ final class ContentWindowModel: ObservableObject {
     @Published var pendingCloseDocumentID: String?
     /// The untitled document the Save As sheet asks a path for.
     @Published var saveAsDocumentID: String?
+    /// A sheet of the window other than the editor help is shown: SwiftUI shows one at a time, so the help is not offered
+    /// then. One answer for the availability and for the command itself, so the two cannot diverge (#482).
+    var showsOtherSheet: Bool { showsSettings || showsSessionPicker || saveAsDocumentID != nil }
     /// Bumped to reload the explorer and repository views.
     @Published var fileRefreshVersion = 0
     @Published var showsSearchTab = false
@@ -262,6 +268,7 @@ struct ContentCommands {
                                          hasCrew: hasCrew)
         // Somewhere to open a review: the selected Space's files, which are a Git worktree or say why not.
         availability.canOpenReview = canOpenReview
+        availability.hasOtherSheet = window.showsOtherSheet
         return availability
     }
 
@@ -298,6 +305,14 @@ struct ContentCommands {
         perform(command)
     }
 
+    /// Opens the in-app help for the editor and Review, at a topic (the first one from the Help menu).
+    func showEditorHelp(_ topic: EditorHelp.Topic = .changedOnDisk) {
+        // One sheet at a time: with Settings or Connections shown the flag would stay set and the help appear when they close.
+        guard !window.showsOtherSheet else { return }
+        window.editorHelpTopic = topic
+        window.showsEditorHelp = true
+    }
+
     func perform(_ command: HerdrCommand) {
         // A herdr-core layout wooloo can't read stays as it is, whatever asked: a menu, the
         // palette, a Herdr key binding, or ⌘W's fall-through to the terminal tab.
@@ -317,6 +332,7 @@ struct ContentCommands {
             window.settingsShowShortcuts = true
             window.settingsShowRemoteAccess = false
             window.showsSettings = true
+        case .editorHelp: showEditorHelp()
         case .settings:
             window.settingsShowShortcuts = false
             window.settingsShowRemoteAccess = false
