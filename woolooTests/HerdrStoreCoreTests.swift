@@ -763,11 +763,13 @@ final class HerdrStoreCoreTests: XCTestCase {
         XCTAssertTrue(store.findsInTerminal)
         let result = await store.findInTerminal("beta", older: true)
         XCTAssertEqual(result, TerminalFindResult(index: 1, total: 1))
-        await waitUntil("highlight") { (store.surface?.cells[0, 1].modifier ?? 0) & 64 != 0 }
-        XCTAssertEqual((store.surface?.cells[4, 1].modifier ?? 64) & 64, 0, "Only the match")
+        let colors = FindColors(WoolooTheme.named(WoolooTheme.fallbackID))
+        await waitUntil("highlight") { store.surface?.cells[0, 1].background == colors.selectedBackground }
+        XCTAssertEqual(store.surface?.cells[3, 1].background, colors.selectedBackground)
+        XCTAssertNotEqual(store.surface?.cells[4, 1].background, colors.selectedBackground, "Only the match")
         let missing = await store.findInTerminal("gamma", older: true)
         XCTAssertNil(missing)
-        await waitUntil("no highlight") { (store.surface?.cells[0, 1].modifier ?? 64) & 64 == 0 }
+        await waitUntil("no highlight") { store.surface?.cells[0, 1].background != colors.selectedBackground }
         store.endTerminalFind()
         // Closing the bar while a find is still queued: that find, if it begins afterwards,
         // leaves no highlight.
@@ -777,7 +779,145 @@ final class HerdrStoreCoreTests: XCTestCase {
         let late = await queued.value
         XCTAssertNil(late)
         try await Task.sleep(nanoseconds: 300_000_000)
-        XCTAssertEqual((store.surface?.cells[0, 1].modifier ?? 64) & 64, 0)
+        XCTAssertNotEqual(store.surface?.cells[0, 1].background, colors.selectedBackground)
+    }
+
+    /// A query with no match still reads "No results", from a complete status with no matches.
+    func testAQueryWithNoMatchReadsNoResults() async throws {
+        store.updateTerminalHost(theme: WoolooTheme.named(WoolooTheme.fallbackID)!, focused: true)
+        store.connect(toCore: "wooloo-ui-test")
+        store.setPresentationActive(true)
+        await waitUntil("connected") { store.isConnected }
+        store.select(workspaceID: CoreStructure.unfiledID, tabID: "tab-t1", paneID: "t1")
+        await waitUntil("attached") { attachedServer() != nil }
+        let (server, channel) = try XCTUnwrap(attachedServer())
+        server.send(Data("alpha beta\r\n".utf8), on: channel)
+        await waitUntil("output") { store.surface.map { $0.cells.row(0).prefix(5).map(\.symbol).joined() } == "alpha" }
+        _ = await store.findInTerminal("zzz-not-there", older: true)
+        let status = store.terminalFindStatus()
+        XCTAssertEqual(status, TerminalFindStatus(total: 0, index: nil, complete: true))
+        XCTAssertEqual(TerminalFindStatus.label(status, searched: true), "No results")
+    }
+
+    /// Searching sends nothing to the program: no typed bytes, no focus frame, no reply.
+    func testFindingSendsNothingToTheProgram() async throws {
+        store.updateTerminalHost(theme: WoolooTheme.named(WoolooTheme.fallbackID)!, focused: true)
+        store.connect(toCore: "wooloo-ui-test")
+        store.setPresentationActive(true)
+        await waitUntil("connected") { store.isConnected }
+        store.select(workspaceID: CoreStructure.unfiledID, tabID: "tab-t1", paneID: "t1")
+        await waitUntil("attached") { attachedServer() != nil }
+        let (server, channel) = try XCTUnwrap(attachedServer())
+        server.send(Data("alpha beta\r\n".utf8), on: channel)
+        await waitUntil("output") { store.surface.map { $0.cells.row(0).prefix(5).map(\.symbol).joined() } == "alpha" }
+        try await Task.sleep(for: .milliseconds(300))
+        let isSignal = { (frame: CoreFrame) in frame.kind == .data || frame.kind == .focus }
+        let before = server.recordedFrames().filter(isSignal).count
+        for query in ["a", "al", "alpha", "zzz"] { _ = await store.findInTerminal(query, older: true) }
+        _ = store.terminalFindStatus()
+        _ = store.terminalSearchedLines()
+        store.endTerminalFind()
+        try await Task.sleep(for: .milliseconds(300))
+        XCTAssertEqual(server.recordedFrames().filter(isSignal).count, before, "Find writes nothing to Core")
+    }
+
+    /// A theme change repaints the highlighted cells in the new theme's colours.
+    func testAThemeChangeRepaintsTheHighlight() async throws {
+        let first = WoolooTheme.named(WoolooTheme.fallbackID)!
+        let second = try XCTUnwrap(WoolooTheme.all.first { $0.isDark != first.isDark })
+        store.updateTerminalHost(theme: first, focused: true)
+        store.connect(toCore: "wooloo-ui-test")
+        store.setPresentationActive(true)
+        await waitUntil("connected") { store.isConnected }
+        store.select(workspaceID: CoreStructure.unfiledID, tabID: "tab-t1", paneID: "t1")
+        await waitUntil("attached") { attachedServer() != nil }
+        let (server, channel) = try XCTUnwrap(attachedServer())
+        server.send(Data("alpha\r\n".utf8), on: channel)
+        await waitUntil("output") { store.surface.map { $0.cells.row(0).prefix(5).map(\.symbol).joined() } == "alpha" }
+        _ = await store.findInTerminal("alpha", older: true)
+        await waitUntil("first theme") { store.surface?.cells[0, 0].background == FindColors(first).selectedBackground }
+        store.updateTerminalHost(theme: second, focused: true)
+        await waitUntil("second theme") { store.surface?.cells[0, 0].background == FindColors(second).selectedBackground }
+    }
+
+    /// A match that ends on a wide character covers its second cell too.
+    func testAMatchOnAWideCharacterCoversItsSecondCell() async throws {
+        store.updateTerminalHost(theme: WoolooTheme.named(WoolooTheme.fallbackID)!, focused: true)
+        store.connect(toCore: "wooloo-ui-test")
+        store.setPresentationActive(true)
+        await waitUntil("connected") { store.isConnected }
+        store.select(workspaceID: CoreStructure.unfiledID, tabID: "tab-t1", paneID: "t1")
+        await waitUntil("attached") { attachedServer() != nil }
+        let (server, channel) = try XCTUnwrap(attachedServer())
+        server.send(Data("x \u{65E5}\u{672C} y\r\n日 z".utf8), on: channel)
+        await waitUntil("output") { store.surface.map { $0.cells.row(0).prefix(2).map(\.symbol).joined() } == "x " }
+        let colors = FindColors(WoolooTheme.named(WoolooTheme.fallbackID))
+        _ = await store.findInTerminal("日", older: true)
+        await waitUntil("selected") { store.surface?.cells[0, 1].background == colors.selectedBackground }
+        XCTAssertEqual(store.surface?.cells[1, 1].background, colors.selectedBackground, "the spacer of the selected match")
+        XCTAssertEqual(store.surface?.cells[3, 0].background, colors.matchBackground, "and of the other")
+        XCTAssertNotEqual(store.surface?.cells[4, 0].background, colors.matchBackground, "but not the next character")
+    }
+
+    /// With the bar open, a wheel scroll that brings other matches into view changes what is drawn,
+    /// though no output arrived.
+    func testAWheelScrollWithTheBarOpenMovesTheHighlights() async throws {
+        store.updateTerminalHost(theme: WoolooTheme.named(WoolooTheme.fallbackID)!, focused: true)
+        store.connect(toCore: "wooloo-ui-test")
+        store.setPresentationActive(true)
+        await waitUntil("connected") { store.isConnected }
+        store.select(workspaceID: CoreStructure.unfiledID, tabID: "tab-t1", paneID: "t1")
+        await waitUntil("attached") { attachedServer() != nil }
+        let (server, channel) = try XCTUnwrap(attachedServer())
+        let text = (1...120).map { $0 % 40 == 0 ? "mark \($0)" : "line \($0)" }.joined(separator: "\r\n")
+        server.send(Data(text.utf8), on: channel)
+        await waitUntil("output") { (store.surface?.cells.rows ?? []).contains { $0.prefix(8).map(\.symbol).joined() == "mark 120" } }
+        let colors = FindColors(WoolooTheme.named(WoolooTheme.fallbackID))
+        _ = await store.findInTerminal("mark", older: true)
+        let rowsMarked = { () -> [Int] in
+            (self.store.surface?.cells.rows ?? []).indices.filter {
+                let background = self.store.surface?.cells.rows[$0][0].background
+                return background == colors.matchBackground || background == colors.selectedBackground
+            }
+        }
+        let rowsWithTheQuery = { () -> [Int] in
+            (self.store.surface?.cells.rows ?? []).indices.filter {
+                self.store.surface?.cells.rows[$0].prefix(4).map(\.symbol).joined() == "mark"
+            }
+        }
+        await waitUntil("the rows with the query are the rows drawn") { !rowsMarked().isEmpty && rowsMarked() == rowsWithTheQuery() }
+        let before = rowsWithTheQuery()
+        let stream = try XCTUnwrap(store.surfaceStream)
+        for _ in 0..<3 { _ = stream.sendInput(.mouse(.init(kind: .scrollUp, column: 0, row: 0, modifiers: 0, lines: 10)), to: "t1") }
+        await waitUntil("the highlights follow the scroll") { rowsWithTheQuery() != before && rowsMarked() == rowsWithTheQuery() }
+        XCTAssertEqual(rowsMarked(), rowsWithTheQuery())
+        XCTAssertFalse(rowsMarked().isEmpty)
+    }
+
+    /// All matches in view are drawn in the match colour and the selected one in its own; ending the
+    /// search takes them away.
+    func testAllMatchesInViewAreHighlightedAndTheSelectedOneIsDistinct() async throws {
+        store.updateTerminalHost(theme: WoolooTheme.named(WoolooTheme.fallbackID)!, focused: true)
+        store.connect(toCore: "wooloo-ui-test")
+        store.setPresentationActive(true)
+        await waitUntil("connected") { store.isConnected }
+        store.select(workspaceID: CoreStructure.unfiledID, tabID: "tab-t1", paneID: "t1")
+        await waitUntil("attached") { attachedServer() != nil }
+        let (server, channel) = try XCTUnwrap(attachedServer())
+        server.send(Data("cat\r\ndog cat\r\n\u{1b}[7mcat\u{1b}[0m".utf8), on: channel)
+        await waitUntil("output") { store.surface.map { $0.cells.row(2).prefix(3).map(\.symbol).joined() } == "cat" }
+        let colors = FindColors(WoolooTheme.named(WoolooTheme.fallbackID))
+        _ = await store.findInTerminal("cat", older: true)
+        // Newest first: the third line is selected; the other two are plain matches.
+        await waitUntil("selected") { store.surface?.cells[0, 2].background == colors.selectedBackground }
+        let cells = try XCTUnwrap(store.surface?.cells)
+        XCTAssertEqual(cells[0, 0].background, colors.matchBackground)
+        XCTAssertEqual(cells[4, 1].background, colors.matchBackground)
+        XCTAssertEqual(cells[4, 1].foreground, colors.matchForeground)
+        XCTAssertNotEqual(cells[0, 1].background, colors.matchBackground, "dog is not a match")
+        XCTAssertEqual(cells[2, 2].modifier & 64, 0, "A reversed cell no longer swaps the colours")
+        store.endTerminalFind()
+        await waitUntil("plain again") { store.surface?.cells[0, 0].background != colors.matchBackground }
     }
 
     /// A find in one pane ends the search in the others, which would go on following output.
@@ -796,6 +936,168 @@ final class HerdrStoreCoreTests: XCTestCase {
         _ = await store.findInTerminal("prompt", older: true)
         XCTAssertTrue(presentation.isSearching(in: "t2"))
         XCTAssertFalse(presentation.isSearching(in: "t1"))
+    }
+
+    /// The search lives in the emulator: when the pane is attached again (here, the window becomes
+    /// active), the old emulator's search ends and the new one searches once its paint is over.
+    func testASearchStartsAgainWhenItsPaneIsAttachedAgain() async throws {
+        core.initialPaint = Data("\u{18}\u{1b}[!p\u{1b}[?2004l needle one\r\n needle two\u{1b}[?9001l".utf8)
+        let theme = WoolooTheme.named(WoolooTheme.fallbackID)!
+        store.updateTerminalHost(theme: theme, focused: false)
+        store.connect(toCore: "wooloo-ui-test")
+        store.setPresentationActive(true)
+        await waitUntil("connected") { store.isConnected }
+        store.select(workspaceID: CoreStructure.unfiledID, tabID: "tab-t1", paneID: "t1")
+        await waitUntil("painted") { store.surface.map { $0.cells.row(0).map(\.symbol).joined().contains("needle") } == true }
+        let found = await store.findInTerminal("needle", older: true)
+        XCTAssertEqual(found, TerminalFindResult(index: 1, total: 2))
+        let presentation = try XCTUnwrap(store.surfaceStream as? CoreTerminalPresentation)
+        let old = try XCTUnwrap(presentation.withEmulator("t1") { $0 })
+        XCTAssertTrue(old.isSearching)
+        store.updateTerminalHost(theme: theme, focused: true)
+        await waitUntil("attached again") { core.callsTo("terminal.attach").count == 2 }
+        await waitUntil("old search ended") { !old.isSearching }
+        await waitUntil("the search runs on the new attachment") {
+            presentation.findStatus(in: "t1") == TerminalFindStatus(total: 2, index: 1, complete: true)
+        }
+        // Ended by the bar, it does not come back.
+        store.endTerminalFind()
+        XCTAssertNil(presentation.findStatus(in: "t1"))
+    }
+
+    /// A restart that was put off on its way (the bar closed, or the query changed) does nothing when it
+    /// finally runs.
+    func testAPutOffRestartNeverOvertakesTheBarsSearch() async throws {
+        store.updateTerminalHost(theme: WoolooTheme.named(WoolooTheme.fallbackID)!, focused: true)
+        store.connect(toCore: "wooloo-ui-test")
+        store.setPresentationActive(true)
+        await waitUntil("connected") { store.isConnected }
+        store.select(workspaceID: CoreStructure.unfiledID, tabID: "tab-t1", paneID: "t1")
+        await waitUntil("attached") { attachedServer() != nil }
+        let (server, channel) = try XCTUnwrap(attachedServer())
+        server.send(Data("foo\r\nfoob\r\n".utf8), on: channel)
+        await waitUntil("output") { store.surface.map { $0.cells.row(1).prefix(4).map(\.symbol).joined() } == "foob" }
+        let presentation = try XCTUnwrap(store.surfaceStream as? CoreTerminalPresentation)
+        let run = { (query: String, request: UInt64) async -> TerminalFindResult? in
+            await BlockingWork.run { presentation.restartFind(query, in: "t1", request: request) }
+        }
+        // Query changed: the restart asks for "foo" after the bar moved on to "foob".
+        _ = await store.findInTerminal("foob", older: true)
+        let late = await run("foo", 1_000)
+        XCTAssertNil(late)
+        XCTAssertEqual(presentation.findStatus(in: "t1")?.total, 1, "Still the bar's search for foob")
+        // Ended: the restart begins no search.
+        store.endTerminalFind()
+        let after = await run("foob", 1_001)
+        XCTAssertNil(after)
+        XCTAssertFalse(presentation.isSearching(in: "t1"))
+        XCTAssertNil(presentation.findStatus(in: "t1"))
+    }
+
+    /// Between the attach and the end of its paint the window's search is in progress, never "No results".
+    /// Two attaches in a row (focus lost and back) still end in one finished search.
+    func testTheSearchReadsAsInProgressUntilTheNewPaintEnds() async throws {
+        core.initialPaint = Data("\u{18}\u{1b}[!p\u{1b}[?2004l needle one\u{1b}[?9001l".utf8)
+        let theme = WoolooTheme.named(WoolooTheme.fallbackID)!
+        store.updateTerminalHost(theme: theme, focused: false)
+        store.connect(toCore: "wooloo-ui-test")
+        store.setPresentationActive(true)
+        await waitUntil("connected") { store.isConnected }
+        store.select(workspaceID: CoreStructure.unfiledID, tabID: "tab-t1", paneID: "t1")
+        await waitUntil("painted") { store.surface.map { $0.cells.row(0).map(\.symbol).joined().contains("needle") } == true }
+        _ = await store.findInTerminal("needle", older: true)
+        let presentation = try XCTUnwrap(store.surfaceStream as? CoreTerminalPresentation)
+        // The next paint never ends.
+        core.initialPaint = Data("\u{1b}[!p needle".utf8)
+        store.updateTerminalHost(theme: theme, focused: true)
+        await waitUntil("attached again") { core.callsTo("terminal.attach").count == 2 }
+        await waitUntil("in progress") {
+            presentation.findStatus(in: "t1") == TerminalFindStatus(total: 0, index: nil, complete: false)
+        }
+        XCTAssertEqual(TerminalFindStatus.label(presentation.findStatus(in: "t1"), searched: true), "Searching…")
+        store.endTerminalFind()
+        XCTAssertNil(presentation.findStatus(in: "t1"), "Ending the search ends the wait")
+    }
+
+    func testTwoReattachesInARowEndInOneFinishedSearch() async throws {
+        core.initialPaint = Data("\u{18}\u{1b}[!p\u{1b}[?2004l needle one\u{1b}[?9001l".utf8)
+        let theme = WoolooTheme.named(WoolooTheme.fallbackID)!
+        store.updateTerminalHost(theme: theme, focused: false)
+        store.connect(toCore: "wooloo-ui-test")
+        store.setPresentationActive(true)
+        await waitUntil("connected") { store.isConnected }
+        store.select(workspaceID: CoreStructure.unfiledID, tabID: "tab-t1", paneID: "t1")
+        await waitUntil("painted") { store.surface.map { $0.cells.row(0).map(\.symbol).joined().contains("needle") } == true }
+        _ = await store.findInTerminal("needle", older: true)
+        let presentation = try XCTUnwrap(store.surfaceStream as? CoreTerminalPresentation)
+        store.updateTerminalHost(theme: theme, focused: true)
+        await waitUntil("attached again") { core.callsTo("terminal.attach").count == 2 }
+        store.updateTerminalHost(theme: theme, focused: false)
+        store.updateTerminalHost(theme: theme, focused: true)
+        await waitUntil("finished") {
+            presentation.findStatus(in: "t1") == TerminalFindStatus(total: 1, index: 1, complete: true)
+        }
+    }
+
+    /// Hiding the pane (another tab, a zoom, the panel toggled) keeps the window's search, which reads as nothing
+    /// (no status), and starts again at the next attach; a pane that leaves the tree ends it.
+    func testHidingThePaneKeepsTheSearchAndTheNextAttachStartsItAgain() async throws {
+        core.initialPaint = Data("\u{18}\u{1b}[!p\u{1b}[?2004l needle one\u{1b}[?9001l".utf8)
+        store.updateTerminalHost(theme: WoolooTheme.named(WoolooTheme.fallbackID)!, focused: true)
+        store.connect(toCore: "wooloo-ui-test")
+        store.setPresentationActive(true)
+        await waitUntil("connected") { store.isConnected }
+        store.select(workspaceID: CoreStructure.unfiledID, tabID: "tab-t1", paneID: "t1")
+        await waitUntil("painted") { store.surface.map { $0.cells.row(0).map(\.symbol).joined().contains("needle") } == true }
+        _ = await store.findInTerminal("needle", older: true)
+        let presentation = try XCTUnwrap(store.surfaceStream as? CoreTerminalPresentation)
+        let finished = TerminalFindStatus(total: 1, index: 1, complete: true)
+        // The panel toggled.
+        let window = ObjectIdentifier(self)
+        store.setTerminalPanelVisible(false, in: window)
+        await waitUntil("hidden, nothing attached") { presentation.withEmulator("t1") { _ in 0 } == nil }
+        XCTAssertNil(presentation.findStatus(in: "t1"), "hidden: no status, so the bar shows nothing and not No results")
+        store.setTerminalPanelVisible(true, in: window)
+        await waitUntil("searched again after the panel returned") { presentation.findStatus(in: "t1") == finished }
+        // Another tab, and back.
+        store.createTab()
+        await waitUntil("another tab shown") { store.surface?.paneIDs.contains("t1") == false }
+        store.select(tabID: "tab-t1")
+        await waitUntil("searched again after the tab returned") { presentation.findStatus(in: "t1") == finished }
+        store.endTerminalFind()
+        XCTAssertNil(presentation.findStatus(in: "t1"))
+    }
+
+    func testAZoomThatHidesThePaneKeepsItsSearchUntilTheBarMovesOn() async throws {
+        core.initialPaint = Data("\u{18}\u{1b}[!p\u{1b}[?2004l needle one\u{1b}[?9001l".utf8)
+        store.updateTerminalHost(theme: WoolooTheme.named(WoolooTheme.fallbackID)!, focused: true)
+        store.connect(toCore: "wooloo-ui-test")
+        store.setPresentationActive(true)
+        await waitUntil("connected") { store.isConnected }
+        store.select(workspaceID: CoreStructure.unfiledID, tabID: "tab-t1", paneID: "t1")
+        await waitUntil("first pane") { store.surface?.paneIDs == ["t1"] }
+        store.splitPane("right")
+        await waitUntil("second pane focused") { store.surface?.paneIDs == ["t1", "t2"] && store.selectedPaneID == "t2" }
+        store.select(paneID: "t1")
+        await waitUntil("first pane selected") { store.selectedPaneID == "t1" }
+        let found = await store.findInTerminal("needle", older: true)
+        XCTAssertNotNil(found)
+        let presentation = try XCTUnwrap(store.surfaceStream as? CoreTerminalPresentation)
+        let finished = TerminalFindStatus(total: 1, index: 1, complete: true)
+        // The zoom of the other pane hides this one, whose search is kept, and reads as in progress.
+        store.select(paneID: "t2")
+        store.zoomPane()
+        await waitUntil("t1 hidden") { presentation.withEmulator("t1") { _ in 0 } == nil }
+        XCTAssertNil(presentation.findStatus(in: "t1"))
+        // The bar moves to the selected pane, as its onChange(paneID) does: that is a new search there.
+        _ = await store.findInTerminal("needle", older: true)
+        XCTAssertNil(presentation.findStatus(in: "t1"), "The window's search is on t2 now")
+        XCTAssertTrue(presentation.isSearching(in: "t2"))
+        store.zoomPane()
+        await waitUntil("t1 shown again") { presentation.withEmulator("t1") { _ in 0 } != nil }
+        try await Task.sleep(for: .milliseconds(300))
+        XCTAssertNil(presentation.findStatus(in: "t1"), "and t1 starts nothing")
+        _ = finished
     }
 
     func testAnInactiveWindowWatchesUntilItIsActive() async throws {

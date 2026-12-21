@@ -104,6 +104,19 @@ enum VTSystem {
 
 /// The match a terminal search selected: its place among all matches (1 is the newest) and,
 /// when the viewport shows it, its first and last cells (both included) in the viewport.
+/// Where an open search stands: the matches found so far, the selected one (1 the newest) and whether it has caught up.
+public struct TerminalSearchStatus: Equatable, Sendable {
+    public let total: Int
+    public let selected: Int?
+    public let complete: Bool
+
+    public init(total: Int, selected: Int?, complete: Bool) {
+        self.total = total
+        self.selected = selected
+        self.complete = complete
+    }
+}
+
 public struct TerminalSearchMatch: Sendable {
     public let index: Int
     public let total: Int

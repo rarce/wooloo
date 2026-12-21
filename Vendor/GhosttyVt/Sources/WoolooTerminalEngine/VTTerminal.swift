@@ -688,10 +688,30 @@ public final class VTTerminal {
     public private(set) var searchFeedCount = 0
     private var lastFeedNanoseconds: UInt64 = 0
 
+    /// Where the viewport was at the last feed: a scroll since then makes the cached match list wrong.
+    private var viewportAtFeed = ViewportKey(place: 0, cols: 0, rows: 0)
+
+    /// A key for the viewport's place that output at the bottom does not change: the live screen, or the
+    /// first row of the older lines shown.
+    private struct ViewportKey: Equatable {
+        let place: Int
+        let cols: Int
+        let rows: Int
+    }
+
+    /// A resize counts as moving the viewport: the cached match list is in the old grid's cells.
+    private var viewportKey: ViewportKey {
+        let position = scrollPosition
+        return ViewportKey(place: position.offset + position.length >= position.total ? -1 : position.offset,
+                           cols: cols, rows: rows)
+    }
+
     private func timedFeed(_ search: GhosttySearch) -> Bool {
+        viewportAtFeed = viewportKey
         let started = searchClock()
         let result = ghostty_search_feed(search)
         searchFeedCount += 1
+        cachedViewportMatches = result == GHOSTTY_SUCCESS ? readViewportMatches() : []
         followPending = false
         firstPendingAt = nil
         lastFeedNanoseconds = searchClock() &- started
@@ -732,7 +752,8 @@ public final class VTTerminal {
     /// follows once the terminal has been quiet (`followIsDue`, then `followWhenQuiet`).
     public func followMatch() -> (start: (column: Int, row: Int), end: (column: Int, row: Int))? {
         guard let search else { return nil }
-        if lastFeedNanoseconds > Self.slowFeedNanoseconds {
+        // A scroll moved what the cached viewport matches refer to: the list is read after a feed.
+        if lastFeedNanoseconds > Self.slowFeedNanoseconds, viewportKey == viewportAtFeed {
             let now = searchClock()
             lastChangeAt = now
             if !followPending { firstPendingAt = now }
@@ -764,6 +785,65 @@ public final class VTTerminal {
         guard let search else { followPending = false; return nil }
         _ = timedFeed(search)
         return selectedMatchInViewport()
+    }
+
+    /// The matches in the viewport after the last feed, in viewport cells (both ends included), clipped to the
+    /// visible rows: libghostty lists whole pages, so a match above or below is dropped, and one that starts
+    /// above (or ends below) is clamped to the first (or last) cell. In reading order.
+    ///
+    /// The list is read from libghostty only right after a feed, when its page references are fresh, and kept
+    /// here: reading it later, with the terminal changed and a feed pending, could follow stale references.
+    /// So this returns that copy, in the viewport as it was at the feed.
+    public func viewportMatches() -> [(start: (column: Int, row: Int), end: (column: Int, row: Int))] {
+        search == nil ? [] : cachedViewportMatches
+    }
+
+    /// How many times the list was read from libghostty: once per feed, never between feeds.
+    public private(set) var viewportMatchReads = 0
+    private var cachedViewportMatches: [(start: (column: Int, row: Int), end: (column: Int, row: Int))] = []
+
+    private func readViewportMatches() -> [(start: (column: Int, row: Int), end: (column: Int, row: Int))] {
+        viewportMatchReads += 1
+        guard let search else { return [] }
+        var probe = GhosttySelectionBuffer(ptr: nil, cap: 0, len: 0)
+        let asked = ghostty_search_get(search, GHOSTTY_SEARCH_DATA_VIEWPORT_MATCHES, &probe)
+        guard asked == GHOSTTY_OUT_OF_SPACE, probe.len > 0 else { return [] }
+        var storage = [GhosttySelection](repeating: GhosttySelection(), count: probe.len)
+        let written = storage.withUnsafeMutableBufferPointer { buffer -> Int in
+            var out = GhosttySelectionBuffer(ptr: buffer.baseAddress, cap: buffer.count, len: 0)
+            guard ghostty_search_get(search, GHOSTTY_SEARCH_DATA_VIEWPORT_MATCHES, &out) == GHOSTTY_SUCCESS else { return 0 }
+            return out.len
+        }
+        var found: [(start: (column: Int, row: Int), end: (column: Int, row: Int))] = []
+        for index in 0..<min(written, storage.count) {
+            var selection = storage[index]
+            var start = GhosttyPointCoordinate(), end = GhosttyPointCoordinate()
+            let startShown = ghostty_terminal_point_from_grid_ref(terminal, &selection.start, GHOSTTY_POINT_TAG_VIEWPORT, &start) == GHOSTTY_SUCCESS
+                && Int(start.y) < rows
+            let endShown = ghostty_terminal_point_from_grid_ref(terminal, &selection.end, GHOSTTY_POINT_TAG_VIEWPORT, &end) == GHOSTTY_SUCCESS
+                && Int(end.y) < rows
+            switch (startShown, endShown) {
+            case (true, true): found.append(((Int(start.x), Int(start.y)), (Int(end.x), Int(end.y))))
+            case (false, true): found.append(((0, 0), (Int(end.x), Int(end.y))))
+            case (true, false): found.append(((Int(start.x), Int(start.y)), (cols - 1, rows - 1)))
+            case (false, false): continue
+            }
+        }
+        return found.sorted { ($0.start.row, $0.start.column) < ($1.start.row, $1.start.column) }
+    }
+
+    /// Where the open search stands, read from the search's own state: it never reads the terminal,
+    /// so it is cheap and does not feed. Nil when no search is open.
+    public func searchStatus() -> TerminalSearchStatus? {
+        guard let search else { return nil }
+        var total = 0
+        var status = GHOSTTY_SEARCH_STATUS_FEED_REQUIRED
+        _ = ghostty_search_get(search, GHOSTTY_SEARCH_DATA_TOTAL_MATCHES, &total)
+        _ = ghostty_search_get(search, GHOSTTY_SEARCH_DATA_STATUS, &status)
+        var index = 0
+        let selected = ghostty_search_get(search, GHOSTTY_SEARCH_DATA_SELECTED_INDEX, &index) == GHOSTTY_SUCCESS
+        return TerminalSearchStatus(total: total, selected: selected ? index + 1 : nil,
+                                    complete: status == GHOSTTY_SEARCH_STATUS_COMPLETE)
     }
 
     /// Whether a search is open: it is kept up to date as output arrives, until `endSearch()`.

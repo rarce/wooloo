@@ -291,11 +291,15 @@ private struct DestinationContentView: View {
             notifier.refreshDockBadge()
         }
         .onChange(of: previousContextShortcut) { _, _ in shortcutStore.reload() }
-        .onChange(of: herdr.findsInTerminal) { _, available in
+        .onChange(of: herdr.hasTerminalFindTarget) { _, available in
             if !available { window.showsTerminalFind = false }
         }
         .onChange(of: herdr.selectedPaneID) { _, _ in destinations.acknowledgeVisiblePane() }
-        .onChange(of: herdr.surfaceLayout) { _, _ in destinations.acknowledgeVisiblePane() }
+        .onChange(of: herdr.surfaceLayout) { _, _ in
+            destinations.acknowledgeVisiblePane()
+            window.terminalFindQueries.prune(connection: ObjectIdentifier(herdr),
+                                             loadedPanes: herdr.snapshot?.panes.map(\.paneID))
+        }
         .onChange(of: activeDocumentID) { _, _ in destinations.acknowledgeVisiblePane() }
         .onChange(of: destinations.terminalRequestID) { _, _ in showSelectedSpace() }
         .onChange(of: herdr.surfaceLayout?.popupTerminalID) { _, terminalID in presentPopup(terminalID) }
@@ -1104,8 +1108,10 @@ private struct DestinationContentView: View {
                 if let error = herdr.inputError { Text(error).padding(8).background(theme.contentBackground) }
             }
             .overlay(alignment: .topTrailing) {
-                if herdr.findsInTerminal {
-                    TerminalFindBar(store: herdr, isPresented: window.showsTerminalFind, paneID: herdr.selectedPaneID,
+                if herdr.hasTerminalFindTarget {
+                    TerminalFindBar(store: herdr, isPresented: window.showsTerminalFind,
+                                    established: herdr.presentationEstablished, paneID: herdr.selectedPaneID,
+                                    queries: window.terminalFindQueries,
                                     returnFocus: window.terminalFindReturnFocus,
                                     onClose: { window.showsTerminalFind = false })
                         .padding(10)

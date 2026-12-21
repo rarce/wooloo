@@ -106,6 +106,8 @@ final class ContentWindowModel: ObservableObject {
     @Published var showsTerminalFind = false
     /// The terminal that had the keyboard when the find bar opened, which gets it back on close.
     let terminalFindReturnFocus = TerminalFindBar.WeakView()
+    /// What each pane's find bar last searched, per connection, pruned when a connection's panes change.
+    let terminalFindQueries = TerminalFindQueries()
     weak var commandStore: HerdrStore?
     var renameConnection: HerdrActionConnection?
     var closeConnection: HerdrActionConnection?
