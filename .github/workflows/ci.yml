@@ -48,6 +48,7 @@ jobs:
           persist-credentials: false
 
       - name: Select Xcode 26
+        id: xcode
         run: |
           xcode=$(ls -d /Applications/Xcode_26*.app | sort -V | tail -n 1)
           sudo xcode-select -s "$xcode"
@@ -158,8 +159,8 @@ jobs:
       # build/concurrency.log only. It only needs the compile errors, so it writes no index store.
       - name: Build without strict concurrency
         # Also when the strict tests failed, so a plain failure is reported with theirs; after the package cache is saved,
-        # so it does not skip that.
-        if: always() && !cancelled()
+        # so it does not skip that. It needs Xcode selected, and nothing else from the steps before it.
+        if: ${{ !cancelled() && steps.xcode.outcome == 'success' }}
         run: |
           set -eo pipefail
           xcodebuild build-for-testing \
