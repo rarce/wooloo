@@ -5,7 +5,7 @@ import Foundation
 /// itself (`CrewLauncherRun`) sends what this builds.
 enum CrewRemoteLaunch {
     /// The label that records the address, on the lead's core, of the hub a remote role calls back.
-    static let hubLabel = "crew.hub"
+    static let hubLabel = CrewStarHealth.hubLabel
 
     /// What a role's terminal is given, the same for every role of the crew: its labels, as a local launch gives them.
     struct Terminal: Equatable, Sendable {

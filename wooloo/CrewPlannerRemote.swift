@@ -74,18 +74,13 @@ extension CrewPlanner {
 
     /// The crew's live terminals on this core that are its hub: those of the hub's role, and any that carries the mark (it granted access).
     static func liveHubs(in terminals: [CrewPlanTerminal], crew: String, hubRole: String?) -> [CrewPlanTerminal] {
-        terminals.filter { terminal in
-            terminal.state == "live" && !terminal.address.contains("/") && Self.crew(of: terminal).map { CrewBoardText.same($0, crew) } == true
-                && (terminal.labels["crew.tab"] == hubRole && hubRole != nil || terminal.labels[CrewRemoteHub.markLabel] != nil)
-        }
+        terminals.filter { CrewStarHealth.isLiveHub($0.star, crew: crew, hubRole: hubRole) }
     }
 
     /// The hub's live terminal on this core, as an identity: its address and the nonce it was made with. Nil when there is none or when
     /// there are several (`liveHubs`): then none is chosen.
     static func chosenHub(crew: String, hubRole: String?, in remote: CrewRemotePlan.Input) -> CrewRemoteHub.Identity? {
-        let hubs = liveHubs(in: remote.terminals, crew: crew, hubRole: hubRole)
-        guard hubs.count == 1, let hub = hubs.first else { return nil }
-        return CrewRemoteHub.Identity(address: hub.address, core: hub.labels["crew.core"])
+        CrewStarHealth.chosenHub(in: remote.terminals.map(\.star), crew: crew, hubRole: hubRole)
     }
 
     /// The live terminals of `role` on `machine`, of those the core lists.

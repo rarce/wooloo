@@ -49,7 +49,7 @@ final class CrewRemoteHubTests: XCTestCase {
     }
 
     func testARoleWhoseHubIsGoneIsReplacedWithItsConversation() {
-        for status in [CrewRemoteHub.Status.finished, .gone] {
+        for status in [CrewRemoteHub.Status.finished(core: "aaaa"), .gone] {
             guard case .replace(let found) = judge(role(), status: status, chosen: nil) else { return XCTFail("\(status)") }
             XCTAssertEqual(found.session, session)
             XCTAssertEqual(found.address, "build-box/t2")

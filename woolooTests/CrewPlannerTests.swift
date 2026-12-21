@@ -590,7 +590,7 @@ final class CrewPlannerTests: XCTestCase {
     }
 
     func testAHubThatFinishedOrWhoseAddressIsAnotherTerminalNowReplacesTheRole() throws {
-        let finished = try standing(hub: "t7", statuses: ["t7": .finished]).0
+        let finished = try standing(hub: "t7", statuses: ["t7": .finished(core: nil)]).0
         XCTAssertEqual(dropped(finished).first?.why, "its hub t7 is gone")
         // The lead's `t1` of another launch has another nonce than the one the role was made against.
         let reused = try standing(hubCore: "old", statuses: ["t1": .live(core: "new")], leadCore: "new").0

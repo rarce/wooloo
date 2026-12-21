@@ -124,6 +124,15 @@ struct CrewPlanTerminal: Decodable, Equatable, Sendable {
 
     func label(_ key: String) -> String? { labels[key] }
 
+    /// What choosing the crew's hub reads of it.
+    var star: CrewStarHealth.Terminal { .init(address: address, state: state, labels: labels) }
+
+    /// What it says of the hub, when it is the hub's (`CrewStarHealth.hub`). One that could not be read says nothing.
+    var hubRead: CrewStarHealth.Read {
+        unread ? .failed : .record(.init(state: state, pid: pid, frontPid: foreground?.pid, argv: foreground?.argv,
+                                         name: foreground?.name, app: statusApp))
+    }
+
     /// The shell itself is in the foreground: nothing runs in it.
     var shellInFront: Bool {
         if let front = foreground?.pid, let pid { return front == pid }

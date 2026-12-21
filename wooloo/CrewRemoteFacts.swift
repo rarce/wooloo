@@ -27,7 +27,7 @@ enum CrewRemoteFacts {
         // What the hub's core says of each hub a role on a machine claims: a role is replaced only on an answer.
         var statuses = hubStatuses(of: terminals, crew: crew, machines: Set(hosts.machines.keys), on: connection)
         // A revocation asks what the plan would be with the hub gone, which is what every role that names it would then see.
-        for hub in revoking where statuses[hub] != nil { statuses[hub] = .finished }
+        for hub in revoking where statuses[hub] != nil { statuses[hub] = .finished(core: nil) }
         // The machines to ask: those whose role would be started. A role whose hub is gone is made again, so its machine is asked as one
         // that starts a role, except whether the role is there.
         var absent: Set<String> = [], replaced: Set<String> = []
@@ -84,7 +84,8 @@ enum CrewRemoteFacts {
                   let claimed = CrewRemoteHub.claimed(by: terminal.labels), statuses[claimed.address] == nil else { continue }
             do {
                 let hub = try connection.call("terminal.get", ["terminal": claimed.address], as: CrewPlanTerminal.self)
-                statuses[claimed.address] = hub.state == "live" ? .live(core: hub.labels["crew.core"]) : .finished
+                let core = hub.labels["crew.core"]
+                statuses[claimed.address] = hub.state == "live" ? .live(core: core) : .finished(core: core)
             } catch CoreProtocolError.remote(kind: "not_found", _) {
                 statuses[claimed.address] = .gone
             } catch {

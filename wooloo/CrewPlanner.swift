@@ -63,8 +63,7 @@ enum CrewPlanner {
     /// The crew a terminal belongs to: its `crew.project`, or for one made before that label, the
     /// Space named after the project (`hc::crew_of`).
     static func crew(of terminal: CrewPlanTerminal) -> String? {
-        if let project = terminal.label("crew.project"), !project.isEmpty { return project }
-        return terminal.label("herdr.space")
+        CrewStarHealth.crew(of: terminal.labels)
     }
 
     /// The live terminals of the crew `crew` that a plan reads: those of this core (an address with a
@@ -584,13 +583,7 @@ enum CrewPlanner {
 
     /// The arguments of the Claude a terminal runs in front, after the program.
     private static func claudeArguments(of terminal: CrewPlanTerminal) -> ArraySlice<String>? {
-        guard let argv = terminal.foreground?.argv, let program = argv.first else { return nil }
-        // An npm install of Claude Code runs as `node …/bin/claude`.
-        if (program as NSString).lastPathComponent == "node" {
-            guard argv.count > 1, (argv[1] as NSString).lastPathComponent == "claude" else { return nil }
-            return argv.dropFirst(2)
-        }
-        return (program as NSString).lastPathComponent == "claude" ? argv.dropFirst() : nil
+        CrewStarHealth.claudeArguments(terminal.foreground?.argv)
     }
 
     /// The `-n`/`--name` a terminal's Claude was started with.
