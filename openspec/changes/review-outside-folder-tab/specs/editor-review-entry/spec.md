@@ -27,8 +27,11 @@ In a Space whose root is a folder of its repository, a file of the repository ou
 - **WHEN** the file is opened from the Space's Review and then from a Review of `<repo>` itself
 - **THEN** there are two tabs, each with its Review's marks and notes, and their titles say which Review.
 #### Scenario: A root that does not hold the file
-- **WHEN** a tab's root is no longer in the file's repository (the folder is gone, or the file is in another worktree)
+- **WHEN** Git answers that a tab's root is not in the file's repository (the file is in another worktree, a nested repository), or the local folder is gone
 - **THEN** the tab resolves as a tab with no root does.
+#### Scenario: Git does not answer for the root
+- **WHEN** the root's folder may be there but Git does not answer for it (a dropped connection, a timeout, no repository any more)
+- **THEN** the worktree of the file is unknown, as when Git does not answer for the file, and not the top level's.
 #### Scenario: A root spelled through a symbolic link
 - **WHEN** the Space's root is spelled through a symbolic link, so Git's top level is another spelling of the same place
 - **THEN** the tab has the root as the Review spells it.

@@ -1055,7 +1055,9 @@ final class ContentCommandsTests: XCTestCase {
         XCTAssertEqual(outside.reviewRoot, ReviewWorktrees.normalized(space.root), "and it keeps the Review it came from")
         XCTAssertEqual(documents.activeID, outside.id)
 
-        let resolved = await EditorWorktree.worktree(ofFile: outside.path, at: outside.location, reviewRoot: outside.reviewRoot)
+        // The closure `ContentView` gives the editor for that tab.
+        let worktreeOfFile = EditorWorktree.worktreeOfFile(location: outside.location, reviewRoot: outside.reviewRoot)
+        let resolved = await worktreeOfFile(outside.path)
         XCTAssertEqual(resolved, EditorWorktree.Resolved(root: ReviewWorktrees.normalized(space.root), path: "lib/y.swift"))
 
         // Open in Review from that tab: the Review tab that is open, not a second one.
@@ -1063,6 +1065,13 @@ final class ContentCommandsTests: XCTestCase {
         XCTAssertEqual(reviewTabs.count, 1)
         commands.openReview(from: try XCTUnwrap(resolved), line: 2, scope: .unstaged)
         XCTAssertEqual(documents.documents.filter { $0.kind == .review }.map(\.id), reviewTabs.map(\.id))
+
+        // ⌥⌘V's next file is the same open: the tab with the root, and the deadline of its first change.
+        commands.openNextReviewFile("lib/y.swift", root: space.root)
+        let next = documents.documents.filter { $0.kind == .file && $0.path == "lib/y.swift" }
+        XCTAssertEqual(next.map(\.id), [outside.id], "the same tab, not another")
+        XCTAssertEqual(next.first?.reviewRoot, ReviewWorktrees.normalized(space.root))
+        XCTAssertNotNil(next.first?.revealsFirstChangeUntil)
 
         commands.openReviewFile("app/x.swift", in: spaceReview)
         let inside = try XCTUnwrap(documents.documents.first { $0.kind == .file && $0.path == "x.swift" })

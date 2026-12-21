@@ -114,9 +114,9 @@ struct WorkspaceDocument: Identifiable {
     let kind: WorkspaceDocumentKind
     /// The root of the Review this file was opened from, for a file of the repository outside that Review's folder (#489): the
     /// tab's location is then the repository's top level, not the Review's root, and `EditorWorktree` answers with this root,
-    /// so the file's viewed mark, notes and Open in Review are the Review's. Set when the tab is created and never changed:
+    /// so the file's viewed mark, notes and Open in Review are the Review's. It never changes while the tab is open:
     /// it is part of `id`, so the same file opened from another Review is another tab. Given when the tab is created
-    /// (`WorkspaceDocumentStore.open`, the session's snapshot), never changed.
+    /// (`WorkspaceDocumentStore.open`, the session's snapshot).
     private(set) var reviewRoot: String?
     /// Full hash for `.commit` documents.
     var commit: String?
@@ -267,7 +267,8 @@ struct WorkspaceDocument: Identifiable {
             details.append("\(location.machineLabel) · \(location.session) · \(location.workspaceLabel) · \(location.root)")
         }
         if samePath.contains(where: { $0.reviewRoot != reviewRoot }) {
-            details.append(reviewRoot.map { "Review of \(($0 as NSString).lastPathComponent)" } ?? "no Review")
+            // A tab with no root belongs to the Review of its own location's root, which is the top level for a Review's file.
+            details.append("Review of \(((reviewRoot ?? location.root) as NSString).lastPathComponent)")
         }
         return details.isEmpty ? title : "\(title) — \(details.joined(separator: " · "))"
     }

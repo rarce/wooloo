@@ -988,9 +988,16 @@ final class WorkspaceDocumentStore: ObservableObject {
             let other = documents[twin]
             guard other.kind == .file, !other.isUntitled, other.isEditable, other.path == saved.path,
                   other.location.identity == saved.location.identity, !other.isDirty, !other.isLoading, !other.isSaving,
-                  other.version != nil else { continue }
+                  other.version != nil, !loadsInFlight.contains(other.loadRequest) else { continue }
+            // A reload that started before the save is not cut short: it lands on its own and finds the file as it is.
             documents[twin].text = saved.savedText
             documents[twin].savedText = saved.savedText
+            let length = (saved.savedText as NSString).length
+            documents[twin].cursorPositions = other.cursorPositions.map { position in
+                guard position.range.location != NSNotFound else { return position }
+                let start = min(max(position.range.location, 0), length)
+                return .init(range: NSRange(location: start, length: min(max(position.range.length, 0), length - start)))
+            }
             documents[twin].version = saved.version
             documents[twin].unseen = nil
             documents[twin].error = nil

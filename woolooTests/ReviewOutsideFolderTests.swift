@@ -75,7 +75,7 @@ final class ReviewOutsideFolderTabTests: XCTestCase {
     func testTabsOfOneFileFromTwoReviewsSayWhichReview() {
         let peers = [tab("/w/repo/app"), tab(nil)]
         XCTAssertEqual(peers[0].tabTitle(among: peers), "y.swift — Review of app")
-        XCTAssertEqual(peers[1].tabTitle(among: peers), "y.swift — no Review")
+        XCTAssertEqual(peers[1].tabTitle(among: peers), "y.swift — Review of repo", "named after its own location's root")
         XCTAssertEqual(tab("/w/repo/app").tabTitle(among: [tab("/w/repo/app"), tab(nil, path: "lib/z.swift")]), "y.swift",
                        "another file does not need it")
     }
@@ -209,7 +209,15 @@ final class ReviewOutsideFolderTests: XCTestCase {
         let other = try sandbox.repository("other", files: ["a.txt": "a\n"])
         let toplevel = EditorWorktree.Resolved(root: ReviewWorktrees.normalized(top.root), path: "lib/y.swift")
         XCTAssertEqual(resolve("lib/y.swift", in: top, reviewRoot: other.root), toplevel)
-        XCTAssertEqual(resolve("lib/y.swift", in: top, reviewRoot: sandbox.path("gone/app")), toplevel, "a folder that no longer exists")
+        XCTAssertEqual(resolve("lib/y.swift", in: top, reviewRoot: sandbox.path("gone/app")), toplevel, "a local folder that no longer exists")
+    }
+
+    /// Git not answering for the root is not "the top level": the worktree is unknown, as when Git does not answer for the file.
+    func testARootGitDoesNotAnswerForIsUnknownAndNotTheTopLevel() throws {
+        try FileManager.default.createDirectory(atPath: sandbox.path("plain"), withIntermediateDirectories: true)
+        XCTAssertNil(resolve("lib/y.swift", in: top, reviewRoot: sandbox.path("plain")), "a folder that is there but is no repository")
+        XCTAssertNotNil(resolve("lib/y.swift", in: top), "the file itself is fine")
+        XCTAssertEqual(resolve("lib/y.swift", in: top, reviewRoot: space.root)?.root, spaceRoot, "and a root Git answers for is used")
     }
 
     func testAFileInsideTheFolderIsUnchanged() throws {
@@ -331,8 +339,10 @@ final class ReviewOutsideFolderTests: XCTestCase {
         XCTAssertTrue(store.save(rooted.id))
         await check.value
         await settle(store)
-        await store.checkDisk().value
-        await settle(store)
+        // A reload the check started lands on its own, not counted by `isLoading`: wait for the twin to be what was saved.
+        for _ in 0..<300 where store.document(plain.id)?.text != "one\ntwo\nthree\nfour\n" || store.document(plain.id)?.diskState != .current {
+            try? await Task.sleep(nanoseconds: 10_000_000)
+        }
         let twin = try XCTUnwrap(store.document(plain.id))
         XCTAssertEqual(twin.text, "one\ntwo\nthree\nfour\n")
         XCTAssertEqual(twin.diskState, .current)
