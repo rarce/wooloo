@@ -12,11 +12,14 @@ struct CrewPlanTerminal: Decodable, Equatable, Sendable {
         var pid: UInt64?
         var name: String?
         var argv: [String]?
+        /// The process's own directory (physical), which the top-level `cwd` is not.
+        var cwd: String?
 
-        init(pid: UInt64? = nil, name: String? = nil, argv: [String]? = nil) {
+        init(pid: UInt64? = nil, name: String? = nil, argv: [String]? = nil, cwd: String? = nil) {
             self.pid = pid
             self.name = name
             self.argv = argv
+            self.cwd = cwd
         }
     }
 
@@ -29,12 +32,15 @@ struct CrewPlanTerminal: Decodable, Equatable, Sendable {
     var foreground: Foreground?
     /// `status.app` of an OSC 7501 report, such as `claude-code`.
     var statusApp: String?
+    /// `status.state` (`working`, `idle`, `blocked`, …), when it reports one.
+    var statusState: String?
     /// The list shows it but its own record could not be read (the machine it is on did not answer): what is known of it is the
     /// list's, which may lack its foreground. Never set by decoding.
     var unread = false
 
     init(address: String, state: String? = "live", labels: [String: String] = [:], pid: UInt64? = nil,
-         createdMs: UInt64? = nil, cwd: String? = nil, foreground: Foreground? = nil, statusApp: String? = nil) {
+         createdMs: UInt64? = nil, cwd: String? = nil, foreground: Foreground? = nil, statusApp: String? = nil,
+         statusState: String? = nil) {
         self.address = address
         self.state = state
         self.labels = labels
@@ -43,6 +49,7 @@ struct CrewPlanTerminal: Decodable, Equatable, Sendable {
         self.cwd = cwd
         self.foreground = foreground
         self.statusApp = statusApp
+        self.statusState = statusState
     }
 
     private struct Key: CodingKey {
@@ -85,14 +92,16 @@ struct CrewPlanTerminal: Decodable, Equatable, Sendable {
         if let nested = (try? container.nestedContainer(keyedBy: Key.self, forKey: Key("foreground"))) {
             let argv = (try? nested.decodeIfPresent([Lossy<String>].self, forKey: Key("argv"))) ?? nil
             foreground = Foreground(pid: Self.integer(nested, "pid"), name: Self.text(nested, "name"),
-                                    argv: argv.map { $0.compactMap(\.value) })
+                                    argv: argv.map { $0.compactMap(\.value) }, cwd: Self.text(nested, "cwd"))
         } else {
             foreground = nil
         }
         if let nested = (try? container.nestedContainer(keyedBy: Key.self, forKey: Key("status"))) {
             statusApp = Self.text(nested, "app")
+            statusState = Self.text(nested, "state")
         } else {
             statusApp = nil
+            statusState = nil
         }
     }
 
