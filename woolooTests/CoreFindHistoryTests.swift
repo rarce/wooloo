@@ -5,10 +5,10 @@ import XCTest
 /// #483: a new find in a pane tries a deeper attach beside the displayed one, and switches only when it holds more.
 @MainActor
 final class CoreFindHistoryTests: XCTestCase {
-    private static let prologue = "\u{18}\u{1b}[!p\u{1b}[?2004l"
-    private static let epilogue = "\u{1b}[?9001l"
+    private nonisolated static let prologue = "\u{18}\u{1b}[!p\u{1b}[?2004l"
+    private nonisolated static let epilogue = "\u{1b}[?9001l"
 
-    private static func paint(lines: Int, finished: Bool = true) -> Data {
+    private nonisolated static func paint(lines: Int, finished: Bool = true) -> Data {
         Data((prologue + (0..<lines).map { "line \($0)\r\n" }.joined() + (finished ? epilogue : "")).utf8)
     }
 
