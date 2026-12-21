@@ -1722,8 +1722,11 @@ final class CrewLauncherTests: XCTestCase {
     private func coreRestarted(_ h: Harness, only role: String? = nil, running: Bool = false, shell: [String] = ["/bin/zsh", "-l"]) {
         h.core.update { core in
             for terminal in core.terminals where role == nil || terminal.labels["crew.tab"] == role {
-                guard var fact = core.facts[terminal.address], let pid = fact["pid"] as? Int else { continue }
+                guard var fact = core.facts[terminal.address], let old = fact["pid"] as? Int else { continue }
+                let pid = old + 100
+                fact["pid"] = pid
                 fact["argv"] = shell
+                core.shellInstances[terminal.address] = nil
                 if !running {
                     fact["foreground"] = ["pid": pid, "argv": shell, "cwd": terminal.cwd] as [String: Any]
                     fact["status"] = nil
@@ -1736,7 +1739,25 @@ final class CrewLauncherTests: XCTestCase {
 
     private func restoring(_ h: Harness, _ role: String) throws -> String {
         "exec /usr/bin/env -u HC_SOCKET 'CREW_HC_BIN=/usr/local/bin/hc' 'HC_SESSION=crew-test' "
-            + "'WOOLOO_CREW_INSTANCE=\(try XCTUnwrap(h.labels(role)?["crew.core"]))' 'CREW_HOST=herdr-core' /bin/zsh -l -i"
+            + "'WOOLOO_CREW_INSTANCE=\(try XCTUnwrap(h.labels(role)?["crew.core"]))' 'CREW_HOST=herdr-core' /bin/zsh -l"
+    }
+
+    /// The line that has the shell put back say so: its `crew.shell` label is the shell's pid.
+    private func check(_ h: Harness, _ role: String, hc: String = "/usr/local/bin/hc") throws -> String {
+        #"/bin/sh -c 's=none; [ "$WOOLOO_CREW_INSTANCE" = "$1" ] && s=$PPID; exec "$0" label "$HC_TERMINAL_ID" "crew.shell=$s" >/dev/null 2>&1' "#
+            + "\(hc) \(try XCTUnwrap(h.labels(role)?["crew.core"]))"
+    }
+
+    /// Claude ends in every terminal, and what was typed is forgotten.
+    private func claudeEnds(_ h: Harness, leaving shell: [String]) {
+        h.core.update { core in
+            for terminal in core.terminals {
+                guard let pid = core.facts[terminal.address]?["pid"] as? Int else { continue }
+                core.facts[terminal.address]?["foreground"] = ["pid": pid, "argv": shell, "cwd": terminal.cwd] as [String: Any]
+                core.facts[terminal.address]?["status"] = nil
+            }
+            core.sent = [:]
+        }
     }
 
     private func resumeLine(_ h: Harness, _ role: String) throws -> String {
@@ -1757,9 +1778,9 @@ final class CrewLauncherTests: XCTestCase {
             let reply = try h.start(preview: plan.preview)
             XCTAssertEqual(reply.warnings, [])
             XCTAssertEqual(h.terminals().map(\.address), addresses, "in its own terminal")
-            for role in ["fx-lead", "fx-dev"] { XCTAssertEqual(h.sent(role), [try restoring(h, role), try resumeLine(h, role)]) }
+            for role in ["fx-lead", "fx-dev"] { XCTAssertEqual(h.sent(role), [try restoring(h, role), try check(h, role), try resumeLine(h, role)]) }
             // Nothing that the creating `env` set or unset is left out, whatever it is later.
-            XCTAssertEqual(FakeCore.shellWords(try XCTUnwrap(h.sent("fx-lead").first)), ["exec"] + created + ["-i"])
+            XCTAssertEqual(FakeCore.shellWords(try XCTUnwrap(h.sent("fx-lead").first)), ["exec"] + created, "the command of a new terminal, with nothing added")
             XCTAssertEqual(try h.plan().actions.map(\.action), ["running", "running"], "Claude is still the terminal's program")
         }
     }
@@ -1778,18 +1799,67 @@ final class CrewLauncherTests: XCTestCase {
         XCTAssertEqual(h.sent("fx-dev"), [try resumeLine(h, "fx-dev")], "the shell it was created with")
         coreRestarted(h)
         _ = try h.start()
-        XCTAssertEqual(h.sent("fx-dev").count, 2)
+        XCTAssertEqual(h.sent("fx-dev").count, 3)
         // Claude ends: the shell in front is the one put back, though the terminal's record still names core's.
-        h.core.update { core in
-            for terminal in core.terminals {
-                guard let pid = core.facts[terminal.address]?["pid"] as? Int else { continue }
-                core.facts[terminal.address]?["foreground"] = ["pid": pid, "argv": ["/bin/zsh", "-l", "-i"], "cwd": terminal.cwd] as [String: Any]
-                core.facts[terminal.address]?["status"] = nil
-            }
-            core.sent = [:]
-        }
+        claudeEnds(h, leaving: ["/bin/zsh", "-l"])
         _ = try h.start()
         XCTAssertEqual(h.sent("fx-dev"), [try resumeLine(h, "fx-dev")])
+        // Core restarts again: another shell, which the label of the last one says nothing of.
+        coreRestarted(h)
+        _ = try h.start()
+        XCTAssertEqual(h.sent("fx-dev"), [try restoring(h, "fx-dev"), try check(h, "fx-dev"), try resumeLine(h, "fx-dev")])
+    }
+
+    /// tcsh takes `-l` only as its sole flag: a shell started with one more ends, and core closes its terminal.
+    func testAShellThatTakesOnlyLoginIsPutBackAndItsTerminalLives() throws {
+        let h = try harness()
+        _ = try h.previewAndStart()
+        coreRestarted(h)
+        h.core.update { $0.shellRefusesMoreThanLogin = true }
+        let addresses = h.terminals().map(\.address)
+        let reply = try h.start()
+        XCTAssertEqual(reply.warnings, [])
+        XCTAssertEqual(h.terminals().map(\.address), addresses)
+        XCTAssertEqual(h.sent("fx-dev"), [try restoring(h, "fx-dev"), try check(h, "fx-dev"), try resumeLine(h, "fx-dev")])
+    }
+
+    /// A startup file that ends in `exec fish`: another command line with the same pid and the same variables.
+    func testAShellWhoseStartupFileStartsAnotherIsPutBackOnceAndWithoutAWarning() throws {
+        let h = try harness()
+        _ = try h.previewAndStart()
+        coreRestarted(h)
+        h.core.update { $0.startupExec = ["fish"] }
+        XCTAssertEqual(try h.start().warnings, [])
+        XCTAssertEqual(h.sent("fx-dev").count, 3)
+        claudeEnds(h, leaving: ["fish"])
+        XCTAssertEqual(try h.start().warnings, [])
+        XCTAssertEqual(h.sent("fx-dev"), [try resumeLine(h, "fx-dev")], "it is known by its pid")
+    }
+
+    /// A shell that is still in its startup files reads what is typed after them: the launch waits for it, and is typed once.
+    func testALineIsTypedOnceToAShellThatStartsSlowly() throws {
+        let h = try harness()
+        _ = try h.previewAndStart()
+        coreRestarted(h)
+        h.core.update { $0.shellStartup = 0.4 }
+        let reply = try h.start()
+        XCTAssertEqual(reply.warnings, [])
+        for role in ["fx-lead", "fx-dev"] { XCTAssertEqual(h.sent(role), [try restoring(h, role), try check(h, role), try resumeLine(h, role)]) }
+    }
+
+    /// One that does not answer in the time a new shell is given: its line may still be read, so no second one follows it.
+    func testAShellThatNeverAnswersGetsOneLineAndTheStartSaysToLook() throws {
+        let h = try harness()
+        _ = try h.previewAndStart()
+        coreRestarted(h)
+        h.tools.timing.shellWait = 0.2
+        h.core.update { $0.shellStartup = 60 }
+        let reply = try h.start()
+        for role in ["fx-lead", "fx-dev"] {
+            XCTAssertEqual(h.sent(role), [try restoring(h, role), try check(h, role), try resumeLine(h, role)])
+            XCTAssertTrue(reply.warnings.contains { $0.contains("\(role) did not start") && $0.contains("startup files") }, "\(reply.warnings)")
+        }
+        XCTAssertFalse(reply.warnings.contains { $0.contains("held no conversation") }, "\(reply.warnings)")
     }
 
     func testARestartToUpdateClaudeAlsoPutsBackAShellThatCoreReplaced() throws {
@@ -1797,7 +1867,7 @@ final class CrewLauncherTests: XCTestCase {
         coreRestarted(h, running: true)
         let report = try h.restart(["fx-dev"])
         XCTAssertEqual(report.entries, [.init(role: "fx-dev", outcome: .restarted(CrewClaudeAvailability.Version(2, 1, 70)))])
-        XCTAssertEqual(h.sent("fx-dev"), ["/exit", try restoring(h, "fx-dev"), try resumeLine(h, "fx-dev")])
+        XCTAssertEqual(h.sent("fx-dev"), ["/exit", try restoring(h, "fx-dev"), try check(h, "fx-dev"), try resumeLine(h, "fx-dev")])
     }
 
     func testAConversationStartedAnewInAReplacedShellPutsItBackOnce() throws {
@@ -1808,7 +1878,7 @@ final class CrewLauncherTests: XCTestCase {
         h.core.update { $0.lostConversations = [session] }
         _ = try h.start()
         let resume = try resumeLine(h, "fx-dev")
-        XCTAssertEqual(h.sent("fx-dev"), [try restoring(h, "fx-dev"), resume, resume.replacingOccurrences(of: "--resume", with: "--session-id")])
+        XCTAssertEqual(h.sent("fx-dev"), [try restoring(h, "fx-dev"), try check(h, "fx-dev"), resume, resume.replacingOccurrences(of: "--resume", with: "--session-id")])
     }
 
     func testANewConversationInAReplacedShellPutsItBackToo() throws {
@@ -1817,7 +1887,7 @@ final class CrewLauncherTests: XCTestCase {
         coreRestarted(h)
         _ = try h.start(freshRoles: ["fx-dev"])
         XCTAssertEqual(h.sent("fx-dev").first, try restoring(h, "fx-dev"))
-        XCTAssertEqual(h.sent("fx-dev").count, 2)
+        XCTAssertEqual(h.sent("fx-dev").count, 3)
         XCTAssertTrue(h.sent("fx-dev").last?.hasPrefix("claude --session-id ") == true, "\(h.sent("fx-dev"))")
     }
 
@@ -1843,8 +1913,14 @@ final class CrewLauncherTests: XCTestCase {
         coreRestarted(h)
         h.core.update { $0.ignoresExec = true }
         let reply = try h.start()
-        XCTAssertEqual(h.sent("fx-dev"), [try restoring(h, "fx-dev"), try resumeLine(h, "fx-dev")])
+        let lines = [try restoring(h, "fx-dev"), try check(h, "fx-dev"), try resumeLine(h, "fx-dev")]
+        XCTAssertEqual(h.sent("fx-dev"), lines)
         XCTAssertTrue(reply.warnings.contains { $0.contains("fx-dev may not be able to message its peers") }, "\(reply.warnings)")
+        // The next start tries again, and the answer of the last one does not count.
+        h.core.update { $0.ignoresExec = false }
+        claudeEnds(h, leaving: ["/bin/zsh", "-l"])
+        XCTAssertEqual(try h.start().warnings, [])
+        XCTAssertEqual(h.sent("fx-dev"), lines)
     }
 
     func testARoleOnAMachineGetsBackTheShellOfItsMachine() throws {
@@ -1855,9 +1931,11 @@ final class CrewLauncherTests: XCTestCase {
         XCTAssertEqual(plan.actions.map(\.action), ["running", "resume"], "\(plan.warnings)")
         _ = try startRemote(h, plan)
         let instance = try XCTUnwrap(h.labels("fx-dev")?["crew.core"])
-        XCTAssertEqual(h.sent("fx-dev").count, 2, "\(h.sent("fx-dev"))")
+        XCTAssertEqual(h.sent("fx-dev").count, 3, "\(h.sent("fx-dev"))")
+        // The machine's own `hc`: the path of this Mac's means nothing there.
+        XCTAssertEqual(h.sent("fx-dev").dropFirst().first, try check(h, "fx-dev", hc: "hc"))
         XCTAssertEqual(FakeCore.shellWords(try XCTUnwrap(h.sent("fx-dev").first)),
-                       ["exec"] + CrewRemoteLaunch.argv(instance: instance, interactive: true))
+                       ["exec"] + CrewRemoteLaunch.argv(instance: instance))
         XCTAssertTrue(h.sent("fx-dev").last?.hasPrefix("claude --resume ") == true)
         XCTAssertEqual(h.runs().count, 2, "no terminal was made again")
     }

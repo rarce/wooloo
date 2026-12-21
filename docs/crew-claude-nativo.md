@@ -15,7 +15,7 @@
 
 Las sesiones que arrancó el auxiliar dependen de detalles que la implementación nativa debe mantener al adoptarlas, para que el `wooloo-peer` antiguo, citado en sus prompts grabados, siga funcionando:
 
-- **Etiquetas de terminal:** `crew.core`, `crew.project`, `crew.tab`, `crew.agent=<rol>`, `crew.kind=claude`, `crew.session=<uuid>`, `herdr.space`, `herdr.tab`, `wooloo.space`.
+- **Etiquetas de terminal:** `crew.core`, `crew.project`, `crew.tab`, `crew.agent=<rol>`, `crew.kind=claude`, `crew.session=<uuid>`, `herdr.space`, `herdr.tab`, `wooloo.space`. `crew.shell` (el pid del shell) solo aparece cuando el core reemplazó el shell de un rol y wooloo lo repuso con sus variables (#520).
 - **Línea de arranque:** `claude --session-id <uuid>` o `--resume <uuid>`, `-n <nombre>` (ver "Nombres de sesión"), `--append-system-prompt-file .herdr/prompts/<rol>.txt`, opciones del rol, y `start_message` como argumento posicional, no escrito después (así el diálogo de confianza no lo pierde). **Diferencia con el auxiliar:** si algún argumento es de los que aceptan varios valores (`--add-dir`, `--allowed-tools`, `--disallowed-tools`, `--tools`), el mensaje va tras `--`, o Claude lo leería como uno de ellos; el auxiliar lo escribe sin `--` (lo ve ya con el `--add-dir <raíz>` de un rol en worktree).
 - **Variables:** `CREW_HC_BIN`, `HC_SESSION`, `WOOLOO_CREW_INSTANCE` (igual a `crew.core`) y `CREW_HOST=herdr-core`, puestas con `env -u HC_SOCKET … $SHELL -l` como programa de la terminal.
 - **Orden del arranque:** `hc run` crea la terminal con un `crew.session` provisional; justo antes de escribir la línea de `claude`, el auxiliar etiqueta `crew.agent`, `crew.kind` y el `crew.session` definitivo, que es el `--session-id` de la conversación.
