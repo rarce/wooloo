@@ -102,11 +102,15 @@ list leaves out, without an error, the terminals of a machine that does not answ
 
 #### Scenario: The launch is noted first
 - **WHEN** a role is about to be started on a machine
-- **THEN** the session that starts it is recorded before the run, and the run is not sent if it cannot be recorded.
+- **THEN** the session that starts it is recorded before the run, with the id of the machine's core, and the run is not sent if they cannot be recorded.
 
 #### Scenario: A send to a machine that is down
 - **WHEN** a role sends to a remote role whose machine is not connected or does not answer
 - **THEN** the reply is `unreachable`, names the machine and its state, and says that nothing was sent; it does not say that the role is not running.
+
+#### Scenario: A local terminal of a role that is placed on a machine
+- **WHEN** a local terminal claims a role that the crew places on a machine, the list shows none of it there, and the machine does not answer that the role is absent
+- **THEN** that terminal is neither a recipient nor a sender, nothing is typed in it, and the reply names the machine.
 
 ### Requirement: Uncertain remote delivery
 

@@ -94,15 +94,26 @@
     condition for a replacement, and the hub's five states (`ended`, `unknown`, `shell`, `agent`, `other`).
   - [ ] 4.1c The plan (H4): a hub at a shell is resumed in its terminal and the roles on machines stay; a hub with another program gets a warning only; a hub or a
     role with no `pid` or `foreground` is left alone.
-  - [ ] 4.1d Sessions (H5, H6): the launching session (and the machine's core id, open question 1) is noted before the run, as a precondition; a role started from another session is
+  - [ ] 4.1d Sessions (H5, H6): the launching session and the machine's core id are noted before the run, as a precondition; a role started from another session is
     left alone by the plan and by Revoke until it is released.
-  - [ ] 4.1e `wooloo-crew` (H7): the `warning` of `peer`, `send` and `whois`, and what is said when the machine is down or cannot be read.
+  - [ ] 4.1e `wooloo-crew` (H7): the `warning` of `peer`, `send` and `whois`, and what is said when the machine is down or cannot be read;
+    a local terminal of a placed role is not a ready recipient, nor a sender, until its machine answers `absent`.
 
 - [ ] 4.2 (design.md "Phase 4" T1-T4; needs 4.1a and 4.1d) `CrewManifestTransition` (`validate_transition`): a live role on a declared machine blocks a roster, board-writer or
   prompt change like a local one; one whose machine cannot be asked refuses the edit with "<role> runs on <machine>, which cannot be checked"; one started from
   another session, and not released, with "<role> was started from session <s>; edit from there or stop it first" (other sessions' records never show a role on a machine, so they
   are not a condition); a hosts file that cannot be read refuses too. A crew with no placed role gets exactly the old result, with no call added.
   Tests: every row of T2, released by core id and not by name, an edit that would not block a local role, and no placed role.
+
+**PRs of this phase** (proposed). 1 first and alone; 3 and 4 share no file and can be done side by side after 2; 5 is last.
+
+| PR | Tasks | Needs | Files (each with its tests) |
+|---|---|---|---|
+| 1 | 4.1a | this spec accepted, #519 in main | `CrewMachines`, `CrewMachinesClient`, `CrewRemoteFacts`, `CrewRemotePlan`, `CrewPlannerRemote`, `CrewPlanner`; `FakeCoreServer` |
+| 2 | 4.1b, 4.1c | 1 | new `CrewStarHealth` (app and helper targets, `project.pbxproj`), `CrewRemoteHub`, `CrewPlanner`, `CrewPlannerRemote`, `CrewPlanModel` |
+| 3 | 4.1d | 1, 2 | `CrewHosts`, `CrewLauncher`, `CrewLauncherRun`, `CrewLauncherReply`, `CrewLauncherRevoke`, `CrewRemoteFacts`, `CrewPlannerRemote`, `CrewNative` |
+| 4 | 4.1e, 3.5 | 1, 2, #513 in main (3.5) | `CrewMessaging`, `CrewRemoteMessaging`, `CrewRemoteDelivery`; for 3.5 `PromptDraft` in a file that the helper compiles (`project.pbxproj`) |
+| 5 | 4.2 | 1, 3 | `CrewManifestTransition`, `CrewManifestStore`, `CrewNative` |
 
 ## 5. Board and UI
 
