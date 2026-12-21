@@ -83,6 +83,8 @@
   today) is the hub, the role is placed on a machine and is neither the target nor the sender; the frame signs the hub and names the role as its
   claim; the hub's prompt names the command instead of "relay it yourself".
 
+- [ ] 3.5 Once #513 is in main: replace the copy of `PromptDraft`'s box rule in `CrewRemoteDelivery` with `PromptDraft` itself (one definition of the input box).
+
 ## 4. Star health
 
 - [ ] 4.1 Detect a remote role whose `parent` is not the live hub, a machine whose line is down, and a hub terminal
