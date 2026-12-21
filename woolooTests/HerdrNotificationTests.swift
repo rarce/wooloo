@@ -357,6 +357,8 @@ final class HerdrNotifierTests: XCTestCase {
         XCTAssertEqual(notifier.attention.count, 1)
         await settle()
         XCTAssertEqual(sounds.played, 1)
+        try feed(nil, as: a)
+        XCTAssertEqual(notifier.attention.count, 1, "the context keeps its marks")
 
         XCTAssertFalse(notifier.detach(contextID: core, owner: a))
         try feed(["w1:p1": "working"], as: a)
@@ -364,6 +366,40 @@ final class HerdrNotifierTests: XCTestCase {
         try feed(["w1:p1": "working"], as: b)
         XCTAssertTrue(notifier.attention.isEmpty, "the second window feeds now")
         try feed(["w1:p1": "blocked"], as: b)
+        await waitUntil { sounds.played == 2 }
+        XCTAssertEqual(notifier.attention.count, 1)
+    }
+
+    /// A feeder whose connection drops must not freeze the context for the windows that are still connected.
+    func testTheNextWindowFeedsWhenTheFeederLosesItsConnection() async throws {
+        let notifier = HerdrNotifier()
+        defer { notifier.reset() }
+        let sounds = listen(to: notifier)
+        notifier.isAppActive = { false }
+        let (a, b) = (UUID(), UUID())
+        notifier.attach(contextID: core, owner: a)
+        notifier.attach(contextID: core, owner: b)
+        func feed(_ statuses: [String: String]?, as owner: UUID) throws {
+            notifier.process(session: try statuses.map { try snapshot($0).session(backend: .tui(contextID: core)) },
+                             selectedPaneID: nil, contextID: core, owner: owner)
+        }
+        try feed(["w1:p1": "working", "w1:p2": "done"], as: a)
+        try feed(nil, as: a)
+        try feed(["w1:p1": "working", "w1:p2": "done"], as: b)
+        XCTAssertEqual(sounds.played, 0, "no baseline was lost: nothing changed")
+        try feed(["w1:p1": "blocked", "w1:p2": "done"], as: b)
+        await waitUntil { notifier.toasts.count == 1 }
+        XCTAssertEqual(notifier.attention.count, 1)
+        XCTAssertEqual(notifier.attention(for: "w1:p1", contextID: core), .request)
+        XCTAssertEqual(sounds.played, 1, "one alert")
+        // The first window comes back: it waits its turn, and its snapshots do not count.
+        try feed(["w1:p1": "working", "w1:p2": "done"], as: a)
+        XCTAssertEqual(notifier.attention.count, 1)
+        try feed(["w1:p1": "working", "w1:p2": "done"], as: b)
+        XCTAssertTrue(notifier.attention.isEmpty, "the second window is the feeder now")
+        // And if the new feeder drops too, the first takes over again.
+        try feed(nil, as: b)
+        try feed(["w1:p1": "blocked", "w1:p2": "done"], as: a)
         await waitUntil { sounds.played == 2 }
         XCTAssertEqual(notifier.attention.count, 1)
     }

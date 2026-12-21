@@ -229,8 +229,9 @@ final class HerdrNotifier: NSObject, ObservableObject, UNUserNotificationCenterD
         return true
     }
 
-    /// Whether a snapshot of `owner` is the one to follow: with several windows on a context, the first attached feeds,
-    /// and a lost connection (`nil`) of it is not the end of the others' (the feeder's next snapshot resumes).
+    /// Whether a snapshot of `owner` is the one to follow: with several windows on a context, the first attached feeds.
+    /// A lost connection (`nil`) of the feeder is not the end of the others': it goes to the back (`process`) and the next
+    /// window feeds, so a context never waits for a connection that may not come back.
     private func accepts(_ session: WoolooSession?, from owner: UUID?, contextID: String) -> Bool {
         guard let owner, let owners = feeders[contextID], !owners.isEmpty else { return true }
         guard owners.first == owner else { return false }
@@ -240,6 +241,12 @@ final class HerdrNotifier: NSObject, ObservableObject, UNUserNotificationCenterD
     /// Compares agent states with the previous session and raises alerts on transitions. `owner` is the window feeding a
     /// context that several windows show (`attach`); the others' snapshots are ignored.
     func process(session: WoolooSession?, selectedPaneID: String?, contextID: String = "", owner: UUID? = nil) {
+        if session == nil, let owner, let owners = feeders[contextID], owners.count > 1, owners.first == owner {
+            // Failover: the baseline stays, and the next window's snapshot is compared with the last statuses, so a
+            // change during the gap alerts once. The feeder that comes back waits its turn.
+            feeders[contextID] = Array(owners.dropFirst()) + [owner]
+            return
+        }
         guard accepts(session, from: owner, contextID: contextID) else { return }
         guard let session else {
             // A disconnected destination retains unread marks; reconnect establishes a baseline.
