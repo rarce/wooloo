@@ -54,6 +54,14 @@ struct ReviewRepositoryPaths: Equatable, Sendable {
         return (topLocation(in: space), listed)
     }
 
+    /// The root of the Review that lists `listed`, for a tab that `opening` places outside that Review's root: the file is in
+    /// the repository but outside the Space's folder (#489). Nil for a file inside the folder, and at the top level, where
+    /// the tab's own location is the Review's root. `EditorWorktree` takes it as the tab's worktree, so the tab's mark, notes
+    /// and Open in Review are the Review's.
+    func reviewRoot(for listed: String, in space: WorkspaceFileLocation) -> String? {
+        inSpace(listed) == nil ? ReviewWorktrees.normalized(space.root) : nil
+    }
+
     /// Parses `git rev-parse --show-toplevel --show-prefix`: the top level, then the folder's path in it with its
     /// trailing slash (empty at the top). Nil for anything else.
     static func parse(_ output: Data) -> ReviewRepositoryPaths? {

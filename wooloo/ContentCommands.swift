@@ -814,15 +814,20 @@ struct ContentCommands {
     /// level, which a Space in a folder of its repository is not (`ReviewRepositoryPaths.opening`).
     func openReviewFile(_ path: String, line: Int? = nil, atFirstChange: Bool = false, in worktree: WorkspaceFileLocation) {
         guard let space = explorerLocation, acceptsFileAction(at: space) else { return }
-        let opened = window.reviews.repository(for: worktree)?.opening(path, in: worktree) ?? (location: worktree, path: path)
+        let repository = window.reviews.repository(for: worktree)
+        let opened = repository?.opening(path, in: worktree) ?? (location: worktree, path: path)
+        // A file outside the Review's folder is a tab at the top level that still belongs to this Review (#489).
+        let reviewRoot = repository?.reviewRoot(for: path, in: worktree)
         // The line is the saved file's. A tab with unsaved edits shows the line where a note's mark is: the saved
         // line moved onto the buffer (a line the edits removed stays as it was, as nothing better is known).
         var target = line
-        let id = WorkspaceDocument(space: documents.space, location: opened.location, path: opened.path, kind: .file).id
+        let id = WorkspaceDocument(space: documents.space, location: opened.location, path: opened.path, kind: .file,
+                                   reviewRoot: reviewRoot).id
         if let line, let open = documents.documents.first(where: { $0.id == id }), open.isDirty {
             target = EditorNoteProjection.line(line, saved: open.savedText, buffer: open.text) ?? line
         }
-        documents.open(.file, path: opened.path, at: opened.location, reveal: target.map { WorkspaceDocumentReveal(line: $0, range: nil) }, focus: true)
+        documents.open(.file, path: opened.path, at: opened.location, reveal: target.map { WorkspaceDocumentReveal(line: $0, range: nil) },
+                       focus: true, reviewRoot: reviewRoot)
         if atFirstChange, let index = documents.documents.firstIndex(where: { $0.id == id }) {
             documents.documents[index].revealsFirstChangeUntil = Date().addingTimeInterval(EditorFirstChange.window)
         }

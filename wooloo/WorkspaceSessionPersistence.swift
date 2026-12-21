@@ -31,6 +31,8 @@ struct WorkspaceDocumentSnapshot: Codable {
     var version: String?
     /// The file was deleted on disk; missing in sessions saved before this was kept.
     var deletedOnDisk: Bool?
+    /// The root of the Review the file was opened from (#489); missing in sessions saved before, and for most files.
+    var reviewRoot: String?
 
     @MainActor
     init(_ document: WorkspaceDocument) {
@@ -55,6 +57,7 @@ struct WorkspaceDocumentSnapshot: Codable {
         savedText = hasBackup ? document.savedText : nil
         version = hasBackup ? document.version : nil
         deletedOnDisk = document.isDeletedOnDisk ? true : nil
+        reviewRoot = document.reviewRoot
     }
 
     var descriptor: Self {
@@ -91,7 +94,10 @@ struct WorkspaceDocumentSnapshot: Codable {
                 restoredLocation = coreLocation
             }
         }
-        var result = WorkspaceDocument(space: space, location: restoredLocation, path: path, kind: kind)
+        // The Review's root only for what `openReviewFile` makes: a saved file tab outside its root; anything else is a plain tab.
+        let root = kind == .file && untitledNumber == nil
+            ? reviewRoot.flatMap { EditorWorktree.restoredRoot($0, locationRoot: restoredLocation.root) } : nil
+        var result = WorkspaceDocument(space: space, location: restoredLocation, path: path, kind: kind, reviewRoot: root)
         result.backupID = backupID
         result.commit = commit
         result.originalPath = originalPath
