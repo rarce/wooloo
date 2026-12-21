@@ -117,6 +117,9 @@ struct CrewMessaging {
             throw Refusal.rejected("Missing local core session")
         }
         guard let caller = environment["HC_TERMINAL_ID"] else { throw Refusal.rejected("Only a bound Crew role can send") }
+        // A terminal on a machine is a recipient, never a sender: its address and instance are readable by any process on this Mac, which
+        // must not be taken for it (design "Phase 3" M1). `whois` starts here too.
+        guard !caller.contains("/") else { throw Refusal.rejected("Only a local Crew role can send") }
         guard let instance = environment["WOOLOO_CREW_INSTANCE"] else {
             throw Refusal.rejected("Unbound sender; start a role with this version of Wooloo")
         }

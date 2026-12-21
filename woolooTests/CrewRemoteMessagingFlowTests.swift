@@ -316,6 +316,23 @@ final class CrewRemoteMessagingFlowTests: XCTestCase {
         XCTAssertTrue((reply["reason"] as? String)?.contains("Cannot verify the running Claude instance") == true)
     }
 
+    func testAProcessThatSetsTheRemoteRolesAddressAndInstanceIsNotASenderNorAWhoisCaller() throws {
+        // Both are readable from `hc list`; the terminal is a recipient on a machine, never a sender.
+        environment["HC_TERMINAL_ID"] = "build-box/t2"
+        environment["WOOLOO_CREW_INSTANCE"] = "bbbbbbbbbbbbbbbb"
+        let calls = core.calls.count
+        for arguments in [["send", "fx-qa", "cccccccccccccccc:\(qaSession)"], ["send", "--relay-for", "fx-dev", "fx-qa", "cccccccccccccccc:\(qaSession)"],
+                          ["peer", "fx-qa"], ["whois", "build-box"]] {
+            let output = run(arguments)
+            XCTAssertEqual(output.status, 1, arguments.joined(separator: " "))
+            XCTAssertEqual(refusedStatus(output), "rejected", arguments.joined(separator: " "))
+            XCTAssertTrue(output.standardError?.contains("Only a local Crew role can send") == true, output.standardError ?? "")
+        }
+        XCTAssertEqual(core.calls.count, calls, "nothing was read from core")
+        XCTAssertTrue(core.sent.values.allSatisfy(\.isEmpty))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: repo + "/.git/herdr-crew-send.json"))
+    }
+
     // MARK: 3.4 relay
 
     private func relay(_ role: String = "fx-dev", to target: String = "fx-qa", token: String? = nil, as caller: String = "t1") -> CrewMessaging.Output {
