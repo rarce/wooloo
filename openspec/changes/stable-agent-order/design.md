@@ -21,7 +21,9 @@ and pins go first. The Herdr TUI's agent list has no stated order, so wooloo doe
 - **Pins stay first** (herdr-core only: the TUI has none), each group in tab order.
 - **Explicit choices win.** A Herdr view with a `sort` of its own sorts as it says; the filter still applies. A person
   who set `ui.agent_panel_sort = "priority"` chose it: it stays, and only it. The default is tab order, so a person who
-  never touched it never sees an agent move because of its state.
+  never touched it never sees an agent move because of its state. **With `priority` the list does reorder by state**
+  (needing the person first, then the most recent change): whoever wants a list that never moves a row must not turn it
+  on. The option is Herdr's, read from its `config.toml`; wooloo has none of its own.
 - **No sections; a counter and a summary.** `AgentListGroups` keeps its API (`needsYou`, `readyToReview`, `nextWaiting`,
   `nextFinished`) but the two lists are filters of the one list in list order, and `others` goes. The sidebar draws one
   `ForEach`. The "Needs you · N" button (shown when Crew or Board hides the list, or when the first waiting row is out of
