@@ -160,6 +160,13 @@ final class EditorNotesPopoverTextTests: XCTestCase {
     func testTheHeadingCountsTheNotes() {
         XCTAssertEqual(EditorNotesPopoverText.heading(count: 1), "1 note waiting for the agent")
         XCTAssertEqual(EditorNotesPopoverText.heading(count: 3), "3 notes waiting for the agent")
+        XCTAssertEqual(EditorNotesPopoverText.heading(count: 0), "No notes waiting")
+    }
+
+    func testTheItemStaysWhileItsPopoverIsOpenEvenAtZeroNotes() {
+        XCTAssertTrue(EditorNotesPopoverText.showsItem(count: 2, isPresented: false))
+        XCTAssertTrue(EditorNotesPopoverText.showsItem(count: 0, isPresented: true), "the last note was just sent")
+        XCTAssertFalse(EditorNotesPopoverText.showsItem(count: 0, isPresented: false))
     }
 
     func testTheTargetLineIsTheTraysAndSaysWhyAndWhenBlocked() {

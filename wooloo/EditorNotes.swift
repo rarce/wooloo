@@ -136,7 +136,13 @@ enum EditorNotesPopoverText {
     /// The send button names who it sends to, as the tray's does.
     static func sendTitle(targetName: String?) -> String { targetName.map { "Send to \($0)" } ?? "Send" }
 
-    static func heading(count: Int) -> String { "\(count) note\(count == 1 ? "" : "s") waiting for the agent" }
+    static func heading(count: Int) -> String {
+        count == 0 ? "No notes waiting" : "\(count) note\(count == 1 ? "" : "s") waiting for the agent"
+    }
+
+    /// The status bar's item: there while notes wait, and while its popover is open even at none, so the last send's
+    /// status is read where the send was made.
+    static func showsItem(count: Int, isPresented: Bool) -> Bool { count > 0 || isPresented }
 
     /// Said while the buffer has unsaved edits: the agent reads the file on disk, and so does the send.
     static let unsavedRemark = "This file has unsaved edits; the agent reads the file on disk."

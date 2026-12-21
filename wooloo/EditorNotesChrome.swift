@@ -35,10 +35,11 @@ struct EditorNotesItem: View {
 
     var body: some View {
         let count = inbox.notes.count
-        if count > 0 {
+        // Kept while the popover is open, so the last note's send leaves its anchor and its status on screen (#481).
+        if EditorNotesPopoverText.showsItem(count: count, isPresented: isPresented) {
             Button(action: press) {
                 HStack(spacing: 4) {
-                    Label(Self.title(count: count), systemImage: "note.text").lineLimit(1)
+                    Label(count == 0 ? "No notes" : Self.title(count: count), systemImage: "note.text").lineLimit(1)
                     if let hint {
                         Image(systemName: "exclamationmark.circle").help(hint).accessibilityLabel(hint)
                     }
@@ -48,12 +49,17 @@ struct EditorNotesItem: View {
             .accessibilityLabel("\(Self.title(count: count)) waiting for the agent\(hint.map { ". \($0)" } ?? "")")
             .accessibilityIdentifier("editor-notes-count")
             .popover(isPresented: $isPresented, arrowEdge: .top) { popover }
+            // An item that goes away takes its popover's state with it, so the next ⌥⌘N or note does not reopen it by itself.
+            .onDisappear { isPresented = false }
         }
     }
 
+    /// Whether the item can send: the window gave it a way to the review's session.
+    private var canSend: Bool { session != nil }
+
     /// With a session the item opens the popover; the popover's default button is what the item used to do.
     private func press() {
-        guard session?() != nil else { return open() }
+        guard canSend else { return open() }
         isPresented = true
     }
 
@@ -63,6 +69,8 @@ struct EditorNotesItem: View {
                 isPresented = false
                 open()
             })
+        } else {
+            Text("Review cannot open here").padding(12)
         }
     }
 }
