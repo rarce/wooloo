@@ -412,10 +412,11 @@ final class WorkspaceDocumentStore: ObservableObject {
         return documents.firstIndex { $0.backupID == backupID }
     }
 
-    /// The tab that has this `backupID` and still this `id`; nil when it is closed or has become another file.
-    func document(backupID: UUID, id: String, hint: Int) -> WorkspaceDocument? {
-        guard let index = position(ofBackupID: backupID, hint: hint), documents[index].id == id else { return nil }
-        return documents[index]
+    /// The tab that has this `backupID`, as it is now; nil when it is closed. It does not compare `id`, a string built on each
+    /// read (on SSH it hashes the machine's profile) while a body reads hundreds of times: a stale view whose tab became
+    /// another file reads that tab's current state, which is harmless, and `replace` still rejects its writes.
+    func document(backupID: UUID, hint: Int) -> WorkspaceDocument? {
+        position(ofBackupID: backupID, hint: hint).map { documents[$0] }
     }
 
     /// Writes `document` over its tab, whichever place it has now, if that tab is still the one with `id` (the document's

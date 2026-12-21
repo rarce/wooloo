@@ -2437,15 +2437,16 @@ extension WorkspaceDocumentStore {
     /// index it had when the view was built, so a tab closed before it moves it: the view, or a task, a key monitor or a
     /// registered command that holds the binding, then reads past the end or reads and writes another tab. Reads give the
     /// tab as it is, found by `backupID` with `hint` (the index when the view was built) tried first, so a read is a
-    /// subscript and one comparison of ids; when the tab is closed or is another file, `fallback`, the value known when the
-    /// view was built. Writes go to the tab, and are dropped when it is closed. No state is kept beyond that.
+    /// subscript and builds no id; when the tab is closed, `fallback`, the value known when the view was built. Writes go to
+    /// the tab, and are dropped when it is closed or has become another file (`replace` compares `id`). No state is kept beyond that.
     func binding(for id: String, backupID: UUID, hint: Int, fallback: WorkspaceDocument) -> Binding<WorkspaceDocument> {
-        Binding(get: { [weak self] in self?.document(backupID: backupID, id: id, hint: hint) ?? fallback },
+        Binding(get: { [weak self] in self?.document(backupID: backupID, hint: hint) ?? fallback },
                 set: { [weak self] in self?.replace($0, id: id, hint: hint) })
     }
 }
 
-/// The window a view is in, read by a key monitor that must hear only its own window's keys (#492).
+/// The window a view is in, read by a key monitor that must hear only its own window's keys (#492). One box per editor view;
+/// the probe clears it when the notice goes (the view leaves its window).
 final class EditorWindowBox {
     weak var window: NSWindow?
 }
