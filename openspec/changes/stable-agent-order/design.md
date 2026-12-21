@@ -30,8 +30,7 @@ and pins go first. The Herdr TUI's agent list has no stated order, so wooloo doe
 - **⌥⌘J and ⇧⌥⌘J** walk every agent of the connection (before the Space filter and the Herdr view's filter) in tab order,
   pins first. With an explicit Herdr view sort the sidebar follows that sort while the keys keep tab order: the keys are
   about what waits, not about the person's view.
-- **Crew roster:** the manifest's order. A role that needs the person is shown by its dot and its count in the panel
-  header, as before.
+- **Crew roster:** the manifest's order. A role that needs the person is shown by its dot.
 
 ## Risks
 
