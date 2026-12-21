@@ -35,7 +35,7 @@ local state in Git's common directory and never in a versioned file, with at mos
 
 #### Scenario: Unreachable machine
 - **WHEN** such an edit is made while the machine of a placed role that was launched from the selected session is not connected, or does not answer which terminals it has
-- **THEN** the edit is refused with "<role> runs on <machine>, which cannot be checked".
+- **THEN** the edit is refused with "The crew places <role> on <machine>, which cannot be checked".
 
 #### Scenario: Second role on a machine
 - **WHEN** a machine already has a role

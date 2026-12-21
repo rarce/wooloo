@@ -436,7 +436,7 @@ of a plan that the person sees and starts. `CrewRestart.swift` is not touched.
   | no `session`, and the machine answers (it is asked when it is connected) | `unlisted`: refused as in the `unlisted` row below (one of the three cases that follow); `absent`: allowed |
   | `session` is not the selected one, and not released (H6) | refused: *"fx-dev was started from session a; edit from there or stop it first"* |
   | `session` is the selected one, and H1 says `anotherMachine` | refused: *"fx-dev was started on another machine that was called build-box, which cannot be checked; if it no longer runs there, take the role off the machine and place it again"* |
-  | the same, any other `unknown` | refused: *"fx-dev runs on build-box, which cannot be checked"* |
+  | the same, any other `unknown` | refused: *"The crew places fx-dev on build-box, which cannot be checked"* |
   | the same, `unlisted` | refused: *"build-box has a terminal of this crew that this core did not list. Close it on build-box before changing the instructions, peers or board writer of fx-dev."*; the rows of `hc ls` have no labels, so nothing says which role it is or who started it |
   | `absent` | allowed |
 
