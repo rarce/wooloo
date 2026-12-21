@@ -45,6 +45,8 @@ The path is `found.prefix + name` as always: from the top level, which is what t
 
 When Git does not answer for the root (`location(of: reviewRoot)` is nil: a dropped SSH connection, a timeout, a cancelled read, a folder that is no longer a repository), `resolve` answers nil, unknown, as it does when Git fails for the file itself, and does **not** fall back to the top level, which would leave the tab on `<repo>` with no sign of it. It falls back only when Git answered with another top level, or when the Space is local and the root's folder is gone (a definite no). What nil does: the notes' placement is "outside Git" (the command is Copy as Note…, and it asks again each time it is used, so it recovers), and the viewed item and the Review entries are absent or disabled with "Not in a Git repository". The view looks the worktree up again when the tab's file or location changes (`.task(id:)`) or the tab is shown again, not on a timer: a failure that goes away is seen at the next of those, as for a failure of the file's own lookup.
 
+One case is treated as unknown although Git answered definitively: a folder that is no longer a repository (Git exit 128), for example a checkout that moved after a relaunch. It is rare, and telling it apart from a failed read is left as a follow-up.
+
 A tab restored from a session saved before this change has no root and resolves at the top level, as it did: it keeps working as an editor and does not share. Closing it and opening the file from Review again makes the shared one.
 
 ### 6. Other ways to the same file
