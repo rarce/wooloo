@@ -461,6 +461,27 @@ final class CrewLauncherTests: XCTestCase {
                                         "fx-dev in t2 is waiting for an answer at startup; check that tab"])
     }
 
+    /// A dialog a subagent holds open is the person's to answer, whatever the root says (#497).
+    func testAnAgentWhoseSubagentAsksIsAWarningToo() throws {
+        let h = try harness()
+        h.core.update {
+            $0.agentReadyState = "working"
+            $0.agentReadyRecords = ["sub/1": ["state": "blocked", "kind": "permission"], "bad": ["state": 7]]
+        }
+        let reply = try h.previewAndStart()
+        XCTAssertEqual(reply.warnings, ["fx-lead in t1 is waiting for an answer at startup; check that tab",
+                                        "fx-dev in t2 is waiting for an answer at startup; check that tab"])
+    }
+
+    func testAnAgentAtItsPromptWithALeftoverBlockedRecordIsReady() throws {
+        let h = try harness()
+        h.core.update {
+            $0.agentReadyState = "idle"
+            $0.agentReadyRecords = ["sub/1": ["state": "blocked"]]
+        }
+        XCTAssertEqual(try h.previewAndStart().warnings, [])
+    }
+
     func testACancelledStartDoesNothing() throws {
         let h = try harness()
         h.cancellation = ProcessCancellation()

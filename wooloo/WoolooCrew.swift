@@ -295,7 +295,7 @@ struct CrewRosterRow: Equatable, Identifiable {
     /// "Open dev Terminal" for each of its terminals, in `addresses` order.
     var openTitles: [String] { CrewTerminalNames.openTitles(roles: addresses.map { _ in name }) }
     /// Only a live terminal can need a person: the board's word is stale once the role stops.
-    var needsYou: Bool { live && state?.needsAttention == true }
+    var needsYou: Bool { live && state?.needsYou == true }
 
     /// "Not running · board: blocked" for a role without a terminal; nil while it runs.
     var notRunningLine: String? {

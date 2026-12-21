@@ -2122,8 +2122,8 @@ private struct DestinationContentView: View {
                     // A blocked agent's detail is usually its question: show it at full strength.
                     Text(detail)
                         .font(.system(size: typography.secondary))
-                        .foregroundStyle(agent.state == .blocked ? theme.text : theme.subtext)
-                        .lineLimit(agent.state == .blocked ? 2 : 1)
+                        .foregroundStyle(agent.state.needsYou ? theme.text : theme.subtext)
+                        .lineLimit(agent.state.needsYou ? 2 : 1)
                         .fixedSize(horizontal: false, vertical: true)
                         .padding(.leading, 13)
                 }

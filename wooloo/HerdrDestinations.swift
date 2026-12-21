@@ -318,6 +318,7 @@ final class HerdrDestinations: ObservableObject {
             store.stop()
             if let source = store.metadataSource { pool?.release(source) }
             store.metadataSource = nil
+            if store.backendKind == .core, pool != nil { notifier.detach(contextID: store.contextID, owner: windowID) }
         }
     }
 
@@ -331,7 +332,14 @@ final class HerdrDestinations: ObservableObject {
         guard subscriptions[key] == nil else { return }
         subscriptions[key] = store.snapshotPublisher.sink { [weak self, weak store] snapshot in
             guard let self, let store else { return }
-            if self.pool == nil {
+            // The pool alerts for TUI sessions through the store it holds; it never takes a herdr-core one, so this
+            // window's own store does (#497). With several windows on one core session, the notifier follows the first
+            // that attached (`attach`), so they do not alert twice or clear each other's marks.
+            if store.backendKind == .core, self.pool != nil {
+                notifier.attach(contextID: store.contextID, owner: windowID)
+                notifier.process(session: snapshot?.session(backend: .tui(contextID: store.contextID)), selectedPaneID: nil,
+                                 contextID: store.contextID, owner: windowID)
+            } else if self.pool == nil {
                 notifier.process(session: snapshot?.session(backend: .tui(contextID: store.contextID)), selectedPaneID: nil,
                                  contextID: store.contextID)
             }
@@ -393,6 +401,7 @@ final class HerdrDestinations: ObservableObject {
         store.setDestinationEnabled(false, reason: "Connection closed in this window. Open it again in Connections.")
         if let source = store.metadataSource { pool?.release(source) }
         store.metadataSource = nil
+        if store.backendKind == .core, pool != nil { notifier.detach(contextID: store.contextID, owner: windowID) }
         subscriptions.removeValue(forKey: ObjectIdentifier(store))
         stores.removeAll { $0 === store }
         onConnectionsChanged()
@@ -695,7 +704,7 @@ enum SpaceAttention {
     /// Blocked agents per Space.
     static func blockedAgents(in agents: [WoolooAgent]) -> [String: Int] {
         var counts: [String: Int] = [:]
-        for agent in agents where agent.state == .blocked {
+        for agent in agents where agent.state.needsYou {
             if let space = agent.spaceID { counts[space, default: 0] += 1 }
         }
         return counts

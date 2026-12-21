@@ -64,6 +64,34 @@ final class HerdrStoreCoreTests: XCTestCase {
         XCTAssertEqual(HerdrWindowConnection(store).backendKind, .core)
     }
 
+    /// The metadata pool takes TUI sessions only, so a herdr-core store is fed to the notifier by its own window: a
+    /// question on it marks the pane, as one on a TUI session does (#497).
+    func testAQuestionOnACoreSessionReachesTheNotifier() async throws {
+        let working = CoreStatus(state: "working", app: "claude-code", msg: nil, title: nil)
+        core.terminals = [CoreTerminal(address: "t1", argv: ["claude"], cols: 100, rows: 30, cwd: "/src/app",
+                                       status: working, turn: 1)]
+        let notifier = HerdrNotifier()
+        notifier.isAppActive = { false }
+        store.connect(toCore: "wooloo-ui-test", startImmediately: false)
+        let destinations = HerdrDestinations(store: store, notifier: notifier, pool: HerdrMetadataPool(notifier: notifier))
+        destinations.start()
+        defer { destinations.stop(); notifier.reset() }
+        await waitUntil("connected") { store.session?.agents.map(\.paneID) == ["t1"] }
+        XCTAssertNil(store.metadataSource, "a core store has no pool twin")
+        XCTAssertNil(notifier.attention(for: "t1", contextID: store.contextID))
+
+        // A subagent asks while the root keeps working.
+        let asking = CoreStatus(state: "blocked", app: "claude-code", msg: nil, title: nil, kind: "permission")
+        core.update {
+            $0.terminals = [CoreTerminal(address: "t1", argv: ["claude"], cols: 100, rows: 30, cwd: "/src/app",
+                                         status: working, turn: 1, records: ["sub/1": asking])]
+        }
+        for server in core.connections where server.eventsChannel != nil { server.emit(type: "status", terminal: "t1") }
+        await waitUntil("the question is marked") { notifier.attention(for: "t1", contextID: store.contextID) == .request }
+        XCTAssertEqual(store.session?.agents.first?.state, .blocked)
+        XCTAssertEqual(store.session?.agents.first?.detail, "Waiting for permission")
+    }
+
     func testConfirmingUnchangedAutomaticNameWritesNothing() async throws {
         let block: [String: Any] = ["id": "p1", "type": "block", "content": ["terminal": "t1"]]
         let tab: [String: Any] = ["id": "tb1", "root": ["id": "tb1", "type": "row", "children": [block]]]
