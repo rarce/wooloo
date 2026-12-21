@@ -136,6 +136,43 @@ enum CrewRestart {
         }
     }
 
+    // MARK: What the roster offers
+
+    /// What a role's row offers: whether a newer Claude is installed than the one it runs, and whether it may restart now.
+    struct Offer: Equatable, Sendable {
+        /// The installed version, when the role runs an older one.
+        let update: CrewClaudeAvailability.Version?
+        let verdict: Verdict
+
+        var isReady: Bool { verdict.isReady }
+
+        /// The row's menu item: the update's own name, or the plain one for a role with no usable recorded version.
+        var title: String { update == nil ? "Restart Claude" : "Restart to Apply Update" }
+
+        /// The line under the role: only when a newer Claude is installed; says what to do, or why not now.
+        var caption: String? {
+            guard let update else { return nil }
+            let installed = "Claude \(update) installed"
+            if let reason = verdict.reason { return installed + " · can't restart: " + reason }
+            return installed + " · restart to apply"
+        }
+
+        /// What the disabled menu item says.
+        var unavailable: String? { verdict.reason.map { "Can't restart now: " + $0 } }
+    }
+
+    /// nil for a role with no terminal.
+    static func offer(_ facts: Facts, installed: CrewClaudeAvailability.Version?) -> Offer? {
+        let verdict = verdict(facts)
+        if case .notRunning = verdict { return nil }
+        return Offer(update: updateAvailable(facts, installed: installed), verdict: verdict)
+    }
+
+    /// The roles "Restart Idle Roles" acts on: those that run an older Claude and may restart, in the order given.
+    static func idleRoles<Row>(_ rows: [Row], role: (Row) -> String, offer: (Row) -> Offer?) -> [String] {
+        rows.compactMap { row in offer(row).flatMap { $0.update != nil && $0.isReady ? role(row) : nil } }
+    }
+
     // MARK: The exit
 
     enum ExitStep: Equatable, Sendable {

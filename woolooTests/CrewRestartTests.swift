@@ -95,6 +95,39 @@ final class CrewRestartTests: XCTestCase {
         XCTAssertEqual(CrewRestart.verdict(facts(state: "working"), draft: .empty), .busy("working"), "the state comes first")
     }
 
+    // MARK: What the roster offers
+
+    func testTheOfferSaysWhatToDoOrWhyNot() {
+        let installed = Version(2, 1, 70)
+        let ready = CrewRestart.offer(facts(), installed: installed)
+        XCTAssertEqual(ready?.caption, "Claude 2.1.70 installed · restart to apply")
+        XCTAssertEqual(ready?.title, "Restart to Apply Update")
+        XCTAssertEqual(ready?.isReady, true)
+        XCTAssertNil(ready?.unavailable)
+        let busy = CrewRestart.offer(facts(state: "working"), installed: installed)
+        XCTAssertEqual(busy?.caption, "Claude 2.1.70 installed · can't restart: working")
+        XCTAssertEqual(busy?.unavailable, "Can't restart now: working")
+        XCTAssertEqual(busy?.isReady, false)
+        // Up to date, or of an unknown version: no caption; the menu still offers the plain restart.
+        let current = CrewRestart.offer(facts(started: "2.1.70"), installed: installed)
+        XCTAssertNil(current?.caption)
+        XCTAssertEqual(current?.title, "Restart Claude")
+        XCTAssertNil(CrewRestart.offer(facts(started: nil), installed: installed)?.caption)
+        var dead = facts()
+        dead.live = false
+        XCTAssertNil(CrewRestart.offer(dead, installed: installed), "a role with no terminal offers nothing")
+    }
+
+    func testRestartIdleRolesTakesTheOnesThatAreOlderAndReady() {
+        let installed = Version(2, 1, 70)
+        let rows: [(String, CrewRestart.Facts)] = [
+            ("lead", facts()), ("dev", facts(state: "working")), ("reviewer", facts(started: "2.1.70")),
+            ("designer", facts(state: "done")), ("tester", facts(started: nil)),
+        ]
+        XCTAssertEqual(CrewRestart.idleRoles(rows, role: \.0, offer: { CrewRestart.offer($0.1, installed: installed) }), ["lead", "designer"])
+        XCTAssertEqual(CrewRestart.idleRoles(rows, role: \.0, offer: { CrewRestart.offer($0.1, installed: nil) }), [])
+    }
+
     // MARK: The exit
 
     func testTheExitWaitsAndTimesOut() {

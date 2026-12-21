@@ -78,6 +78,7 @@ private struct DestinationContentView: View {
     @State private var initialRole: String?
     @StateObject private var crewBoard = CrewBoardModel()
     @StateObject private var crewStart = CrewStartModel()
+    @StateObject private var crewRestart = CrewRestartModel()
     @State private var crewSpace: CrewSpace?
     @State private var hoveredTabID: String?
     @StateObject private var shortcutStore = HerdrShortcutStore()
@@ -879,7 +880,9 @@ private struct DestinationContentView: View {
         case .crew:
             CrewRosterPanel(space: selectedCrew, unavailable: crewUnavailable,
                             editing: crewSpace != nil, showsBoardTab: showsCrewBoardTab,
-                            boardModel: crewBoard, start: crewStart, manage: openCrew, focus: focusPane,
+                            boardModel: crewBoard, start: crewStart, restart: crewRestart,
+                            restartRoles: { roles in if let space = selectedCrew { restartCrewRoles(space, roles: roles) } },
+                            manage: openCrew, focus: focusPane,
                             board: {
                                 if crewBoardActive { agentsTab = .board } else { boardSpace = selectedCrew }
                             },
@@ -2272,6 +2275,20 @@ private struct DestinationContentView: View {
         }, live: {
             Set(try await space.liveTerminals(crew: plan.crew).compactMap { $0.labels["crew.tab"] })
         })
+    }
+
+    /// Restarts roles' Claude to apply an update, in the background: the Crew tab shows it. Never while a start runs.
+    private func restartCrewRoles(_ space: CrewSpace, roles: [String]) {
+        guard crewStart.run == nil else { return }
+        window.showsSidebar = true
+        agentsTab = .crew
+        crewRestart.begin(identity: space.identity, space: space.label, roles: roles) { cancellation in
+            guard let live = liveCrew(space) else { throw WorkspaceFileError.message("Reconnect to this Space to continue.") }
+            let report = try await live.backend.restartCrewRoles(roles, root: live.root, space: live.id, cancellation: cancellation)
+            // The Claude that is installed may have changed since it was read: look again for the roster.
+            _ = await CrewClaudeAvailability.installedVersion(force: true)
+            return report
+        }
     }
 
     private func openCrew(_ preview: Bool, _ role: String?) {
