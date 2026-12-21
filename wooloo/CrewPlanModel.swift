@@ -302,6 +302,9 @@ struct CrewPlan: Equatable, Sendable {
     var consents: [CrewHostsConsent.Request] = []
     /// The machines the hosts file no longer names that can still reach the hub (`CrewRemoteHub.strays`).
     var strays: [String] = []
+    /// The warnings that are true only until the start does what the plan says (a hub at a shell that it resumes): the preview says them,
+    /// the start's own reply does not.
+    var untilStarted: Set<String> = []
 
     static func == (lhs: CrewPlan, rhs: CrewPlan) -> Bool {
         lhs.steps == rhs.steps && lhs.consents == rhs.consents && lhs.strays == rhs.strays && lhs.verdicts.count == rhs.verdicts.count

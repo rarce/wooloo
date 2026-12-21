@@ -2548,6 +2548,73 @@ extension CrewLauncherTests {
         XCTAssertFalse(again.steps?.contains { $0.hasPrefix("replace ") } == true)
     }
 
+    // MARK: The hub's terminal (#440 phase 4, H4)
+
+    /// Core restarts under the lead, which leaves the role on its machine alone: `t1` keeps its address, its labels and with them the access a
+    /// machine has to it. The lead resumes there with its variables back, so it can send to that role again.
+    func testAHubAfterACoreRestartIsResumedInItsTerminalAndCanSendToARoleOnAMachine() throws {
+        let h = try remoteStarted()
+        let labels = try XCTUnwrap(h.labels("fx-lead"))
+        coreRestarted(h, only: "fx-lead")
+        let calls = h.core.calls.count
+        let plan = try planAgain(h)
+        XCTAssertEqual(plan.actions.map(\.action), ["resume", "running"], "\(plan.warnings)")
+        XCTAssertTrue(plan.warnings.contains { $0.hasPrefix("fx-lead (t1) is at a shell, not Claude: ") }, "\(plan.warnings)")
+        let reply = try startRemote(h, plan)
+        XCTAssertEqual(reply.warnings, [], "Claude is back: what was said of the shell is no longer true")
+
+        let lines = h.sent("fx-lead")
+        XCTAssertEqual(lines.count, 3)
+        XCTAssertEqual(lines.first, try restoring(h, "fx-lead"))
+        XCTAssertEqual(lines.dropFirst().first, try check(h, "fx-lead"))
+        XCTAssertTrue(lines.last?.hasPrefix("claude --resume \(try XCTUnwrap(labels["crew.session"])) ") == true)
+        XCTAssertEqual(h.sent("fx-dev"), [])
+        let made = h.core.calls.dropFirst(calls).filter { ["terminal.run", "terminal.kill", "terminal.rm"].contains($0.method) }
+        XCTAssertEqual(made.map(\.method), [], "no terminal is made, ended or removed")
+        for key in ["crew.core", "crew.remote", "crew.session"] { XCTAssertEqual(h.labels("fx-lead")?[key], labels[key], key) }
+
+        // The variables of the line that was typed are what the lead's `wooloo-crew` sends with.
+        var environment = ["HC_TERMINAL_ID": "t1"]
+        for word in FakeCore.shellWords(try XCTUnwrap(lines.first)) {
+            let parts = word.split(separator: "=", maxSplits: 1).map(String.init)
+            if parts.count == 2 { environment[parts[0]] = parts[1] }
+        }
+        var messaging = CrewMessaging(environment: environment, readInput: { _ in Data("Please review the parser.".utf8) },
+                                      git: CrewRoot.processGit, connect: { _, _ in h.core.connect() })
+        messaging.sleep = { _ in }
+        let peer = messaging.run(["--root", h.root, "peer", "fx-dev"])
+        XCTAssertEqual(peer.status, 0, peer.standardError ?? "")
+        let object = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(try XCTUnwrap(peer.standardOutput).utf8)) as? [String: Any])
+        let token = try XCTUnwrap((object["recipient"] as? [String: Any])?["token"] as? String)
+        let sent = messaging.run(["--root", h.root, "send", "fx-dev", token])
+        XCTAssertEqual(sent.status, 0, sent.standardError ?? "")
+        XCTAssertTrue(h.sent("fx-dev").first?.contains("Please review the parser.") == true, "\(h.sent("fx-dev"))")
+        // Without what the restart lost, the same send is refused.
+        environment["WOOLOO_CREW_INSTANCE"] = nil
+        messaging = CrewMessaging(environment: environment, readInput: { _ in Data("Again.".utf8) }, git: CrewRoot.processGit,
+                                  connect: { _, _ in h.core.connect() })
+        XCTAssertEqual(messaging.run(["--root", h.root, "peer", "fx-dev"]).status, 1)
+    }
+
+    func testAHubWithAnotherProgramInFrontGetsNothingTypedAndNothingStartsOnAMachine() throws {
+        let h = try remoteStarted()
+        _ = try h.connection.call("terminal.kill", ["terminal": "build-box/t2"], as: CrewLauncher.Accepted.self)
+        h.core.update { core in
+            core.facts["t1"]?["foreground"] = ["pid": 9999, "argv": ["/usr/bin/vim", "notes.txt"], "cwd": h.root] as [String: Any]
+            core.facts["t1"]?["status"] = nil
+            core.sent = [:]
+        }
+        let runs = h.runs().count
+        let plan = try planAgain(h)
+        XCTAssertEqual(plan.actions.map(\.action), ["skip", "skip"], "\(plan.warnings)")
+        let reply = try startRemote(h, plan)
+        XCTAssertTrue(reply.warnings.contains { $0.hasPrefix("fx-lead (t1) has vim in front, not Claude: ") }, "\(reply.warnings)")
+        XCTAssertTrue(reply.warnings.contains("the hub fx-lead has vim in front, not Claude, so fx-dev would have no one to call back to"), "\(reply.warnings)")
+        XCTAssertEqual(h.core.lock.withLock { h.core.sent }, [:])
+        XCTAssertEqual(h.runs().count, runs)
+        XCTAssertEqual(h.core.callsTo("terminal.kill").count, 1, "only the test's own")
+    }
+
     func testARoleThatIsWorkingIsNotReplacedWhateverItsHub() throws {
         let h = try remoteStarted()
         let old = try XCTUnwrap(h.address("fx-dev"))

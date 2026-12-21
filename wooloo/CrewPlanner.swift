@@ -196,11 +196,26 @@ enum CrewPlanner {
         let severalHubs = known.map { liveHubs(in: $0.terminals, crew: crew, hubRole: hubRole).map(\.address) } ?? []
         let ambiguous = severalHubs.count > 1 ? "more than one terminal is the hub (\(severalHubs.joined(separator: ", "))); its role is left as it is" : nil
         if let ambiguous { plan.steps.append(.warn("roles on machines: " + ambiguous)) }
+        let front = hubFront(crew: crew, hubRole: hubRole, in: remote)
         for role in manifest.roles {
+            // What is in front of the hub decides it before what the state reads as an agent does: another program is none.
+            if let front, front.role == role.name, let left = front.leftAlone {
+                plan.verdicts.append((role.name, .leaveAlone(left.why)))
+                plan.steps.append(.warn(left.warning))
+                continue
+            }
             // A role on a machine whose own hub is gone is replaced, and one whose hub cannot be told is left alone, before anything
             // else is read of it: only what is known makes a drop (`CrewRemoteHub.judge`).
             if let ambiguous, let remote, remote.hosts.machine(of: role.name) != nil {
                 plan.verdicts.append((role.name, .leaveAlone(ambiguous)))
+                continue
+            }
+            // The same for a role on a machine: a terminal with no program yet is not a stopped one, whatever its hub.
+            if let remote, let machine = remote.hosts.machine(of: role.name),
+               let unknown = terminals(of: role.name, on: machine, crew: crew, in: remote.terminals)
+                   .first(where: { !$0.unread && CrewStarHealth.hub($0.hubRead) == .unknown }) {
+                plan.verdicts.append((role.name, .leaveAlone(noProgram(unknown.address))))
+                plan.steps.append(.warn("\(role.name): \(noProgram(unknown.address))"))
                 continue
             }
             if let remote, let standing = remoteStanding(role, crew: crew, chosen: hubIdentity, in: remote) {
@@ -241,8 +256,18 @@ enum CrewPlanner {
                     // Resuming the tab that is here would open the conversation twice if the role runs on its machine.
                     plan.verdicts.append((role.name, .leaveAlone(why)))
                     plan.steps.append(.warn(why))
+                } else if let machine = remote?.hosts.machine(of: role.name), let front, let doubt = front.doubt,
+                          let problem = CrewRemotePlan.hubProblem(doubt, hub: front.role) {
+                    let why = problem.message(role: role.name, machine: machine)
+                    plan.verdicts.append((role.name, .leaveAlone(why)))
+                    plan.steps.append(.warn(why))
                 } else {
                     stoppedTab(manifest, role, tabs: sameTabs, workspace: workspace, environment: e, into: &plan)
+                    if let front, front.role == role.name, front.state == .shell {
+                        let said = front.atShell(plan.verdicts.last?.verdict)
+                        plan.steps.append(.warn(said.text))
+                        if said.untilStarted { plan.untilStarted.insert(said.text) }
+                    }
                 }
                 continue
             }
@@ -276,7 +301,7 @@ enum CrewPlanner {
         }
 
         if let remote {
-            planRemote(manifest, deferred, remote, state: state, create: &create, resumed: &resumed, replacing: &replacing, into: &plan)
+            planRemote(manifest, deferred, remote, front: front, state: state, create: &create, resumed: &resumed, replacing: &replacing, into: &plan)
         }
         // A machine that is no longer named and can still reach the hub is said once, and Revoke is what ends it.
         if let known {

@@ -12,13 +12,13 @@ extension CrewPlanner {
     /// A role whose terminal exists is not here: the loop that calls this found it running or stopped, as for any role.
     static func planRemote(_ manifest: CrewManifest,
                            _ deferred: [(role: CrewManifest.Role, recorded: String?, replacing: CrewRemoteHub.Replacement?)],
-                           _ remote: CrewRemotePlan.Input, state: CrewPlanState, create: inout [String],
+                           _ remote: CrewRemotePlan.Input, front: HubFront?, state: CrewPlanState, create: inout [String],
                            resumed: inout [String: String], replacing: inout [String: CrewRemoteHub.Replacement],
                            into plan: inout CrewPlan) {
         let roles = manifest.roles.map { CrewRemotePlan.Role(name: $0.name, worktree: $0.worktree) }
         let hub = CrewRemotePlan.hubRole(hosts: remote.hosts, writer: manifest.board.writer, roles: roles)
         var facts = remote.facts
-        facts.hub = hubState(hub, in: plan)
+        facts.hub = front?.doubt ?? hubState(hub, in: plan)
         let found = CrewRemotePlan.verdicts(hosts: remote.hosts, writer: manifest.board.writer, roles: roles, facts: facts,
                                             listed: Set(deferred.filter { $0.replacing != nil }.map(\.role.name)))
 
@@ -45,7 +45,7 @@ extension CrewPlanner {
         }
         // A role whose tab is there and stopped is resumed in it as any role is, and still calls the hub back: without a hub
         // that runs or starts with this plan it has no one to call. A warning, not a refusal.
-        if hubState(hub, in: plan) == .absent {
+        if facts.hub == .absent {
             let waiting = Set(deferred.map { $0.role.name })
             for (role, verdict) in plan.verdicts where !waiting.contains(role) {
                 guard let machine = remote.hosts.machine(of: role) else { continue }
@@ -81,6 +81,59 @@ extension CrewPlanner {
     /// there are several (`liveHubs`): then none is chosen.
     static func chosenHub(crew: String, hubRole: String?, in remote: CrewRemotePlan.Input) -> CrewRemoteHub.Identity? {
         CrewStarHealth.chosenHub(in: remote.terminals.map(\.star), crew: crew, hubRole: hubRole)
+    }
+
+    /// The hub role's live terminal on this core and what is in front of it (`CrewStarHealth.hub`).
+    struct HubFront: Equatable {
+        let role: String
+        let address: String
+        let state: CrewStarHealth.Hub
+
+        /// What keeps a role from being started on a machine, whatever the plan decides for the hub's own.
+        var doubt: CrewRemotePlan.Hub? {
+            switch state {
+            case .unknown: .unknown
+            case .other(let program): .busy(program)
+            case .ended, .shell, .agent: nil
+            }
+        }
+
+        /// Why the hub's role is neither resumed nor started, for its verdict and for its warning: nothing is typed to a program that is not
+        /// its shell, nor to a terminal that nothing is known of.
+        var leftAlone: (why: String, warning: String)? {
+            switch state {
+            case .unknown: (CrewPlanner.noProgram(address), "\(role): \(CrewPlanner.noProgram(address))")
+            case .other(let program): ("\(program) is in front, not Claude",
+                                       "\(role) (\(address)) has \(program) in front, not Claude: what a role on a machine sends to it is typed there. "
+                                           + "Exit it and press Bring Up")
+            case .ended, .shell, .agent: nil
+            }
+        }
+
+        /// What a hub at a shell means for the roles on machines, given what the plan does with it. It always says how to get back a Claude that is
+        /// only suspended, which nothing in the terminal's record tells from one that ended.
+        func atShell(_ verdict: CrewPlanVerdict?) -> (text: String, untilStarted: Bool) {
+            let said = "\(role) (\(address)) is at a shell, not Claude: what a role on a machine sends to it is typed there as a command until "
+            let suspended = "If Claude is only suspended there (Ctrl+Z), type fg in it"
+            switch verdict {
+            case .resume: return (said + "this plan resumes it. \(suspended) instead of starting this plan", true)
+            case .new, .create, .repair: return (said + "this plan starts Claude in it. \(suspended) instead of starting this plan", true)
+            default: return (said + "Claude runs there again. \(suspended)", false)
+            }
+        }
+    }
+
+    /// Why a terminal that core has no program for yet is left alone: core is bringing it back, or has not looked at it.
+    static func noProgram(_ address: String) -> String {
+        "\(address) has no program yet, or it could not be read; its role is left as it is. Preview again"
+    }
+
+    /// Nil when no role is on a machine, or the hub's role has no live terminal here or more than one.
+    static func hubFront(crew: String, hubRole: String?, in remote: CrewRemotePlan.Input?) -> HubFront? {
+        guard let remote, let hubRole, remote.hosts.machine(of: hubRole) == nil else { return nil }
+        let own = remote.terminals.filter { CrewStarHealth.isLiveHub($0.star, crew: crew, hubRole: hubRole) && $0.label("crew.tab") == hubRole }
+        guard own.count == 1, let hub = own.first else { return nil }
+        return HubFront(role: hubRole, address: hub.address, state: CrewStarHealth.hub(hub.hubRead))
     }
 
     /// The live terminals of `role` on `machine`, of those the core lists.

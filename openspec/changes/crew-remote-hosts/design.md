@@ -343,7 +343,10 @@ of a plan that the person sees and starts. `CrewRestart.swift` is not touched.
   The rule for a missing `pid` or `foreground` is the same for a **role on a machine**: left alone, not "stopped". A role on a machine with its shell in front is resumed in its terminal, as the plan already says; the start of ba506f1 fails there with "no pane for …", which PR #521 (#520) fixes.
   **Prerequisite: #520.** A hub resumed at a shell after a core restart is in a shell without `WOOLOO_CREW_INSTANCE`, so its `wooloo-crew` would refuse every `peer`, `send` and `whois`: Claude would be back and the star would still be cut.
   #520 puts back the shell the terminal was made with, before the resume line, and 4.1c needs it in main. 4.1c has its own test of it for the **hub**: after a core restart, `t1` gets the restoring line with
-  the nonce of its `crew.core` label and then the resume, and a `send` by the hub to a role on a machine is accepted with that instance.
+  the nonce of its `crew.core` label, the check line that labels it `crew.shell` with the pid of the shell once its variables are there, and then the resume, and a `send` by the hub to a role on a machine is accepted with that instance.
+  *A stopped role on a machine*, whose Claude would be resumed in the terminal it has, is also refused while the hub is `other` or `unknown`: it would start with no one to call back to.
+  *What a hub at a shell says depends on the plan*: "until this plan resumes it" for a resume, "until this plan starts Claude in it" for a new conversation, and "until Claude runs there again" when the plan does neither.
+  The first two are said by the preview and not by the reply of the start, which has by then made them untrue.
   A failed or partial read therefore ends in "left alone" on every path: the hub (H3), the role (`unread`, H1), the machine (H1).
 - **H5. A role started from another session is not touched from this one (closes a gap of 2b).** `crew.hub` is an address on the core that launched the role.
   From another session that also added M, the role is listed (H0) and its `t1` is looked up on **this** core, where it is gone or is another terminal, so today's plan would
