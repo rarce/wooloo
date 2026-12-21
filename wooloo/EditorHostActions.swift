@@ -35,6 +35,9 @@ struct EditorHostActions {
     var worktreeOfFile: (String) async -> EditorWorktree.Resolved? = { _ in nil }
     /// The file as it is on disk now, by its path in the Space; nil when that cannot be told.
     var diskVersion: (String) async -> WorkspaceDiskVersion? = { _ in nil }
+    /// Review's session of the worktree at this root, with the send context of the review's worktree location (#481 N12);
+    /// nil where no review opens. The same helper builds the review tab's session.
+    var reviewSession: ((String) -> ReviewSession?)?
     /// Opens Review on the worktree at this root with its notes tray visible (#448); nil where no review opens.
     var onOpenNotes: ((String) -> Void)?
     /// "View Changes" of a file that changed on disk, and dismissing its notice (#444).

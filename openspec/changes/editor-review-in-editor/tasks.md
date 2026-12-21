@@ -17,7 +17,7 @@
 
 ## 3. N11: ⌥⌘V goes to the next file (after #458 merges; main merged into the branch, no rebase)
 
-- [ ] 3.0 One helper in `ContentCommands`/`ContentView` that returns the worktree's `ReviewSession` with the review
+- [x] 3.0 One helper in `ContentCommands`/`ContentView` that returns the worktree's `ReviewSession` with the review
   tab's `spaceRoot` rule (the Space's root only when the Space is local, else nil) and its `ReviewNoteSendContext`
   for the review document's worktree location (`reviewLocation(root:in:)`); the review tab and the editor both use it.
 - [ ] 3.1 Share `ReviewState.file(after:matching:)` as the one function (no copy in the editor).
@@ -42,15 +42,15 @@
 
 ## 4. N12: send the notes from the editor
 
-- [ ] 4.1 The editor chrome context carries a `sendNotes` entry that calls the session's `sendNotes`, `copyNotes` and
+- [x] 4.1 The editor chrome context carries a `sendNotes` entry that calls the session's `sendNotes`, `copyNotes` and
   `refreshNoteTarget`, never a second path; the session's `noteContext` is the one of task 3.0 (the review
   document's worktree location, not the Space's).
-- [ ] 4.2 The notes item opens a popover (count, "Send to <agent>" rendered from `session.noteTarget` live, "Copy",
+- [x] 4.2 The notes item opens a popover (count, "Send to <agent>" rendered from `session.noteTarget` live, "Copy",
   "Open in Review" as the default button, the last send's status line, the unsaved-edits remark); it runs a full
   `refreshNoteTarget()` when it opens and subscribes to `noteChanges` while open; "Send Notes to Agent…" opens it.
   The item stays out of the status bar when there are no notes. Accessibility labels and the announcement of the
   result as in the tray.
-- [ ] 4.3 Tests: the pasted message equals the tray's for the same notes; a changed target sends nothing; the button
+- [~] 4.3 (the text and target-line rules are tested; the send, copy and refresh paths are the session's own, covered by the tray's tests, and the popover is left to the Mac check) Tests: the pasted message equals the tray's for the same notes; a changed target sends nothing; the button
   follows a target that changes while the popover is open; a listed worktree picks its own agent and the Space's is
   not used; no agent disables Send and keeps Copy; notes leave the inbox only when pasted; a never-shown Review; a
   dirty buffer allows a send. Use the fakes of `ReviewNoteDelivery`'s tests.

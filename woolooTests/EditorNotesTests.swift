@@ -149,6 +149,30 @@ final class EditorNoteAvailabilityTests: XCTestCase {
     }
 }
 
+/// The words of the notes popover and of the target line it shares with the review's tray (#481 N12).
+final class EditorNotesPopoverTextTests: XCTestCase {
+    func testTheSendButtonNamesItsTarget() {
+        XCTAssertEqual(EditorNotesPopoverText.sendTitle(targetName: "Claude"), "Send to Claude")
+        XCTAssertEqual(EditorNotesPopoverText.sendTitle(targetName: nil), "Send")
+    }
+
+    func testTheHeadingCountsTheNotes() {
+        XCTAssertEqual(EditorNotesPopoverText.heading(count: 1), "1 note waiting for the agent")
+        XCTAssertEqual(EditorNotesPopoverText.heading(count: 3), "3 notes waiting for the agent")
+    }
+
+    func testTheTargetLineIsTheTraysAndSaysWhyAndWhenBlocked() {
+        func choice(_ why: ReviewNoteTargets.Why, status: String? = nil) -> ReviewNoteTargets.Choice {
+            ReviewNoteTargets.Choice(paneID: "p1", name: "Claude", status: status, why: why)
+        }
+        XCTAssertEqual(ReviewNoteTargets.line(for: nil), "No agent here: use Copy")
+        XCTAssertEqual(ReviewNoteTargets.line(for: choice(.worktree)), "To Claude (in this worktree)")
+        XCTAssertEqual(ReviewNoteTargets.line(for: choice(.crewRole("dev"))), "To Claude (crew role dev)")
+        XCTAssertEqual(ReviewNoteTargets.line(for: choice(.lastFocused)), "To Claude (last focused)")
+        XCTAssertEqual(ReviewNoteTargets.line(for: choice(.chosen, status: "blocked")), "To Claude (chosen), waiting for an answer")
+    }
+}
+
 final class EditorNoteCopyTests: XCTestCase {
     func testTheTextIsWhatASendWouldPaste() throws {
         var note = try XCTUnwrap(ReviewNoteWorkTree.make(path: "src/a.swift", firstLine: 2, lastLine: 3,

@@ -1168,7 +1168,7 @@ private struct DestinationContentView: View {
 
     private func reviewView(_ document: WorkspaceDocument, focused: Bool) -> some View {
         let space = explorerLocation
-        return ReviewTab(session: window.reviews.session(for: document.location, spaceRoot: space?.isLocal == true ? space?.root : nil),
+        return ReviewTab(session: commands.reviewSession(for: document.location, in: space),
                          space: space, panes: commands.reviewPanes,
                          focused: focused, commandTarget: window.review,
                          noteContext: commands.reviewNoteContext(for: document.location),
@@ -1220,6 +1220,7 @@ private struct DestinationContentView: View {
                 (try? await WorkspaceFiles.blocking(at: location) { WorkspaceFiles.diskVersions([path], at: location)[path] }) ?? nil
             }
             actions.onOpenNotes = { commands.openReview(root: $0, showingNotes: true) }
+            actions.reviewSession = { commands.reviewNoteSession(root: $0) }
         }
         actions.onOpenInReview = document.kind == .change
             ? { [document] line in

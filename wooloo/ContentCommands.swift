@@ -722,8 +722,8 @@ struct ContentCommands {
         guard let space = explorerLocation, acceptsFileAction(at: space) else { return }
         let location = reviewLocation(root: root, in: space)
         documents.open(.review, path: ".", at: location, focus: true)
-        if let target { window.reviews.session(for: location, spaceRoot: space.root).requestReveal(path: target.path, line: target.line) }
-        if showingNotes { window.reviews.session(for: location, spaceRoot: space.root).showsNotesOnAppear = true }
+        if let target { reviewSession(for: location, in: space).requestReveal(path: target.path, line: target.line) }
+        if showingNotes { reviewSession(for: location, in: space).showsNotesOnAppear = true }
     }
 
     /// Opens, or shows, the review of the worktree of a file the editor has open, at a 1-based line of that file (#452). The
@@ -744,8 +744,26 @@ struct ContentCommands {
         guard let space = explorerLocation, acceptsFileAction(at: space) else { return }
         let location = reviewLocation(root: root, in: space)
         documents.open(.review, path: ".", at: location, focus: true)
-        let session = window.reviews.session(for: location, spaceRoot: space.root)
+        let session = reviewSession(for: location, in: space)
         session.enter(revealing: target.path, line: line, in: ReviewEntry.scope(for: target, current: session.scope))
+    }
+
+    /// The review session of a worktree, as the review tab asks for it: the Space's root only when the Space is local, which
+    /// the crew's base branch is read from. One place, so the tab and the editor never build two (#481).
+    func reviewSession(for location: WorkspaceFileLocation, in space: WorkspaceFileLocation?) -> ReviewSession {
+        window.reviews.session(for: location, spaceRoot: space?.isLocal == true ? space?.root : nil)
+    }
+
+    /// The session of the worktree at `root`, ready to send notes: it has the send context of the review's worktree location
+    /// (`reviewNoteContext(for:)`), not the Space's, which in a listed worktree would name the Space's agent (#481 N12). A
+    /// review tab on screen sets the same context; setting it again is harmless and a session with none is no use to a send.
+    func reviewNoteSession(root: String) -> ReviewSession? {
+        guard let space = explorerLocation, acceptsFileAction(at: space) else { return nil }
+        let location = reviewLocation(root: root, in: space)
+        let session = reviewSession(for: location, in: space)
+        let context = reviewNoteContext(for: location)
+        if session.noteContext?.identity != context.identity { session.noteContext = context }
+        return session
     }
 
     private func reviewLocation(root: String, in space: WorkspaceFileLocation) -> WorkspaceFileLocation {

@@ -303,6 +303,8 @@ struct WorkspaceDocumentView: View {
     @State private var peekCoordinator = EditorHunkPeekCoordinator()
     /// A revert made the buffer dirty and it has not been saved or brought back since: the status says how to save (#446).
     @State private var revertedUnsaved = false
+    /// The notes popover of the status bar is open (#481 N12); Send Notes to Agent… opens it.
+    @State private var showsNotesPopover = false
     /// The changes of a file shown as its preview, where no source editor reads them (#452).
     @State private var previewHunks: [EditorHunk] = []
     @State private var previewChanges: [GutterView.LineChange] = []
@@ -650,6 +652,8 @@ struct WorkspaceDocumentView: View {
         return EditorReviewCommands(rows: [
             .addNote: .init(isAvailable: { noteAvailability.appliesToKeys(hasKeyboard: keyboard.hasKeyboard) },
                             perform: { beginNote() }),
+            // Send Notes to Agent… (#481 N12): the same send as the tray's, from the notes item's popover.
+            .sendNotes: .init(isAvailable: { canSendNotes }, perform: { showsNotesPopover = canSendNotes }),
             // Next and Previous Change (#445): the file has changes to walk.
             .nextChange: .init(isAvailable: walks, perform: { walkChanges(forward: true) }),
             .previousChange: .init(isAvailable: walks, perform: { walkChanges(forward: false) }),
@@ -675,6 +679,17 @@ struct WorkspaceDocumentView: View {
     private var openNotes: (() -> Void)? {
         guard let open = actions.onOpenNotes, let root = notes.resolved?.root else { return nil }
         return { open(root) }
+    }
+
+    /// Review's session of the file's worktree for the popover's send; nil until the worktree is known or where no review opens.
+    private var noteSession: (() -> ReviewSession?)? {
+        guard let provide = actions.reviewSession, let root = notes.resolved?.root else { return nil }
+        return { provide(root) }
+    }
+
+    /// Send Notes to Agent…: the popover of the notes item, when the file's worktree has notes waiting.
+    private var canSendNotes: Bool {
+        keyboard.hasKeyboard && noteSession != nil && (notes.inbox(context: noteContext)?.notes.isEmpty == false)
     }
 
     private var noteContext: String? { document.location.machine?.contextID(session: document.location.session) }
@@ -1256,7 +1271,8 @@ struct WorkspaceDocumentView: View {
             walkChanges: { walkChanges(forward: $0) },
             openInDefaultApp: { openInDefaultApp() }, defaultAppName: actions.defaultAppName,
             notes: notes.inbox(context: noteContext),
-            openNotes: openNotes, notesHint: notes.notesHint,
+            openNotes: openNotes, notesHint: notes.notesHint, noteSession: noteSession,
+            showsNotesPopover: $showsNotesPopover,
             viewed: viewed, viewChanges: actions.onViewChanges, dismissChange: actions.onDismissChange,
             compareWithDisk: actions.onCompareDisk, reloadFromDisk: actions.onReload,
             asksToDiscardKeptEdits: $asksToDiscardKeptEdits,

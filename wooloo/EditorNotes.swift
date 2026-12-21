@@ -126,3 +126,15 @@ enum EditorNoteSave {
         !isDirty && savedText == before
     }
 }
+
+/// What the notes popover of the status bar says (#481 N12): the notes waiting in the worktree and who a send names. The
+/// send itself is Review's (`ReviewSession.sendNotes`), so these are only words.
+enum EditorNotesPopoverText {
+    /// The send button names who it sends to, as the tray's does.
+    static func sendTitle(targetName: String?) -> String { targetName.map { "Send to \($0)" } ?? "Send" }
+
+    static func heading(count: Int) -> String { "\(count) note\(count == 1 ? "" : "s") waiting for the agent" }
+
+    /// Said while the buffer has unsaved edits: the agent reads the file on disk, and so does the send.
+    static let unsavedRemark = "This file has unsaved edits; the agent reads the file on disk."
+}
