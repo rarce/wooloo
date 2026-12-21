@@ -489,7 +489,8 @@ extension CrewLauncher {
                 case .remote(let kind, _) where kind == "blocked" || kind == "status_mismatch":
                     return .leftAlone("it changed state; ask again")
                 case .timedOut:
-                    return .leftAlone("core did not answer; check its tab: /exit may have been typed")
+                    // Core said nothing, not even to the cancel: `/exit` may have been typed, so this is no "left alone".
+                    return .failed("core did not answer the /exit; it may have been typed, so check its tab, then press Bring Up")
                 default:
                     throw Failure("could not exit \(name) in \(pane): \(Self.describe(error))")
                 }

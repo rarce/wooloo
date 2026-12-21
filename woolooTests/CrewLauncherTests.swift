@@ -1788,4 +1788,16 @@ final class CrewLauncherTests: XCTestCase {
         XCTAssertTrue(entry.outcome.isFailure)
         XCTAssertEqual(h.sent("fx-dev").count, 2, "nothing is typed after /exit")
     }
+
+    func testACoreThatDoesNotAnswerTheExitIsAFailureNotLeftAlone() throws {
+        let h = try startedOnAnOlderClaude()
+        h.tools.timing.restartSend = 0.1
+        h.tools.timing.restartCancel = 0.1
+        // The send is held and the core ignores the cancel too: whether /exit was typed is not known.
+        h.core.update { $0.holdsSends = true; $0.cancellation = .ignored }
+        let entry = try XCTUnwrap(h.restart(["fx-dev"]).entries.first)
+        XCTAssertEqual(entry.outcome, .failed("core did not answer the /exit; it may have been typed, so check its tab, then press Bring Up"))
+        XCTAssertTrue(entry.outcome.isFailure)
+        XCTAssertEqual(h.sent("fx-dev").count, 1, "nothing else is typed")
+    }
 }
