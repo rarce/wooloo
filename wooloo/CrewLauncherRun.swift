@@ -470,8 +470,8 @@ extension CrewLauncher {
             do { screen = try connection.call("terminal.read", ["terminal": pane, "lines": 0], as: CoreReadResult.self).text } catch {
                 throw Failure("could not read the prompt of \(name) in \(pane): \(Self.describe(error))")
             }
-            let facts = try restartFacts(pane: pane, name: name)
-            let verdict = CrewRestart.verdict(facts, draft: PromptDraft.read(screen))
+            let current = try restartFacts(pane: pane, name: name)
+            let verdict = CrewRestart.verdict(current, draft: PromptDraft.read(screen))
             if let outcome = said(verdict) { return outcome }
             guard case .ready(let sendIf) = verdict else { return .leftAlone("not ready") }
             try checkCancelled()
