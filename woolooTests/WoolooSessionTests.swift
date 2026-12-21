@@ -161,9 +161,9 @@ final class WoolooSessionTests: XCTestCase {
                        "This server cannot move tabs between Spaces.")
     }
 
-    /// Blocked agents lead under "Needs you"; both groups keep the order they were given,
-    /// so pins stay first in each.
-    func testBlockedAgentsLeadTheListInTheirOwnOrder() {
+    /// The list is one list in the order it was given (#500): the waiting and the finished agents are read from it in that
+    /// order, so the keys walk the list and pins stay first.
+    func testTheWaitingAndFinishedAgentsAreReadFromTheListInItsOrder() {
         func agent(_ id: String, _ state: AgentState, pinned: Bool = false) -> WoolooAgent {
             WoolooAgent(paneID: id, spaceID: "w1", tabID: "w1:t1", kind: "claude", name: id, detail: nil,
                         state: state, statusLabel: "", progress: 0, pinned: pinned)
@@ -172,13 +172,15 @@ final class WoolooSessionTests: XCTestCase {
                                       agent("b", .blocked), agent("c", .done), agent("d", .blocked),
                                       agent("e", .error)])
         XCTAssertEqual(groups.needsYou.map(\.paneID), ["b", "d"])
-        XCTAssertEqual(groups.readyToReview.map(\.paneID), ["c"], "Finished agents come next, in their order")
-        XCTAssertEqual(groups.others.map(\.paneID), ["pinned", "a", "e"])
+        XCTAssertEqual(groups.readyToReview.map(\.paneID), ["c"])
+        XCTAssertEqual(groups.all.map(\.paneID), ["pinned", "a", "b", "c", "d", "e"], "No section moves a row")
         XCTAssertEqual(groups.nextFinished(after: "c")?.paneID, "c", "A single finished agent wraps to itself")
         XCTAssertNil(AgentListGroups([agent("a", .working)]).nextFinished(after: nil))
         let calm = AgentListGroups([agent("a", .working), agent("c", .idle)])
         XCTAssertEqual(calm.needsYou, [], "Without a blocked agent the list is unchanged")
-        XCTAssertEqual(calm.others.map(\.paneID), ["a", "c"])
+        XCTAssertEqual(calm.all.map(\.paneID), ["a", "c"])
+        XCTAssertFalse(calm.isEmpty)
+        XCTAssertTrue(AgentListGroups([]).isEmpty)
 
         XCTAssertEqual(groups.nextWaiting(after: "a")?.paneID, "b", "From an agent that does not wait: the first")
         XCTAssertEqual(groups.nextWaiting(after: nil)?.paneID, "b")

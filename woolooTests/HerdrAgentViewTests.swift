@@ -95,6 +95,30 @@ final class HerdrAgentViewTests: XCTestCase {
         XCTAssertNil(HerdrAgentViewRow.publicNumber("not-a-pane"))
     }
 
+    /// #500: without a sort of its own, the list is in the order of the tabs, whatever arrives first and whatever the states.
+    func testTheDefaultOrderIsTheTabsAndAStateNeverMovesARow() throws {
+        for status in ["working", "blocked", "done", "idle"] {
+            let agents = [AgentViewFixture.agent("w2:p1", workspace: "w2", tab: "w2:t1", status: status, sequence: 9),
+                          AgentViewFixture.agent("w1:p2", status: "blocked", sequence: 5),
+                          AgentViewFixture.agent("w1:p1", status: status, sequence: 7)]
+            let state = try AgentViewFixture.state(agents, view: AgentViewFixture.view())
+            for followView in [true, false] {
+                XCTAssertEqual(state.agents(workspaceID: "w1", tabID: nil, spaceOnly: false, followView: followView).map(\.paneID),
+                               ["w1:p2", "w1:p1", "w2:p1"], "\(status), followView \(followView): Spaces in order, Herdr's order within a tab")
+            }
+        }
+    }
+
+    func testAnExplicitViewSortStillOrdersAndTiesFallToTheTabs() throws {
+        let agents = [AgentViewFixture.agent("w2:p1", workspace: "w2", tab: "w2:t1", sequence: 3),
+                      AgentViewFixture.agent("w1:p1", sequence: 3), AgentViewFixture.agent("w1:p2", sequence: 8)]
+        let state = try AgentViewFixture.state(agents, view: AgentViewFixture.view(sort: [["field": "state_change_seq", "order": "desc"]]))
+        XCTAssertEqual(state.agents(workspaceID: "w1", tabID: nil, spaceOnly: false, followView: true).map(\.paneID),
+                       ["w1:p2", "w1:p1", "w2:p1"], "the sort first, then the tabs for equal keys")
+        XCTAssertEqual(state.agents(workspaceID: "w1", tabID: nil, spaceOnly: false, followView: false).map(\.paneID),
+                       ["w1:p1", "w1:p2", "w2:p1"], "the keys bypass the view's sort")
+    }
+
     func testDefaultPrioritySortAppliesOnlyWhenTheViewDoesNotSpecifySort() throws {
         let agents = [AgentViewFixture.agent("w1:p1", sequence: 8),
                       AgentViewFixture.agent("w2:p1", workspace: "w2", tab: "w2:t1", status: "blocked", sequence: 3)]

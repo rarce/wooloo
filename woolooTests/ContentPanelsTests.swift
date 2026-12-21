@@ -782,7 +782,8 @@ final class ContentPanelsTests: XCTestCase {
         XCTAssertNil(rows[0].now)
     }
 
-    func testRolesThatNeedYouComeFirstAndKeepTheirOrder() throws {
+    /// The roster keeps the manifest's order, whatever the states: a role that asks does not move (#500).
+    func testRolesKeepTheManifestOrderWhateverTheirStates() throws {
         let rows = CrewRoster.rows(roles: ["lead", "dev", "reviewer", "designer"], writer: "lead",
                                    terminals: [roleTerminal("t1", role: "lead", state: "working"),
                                                roleTerminal("t2", role: "dev", state: "blocked"),
@@ -790,8 +791,15 @@ final class ContentPanelsTests: XCTestCase {
                                                roleTerminal("t4", role: "designer", state: "error")],
                                    board: nil)
         // An error is urgent (its dot) but is not a question: one rule for the roster and the sidebar (#497).
-        XCTAssertEqual(rows.map(\.name), ["dev", "lead", "reviewer", "designer"])
-        XCTAssertEqual(rows.map(\.needsYou), [true, false, false, false])
+        XCTAssertEqual(rows.map(\.name), ["lead", "dev", "reviewer", "designer"])
+        XCTAssertEqual(rows.map(\.needsYou), [false, true, false, false])
+        for states in [["working", "working", "working", "working"], ["blocked", "done", "blocked", "idle"], ["idle", "idle", "error", "blocked"]] {
+            let changed = CrewRoster.rows(roles: ["lead", "dev", "reviewer", "designer"], writer: "lead",
+                                          terminals: zip(["lead", "dev", "reviewer", "designer"], states).enumerated().map {
+                                              roleTerminal("t\($0.offset + 1)", role: $0.element.0, state: $0.element.1)
+                                          }, board: nil)
+            XCTAssertEqual(changed.map(\.name), ["lead", "dev", "reviewer", "designer"], "\(states)")
+        }
     }
 
     func testARoleWithSeveralTerminalsShowsTheMostUrgentAndOpensTheFirst() throws {
@@ -819,7 +827,7 @@ final class ContentPanelsTests: XCTestCase {
         XCTAssertEqual(bare.spokenState, "not running")
     }
 
-    func testABlockedBoardEntryWithoutATerminalDoesNotSortFirst() throws {
+    func testABlockedBoardEntryWithoutATerminalDoesNotNeedYou() throws {
         let content = try board(sessions: [("lead", "working", "Plan"), ("reviewer", "blocked", "Waiting on you")])
         let rows = CrewRoster.rows(roles: ["lead", "reviewer"], writer: "lead",
                                    terminals: [roleTerminal("t1", role: "lead", state: "working")], board: content)
@@ -829,7 +837,8 @@ final class ContentPanelsTests: XCTestCase {
         let live = CrewRoster.rows(roles: ["lead", "reviewer"], writer: "lead",
                                    terminals: [roleTerminal("t1", role: "lead", state: "working"),
                                                roleTerminal("t2", role: "reviewer", state: "blocked")], board: content)
-        XCTAssertEqual(live.map(\.name), ["reviewer", "lead"])
+        XCTAssertEqual(live.map(\.name), ["lead", "reviewer"], "it asks, and it stays where the manifest has it")
+        XCTAssertEqual(live.map(\.needsYou), [false, true])
     }
 
     func testTheBoardsIdleIsNotATaskAndItsStatesMapExplicitly() throws {

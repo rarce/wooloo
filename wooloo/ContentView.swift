@@ -49,7 +49,8 @@ private struct DestinationContentView: View {
     @StateObject private var chrome = IntegratedWindowChrome()
     @State private var tabContentWidth: CGFloat = 0
     @State private var boardSpace: CrewSpace?
-    @State private var firstRequestClipped = false
+    /// The waiting and finished rows the list reports as not fully in view (#500); `AgentQueues` decides what that shows.
+    @State private var agentRowsNotInView: Set<String> = []
     private struct AgentNavigationNotice {
         let id = UUID()
         let message: String
@@ -602,9 +603,10 @@ private struct DestinationContentView: View {
         return VStack(alignment: .leading, spacing: 0) {
             let groups = AgentListGroups(herdr.visibleAgents(inSelectedSpaceOnly: agentsInSelectedSpaceOnly,
                                                              followHerdrView: followsHerdrAgentView))
+            let queues = agentQueues(groups)
             ScrollViewReader { proxy in
                 VStack(alignment: .leading, spacing: 0) {
-                    let firstVisiblePane = (groups.needsYou.first ?? groups.readyToReview.first ?? groups.others.first)?.paneID
+                    let firstVisiblePane = groups.all.first?.paneID
                     VStack(alignment: .leading, spacing: 0) {
                         ScrollView {
                             spacesSection
@@ -621,7 +623,7 @@ private struct DestinationContentView: View {
                             .padding(.top, SidebarMeterFit.sectionSpacing)
                             .padding(.bottom, SidebarMeterFit.rowSpacing)
                         ScrollView {
-                            agentsTabBody(groups)
+                            agentsTabBody(groups, queues)
                                 .padding(.horizontal, SidebarMeterFit.padding)
                                 .padding(.bottom, SidebarMeterFit.padding)
                         }
@@ -640,32 +642,16 @@ private struct DestinationContentView: View {
                     }
                     // A floor for when even the summaries leave little room.
                     .frame(minHeight: min(agentRowsHeight, height / 2))
-                    // Crew and Board hide the agent list, so there the jump is always on offer.
-                    if showsNonAgentTab || firstRequestClipped, let first = groups.needsYou.first {
+                    // Crew and Board hide the agent list, so there the jump is always on offer; otherwise it is when a
+                    // waiting (or finished) row is out of view. `AgentQueues` decides; this only draws and goes.
+                    if queues.needsYou != nil || queues.ready != nil {
                         Divider()
-                        Button {
-                            if showsNonAgentTab {
-                                // The list is not drawn yet: the switch itself moves the focus.
-                                focusAfterShowingAgents = first.paneID
-                                agentsTab = .agents
-                            } else {
-                                moveFocusToAgentRow(first.paneID, using: proxy)
-                            }
-                        } label: {
-                            // The rows' own blocked mark, so it reads as the way to them.
-                            HStack(spacing: 7) {
-                                AgentStatusDot(state: .blocked)
-                                Text("Needs you · \(groups.needsYou.count)")
-                                    .font(.system(size: typography.secondary, weight: .semibold))
-                                    .foregroundStyle(theme.text)
-                            }
-                            .sidebarRow(selected: false, height: 27)
+                        if let needsYou = queues.needsYou {
+                            queueButton(.needsYou, needsYou, proxy: proxy)
                         }
-                        .buttonStyle(.plain)
-                        .padding(.horizontal, 7)
-                        .padding(.vertical, 2)
-                        .help("Show the first agent waiting for you. ⌥⌘J opens the next one.")
-                        .accessibilityHint("Moves focus to the first request in the agent list.")
+                        if let ready = queues.ready {
+                            queueButton(.ready, ready, proxy: proxy)
+                        }
                     }
                 }
             }
@@ -870,11 +856,11 @@ private struct DestinationContentView: View {
     }
 
     @ViewBuilder
-    private func agentsTabBody(_ groups: AgentListGroups) -> some View {
+    private func agentsTabBody(_ groups: AgentListGroups, _ queues: AgentQueues) -> some View {
         switch activeAgentsTab {
         case .agents:
             VStack(alignment: .leading, spacing: SidebarMeterFit.rowSpacing) {
-                agentRows(groups)
+                agentRows(groups, queues)
             }
         case .crew:
             CrewRosterPanel(space: selectedCrew, unavailable: crewUnavailable,
@@ -1948,80 +1934,98 @@ private struct DestinationContentView: View {
         .help(AgentListScope.agentsFunnelHelp(spaceOnly: agentsInSelectedSpaceOnly, space: selectedWorkspace?.label))
     }
 
-    /// Heads the requests: as strong as the section titles, since it is the queue the window
-    /// exists for. It counts the rows below and, apart, the requests the filters hide, which
-    /// Next Agent Needing You (⌥⌘J) also reaches.
-    /// The inbox groups above the other agents: requests first, then finished work to review.
-    private enum AgentGroup {
-        case needsYou, readyToReview
+    /// Every agent of the connection, whatever the Space filter and the Herdr view show: the keys reach them all.
+    private var allAgentGroups: AgentListGroups {
+        AgentListGroups(herdr.visibleAgents(inSelectedSpaceOnly: false, followHerdrView: false))
+    }
+
+    /// What the counters and the line above the list say (#500). The view only tells which rows are not fully in view.
+    private func agentQueues(_ groups: AgentListGroups) -> AgentQueues {
+        let all = allAgentGroups
+        let listed = Set(groups.all.map(\.paneID))
+        // Only the rows of this list count: the set also holds rows that left it (or the filter) since they reported.
+        return AgentQueues(listed: groups.all, listShown: !showsNonAgentTab,
+                           notFullyInView: agentRowsNotInView.intersection(listed),
+                           hiddenWaiting: all.needsYou.filter { !listed.contains($0.paneID) }.count,
+                           hiddenFinished: all.readyToReview.filter { !listed.contains($0.paneID) }.count)
+    }
+
+    private enum AgentQueue {
+        case needsYou, ready
 
         var state: AgentState { self == .needsYou ? .blocked : .done }
-        var title: String { self == .needsYou ? "Needs you" : "Ready to review" }
+        var title: String { self == .needsYou ? "Needs you" : "Ready" }
         var shortcut: String { self == .needsYou ? "⌥⌘J" : "⇧⌥⌘J" }
-        var command: String { self == .needsYou ? "Next Agent Needing You" : "Next Finished Agent" }
-        var spokenShortcut: String {
-            self == .needsYou ? "Option-Command-J opens the next agent waiting for you."
-                : "Shift-Option-Command-J opens the next finished agent."
+        var help: String {
+            self == .needsYou ? "Show the next agent waiting for you. ⌥⌘J opens the one after it."
+                : "Show the next finished agent. ⇧⌥⌘J opens the one after it."
         }
-        var containerLabel: String { self == .needsYou ? "Agents that need you" : "Agents ready to review" }
-        func agents(_ groups: AgentListGroups) -> [WoolooAgent] {
-            self == .needsYou ? groups.needsYou : groups.readyToReview
+        var spoken: String {
+            self == .needsYou ? "Agents that need you" : "Agents ready to review"
         }
     }
 
-    /// Heads a group as strongly as the section titles. It counts the rows below and, apart,
-    /// those the Space filter or Herdr's view hides, which the group's command also reaches.
-    private func groupHeader(_ group: AgentGroup, listed: Int, elsewhere: Int) -> some View {
-        let title = listed > 0 ? "\(group.title) · \(listed)" : group.title
-        let hidden = elsewhere > 0 ? (listed > 0 ? "+\(elsewhere) elsewhere" : "\(elsewhere) elsewhere") : nil
-        func row(shortcut: Bool) -> some View {
+    /// "Needs you · N" and "Ready · N" stand where the sections' titles were: they go to the first such row that is not
+    /// in view. "Needs you" is the stronger of the two.
+    private func queueButton(_ queue: AgentQueue, _ counter: AgentQueues.Counter, proxy: ScrollViewProxy) -> some View {
+        Button {
+            if showsNonAgentTab {
+                // The list is not drawn yet: the switch itself moves the focus.
+                focusAfterShowingAgents = counter.target
+                agentsTab = .agents
+            } else {
+                moveFocusToAgentRow(counter.target, using: proxy)
+            }
+        } label: {
+            // The rows' own mark, so it reads as the way to them.
             HStack(spacing: 7) {
-                AgentStatusDot(state: group.state)
-                Text(title)
-                    .font(.system(size: typography.secondary, weight: .semibold))
-                    .foregroundStyle(theme.text)
-                if let hidden {
-                    Text(hidden)
-                        .font(.system(size: typography.caption))
-                        .foregroundStyle(.secondary)
-                }
+                AgentStatusDot(state: queue.state)
+                Text("\(queue.title) · \(counter.count)")
+                    .font(.system(size: typography.secondary, weight: queue == .needsYou ? .semibold : .regular))
+                    .foregroundStyle(queue == .needsYou ? theme.text : theme.subtext)
                 Spacer(minLength: 0)
-                if shortcut {
-                    Text(group.shortcut)
-                        .font(.system(size: typography.caption))
-                        .foregroundStyle(.secondary)
-                        .help(group.command)
-                }
+                Text(queue.shortcut)
+                    .font(.system(size: typography.caption))
+                    .foregroundStyle(.secondary)
             }
             .lineLimit(1)
+            .sidebarRow(selected: false, height: 27)
         }
-        return ViewThatFits(in: .horizontal) {
-            row(shortcut: true)
-            row(shortcut: false)
-        }
-        .padding(.horizontal, 8)
-        .padding(.top, 5)
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel(["\(group.title), \(listed)", elsewhere > 0 ? "\(elsewhere) more elsewhere" : nil]
-            .compactMap { $0 }.joined(separator: ", "))
-        .accessibilityHint(group.spokenShortcut)
-        .accessibilityAddTraits(.isHeader)
+        .buttonStyle(.plain)
+        .padding(.horizontal, 7)
+        .padding(.vertical, 2)
+        .help(queue.help)
+        .accessibilityLabel("\(queue.spoken), \(counter.count)")
+        .accessibilityHint("Moves focus to the first one that is out of view. \(queue.shortcut) opens the next.")
     }
 
-    /// Agents of a group in this connection that the Space filter or Herdr's view leaves out.
-    private func hiddenCount(_ group: AgentGroup, listed groups: AgentListGroups, all: AgentListGroups) -> Int {
-        max(0, group.agents(all).count - group.agents(groups).count)
+    /// A waiting or finished row reports whether it is fully in view, for the counters.
+    @ViewBuilder private func trackedAgentRow(_ agent: WoolooAgent) -> some View {
+        if agent.state.needsYou || agent.state == .done {
+            agentRow(agent)
+                .onGeometryChange(for: Bool.self) { geometry in
+                    guard let viewport = geometry.bounds(of: .scrollView) else { return false }
+                    return AgentRequestVisibility.isClipped(rowHeight: geometry.size.height, viewport: viewport)
+                } action: { clipped in
+                    if clipped { agentRowsNotInView.insert(agent.paneID) } else { agentRowsNotInView.remove(agent.paneID) }
+                }
+                // Also when the row stops being waiting or finished, or leaves the list: it no longer reports.
+                .onDisappear { agentRowsNotInView.remove(agent.paneID) }
+        } else {
+            agentRow(agent)
+        }
     }
 
-    @ViewBuilder private func agentRows(_ groups: AgentListGroups) -> some View {
-        let all = AgentListGroups(herdr.visibleAgents(inSelectedSpaceOnly: false, followHerdrView: false))
-        let waitingElsewhere = hiddenCount(.needsYou, listed: groups, all: all)
-        let finishedElsewhere = hiddenCount(.readyToReview, listed: groups, all: all)
-        if groups.needsYou.isEmpty && waitingElsewhere > 0 {
-            groupHeader(.needsYou, listed: 0, elsewhere: waitingElsewhere)
-        }
-        if groups.readyToReview.isEmpty && finishedElsewhere > 0 {
-            groupHeader(.readyToReview, listed: 0, elsewhere: finishedElsewhere)
+    @ViewBuilder private func agentRows(_ groups: AgentListGroups, _ queues: AgentQueues) -> some View {
+        let all = allAgentGroups
+        if let line = queues.hiddenLine {
+            Text(line)
+                .font(.system(size: typography.caption))
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+                .padding(.horizontal, 8)
+                .help("Hidden by the Space filter or the Herdr view. ⌥⌘J and ⇧⌥⌘J still reach them.")
+                .accessibilityLabel("\(line). The next-agent shortcuts still reach them.")
         }
         if groups.isEmpty {
             let filtersByView = followsHerdrAgentView && herdr.agentViewState?.view?.filter != nil
@@ -2055,36 +2059,8 @@ private struct DestinationContentView: View {
                 .padding(.horizontal, 8)
             }
         }
-        if !groups.needsYou.isEmpty {
-            // What waits on a person comes first, then finished work; the rest keeps its order.
-            VStack(alignment: .leading, spacing: 3) {
-                groupHeader(.needsYou, listed: groups.needsYou.count, elsewhere: waitingElsewhere)
-                ForEach(groups.needsYou) { agent in
-                    if agent.id == groups.needsYou.first?.id {
-                        agentRow(agent)
-                            .onGeometryChange(for: Bool.self) { geometry in
-                                guard let viewport = geometry.bounds(of: .scrollView) else { return false }
-                                return AgentRequestVisibility.isClipped(rowHeight: geometry.size.height, viewport: viewport)
-                            } action: { firstRequestClipped = $0 }
-                    } else {
-                        agentRow(agent)
-                    }
-                }
-            }
-            .padding(.bottom, groups.readyToReview.isEmpty && groups.others.isEmpty ? 0 : 6)
-            .accessibilityElement(children: .contain)
-            .accessibilityLabel(AgentGroup.needsYou.containerLabel)
-        }
-        if !groups.readyToReview.isEmpty {
-            VStack(alignment: .leading, spacing: 3) {
-                groupHeader(.readyToReview, listed: groups.readyToReview.count, elsewhere: finishedElsewhere)
-                ForEach(groups.readyToReview) { agentRow($0) }
-            }
-            .padding(.bottom, groups.others.isEmpty ? 0 : 6)
-            .accessibilityElement(children: .contain)
-            .accessibilityLabel(AgentGroup.readyToReview.containerLabel)
-        }
-        ForEach(groups.others) { agentRow($0) }
+        // One list, in the order of the tabs: a state never moves a row.
+        ForEach(groups.all) { trackedAgentRow($0) }
     }
 
     private func agentRow(_ agent: WoolooAgent) -> some View {

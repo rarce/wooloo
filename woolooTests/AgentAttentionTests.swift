@@ -90,7 +90,7 @@ final class AgentAttentionTests: XCTestCase {
         XCTAssertEqual(SpaceAttention.blockedAgents(in: session.agents), ["s1": 2], "the error and the worker are not counted")
         let groups = AgentListGroups(session.agents)
         XCTAssertEqual(groups.needsYou.map(\.paneID), ["t1", "t2"])
-        XCTAssertEqual(groups.others.map(\.paneID), ["t3", "t4"])
+        XCTAssertEqual(groups.all.map(\.paneID), ["t1", "t2", "t3", "t4"])
         XCTAssertEqual(groups.nextWaiting(after: nil)?.paneID, "t1")
         XCTAssertEqual(groups.nextWaiting(after: "t1")?.paneID, "t2")
         XCTAssertEqual(groups.nextWaiting(after: "t2")?.paneID, "t1")
