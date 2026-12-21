@@ -148,6 +148,8 @@ final class ContentWindowModel: ObservableObject {
     let review = ReviewCommandTarget()
     /// The review tabs' sessions.
     let reviews = ReviewSessions()
+    /// What ⌥⌘V's walk in the editor says, for this window only (#481 N11).
+    let walkStatus = EditorWalkStatus()
     /// Worktrees to choose from for Review Worktree…, while the choice is asked.
     @Published var reviewChoices: [ReviewWorktreeEntry]?
     /// Bumped when the review view's answers to "which commands apply" may have changed (its table gained or lost

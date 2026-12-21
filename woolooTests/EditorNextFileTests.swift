@@ -161,6 +161,20 @@ final class EditorNextFileTests: XCTestCase {
         XCTAssertEqual(quick.announced, [], "a quick read does not talk")
     }
 
+    // MARK: The status is the window's
+
+    func testTheStatusIsPerWindowAndShowsOnlyOverTheEditorThatHasTheFocus() {
+        let first = EditorWalkStatus(), second = EditorWalkStatus()
+        first.show(EditorNextFile.noMoreFiles)
+        XCTAssertEqual(first.text, EditorNextFile.noMoreFiles)
+        XCTAssertNil(second.text, "another window's editor does not show it")
+        XCTAssertTrue(EditorWalkStatus.shows(first.text, isFocused: true))
+        XCTAssertFalse(EditorWalkStatus.shows(first.text, isFocused: false), "nor does an editor of the same window that has no focus")
+        XCTAssertFalse(EditorWalkStatus.shows(nil, isFocused: true), "nothing said, nothing drawn")
+        first.dismiss()
+        XCTAssertNil(first.text)
+    }
+
     // MARK: A read that is under way when ⌥⌘V waits
 
     @MainActor private final class Hold {

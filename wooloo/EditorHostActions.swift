@@ -40,6 +40,9 @@ struct EditorHostActions {
     /// Review's session of the worktree at this root, with the send context of the review's worktree location (#481 N12);
     /// nil where no review opens. The same helper builds the review tab's session.
     var reviewSession: ((String) -> ReviewSession?)?
+    /// What ⌥⌘V's walk says, for the window's editors (#481 N11): one per window, so a message of one window does not show over
+    /// another's editor. nil in tests and previews, where the walk only announces.
+    var walkStatus: EditorWalkStatus?
     /// Whether a Review tab of the worktree at this root is on screen, which keeps its session's list current (#481 N11).
     var reviewIsShown: ((String) -> Bool)?
     /// Opens a file of the worktree at this root, by the path Review lists it under (from the repository's top level), in

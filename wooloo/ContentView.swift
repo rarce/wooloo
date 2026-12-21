@@ -1231,6 +1231,7 @@ private struct DestinationContentView: View {
                                                path: ".", kind: .review)
                 return tabIsVisible(review.id)
             }
+            actions.walkStatus = window.walkStatus
             actions.onOpenNextFile = { commands.openNextReviewFile($1, root: $0) }
         }
         actions.onOpenInReview = document.kind == .change

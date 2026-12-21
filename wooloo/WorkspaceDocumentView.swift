@@ -295,8 +295,6 @@ struct WorkspaceDocumentView: View {
     @State private var nextFile = EditorNextFileWait()
     /// Counts the deadlines of a first-change wish that have passed.
     @State private var firstChangeDeadlineTick = 0
-    /// Shared, so a message said as the walk leaves this tab ("could not read") shows in the tab it opens.
-    @ObservedObject private var walkStatus = EditorWalkStatus.shared
     @State private var blameCoordinator = EditorGitBlameCoordinator()
     @State private var multiCursorCoordinator = EditorMultiCursorCoordinator()
     @State private var noteMenuCoordinator = EditorNotesMenuCoordinator()
@@ -446,9 +444,10 @@ struct WorkspaceDocumentView: View {
                 errorBanner(message)
                 Divider()
             }
-            if let text = walkStatus.text {
-                walkStatusBar(text)
-                Divider()
+            // The window's, drawn by the editor that has the focus: the tab the walk opens is focused, so what it says as it
+            // leaves a tab shows there, and not over another pane or window.
+            if let status = actions.walkStatus {
+                EditorWalkStatusBar(status: status, isFocused: isFocused, size: typography.secondary, background: theme.barBackground)
             }
             if document.findNoticeAt != nil, document.kind != .file {
                 findNotice
@@ -784,13 +783,14 @@ struct WorkspaceDocumentView: View {
         viewed.mark()
         let (root, path) = (resolved.root, resolved.path)
         let shown = actions.reviewIsShown?(root) ?? false
-        let (wait, status) = (nextFile, walkStatus)
+        let (wait, status) = (nextFile, actions.walkStatus)
         // What the walk says goes to the status line and to VoiceOver, never to the notes' model: its problem is a modal
         // alert titled "Can't Add a Note".
         let walk = EditorNextFileWalk(read: { await session.readForEditor() }, state: { session.state },
                                       isViewed: { session.isViewed($0) }, readFailed: { session.error != nil },
                                       repositoryKnown: { session.repository != nil },
-                                      announce: { EditorAnnouncement.post($0) }, say: { status.show($0) },
+                                      announce: { EditorAnnouncement.post($0) },
+                                      say: { if let status { status.show($0) } else { EditorAnnouncement.post($0) } },
                                       open: { open(root, $0) })
         Task { @MainActor in
             await walk.run(after: path, readFirst: !shown, stillCurrent: { wait.finish(epoch) })
@@ -1933,19 +1933,6 @@ struct WorkspaceDocumentView: View {
             try? await Task.sleep(nanoseconds: UInt64(EditorFindNotice.duration * 1_000_000_000))
             if document.findNoticeAt == shown { document.findNoticeAt = nil }
         }
-    }
-
-    /// What ⌥⌘V's walk said ("No more files to review"), for a few seconds.
-    private func walkStatusBar(_ text: String) -> some View {
-        HStack(spacing: 8) {
-            Image(systemName: "checkmark.circle").foregroundStyle(.secondary).accessibilityHidden(true)
-            Text(text).font(.system(size: typography.secondary))
-            Spacer(minLength: 0)
-            Button { walkStatus.dismiss() } label: { Image(systemName: "xmark") }
-                .buttonStyle(.plain).foregroundStyle(.secondary).accessibilityLabel("Dismiss")
-        }
-        .padding(.horizontal, 12).padding(.vertical, 6)
-        .background(theme.barBackground)
     }
 
     private var canOpenInReview: Bool { document.kind == .change && document.commit == nil && actions.onOpenInReview != nil }
