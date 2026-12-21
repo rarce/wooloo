@@ -241,6 +241,9 @@ enum CrewPlanStep: Equatable, Sendable {
     case createTab(workspace: String, label: String, cwd: String)
     /// The same on another machine: `cwd` is the role's root there, and the tab's terminal is made with `terminal.run on:`.
     case createRemoteTab(machine: String, workspace: String, label: String, cwd: String)
+    /// Ends a remote role's terminal whose hub is gone (`CrewRemoteHub.judge`): killed on its machine, before the same plan makes it again
+    /// with the conversation it had. Its text is what the plan, its token and a Revoke's fingerprint say of it.
+    case dropRemoteTab(CrewRemoteHub.Replacement)
     case writePrompt(name: String, path: String)
     /// Starts the role's agent in a tab the plan has just created or in the one it names.
     case startAgent(args: [String], name: String, pane: CrewPlanPane, prompt: String, message: String?)
@@ -258,6 +261,7 @@ enum CrewPlanStep: Equatable, Sendable {
             "create tab \"\(label)\" in \(workspace) (\(cwd))"
         case .createRemoteTab(let machine, let workspace, let label, let cwd):
             "create tab \"\(label)\" in \(workspace) on \(machine) (\(cwd))"
+        case .dropRemoteTab(let replacement): replacement.text
         case .writePrompt(_, let path): "write \(path)"
         case .resumeAgent(_, let name, let pane, _, let session):
             "resume \(name) in \(pane.text) (session \(session))"
@@ -287,9 +291,11 @@ struct CrewPlan: Equatable, Sendable {
     /// What the person must accept before this start (a role is about to run on a machine): empty for a crew with no
     /// role on another machine, and for one that accepted these exact words.
     var consents: [CrewHostsConsent.Request] = []
+    /// The machines the hosts file no longer names that can still reach the hub (`CrewRemoteHub.strays`).
+    var strays: [String] = []
 
     static func == (lhs: CrewPlan, rhs: CrewPlan) -> Bool {
-        lhs.steps == rhs.steps && lhs.consents == rhs.consents && lhs.verdicts.count == rhs.verdicts.count
+        lhs.steps == rhs.steps && lhs.consents == rhs.consents && lhs.strays == rhs.strays && lhs.verdicts.count == rhs.verdicts.count
             && zip(lhs.verdicts, rhs.verdicts).allSatisfy { $0.role == $1.role && $0.verdict == $1.verdict }
     }
 

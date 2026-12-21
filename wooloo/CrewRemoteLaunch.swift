@@ -16,6 +16,9 @@ enum CrewRemoteLaunch {
         let root: String
         /// `crew.core`, the per-launch nonce the terminal's environment also has.
         let instance: String
+        /// The nonce (`crew.core`) the hub's terminal was made with, so that the hub is its address and that together
+        /// (`CrewRemoteHub.Identity`); nil when it has none.
+        var hubCore: String? = nil
         /// The labels a local launch gives (`herdr.space`, `crew.project`, `crew.kind`, `crew.session`, `crew.tab`, …).
         let labels: [String: String]
     }
@@ -38,6 +41,7 @@ enum CrewRemoteLaunch {
         var labels = terminal.labels
         labels[hubLabel] = terminal.hub
         labels["crew.core"] = terminal.instance
+        if let core = terminal.hubCore, !core.isEmpty { labels[CrewRemoteHub.coreLabel] = core }
         return ["on": terminal.machine, "argv": argv(instance: terminal.instance), "cwd": terminal.root, "labels": labels,
                 "caller": terminal.hub, "outlive_parent": true, "no_notify": true, "keep": true]
     }

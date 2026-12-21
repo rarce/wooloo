@@ -57,7 +57,7 @@ extension CrewPlanner {
         let plan = try CrewPlanner.preview(manifest, manifestText: text, terminals: terminals, appSpace: appSpace, machines: machines) {
             var environment = try CrewPlanInputs.environment(for: manifest, host: host, fresh: fresh, freshRoles: freshRoles)
             environment.remote = CrewRemoteFacts.input(hosts: hosts, crew: crew, on: connection, running: running,
-                                                       unreachable: unreached, acceptance: hostsAcceptance)
+                                                       unreachable: unreached, terminals: terminals, acceptance: hostsAcceptance)
             return environment
         }
         return try reply(manifest, revision: CrewManifestStore.revision(of: text, root: root), actions: plan.actions, steps: plan.steps,

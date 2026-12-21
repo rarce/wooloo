@@ -171,6 +171,13 @@ enum CrewRemoteHub {
 
     // MARK: What a machine says
 
+    /// The `parent` of the record `hc --json get` printed: nil for text that is not a JSON object or has none.
+    static func parent(inGetJSON text: String) -> String? {
+        guard let data = text.data(using: .utf8),
+              let object = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else { return nil }
+        return object["parent"] as? String
+    }
+
     /// The hub as the machine's own core names it, from the `parent` of the role's terminal read on the machine (`hc get tN`): a
     /// machine name of the hosts file's charset, `/t`, digits. Nothing else reaches a prompt.
     static func hubAddress(fromParent parent: String) -> String? {

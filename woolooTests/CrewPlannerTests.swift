@@ -173,16 +173,19 @@ final class CrewPlannerTests: XCTestCase {
 
     private func terminal(_ address: String, tab: String?, role: String? = nil, kind: String? = "claude", session: String? = nil,
                           crew: String, front: Bool = false, name: String? = nil, state: String = "live",
-                          herdrTab: String? = nil, created: UInt64 = 1) -> CrewPlanTerminal {
+                          herdrTab: String? = nil, created: UInt64 = 1, hub: String? = nil, hubCore: String? = nil,
+                          statusState: String? = nil, cwd: String? = nil) -> CrewPlanTerminal {
         var labels = ["herdr.space": "space-1", "herdr.tab": herdrTab ?? "tab-\(address)", "crew.project": crew]
+        if let hub { labels["crew.hub"] = hub }
+        if let hubCore { labels["crew.hub.core"] = hubCore }
         if let tab { labels["crew.tab"] = tab }
         if let role { labels["crew.agent"] = role }
         if let kind { labels["crew.kind"] = kind }
         if let session { labels["crew.session"] = session }
         var foreground: CrewPlanTerminal.Foreground?
         if front { foreground = .init(pid: 9, name: "claude", argv: ["claude"] + (name.map { ["-n", $0] } ?? [])) }
-        return CrewPlanTerminal(address: address, state: state, labels: labels, pid: 1, createdMs: created, cwd: nil,
-                                foreground: foreground, statusApp: front ? "claude-code" : nil)
+        return CrewPlanTerminal(address: address, state: state, labels: labels, pid: 1, createdMs: created, cwd: cwd,
+                                foreground: foreground, statusApp: front ? "claude-code" : nil, statusState: statusState)
     }
 
     private func base() throws -> (root: String, crew: String, text: String, manifest: CrewManifest) {
@@ -464,12 +467,16 @@ final class CrewPlannerTests: XCTestCase {
 
     // MARK: Roles on a machine (#440)
 
-    private func remoteEnvironment(unreachable: Set<String> = []) throws -> CrewPlanner.Environment {
+    /// The terminals the hub's core listed are `terminals` (the plan reads them for the remote roles' hubs), and `hubs` what it says of the
+    /// hub addresses they claim: the lead's terminal `t1`, live, unless a test says otherwise.
+    private func remoteEnvironment(unreachable: Set<String> = [], terminals: [CrewPlanTerminal] = [],
+                                   hubs: [String: CrewRemoteHub.Status] = ["t1": .live(core: nil)]) throws -> CrewPlanner.Environment {
         var environment = CrewPlanner.Environment()
         let hosts = try CrewHosts().placing(role: "fx-dev", on: "build-box", root: "/home/ci/wooloo")
         let facts = CrewRemotePlan.Facts(machines: [.init(name: "build-box", state: "connected", version: "0.1.23")],
-                                         hubVersion: "0.1.23", hub: .absent)
-        environment.remote = CrewRemotePlan.Input(hosts: hosts, facts: facts, unreachable: unreachable)
+                                         hubVersion: "0.1.23", hub: .absent,
+                                         probes: ["build-box": .answered(.init(hc: true, physicalRoot: "/home/ci/wooloo", claude: true))])
+        environment.remote = CrewRemotePlan.Input(hosts: hosts, facts: facts, unreachable: unreachable, terminals: terminals, hubStatuses: hubs)
         return environment
     }
 
@@ -483,23 +490,111 @@ final class CrewPlannerTests: XCTestCase {
         let (_, crew, text, manifest) = try base()
         // The lead's tab is there with no agent and nothing recorded: it is not started, so the hub is not running.
         let stopped = terminal("t1", tab: "fx-lead", kind: nil, crew: crew)
-        let remote = terminal("build-box/t2", tab: "fx-dev", role: "fx-dev", session: dev, crew: crew)
-        let result = try remotePreview(manifest, text: text, [stopped, remote], environment: try remoteEnvironment())
+        let remote = terminal("build-box/t2", tab: "fx-dev", role: "fx-dev", session: dev, crew: crew, hub: "t1")
+        let result = try remotePreview(manifest, text: text, [stopped, remote], environment: try remoteEnvironment(terminals: [stopped, remote]))
         XCTAssertEqual(result.plan.verdicts.last?.verdict.text, "resume (session \(dev))", "Reachable, it is resumed as any stopped tab is")
         XCTAssertTrue(result.warnings.contains("fx-dev on build-box has no lead to call back to"), "\(result.warnings)")
     }
 
     func testAStoppedRemoteTabHasNoWarningWhenTheLeadRunsOrIsStartedByThePlan() throws {
         let (_, crew, text, manifest) = try base()
-        let remote = terminal("build-box/t2", tab: "fx-dev", role: "fx-dev", session: dev, crew: crew)
+        let remote = terminal("build-box/t2", tab: "fx-dev", role: "fx-dev", session: dev, crew: crew, hub: "t1")
         let running = terminal("t1", tab: "fx-lead", role: "fx-lead", session: lead, crew: crew, front: true, name: "fx-lead")
-        let up = try remotePreview(manifest, text: text, [running, remote], environment: try remoteEnvironment())
+        let up = try remotePreview(manifest, text: text, [running, remote], environment: try remoteEnvironment(terminals: [running, remote]))
         XCTAssertFalse(up.warnings.contains { $0.contains("no lead to call back to") }, "\(up.warnings)")
-        var environment = try remoteEnvironment()
+        // The lead's terminal is gone, and its core says so: the role it called is replaced, and the plan starts the lead too.
+        let orphan = terminal("build-box/t2", tab: "fx-dev", role: "fx-dev", session: dev, crew: crew, hub: "t1", cwd: "/home/ci/wooloo")
+        var environment = try remoteEnvironment(terminals: [orphan], hubs: ["t1": .gone])
         environment.recorded = ["fx-lead": .init(kind: .claude, session: lead)]
-        let starts = try remotePreview(manifest, text: text, [remote], environment: environment)
+        let starts = try remotePreview(manifest, text: text, [orphan], environment: environment)
         XCTAssertEqual(starts.plan.verdicts.first?.verdict.action, "resume")
         XCTAssertFalse(starts.warnings.contains { $0.contains("no lead to call back to") }, "\(starts.warnings)")
+    }
+
+    // MARK: Remote roles and their hub (#440 phase 2b)
+
+    private func dropped(_ result: CrewPlanner.Preview) -> [CrewRemoteHub.Replacement] {
+        result.plan.steps.compactMap { if case .dropRemoteTab(let replacement) = $0 { replacement } else { nil } }
+    }
+
+    private func standing(hub claimed: String? = "t1", hubCore: String? = nil, statuses: [String: CrewRemoteHub.Status],
+                          state: String? = nil, session: String? = nil,
+                          cwd: String? = "/home/ci/wooloo", kind: String? = "claude", leadCore: String? = nil, front: Bool = false) throws
+        -> (CrewPlanner.Preview, CrewPlanTerminal) {
+        let (_, crew, text, manifest) = try base()
+        var running = terminal("t1", tab: "fx-lead", role: "fx-lead", session: lead, crew: crew, front: true, name: "fx-lead")
+        if let leadCore { running.labels["crew.core"] = leadCore }
+        let remote = terminal("build-box/t2", tab: "fx-dev", role: "fx-dev", kind: kind, session: session ?? dev, crew: crew,
+                              front: front, name: front ? "fx-dev" : nil, hub: claimed, hubCore: hubCore, statusState: state, cwd: cwd)
+        let result = try remotePreview(manifest, text: text, [running, remote],
+                                       environment: try remoteEnvironment(terminals: [running, remote], hubs: statuses))
+        return (result, remote)
+    }
+
+    func testARoleWhoseHubIsGoneIsReplacedWithItsConversation() throws {
+        let (result, remote) = try standing(hub: "t7", statuses: ["t7": .gone])
+        XCTAssertEqual(result.plan.verdicts.last?.verdict.text, "resume (session \(dev))")
+        let replacement = try XCTUnwrap(dropped(result).first)
+        XCTAssertEqual(replacement.address, remote.address)
+        XCTAssertEqual(replacement.hub.address, "t7")
+        XCTAssertEqual(replacement.text, "replace fx-dev on build-box (build-box/t2): its hub t7 is gone; resume \(dev)")
+        // The drop comes before the tab that replaces it.
+        let steps = result.plan.steps.map(\.text)
+        let drop = try XCTUnwrap(steps.firstIndex { $0.hasPrefix("replace fx-dev") })
+        let create = try XCTUnwrap(steps.firstIndex { $0.hasPrefix("create tab \"fx-dev\"") })
+        XCTAssertLessThan(drop, create, "\(steps)")
+        XCTAssertEqual(result.plan.strays, [])
+    }
+
+    func testAHubThatFinishedOrWhoseAddressIsAnotherTerminalNowReplacesTheRole() throws {
+        let finished = try standing(hub: "t7", statuses: ["t7": .finished]).0
+        XCTAssertEqual(dropped(finished).first?.why, "its hub t7 is gone")
+        // The lead's `t1` of another launch has another nonce than the one the role was made against.
+        let reused = try standing(hubCore: "old", statuses: ["t1": .live(core: "new")], leadCore: "new").0
+        XCTAssertEqual(dropped(reused).first?.why, "its hub's address t1 now belongs to another terminal")
+        let moved = try standing(hub: "t7", statuses: ["t7": .live(core: nil)]).0
+        XCTAssertEqual(dropped(moved).first?.why, "the hub is now t1, not t7")
+    }
+
+    func testARoleOfTheHubTheCrewUsesIsNotTouched() throws {
+        let (current, _) = try standing(hubCore: "n1", statuses: ["t1": .live(core: "n1")], leadCore: "n1", front: true)
+        XCTAssertEqual(dropped(current), [])
+        XCTAssertEqual(current.plan.verdicts.last?.verdict.action, "running")
+    }
+
+    func testADoubtIsNeverAReplacement() throws {
+        func left(_ result: CrewPlanner.Preview, _ why: String, file: StaticString = #filePath, line: UInt = #line) {
+            XCTAssertEqual(dropped(result), [], file: file, line: line)
+            XCTAssertEqual(result.plan.verdicts.last?.verdict.action, "skip", file: file, line: line)
+            XCTAssertTrue(result.warnings.contains("fx-dev: \(why)"), "\(result.warnings)", file: file, line: line)
+        }
+        left(try standing(statuses: ["t1": .unreadable]).0, "its hub t1 could not be read")
+        left(try standing(statuses: [:]).0, "its hub t1 could not be read")
+        left(try standing(hub: nil, statuses: [:]).0, "its hub is not known")
+        left(try standing(hub: "t7", statuses: ["t7": .gone], state: "working").0, "working; Bring Up replaces it when idle")
+        left(try standing(hub: "t7", statuses: ["t7": .gone], state: "blocked").0, "it asks a question; Bring Up replaces it when it is answered")
+        left(try standing(hub: "t7", statuses: ["t7": .gone], session: "not-a-uuid").0, "its conversation id is not usable")
+        left(try standing(hub: "t7", statuses: ["t7": .gone], kind: "agent").0, "it is not a Claude role that wooloo started")
+        left(try standing(hub: "t7", statuses: ["t7": .gone], cwd: "/elsewhere").0,
+             "it ran in /elsewhere, the root is now /home/ci/wooloo: set it back or stop it")
+    }
+
+    func testAMachineTheHostsFileNoLongerNamesThatCanStillReachTheHubIsSaidOnce() throws {
+        let (_, crew, text, manifest) = try base()
+        let running = terminal("t1", tab: "fx-lead", role: "fx-lead", session: lead, crew: crew, front: true, name: "fx-lead")
+        let old = terminal("old-box/t5", tab: "fx-dev", role: "fx-dev", session: dev, crew: crew, state: "finished", hub: "t1")
+        let other = terminal("old-box/t6", tab: "fx-x", role: "fx-x", session: dev, crew: crew, hub: "t1")
+        let elsewhere = terminal("gone-box/t1", tab: "fx-y", role: "fx-y", session: dev, crew: "another-crew", hub: "t1")
+        let result = try remotePreview(manifest, text: text, [running, old, other, elsewhere],
+                                       environment: try remoteEnvironment(terminals: [running, old, other, elsewhere]))
+        XCTAssertEqual(result.plan.strays, ["old-box"])
+        XCTAssertEqual(result.warnings.filter { $0.contains("can still reach") }, ["old-box can still reach fx-lead until its terminal is replaced; Revoke ends it"])
+    }
+
+    func testTheTokenSaysWhatItReplaces() throws {
+        let current = try standing(statuses: ["t1": .live(core: nil)]).0
+        let gone = try standing(hub: "t7", statuses: ["t7": .gone]).0
+        XCTAssertNotEqual(current.token, gone.token)
     }
 
     func testARoleWhoseMachineCouldNotBeReadIsLeftAloneWhatEverItsListEntryLacks() throws {
