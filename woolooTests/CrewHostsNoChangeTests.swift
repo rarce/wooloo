@@ -54,9 +54,11 @@ final class CrewHostsNoChangeTests: XCTestCase {
             try CrewPlanner.planReply(root: project.root, appSpace: nil, fresh: false, freshRoles: [], on: connection, host: tools.host)
         }
 
-        func start(preview: String?) throws -> CrewReply {
-            try CrewLauncher.start(root: project.root, space: "space-1", appSpace: nil, preview: preview, revision: nil,
-                                   acceptedOptions: nil, freshRoles: [], on: connection, hc: "/usr/local/bin/hc", session: "crew-test",
+        /// Starts as the Crew sheet does: with the token of `plan` and the fingerprint of its Claude options, which the person
+        /// confirms (every Claude crew has some: the default mode is Auto, #502).
+        func start(_ plan: CrewReply) throws -> CrewReply {
+            try CrewLauncher.start(root: project.root, space: "space-1", appSpace: nil, preview: plan.preview, revision: nil,
+                                   acceptedOptions: plan.claude?.fingerprint, freshRoles: [], on: connection, hc: "/usr/local/bin/hc", session: "crew-test",
                                    crewCLI: project.cli, runtimeRoot: project.runtime, cancellation: nil, tools: tools)
         }
     }
@@ -200,6 +202,8 @@ final class CrewHostsNoChangeTests: XCTestCase {
 
     private struct Observation: Equatable {
         var plan: [String]
+        /// What the person confirms before the start: the same in every state of the hosts file.
+        var confirmed: String?
         var start: [String]
         var runs: [String]
         var sent: [String]
@@ -212,11 +216,11 @@ final class CrewHostsNoChangeTests: XCTestCase {
     private func observe(_ project: Project) throws -> Observation {
         let run = try run(project)
         let plan = try run.plan()
-        let reply = try run.start(preview: plan.preview)
+        let reply = try run.start(plan)
         let terminals = run.core.lock.withLock { run.core.terminals }
         let sent = run.core.lock.withLock { run.core.sent }
         return Observation(
-            plan: words(plan), start: words(reply),
+            plan: words(plan), confirmed: plan.claude?.fingerprint, start: words(reply),
             runs: run.core.callsTo("terminal.run").map { json($0.params) },
             sent: sent.keys.sorted().flatMap { address in (sent[address] ?? []).map { "\(address): \($0)" } },
             terminals: terminals.map { "\($0.address) \(json($0.labels))" },
@@ -243,6 +247,7 @@ final class CrewHostsNoChangeTests: XCTestCase {
     func testAStartIsTheSameWhateverTheHostsFileHolds() throws {
         let project = try project()
         let baseline = try observe(project)
+        XCTAssertNotNil(baseline.confirmed, "a Claude crew always has options to confirm: the default mode")
         XCTAssertEqual(baseline.start.first, "crew=\(CrewPlanner.crewID(root: project.root))")
         XCTAssertEqual(baseline.start.last?.hasPrefix("preview=-"), true, "a start leaves no plan to confirm")
         XCTAssertFalse(FileManager.default.fileExists(atPath: project.hostsPath), "a start never creates the hosts file")
@@ -285,7 +290,7 @@ final class CrewHostsNoChangeTests: XCTestCase {
     func testReadingTheHostsFileCreatesNothing() throws {
         let project = try project()
         let run = try run(project)
-        _ = try run.start(preview: run.plan().preview)
+        _ = try run.start(run.plan())
         let listing = try FileManager.default.contentsOfDirectory(atPath: project.common).sorted()
         XCTAssertEqual(CrewHostsStore.read(root: project.root, host: run.tools.host), CrewHosts())
         XCTAssertEqual(CrewHostsStore.read(path: project.hostsPath), CrewHosts())
@@ -301,7 +306,7 @@ final class CrewHostsNoChangeTests: XCTestCase {
         let project = try project()
         try placedFile().write(toFile: project.hostsPath, atomically: true, encoding: .utf8)
         let run = try run(project)
-        _ = try run.start(preview: run.plan().preview)
+        _ = try run.start(run.plan())
         let runs = run.core.callsTo("terminal.run")
         XCTAssertEqual(runs.count, 2)
         for call in runs {
@@ -349,7 +354,7 @@ final class CrewHostsNoChangeTests: XCTestCase {
     func testTheLabelsAStartGivesAreTheCrewsIdAndTheCrewTerminalsOfAPlanAreTheSameWithAHostsFile() throws {
         let project = try project()
         let run = try run(project)
-        _ = try run.start(preview: run.plan().preview)
+        _ = try run.start(run.plan())
         let crew = CrewPlanner.crewID(root: project.root)
         let listed = run.core.lock.withLock { run.core.terminals }.map { CrewPlanTerminal(address: $0.address, labels: $0.labels) }
         XCTAssertEqual(listed.compactMap { $0.label("crew.project") }, [crew, crew])

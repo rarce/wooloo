@@ -1620,10 +1620,11 @@ final class CrewLauncherTests: XCTestCase {
         XCTAssertTrue(try XCTUnwrap(other.sent("fx-dev").first).contains(" --fallback-model haiku --permission-mode auto "), "\(other.sent("fx-dev"))")
         gone(other)
         _ = try other.previewAndStart()
+        // `gone` clears what was typed, so the one line left is the resume.
         let resumed = other.sent("fx-lead")
-        XCTAssertEqual(resumed.count, 2)
-        XCTAssertTrue(resumed[1].hasPrefix("claude --resume "), resumed[1])
-        XCTAssertTrue(resumed[1].hasSuffix(" --effort high --permission-mode plan"), resumed[1])
+        XCTAssertEqual(resumed.count, 1)
+        XCTAssertTrue(resumed[0].hasPrefix("claude --resume "), resumed[0])
+        XCTAssertTrue(resumed[0].hasSuffix(" --effort high --permission-mode plan"), resumed[0])
         XCTAssertTrue(try XCTUnwrap(other.sent("fx-dev").last).hasSuffix(" --fallback-model haiku --permission-mode auto"), "\(other.sent("fx-dev"))")
     }
 

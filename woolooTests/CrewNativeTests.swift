@@ -239,7 +239,7 @@ final class CrewNativeTests: XCTestCase {
         _ = try await backend.crew(.plan, root: repo, space: "s1", crewCLI: crewCLI, freshRoles: ["lead"],
                                    runtimeRoot: runtime, runs: runs)
         _ = try await backend.crew(.start, root: repo, space: "s1", crewCLI: crewCLI, revision: "r", preview: "p",
-                                   freshRoles: ["lead", "dev"], runtimeRoot: runtime, runs: runs)
+                                   acceptedOptions: try confirmedOptions(), freshRoles: ["lead", "dev"], runtimeRoot: runtime, runs: runs)
         _ = try await native(.plan, runs: runs)
         XCTAssertEqual(asked.values, [["plan", "lead"], ["start", "dev", "lead"], ["plan"]])
     }
@@ -253,11 +253,18 @@ final class CrewNativeTests: XCTestCase {
                         run.hc, run.session, run.crewCLI.path, run.runtimeRoot.path])
             return .native(root: run.root)
         }
-        _ = try await native(.start, revision: "r1", preview: "p1", runs: runs)
+        _ = try await native(.start, revision: "r1", preview: "p1", acceptedOptions: try confirmedOptions(), runs: runs)
         XCTAssertEqual(asked.values, [[repo, "s1", "none", "p1", "r1", "/selected/hc", "second",
                                        sandbox.path("Helpers/wooloo-crew"), runtime.path]])
         let owner = try await backend.crewOwner(of: CrewRoot.crewID(root: repo))
         XCTAssertEqual(owner, "s1")
+    }
+
+    /// The fingerprint of the Claude options a start of this crew presents as confirmed, as the Crew sheet would send it
+    /// after previewing: every Claude crew has some (the default mode is Auto, #502), and a start refuses without it.
+    private func confirmedOptions() throws -> String? {
+        let (manifest, _) = try CrewPlanner.load(root: repo)
+        return try CrewClaudeOptions.load(root: repo, manifest: manifest, autoMode: CrewClaudeAvailability.autoMode()).fingerprint
     }
 
     func testAFailedStartKeepsTheClaimAndACancelledOneMakesNone() async throws {
@@ -265,7 +272,7 @@ final class CrewNativeTests: XCTestCase {
         let cancelled = ProcessCancellation()
         cancelled.cancel()
         do {
-            _ = try await native(.start, cancellation: cancelled)
+            _ = try await native(.start, preview: "p", acceptedOptions: try confirmedOptions(), cancellation: cancelled)
             XCTFail("A cancelled start does not run")
         } catch { XCTAssertTrue(error is CancellationError) }
         var owner = try await backend.crewOwner(of: CrewRoot.crewID(root: repo))
@@ -275,7 +282,7 @@ final class CrewNativeTests: XCTestCase {
         runs.start = { _, _, _ in throw WorkspaceFileError.message("Could not start fx-dev. Up now: fx-lead.") }
         let failing = runs
         await assertRefused("Could not start fx-dev. Up now: fx-lead.") {
-            try await self.native(.start, runs: failing)
+            try await self.native(.start, preview: "p", acceptedOptions: try self.confirmedOptions(), runs: failing)
         }
         owner = try await backend.crewOwner(of: CrewRoot.crewID(root: repo))
         XCTAssertEqual(owner, "s1", "Starting again recovers the roles")
@@ -310,7 +317,7 @@ final class CrewNativeTests: XCTestCase {
         XCTAssertNil(owner, "A plan claims nothing")
 
         await assertRefused("The crew plan changed. Preview again before starting.") {
-            try await self.native(.start, revision: plan.revision, preview: "stale", runs: .live)
+            try await self.native(.start, revision: plan.revision, preview: "stale", acceptedOptions: plan.claude?.fingerprint, runs: .live)
         }
         XCTAssertEqual(core.callsTo("terminal.run").count, 0, "A stale plan starts nothing")
 

@@ -372,7 +372,9 @@ final class CrewClaudeAvailabilityTests: XCTestCase {
     }
 
     func testTheReportSaysWhetherAutoCanBePassed() throws {
-        for (help, expected) in [(Self.helpWithAuto, CrewClaudeOptions.AutoMode.offered), (Self.helpWithoutAuto, .notOffered),
+        // The fixtures are excerpts: the flags every start needs are added, so only the auto answer is under test.
+        let base = "\n  --session-id <uuid>  Session id\n  --resume [value]  Resume\n  --name <name>  Name\n"
+        for (help, expected) in [(Self.helpWithAuto + base, CrewClaudeOptions.AutoMode.offered), (Self.helpWithoutAuto + base, .notOffered),
                                  (Self.allFlags, .unknown)] {
             try help.write(toFile: sandbox.path("help.txt"), atomically: true, encoding: .utf8)
             try fake(help: "/bin/cat '\(sandbox.path("help.txt"))'")

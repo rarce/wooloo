@@ -28,7 +28,7 @@ final class CrewSetupModelTests: XCTestCase {
     private func report(version: CrewClaudeAvailability.Version = .init(2, 1, 347), flags: Set<String>? = nil,
                         login: CrewClaudeAvailability.Login = .signedIn) -> CrewClaudeAvailability.Report {
         CrewClaudeAvailability.Report(path: "/bin/claude", version: version, login: login,
-                                      helpFlags: flags ?? ["--session-id", "--resume", "--name", "--model", "--effort", "--fallback-model"],
+                                      helpFlags: flags ?? ["--session-id", "--resume", "--name", "--permission-mode", "--model", "--effort", "--fallback-model"],
                                       checkedAt: Date())
     }
 
@@ -262,7 +262,7 @@ final class CrewSetupModelTests: XCTestCase {
 
     func testTheRowCountsTheFlagsOfTheFilesTheCrewWouldHave() async {
         previewFlags = CrewClaudeAvailability.baseFlags.union(["--add-dir"])
-        let model = model(services(claude: report(flags: ["--session-id", "--resume", "--name", "--model", "--effort", "--fallback-model"])))
+        let model = model(services(claude: report(flags: ["--session-id", "--resume", "--name", "--permission-mode", "--model", "--effort", "--fallback-model"])))
         await model.load()
         XCTAssertEqual(model.claudeRow?.isReady, true, "before there is a preview, the form's own flags")
         await model.refreshPreview()
@@ -318,7 +318,7 @@ final class CrewSetupModelTests: XCTestCase {
     }
 
     func testTheClaudeRowFollowsTheModelsChosen() async {
-        let model = model(services(claude: report(flags: ["--session-id", "--resume", "--name"])))
+        let model = model(services(claude: report(flags: ["--session-id", "--resume", "--name", "--permission-mode"])))
         await model.load()
         XCTAssertEqual(model.claudeRow?.problems.count, 1, "the profile uses --model, --effort and --fallback-model")
         XCTAssertTrue(model.claudeRow?.problems.first?.contains("--effort") == true)
