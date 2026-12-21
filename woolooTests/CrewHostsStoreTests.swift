@@ -122,12 +122,41 @@ final class CrewHostsStoreTests: XCTestCase {
         XCTAssertTrue(FileManager.default.fileExists(atPath: path, isDirectory: &isDirectory) && isDirectory.boolValue)
     }
 
-    func testAnUpdateReplacesAFileItCouldNotRead() throws {
+    /// A machine in a file we cannot read may still hold access to the hub's terminal (`afar`), and Revoke's warnings
+    /// depend on knowing it: an update refuses to write over it, and the file stays as it was, byte for byte.
+    func testAnUpdateRefusesToWriteOverAFileItCouldNotRead() throws {
+        let directory = try common()
+        let path = directory + "/" + CrewHosts.file
+        let big = #"{"format":1,"machines":{}}"# + String(repeating: " ", count: CrewHosts.maxFile)
+        for text in ["garbage", "", #"{"format":2,"machines":{"box":{"role":"dev","root":"/x"}}}"#,
+                     #"{"format":1,"machines":{"box":{"role":"dev","root":"x"}}}"#, big] {
+            try text.write(toFile: path, atomically: true, encoding: .utf8)
+            XCTAssertThrowsError(try CrewHostsStore.update(commonDirectory: directory, place("dev", on: "box", root: "/x")), text) {
+                XCTAssertEqual(($0 as? CrewPlanSessions.WriteFailure)?.message,
+                               "wooloo-crew-hosts.json cannot be read; move it aside or fix it")
+            }
+            XCTAssertEqual(FileManager.default.contents(atPath: path), Data(text.utf8), "the file is unchanged")
+            XCTAssertEqual(CrewHostsStore.read(path: path), CrewHosts(), "reading still counts it as absent")
+        }
+        XCTAssertEqual(try names(directory), [CrewHosts.file, CrewProjectLock.fileName].sorted(), "no temporary left")
+    }
+
+    func testRemovingEverythingFromAnUnreadableFileIsRefusedToo() throws {
         let directory = try common()
         let path = directory + "/" + CrewHosts.file
         try "garbage".write(toFile: path, atomically: true, encoding: .utf8)
-        let written = try CrewHostsStore.update(commonDirectory: directory, place("dev", on: "box", root: "/x"))
-        XCTAssertEqual(CrewHostsStore.read(path: path), written)
+        XCTAssertThrowsError(try CrewHostsStore.update(commonDirectory: directory) { $0.removing(machine: "box") })
+        XCTAssertEqual(FileManager.default.contents(atPath: path), Data("garbage".utf8), "it is not removed either")
+    }
+
+    func testALinkInItsPlaceIsRefusedAndNotFollowed() throws {
+        let directory = try common()
+        let path = directory + "/" + CrewHosts.file
+        let real = directory + "/real.json"
+        try "kept".write(toFile: real, atomically: true, encoding: .utf8)
+        try FileManager.default.createSymbolicLink(atPath: path, withDestinationPath: real)
+        XCTAssertThrowsError(try CrewHostsStore.update(commonDirectory: directory, place("dev", on: "box")))
+        XCTAssertEqual(try String(contentsOfFile: real, encoding: .utf8), "kept")
     }
 
     // MARK: The project lock

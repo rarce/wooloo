@@ -8,8 +8,9 @@ import XCTest
 ///
 /// The recorded behavior of the planner and the launcher against herdr-crew is `CrewPlannerTests` and
 /// `CrewLauncherTests`'s (golden fixtures under `Fixtures/Crew`); this file compares the same code with
-/// itself across the hosts states, with the random parts of a start (conversation ids, launch nonces,
-/// time) fixed so that the outputs can be equal, and pins what the launch asks of core by key.
+/// itself across the hosts states, in **one project** (so its id, its paths and its files are the same in every
+/// run and nothing is normalized), with the random parts of a start (conversation ids, launch nonces, time)
+/// fixed and a fresh core for each run, and pins what the launch asks of core by key.
 final class CrewHostsNoChangeTests: XCTestCase {
     private static let fixtures = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("Fixtures/Crew")
 
@@ -32,26 +33,31 @@ final class CrewHostsNoChangeTests: XCTestCase {
         func next() -> Int { lock.withLock { value += 1; return value } }
     }
 
+    /// A repository with the `start` fixtures' crew. Every run in it starts from the same files.
     private struct Project {
         let base: String
         let root: String
         let common: String
-        let core: FakeCore
-        let connection: CoreConnection
         let cli: URL
         let runtime: URL
+        var hostsPath: String { common + "/" + CrewHosts.file }
+    }
+
+    /// A core and a start's tools with the random parts counted from zero: what one run does, in the project.
+    private struct Run {
+        let project: Project
+        let core: FakeCore
+        let connection: CoreConnection
         let tools: CrewLauncher.Tools
 
-        var hostsPath: String { common + "/" + CrewHosts.file }
-
         func plan() throws -> CrewReply {
-            try CrewPlanner.planReply(root: root, appSpace: nil, fresh: false, freshRoles: [], on: connection, host: tools.host)
+            try CrewPlanner.planReply(root: project.root, appSpace: nil, fresh: false, freshRoles: [], on: connection, host: tools.host)
         }
 
         func start(preview: String?) throws -> CrewReply {
-            try CrewLauncher.start(root: root, space: "space-1", appSpace: nil, preview: preview, revision: nil, acceptedOptions: nil,
-                                   freshRoles: [], on: connection, hc: "/usr/local/bin/hc", session: "crew-test", crewCLI: cli,
-                                   runtimeRoot: runtime, cancellation: nil, tools: tools)
+            try CrewLauncher.start(root: project.root, space: "space-1", appSpace: nil, preview: preview, revision: nil,
+                                   acceptedOptions: nil, freshRoles: [], on: connection, hc: "/usr/local/bin/hc", session: "crew-test",
+                                   crewCLI: project.cli, runtimeRoot: project.runtime, cancellation: nil, tools: tools)
         }
     }
 
@@ -88,7 +94,6 @@ final class CrewHostsNoChangeTests: XCTestCase {
         return try XCTUnwrap(realpath(url.path, nil).map { String(cString: $0) })
     }
 
-    /// A repository with the `start` fixtures' crew, a core, and a start whose random parts are counted.
     private func project() throws -> Project {
         let base = try realDirectory("wooloo-hosts-nochange")
         let root = base + "/repo"
@@ -103,7 +108,13 @@ final class CrewHostsNoChangeTests: XCTestCase {
         let cli = URL(fileURLWithPath: base + "/wooloo-crew")
         try "#!/bin/sh\nexit 0\n".write(to: cli, atomically: true, encoding: .utf8)
         try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: cli.path)
+        let realRoot = try XCTUnwrap(realpath(root, nil).map { String(cString: $0) })
+        let common = try Self.git(realRoot, ["rev-parse", "--path-format=absolute", "--git-common-dir"])
+        return Project(base: base, root: realRoot, common: common, cli: cli, runtime: URL(fileURLWithPath: base + "/runtime"))
+    }
 
+    /// A fresh core, connection and counters for one run in `project`.
+    private func run(_ project: Project) throws -> Run {
         let core = FakeCore()
         core.tracksShells = true
         let connection = CoreConnection(transport: core.connect())
@@ -130,10 +141,19 @@ final class CrewHostsNoChangeTests: XCTestCase {
         tools.uuid = { String(format: "00000000-0000-4000-8000-%012ld", uuids.next()) }
         tools.hex = { count in String(format: "%0\(count * 2)llx", nonces.next()) }
         tools.now = { "2026-12-21T00:00:00Z" }
-        let realRoot = try XCTUnwrap(realpath(root, nil).map { String(cString: $0) })
-        let common = try Self.git(realRoot, ["rev-parse", "--path-format=absolute", "--git-common-dir"])
-        return Project(base: base, root: realRoot, common: common, core: core, connection: connection, cli: cli,
-                       runtime: URL(fileURLWithPath: base + "/runtime"), tools: tools)
+        return Run(project: project, core: core, connection: connection, tools: tools)
+    }
+
+    /// Takes away what a start made, so that the next run in the project starts as the first did: the crew's own
+    /// files in the checkout and in the common directory, apart from the manifest and from the hosts file.
+    private func reset(_ project: Project) throws {
+        let fileManager = FileManager.default
+        for name in try fileManager.contentsOfDirectory(atPath: project.root + "/.herdr") where name != "crew.toml" {
+            try fileManager.removeItem(atPath: project.root + "/.herdr/" + name)
+        }
+        for name in try fileManager.contentsOfDirectory(atPath: project.common) where name.contains("crew") && name != CrewHosts.file {
+            try fileManager.removeItem(atPath: project.common + "/" + name)
+        }
     }
 
     /// The hosts file of a crew with the lead's `fx-dev` placed on a machine.
@@ -151,8 +171,7 @@ final class CrewHostsNoChangeTests: XCTestCase {
         return found
     }
 
-    /// Everything a start leaves under the checkout (not `.git`), as text with the paths of this project
-    /// replaced, so that two projects can be compared.
+    /// Everything a start leaves under the checkout (not `.git`), by path, with its text.
     private func files(_ project: Project) throws -> [String: String] {
         var found: [String: String] = [:]
         let enumerator = FileManager.default.enumerator(atPath: project.root)
@@ -161,14 +180,9 @@ final class CrewHostsNoChangeTests: XCTestCase {
             var isDirectory: ObjCBool = false
             guard FileManager.default.fileExists(atPath: project.root + "/" + relative, isDirectory: &isDirectory), !isDirectory.boolValue
             else { continue }
-            let data = FileManager.default.contents(atPath: project.root + "/" + relative) ?? Data()
-            found[relative] = normalize(String(decoding: data, as: UTF8.self), project)
+            found[relative] = String(decoding: FileManager.default.contents(atPath: project.root + "/" + relative) ?? Data(), as: UTF8.self)
         }
         return found
-    }
-
-    private func normalize(_ text: String, _ project: Project) -> String {
-        text.replacingOccurrences(of: project.root, with: "{ROOT}").replacingOccurrences(of: project.base, with: "{BASE}")
     }
 
     private func json(_ value: Any) -> String {
@@ -177,11 +191,11 @@ final class CrewHostsNoChangeTests: XCTestCase {
         return String(decoding: data, as: UTF8.self)
     }
 
-    /// What the plan says, without the token that hashes the checkout's path.
+    /// What the plan says, token included: the project is the same, so the token is too.
     private func words(_ reply: CrewReply) -> [String] {
         ["crew=\(reply.crew)", "supported=\(reply.supported)", "roles=\(reply.roles.map(\.name))",
          "actions=\(reply.actions.map { "\($0.role):\($0.action)" })", "steps=\(reply.steps ?? [])", "warnings=\(reply.warnings)",
-         "instances=\(reply.instances.map { "\($0.role):\($0.address):\($0.session ?? "-")" })", "preview=\(reply.preview != nil)"]
+         "instances=\(reply.instances.map { "\($0.role):\($0.address):\($0.session ?? "-")" })", "preview=\(reply.preview ?? "-")"]
     }
 
     private struct Observation: Equatable {
@@ -194,82 +208,110 @@ final class CrewHostsNoChangeTests: XCTestCase {
         var crewFiles: [String: Data]
     }
 
+    /// Plans, starts with that plan's token and records what the run did and left.
     private func observe(_ project: Project) throws -> Observation {
-        let plan = try project.plan()
-        let reply = try project.start(preview: plan.preview)
-        let terminals = project.core.lock.withLock { project.core.terminals }
-        let sent = project.core.lock.withLock { project.core.sent }
+        let run = try run(project)
+        let plan = try run.plan()
+        let reply = try run.start(preview: plan.preview)
+        let terminals = run.core.lock.withLock { run.core.terminals }
+        let sent = run.core.lock.withLock { run.core.sent }
         return Observation(
             plan: words(plan), start: words(reply),
-            runs: project.core.callsTo("terminal.run").map { normalize(json($0.params), project) },
-            sent: sent.keys.sorted().flatMap { address in (sent[address] ?? []).map { normalize("\(address): \($0)", project) } },
-            terminals: terminals.map { normalize("\($0.address) \(json($0.labels))", project) },
+            runs: run.core.callsTo("terminal.run").map { json($0.params) },
+            sent: sent.keys.sorted().flatMap { address in (sent[address] ?? []).map { "\(address): \($0)" } },
+            terminals: terminals.map { "\($0.address) \(json($0.labels))" },
             files: try files(project), crewFiles: try crewFiles(project))
     }
 
     // MARK: 1.4: the same with and without a hosts file
 
-    func testAStartIsTheSameWithNoHostsFileAPlacedRoleOrAFileThatCannotBeRead() throws {
-        let plain = try project()
-        let placed = try project()
-        try placedFile().write(toFile: placed.hostsPath, atomically: true, encoding: .utf8)
-        let broken = try project()
-        try "{ not the format".write(toFile: broken.hostsPath, atomically: true, encoding: .utf8)
+    /// What the hosts file holds in a run, and what that run must leave of it.
+    private enum State {
+        case absent
+        case text(String)
+    }
 
-        let baseline = try observe(plain)
-        XCTAssertEqual(baseline.start.first, "crew=\(CrewPlanner.crewID(root: plain.root))")
-        XCTAssertEqual(try observe(placed), baseline, "a role placed in the hosts file changes nothing yet")
-        XCTAssertEqual(try observe(broken), baseline)
-        XCTAssertFalse(FileManager.default.fileExists(atPath: plain.hostsPath), "a start never creates the hosts file")
-        XCTAssertEqual(try String(contentsOfFile: placed.hostsPath, encoding: .utf8), try placedFile(), "nor rewrites it")
-        XCTAssertEqual(try String(contentsOfFile: broken.hostsPath, encoding: .utf8), "{ not the format")
+    private func apply(_ state: State, _ project: Project) throws {
+        switch state {
+        case .absent: try? FileManager.default.removeItem(atPath: project.hostsPath)
+        case .text(let text): try text.write(toFile: project.hostsPath, atomically: true, encoding: .utf8)
+        }
+    }
+
+    /// One project, run again and again through every state of the hosts file, written, rewritten and removed
+    /// between the runs, each with a fresh core: nothing a start does or says differs from the first run.
+    func testAStartIsTheSameWhateverTheHostsFileHolds() throws {
+        let project = try project()
+        let baseline = try observe(project)
+        XCTAssertEqual(baseline.start.first, "crew=\(CrewPlanner.crewID(root: project.root))")
+        XCTAssertEqual(baseline.start.last?.hasPrefix("preview=-"), true, "a start leaves no plan to confirm")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: project.hostsPath), "a start never creates the hosts file")
+
+        let hubOnly = CrewHosts(hub: "fx-lead").encode()
+        let states: [(String, State)] = [
+            ("a role placed (PHASE-1 TRIPWIRE: phase 2 changes this on purpose; update this case then, not the others)",
+             .text(try placedFile())),
+            // The long-lived regression of 1.4: a hub chosen and nothing placed is a crew with no remote role.
+            ("a hub and no placement", .text(hubOnly)),
+            ("a placement rewritten", .text(try CrewHosts(hub: "fx-lead").placing(role: "fx-dev", on: "gpu-box", root: "/srv/wooloo").encode())),
+            ("a file that cannot be read", .text("{ not the format")),
+            ("a newer format", .text(#"{"format":2,"machines":{}}"#)),
+            ("removed", .absent),
+        ]
+        for (name, state) in states {
+            try reset(project)
+            try apply(state, project)
+            let held = FileManager.default.contents(atPath: project.hostsPath)
+            XCTAssertEqual(try observe(project), baseline, name)
+            XCTAssertEqual(FileManager.default.contents(atPath: project.hostsPath), held, "\(name): a start neither writes nor creates it")
+        }
     }
 
     func testAPlanDoesNotChangeWhenAHostsFileAppearsAndCreatesNothing() throws {
         let project = try project()
-        let before = try words(project.plan())
-        let token = try project.plan().preview
+        let run = try run(project)
+        let before = try words(run.plan())
         let listing = try FileManager.default.contentsOfDirectory(atPath: project.common).sorted()
         XCTAssertFalse(listing.contains(CrewHosts.file))
 
-        try placedFile().write(toFile: project.hostsPath, atomically: true, encoding: .utf8)
-        XCTAssertEqual(try words(project.plan()), before)
-        XCTAssertEqual(try project.plan().preview, token, "the token of a plan, which a start checks, is the same")
-        try "garbage".write(toFile: project.hostsPath, atomically: true, encoding: .utf8)
-        XCTAssertEqual(try words(project.plan()), before)
-
-        try FileManager.default.removeItem(atPath: project.hostsPath)
+        for state in [State.text(try placedFile()), .text(CrewHosts(hub: "fx-lead").encode()), .text("garbage"), .absent] {
+            try apply(state, project)
+            XCTAssertEqual(try words(run.plan()), before, "the plan, with the token a start checks, is the same")
+        }
         XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: project.common).sorted(), listing,
                        "planning left nothing behind: no hosts file, no lock")
     }
 
     func testReadingTheHostsFileCreatesNothing() throws {
         let project = try project()
-        _ = try project.start(preview: project.plan().preview)
+        let run = try run(project)
+        _ = try run.start(preview: run.plan().preview)
         let listing = try FileManager.default.contentsOfDirectory(atPath: project.common).sorted()
-        XCTAssertEqual(CrewHostsStore.read(root: project.root, host: project.tools.host), CrewHosts())
+        XCTAssertEqual(CrewHostsStore.read(root: project.root, host: run.tools.host), CrewHosts())
         XCTAssertEqual(CrewHostsStore.read(path: project.hostsPath), CrewHosts())
+        XCTAssertEqual(CrewHostsStore.load(path: project.hostsPath), .missing)
         XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: project.common).sorted(), listing)
         XCTAssertFalse(FileManager.default.fileExists(atPath: project.hostsPath))
         // Through the project's own Git: the file written in the common directory is the one it reads.
         try placedFile().write(toFile: project.hostsPath, atomically: true, encoding: .utf8)
-        XCTAssertEqual(CrewHostsStore.read(root: project.root, host: project.tools.host).machine(of: "fx-dev"), "build-box")
+        XCTAssertEqual(CrewHostsStore.read(root: project.root, host: run.tools.host).machine(of: "fx-dev"), "build-box")
     }
 
     func testTheLaunchAsksCoreForALocalKeptShellAndNothingOfAMachine() throws {
         let project = try project()
         try placedFile().write(toFile: project.hostsPath, atomically: true, encoding: .utf8)
-        _ = try project.start(preview: project.plan().preview)
-        let runs = project.core.callsTo("terminal.run")
+        let run = try run(project)
+        _ = try run.start(preview: run.plan().preview)
+        let runs = run.core.callsTo("terminal.run")
         XCTAssertEqual(runs.count, 2)
-        for run in runs {
-            XCTAssertEqual(Set(run.params.keys), ["argv", "cwd", "keep", "labels", "no_notify", "no_parent"], "no `on`, `caller` or `parent`")
-            XCTAssertEqual(run.params["no_parent"] as? Bool, true)
-            XCTAssertEqual(run.params["keep"] as? Bool, true)
-            XCTAssertEqual(run.params["no_notify"] as? Bool, true)
-            XCTAssertEqual(run.params["cwd"] as? String, project.root)
+        for call in runs {
+            XCTAssertEqual(Set(call.params.keys), ["argv", "cwd", "keep", "labels", "no_notify", "no_parent"], "no `on`, `caller` or `parent`")
+            XCTAssertEqual(call.params["no_parent"] as? Bool, true)
+            XCTAssertEqual(call.params["keep"] as? Bool, true)
+            XCTAssertEqual(call.params["no_notify"] as? Bool, true)
+            XCTAssertEqual(call.params["cwd"] as? String, project.root)
         }
-        for terminal in project.core.lock.withLock({ project.core.terminals }) {
+        for terminal in run.core.lock.withLock({ run.core.terminals }) {
             XCTAssertTrue(terminal.labels.keys.allSatisfy { !$0.hasPrefix("crew.hub") && !$0.hasPrefix("crew.machine") }, "\(terminal.labels)")
             XCTAssertFalse(terminal.address.contains("/"), "every role runs on this core")
         }
@@ -306,9 +348,10 @@ final class CrewHostsNoChangeTests: XCTestCase {
 
     func testTheLabelsAStartGivesAreTheCrewsIdAndTheCrewTerminalsOfAPlanAreTheSameWithAHostsFile() throws {
         let project = try project()
-        _ = try project.start(preview: project.plan().preview)
+        let run = try run(project)
+        _ = try run.start(preview: run.plan().preview)
         let crew = CrewPlanner.crewID(root: project.root)
-        let listed = project.core.lock.withLock { project.core.terminals }.map { CrewPlanTerminal(address: $0.address, labels: $0.labels) }
+        let listed = run.core.lock.withLock { run.core.terminals }.map { CrewPlanTerminal(address: $0.address, labels: $0.labels) }
         XCTAssertEqual(listed.compactMap { $0.label("crew.project") }, [crew, crew])
         let before = CrewPlanner.crewTerminals(listed, crew: crew)
         XCTAssertEqual(before.count, 2)
