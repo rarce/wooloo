@@ -60,9 +60,10 @@ struct EditorNextFileWalk {
         guard let next = EditorNextFile.next(after: path, in: state(), isViewed: isViewed) else {
             return say(failed ? EditorNextFile.couldNotRead : EditorNextFile.noMoreFiles)
         }
-        // A read that failed leaves the old list, and says so; the walk goes on with it.
-        if failed { say(EditorNextFile.couldNotRead) }
+        // A read that failed leaves the old list, and says so; the walk goes on with it. It says so after the open, where the
+        // person is now: what the tab they leave shows goes with it.
         open(next)
+        if failed { say(EditorNextFile.couldNotRead) }
     }
 }
 

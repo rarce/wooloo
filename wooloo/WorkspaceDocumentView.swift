@@ -293,7 +293,10 @@ struct WorkspaceDocumentView: View {
     @State private var lineChangeCoordinator = EditorLineChangeCoordinator()
     /// What ⌥⌘V is waiting for (#481 N11).
     @State private var nextFile = EditorNextFileWait()
-    @StateObject private var walkStatus = EditorWalkStatus()
+    /// Counts the deadlines of a first-change wish that have passed.
+    @State private var firstChangeDeadlineTick = 0
+    /// Shared, so a message said as the walk leaves this tab ("could not read") shows in the tab it opens.
+    @ObservedObject private var walkStatus = EditorWalkStatus.shared
     @State private var blameCoordinator = EditorGitBlameCoordinator()
     @State private var multiCursorCoordinator = EditorMultiCursorCoordinator()
     @State private var noteMenuCoordinator = EditorNotesMenuCoordinator()
@@ -638,11 +641,14 @@ struct WorkspaceDocumentView: View {
         .onChange(of: document.textRevision) { _, _ in nextFile.invalidate() }
         .onChange(of: document.revealsFirstChangeUntil) { _, _ in goToFirstChangeIfAsked() }
         // The deadline ends the wait for the changes even if no change arrives: the tab does not keep it for a later one.
+        // The task does not touch `document` after the sleep (a binding by index, which a tab closed meanwhile has moved): it
+        // only bumps a counter, and the change of the counter runs the check with the binding as it is then.
         .task(id: document.revealsFirstChangeUntil) {
             guard let until = document.revealsFirstChangeUntil else { return }
             do { try await Task.sleep(for: .seconds(max(until.timeIntervalSinceNow, 0) + 0.05)) } catch { return }
-            goToFirstChangeIfAsked()
+            firstChangeDeadlineTick &+= 1
         }
+        .onChange(of: firstChangeDeadlineTick) { _, _ in goToFirstChangeIfAsked() }
         .onDisappear { nextFile.invalidate() }
     }
 

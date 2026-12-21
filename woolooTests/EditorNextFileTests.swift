@@ -91,14 +91,16 @@ final class EditorNextFileTests: XCTestCase {
         var announced: [String] = []
         var opened: [String] = []
         var reads = 0
+        var events: [String] = []
     }
 
     private func walk(_ list: ReviewState, viewed: Set<String> = [], failed: Bool = false, repositoryKnown: Bool = true,
                       _ recorder: Recorder) -> EditorNextFileWalk {
         EditorNextFileWalk(read: { recorder.reads += 1 }, state: { list }, isViewed: { viewed.contains($0) },
                            readFailed: { failed }, repositoryKnown: { repositoryKnown },
-                           announce: { recorder.announced.append($0) }, say: { recorder.said.append($0) },
-                           open: { recorder.opened.append($0) })
+                           announce: { recorder.announced.append($0) },
+                           say: { recorder.said.append($0); recorder.events.append("say \($0)") },
+                           open: { recorder.opened.append($0); recorder.events.append("open \($0)") })
     }
 
     func testTheLastFileSaysSoThroughTheWalksOwnChannel() async {
@@ -123,6 +125,7 @@ final class EditorNextFileTests: XCTestCase {
             .run(after: "a.txt", readFirst: true, stillCurrent: { true })
         XCTAssertEqual(recorder.said, [EditorNextFile.couldNotRead])
         XCTAssertEqual(recorder.opened, ["b.txt"], "the old list still serves")
+        XCTAssertEqual(recorder.events, ["open b.txt", "say \(EditorNextFile.couldNotRead)"], "said where the person is now")
 
         let none = Recorder()
         await walk(state([entry("a.txt")]), failed: true, none).run(after: "a.txt", readFirst: true, stillCurrent: { true })

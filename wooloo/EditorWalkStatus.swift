@@ -7,6 +7,9 @@ import Foundation
 final class EditorWalkStatus: ObservableObject {
     static let duration: Duration = .seconds(6)
 
+    /// One for the window's editors: the walk says something as it leaves one tab for another.
+    static let shared = EditorWalkStatus()
+
     @Published private(set) var text: String?
     private var token = 0
 
