@@ -17,7 +17,10 @@ enum AgentStatusRules {
     }
 
     /// - `root` error or blocked → that;
-    /// - otherwise a blocked record → blocked, with that record's message and kind (the first by id, so the answer is stable);
+    /// - otherwise, when there is no root or it is `working`, a blocked record → blocked, with that record's message and kind
+    ///   (the first by id, so the answer is stable). A subagent's question happens inside the main turn; a root that is back
+    ///   at `idle` or `done` and a record still blocked is the typical leftover, which must not hold "needs you" (the cost:
+    ///   a background record that blocks while the root waits at its prompt is missed);
     /// - otherwise the root's word: `working` as it is, `idle` and `done` through `seen` and `turn` (`done` while the turn is
     ///   not seen, else `idle`; the report stands without the label), any other word as it came;
     /// - no root and no blocked record → nil: there is no agent to show.
@@ -25,7 +28,8 @@ enum AgentStatusRules {
         if let root, root.state == "error" || root.state == "blocked" {
             return Effective(state: root.state, app: root.app, msg: root.msg, title: root.title, kind: root.kind)
         }
-        if let id = records.keys.sorted().first(where: { records[$0]?.state == "blocked" }), let child = records[id] {
+        if root == nil || root?.state == "working",
+           let id = records.keys.sorted().first(where: { records[$0]?.state == "blocked" }), let child = records[id] {
             return Effective(state: "blocked", app: nonEmpty(root?.app) ?? child.app, msg: nonEmpty(child.msg) ?? root?.msg,
                              title: root?.title ?? child.title, kind: child.kind)
         }

@@ -2,8 +2,8 @@
 
 ### Requirement: An agent needs you when any of its status records is blocked
 wooloo SHALL show an agent as needing the person (`blocked`) when the root OSC 7501 record of its herdr-core terminal is
-`blocked`, when there is no root and a child record is `blocked`, or when the root is `working`, `idle` or `done` and a child
-record is `blocked`. A root `error` SHALL stay `error`. A terminal with a blocked child and no root SHALL have an agent
+`blocked`, or when a child record is `blocked` and there is no root or the root is `working`. A child record that is
+`blocked` while the root is `idle` or `done` SHALL NOT count. A root `error` SHALL stay `error`. A terminal with a blocked child and no root SHALL have an agent
 row.
 
 #### Scenario: A question on the root record
@@ -17,6 +17,10 @@ row.
 #### Scenario: A startup dialog
 - **WHEN** a terminal has no root record and a blocked child record
 - **THEN** it has an agent row that needs you.
+
+#### Scenario: A leftover record
+- **WHEN** the root says `idle` or `done` and a child record still says `blocked`
+- **THEN** the agent does not need you.
 
 #### Scenario: An error is not a question
 - **WHEN** the root says `error` and a child record is blocked
@@ -36,7 +40,7 @@ other records SHALL remain.
 
 #### Scenario: A bad record
 - **WHEN** one record of `records` has a state that is not a string
-- **THEN** the terminal is listed, the other records count, and the bad one does not.
+- **THEN** the terminal is listed, the other records count, the bad one does not, and a trace in the log names the terminal and the record (at most once a minute for each).
 
 ### Requirement: A blocked agent's row says what it waits for
 The detail of a blocked agent SHALL be its program's message; without one, "Waiting for your answer" for a `question`,
@@ -61,3 +65,7 @@ sound, toast or Dock bounce, unless the pane is the one being watched in the act
 #### Scenario: Reconnecting during a question
 - **WHEN** a connection starts while an agent is blocked
 - **THEN** its Space shows the request mark and no alert is raised; answering or viewing it clears the mark as an alert's is.
+
+#### Scenario: Reconnecting after viewing it
+- **WHEN** the person viewed the blocked agent, the connection was lost and came back, and the agent is still blocked
+- **THEN** it is not marked again; once it stops being blocked it is forgotten, and a new question marks as usual.

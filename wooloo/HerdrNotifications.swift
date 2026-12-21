@@ -154,6 +154,9 @@ final class HerdrNotifier: NSObject, ObservableObject, UNUserNotificationCenterD
     /// state change, which already alerts.
     private var progresses: [String: UInt64] = [:]
     private var hasBaseline = false
+    /// Questions the person has seen and that still wait: a reconnect's baseline must not mark them again (#497). Kept
+    /// through the loss of a destination's connection, and forgotten once the agent stops being blocked.
+    private var seenWaiting: Set<String> = []
     private var sounds: [String: NSSound] = [:]
 
     override init() {
@@ -182,6 +185,7 @@ final class HerdrNotifier: NSObject, ObservableObject, UNUserNotificationCenterD
         statuses = [:]
         progresses = [:]
         hasBaseline = false
+        seenWaiting = []
         contextBaselines = []
         contextEpochs = [:]
         statusScopes = [:]
@@ -223,6 +227,10 @@ final class HerdrNotifier: NSObject, ObservableObject, UNUserNotificationCenterD
             hasBaseline = true
             contextBaselines.insert(contextID)
             statusScopes[contextID] = Set(next.keys)
+            seenWaiting = seenWaiting.filter { pane in
+                guard scoped.contains(pane) || next[pane] != nil else { return true }
+                return next[pane]?.needsYou == true
+            }
             // Drop marks for panes that closed or went back to work.
             let stale = attention.keys.filter { pane in
                 guard scoped.contains(pane) || next[pane] != nil else { return false }
@@ -264,7 +272,7 @@ final class HerdrNotifier: NSObject, ObservableObject, UNUserNotificationCenterD
         var marked = false
         for agent in session.agents where agent.state.needsYou {
             let paneKey = key(agent.paneID, context: contextID)
-            guard attention[paneKey] == nil,
+            guard attention[paneKey] == nil, !seenWaiting.contains(paneKey),
                   !isWatching(agent, selectedPaneID: selectedPaneID, contextID: contextID) else { continue }
             attention[paneKey] = .request
             marked = true
@@ -285,7 +293,8 @@ final class HerdrNotifier: NSObject, ObservableObject, UNUserNotificationCenterD
     func acknowledge(paneID: String?, contextID: String = "") {
         guard let paneID, isAppActive() else { return }
         let id = key(paneID, context: contextID)
-        guard attention[id] != nil else { return }
+        guard let kind = attention[id] else { return }
+        if kind == .request { seenWaiting.insert(id) }
         attention[id] = nil
         updateDockBadge()
     }
@@ -301,7 +310,7 @@ final class HerdrNotifier: NSObject, ObservableObject, UNUserNotificationCenterD
 
     func forget(contextID: String) {
         let scoped = statusScopes.removeValue(forKey: contextID) ?? []
-        for id in scoped { statuses[id] = nil; progresses[id] = nil; attention[id] = nil }
+        for id in scoped { statuses[id] = nil; progresses[id] = nil; attention[id] = nil; seenWaiting.remove(id) }
         contextBaselines.remove(contextID)
         contextEpochs[contextID] = UUID()
         toasts.removeAll { $0.contextID == contextID }

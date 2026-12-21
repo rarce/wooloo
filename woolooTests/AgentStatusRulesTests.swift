@@ -50,10 +50,17 @@ final class AgentStatusRulesTests: XCTestCase {
         XCTAssertEqual(state(root: status("error"), records: ["sub": status("blocked")]), "error")
     }
 
-    func testABlockedChildNeedsYouWhateverTheRootSays() {
-        for root in ["working", "idle", "done"] {
-            XCTAssertEqual(state(root: status(root), records: ["sub/agent-1": status("blocked", kind: "permission")], turn: 3, seen: 3),
-                           "blocked", "root \(root)")
+    func testABlockedChildNeedsYouWhileTheRootWorks() {
+        XCTAssertEqual(state(root: status("working"), records: ["sub/agent-1": status("blocked", kind: "permission")], turn: 3, seen: 3),
+                       "blocked")
+    }
+
+    /// A subagent's question happens inside the main turn: a root back at idle or done with a record still blocked is a
+    /// leftover, and does not hold "needs you".
+    func testABlockedChildDoesNotCountOnceTheRootIsIdleOrDone() {
+        for root in ["idle", "done"] {
+            XCTAssertEqual(state(root: status(root), records: ["sub/agent-1": status("blocked")], turn: 3, seen: 3), "idle", "root \(root)")
+            XCTAssertEqual(state(root: status(root), records: ["sub/agent-1": status("blocked")], turn: 4, seen: 3), "done", "root \(root)")
         }
     }
 
@@ -86,6 +93,43 @@ final class AgentStatusRulesTests: XCTestCase {
     }
 
     // MARK: The row's words
+
+    // MARK: The trace of what is dropped
+
+    func testWhatIsDroppedWhileDecodingLeavesATraceOncePerMinute() throws {
+        var said: [String] = []
+        var clock = Date(timeIntervalSince1970: 1_000)
+        CoreDecodeLog.sink = { said.append($0) }
+        CoreDecodeLog.now = { clock }
+        defer { CoreDecodeLog.reset() }
+        let text = """
+        {"terminals":[{"address":"t1","argv":[],"cols":80,"rows":24,"cwd":"/","state":"live","labels":{},
+         "status":{"state":7},"records":{"bad":{"state":7},"good":{"state":"working"}}}]}
+        """
+        func decode() throws { _ = try JSONDecoder().decode(CoreListResult.self, from: Data(text.utf8)) }
+        try decode()
+        XCTAssertEqual(said.count, 2)
+        XCTAssertTrue(said.contains { $0.contains("t1") && $0.contains("status") })
+        XCTAssertTrue(said.contains { $0.contains("t1") && $0.contains("bad") })
+        XCTAssertFalse(said.contains { $0.contains("good") })
+        clock = clock.addingTimeInterval(10)
+        try decode()
+        XCTAssertEqual(said.count, 2, "said again only after a minute")
+        clock = clock.addingTimeInterval(61)
+        try decode()
+        XCTAssertEqual(said.count, 4)
+    }
+
+    func testAStatusThatIsAbsentOrNullLeavesNoTrace() throws {
+        var said: [String] = []
+        CoreDecodeLog.sink = { said.append($0) }
+        defer { CoreDecodeLog.reset() }
+        let text = """
+        {"terminals":[{"address":"t1","state":"live","status":null},{"address":"t2","state":"live"}]}
+        """
+        _ = try JSONDecoder().decode(CoreListResult.self, from: Data(text.utf8))
+        XCTAssertEqual(said, [])
+    }
 
     func testTheRowSaysWhatABlockedAgentWaitsFor() {
         func detail(_ state: String, kind: String?, msg: String?, title: String? = "a title") -> String? {

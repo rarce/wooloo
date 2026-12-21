@@ -214,6 +214,36 @@ final class HerdrNotifierTests: XCTestCase {
         XCTAssertTrue(notifier.attention.isEmpty, "viewing it clears the mark")
     }
 
+    /// What the person has seen is not marked again by the next connection, until the agent stops being blocked.
+    func testAReconnectDoesNotMarkAgainAQuestionThePersonSaw() throws {
+        let notifier = HerdrNotifier()
+        defer { notifier.reset() }
+        notifier.isAppActive = { false }
+        notifier.process(try snapshot(["w1:p1": "blocked"]), selectedPaneID: nil, contextID: "remote")
+        XCTAssertEqual(notifier.attention.count, 1)
+        notifier.isAppActive = { true }
+        notifier.acknowledge(paneID: "w1:p1", contextID: "remote")
+        XCTAssertTrue(notifier.attention.isEmpty)
+        notifier.isAppActive = { false }
+        for _ in 0..<2 {
+            notifier.process(nil, selectedPaneID: nil, contextID: "remote")
+            notifier.process(try snapshot(["w1:p1": "blocked"]), selectedPaneID: nil, contextID: "remote")
+            XCTAssertTrue(notifier.attention.isEmpty, "still the question that was seen")
+        }
+        // Answered, then asked again: a new question, marked as usual.
+        notifier.process(try snapshot(["w1:p1": "working"]), selectedPaneID: nil, contextID: "remote")
+        notifier.process(try snapshot(["w1:p1": "blocked"]), selectedPaneID: nil, contextID: "remote")
+        XCTAssertEqual(notifier.attention.count, 1)
+        // And a pane that closed while the question was seen is forgotten too.
+        notifier.isAppActive = { true }
+        notifier.acknowledge(paneID: "w1:p1", contextID: "remote")
+        notifier.process(try snapshot(["w2:p1": "working"]), selectedPaneID: nil, contextID: "remote")
+        notifier.isAppActive = { false }
+        notifier.process(nil, selectedPaneID: nil, contextID: "remote")
+        notifier.process(try snapshot(["w1:p1": "blocked"]), selectedPaneID: nil, contextID: "remote")
+        XCTAssertEqual(notifier.attention.count, 1, "a pane that came back is a new question")
+    }
+
     /// Herdr reports idle rather than done when a client watched the pane finish.
     func testIdenticalPaneIDsKeepIndependentAttentionAcrossDestinations() throws {
         let notifier = HerdrNotifier()

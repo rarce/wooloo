@@ -1,4 +1,7 @@
 import Foundation
+#if canImport(os)
+import os
+#endif
 
 // herdr-core's client protocol, generation 1 (docs/herdr-core.md; Core `schema/README.md`):
 // newline-delimited JSON-RPC 2.0 until `hello` with `framed: true`, then frames of
@@ -159,6 +162,40 @@ struct CoreStatus: Codable, Equatable, Sendable {
     var kind: String? = nil
 }
 
+/// Says that a status or a record was dropped while decoding a terminal, so something that does not show has a trace
+/// (#497): once a minute for each terminal and key. Tests replace the sink and the clock.
+enum CoreDecodeLog {
+    nonisolated(unsafe) static var sink: (String) -> Void = defaultSink
+    nonisolated(unsafe) static var now: () -> Date = { Date() }
+    static let interval: TimeInterval = 60
+    private static let lock = NSLock()
+    nonisolated(unsafe) private static var said: [String: Date] = [:]
+
+    static func dropped(address: String, key: String) {
+        let at = now()
+        let allowed = lock.withLock { () -> Bool in
+            let id = "\(address)|\(key)"
+            if let last = said[id], at.timeIntervalSince(last) < interval { return false }
+            if said.count >= 512 { said.removeAll() }
+            said[id] = at
+            return true
+        }
+        if allowed { sink("A status record of terminal \(address) did not decode and was dropped: \(key)") }
+    }
+
+    static func reset() {
+        sink = defaultSink
+        now = { Date() }
+        lock.withLock { said = [:] }
+    }
+
+    private static func defaultSink(_ message: String) {
+        #if canImport(os)
+        Logger(subsystem: "dev.wooloo", category: "core-status").notice("\(message, privacy: .public)")
+        #endif
+    }
+}
+
 /// A status record that may not decode: it is dropped, never the terminal it belongs to (#497).
 private struct LossyCoreStatus: Decodable {
     let value: CoreStatus?
@@ -230,9 +267,20 @@ struct CoreTerminal: Codable, Equatable, Sendable {
         labels = try values.decodeIfPresent([String: String].self, forKey: .labels) ?? [:]
         name = try values.decodeIfPresent(String.self, forKey: .name)
         state = try values.decodeIfPresent(String.self, forKey: .state) ?? "live"
-        // A status that does not decode reads as absent: the terminal and its pane stay (#497).
+        // A status that does not decode reads as absent: the terminal and its pane stay (#497), with a trace.
         status = (try? values.decode(LossyCoreStatus.self, forKey: .status))?.value
-        records = (try? values.decode([String: LossyCoreStatus].self, forKey: .records))?.compactMapValues(\.value) ?? [:]
+        if status == nil, values.contains(.status), (try? values.decodeNil(forKey: .status)) == false {
+            CoreDecodeLog.dropped(address: address, key: "status")
+        }
+        if let raw = try? values.decode([String: LossyCoreStatus].self, forKey: .records) {
+            records = raw.compactMapValues(\.value)
+            for key in raw.keys.sorted() where raw[key]?.value == nil { CoreDecodeLog.dropped(address: address, key: key) }
+        } else {
+            records = [:]
+            if values.contains(.records), (try? values.decodeNil(forKey: .records)) == false {
+                CoreDecodeLog.dropped(address: address, key: "records")
+            }
+        }
         title = try values.decodeIfPresent(String.self, forKey: .title)
         turn = try values.decodeIfPresent(UInt64.self, forKey: .turn)
         reason = try values.decodeIfPresent(String.self, forKey: .reason)

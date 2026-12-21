@@ -14,8 +14,9 @@ core), is out of this change and is for the Mac checks of the issue.
 ## What Changes
 
 - **A new capability, `agent-attention`:** what makes an agent "need you", for both backends.
-- **herdr-core:** the agent's state is read from the root record *and* its child records. A blocked record anywhere means
-  "needs you", except that a root `error` stays `error`. A terminal with only a blocked child record (no root) has an
+- **herdr-core:** the agent's state is read from the root record *and* its child records. A blocked record means
+  "needs you" while there is no root or the root works; a root `error` stays `error`; a root at idle or done ignores
+  a leftover blocked record. (Core 0.1.23 lists `records` and `kind`; the 0.1.22 pin does not, so this part waits for the pin.) A terminal with only a blocked child record (no root) has an
   agent row. Records are decoded leniently: a malformed one is dropped, never the terminal.
 - **A word wooloo does not know** is kept as it is (shown as it came); only `idle` and `done` go through `herdr.seen` and
   the turn.

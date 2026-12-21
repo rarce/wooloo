@@ -11,15 +11,18 @@ lists background commands, monitors and MCP tasks as records.
 
 - **`AgentStatusRules.effective(root:records:turn:seen:)`** (pure, Foundation-only, in its own file):
   1. root `error` → `error`; root `blocked` → `blocked`;
-  2. otherwise, if any record is `blocked` → `blocked`, with that record's kind and message (the first by id when
-     there are several, so the answer is stable);
+  2. otherwise, when there is no root or it is `working`, if any record is `blocked` → `blocked`, with that record's kind
+     and message (the first by id when there are several, so the answer is stable). A root at `idle` or `done` does not
+     count a blocked record (see the trade-off below);
   3. otherwise the root's word: `working` as is; `idle` and `done` through `herdr.seen` and the turn (`done` while the
      turn is unseen, else `idle`; the report stands without the label); any other word as it came;
   4. no root and no blocked record → no state, so no row.
-  Rule 2 with a root that is `working`, `idle` or `done` **differs from core's own rule**, on purpose: the person
-  must see the question wherever Claude put it, a subagent's included. The risk is a child record left `blocked` after
-  the question was answered; the program is expected to `clear` it, and the Mac check of #497 reads `records` while a
-  question is open and after it is answered.
+  Rule 2 with a root that is `working` **differs from core's own rule**, on purpose: the person must see the question
+  wherever Claude put it, a subagent's included.
+  **Trade-off:** a subagent's question happens inside the main turn, and a root that is back at `idle` or `done` with a
+  record still `blocked` is the typical leftover of a program that did not clear it; counting it would hold "needs you"
+  for a question nobody asks. The cost is that a *background* record that blocks while the root waits at its prompt (an
+  MCP authentication, for example) is missed. The Mac check of #497 settles which of the two happens.
 - **Lenient decoding.** `CoreTerminal.records` is decoded record by record; one that does not decode is dropped. The
   root `status` is decoded the same way (a bad one reads as absent), so a malformed report never loses the terminal and
   with it its pane. It decodes against 0.1.22's list (no `records`: empty) and 0.1.23's (a fixture of its schema).
@@ -28,12 +31,27 @@ lists background commands, monitors and MCP tasks as records.
 - **One needs-you rule.** `AgentState.needsYou` is `blocked`. The Space's blocked count, the sidebar's "Needs you" group
   and the next-waiting key use it. `error` is urgent in the Space's dot (`mostUrgent`) and stays out of the count, as
   before; `needsAttention` (blocked or error) is not touched.
+- **A trace of what is dropped.** A status or a record that does not decode is logged (`os.Logger`, subsystem
+  `dev.wooloo`, category `core-status`) with the terminal's address and the record's key, at most once a minute for each
+  pair: #497 is about something that did not show without a trace.
 - **Silent baseline.** `HerdrNotifier.process` raises alerts on transitions and ignores the first snapshot of a
   connection. Now an agent that is `blocked` in that first snapshot gets the `.request` mark (so the Dock badge and the
   bell count it) without a sound, toast or bounce, unless the pane is the one being watched in the active app, as a
   transition would also skip. The existing test that expected no mark in that case changes.
 
+  An agent whose mark was acknowledged and is still blocked is not marked again by a reconnect: `HerdrNotifier` keeps the
+  acknowledged panes through the reset a lost connection causes, and forgets a pane when it is no longer blocked.
+
 ## Risks
 
-- A stuck blocked child record shows "needs you" until it is cleared.
+- **The child-record path and the kind detail are inert at the pinned core.** The pin is herdr-core 0.1.22
+  (`HerdrCoreInstall.swift:9`), whose `terminal.list` has neither `records` nor `status.kind`. Until the pin moves to
+  0.1.23 or later (or someone runs a newer core), only the root-record paths of this change act: the unknown word kept as
+  it came, the one needs-you rule and the baseline mark. **This change does not close #497**; what is still open is
+  which layer loses the question, for the Mac checks.
+- **A child record left `blocked`** (the program did not clear it) shows "needs you" while the root works, and it also
+  blocks the delivery of notes to that agent (`ReviewNoteDelivery.liveAgent`, `!= "blocked"` → `.agentBlocked`) until the
+  program restarts. A root at `idle` or `done` stops counting it (rule 2), which limits both.
+- **Bumping the pin to 0.1.23 or later must come with the Mac check that reads `records`** after a question is answered,
+  to see that the program clears the record.
 - Dock badge: an agent already blocked at launch now counts in it.
