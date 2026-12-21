@@ -58,6 +58,7 @@ final class ReviewOutsideFolderRuleTests: XCTestCase {
 
 #if os(macOS)
 /// The tab: its identity, its title among its peers and its session record.
+@MainActor
 final class ReviewOutsideFolderTabTests: XCTestCase {
     private let top = WorkspaceFileLocation(machine: nil, session: "s", workspaceID: "w", workspaceLabel: "w", root: "/w/repo")
 
