@@ -1749,4 +1749,23 @@ final class CrewLauncherTests: XCTestCase {
         XCTAssertEqual(h.sent("fx-dev").count, 2)
         XCTAssertEqual(h.sent("fx-lead").count, 1, "the next role was not touched")
     }
+
+    func testACancelAfterTheResumeReportedLeavesTheRoleRestarted() throws {
+        let h = try startedOnAnOlderClaude()
+        let cancellation = ProcessCancellation()
+        h.cancellation = cancellation
+        let address = try XCTUnwrap(h.address("fx-dev"))
+        // The resume's first status is read: the Claude is in front. A Cancel arrives before the version is noted.
+        h.core.update { core in
+            core.afterGet = { [unowned core] terminal in
+                guard terminal == address, core.sent[address]?.count == 3,
+                      (core.facts[address]?["status"] as? [String: Any]) != nil else { return }
+                cancellation.cancel()
+            }
+        }
+        let report = try h.restart(["fx-dev"])
+        XCTAssertEqual(report.entries, [.init(role: "fx-dev", outcome: .restarted(CrewClaudeAvailability.Version(2, 1, 70)))])
+        XCTAssertTrue(cancellation.isCancelled)
+        XCTAssertEqual(h.labels("fx-dev")?[CrewRestart.versionLabel], "2.1.70", "the version was noted all the same")
+    }
 }

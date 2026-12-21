@@ -456,7 +456,8 @@ enum CrewRoster {
         }
     }
 
-    /// The roles in manifest order, those whose live terminal needs a person first. A role's state
+    /// The roles in manifest order, whatever their states: a role that needs the person is shown by its dot, and its row
+    /// does not move (#500). A role's state
     /// is its terminal's: `states` by address when it has them (they follow Herdr's events),
     /// else the terminal's own report, read as the Agents inbox reads `herdr.seen`. Without a
     /// terminal the role is not running, whatever the board declares.
@@ -479,7 +480,7 @@ enum CrewRoster {
                                  now: task, addresses: matches.map(\.address),
                                  restart: matches.first.flatMap { CrewRestart.offer(CrewRestart.Facts($0), installed: installed) })
         }
-        return rows.filter(\.needsYou) + rows.filter { !$0.needsYou }
+        return rows
     }
 
     /// The decisions the crew waits on the owner for, most urgent first.

@@ -56,6 +56,8 @@ final class FakeCore: @unchecked Sendable {
     var ignoresExit = false
     /// Called, under the core's lock, once `/exit` has ended an agent.
     var afterExit: (() -> Void)?
+    /// Called, under the core's lock, after each `terminal.get` is answered, with the address.
+    var afterGet: ((String) -> Void)?
     /// `terminal.list` leaves out what `terminal.get` adds (the foreground and its argv).
     var listOmitsFacts = false
     /// A `terminal.send` is held before it types, as herdr-core does behind a person's unsent draft, until
@@ -339,6 +341,7 @@ final class FakeCoreServer: CoreTransport, @unchecked Sendable {
             case "terminal.get":
                 if let terminal = core.terminals.first(where: { $0.address == params["terminal"] as? String }) {
                     result = try core.raw(terminal)
+                    core.afterGet?(terminal.address)
                 } else {
                     errorKind = "not_found"
                     result = nil

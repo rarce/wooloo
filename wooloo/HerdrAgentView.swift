@@ -394,6 +394,11 @@ struct HerdrAgentViewState: Equatable, Sendable {
                               workspaceOrder: workspaces.firstIndex { $0.workspaceID == agent.workspaceID }.map(UInt64.init),
                               tabOrder: tabs.first { $0.tabID == agent.tabID }?.number)
         }
+        // The order of the tabs (#500): the base of every other order, so a state never moves a row. Herdr's own order
+        // stands within a tab. A view's `sort` or the person's `agent_panel_sort = "priority"` then reorders on purpose.
+        rows = AgentOrder.sorted(rows) { row in
+            AgentOrder.Place(space: row.workspaceOrder.map { Int(clamping: $0) }, tab: row.tabOrder.map { Int(clamping: $0) }, pane: nil)
+        }
         if followView, let view {
             if let filter = view.filter { rows.removeAll { !filter.matches($0, workspaceID: workspaceID, tabID: tabID) } }
             // Preserve input order for equal keys, independently of Swift's sorting algorithm.

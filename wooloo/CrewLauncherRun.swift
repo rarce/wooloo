@@ -520,7 +520,7 @@ extension CrewLauncher {
         /// able to is no failure of the launch.
         private func recordVersion(name: String, pane: String) throws {
             guard let pid = launchedPid, pid >= 0, let version = currentVersion() else { return }
-            try checkCancelled()
+            // No cancellation check: the agent is in front already, and a Cancel here would call a role that runs "stopped".
             do {
                 _ = try connection.call("terminal.label", ["terminal": pane, "labels": [CrewRestart.versionLabel: version,
                                                                                         CrewRestart.pidLabel: String(pid)]],
