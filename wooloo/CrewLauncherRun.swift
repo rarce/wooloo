@@ -131,9 +131,15 @@ extension CrewLauncher {
                 case .createRemoteTab(let machine, let workspace, let label, let cwd):
                     panes[label] = try createRemoteTerminal(on: machine, in: workspace, label: label, cwd: cwd)
                 case .writePrompt(let name, let path):
-                    let prompt = CrewLauncherPrompt.render(manifest, name: name, launcher: launcher,
-                                                           skillInstalled: skillInstalled, readable: readable)
-                    if isRemote(name) { try writeRemote(prompt, to: path, role: name) } else { try write(path, prompt) }
+                    if isRemote(name) {
+                        try writeRemote(try remotePrompt(for: name, pane: try address(of: CrewPlanPane.ofTab(name))), to: path, role: name)
+                    } else {
+                        // The hub of a crew with roles on machines says where they run (the other prompts are as they were).
+                        let placed = name == remote.hub
+                            ? manifest.roles.compactMap { role in remote.hosts.machine(of: role.name).map { (role.name, $0) } } : []
+                        try write(path, CrewLauncherPrompt.render(manifest, name: name, launcher: launcher, skillInstalled: skillInstalled,
+                                                                  readable: readable, remoteRoles: placed))
+                    }
                 case .startAgent(let args, let name, let pane, let prompt, let message):
                     try startAgent(name: name, pane: try address(of: pane), prompt: prompt, args: args, message: message)
                 case .resumeAgent(let args, let name, let pane, let prompt, let session):
@@ -815,6 +821,16 @@ extension CrewLauncher.Run {
             reason = Self.describe(error)
         }
         throw CrewLauncher.Failure("\(role) was not started on \(machine): could not tell how its core names the hub (\(reason)); the terminal \(address) is left as a shell")
+    }
+
+    /// The prompt of a role on a machine: the hub is named as that machine's core names it, which is read there, from the role's own
+    /// terminal, and validated (`CrewRemoteHub.hubAddress`); a machine that cannot say leaves the role not started.
+    func remotePrompt(for role: String, pane: String) throws -> String {
+        guard let machine = remote.hosts.machine(of: role), let placement = remote.hosts.placement(on: machine), let hubRole = remote.hub else {
+            throw CrewLauncher.Failure("\(role) has no machine or no hub to call back")
+        }
+        let hub = try remote.hubNames[role] ?? readHubName(of: pane, role: role, on: machine)
+        return CrewRemotePrompt.render(manifest, name: role, machine: machine, root: placement.root, hub: hub, hubRole: hubRole)
     }
 
     /// Writes `text` to `path` on the machine `role` runs on, which has no access to this Mac's files.

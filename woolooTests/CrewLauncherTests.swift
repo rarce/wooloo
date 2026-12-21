@@ -2259,6 +2259,31 @@ extension CrewLauncherTests {
         XCTAssertEqual(h.core.callsTo("terminal.run").filter { $0.params["on"] as? String == "build-box" }.count, 1, "no second terminal on the machine")
     }
 
+    func testARemoteRolesPromptNamesTheHubAsItsMachineDoesAndTheHubsPromptNamesTheRole() throws {
+        let h = try remoteHarness()
+        // The machine's core calls the hub something else than the hub calls itself ("fake").
+        h.core.update { core in
+            let before = core.machineExec
+            core.machineExec = { params in
+                if (params["line"] as? String)?.contains("hc --json get") == true { return (0, "{\"parent\":\"lead-box~4f2a/t1\"}", "") }
+                return before?(params) ?? (0, "", "")
+            }
+        }
+        _ = try startRemote(h, try h.plan())
+        let write = try XCTUnwrap(h.core.callsTo("machine.exec").first { ($0.params["line"] as? String)?.contains("cat >") == true })
+        let prompt = String(decoding: try XCTUnwrap((write.params["input"] as? String).flatMap { Data(base64Encoded: $0) }), as: UTF8.self)
+        XCTAssertTrue(prompt.contains("hc get lead-box~4f2a/t1"), prompt)
+        XCTAssertFalse(prompt.contains("wooloo-crew --root"), prompt)
+        XCTAssertTrue(prompt.contains("/home/ci/wooloo"), prompt)
+        let lead = try XCTUnwrap(read(h.root + "/.herdr/prompts/fx-lead.txt"))
+        XCTAssertTrue(lead.contains("Roles on other machines: fx-dev on build-box."), lead)
+        XCTAssertTrue(lead.contains("wooloo-peer"), "the lead keeps the local messaging")
+        // A crew with no placed role has none of it.
+        let plain = try harness()
+        _ = try plain.previewAndStart()
+        XCTAssertFalse(try XCTUnwrap(read(plain.root + "/.herdr/prompts/fx-lead.txt")).contains("Roles on other machines"))
+    }
+
     // MARK: Revoke
 
     private func revocation(_ h: Harness) throws -> CrewLauncher.Revocation {
