@@ -29,6 +29,11 @@ extension CrewLauncher {
         private var panes: [String: String] = [:]
         /// The roles whose conversation is named after the role alone, as the plan decided.
         private var readable: Set<String> = []
+        /// The pid of the last agent a launch saw in front, and the version of `claude` read for this run's launches.
+        private var launchedPid: Int64?
+        private var launchVersion: String??
+        /// A restart resumes without a fallback: it never starts a new conversation (`restartAgent`).
+        var restarting = false
 
         init(manifest: CrewManifest, root: String, crew: String, place: String, space: String, connection: CoreConnection,
              hc: String, session: String, tools: Tools, commonDirectory: String, cancellation: ProcessCancellation?) {
@@ -122,7 +127,11 @@ extension CrewLauncher {
                 case .startAgent(let args, let name, let pane, let prompt, let message):
                     try startAgent(name: name, pane: try address(of: pane), prompt: prompt, args: args, message: message)
                 case .resumeAgent(let args, let name, let pane, let prompt, let session):
-                    try resumeAgent(name: name, pane: try address(of: pane), prompt: prompt, args: args, session: session)
+                    if restarting {
+                        try restartAgent(name: name, pane: try address(of: pane), prompt: prompt, args: args, session: session)
+                    } else {
+                        try resumeAgent(name: name, pane: try address(of: pane), prompt: prompt, args: args, session: session)
+                    }
                 case .writeSchema(let path): try write(path, CrewBoardSchema.generate(CrewBoardSchema.Input(manifest)))
                 case .seedStatus(let path): try write(path, CrewBoardSchema.seed(writer: manifest.board.writer, now: tools.now()))
                 }
@@ -184,8 +193,8 @@ extension CrewLauncher {
 
         /// `terminal.get`'s facts that the launch reads.
         struct Facts: Decodable {
-            struct Foreground: Decodable { let pid: Int64? }
-            struct Status: Decodable { let state: String? }
+            struct Foreground: Decodable { let pid: Int64?; let argv: [String]? }
+            struct Status: Decodable { let state: String?; let app: String? }
             private struct LossyStatus: Decodable {
                 let value: Status?
                 init(from decoder: Decoder) throws { value = try? Status(from: decoder) }
@@ -196,8 +205,12 @@ extension CrewLauncher {
             /// Child records, which core 0.1.23 and later list: a dialog may be a subagent's.
             let records: [String: Status]
             let statusMs: Int64?
+            let labels: [String: String]
+            /// The terminal's `state` (`live`, or why it ended).
+            let state: String?
+            let turn: UInt64?
 
-            enum CodingKeys: String, CodingKey { case pid, foreground, status, records, statusMs = "status_ms" }
+            enum CodingKeys: String, CodingKey { case pid, foreground, status, records, statusMs = "status_ms", labels, state, turn }
 
             init(from decoder: Decoder) throws {
                 let values = try decoder.container(keyedBy: CodingKeys.self)
@@ -206,12 +219,25 @@ extension CrewLauncher {
                 status = try values.decodeIfPresent(Status.self, forKey: .status)
                 records = (try? values.decode([String: LossyStatus].self, forKey: .records))?.compactMapValues(\.value) ?? [:]
                 statusMs = try values.decodeIfPresent(Int64.self, forKey: .statusMs)
+                labels = (try? values.decode([String: String].self, forKey: .labels)) ?? [:]
+                state = try values.decodeIfPresent(String.self, forKey: .state)
+                turn = try values.decodeIfPresent(UInt64.self, forKey: .turn)
             }
 
             /// The program asks the person something, from its root or a child record (`AgentStatusRules.needsYou`).
             var needsYou: Bool {
                 func convert(_ status: Status) -> CoreStatus? { status.state.map { CoreStatus(state: $0, app: nil, msg: nil, title: nil) } }
                 return AgentStatusRules.needsYou(root: status.flatMap(convert), records: records.compactMapValues(convert))
+            }
+
+            /// What a restart reads of the terminal (`CrewRestart.verdict`).
+            var restartFacts: CrewRestart.Facts {
+                func convert(_ status: Status) -> CoreStatus? { status.state.map { CoreStatus(state: $0, app: status.app, msg: nil, title: nil) } }
+                let effective = AgentStatusRules.effective(root: status.flatMap(convert), records: records.compactMapValues(convert),
+                                                           turn: turn, seen: labels["herdr.seen"].flatMap(UInt64.init))
+                return CrewRestart.Facts(live: state == nil || state == "live", shellPid: pid, foregroundPid: foreground?.pid,
+                                         foregroundArgv: foreground?.argv ?? [], app: status?.app, state: effective?.state,
+                                         asking: needsYou, labels: labels)
             }
 
             /// The shell itself is in the foreground: nothing runs in it.
@@ -352,6 +378,7 @@ extension CrewLauncher {
                 warnings.append("\(name) in \(pane) is waiting for an answer at startup; check that tab")
             case .exited: throw Failure(Self.exited(name, pane))
             }
+            try recordVersion(name: name, pane: pane)
             remember(name: name, session: conversation)
         }
 
@@ -392,7 +419,124 @@ extension CrewLauncher {
                 warnings.append("\(name): session \(conversation) held no conversation to resume (the agent stopped before "
                     + "saving one); started it anew in \(pane)\(waiting ? ", where it waits for an answer" : "")")
             }
+            try recordVersion(name: name, pane: pane)
             remember(name: name, session: conversation)
+        }
+
+        /// Resumes the conversation the role was launched with, as `resumeAgent` does, and **never** starts another: an
+        /// unusable id is refused (the restart checks it before `/exit`), and a `--resume` that exits leaves the role
+        /// stopped, with no `--session-id` line typed, because a new binary that cannot read the session would replace
+        /// the role's context with an empty one.
+        private func restartAgent(name: String, pane: String, prompt: String, args: [String], session conversation: String) throws {
+            try checkDirectories(of: name)
+            guard CrewPlanSessions.validSession(conversation) else { throw Restart.CouldNotResume(session: conversation) }
+            try label(pane, ["crew.agent": name, "crew.kind": "claude", "crew.session": conversation], for: name)
+            let conversationName = CrewConversationNames.name(role: name, conversation: conversation,
+                                                              readable: readable.contains(name))
+            let line = Self.launchLine(conversationName: conversationName, prompt: prompt, args: args, session: conversation,
+                                       resume: true, message: nil)
+            switch try launch(name: name, pane: pane, line: line) {
+            case .reported(false): break
+            case .reported(true), .silent:
+                warnings.append("\(name) resumed in \(pane) but waits for an answer; check that tab")
+            case .exited: throw Restart.CouldNotResume(session: conversation)
+            }
+            try recordVersion(name: name, pane: pane)
+            remember(name: name, session: conversation)
+        }
+
+        // MARK: Restart
+
+        /// What the terminal of `name` says now, for a restart.
+        func restartFacts(pane: String, name: String) throws -> CrewRestart.Facts {
+            try facts(of: pane, for: name).restartFacts
+        }
+
+        /// The first half of a restart: checks that `name` may restart (`CrewRestart.verdict`, with Claude's prompt read off the
+        /// screen), types `/exit` and waits for the shell. Returns nil when the shell is back in front, so the resume may
+        /// go on, or what to say of the role when it is left as it was. Nothing is typed after `/exit`.
+        func exitClaude(name: String, pane: String) throws -> CrewRestart.Outcome? {
+            func said(_ verdict: CrewRestart.Verdict) -> CrewRestart.Outcome? {
+                switch verdict {
+                case .ready: nil
+                case .notRunning: .leftAlone("not running")
+                case .busy(let why), .refused(let why): .leftAlone(why)
+                }
+            }
+            let first = CrewRestart.verdict(try restartFacts(pane: pane, name: name))
+            if let outcome = said(first) { return outcome }
+            // Core cannot be asked for a draft, and one older than 60 s no longer holds a send: the screen says.
+            let screen: String
+            do { screen = try connection.call("terminal.read", ["terminal": pane, "lines": 0], as: CoreReadResult.self).text } catch {
+                throw Failure("could not read the prompt of \(name) in \(pane): \(Self.describe(error))")
+            }
+            let current = try restartFacts(pane: pane, name: name)
+            let verdict = CrewRestart.verdict(current, draft: PromptDraft.read(screen))
+            if let outcome = said(verdict) { return outcome }
+            guard case .ready(let sendIf) = verdict else { return .leftAlone("not ready") }
+            try checkCancelled()
+            var parameters: [String: Any] = ["terminal": pane, "text": CrewRestart.exitText]
+            if let sendIf { parameters["if"] = sendIf }
+            do {
+                let answer = try connection.callRaw("terminal.send", parameters, timeout: tools.timing.restartSend,
+                                                    cancelling: tools.timing.restartCancel)
+                _ = try CoreConnection.result(CrewLauncher.Accepted.self, from: answer)
+            } catch let error as CoreProtocolError {
+                switch error {
+                case .remote(let kind, _) where kind == "cancelled":
+                    // Held past the budget and cancelled: nothing was typed.
+                    return .leftAlone("has a draft")
+                case .remote(let kind, _) where kind == "blocked" || kind == "status_mismatch":
+                    return .leftAlone("it changed state; ask again")
+                case .timedOut:
+                    // Core said nothing, not even to the cancel: `/exit` may have been typed, so this is no "left alone".
+                    return .failed("core did not answer the /exit; it may have been typed, so check its tab, then press Bring Up")
+                default:
+                    throw Failure("could not exit \(name) in \(pane): \(Self.describe(error))")
+                }
+            }
+            // `/exit` is typed: from here no cancel and no error may read as "left alone". A shell back in front ends the
+            // wait whatever else happened (the caller then says the role is stopped); a cancel or an error before it says
+            // honestly that the exit was sent and may not have finished.
+            let sentWords = "/exit was sent; the restart was stopped before it finished, so check its tab, then press Bring Up"
+            let since = tools.clock()
+            while true {
+                let waited = tools.clock() - since
+                let shellInFront: Bool
+                do { shellInFront = try facts(of: pane, for: name).shellInFront } catch {
+                    return .failed("\(sentWords) (\(Self.describe(error)))")
+                }
+                switch CrewRestart.exitStep(shellInFront: shellInFront, waited: waited, limit: tools.timing.exitWait) {
+                case .exited: return nil
+                case .timedOut: return .didNotExit
+                case .waiting:
+                    if cancellation?.isCancelled == true { return .failed(sentWords) }
+                    tools.sleep(tools.timing.poll)
+                }
+            }
+        }
+
+        /// The version of `claude` a launch in this run runs, read once.
+        private func currentVersion() -> String? {
+            if let launchVersion { return launchVersion }
+            let version = tools.claudeVersion()
+            launchVersion = .some(version)
+            return version
+        }
+
+        /// Notes on the terminal the version of the Claude the last launch put in front and its pid, so that the roster can
+        /// tell a role that runs an older one (`CrewRestart.startedVersion`). Nothing is noted without both; not being
+        /// able to is no failure of the launch.
+        private func recordVersion(name: String, pane: String) throws {
+            guard let pid = launchedPid, pid >= 0, let version = currentVersion() else { return }
+            // No cancellation check: the agent is in front already, and a Cancel here would call a role that runs "stopped".
+            do {
+                _ = try connection.call("terminal.label", ["terminal": pane, "labels": [CrewRestart.versionLabel: version,
+                                                                                        CrewRestart.pidLabel: String(pid)]],
+                                        as: CrewLauncher.Accepted.self)
+            } catch {
+                warnings.append("could not note the version of claude that \(name) runs (\(Self.describe(error)))")
+            }
         }
 
         private static func exited(_ name: String, _ pane: String) -> String {
@@ -452,8 +596,10 @@ extension CrewLauncher {
                 // would then try to resume an agent that already runs.
                 let confirmed = current.foreground?.pid != nil && !current.shellInFront
                 let asking = current.needsYou
+                launchedPid = nil
                 if let state = current.status?.state ?? (asking ? "blocked" : nil),
                    current.statusMs != before.statusMs || before.status == nil, confirmed {
+                    launchedPid = current.foreground?.pid
                     return .reported(waiting: asking || !["idle", "done", "working"].contains(state))
                 }
                 if current.shellInFront {
@@ -461,7 +607,10 @@ extension CrewLauncher {
                 } else {
                     seen = true
                 }
-                if tools.clock() - sent >= timing.readyWait { return .silent }
+                if tools.clock() - sent >= timing.readyWait {
+                    launchedPid = confirmed ? current.foreground?.pid : nil
+                    return .silent
+                }
                 tools.sleep(timing.poll)
             }
         }

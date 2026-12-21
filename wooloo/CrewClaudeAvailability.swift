@@ -284,6 +284,18 @@ enum CrewClaudeAvailability {
         return report
     }
 
+    /// Only the version of `claude`: where it is (the folder searched as `probe` does) and `--version`, nothing else.
+    /// nil when it is not found or says nothing readable.
+    @available(*, noasync, message: "Blocks its thread: call it inside BlockingWork")
+    static func probeVersion(environment: [String: String] = ProcessInfo.processInfo.environment,
+                             extraDirectories: [String]? = nil, limits: Limits = .standard) -> Version? {
+        let directories = searchDirectories(environment: environment, extraDirectories: extraDirectories)
+        guard let path = find(in: directories) ?? findThroughShell(environment: environment, limits: limits) else { return nil }
+        guard case .output(let text) = run(path, ["--version"], environment: childEnvironment(path: path, directories: directories),
+                                           timeout: limits.version, limit: limits.output) else { return nil }
+        return Version(parsing: text)
+    }
+
     /// Only the login check, for a report that already knows where `claude` is.
     @available(*, noasync, message: "Blocks its thread: call it inside BlockingWork")
     static func probeLogin(of report: Report, environment: [String: String] = ProcessInfo.processInfo.environment,
@@ -470,7 +482,57 @@ enum CrewClaudeAvailability {
         private var generation = 0
         private var warming = false
 
-        init(probe: @escaping Probe) { self.probe = probe }
+        init(probe: @escaping Probe, versionProbe: @escaping @Sendable () -> Version? = { CrewClaudeAvailability.probeVersion() },
+             now: @escaping @Sendable () -> Date = { Date() }) {
+            self.probe = probe
+            self.versionProbe = versionProbe
+            self.now = now
+        }
+
+        // MARK: The installed version, with its own age
+
+        /// How long the installed version is believed before it is read again: `claude` updates itself in the background,
+        /// so the report of the app run goes stale, and `claude --version` is not for every refresh of the roster.
+        static let versionMaxAge: TimeInterval = 300
+
+        private let versionProbe: @Sendable () -> Version?
+        private let now: @Sendable () -> Date
+        private var installed: (version: Version?, at: Date)?
+        private var versionTask: Task<Version?, Never>?
+        private var versionGeneration = 0
+
+        /// What was read last, without any work.
+        var knownInstalledVersion: Version? { lock.withLock { installed?.version } }
+
+        /// The installed version: what was read within `maxAge`, else read now (`claude --version` only, off the main
+        /// thread). Callers that arrive while it is read share that read. A read that fails keeps the last version known.
+        /// `force` reads again whatever its age (after a restart, and for "Check Again").
+        func installedVersion(maxAge: TimeInterval = Store.versionMaxAge, force: Bool = false) async -> Version? {
+            enum Step { case known(Version?), wait(Task<Version?, Never>) }
+            let step: Step = lock.withLock {
+                if !force, let installed, now().timeIntervalSince(installed.at) < maxAge { return .known(installed.version) }
+                if !force, let versionTask { return .wait(versionTask) }
+                versionGeneration += 1
+                let generation = versionGeneration
+                let task = Task<Version?, Never> {
+                    let read = (try? await BlockingWork.run { self.versionProbe() }) ?? nil
+                    return self.lock.withLock {
+                        // A read forced since this one began has already replaced it.
+                        guard self.versionGeneration == generation else { return self.installed?.version }
+                        self.versionTask = nil
+                        let kept = read ?? self.installed?.version
+                        self.installed = (kept, self.now())
+                        return kept
+                    }
+                }
+                versionTask = task
+                return .wait(task)
+            }
+            switch step {
+            case .known(let version): return version
+            case .wait(let task): return await task.value
+            }
+        }
 
         /// What is known now, without any work.
         var known: Report? { lock.withLock { report } }
@@ -530,6 +592,9 @@ enum CrewClaudeAvailability {
                 report = nil
                 running = nil
                 warming = false
+                installed = nil
+                versionTask = nil
+                versionGeneration += 1
             }
             return await current(login: login, required: required)
         }
@@ -601,6 +666,11 @@ enum CrewClaudeAvailability {
 
     /// What is known now, without any work.
     static func cached(required: Set<String> = baseFlags) -> Report? { Store.shared.known?.requiring(required) }
+
+    /// The installed version, read again when it is older than `maxAge` (see `Store.installedVersion`).
+    static func installedVersion(maxAge: TimeInterval = Store.versionMaxAge, force: Bool = false) async -> Version? {
+        await Store.shared.installedVersion(maxAge: maxAge, force: force)
+    }
 
     /// "Check Again": forgets the cache and checks anew.
     static func checkAgain(login: Bool = true, required: Set<String> = baseFlags) async -> Report {

@@ -906,6 +906,9 @@ struct CrewRosterPanel: View {
     var showsBoardTab = false
     @ObservedObject var boardModel: CrewBoardModel
     @ObservedObject var start: CrewStartModel
+    /// Restarts of roles to apply a Claude update (#504); `restartRoles` asks for one.
+    @ObservedObject var restart: CrewRestartModel
+    var restartRoles: ([String]) -> Void = { _ in }
     let manage: (Bool, String?) -> Void
     let focus: (String) -> Bool
     /// Opens the crew board (switches to inline Board tab when active, or opens the sheet).
@@ -920,6 +923,8 @@ struct CrewRosterPanel: View {
     @State private var terminals: [CoreTerminal] = []
     @State private var problem: String?
     @State private var retry = 0
+    /// The installed Claude, read again at most every five minutes.
+    @State private var installedClaude: CrewClaudeAvailability.Version?
     @Environment(\.woolooTypography) private var typography
     @Environment(\.woolooTheme) private var theme
 
@@ -941,6 +946,11 @@ struct CrewRosterPanel: View {
                     startProgress(run)
                 } else if let outcome = start.outcome, outcome.identity == space.identity {
                     startOutcome(outcome)
+                }
+                if let run = restart.run, run.identity == space.identity {
+                    restartProgress(run)
+                } else if let outcome = restart.outcome, outcome.identity == space.identity {
+                    restartOutcome(outcome)
                 }
                 if let manifest {
                     if manifest.exists == false {
@@ -964,9 +974,20 @@ struct CrewRosterPanel: View {
                                 urgentDecisions(decisions, manifest: manifest)
                             }
                         }
-                        ForEach(CrewRoster.rows(roles: manifest.roles.map(\.name), writer: manifest.writer,
-                                                terminals: terminals, states: agentStates, board: content)) { row in
+                        let rows = CrewRoster.rows(roles: manifest.roles.map(\.name), writer: manifest.writer,
+                                                   terminals: terminals, states: agentStates, board: content,
+                                                   installed: installedClaude)
+                        ForEach(rows) { row in
                             roleRow(row)
+                        }
+                        let idle = CrewRestart.idleRoles(rows, role: \.name, offer: { $0.restart })
+                        if !idle.isEmpty, restart.run == nil, start.run == nil {
+                            Button("Restart Idle Roles (\(idle.count))") { restartRoles(idle) }
+                                .buttonStyle(.link)
+                                .font(.system(size: typography.secondary))
+                                .padding(.horizontal, 8)
+                                .help("Restart the roles that run an older Claude and are idle, to apply the update. "
+                                      + "Each resumes its conversation.")
                         }
                         let showStart = terminals.isEmpty && manifest.supported && start.run == nil
                         let showBoard = current && boardModel.board?.state == .ready
@@ -1029,6 +1050,10 @@ struct CrewRosterPanel: View {
                     do {
                         let live = try await space.liveTerminals(crew: incoming.crew)
                         try Task.checkCancellation()
+                        // Cached for five minutes: only a role that is running can be behind.
+                        if live.contains(where: { $0.labels[CrewRestart.versionLabel] != nil }) {
+                            installedClaude = await CrewClaudeAvailability.installedVersion()
+                        }
                         terminals = live
                         problem = nil
                     } catch {
@@ -1070,6 +1095,53 @@ struct CrewRosterPanel: View {
                 .disabled(run.cancelling)
         }
         .padding(.horizontal, 8)
+    }
+
+    /// The restart under way: which roles, and a way to stop it after the one being restarted.
+    private func restartProgress(_ run: CrewRestartModel.Run) -> some View {
+        let title = run.cancelling ? "Stopping…" : "Restarting \(run.roles.joined(separator: ", "))…"
+        return HStack(alignment: .firstTextBaseline, spacing: 6) {
+            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                ProgressView().controlSize(.small)
+                Text(title).lineLimit(2)
+            }
+            .accessibilityElement(children: .combine)
+            Spacer(minLength: 0)
+            Button("Cancel") { restart.cancel() }
+                .buttonStyle(.link)
+                .font(.system(size: typography.secondary))
+                .disabled(run.cancelling)
+                .help("Stops after the role being restarted; the others are left as they are.")
+        }
+        .font(.system(size: typography.secondary))
+        .padding(.horizontal, 8)
+    }
+
+    /// What the last restart said of each role.
+    private func restartOutcome(_ outcome: CrewRestartModel.Outcome) -> some View {
+        VStack(alignment: .leading, spacing: 3) {
+            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                Image(systemName: outcome.failed ? "exclamationmark.triangle" : "checkmark.circle").accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 2) {
+                    ForEach(Array(outcome.lines.enumerated()), id: \.offset) { _, line in
+                        Text(line).fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+                Spacer(minLength: 0)
+                Button { restart.dismissOutcome() } label: {
+                    Image(systemName: "xmark")
+                        .frame(width: typography.metric(20), height: typography.metric(20))
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .help("Dismiss")
+                .accessibilityLabel("Dismiss")
+            }
+            .font(.system(size: typography.secondary))
+            .foregroundStyle(outcome.failed ? theme.errorText : theme.subtext)
+        }
+        .padding(.horizontal, 8)
+        .accessibilityElement(children: .contain)
     }
 
     /// What the last start came to: plain for a success or a stop, in the error colour for a failure.
@@ -1264,6 +1336,13 @@ struct CrewRosterPanel: View {
                             .dimForeground()
                             .lineLimit(1)
                     }
+                    if let caption = row.restart?.caption {
+                        Text(caption)
+                            .font(.system(size: typography.caption))
+                            .dimForeground()
+                            .lineLimit(2)
+                            .multilineTextAlignment(.leading)
+                    }
                     if let now = row.now {
                         Text(now)
                             .font(.system(size: typography.caption))
@@ -1284,14 +1363,26 @@ struct CrewRosterPanel: View {
             ForEach(Array(zip(row.addresses, row.openTitles)), id: \.0) { address, title in
                 Button(title) { open(address, for: row.name) }
             }
+            if let offer = row.restart {
+                Divider()
+                Button(offer.title) { restartRoles([row.name]) }
+                    .disabled(!offer.isReady || restart.run != nil || start.run != nil)
+                if let why = offer.unavailable { Text(why) }
+            }
         }
         .help(row.addresses.isEmpty ? "No terminal is running for \(row.name). Click to edit the role."
+              : row.restart?.update != nil
+              ? "Open the terminal for \(row.name). A newer Claude is installed: its menu restarts it to apply the update, "
+                + "resuming the conversation it was started with."
               : "Open the terminal for \(row.name)")
         .accessibilityElement(children: .combine)
-        .accessibilityLabel([row.name, row.isWriter ? "board writer" : nil, row.spokenState, row.now]
+        .accessibilityLabel([row.name, row.isWriter ? "board writer" : nil, row.spokenState, row.now, row.restart?.caption]
             .compactMap { $0 }.joined(separator: ", "))
         .accessibilityHint(row.addresses.isEmpty ? "Opens the role’s settings" : "Opens its terminal")
         .accessibilityAction(named: "Edit Role") { manage(false, row.name) }
+        .accessibilityAction(named: row.restart?.title ?? "Restart Claude") {
+            if row.restart?.isReady == true, restart.run == nil, start.run == nil { restartRoles([row.name]) }
+        }
     }
 }
 

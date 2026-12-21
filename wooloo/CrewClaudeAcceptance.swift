@@ -26,6 +26,14 @@ struct CrewClaudeAcceptance: Sendable {
                       confirmed: confirmed, preview: preview)
     }
 
+    /// A restart relaunches what the crew was started with, so it needs no preview: options that set nothing sensitive
+    /// restart as they are (and forget nothing), and sensitive ones must be the accepted ones, as at a start.
+    func authorizeRestart(_ options: CrewClaudeOptions, crew: String) throws {
+        guard let fingerprint = options.fingerprint, options.hasSensitive, accepted(crew) != fingerprint else { return }
+        throw CrewPlanner.Failure(
+            "The Claude options of this crew need your confirmation before its roles are restarted. Press Bring Up and confirm them.")
+    }
+
     /// The same for the fingerprint of options a plan was made from, and whether any is sensitive.
     func authorize(fingerprint: String?, sensitive: Bool, crew: String, root: String, confirmed: String?,
                    preview: String?) throws {

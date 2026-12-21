@@ -827,6 +827,30 @@ final class ContentPanelsTests: XCTestCase {
         XCTAssertEqual(bare.spokenState, "not running")
     }
 
+    /// #504: a role that runs an older Claude than the installed one says so, and whether it may restart now.
+    func testARoleThatRunsAnOlderClaudeOffersARestart() throws {
+        func terminal(_ role: String, started: String, state: String, front: Int64 = 200) -> CoreTerminal {
+            var terminal = CoreTerminal(address: "t-\(role)", labels: ["crew.tab": role, "crew.kind": "claude", "crew.session": "s-\(role)",
+                                                                       CrewRestart.versionLabel: started, CrewRestart.pidLabel: "200"],
+                                        status: CoreStatus(state: state, app: "claude-code", msg: nil, title: nil))
+            terminal.pid = 100
+            terminal.foreground = CoreTerminal.Foreground(cwd: nil, argv: ["claude", "--resume", "s-\(role)", "-n", role], pid: front)
+            return terminal
+        }
+        let rows = CrewRoster.rows(roles: ["lead", "dev", "reviewer", "designer"], writer: "lead",
+                                   terminals: [terminal("lead", started: "2.1.69", state: "idle"),
+                                               terminal("dev", started: "2.1.69", state: "working"),
+                                               terminal("reviewer", started: "2.1.70", state: "idle"),
+                                               terminal("designer", started: "2.1.69", state: "idle", front: 100)],
+                                   board: nil, installed: CrewClaudeAvailability.Version(2, 1, 70))
+        // The reviewer is up to date; the designer's shell is in front, so its recorded version is not trusted.
+        XCTAssertEqual(rows.map { $0.restart?.caption },
+                       ["Claude 2.1.70 installed · restart to apply", "Claude 2.1.70 installed · can't restart: working", nil, nil])
+        XCTAssertEqual(CrewRestart.idleRoles(rows, role: \.name, offer: { $0.restart }), ["lead"])
+        let without = CrewRoster.rows(roles: ["lead"], writer: nil, terminals: [terminal("lead", started: "2.1.69", state: "idle")], board: nil)
+        XCTAssertNil(without[0].restart?.caption, "no installed version read, no notice")
+    }
+
     func testABlockedBoardEntryWithoutATerminalDoesNotNeedYou() throws {
         let content = try board(sessions: [("lead", "working", "Plan"), ("reviewer", "blocked", "Waiting on you")])
         let rows = CrewRoster.rows(roles: ["lead", "reviewer"], writer: "lead",
