@@ -14,7 +14,7 @@ local state in Git's common directory and never in a versioned file, with at mos
 - **THEN** the edit is refused with "<role> was started from session <s>; edit from there or stop it first", unless the same machine (by its core's id, not by its name) is connected in the selected session and answers that the role is not running.
 
 #### Scenario: A placed role with no recorded session
-- **WHEN** such an edit is made, the placement records no session, and its machine is connected and answers that it has a live terminal of the crew
+- **WHEN** such an edit is made, the placement records no session, and its machine is connected and answers that it has a live terminal of the crew other than one the list shows as another role's
 - **THEN** the edit is refused as for a live role; when the machine answers that there is none, the edit is saved; when it cannot be asked, the edit is saved with a warning that a role running there keeps its old instructions.
 
 #### Scenario: An edit while another core's role is live
@@ -97,7 +97,7 @@ Wooloo SHALL start a remote role as a child of the crew's hub terminal so the ro
 
 ### Requirement: A read that failed is not an absence
 
-Wooloo SHALL treat a remote role as not running only when its own machine answers that it has no live terminal of the crew, since a machine holds one role and the core's
+Wooloo SHALL treat a remote role as not running only when its own machine answers that it has no live terminal of the crew other than one the list shows as another role's, since a machine holds one role and the core's
 list leaves out, without an error, the terminals of a machine that does not answer. A failed or partial read SHALL NOT start, resume, replace or kill anything.
 
 #### Scenario: A machine that is slow or frozen
@@ -105,7 +105,7 @@ list leaves out, without an error, the terminals of a machine that does not answ
 - **THEN** the plan and the start leave the role as it is and say that the machine's terminals could not be read.
 
 #### Scenario: A role that is not running
-- **WHEN** the machine answers that it has no live terminal of the crew
+- **WHEN** the machine answers that it has no live terminal of the crew, and the core's list shows no other role of the crew there
 - **THEN** Bring Up may start it, resuming its recorded conversation.
 
 #### Scenario: A terminal with no program yet
@@ -142,7 +142,7 @@ list leaves out, without an error, the terminals of a machine that does not answ
 
 #### Scenario: A send to a role of another core
 - **WHEN** a role asks for, or sends to, a remote role whose run names the id of a core other than the connected one, even with the same crew id and session name
-- **THEN** it is refused with exit status 1: `peer` gives no token, nothing is typed and nothing is added to the send history; the reason says that another herdr-core started the role, maybe on another Mac, so it answers to that core's hub.
+- **THEN** it is refused with the status `rejected` and exit status 1: `peer` gives no token, nothing is typed and nothing is added to the send history; the reason says that another herdr-core started the role, maybe on another Mac, so it answers to that core's hub.
 
 #### Scenario: A send to a role of another session, with no core id
 - **WHEN** a role sends to a remote role whose run names no core id and whose placement names another session

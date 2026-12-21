@@ -88,7 +88,7 @@
 ## 4. Star health
 
 - [ ] 4.1 (design.md "Phase 4" H1-H7) Star health. Each is its own commit with its tests:
-  - [ ] 4.1a The fake core leaves the terminals of a machine that does not answer out of `terminal.list`, as core 0.1.23 does; `CrewMachines.presence`
+  - [x] 4.1a The fake core leaves the terminals of a machine that does not answer out of `terminal.list`, as core 0.1.23 does; `CrewMachines.presence`
     (H1): a placed role that is not listed is created or resumed only when its own machine answers that it has no live terminal of the crew (asked by `crew.project`, not by `crew.tab`), in the plan and in the start.
     "Running" is per role and not per machine, in `CrewLauncher`, `planBundle` and the early return of `CrewRemoteFacts.input`; another role of the crew on the machine leaves the placed one alone.
   - [ ] 4.1b `CrewStarHealth` (H2, H3), pure and compiled by the helper: the role's link to the hub, moved out of `CrewRemoteHub.judge` with no new
@@ -104,7 +104,7 @@
 - [ ] 4.2 (design.md "Phase 4" T1-T4; needs 4.1a and 4.1d) `CrewManifestTransition` (`validate_transition`): a live role on a declared machine blocks a roster, board-writer or
   prompt change like a local one; one whose machine cannot be asked refuses the edit with "<role> runs on <machine>, which cannot be checked"; one started from
   another session, and not released, with "<role> was started from session <s>; edit from there or stop it first" (other sessions' records never show a role on a machine, so they
-  are not a condition); a hosts file that cannot be read refuses too; a placement with no session asks its machine when it is connected, and refuses when the role runs there, or saves with a warning when the machine cannot be asked; a live role of another core refuses with its own sentence. A crew with no placed role gets exactly the old result, with no call added.
+  are not a condition); a hosts file that cannot be read refuses too; a placement with no session asks its machine when it is connected, and refuses when the machine has a terminal of the crew that the list does not show as another role's (`unlisted`, with T2's sentence), or saves with a warning when the machine cannot be asked; a live role of another core refuses with its own sentence. A crew with no placed role gets exactly the old result, with no call added.
   Tests: every row of T2, released by core id and not by name, an edit that would not block a local role, and no placed role.
 
 **PRs of this phase** (proposed). 1 first and alone; 3 and 4 share no file of the app and can be done side by side after 2; 5 is last. `presence` takes the placement, so 4 gets the check of the core id from 3 with no change of its own;
