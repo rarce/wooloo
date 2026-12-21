@@ -32,3 +32,10 @@
 
 ## 6. Archive
 - [x] 6.0 Final corrections: a resize forces a feed (viewport key holds the size); the queries are pruned only with a loaded, non-empty tree; a find put off by marked text runs when it commits; the reach note uses the locale's thousands separator. Tests: `testAResizeAfterASlowFeedForcesAFeedAndNewMatches`, `testAnEmptyOrMissingTreeForgetsNoQuery`, `testTheBarRestoresAndCarriesQueries`, `testAFindPutOffForMarkedTextRunsWhenItIsCommitted`, `testTheBarSaysHowFarTheSearchReaches`.
+
+## 7. Reach older history (#483)
+- [ ] 7.1 `findHistory` (50,000) and `widenHistory(in:)` on the presentation and the store; the bar asks on open, on `established` and on a pane change; `arrange` performs it through `replace`, which carries `history`; the 2 MiB guard.
+- [ ] 7.2 Tests: asked once per attachment (a second request, a new query and a reopen make no attach), a resize or a focus change keeps the depth, the guard skips a full emulator, a refused attach keeps the attachment, a reconnect asks again, the open search continues after the new paint and the note reads the new N.
+- [ ] 7.3 `core-attach` detail carries `history=`; `scripts/core-terminal-bench.sh` runs `find-history-*`; docs/perf and docs/herdr-core.md say what the first find costs.
+- [ ] 7.4 On the Mac: the numbers of 7.3 in the PR (draft until then), and a manual check with a real 5 MB history that the first ⌘F finds older lines and the note grows.
+

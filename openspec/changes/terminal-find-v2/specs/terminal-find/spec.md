@@ -32,3 +32,22 @@ The window SHALL remember the query last searched in each pane of each connectio
 
 ### Requirement: The bar says how far the search reaches
 Once a search is complete the bar SHALL say "Searched the last N lines", N being the lines the emulator holds (screen and scrollback).
+
+### Requirement: The first find in a pane reaches the history Core keeps (#483)
+When the find bar opens on a herdr-core pane whose attachment replays only the usual attach history, the presentation SHALL attach that pane again asking for `findHistory` lines, which is more than the emulator can hold (so Core's own `history_mb` and the emulator's 10 MB cap are the limits, never the number asked). Asking SHALL be idempotent: a pane whose attachment already asked for it does not attach again, so later searches in that pane, a new query, closing and opening the bar and moving between panes cost nothing. A re-attach for any other reason (focus, a resize, a mode change) SHALL ask for as many lines as the attachment it replaces, so the reach is not lost; a pane that leaves the tab, and a new presentation after a reconnect, start again with the usual history, and the bar asks again when it is open on the pane. The re-attach SHALL lose no output: the new attachment replaces the old in one step under the presentation's lock (as every re-attach does), the old stream is discarded only after, and it SHALL NOT happen when the emulator holds more than Core can replay (more than a fixed share of Core's default `history_mb`): the pane then keeps what it has, and the bar's note says so. An open search SHALL continue on the new attachment as in "The search survives a new attachment", and "Searched the last N lines" SHALL read the new emulator's lines once its paint is complete. If Core refuses the attach, the pane keeps its attachment.
+#### Scenario: The first find
+- **WHEN** the bar opens on a pane attached with the usual history
+- **THEN** the pane attaches again with `findHistory` lines, keeps its images, its size and its typed input, and the search (if a query is open) runs on the new attachment after its paint; the note then reads the new, larger N.
+#### Scenario: Later finds
+- **WHEN** the user closes the bar and opens it again, or types another query, in the same pane
+- **THEN** no attach is made.
+#### Scenario: Another re-attach
+- **WHEN** the window changes focus, or the pane is resized, after the first find
+- **THEN** the new attach asks for as many lines as before.
+#### Scenario: A reconnect
+- **WHEN** the connection returns with the bar open on the pane
+- **THEN** the new presentation attaches the pane with the usual history, the bar asks again, and the pane attaches once more with `findHistory`.
+#### Scenario: A pane that already holds more than Core can replay
+- **WHEN** output since the attach has filled the emulator beyond the share of `history_mb` Core replays
+- **THEN** the pane is not attached again and nothing is lost.
+
