@@ -568,17 +568,18 @@ final class CoreSessionBackend: SessionBackend, @unchecked Sendable {
                                            zoomed: zoom != nil))
                 for address in addresses {
                     let terminal = byAddress[address]
-                    let state = terminal.flatMap(agentState)
+                    let effective = terminal.flatMap { effectiveStatus(of: $0) }
+                    let state = effective?.state
                     panes.append(HerdrPane(paneID: address, workspaceID: space.id, tabID: tab.id,
                                            cwd: terminal?.currentDirectory, agentStatus: state))
-                    if let terminal, let status = terminal.status {
+                    if let terminal, let status = effective {
                         agents.append(HerdrAgent(paneID: address, workspaceID: space.id, tabID: tab.id,
-                                                 agent: status.app, name: terminal.name, title: status.msg ?? terminal.title,
+                                                 agent: status.app, name: terminal.name,
+                                                 title: AgentStatusRules.detail(of: status, terminalTitle: terminal.title),
                                                  terminalTitleStripped: nil,
                                                  // `wooloo.name`: the private layout's, Unfiled's, and names given
                                                  // before the shared layout used the app's pane titles.
-                                                 displayAgent: paneTitles[address]
-                                                     ?? terminal.labels["wooloo.name"].flatMap { $0.isEmpty ? nil : $0 } ?? status.app,
+                                                 displayAgent: displayName(of: terminal, status: status, paneTitle: paneTitles[address]),
                                                  agentStatus: state, stateLabels: nil, tokens: nil,
                                                  stateChangeSeq: terminal.turn ?? 0,
                                                  pinned: terminal.labels["herdr.pinned"] == "1"))
@@ -592,17 +593,27 @@ final class CoreSessionBackend: SessionBackend, @unchecked Sendable {
                              layoutUnreadable: layoutUnreadable, layoutNotice: layoutNotice)
     }
 
-    /// An agent's state as wooloo shows it: blocked and working as reported; otherwise done
-    /// while a finished turn has not been seen (`herdr.seen`, as herdr-app's labels document
-    /// says), else idle. Without the label, the report stands.
+    /// The name of an agent's row: a name someone gave, else the app it reports, the terminal's name, and the program that
+    /// runs there. Never the row's detail, which for a blocked agent without an app would be "Waiting for permission".
+    private static func displayName(of terminal: CoreTerminal, status: AgentStatusRules.Effective, paneTitle: String?) -> String {
+        if let paneTitle { return paneTitle }
+        if let given = terminal.labels["wooloo.name"], !given.isEmpty { return given }
+        if let app = status.app, !app.isEmpty { return app }
+        return terminal.name ?? CoreProgram(terminal).name
+    }
+
+    /// An agent's state as wooloo shows it (`AgentStatusRules`, #497): a blocked record, root or child, means blocked;
+    /// an error stays an error; a state word wooloo does not know stays as it came; only `idle` and `done` go through
+    /// `herdr.seen` (done while a finished turn has not been seen, as herdr-app's labels document says, else idle).
+    /// Without the label, the report stands.
     static func agentState(_ terminal: CoreTerminal) -> String? {
-        guard let state = terminal.status?.state else { return nil }
-        switch state {
-        case "blocked", "working", "error": return state
-        default:
-            guard let seen = terminal.labels["herdr.seen"].flatMap(UInt64.init) else { return state }
-            return (terminal.turn ?? 0) > seen ? "done" : "idle"
-        }
+        effectiveStatus(of: terminal)?.state
+    }
+
+    /// The state and the words of an agent's row, from the terminal's root record and its child records.
+    static func effectiveStatus(of terminal: CoreTerminal) -> AgentStatusRules.Effective? {
+        AgentStatusRules.effective(root: terminal.status, records: terminal.records, turn: terminal.turn,
+                                   seen: terminal.labels["herdr.seen"].flatMap(UInt64.init))
     }
 
     /// Records that a person looked at a terminal's last finished turn, for every client that

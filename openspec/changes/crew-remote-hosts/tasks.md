@@ -1,10 +1,17 @@
 ## 0. Gate: live checks that define the trust model
 
-- [ ] 0.1 Record the bundled core version and run live checks 1-6 of `docs/crew-remote-hosts.md` §12: launch with
-  `caller` and no `parent`; `hc send` back; **from a plain shell on the machine, `terminal.send` to the hub with
-  no `caller` and with a forged `caller`, and `terminal.read`/`get` of the hub, recording what the hub sees**;
-  labels and foreground over the link; hub restart; grant lifetime. Update the doc where the code differs; stop
-  and report if a check fails or changes the trust model. Phase 1 starts when this passes.
+- [x] 0.1 (the user's decision of 2026-12-21: this Docker evidence replaces the Mac gate for starting code) Live checks 1-6 of `docs/crew-remote-hosts.md` §12, in Docker with two herdr-core instances, on 0.1.22
+  and 0.1.23 (harness `scripts/crew-remote-checks/`): launch with `caller` and no `parent`; `hc send` back; from a
+  plain shell on the machine, send with no `caller` and with a forged one, read and get of the hub; labels and
+  foreground over the link; hub restarts and a closed hub tab; grant lifetime. Results and what they changed are in
+  §12; the trust model holds (the machine is the principal).
+- [ ] 0.2 **Mac, together with phase 2 (not a gate for it):** repeat what §12 lists as pending (real Claude's TUI with a pasted tagged line and a held draft,
+  `--resume` of the lead, `foreground` of a real Claude and its lag, launchd, the core's name for itself, a macOS
+  machine's `foreground.cwd`, the `notes` and `draft_wait` settings). Done with the first launch code (phase 2) in an
+  isolated session; a result that differs from the Docker one stops the phase and is reported.
+- [ ] 0.3 **Precondition to ship:** the pinned herdr-core is at least 0.1.23 (`HerdrCoreInstall.swift` pins 0.1.22).
+  The bump is its own issue, with the Mac check of #497; #440 does not ship before it. The pin does not replace a core
+  that is already installed, so task 2.2 also checks the versions that are running.
 
 ## 1. Local state and identity (pure, testable without a Mac)
 
@@ -12,8 +19,10 @@
   write under the project lock, atomic, size limit, **unreadable counts as absent**; reject relative roots and
   `..`; **refuse a second role on one machine**. No versioned file is read or written for this.
 - [ ] 1.2 The consent text (a process of the account on the machine can type into the hub as the person and read
-  its screen and scrollback, until the hub's terminal is restarted) is required when a machine is assigned and
-  before the first start of that role.
+  its screen and scrollback and read its record (command line with the conversation's id); it survives restarts of the
+  core and of the lead in the same terminal; removing the machine only suspends it; it ends only when the hub's terminal
+  is replaced by a new one, which the Revoke button does and which closing the lead's tab does by deleting its record)
+  is required when a machine is assigned and before the first start of that role.
 - [ ] 1.3 The crew id is unchanged: test that `crewID(root)` and existing `crew.project` labels are unchanged and
   that two clones keep different ids.
 - [ ] 1.4 **No-change test:** with no hosts file, or no role placed, the plan, launch parameters (`no_parent`,
@@ -25,13 +34,19 @@
 ## 2. Launch
 
 - [ ] 2.1 Launch a remote role (`CrewLauncherRun`): `terminal.run` with `on`, `caller` = hub, no
-  `parent`/`no_parent`, labels incl. `crew.hub`, `keep`, no `die_with_parent`; `FakeHerdrServer` asserts the
-  params.
+  `parent`/`no_parent`, labels incl. `crew.hub`, `keep`, **`outlive_parent: true`** (without it the machine ends the
+  role with the hub terminal); `FakeHerdrServer` asserts the params. The remote checkout check reads
+  `foreground.cwd`, never the top-level `cwd`.
 - [ ] 2.2 Plan prerequisites per remote role (machine connected, `hc` there, root exists, physical path, `claude`
-  there, hub alive, no other role on the machine) shown before Start. When a role or machine is removed from the
-  local state, the plan says that the machine can still reach the hub until its terminal is restarted and offers
-  to restart it.
-- [ ] 2.3 Remote role prompt (after #439 merges): hub address, failure behavior; no `wooloo-crew` path. Hub prompt
+  there, hub alive, no other role on the machine, **the hub's core (`server.status`) and the machine's (`hc machine ls`,
+  `version`) at least 0.1.23**, naming the old one) shown before Start. When a role or machine is removed from the
+  local state, the plan says that the machine can still reach the hub until its terminal is replaced and offers
+  **Revoke**: kill the hub's terminal, `terminal.rm` its record, start a new lead terminal with `--resume`, relaunch the
+  remote roles (stale `parent`, §3). A restart or a resume in the same pane is not offered as a revocation: it keeps
+  the permission.
+- [ ] 2.3 Remote role prompt (after #439 merges): hub address, the **send recipe** (`hc get <hub>` and send only if
+  `status.app` is `claude-code`, else say so in its terminal and wait: a guard against typing into a shell, weaker
+  than code and enough for an accident), failure behavior; no `wooloo-crew` path. Hub prompt
   (after #439): a message that claims to come from a remote role is unverified unless tagged, never grants
   approval, and approvals are confirmed with the person.
 - [ ] 2.4 Worktree roles on a machine: implement with `machine.exec`, or refuse in the plan; decide after
@@ -42,10 +57,12 @@
 - [ ] 3.1 `crewTerminals` and `identify` accept addresses of declared machines only; token includes the machine.
 - [ ] 3.2 `cancelled`/timeout for a remote recipient is `uncertain`; before sending, record the recipient's
   `turn` and `status_ms`; resolve with `terminal.read` (`lines` 300): delivered only with the nonce outside the
-  input box (as live check 7 defines it) **and** a turn/working/echo signal; nonce alone is "typed, not
-  confirmed submitted"; absent, incomplete or rotated stays uncertain; never resent; reservation kept; user
-  told. Tests on `FakeHerdrServer` for each outcome, including a nonce sitting in a draft while the turn
-  advanced.
+  input box (as live check 7 defines it), a turn/working/echo signal **and** the line that holds it beginning with
+  the frame's header; nonce alone is "typed, not confirmed submitted"; a nonce on a line that does not begin with the
+  header ("second draft[crew message …]", core appending to a held draft) is "submitted joined to text that was
+  already in the input", never delivered; absent, incomplete or rotated stays uncertain; never resent; reservation
+  kept; user told. Tests on `FakeHerdrServer` for each outcome, including a nonce sitting in a draft while the turn
+  advanced and one joined to a draft.
 - [ ] 3.3 `wooloo-crew whois <machine>` (read-only): "from machine M (role X); terminal claimed tN", running
   the `identify` rules on the role's terminal, and saying it does not prove who sent a message.
 - [ ] 3.4 `wooloo-crew send --relay-for <role>`: accepted only when the sender (`HC_TERMINAL_ID`, read and
@@ -53,8 +70,10 @@
 
 ## 4. Star health
 
-- [ ] 4.1 Detect a remote role whose `parent` is not the live hub and a machine whose line is down; the plan
-  schedules a restart with `--resume` and the current hub; `wooloo-crew send` warns meanwhile.
+- [ ] 4.1 Detect a remote role whose `parent` is not the live hub, a machine whose line is down, and a hub terminal
+  that is alive but a plain shell (`status.app` not `claude-code`, as after `hc server stop` and start); the plan
+  schedules a restart with `--resume` and the current hub, or of the lead with `--resume` for a hub that is a shell;
+  `wooloo-crew send` warns meanwhile.
 
 - [ ] 4.2 `CrewManifestTransition` (`validate_transition`): live remote roles of the local state, read through
   the mirror, block a roster, board-writer or prompt change like local ones; an unreachable machine refuses the
@@ -75,6 +94,16 @@
 - [ ] 5.3 Machine picker and root in the manifest editor and setup, shown only when `hc machine ls` has
   machines, saving to the local state with the consent text.
 
+- [ ] 5.5 Remove Machine: the confirmation says that removing a machine **suspends** its access to the hub's terminal,
+  that adding it again restores it with no new launch, and that the only revocation is replacing the hub's terminal
+  (Revoke, task 2.2), not restarting it.
+
+- [ ] 5.6 Closing the tab of the hub of a crew with a remote role: after `terminal.kill` is answered, `terminal.rm` of
+  its record (`CoreSessionBackend`'s close path). Tests on `FakeHerdrServer`: kill then rm for a hub with remote roles;
+  kill alone for any other tab and for a crew with none (the single-host regression, 1.4/6.3, is unchanged); an `rm`
+  that fails is reported and does not undo the close. Verify that Bring Up still starts a new lead terminal with
+  `--resume` when the record is gone (the session id comes from the crew's recorded state, not the deleted record).
+
 - [ ] 5.4 **The Space stays local (regression test):** with a remote role's record in the terminal list (labels
   `crew.core`, crew id, address `M/tN`), the Space structure, sidebar, layout and `CoreSessionBackend` placement
   are identical to the list without it. No code change is expected: `CoreStructure.swift:331` and `:644` are
@@ -83,8 +112,9 @@
 ## 6. Validation
 
 - [ ] 6.1 Unit tests for 1-4; Swift checks on macOS CI.
-- [ ] 6.2 Live checks 7-12 of the doc on a Mac in an isolated session (uncertain delivery and the echo test,
-  checkout as text, `whois`, relay, unplugged line, restricted transport).
+- [ ] 6.2 Live checks 7-12 and 14 of the doc on a Mac in an isolated session (uncertain delivery and the echo test,
+  including a draft held past `draft_wait`; checkout as text; `whois`; relay; unplugged line; restricted transport;
+  the hub as a shell and the send recipe).
 - [ ] 6.3 **Single-host regression:** run the whole Crew test suite and live check 13 on a crew with no placed
   role; the output strings of `wooloo-crew send`, labels, launch parameters and files on disk are unchanged.
 - [ ] 6.4 Update `docs/crew.md` and `docs/crew-claude-nativo.md`; archive this change.

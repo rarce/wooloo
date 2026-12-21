@@ -33,6 +33,28 @@ enum EditorWorktree {
         return best.map { ReviewWorktrees.normalized($0.spelled) }
     }
 
+    /// The root of the Review a tab was opened from (#489), when it is the worktree of the file: the top level Git gave for
+    /// `reviewRoot`'s folder is the one it gave for the file's. That answer already says the root is inside its top level, so
+    /// the rule compares the two tops and never the root's text: a root spelled through a symbolic link is not "inside" the
+    /// physical top level `--show-toplevel` returns. In `reviewRoot`'s own spelling, normalized; nil when the tops differ, which
+    /// is a file in a nested repository or a submodule, a root that is itself a nested repository, and another linked worktree.
+    static func ownedRoot(reviewRoot: String, reviewToplevel: String, fileToplevel: String, canonical: (String) -> String) -> String? {
+        func key(_ path: String) -> String { ReviewWorktrees.normalized(canonical(ReviewWorktrees.normalized(path))) }
+        guard key(reviewToplevel) == key(fileToplevel) else { return nil }
+        return ReviewWorktrees.normalized(reviewRoot)
+    }
+
+    /// The root a saved tab can keep (#489): what `openReviewFile` makes, an absolute path that is already normalized, with no
+    /// empty, `.` or `..` component and no NUL byte, and not the tab's own location root (then it is inside the Review's folder
+    /// and has none). Nil for anything else.
+    static func restoredRoot(_ root: String, locationRoot: String) -> String? {
+        guard root.hasPrefix("/"), !root.contains("\0"), ReviewWorktrees.normalized(root) == root,
+              ReviewWorktrees.normalized(locationRoot) != root else { return nil }
+        let components = root.dropFirst().split(separator: "/", omittingEmptySubsequences: false)
+        guard !components.contains(where: { $0.isEmpty || $0 == "." || $0 == ".." }) else { return nil }
+        return root
+    }
+
     /// `match`, or Git's own top level when nothing known holds the file.
     static func root(forToplevel toplevel: String, directory: String, known: [String], canonical: (String) -> String) -> String {
         match(toplevel: toplevel, directory: directory, known: known, canonical: canonical) ?? ReviewWorktrees.normalized(toplevel)
@@ -55,13 +77,30 @@ enum EditorWorktree {
     ///
     /// When no known worktree holds the file, the worktree list is read once more, without the cache: an agent
     /// can add a worktree from a terminal without anything telling the repository to reload.
+    ///
+    /// `reviewRoot` is the root of the Review the tab was opened from, for a file outside that Review's folder (#489): the
+    /// worktree is that root, with the path from the top level as the Review lists it, as long as the root is in the
+    /// file's repository (`ownedRoot`). When Git answers that it is not, or the folder is gone, or none is given, the answer is the
+    /// one above; when Git does not answer for the root, nil: unknown, as when it does not answer for the file.
     @available(*, noasync, message: "Blocks its thread: call it inside WorkspaceFiles.blocking")
-    static func resolve(path: String, in space: WorkspaceFileLocation) -> Resolved? {
+    static func resolve(path: String, in space: WorkspaceFileLocation, reviewRoot: String? = nil) -> Resolved? {
         let absolute = space.absolutePath(path)
         let directory = (absolute as NSString).deletingLastPathComponent
         let name = (absolute as NSString).lastPathComponent
         guard let found = location(of: directory, in: space) else { return nil }
         let canonical: (String) -> String = { space.isLocal ? WorkspaceFileWatcher.canonicalPath($0) : $0 }
+        if let reviewRoot {
+            if let review = location(of: reviewRoot, in: space) {
+                // Git answered: the root is the file's worktree when the two top levels are one, else the file is another's.
+                if let root = ownedRoot(reviewRoot: reviewRoot, reviewToplevel: review.toplevel, fileToplevel: found.toplevel, canonical: canonical) {
+                    return Resolved(root: root, path: found.prefix + name)
+                }
+            } else if !(space.isLocal && !FileManager.default.fileExists(atPath: reviewRoot)) {
+                // Git did not answer for a folder that may be there (a dropped connection, a timeout, no repository any more): the
+                // worktree is not known, and the top level is not an answer. Only a local folder that is gone is a definite no.
+                return nil
+            }
+        }
         var matched = match(toplevel: found.toplevel, directory: directory, known: worktrees(of: space), canonical: canonical)
         if matched == nil, !cache.hasRefreshed(found.toplevel, in: space.identity), let fresh = freshWorktrees(of: space) {
             cache.markRefreshed(found.toplevel, in: space.identity)
@@ -70,9 +109,17 @@ enum EditorWorktree {
         return Resolved(root: matched ?? ReviewWorktrees.normalized(found.toplevel), path: found.prefix + name)
     }
 
+    /// The host's `worktreeOfFile` for a tab at `location` that was opened from the Review at `reviewRoot` (nil for most
+    /// tabs): the one place `ContentView` builds it, so a test can assert that a tab with a root resolves to the Review's.
+    static func worktreeOfFile(location: WorkspaceFileLocation, reviewRoot: String?) -> (String) async -> Resolved? {
+        { path in await worktree(ofFile: path, at: location, reviewRoot: reviewRoot) }
+    }
+
     /// `resolve(path:in:)` on the Space's machine's blocking queue, for callers that are not already on it.
-    static func worktree(ofFile path: String, at space: WorkspaceFileLocation) async -> Resolved? {
-        (try? await WorkspaceFiles.blocking(at: space, priority: .userInitiated) { resolve(path: path, in: space) }) ?? nil
+    static func worktree(ofFile path: String, at space: WorkspaceFileLocation, reviewRoot: String? = nil) async -> Resolved? {
+        (try? await WorkspaceFiles.blocking(at: space, priority: .userInitiated) {
+            resolve(path: path, in: space, reviewRoot: reviewRoot)
+        }) ?? nil
     }
 
     /// The Space's checkout and its listed worktrees (not bare, not prunable), in the order Review registers them.

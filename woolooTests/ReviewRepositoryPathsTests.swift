@@ -46,6 +46,15 @@ final class ReviewRepositoryPathsTests: XCTestCase {
         XCTAssertEqual(inFolder.topLocation(in: space).root, "/work/repo")
     }
 
+    func testOnlyAFileOutsideTheFolderOpensUnderTheReviewsRoot() {
+        let spaceWithSlash = WorkspaceFileLocation(machine: nil, session: "s", workspaceID: "w", workspaceLabel: "w", root: "/work/repo/app/")
+        XCTAssertEqual(inFolder.reviewRoot(for: "lib/y.swift", in: space), "/work/repo/app")
+        XCTAssertEqual(inFolder.reviewRoot(for: "lib/y.swift", in: spaceWithSlash), "/work/repo/app", "the root as Review's location spells it")
+        XCTAssertNil(inFolder.reviewRoot(for: "app/x.swift", in: space), "a file inside the folder is the Space's own tab")
+        XCTAssertEqual(inFolder.reviewRoot(for: "application/x.swift", in: space), "/work/repo/app")
+        XCTAssertNil(atTop.reviewRoot(for: "lib/y.swift", in: space), "at the top the tab's own location is the Review's root")
+    }
+
     func testTheRevParseAnswerIsParsed() {
         let found = ReviewRepositoryPaths.parse(Data("/work/repo\napp/\n".utf8))
         XCTAssertEqual(found, inFolder)

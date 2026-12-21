@@ -7,7 +7,7 @@ local state in Git's common directory and never in a versioned file, with at mos
 
 #### Scenario: Place a remote role
 - **WHEN** the user assigns a connected machine and an absolute root to a role
-- **THEN** wooloo shows what the grant allows (a process of the account on the machine can type into the hub as the person and read its screen and scrollback until the hub's terminal is restarted), requires confirmation, and Bring Up plans the role there.
+- **THEN** wooloo shows what the grant allows (a process of the account on the machine can type into the hub as the person and read its screen, scrollback and record (with the conversation's id), and keeps that access through restarts of the core and of the lead in the same terminal; removing the machine only suspends it; it ends only when the hub's terminal is replaced, which Revoke does and closing the lead's tab does by deleting its record), requires confirmation, and Bring Up plans the role there.
 
 #### Scenario: Role started from another session
 - **WHEN** an edit would change the roster, board writer or a prompt of a crew with a remote role that was started from a session other than the selected one, and that session's records do not show it
@@ -24,6 +24,10 @@ local state in Git's common directory and never in a versioned file, with at mos
 #### Scenario: Unavailable machine
 - **WHEN** the machine is unknown, down or needs a login
 - **THEN** the plan marks the role "machine unavailable" and does not start it.
+
+#### Scenario: Old core
+- **WHEN** the hub's core or the machine's core is older than 0.1.23
+- **THEN** the plan refuses the role and names which core is old.
 
 ### Requirement: Single-host crews unchanged
 
@@ -49,7 +53,11 @@ Wooloo SHALL start a remote role as a child of the crew's hub terminal so the ro
 
 #### Scenario: Launch
 - **WHEN** a remote role starts
-- **THEN** the run names the hub as caller and neither a parent nor no-parent.
+- **THEN** the run names the hub as caller, neither a parent nor no-parent, and `outlive_parent: true`, so closing the hub's tab does not end the role.
+
+#### Scenario: The hub is a shell
+- **WHEN** a remote role is about to send to the hub and the hub's `status.app` is not `claude-code`
+- **THEN** its prompt has it not send, say so in its own terminal and wait, and Bring Up relaunches the lead with resume.
 
 #### Scenario: Hub replaced
 - **WHEN** a remote role's parent is not the live hub
@@ -61,8 +69,12 @@ Wooloo SHALL report a `cancelled` or timed-out send to a remote role as uncertai
 finding the message's nonce in the role's screen or recent scrollback together with evidence that it was submitted.
 
 #### Scenario: Nonce and submission
-- **WHEN** the nonce is found and the role's turn or status changed after the send, or the nonce appears as a submitted message
+- **WHEN** the nonce is found outside the input box, on a line that begins with the message's frame header, and the role's turn or status changed after the send, or the nonce appears as a submitted message
 - **THEN** the send is reported delivered and recorded.
+
+#### Scenario: Nonce joined to a draft
+- **WHEN** the nonce is found on a submitted line that does not begin with the frame header, because core appended the message to text that was already in the input
+- **THEN** the send is reported as submitted joined to that text, not as delivered, and is not resent.
 
 #### Scenario: Nonce only
 - **WHEN** the nonce is found without that evidence
@@ -75,8 +87,8 @@ finding the message's nonce in the role's screen or recent scrollback together w
 ### Requirement: Machine as principal
 
 Wooloo SHALL treat the machine as the principal of a remote message, since core attests the machine and not the
-terminal, and SHALL state that a process of the account on the machine can type into the hub untagged and read
-its screen.
+terminal, and SHALL state that a process of the account on the machine can type into the hub untagged or under any
+terminal id, including one that does not exist, and read its screen, scrollback and record.
 
 #### Scenario: Whois
 - **WHEN** the hub runs `wooloo-crew whois <machine>`
@@ -88,11 +100,25 @@ its screen.
 
 ### Requirement: The grant outlives the role
 
-Wooloo SHALL tell the user that a machine keeps access to the hub until the hub's terminal is restarted.
+Wooloo SHALL tell the user that a machine keeps access to the hub until the hub's terminal is replaced by a new one
+(a restart of the core, or of the lead in the same terminal, keeps it), and that removing the machine only suspends
+that access.
 
 #### Scenario: Role or machine removed
 - **WHEN** a remote role or machine is removed from the local state
-- **THEN** the plan says the machine can still reach the hub and offers to restart the hub.
+- **THEN** the plan says the machine can still reach the hub until its terminal is replaced, and offers to revoke: kill the hub's terminal, remove its record, start a new lead terminal with resume, and relaunch the remote roles.
+
+#### Scenario: Closing the hub's tab removes the record and ends the machine's access
+- **WHEN** the tab of the hub terminal of a crew with a remote role is closed
+- **THEN** wooloo removes the terminal's record once the close is answered, so the machine can no longer read, get or send to it; any other tab, and a crew with no remote role, close as before.
+
+#### Scenario: A restart is not a revocation
+- **WHEN** the core is restarted, or Bring Up resumes the lead in the same pane
+- **THEN** the machine's access is unchanged and wooloo does not present the restart as a revocation.
+
+#### Scenario: Remove Machine
+- **WHEN** the user removes a machine that has a grant on the hub's terminal
+- **THEN** the confirmation says that access is suspended while the machine is removed, that adding it again restores it without a new launch, and that replacing the hub's terminal is the only revocation.
 
 ### Requirement: Relay through the hub
 

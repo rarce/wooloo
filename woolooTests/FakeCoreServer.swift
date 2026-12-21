@@ -48,6 +48,8 @@ final class FakeCore: @unchecked Sendable {
     /// `status_ms` advances. Programs map to their OSC 7501 app.
     var agentApps = ["claude": "claude-code"]
     var agentReadyState = "idle"
+    /// Child records the simulated agent reports besides its root (core 0.1.23 and later list them).
+    var agentReadyRecords: [String: Any]?
     /// `claude --resume <id>` of these ids exits at once: its shell stays in front.
     var lostConversations: Set<String> = []
     /// `terminal.list` leaves out what `terminal.get` adds (the foreground and its argv).
@@ -102,6 +104,7 @@ final class FakeCore: @unchecked Sendable {
         statusClock += 1
         fact["foreground"] = ["pid": pid + 1, "argv": words, "cwd": foreground?["cwd"] ?? NSNull()]
         fact["status"] = ["app": app, "state": agentReadyState]
+        fact["records"] = agentReadyRecords
         fact["status_ms"] = statusClock
         facts[address] = fact
     }

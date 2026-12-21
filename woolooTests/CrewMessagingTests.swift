@@ -319,6 +319,22 @@ final class CrewMessagingTests: XCTestCase {
         XCTAssertEqual(call?.params["terminal"] as? String, "t2")
     }
 
+    /// Typing into a subagent's dialog answers it: core refuses only a blocked root, so wooloo reads the records (#497).
+    func testARecipientWhoseSubagentAsksIsNotWrittenTo() {
+        change("t2", "status", ["app": "claude-code", "state": "working"])
+        change("t2", "records", ["sub/1": ["state": "blocked", "kind": "permission"], "bad": ["state": 7], "worse": "text"])
+        assertRefused(peer(), "blocked", "fx-dev is awaiting a user decision; nothing was sent")
+        assertRefused(send(), "blocked", "fx-dev is awaiting a user decision; nothing was sent")
+        XCTAssertTrue(typed.isEmpty)
+    }
+
+    func testALeftoverBlockedRecordUnderAnIdleRootDoesNotStopTheMessage() {
+        change("t2", "status", ["app": "claude-code", "state": "idle"])
+        change("t2", "records", ["sub/1": ["state": "blocked"]])
+        XCTAssertEqual(send().status, 0)
+        XCTAssertEqual(typed.count, 1)
+    }
+
     func testARecipientThatTurnsBlockedAfterBeingFoundDoneIsStillNotWrittenTo() throws {
         change("t2", "status", ["app": "claude-code", "state": "done"])
         beforeTyping = { [core] in core!.update { $0.facts["t2"]?["status"] = ["app": "claude-code", "state": "blocked"] } }

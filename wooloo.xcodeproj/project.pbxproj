@@ -381,6 +381,7 @@
 		C9000000000000000000E413 /* ReviewWorkTreeNotesTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C9000000000000000000E403 /* ReviewWorkTreeNotesTests.swift */; };
 		D43900000000000000000F12 /* ReviewSubfolderSpaceTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = D43900000000000000000F11 /* ReviewSubfolderSpaceTests.swift */; };
 		D43900000000000000000F18 /* ReviewRepositoryPathsTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = D43900000000000000000F17 /* ReviewRepositoryPathsTests.swift */; };
+		D43900000000000000000F1A /* ReviewOutsideFolderTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = D43900000000000000000F19 /* ReviewOutsideFolderTests.swift */; };
 		C9000000000000000000D1E0 /* ReviewKeyboardTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C9000000000000000000D160 /* ReviewKeyboardTests.swift */; };
 		C9000000000000000000D1DF /* ReviewNoteDeliveryTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C9000000000000000000D15F /* ReviewNoteDeliveryTests.swift */; };
 		CA00000000000000000000B1 /* ReviewNoteSanitizerTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = CA00000000000000000000A1 /* ReviewNoteSanitizerTests.swift */; };
@@ -477,8 +478,12 @@
 		C9EB00000000000000000001 /* EditorStatusHover.swift in Sources */ = {isa = PBXBuildFile; fileRef = C9EB00000000000000000002 /* EditorStatusHover.swift */; };
 		C9EE00000000000000000001 /* EditorNextFile.swift in Sources */ = {isa = PBXBuildFile; fileRef = C9EE00000000000000000002 /* EditorNextFile.swift */; };
 		C9EF00000000000000000005 /* EditorHelpTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C9EF00000000000000000006 /* EditorHelpTests.swift */; };
+		D49700000000000000000005 /* AgentAttentionTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = D49700000000000000000006 /* AgentAttentionTests.swift */; };
+		D49700000000000000000003 /* AgentStatusRulesTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = D49700000000000000000004 /* AgentStatusRulesTests.swift */; };
 		C9EF00000000000000000003 /* EditorHelpView.swift in Sources */ = {isa = PBXBuildFile; fileRef = C9EF00000000000000000004 /* EditorHelpView.swift */; };
 		C9EF00000000000000000001 /* EditorHelp.swift in Sources */ = {isa = PBXBuildFile; fileRef = C9EF00000000000000000002 /* EditorHelp.swift */; };
+		D49700000000000000000001 /* AgentStatusRules.swift in Sources */ = {isa = PBXBuildFile; fileRef = D49700000000000000000002 /* AgentStatusRules.swift */; };
+		D49700000000000000000007 /* AgentStatusRules.swift in Sources */ = {isa = PBXBuildFile; fileRef = D49700000000000000000002 /* AgentStatusRules.swift */; };
 		C9EE00000000000000000005 /* EditorWalkStatus.swift in Sources */ = {isa = PBXBuildFile; fileRef = C9EE00000000000000000006 /* EditorWalkStatus.swift */; };
 		C9EE00000000000000000003 /* EditorNextFileTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C9EE00000000000000000004 /* EditorNextFileTests.swift */; };
 		C9EA00000000000000000050 /* EditorJumpHistoryTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C9EA00000000000000000051 /* EditorJumpHistoryTests.swift */; };
@@ -898,6 +903,7 @@
 		C9000000000000000000E403 /* ReviewWorkTreeNotesTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReviewWorkTreeNotesTests.swift; sourceTree = "<group>"; };
 		D43900000000000000000F11 /* ReviewSubfolderSpaceTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReviewSubfolderSpaceTests.swift; sourceTree = "<group>"; };
 		D43900000000000000000F17 /* ReviewRepositoryPathsTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReviewRepositoryPathsTests.swift; sourceTree = "<group>"; };
+		D43900000000000000000F19 /* ReviewOutsideFolderTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReviewOutsideFolderTests.swift; sourceTree = "<group>"; };
 		C9000000000000000000D160 /* ReviewKeyboardTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReviewKeyboardTests.swift; sourceTree = "<group>"; };
 		C9000000000000000000D15F /* ReviewNoteDeliveryTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReviewNoteDeliveryTests.swift; sourceTree = "<group>"; };
 		CA00000000000000000000A1 /* ReviewNoteSanitizerTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReviewNoteSanitizerTests.swift; sourceTree = "<group>"; };
@@ -985,8 +991,11 @@
 		C9EB00000000000000000002 /* EditorStatusHover.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EditorStatusHover.swift; sourceTree = "<group>"; };
 		C9EE00000000000000000002 /* EditorNextFile.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EditorNextFile.swift; sourceTree = "<group>"; };
 		C9EF00000000000000000006 /* EditorHelpTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EditorHelpTests.swift; sourceTree = "<group>"; };
+		D49700000000000000000006 /* AgentAttentionTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AgentAttentionTests.swift; sourceTree = "<group>"; };
+		D49700000000000000000004 /* AgentStatusRulesTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AgentStatusRulesTests.swift; sourceTree = "<group>"; };
 		C9EF00000000000000000004 /* EditorHelpView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EditorHelpView.swift; sourceTree = "<group>"; };
 		C9EF00000000000000000002 /* EditorHelp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EditorHelp.swift; sourceTree = "<group>"; };
+		D49700000000000000000002 /* AgentStatusRules.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AgentStatusRules.swift; sourceTree = "<group>"; };
 		C9EE00000000000000000006 /* EditorWalkStatus.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EditorWalkStatus.swift; sourceTree = "<group>"; };
 		C9EE00000000000000000004 /* EditorNextFileTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EditorNextFileTests.swift; sourceTree = "<group>"; };
 		C9EA00000000000000000051 /* EditorJumpHistoryTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EditorJumpHistoryTests.swift; sourceTree = "<group>"; };
@@ -1207,6 +1216,7 @@
 				C9EE00000000000000000002 /* EditorNextFile.swift */,
 				C9EF00000000000000000004 /* EditorHelpView.swift */,
 				C9EF00000000000000000002 /* EditorHelp.swift */,
+				D49700000000000000000002 /* AgentStatusRules.swift */,
 				C9EE00000000000000000006 /* EditorWalkStatus.swift */,
 				C9EA0000000000000000005B /* EditorPolishText.swift */,
 				C9EA00000000000000000059 /* EditorBracketHighlight.swift */,
@@ -1360,6 +1370,7 @@
 				C9000000000000000000E403 /* ReviewWorkTreeNotesTests.swift */,
 				D43900000000000000000F11 /* ReviewSubfolderSpaceTests.swift */,
 				D43900000000000000000F17 /* ReviewRepositoryPathsTests.swift */,
+				D43900000000000000000F19 /* ReviewOutsideFolderTests.swift */,
 				C9000000000000000000D160 /* ReviewKeyboardTests.swift */,
 				C9000000000000000000D15F /* ReviewNoteDeliveryTests.swift */,
 				CA00000000000000000000A1 /* ReviewNoteSanitizerTests.swift */,
@@ -1422,6 +1433,8 @@
 				C9EB00000000000000000006 /* EditorStatusHoverTests.swift */,
 				C9EE00000000000000000004 /* EditorNextFileTests.swift */,
 				C9EF00000000000000000006 /* EditorHelpTests.swift */,
+				D49700000000000000000006 /* AgentAttentionTests.swift */,
+				D49700000000000000000004 /* AgentStatusRulesTests.swift */,
 				C9EA0000000000000000004B /* EditorReviewEntryTests.swift */,
 				C9EA00000000000000000021 /* EditorHunkTests.swift */,
 				C9EA00000000000000000023 /* EditorWorktreeTests.swift */,
@@ -1682,6 +1695,7 @@
 				C3000000000000000000CA26 /* CrewMessaging.swift in Sources */,
 				C3000000000000000000CA27 /* CoreProtocol.swift in Sources */,
 				C3000000000000000000CA28 /* CoreConnection.swift in Sources */,
+				D49700000000000000000007 /* AgentStatusRules.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -1875,6 +1889,7 @@
 				C9EE00000000000000000001 /* EditorNextFile.swift in Sources */,
 				C9EF00000000000000000003 /* EditorHelpView.swift in Sources */,
 				C9EF00000000000000000001 /* EditorHelp.swift in Sources */,
+				D49700000000000000000001 /* AgentStatusRules.swift in Sources */,
 				C9EE00000000000000000005 /* EditorWalkStatus.swift in Sources */,
 				C9EA0000000000000000005A /* EditorPolishText.swift in Sources */,
 				C9EA00000000000000000058 /* EditorBracketHighlight.swift in Sources */,
@@ -2018,6 +2033,7 @@
 				C9000000000000000000E413 /* ReviewWorkTreeNotesTests.swift in Sources */,
 				D43900000000000000000F12 /* ReviewSubfolderSpaceTests.swift in Sources */,
 				D43900000000000000000F18 /* ReviewRepositoryPathsTests.swift in Sources */,
+				D43900000000000000000F1A /* ReviewOutsideFolderTests.swift in Sources */,
 				C9000000000000000000D1E0 /* ReviewKeyboardTests.swift in Sources */,
 				C9000000000000000000D1DF /* ReviewNoteDeliveryTests.swift in Sources */,
 				CA00000000000000000000B1 /* ReviewNoteSanitizerTests.swift in Sources */,
@@ -2080,6 +2096,8 @@
 				C9EB00000000000000000005 /* EditorStatusHoverTests.swift in Sources */,
 				C9EE00000000000000000003 /* EditorNextFileTests.swift in Sources */,
 				C9EF00000000000000000005 /* EditorHelpTests.swift in Sources */,
+				D49700000000000000000005 /* AgentAttentionTests.swift in Sources */,
+				D49700000000000000000003 /* AgentStatusRulesTests.swift in Sources */,
 				C9EA0000000000000000004A /* EditorReviewEntryTests.swift in Sources */,
 				C9EA00000000000000000020 /* EditorHunkTests.swift in Sources */,
 				C9EA00000000000000000022 /* EditorWorktreeTests.swift in Sources */,

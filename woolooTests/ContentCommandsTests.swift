@@ -1032,6 +1032,63 @@ final class ContentCommandsTests: XCTestCase {
         XCTAssertNil(plain.revealsFirstChangeUntil, "Review's own open does not wait for a first change")
     }
 
+    // MARK: A file outside a Space's folder (#489)
+
+    /// A Space at `<repo>/app` and a file of the repository outside it, opened from the Space's Review: the tab is at the top level
+    /// and keeps the Review's root, the editor's worktree for it is the Review's, and Open in Review shows the Review's one tab.
+    /// A file inside the folder is the Space's own tab with no root, and the same file from a Review of the top level is another tab.
+    func testAFileOutsideTheSpacesFolderOpenedFromItsReviewKeepsThatReview() async throws {
+        await connect()
+        _ = try sandbox.repository("mono", files: ["app/x.swift": "one\n", "lib/y.swift": "one\n"])
+        try sandbox.write(["lib/y.swift": "one\ntwo\n"], in: "mono")
+        repo = sandbox.location("mono/app")
+        let space = try XCTUnwrap(commands.explorerLocation)
+        let spaceReview = commands.reviewLocation(root: space.root, in: space)
+        commands.openReview(root: space.root)
+        let session = commands.reviewSession(for: spaceReview, in: space)
+        let found = await session.repositoryPaths()
+        XCTAssertEqual(found?.prefix, "app/")
+
+        commands.openReviewFile("lib/y.swift", in: spaceReview)
+        let outside = try XCTUnwrap(documents.documents.first { $0.kind == .file && $0.path == "lib/y.swift" })
+        XCTAssertEqual(outside.location.root, sandbox.path("mono"), "opened at the repository's top level")
+        XCTAssertEqual(outside.reviewRoot, ReviewWorktrees.normalized(space.root), "and it keeps the Review it came from")
+        XCTAssertEqual(documents.activeID, outside.id)
+
+        // The closure `ContentView` gives the editor for that tab.
+        let worktreeOfFile = EditorWorktree.worktreeOfFile(location: outside.location, reviewRoot: outside.reviewRoot)
+        let resolved = await worktreeOfFile(outside.path)
+        XCTAssertEqual(resolved, EditorWorktree.Resolved(root: ReviewWorktrees.normalized(space.root), path: "lib/y.swift"))
+
+        // Open in Review from that tab: the Review tab that is open, not a second one.
+        let reviewTabs = documents.documents.filter { $0.kind == .review }
+        XCTAssertEqual(reviewTabs.count, 1)
+        commands.openReview(from: try XCTUnwrap(resolved), line: 2, scope: .unstaged)
+        XCTAssertEqual(documents.documents.filter { $0.kind == .review }.map(\.id), reviewTabs.map(\.id))
+
+        // ⌥⌘V's next file is the same open: the tab with the root, and the deadline of its first change.
+        commands.openNextReviewFile("lib/y.swift", root: space.root)
+        let next = documents.documents.filter { $0.kind == .file && $0.path == "lib/y.swift" }
+        XCTAssertEqual(next.map(\.id), [outside.id], "the same tab, not another")
+        XCTAssertEqual(next.first?.reviewRoot, ReviewWorktrees.normalized(space.root))
+        XCTAssertNotNil(next.first?.revealsFirstChangeUntil)
+
+        commands.openReviewFile("app/x.swift", in: spaceReview)
+        let inside = try XCTUnwrap(documents.documents.first { $0.kind == .file && $0.path == "x.swift" })
+        XCTAssertEqual(inside.location, space, "the tab the explorer opens")
+        XCTAssertNil(inside.reviewRoot)
+
+        let topReview = commands.reviewLocation(root: sandbox.path("mono"), in: space)
+        let topSession = commands.reviewSession(for: topReview, in: space)
+        _ = await topSession.repositoryPaths()
+        commands.openReviewFile("lib/y.swift", in: topReview)
+        let twins = documents.documents.filter { $0.kind == .file && $0.path == "lib/y.swift" }
+        XCTAssertEqual(twins.count, 2, "from a Review of the top level it is that Review's tab")
+        XCTAssertEqual(Set(twins.map(\.reviewRoot)), [ReviewWorktrees.normalized(space.root), nil])
+        session.close()
+        topSession.close()
+    }
+
     // MARK: Save and Add Note (#481 N13)
 
     /// A tab before the saved one closes while the save is under way (a slow SSH save): the completion still gets the document

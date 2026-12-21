@@ -789,8 +789,9 @@ final class ContentPanelsTests: XCTestCase {
                                                roleTerminal("t3", role: "reviewer", state: "working"),
                                                roleTerminal("t4", role: "designer", state: "error")],
                                    board: nil)
-        XCTAssertEqual(rows.map(\.name), ["dev", "designer", "lead", "reviewer"])
-        XCTAssertEqual(rows.map(\.needsYou), [true, true, false, false])
+        // An error is urgent (its dot) but is not a question: one rule for the roster and the sidebar (#497).
+        XCTAssertEqual(rows.map(\.name), ["dev", "lead", "reviewer", "designer"])
+        XCTAssertEqual(rows.map(\.needsYou), [true, false, false, false])
     }
 
     func testARoleWithSeveralTerminalsShowsTheMostUrgentAndOpensTheFirst() throws {
