@@ -15,7 +15,11 @@ local state in Git's common directory and never in a versioned file, with at mos
 
 #### Scenario: A placed role with no recorded session
 - **WHEN** such an edit is made, the placement records no session, and its machine is connected and answers that it has a live terminal of the role
-- **THEN** the edit is refused as for a live role; when the machine answers that there is none, or cannot be asked, the edit is saved.
+- **THEN** the edit is refused as for a live role; when the machine answers that there is none, the edit is saved; when it cannot be asked, the edit is saved with a warning that a role running there keeps its old instructions.
+
+#### Scenario: An edit while another core's role is live
+- **WHEN** such an edit is made while a declared machine has a live terminal of the role whose run names the id of another core, even with the same crew id and session name
+- **THEN** the edit is refused, and the reason says that another herdr-core started it, maybe on another Mac, and to stop it on the machine.
 
 #### Scenario: A live remote role
 - **WHEN** such an edit is made while the role has a live terminal on its declared machine
@@ -109,11 +113,15 @@ list leaves out, without an error, the terminals of a machine that does not answ
 - **THEN** the plan leaves that role alone and says why.
 
 #### Scenario: A role of another session
-- **WHEN** a remote role was started from a session other than the selected one, by the label of its run or else by the hosts file, and is not known to have stopped
+- **WHEN** a remote role whose run names no core id was started from a session other than the selected one, by the label of its run or else by the hosts file, and is not known to have stopped
 - **THEN** the plan and Revoke leave it alone and name the session, whatever its hub's address means in this one.
 
+#### Scenario: A role of another core
+- **WHEN** the run of a live remote role names the id of a core other than the connected one, whatever its session is called
+- **THEN** the plan and Revoke leave it alone, its hub is not looked up on the connected core, no role is started beside it on that machine, and the reason makes sense for a role of another Mac.
+
 #### Scenario: A live role of unknown origin
-- **WHEN** a live remote role has no recorded session and the hub it names is not found, with its nonce, on the selected session's core
+- **WHEN** a live remote role names no core id and no session, the hosts file records none, and the hub it names is not found, with its nonce, on the selected session's core
 - **THEN** the plan and Revoke leave it alone and say that its origin is not known.
 
 #### Scenario: Another machine with the same name
@@ -126,7 +134,7 @@ list leaves out, without an error, the terminals of a machine that does not answ
 
 #### Scenario: The launch is noted first
 - **WHEN** a role is about to be started on a machine
-- **THEN** the session that starts it is recorded before the run, with the id of the machine's core, and the run is not sent if they cannot be recorded; the run itself carries the session as a label.
+- **THEN** the session that starts it is recorded before the run, with the id of the machine's core, and the run is not sent if they cannot be recorded; the run itself carries the session and the id of the launching core as labels, and is not sent if that id is not known.
 
 #### Scenario: A send to a machine that is down
 - **WHEN** a role sends to a remote role whose machine is not connected or does not answer
