@@ -1,4 +1,5 @@
 import Foundation
+import SwiftUI
 
 /// The documents open as tabs in the main area: which one is active, the single preview tab,
 /// and loading, saving and closing them. Each Space has its own tabs.
@@ -402,6 +403,29 @@ final class WorkspaceDocumentStore: ObservableObject {
 
     func document(_ id: String) -> WorkspaceDocument? {
         documents.first { $0.id == id }
+    }
+
+    /// Writes `document` over the tab with its id, whichever place it has now; false, and nothing written, when that tab is
+    /// closed (never another tab's).
+    @discardableResult
+    func replace(_ document: WorkspaceDocument) -> Bool {
+        guard let index = documents.firstIndex(where: { $0.id == document.id }) else { return false }
+        documents[index] = document
+        return true
+    }
+
+    /// The tab `id` as a binding that follows the tab, not its place (#492). An index binding into `documents` keeps the
+    /// index it had when the view was built, so a tab closed before it moves it: the view, or a task, a key monitor or a
+    /// registered command that holds the binding, then reads past the end or reads and writes another tab. Reads give the tab
+    /// as it is; when it is closed, `fallback`, the value known when the view was built. Writes go to the tab, and are
+    /// dropped when it is closed. It looks the tab up on every access, linearly: a window has a few tabs to a few dozen, and
+    /// a body reads `document` a few hundred times, so no index is kept.
+    func binding(for id: String, fallback: WorkspaceDocument) -> Binding<WorkspaceDocument> {
+        Binding(get: { [weak self] in self?.document(id) ?? fallback },
+                set: { [weak self] in
+                    guard $0.id == id else { return }
+                    self?.replace($0)
+                })
     }
 
     /// Shows another Space's tabs; the previous Space's stay open, hidden, until it is shown

@@ -40,16 +40,16 @@ WorkspaceDocumentView (the editor of one tab, WorkspaceDocumentView.swift)
 
 Everything that can be written without AppKit or Herdr is Foundation-only and tested without a Mac (`EditorDiskChange`, `EditorKeepMine`, `EditorViewed`, `EditorChangeWalk`, `EditorHunk`, `EditorHunkPeek`, `EditorReviewEntry`, `EditorJumpHistory`, `EditorNoteMarks`, `EditorNoteProjection`, `EditorPolishText`). The tests that need a text view, a window or a real repository run on macOS CI.
 
-### A task never reads `document` after an `await` (#492)
+### The tab is a binding by id, and a task does not hold a copy across an `await` (#492)
 
-`WorkspaceDocumentView` gets its tab as an index binding into the store, `$documentStore.documents[index]` (`ContentView.editorView(at:)`). A `.task` or `Task {}` keeps the view value it started with, binding included, so after an `await` that binding still holds the tab's index as it was: a tab closed earlier in the meantime moves the index, and the task then reads past the end of `documents` (a crash) or reads and writes another tab.
+`WorkspaceDocumentView` used to get its tab as an index binding into the store, `$documentStore.documents[index]`. A `.task`, a `Task {}`, a key monitor or a registered command (`registerTargets`) keeps the view value it started with, binding included, so it kept the tab's index as it was: a tab closed earlier in the meantime moved the index, and the closure then read past the end of `documents` (a crash) or read and wrote another tab. The find notice's task (5 s) was the one found.
 
-The rule, for the view and the ones it hosts: **after an `await`, no `document` and no `$document`.** Read what the task needs before the first `await`, into locals. What it does afterwards is one of two things:
+Now `ContentView.editorView(at:)` gives the view `WorkspaceDocumentStore.binding(for: id, fallback:)`: a read looks the tab up by its id (the value known when the view was built if it is closed), a write goes to the tab with that id and is dropped if it is closed. The lookup is linear over `documents`, with a few tabs to a few dozen in a window and a few hundred reads of `document` per body; no index is kept, so nothing can go stale. This closes the whole class, closures that live beyond the body included.
 
-- **The tick.** The task only says that something happened: it sets a `@State` value (a counter, or the value that ended, such as `endedFindNotice`) and an `.onChange` of that state does the work with the binding as it is then. `firstChangeDeadlineTick` (the first-change deadline) and `endedFindNotice` (the find notice's five seconds, and Esc) do this; the same goes for an `NSEvent` monitor or any closure stored beyond the body.
-- **The id.** The closure goes through the store by the tab's id (`EditorHostActions`: `onSaveThen`, `onDismissChange`, `onReplaceText`, all built from `id` in `ContentView.editorView`), never by index.
+The rules that remain, since the binding cannot stop a task from using a value it copied:
 
-A task may write `@State` and the reference models the view owns (`lineChangeCoordinator`, `blameCoordinator`, `notes`): they do not move. `loadGitBases`, `loadGitBlame`, `loadPreviewHunks` and `watchGitDirectory` are written so. A new `.task` that needs the tab after an `await` takes one of the two ways above.
+- **A task does not act on a `document` copied before an `await`.** Read what it needs into locals before the first `await` and, after it, either write only `@State` and the reference models the view owns (`lineChangeCoordinator`, `blameCoordinator`, `notes`), or let the task only say that something happened: set a `@State` tick (`firstChangeDeadlineTick`, `endedFindNotice`) and let an `.onChange` do the work with the binding as it is then.
+- **Closures built in `ContentView.editorView(at:)` go through the store by the tab's id** (`EditorHostActions`: `onSaveThen`, `onDismissChange`, `onReplaceText`), never by index.
 
 ## The chrome (#442)
 
