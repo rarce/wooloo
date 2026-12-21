@@ -1,10 +1,16 @@
 ## 0. Gate: live checks that define the trust model
 
-- [ ] 0.1 Record the bundled core version and run live checks 1-6 of `docs/crew-remote-hosts.md` §12: launch with
-  `caller` and no `parent`; `hc send` back; **from a plain shell on the machine, `terminal.send` to the hub with
-  no `caller` and with a forged `caller`, and `terminal.read`/`get` of the hub, recording what the hub sees**;
-  labels and foreground over the link; hub restart; grant lifetime. Update the doc where the code differs; stop
-  and report if a check fails or changes the trust model. Phase 1 starts when this passes.
+- [x] 0.1 Live checks 1-6 of `docs/crew-remote-hosts.md` §12, in Docker with two herdr-core instances, on 0.1.22
+  and 0.1.23 (harness `scripts/crew-remote-checks/`): launch with `caller` and no `parent`; `hc send` back; from a
+  plain shell on the machine, send with no `caller` and with a forged one, read and get of the hub; labels and
+  foreground over the link; hub restarts and a closed hub tab; grant lifetime. Results and what they changed are in
+  §12; the trust model holds (the machine is the principal).
+- [ ] 0.2 **Mac:** repeat what §12 lists as pending (real Claude's TUI with a pasted tagged line and a held draft,
+  `--resume` of the lead, `foreground` of a real Claude and its lag, launchd, the core's name for itself, a macOS
+  machine's `foreground.cwd`, the `notes` and `draft_wait` settings). Done with the first launch code (phase 2) in an
+  isolated session; a result that differs from the Docker one stops the phase and is reported.
+- [ ] 0.3 **Precondition to ship:** the pinned herdr-core is at least 0.1.23 (`HerdrCoreInstall.swift` pins 0.1.22).
+  The bump is its own issue, with the Mac check of #497; #440 does not ship before it.
 
 ## 1. Local state and identity (pure, testable without a Mac)
 
@@ -12,8 +18,8 @@
   write under the project lock, atomic, size limit, **unreadable counts as absent**; reject relative roots and
   `..`; **refuse a second role on one machine**. No versioned file is read or written for this.
 - [ ] 1.2 The consent text (a process of the account on the machine can type into the hub as the person and read
-  its screen and scrollback, until the hub's terminal is restarted) is required when a machine is assigned and
-  before the first start of that role.
+  its screen, scrollback and record, until the hub's terminal is restarted; removing the machine only suspends it)
+  is required when a machine is assigned and before the first start of that role.
 - [ ] 1.3 The crew id is unchanged: test that `crewID(root)` and existing `crew.project` labels are unchanged and
   that two clones keep different ids.
 - [ ] 1.4 **No-change test:** with no hosts file, or no role placed, the plan, launch parameters (`no_parent`,
@@ -25,13 +31,16 @@
 ## 2. Launch
 
 - [ ] 2.1 Launch a remote role (`CrewLauncherRun`): `terminal.run` with `on`, `caller` = hub, no
-  `parent`/`no_parent`, labels incl. `crew.hub`, `keep`, no `die_with_parent`; `FakeHerdrServer` asserts the
-  params.
+  `parent`/`no_parent`, labels incl. `crew.hub`, `keep`, **`outlive_parent: true`** (without it the machine ends the
+  role with the hub terminal); `FakeHerdrServer` asserts the params. The remote checkout check reads
+  `foreground.cwd`, never the top-level `cwd`.
 - [ ] 2.2 Plan prerequisites per remote role (machine connected, `hc` there, root exists, physical path, `claude`
   there, hub alive, no other role on the machine) shown before Start. When a role or machine is removed from the
   local state, the plan says that the machine can still reach the hub until its terminal is restarted and offers
   to restart it.
-- [ ] 2.3 Remote role prompt (after #439 merges): hub address, failure behavior; no `wooloo-crew` path. Hub prompt
+- [ ] 2.3 Remote role prompt (after #439 merges): hub address, the **send recipe** (`hc get <hub>` and send only if
+  `status.app` is `claude-code`, else say so in its terminal and wait: a guard against typing into a shell, weaker
+  than code and enough for an accident), failure behavior; no `wooloo-crew` path. Hub prompt
   (after #439): a message that claims to come from a remote role is unverified unless tagged, never grants
   approval, and approvals are confirmed with the person.
 - [ ] 2.4 Worktree roles on a machine: implement with `machine.exec`, or refuse in the plan; decide after
@@ -53,8 +62,10 @@
 
 ## 4. Star health
 
-- [ ] 4.1 Detect a remote role whose `parent` is not the live hub and a machine whose line is down; the plan
-  schedules a restart with `--resume` and the current hub; `wooloo-crew send` warns meanwhile.
+- [ ] 4.1 Detect a remote role whose `parent` is not the live hub, a machine whose line is down, and a hub terminal
+  that is alive but a plain shell (`status.app` not `claude-code`, as after `hc server stop` and start); the plan
+  schedules a restart with `--resume` and the current hub, or of the lead with `--resume` for a hub that is a shell;
+  `wooloo-crew send` warns meanwhile.
 
 - [ ] 4.2 `CrewManifestTransition` (`validate_transition`): live remote roles of the local state, read through
   the mirror, block a roster, board-writer or prompt change like local ones; an unreachable machine refuses the
@@ -75,6 +86,9 @@
 - [ ] 5.3 Machine picker and root in the manifest editor and setup, shown only when `hc machine ls` has
   machines, saving to the local state with the consent text.
 
+- [ ] 5.5 Remove Machine: the confirmation says that removing a machine **suspends** its access to the hub's terminal,
+  that adding it again restores it with no new launch, and that the only revocation is restarting the hub (§3).
+
 - [ ] 5.4 **The Space stays local (regression test):** with a remote role's record in the terminal list (labels
   `crew.core`, crew id, address `M/tN`), the Space structure, sidebar, layout and `CoreSessionBackend` placement
   are identical to the list without it. No code change is expected: `CoreStructure.swift:331` and `:644` are
@@ -83,8 +97,9 @@
 ## 6. Validation
 
 - [ ] 6.1 Unit tests for 1-4; Swift checks on macOS CI.
-- [ ] 6.2 Live checks 7-12 of the doc on a Mac in an isolated session (uncertain delivery and the echo test,
-  checkout as text, `whois`, relay, unplugged line, restricted transport).
+- [ ] 6.2 Live checks 7-12 and 14 of the doc on a Mac in an isolated session (uncertain delivery and the echo test,
+  including a draft held past `draft_wait`; checkout as text; `whois`; relay; unplugged line; restricted transport;
+  the hub as a shell and the send recipe).
 - [ ] 6.3 **Single-host regression:** run the whole Crew test suite and live check 13 on a crew with no placed
   role; the output strings of `wooloo-crew send`, labels, launch parameters and files on disk are unchanged.
 - [ ] 6.4 Update `docs/crew.md` and `docs/crew-claude-nativo.md`; archive this change.

@@ -1,0 +1,62 @@
+# Live checks 1–6 of #440 (crew roles on other machines), in Docker
+
+Protocol validation for `docs/crew-remote-hosts.md` §12, with two real `herdr-core` instances on Linux: a **hub** and a
+**machine M** that the hub adds with `hc machine add --via ssh`. It is a tool for whoever changes that design or bumps the
+pinned core; it is not part of CI and nothing in the app reads it.
+
+## Run
+
+Needs Docker and network access to `releases.herdr.dev`.
+
+```sh
+scripts/crew-remote-checks/all.sh 0.1.22      # every check on a fresh pair of hosts per group, about 4 minutes
+scripts/crew-remote-checks/all.sh 0.1.23
+OUT=/some/dir scripts/crew-remote-checks/all.sh 0.1.23      # transcripts go to $OUT/<version>/ (default /tmp/wooloo-crew-remote-checks)
+
+scripts/crew-remote-checks/run.sh up 0.1.23   # just the two hosts, linked; then run one script from checks/ by hand
+scripts/crew-remote-checks/checks/check3.sh
+scripts/crew-remote-checks/run.sh down        # removes the containers and the network (`down images` also the images)
+```
+
+The version is a published herdr-core release. The SHA-256 of its `linux-x86_64` archive is read from
+`wooloo/HerdrCoreInstall.swift` when it is the version the app pins, and from the release's `manifest.json` otherwise;
+the image build refuses an archive that does not match.
+
+What it creates, and only this: a Docker network `wooloo-p0-net` (`--internal`), containers `wooloo-p0-hub` and
+`wooloo-p0-m` (user `agent`; M runs sshd with keys only), and images `wooloo-p0:<version>`. The ssh key is generated inside the
+hub on each `up` and its public half is piped into M; no host directory is mounted, no host credential or host Herdr/hc
+session is used or touched, and the machines have no route out (the image downloads the core at build time only).
+
+## What each script checks
+
+| Script | Check of §12 |
+|---|---|
+| `checks/check1.sh` | 1: versions; `terminal.run on:m` with `caller` = hub and no parent → the child's `parent`, the hub's `afar` |
+| `checks/check2.sh` | 2: the role's `hc send` reaches the hub (tag), a typing person's draft (a real `hc attach` client), `--if idle` |
+| `checks/check3.sh` | 3 (B1): from a plain shell on M, send with no `caller` and with forged ones, read and get of the hub, and what else M can reach |
+| `checks/check4.sh` | 4: labels, `foreground.argv`, `status.app`, `cwd` vs `foreground.cwd`, the lag after a launch |
+| `checks/check5.sh` | 5: hub core restarts (`restart`, `kill -9`, `stop` + `start`) with a kept hub |
+| `checks/check5d.sh`, `checks/check5e.sh` | 5: the hub terminal is closed (`terminal.kill`), with and without `outlive_parent`; `terminal.rm` of a live one |
+| `checks/check6.sh` | 6: how long M keeps access to the hub (role finished, `hc rm`, `hc machine rm` and add, hub replaced) |
+
+Each line of a transcript is `$ (hub|m) <command>` followed by its literal output. The results, by version, are in
+`docs/crew-remote-hosts.md` §12.
+
+## What it proves, and what it does not
+
+It proves how **herdr-core** behaves on Linux for the calls the design relies on: the grant (`afar`), what a machine can and
+cannot call on the hub, how the hub tags text, the draft wait, the persistence across core restarts and the parameters that
+keep a remote child alive.
+
+It does **not** prove anything about Claude Code: `tools/fake-claude` is a Python script that enables bracketed paste, reports
+`OSC 7501 state=idle:app=claude-code` and logs every byte it is typed, so the real TUI (how it takes a pasted line, queued
+lines while it works, its process name and `foreground.argv`, when it reports `idle`, `--resume`) and the real start-up lag are
+untested. It does not exercise macOS, launchd or a real network (the line is an ssh connection inside an internal Docker
+network), several unix users on M, or two hubs to one M, and it does not read `~/.config/herdr-core/config.toml` settings
+(`notes`, `draft_wait`).
+
+## Files
+
+`Dockerfile` (one image for both hosts), `run.sh` (network, containers, key, cores, `hc machine add`), `all.sh`,
+`checks/lib.sh` (shared helpers: the launch parameters of §8 as `role_params`), `tools/fake-claude`, `tools/rpc.py` (a one-call
+JSON-RPC client for a core's socket), `tools/draft.py` (a person typing a draft into the hub terminal).

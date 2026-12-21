@@ -7,7 +7,7 @@ local state in Git's common directory and never in a versioned file, with at mos
 
 #### Scenario: Place a remote role
 - **WHEN** the user assigns a connected machine and an absolute root to a role
-- **THEN** wooloo shows what the grant allows (a process of the account on the machine can type into the hub as the person and read its screen and scrollback until the hub's terminal is restarted), requires confirmation, and Bring Up plans the role there.
+- **THEN** wooloo shows what the grant allows (a process of the account on the machine can type into the hub as the person and read its screen, scrollback and record until the hub's terminal is restarted; removing the machine only suspends it), requires confirmation, and Bring Up plans the role there.
 
 #### Scenario: Role started from another session
 - **WHEN** an edit would change the roster, board writer or a prompt of a crew with a remote role that was started from a session other than the selected one, and that session's records do not show it
@@ -49,7 +49,11 @@ Wooloo SHALL start a remote role as a child of the crew's hub terminal so the ro
 
 #### Scenario: Launch
 - **WHEN** a remote role starts
-- **THEN** the run names the hub as caller and neither a parent nor no-parent.
+- **THEN** the run names the hub as caller, neither a parent nor no-parent, and `outlive_parent: true`, so closing the hub's tab does not end the role.
+
+#### Scenario: The hub is a shell
+- **WHEN** a remote role is about to send to the hub and the hub's `status.app` is not `claude-code`
+- **THEN** its prompt has it not send, say so in its own terminal and wait, and Bring Up relaunches the lead with resume.
 
 #### Scenario: Hub replaced
 - **WHEN** a remote role's parent is not the live hub
@@ -75,8 +79,8 @@ finding the message's nonce in the role's screen or recent scrollback together w
 ### Requirement: Machine as principal
 
 Wooloo SHALL treat the machine as the principal of a remote message, since core attests the machine and not the
-terminal, and SHALL state that a process of the account on the machine can type into the hub untagged and read
-its screen.
+terminal, and SHALL state that a process of the account on the machine can type into the hub untagged or under any
+terminal id, including one that does not exist, and read its screen, scrollback and record.
 
 #### Scenario: Whois
 - **WHEN** the hub runs `wooloo-crew whois <machine>`
@@ -88,11 +92,16 @@ its screen.
 
 ### Requirement: The grant outlives the role
 
-Wooloo SHALL tell the user that a machine keeps access to the hub until the hub's terminal is restarted.
+Wooloo SHALL tell the user that a machine keeps access to the hub until the hub's terminal is restarted, and that
+removing the machine only suspends that access.
 
 #### Scenario: Role or machine removed
 - **WHEN** a remote role or machine is removed from the local state
 - **THEN** the plan says the machine can still reach the hub and offers to restart the hub.
+
+#### Scenario: Remove Machine
+- **WHEN** the user removes a machine that has a grant on the hub's terminal
+- **THEN** the confirmation says that access is suspended while the machine is removed, that adding it again restores it without a new launch, and that restarting the hub is the only revocation.
 
 ### Requirement: Relay through the hub
 
