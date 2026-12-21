@@ -71,13 +71,20 @@ extension CrewPlanner {
                                roles: manifest.roles.map { CrewRemotePlan.Role(name: $0.name, worktree: $0.worktree) })
     }
 
-    /// The hub's live terminal on this core, as an identity: its address and the nonce it was made with.
+    /// The crew's live terminals on this core that are its hub: those of the hub's role, and any that carries the mark (it granted access).
+    static func liveHubs(in terminals: [CrewPlanTerminal], crew: String, hubRole: String?) -> [CrewPlanTerminal] {
+        terminals.filter { terminal in
+            terminal.state == "live" && !terminal.address.contains("/") && Self.crew(of: terminal).map { CrewBoardText.same($0, crew) } == true
+                && (terminal.labels["crew.tab"] == hubRole && hubRole != nil || terminal.labels[CrewRemoteHub.markLabel] != nil)
+        }
+    }
+
+    /// The hub's live terminal on this core, as an identity: its address and the nonce it was made with. Nil when there is none or when
+    /// there are several (`liveHubs`): then none is chosen.
     static func chosenHub(crew: String, hubRole: String?, in remote: CrewRemotePlan.Input) -> CrewRemoteHub.Identity? {
-        guard let hubRole else { return nil }
-        return remote.terminals.first { terminal in
-            terminal.state == "live" && !terminal.address.contains("/") && terminal.labels["crew.tab"] == hubRole
-                && Self.crew(of: terminal).map { CrewBoardText.same($0, crew) } == true
-        }.map { CrewRemoteHub.Identity(address: $0.address, core: $0.labels["crew.core"]) }
+        let hubs = liveHubs(in: remote.terminals, crew: crew, hubRole: hubRole)
+        guard hubs.count == 1, let hub = hubs.first else { return nil }
+        return CrewRemoteHub.Identity(address: hub.address, core: hub.labels["crew.core"])
     }
 
     /// What `CrewRemoteHub.judge` makes of the role's terminal on its machine, nil when the role has none there (a role that is not

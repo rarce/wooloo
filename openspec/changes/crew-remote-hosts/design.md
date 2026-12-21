@@ -88,9 +88,11 @@ confirmation are phase 5; 2b gives them the API, dark like 2a).
    machine was offline — each `terminal.rm`'d. Then plan and start as `start` does: the lead is created in a new tab and resumed from its
    recorded conversation, and decision 2 replaces every remote role, so a machine still declared gets a new grant and a removed one none.
    *Before anything is touched* it needs the hub terminal, the consents of every declared machine already accepted, and the person's confirmation:
-   `confirmed` equal to the fingerprint of what will happen — the hub and the records to remove, the roles to replace with their machines and
-   **the conversation ids that will be resumed (the lead's and each role's)**, the roles that are left alone and why, and the strays; without any of
-   them it refuses and nothing was touched. **Once confirmed, Revoke always kills and sweeps (R6): a role that is working or has a draft never blocks it,
+   `confirmed` equal to the fingerprint of what cannot be undone and what is resumed — **every live terminal that is a hub** (the hub role's, or carrying the
+   mark; all are ended, so none keeps granting access, even when the plan of the crew as it is refuses two terminals of a role) and the records to remove, the strays, the
+   lead's conversation, and each role on a machine with the conversation id it resumes **if it is idle when the Revoke runs**. What a role is doing, and the plan's warnings, are
+   *not* in it (they change between the preview and the call); after the Revoke the plan's drop steps are compared with what was confirmed and a difference is a warning. Without
+   the fingerprint, a hub, or an accepted consent it refuses and nothing was touched. **Once confirmed, Revoke always kills and sweeps (R6): a role that is working or has a draft never blocks it,
    it stays on the dead hub with its reason, which the fingerprint includes.** A Bring Up that creates a new hub because the old one ended without a
    close sweeps the old marked records the same way (S4). Nothing in the UI yet. A failure after the hub is gone is reported as it is and Bring Up finishes the job (decision 2 only
    reads labels, so it is idempotent). What remains true and the consent text says: core deletes finished records a day after they ended (or
@@ -101,8 +103,9 @@ confirmation are phase 5; 2b gives them the API, dark like 2a).
    keys and only an empty value deletes one (`Registry::label`, `terminals.rs:381`; `terminal_label`, `api.rs:420`), and wooloo's own relabels after a
    Space move or a pin (`CoreSessionBackend` `labelMoved`/`clearPlaces`) send only the place keys, so the mark survives them (a test moves the hub's Space and
    checks it). A machine cannot label a terminal of the hub's core (`denied: hub only takes send, read, get and wait`), so the mark cannot be forged.
-   Closing the tab (5.6): after the `terminal.kill` of a user close (tab, pane or Space) answers, wooloo looks at the **closed terminal's own
-   labels**, with no list and no machine: `crew.remote` present means a grant may exist, whether the machine is connected or not (R2 b), and the
+   Closing the tab (5.6): after the `terminal.kill` of a user close (tab, pane or Space) answers (core 0.1.23's `terminal_kill`, `api.rs`, kills only a live
+   terminal and then answers with the record, labels included, live or already finished; `not_found` only for a record that is gone), wooloo looks at the **closed terminal's own
+   labels**, with no list and no machine (a reply without labels, or `not_found`, falls back to the labels of the last snapshot the backend read, without a call; a hub that had already finished is treated as one just killed): `crew.remote` present means a grant may exist, whether the machine is connected or not (R2 b), and the
    record is `terminal.rm`'d (a `not_found` is fine) together with the same sweep as Revoke's (R5). A hub from 2a with no mark is still found by its
    visible children (S5: a dev-only fallback, since 2a did not ship visible; it misses earlier hubs of another role): a terminal at an address with a `/` whose `crew.project` equals the closed terminal's **and** whose `crew.hub` equals its address
    (a crafted label on a machine's terminal cannot name another crew's or an unrelated terminal; R2 a). Any other tab, and a crew with no remote

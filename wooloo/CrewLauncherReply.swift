@@ -53,9 +53,9 @@ extension CrewPlanner {
         // Machines the hosts file no longer names that can still reach the hub: Revoke is offered with what it would do.
         var revoke: CrewReply.Revoke?
         if !plan.plan.strays.isEmpty,
-           let revocation = try CrewLauncher.revocation(of: bundle, root: root, appSpace: appSpace, on: connection, host: host,
-                                                        hostsAcceptance: hostsAcceptance) {
-            revoke = CrewReply.Revoke(machines: plan.plan.strays, fingerprint: revocation.fingerprint)
+           let found = try CrewLauncher.revocation(root: root, appSpace: appSpace, on: connection, host: host,
+                                                   hostsAcceptance: hostsAcceptance) {
+            revoke = CrewReply.Revoke(machines: plan.plan.strays, fingerprint: found.revocation.fingerprint)
         }
         return try reply(bundle.manifest, revision: CrewManifestStore.revision(of: bundle.text, root: root), actions: plan.actions,
                          steps: plan.steps, warnings: plan.warnings, instances: plan.instances, preview: plan.token, claude: plan.claude,

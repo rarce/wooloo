@@ -193,9 +193,17 @@ enum CrewPlanner {
         let crew = known == nil ? "" : crewID(root: manifest.root)
         let hubRole = known.flatMap { remoteHubRole(manifest, $0) }
         let hubIdentity = known.flatMap { chosenHub(crew: crew, hubRole: hubRole, in: $0) }
+        // Two live terminals that are the hub cannot be told apart as the one a role calls back: the roles on machines are left as they are.
+        let severalHubs = known.map { liveHubs(in: $0.terminals, crew: crew, hubRole: hubRole).map(\.address) } ?? []
+        let ambiguous = severalHubs.count > 1 ? "more than one terminal is the hub (\(severalHubs.joined(separator: ", "))); its role is left as it is" : nil
+        if let ambiguous { plan.steps.append(.warn("roles on machines: " + ambiguous)) }
         for role in manifest.roles {
             // A role on a machine whose own hub is gone is replaced, and one whose hub cannot be told is left alone, before anything
             // else is read of it: only what is known makes a drop (`CrewRemoteHub.judge`).
+            if let ambiguous, let remote, remote.hosts.machine(of: role.name) != nil {
+                plan.verdicts.append((role.name, .leaveAlone(ambiguous)))
+                continue
+            }
             if let remote, let standing = remoteStanding(role, crew: crew, chosen: hubIdentity, in: remote) {
                 switch standing {
                 case .current: break

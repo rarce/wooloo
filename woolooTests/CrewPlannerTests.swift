@@ -591,6 +591,22 @@ final class CrewPlannerTests: XCTestCase {
         XCTAssertEqual(result.warnings.filter { $0.contains("can still reach") }, ["old-box can still reach fx-lead until its terminal is replaced; Revoke ends it"])
     }
 
+    func testSeveralLiveHubsLeaveTheRolesOnMachinesAloneAndSayWhy() throws {
+        let (_, crew, text, manifest) = try base()
+        _ = text
+        let first = terminal("t1", tab: "fx-lead", role: "fx-lead", session: lead, crew: crew, front: true, name: "fx-lead")
+        let second = terminal("t7", tab: "fx-lead", role: "fx-lead", session: lead, crew: crew, front: true, name: "fx-lead", herdrTab: "other")
+        let remote = terminal("build-box/t2", tab: "fx-dev", role: "fx-dev", session: dev, crew: crew, hub: "t7", cwd: "/home/ci/wooloo")
+        let environment = try remoteEnvironment(terminals: [first, second, remote], hubs: ["t7": .live(core: nil)])
+        // The plan itself, without the check that refuses two terminals of a role: the role whose hub is the other live one is not moved.
+        let state = CrewPlanner.state(space: "space-1", terminals: [first, second])
+        let plan = try CrewPlanner.plan(manifest, state: state, environment: environment)
+        let why = "more than one terminal is the hub (t1, t7); its role is left as it is"
+        XCTAssertEqual(plan.verdicts.last?.verdict.text, "leave alone (\(why))")
+        XCTAssertFalse(plan.steps.contains { if case .dropRemoteTab = $0 { true } else { false } })
+        XCTAssertTrue(plan.steps.contains { $0.text == "warning: roles on machines: \(why)" }, "\(plan.steps.map(\.text))")
+    }
+
     func testTheTokenSaysWhatItReplaces() throws {
         let current = try standing(statuses: ["t1": .live(core: nil)]).0
         let gone = try standing(hub: "t7", statuses: ["t7": .gone]).0

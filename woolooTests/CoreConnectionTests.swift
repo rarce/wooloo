@@ -918,6 +918,26 @@ final class CoreConnectionTests: XCTestCase {
         XCTAssertEqual(core.callsTo("terminal.rm").compactMap { $0.params["terminal"] as? String }, ["t1"])
     }
 
+    func testAKillAnswerWithoutLabelsStillFindsAMarkedHubFromTheLastSnapshot() throws {
+        let marked = ["crew.project": "c1", "crew.tab": "lead", "crew.remote": "1"]
+        let core = hubCore([CoreTerminal(address: "t1", labels: marked), CoreTerminal(address: "t2", labels: marked, state: "finished")])
+        let backend = backend(core)
+        _ = try backend.snapshot()
+        // Core answers with no record at all: the labels are the ones the backend read.
+        core.overrides["terminal.kill"] = { params in ["address": params["terminal"] ?? ""] }
+        try backend.perform(.closePane(paneID: "t1"))
+        XCTAssertTrue(core.callsTo("terminal.rm").compactMap { $0.params["terminal"] as? String }.contains("t2"), "the sweep ran")
+        XCTAssertTrue(core.callsTo("terminal.rm").compactMap { $0.params["terminal"] as? String }.contains("t1"))
+    }
+
+    func testClosingAMarkedHubThatHadAlreadyFinishedRemovesItsRecordToo() throws {
+        let marked = ["crew.project": "c1", "crew.tab": "lead", "crew.remote": "1"]
+        let core = hubCore([CoreTerminal(address: "t1", labels: marked, state: "finished")])
+        try backend(core).perform(.closePane(paneID: "t1"))
+        XCTAssertEqual(core.callsTo("terminal.rm").compactMap { $0.params["terminal"] as? String }, ["t1"])
+        XCTAssertTrue(core.terminals.isEmpty)
+    }
+
     func testAnyOtherTerminalIsClosedWithNothingMoreThanItsKill() throws {
         // A crew's own role that no machine names, and a terminal of no crew whose label looks like a mark of someone else's.
         let core = hubCore([

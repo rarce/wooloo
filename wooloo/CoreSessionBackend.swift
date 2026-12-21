@@ -708,16 +708,25 @@ final class CoreSessionBackend: SessionBackend, @unchecked Sendable {
         }
     }
 
+    /// Ends `terminals`. For the ones that may have been the hub of roles on machines the labels come from the answer: core 0.1.23's
+    /// `terminal_kill` (`api.rs`) ends the terminal only if it is live and then answers with its record, labels included, whether it was
+    /// live or had already finished; it fails with `not_found` only for a record that is gone. Not relied on alone: a reply without labels,
+    /// or none, falls back to the labels of the last snapshot the backend read (`latestTerminals`, no extra call), and a terminal that
+    /// had finished or was already removed is treated like one that was just killed.
     private func kill(_ terminals: [String]) throws {
         let connection = try connection()
         var firstRefusal: CoreProtocolError?
         var ended: [CrewPlanTerminal] = []
+        let snapshot = lock.withLock { latestTerminals }
+        func known(_ address: String) -> [String: String] { snapshot.first { $0.address == address }?.labels ?? [:] }
         for terminal in terminals {
             do {
                 let killed = try connection.call("terminal.kill", ["terminal": terminal], as: KilledTerminal.self)
-                ended.append(CrewPlanTerminal(address: terminal, state: "finished", labels: killed.labels))
+                ended.append(CrewPlanTerminal(address: terminal, state: "finished", labels: known(terminal).merging(killed.labels) { $1 }))
             } catch CoreProtocolError.remote(kind: "not_found", _) {
-                continue // Another client already removed this terminal.
+                // Another client already removed this terminal: nothing to kill, but the sweep of the hub's records still applies.
+                ended.append(CrewPlanTerminal(address: terminal, state: "finished", labels: known(terminal)))
+                continue
             } catch let error as CoreProtocolError {
                 guard case .remote = error else { throw error }
                 if firstRefusal == nil { firstRefusal = error }

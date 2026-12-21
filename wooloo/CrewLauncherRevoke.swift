@@ -12,8 +12,11 @@ extension CrewPlanner {
         let preview: Preview
         let crew: String
         let hubRole: String?
-        /// The hub's live terminal on this core, nil when it has none.
-        let hub: CrewPlanTerminal?
+        /// The crew's live terminals on this core that are its hub (`liveHubs`): none, one, or several.
+        let hubs: [CrewPlanTerminal]
+        /// Every terminal of the crew the plan saw, on this core and on machines, finished ones of the machines included.
+        let seen: [CrewPlanTerminal]
+        let hosts: CrewHosts
     }
 
     /// The plan of the crew at `root` as `planReply` shows it. With `revoking`, the plan of the world in which the hub's terminal is gone:
@@ -30,11 +33,8 @@ extension CrewPlanner {
         var terminals = try CrewPlanTerminal.read(on: connection, crew: crew, machines: machines)
         let hubRole = CrewRemotePlan.hubRole(hosts: hosts, writer: manifest.board.writer,
                                              roles: manifest.roles.map { CrewRemotePlan.Role(name: $0.name, worktree: $0.worktree) })
-        let hub = terminals.first {
-            $0.state == "live" && !$0.address.contains("/") && $0.labels["crew.tab"] == hubRole
-                && crewOf($0, is: crew)
-        }
-        if revoking, let hub { terminals.removeAll { $0.address == hub.address } }
+        let hubs = liveHubs(in: terminals, crew: crew, hubRole: hubRole)
+        if revoking { terminals.removeAll { terminal in hubs.contains { $0.address == terminal.address } } }
         // What a machine's terminal says of the hub, finished ones too (they show that a machine had access), is read only when the crew
         // has a machine in play, so that a crew without one asks nothing more than it did.
         var seen = terminals
@@ -46,10 +46,10 @@ extension CrewPlanner {
         let preview = try preview(manifest, manifestText: text, terminals: terminals, appSpace: appSpace, machines: machines) {
             var environment = try CrewPlanInputs.environment(for: manifest, host: host, fresh: fresh, freshRoles: freshRoles)
             environment.remote = CrewRemoteFacts.input(hosts: hosts, crew: crew, on: connection, running: running, unreachable: unreached,
-                                                       terminals: seen, revoking: revoking ? hub?.address : nil, acceptance: hostsAcceptance)
+                                                       terminals: seen, revoking: revoking ? Set(hubs.map(\.address)) : [], acceptance: hostsAcceptance)
             return environment
         }
-        return Bundle(manifest: manifest, text: text, preview: preview, crew: crew, hubRole: hubRole, hub: hub)
+        return Bundle(manifest: manifest, text: text, preview: preview, crew: crew, hubRole: hubRole, hubs: hubs, seen: seen, hosts: hosts)
     }
 
     static func crewOf(_ terminal: CrewPlanTerminal, is id: String) -> Bool {
@@ -74,36 +74,61 @@ extension CrewPlanTerminal {
 }
 
 extension CrewLauncher {
-    /// What a Revoke would do, and the fingerprint of it: what the person confirms is what runs.
+    /// What a Revoke would do, and the fingerprint of it: what the person confirms is what runs. It covers what cannot be undone and what is
+    /// resumed: every live terminal that is a hub, the records that go with them, the machines that can still reach the hub, the lead's
+    /// conversation, and each role on a machine with the conversation it would resume **if it is idle when the Revoke runs**. What a role is
+    /// doing now, and the warnings of the plan, change between the preview and the call, so they are not in it.
     struct Revocation: Equatable, Sendable {
-        let hub: String
-        /// The finished records that go with it.
+        struct Role: Equatable, Sendable {
+            let role: String
+            let machine: String
+            let address: String
+            let session: String
+        }
+
+        /// Every live terminal of the crew that is its hub (the hub role's, or marked): all of them are ended.
+        let hubs: [String]
+        /// The finished records that go with them.
         let remove: [String]
-        /// What the plan does once the hub is gone: each role's verdict (with the conversation it resumes), each replacement, each warning
-        /// (the roles left alone and why).
-        let after: [String]
+        /// What the plan makes of the hub's role once they are gone: `resume (session …)` or `create`.
+        let lead: String
+        let replaceIfIdle: [Role]
         let strays: [String]
 
         var lines: [String] {
-            ["hub \(hub)"] + remove.map { "remove \($0)" } + after + strays.map { "stray \($0)" }
+            hubs.map { "hub \($0)" } + remove.map { "remove \($0)" } + ["lead: \(lead)"]
+                + replaceIfIdle.map { "replace if idle \($0.role) on \($0.machine) (\($0.address)): resume \($0.session)" }
+                + strays.map { "stray \($0)" }
         }
         var fingerprint: String { CrewManifestStore.revision(of: lines.joined(separator: "\n")) }
     }
 
-    /// The Revocation of the crew, nil when it has no hub terminal.
+    /// The Revocation of the crew, nil when it has no hub terminal. The plan it reads is that of the world without the hubs.
     @available(*, noasync, message: "Blocks its thread: call it inside BlockingWork")
-    static func revocation(of real: CrewPlanner.Bundle, root: String, appSpace: String?, on connection: CoreConnection, host: CrewBoardHost,
-                           hostsAcceptance: CrewHostsAcceptance) throws -> Revocation? {
-        guard let hub = real.hub else { return nil }
+    static func revocation(root: String, appSpace: String?, on connection: CoreConnection, host: CrewBoardHost,
+                           hostsAcceptance: CrewHostsAcceptance) throws -> (revocation: Revocation, bundle: CrewPlanner.Bundle)? {
         let dry = try CrewPlanner.planBundle(root: root, appSpace: appSpace, revoking: true, on: connection, host: host,
                                              hostsAcceptance: hostsAcceptance)
+        guard !dry.hubs.isEmpty else { return nil }
         let records = (try? CrewPlanTerminal.listAll(on: connection)) ?? []
-        let after = dry.preview.plan.verdicts.map { "\($0.role): \($0.verdict.text)" }
-            + dry.preview.plan.steps.compactMap { if case .dropRemoteTab = $0 { $0.text } else { nil } }
-            + dry.preview.warnings.map { "warning: \($0)" }
-        return Revocation(hub: hub.address,
-                          remove: CrewRemoteHub.sweep(in: records, crew: real.crew, hubRole: real.hubRole),
-                          after: after, strays: real.preview.plan.strays)
+        let lead = dry.preview.plan.verdicts.first { $0.role == dry.hubRole }?.verdict.text ?? "create"
+        let placed = dry.manifest.roles.compactMap { role -> Revocation.Role? in
+            guard let machine = dry.hosts.machine(of: role.name),
+                  let terminal = dry.seen.first(where: {
+                      $0.state == "live" && CrewPlanner.machine(of: $0.address) == machine && $0.labels["crew.tab"] == role.name
+                  }) else { return nil }
+            return Revocation.Role(role: role.name, machine: machine, address: terminal.address,
+                                   session: terminal.labels["crew.session"] ?? "unknown")
+        }
+        // The machines that can still reach any of the hubs (each hub's own strays), said once.
+        var strays: Set<String> = []
+        for hub in dry.hubs {
+            let identity = CrewRemoteHub.Identity(address: hub.address, core: hub.labels["crew.core"])
+            strays.formUnion(CrewRemoteHub.strays(in: dry.seen, crew: dry.crew, declared: Set(dry.hosts.machines.keys), hub: identity))
+        }
+        let revocation = Revocation(hubs: dry.hubs.map(\.address).sorted(), remove: CrewRemoteHub.sweep(in: records, crew: dry.crew, hubRole: dry.hubRole),
+                                    lead: lead, replaceIfIdle: placed, strays: strays.sorted())
+        return (revocation, dry)
     }
 
     /// Ends `address` and removes its record: a terminal that is not there is done, a live one is killed first.
@@ -151,22 +176,19 @@ extension CrewLauncher {
                        cancellation: ProcessCancellation?, tools: Tools, acceptance: CrewClaudeAcceptance? = nil,
                        hostsAcceptance: CrewHostsAcceptance? = nil) throws -> CrewReply {
         let remoteAcceptance = hostsAcceptance ?? .files(in: CrewHostsAcceptance.directory(in: runtimeRoot))
-        let real = try words {
-            try CrewPlanner.planBundle(root: root, appSpace: appSpace, on: connection, host: tools.host, hostsAcceptance: remoteAcceptance)
-        }
-        guard let revocation = try words({
-            try revocation(of: real, root: root, appSpace: appSpace, on: connection, host: tools.host, hostsAcceptance: remoteAcceptance)
+        guard let (revocation, dry) = try words({
+            try revocation(root: root, appSpace: appSpace, on: connection, host: tools.host, hostsAcceptance: remoteAcceptance)
         }) else {
             throw Failure("There is no hub terminal to revoke: nothing was changed. Bring Up starts the crew.")
         }
-        if !real.preview.consents.isEmpty {
-            let names = real.preview.consents.map(\.machine).joined(separator: ", ")
+        if !dry.preview.consents.isEmpty {
+            let names = dry.preview.consents.map(\.machine).joined(separator: ", ")
             throw Failure("Running a role on \(names) needs your confirmation first: nothing was changed. Bring Up asks for it.")
         }
         guard let confirmed, confirmed == revocation.fingerprint else {
-            throw Failure("Revoking \(revocation.hub) needs your confirmation of what it will do: nothing was changed. Preview it again and confirm it.")
+            throw Failure("Revoking \(revocation.hubs.joined(separator: ", ")) needs your confirmation of what it will do: nothing was changed. Preview it again and confirm it.")
         }
-        if let claude = real.preview.claude, acceptedOptions != claude.fingerprint {
+        if let claude = dry.preview.claude, acceptedOptions != claude.fingerprint {
             throw Failure("The crew's Claude options need your confirmation before it starts again: nothing was changed. Bring Up asks for it.")
         }
         if cancellation?.isCancelled == true { throw CancellationError() }
@@ -178,20 +200,32 @@ extension CrewLauncher {
             let lock = try CrewProjectLock(commonDirectory: commonDirectory, wait: tools.timing.lockWait,
                                            isCancelled: { cancellation?.isCancelled == true })
             defer { lock.release() }
-            do { try endAndRemove(revocation.hub, on: connection, kill: true, sleep: tools.sleep, poll: tools.timing.poll) } catch {
-                throw Failure("could not end \(revocation.hub): \(error.localizedDescription)")
+            // Every terminal that is a hub, not the first: the purpose is to cut access, so none is left.
+            for hub in revocation.hubs {
+                do { try endAndRemove(hub, on: connection, kill: true, sleep: tools.sleep, poll: tools.timing.poll) } catch {
+                    throw Failure("could not end \(hub): \(error.localizedDescription)")
+                }
             }
-            unremoved = sweepHubRecords(crew: real.crew, hubRole: real.hubRole, on: connection, sleep: tools.sleep, poll: tools.timing.poll)
+            unremoved = sweepHubRecords(crew: dry.crew, hubRole: dry.hubRole, on: connection, sleep: tools.sleep, poll: tools.timing.poll)
         }
-        let removed = "Revoked \(revocation.hub): the hub and \(revocation.remove.count) kept record(s) were removed"
+        let removed = "Revoked \(revocation.hubs.joined(separator: ", ")): the hub and \(revocation.remove.count) kept record(s) were removed"
         do {
-            let after = try CrewPlanner.planReply(root: root, appSpace: appSpace, fresh: false, on: connection, host: tools.host,
-                                                  hostsAcceptance: remoteAcceptance)
-            var reply = try start(root: root, space: space, appSpace: appSpace, preview: after.preview, revision: nil,
-                                  acceptedOptions: acceptedOptions, acceptedRemote: after.consentsFingerprint, on: connection, hc: hc,
+            let after = try CrewPlanner.planBundle(root: root, appSpace: appSpace, on: connection, host: tools.host,
+                                                   hostsAcceptance: remoteAcceptance)
+            var reply = try start(root: root, space: space, appSpace: appSpace, preview: after.preview.token, revision: nil,
+                                  acceptedOptions: acceptedOptions, acceptedRemote: CrewPlanner.consentDigest(after.preview.consents), on: connection, hc: hc,
                                   session: session, crewCLI: crewCLI, runtimeRoot: runtimeRoot, cancellation: cancellation, tools: tools,
                                   acceptance: acceptance, hostsAcceptance: remoteAcceptance)
             reply.warnings.insert(removed + ".", at: 0)
+            // What the plan after the revoke replaces is what the person confirmed: a difference is said.
+            for step in after.preview.plan.steps {
+                guard case .dropRemoteTab(let replacement) = step else { continue }
+                let confirmed = revocation.replaceIfIdle.first { $0.role == replacement.role }
+                if confirmed?.session != replacement.session || confirmed?.address != replacement.address {
+                    reply.warnings.append("\(replacement.role) on \(replacement.machine) is replaced (\(replacement.address), conversation \(replacement.session)) "
+                        + "although that is not what was confirmed")
+                }
+            }
             if !unremoved.isEmpty {
                 reply.warnings.append("could not remove \(unremoved.joined(separator: ", ")): the machines may still read them until they are removed")
             }

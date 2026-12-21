@@ -2288,9 +2288,8 @@ extension CrewLauncherTests {
 
     private func revocation(_ h: Harness) throws -> CrewLauncher.Revocation {
         let acceptance = CrewHostsAcceptance.files(in: CrewHostsAcceptance.directory(in: h.runtime))
-        let real = try CrewPlanner.planBundle(root: h.root, appSpace: nil, on: h.connection, host: h.tools.host, hostsAcceptance: acceptance)
-        return try XCTUnwrap(CrewLauncher.revocation(of: real, root: h.root, appSpace: nil, on: h.connection, host: h.tools.host,
-                                                     hostsAcceptance: acceptance))
+        return try XCTUnwrap(CrewLauncher.revocation(root: h.root, appSpace: nil, on: h.connection, host: h.tools.host,
+                                                     hostsAcceptance: acceptance)).revocation
     }
 
     private func revoke(_ h: Harness, confirmed: String?) throws -> CrewReply {
@@ -2327,9 +2326,9 @@ extension CrewLauncherTests {
         let leadSession = try XCTUnwrap(h.labels("fx-lead")?["crew.session"])
         h.screen("fx-dev", Self.emptyPrompt)
         let revocation = try revocation(h)
-        XCTAssertEqual(revocation.hub, "t1")
-        XCTAssertTrue(revocation.after.contains("fx-lead: resume (session \(leadSession))"), "\(revocation.after)")
-        XCTAssertTrue(revocation.after.contains { $0.hasPrefix("replace fx-dev on build-box (build-box/t2)") && $0.hasSuffix("resume \(session)") }, "\(revocation.after)")
+        XCTAssertEqual(revocation.hubs, ["t1"])
+        XCTAssertEqual(revocation.lead, "resume (session \(leadSession))")
+        XCTAssertEqual(revocation.replaceIfIdle, [.init(role: "fx-dev", machine: "build-box", address: "build-box/t2", session: session)])
         let reply = try revoke(h, confirmed: revocation.fingerprint)
         XCTAssertTrue(reply.warnings.first?.hasPrefix("Revoked t1:") == true, "\(reply.warnings)")
 
@@ -2348,12 +2347,39 @@ extension CrewLauncherTests {
         let h = try remoteStarted()
         let old = try XCTUnwrap(h.address("fx-dev"))
         h.core.update { $0.facts[old]?["status"] = ["app": "claude-code", "state": "working"] }
-        let revocation = try revocation(h)
-        XCTAssertTrue(revocation.after.contains("warning: fx-dev: working; Bring Up replaces it when idle"), "\(revocation.after)")
-        let reply = try revoke(h, confirmed: revocation.fingerprint)
+        // What a role is doing is not in the fingerprint: it is the same idle or working.
+        let working = try revocation(h)
+        h.core.update { $0.facts[old]?["status"] = ["app": "claude-code", "state": "idle"] }
+        let idle = try revocation(h)
+        XCTAssertEqual(working.fingerprint, idle.fingerprint)
+        XCTAssertFalse(working.lines.joined().contains("working"))
+        h.core.update { $0.facts[old]?["status"] = ["app": "claude-code", "state": "working"] }
+        // Confirmed while it was idle, it is working when the Revoke runs: the Revoke goes on, and the role stays on the dead hub.
+        let reply = try revoke(h, confirmed: idle.fingerprint)
         XCTAssertNil(h.terminals().first { $0.address == "t1" })
         XCTAssertEqual(h.terminals().first { $0.address == old }?.state, "live", "what is working is not touched")
         XCTAssertTrue(reply.warnings.contains("fx-dev: working; Bring Up replaces it when idle"), "\(reply.warnings)")
+    }
+
+    func testARevokeEndsEveryLiveTerminalThatIsAHubNotOnlyTheFirst() throws {
+        let h = try remoteStarted()
+        let crew = CrewPlanner.crewID(root: h.root)
+        // A second terminal of the lead's role, in another tab, which also carries the mark: it would keep granting access.
+        h.core.update { core in
+            core.terminals.append(CoreTerminal(address: "t7", argv: ["/bin/zsh"], cwd: h.root, labels: [
+                "crew.project": crew, "crew.tab": "fx-lead", "crew.remote": "1", "herdr.tab": "\(crew)-other", "herdr.space": crew]))
+        }
+        // The plan of the crew as it is refuses two terminals of a role; the Revoke is what cuts access, so it does not.
+        let found = try XCTUnwrap(CrewLauncher.revocation(root: h.root, appSpace: nil, on: h.connection, host: h.tools.host,
+                                                          hostsAcceptance: .files(in: CrewHostsAcceptance.directory(in: h.runtime))))
+        XCTAssertEqual(found.revocation.hubs, ["t1", "t7"])
+        _ = try CrewLauncher.revoke(root: h.root, space: "space-1", appSpace: nil, confirmed: found.revocation.fingerprint,
+                                    acceptedOptions: found.bundle.preview.claude?.fingerprint, on: h.connection, hc: "/usr/local/bin/hc",
+                                    session: "crew-test", crewCLI: h.cli, runtimeRoot: h.runtime, cancellation: nil, tools: h.tools)
+        XCTAssertNil(h.terminals().first { $0.address == "t1" })
+        XCTAssertNil(h.terminals().first { $0.address == "t7" })
+        XCTAssertEqual(h.core.callsTo("terminal.kill").filter { ["t1", "t7"].contains($0.params["terminal"] as? String ?? "") }.count, 2)
+        XCTAssertNotNil(liveAddress(h, "fx-lead"))
     }
 
     func testAMachineTheHostsFileNoLongerNamesIsOfferedARevokeWithItsFingerprint() throws {
