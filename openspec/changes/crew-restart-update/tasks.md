@@ -9,23 +9,23 @@
 
 ## 2. Launch and plan
 
-- [ ] 2.1 `CrewLauncherRun`: write `crew.claude_version` and `crew.claude_pid` after a launch that reports (start and resume),
+- [x] 2.1 `CrewLauncherRun`: write `crew.claude_version` and `crew.claude_pid` after a launch that reports (start and resume),
   from a version read once per run. Tests with `FakeCoreServer`.
-- [ ] 2.2 `CrewPlan.restricted(to:)` and `CrewLauncher.restart(roles:)`: the plan Bring Up makes, kept to the chosen roles, each
+- [x] 2.2 `CrewPlan.restricted(to:)` and `CrewLauncher.restart(roles:)`: the plan Bring Up makes, kept to the chosen roles, each
   of which must be a resume. Tests: only those roles' steps; a role that would start new is refused; options not confirmed
   are refused as in Bring Up; the lock is released between roles.
-- [ ] 2.2b `Run.restartAgent`: `resumeAgent` without its two fallbacks. `FakeHerdrServer` tests: `--resume` that exits leaves the
+- [x] 2.2b `Run.restartAgent`: `resumeAgent` without its two fallbacks. `FakeHerdrServer` tests: `--resume` that exits leaves the
   role stopped with "claude could not resume <id>; see its tab" and types no `--session-id` line; an invalid id refuses
   before `/exit`; the restart resumes `crew.session`, not another conversation.
-- [ ] 2.3 The exit: `terminal.send` of `/exit` with core's draft hold and its cancel; the wait for the shell. Tests: sent text,
+- [x] 2.3 The exit: `terminal.send` of `/exit` with core's draft hold and its cancel; the wait for the shell. Tests: sent text,
   `if`, cancel on the budget, the 20 s timeout, nothing sent after `/exit`.
 
 ## 3. UI and docs
 
-- [ ] 3.1 `CrewClaudeAvailability`: the installed version with its own age (5 min), shared by concurrent callers. Tests.
-- [ ] 3.2 Roster: the notice, the per-role action and its reasons, **Restart Idle Roles** in the ⋯ menu, progress and result
+- [x] 3.1 `CrewClaudeAvailability`: the installed version with its own age (5 min), shared by concurrent callers. Tests.
+- [x] 3.2 Roster: the notice, the per-role action and its reasons, **Restart Idle Roles** in the ⋯ menu, progress and result
   through the existing start progress. VoiceOver labels and announcement.
-- [ ] 3.3 `docs/crew.md`: the action, what it needs, the manual workaround, that it resumes the launch's conversation
+- [x] 3.3 `docs/crew.md`: the action, what it needs, the manual workaround, that it resumes the launch's conversation
   (not one changed by `/clear` or `/resume`), and the `claude`/`PATH` limitation.
 
 ## 4. Checks

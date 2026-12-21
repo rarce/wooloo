@@ -44,7 +44,7 @@ extension CrewLauncher {
                 let (outcome, warnings) = try restartOne(role, root: root, space: space, appSpace: appSpace, on: connection, hc: hc,
                                                          session: session, crewCLI: crewCLI, runtimeRoot: runtimeRoot,
                                                          commonDirectory: commonDirectory, cancellation: cancellation, tools: tools,
-                                                         acceptance: acceptance ?? .files(in: CrewClaudeAcceptance.directory(in: runtimeRoot)))
+                                                         acceptance: acceptance ?? CrewClaudeAcceptance.files(in: CrewClaudeAcceptance.directory(in: runtimeRoot)))
                 report.entries.append(.init(role: role, outcome: outcome))
                 report.warnings += warnings
             } catch is CancellationError {
