@@ -36,6 +36,23 @@ enum CrewRemoteDelivery {
         case unknown(Why)
     }
 
+    /// The one of two readings of the same send that says more, the first when they say as much. A read that failed or was cut says nothing; a
+    /// screen without the message, less than one that shows it (`noInputBox` does).
+    static func stronger(_ first: Verdict, _ second: Verdict) -> Verdict {
+        func rank(_ verdict: Verdict) -> Int {
+            switch verdict {
+            case .unknown(.unread): 0
+            case .unknown(.incomplete): 1
+            case .unknown(.notFound): 2
+            case .unknown(.noInputBox): 3
+            case .typed: 4
+            case .joinedToDraft: 5
+            case .delivered: 6
+            }
+        }
+        return rank(second) > rank(first) ? second : first
+    }
+
     /// Claude's mark in front of a submitted message in the transcript, and in front of the prompt.
     private static let echoMarks: Set<Character> = [">", "❯", "›"]
 

@@ -59,9 +59,11 @@ final class CrewRemoteMessagingTests: XCTestCase {
     }
 
     func testWhoisSaysWhatItShowsAndWhatItDoesNot() {
-        let message = CrewRemoteMessaging.whoisMessage(machine: "build-box", role: "fx-dev", terminal: "build-box/t2")
+        let message = CrewRemoteMessaging.whoisMessage(machine: "build-box", role: "fx-dev", terminals: ["build-box/t2"], identified: true)
         XCTAssertTrue(message.hasPrefix("from machine build-box (role fx-dev); terminal claimed t2."), message)
         XCTAssertTrue(message.contains("not who sent a message"), message)
         XCTAssertTrue(message.contains("any terminal id, or none"), message)
+        XCTAssertEqual(message, "from machine build-box (role fx-dev); terminal claimed t2. This shows that the role runs on build-box, not who sent a "
+            + "message: a process of the account on build-box can send as any terminal id, or none.")
     }
 }

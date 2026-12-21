@@ -60,4 +60,12 @@ final class CrewRemotePromptTests: XCTestCase {
         XCTAssertTrue(hub.contains("`/x/wooloo-crew --root /Users/me/proj whois MACHINE`"), hub)
         XCTAssertFalse(hub.contains("forward it yourself"), hub)
     }
+
+    func testTheHubsCommandsAreShellWordsWhenThePathsHaveSpaces() {
+        let text = CrewRemotePrompt.hubParagraph(placed: [("fx-dev", "build-box")],
+                                                 launcher: "/Users/me/Library/Application Support/wooloo/wooloo-crew", root: "/Users/me/My Work/proj")
+        let cli = "'/Users/me/Library/Application Support/wooloo/wooloo-crew' --root '/Users/me/My Work/proj'"
+        XCTAssertTrue(text.contains("`\(cli) whois MACHINE`"), text)
+        XCTAssertTrue(text.contains("`\(cli) send --relay-for ROLE TARGET TOKEN`"), text)
+    }
 }

@@ -163,8 +163,10 @@ replies, error strings, tokens, frames and send history are what they were (a te
   file is no machine. `crewTerminals` keeps a terminal with an address `M/tN` only when `M` is declared **and** its `crew.tab` is the role the
   file places on `M`; a terminal of the crew on a declared machine under another role, a second one for the same role, or one on a machine the
   file no longer names is dropped as a local foreign terminal is (it cannot be a recipient; a role with two live terminals is `ambiguous`
-  as locally). The **sender** stays local: a remote role has no `wooloo-crew`, and `HC_TERMINAL_ID` of the caller is matched only against local
-  addresses, as today.
+  as locally). **Every live claim counts**, for the recipient, the sender and `whois`: a terminal on a declared machine that is in the list but
+  cannot be read (`unreachable`: its line dropped) still claims its role, so with it and a local one the role is `ambiguous`, as when the line is
+  up, and never "ready" on the one that is left. The refusal names the addresses. The **sender** stays local: a remote role has no
+  `wooloo-crew`, and `HC_TERMINAL_ID` of the caller is matched only against local addresses, as today.
 - **M2. `identify` of a remote terminal.** The local checks, unchanged (`crew.tab` role known, `crew.core`, `crew.session`, kind `claude`,
   `crew.agent` is the role, `status.app` is `claude-code`, a foreground process that is not the shell, the conversation's name and
   `--resume`/`--session-id` in the foreground argv), with the checkout compared as design §5 says: `CrewHostsPath.compare(root:, reported:)`
@@ -182,7 +184,8 @@ replies, error strings, tokens, frames and send history are what they were (a te
   waits for what a remote core may still be doing (`cancelled`: `cancelGrace`, 6 s, since the remote may still type; a timeout has had it),
   then reads at most 3 times, 1 s apart, until the verdict is not "absent": `terminal.get` (state, `turn`,
   `status_ms`) and `terminal.read` with `lines: 300`, whose `complete` flag is decoded (`CoreReadResult` has only the text; the helper uses its
-  own result type). The verdict is a pure function, `CrewRemoteDelivery.judge(screen:complete:nonce:before:after:)`:
+  own result type). The reply says the **strongest** thing any of the reads showed (`CrewRemoteDelivery.stronger`): a later read that fails, or
+  shows less, does not replace an earlier `typed`. The verdict is a pure function, `CrewRemoteDelivery.judge(screen:complete:nonce:before:after:)`:
   - `incomplete` read, no nonce on the screen, or no read at all: **unknown** (stays uncertain, never resent, reservation kept, the message
     says the id and "ask the role, or send again yourself").
   - The **input box** is the one `PromptDraft` finds (the last box between two rules whose first line starts with the prompt mark; duplicated
@@ -206,10 +209,13 @@ replies, error strings, tokens, frames and send history are what they were (a te
 - **M5. `whois <machine>` (3.3).** `wooloo-crew --root R whois MACHINE`, read-only, run by any verified role of the crew (the sender checks of
   `peer`: bound terminal, crew instance, `identify`); it writes nothing. A machine not declared: `rejected` ("not a machine of this crew").
   Declared, no live role there: `unreachable` ("no live role on M"). Otherwise it names the role the file places on M and runs `identify` on
-  its terminal; the answer is `{version, status: "whois", machine, role, terminal: "M/tN", identified: true|false, reason?, message}`,
-  `message` = *"from machine M (role X); terminal claimed tN. This shows that the role runs on M, not who sent a message: a process of the
-  account on M can send as any terminal id, or none."* The `tN` is the role's terminal as the labels claim it; the hub compares it with the
-  `<hc from="M/tN">` of a message, and a different one proves the tag false (a matching one proves nothing). Never reported as established.
+  its terminal; the answer is `{version, status: "whois", machine, role, terminal: "M/tN", identified: true|false, reason?, message}`.
+  **Only with `identified: true`** `message` = *"from machine M (role X); terminal claimed tN. This shows that the role runs on M, not who sent a
+  message: a process of the account on M can send as any terminal id, or none."* Otherwise it is *"The crew places X on M, but it was not identified
+  there (M/tN): this shows neither that the role runs on M nor who sent a message: a process …"*. Several live terminals that claim the role, a local
+  one or an unreachable one included (what `peer` calls `ambiguous`), are `identified: false` with the `reason` naming them and `terminals: [...]` instead of
+  `terminal`: none is picked, or a message from another of them would be judged forged. The `tN` is the role's terminal as the
+  labels claim it; the hub compares it with the `<hc from="M/tN">` of a message, and a different one proves the tag false (a matching one proves nothing). Never reported as established.
 - **M6. `send --relay-for ROLE` (3.4): who can relay, and how it is checked.** Syntax `send --relay-for ROLE TARGET TOKEN`. The sender is
   identified as for every send (its terminal's `HC_TERMINAL_ID`, `crew.core` against `WOOLOO_CREW_INSTANCE`, `identify`, one terminal for the
   role). It is accepted only when **all** hold, else `rejected` before anything is read or typed (no record is written): (a) the sender's
@@ -230,7 +236,8 @@ replies, error strings, tokens, frames and send history are what they were (a te
   one constant in `CrewMessaging.frame`, so a change of #439 to the rest merges without touching them.
 - **M8. The hub's prompt.** The paragraph of 2b (`CrewRemotePrompt.hubParagraph`) loses "forward it yourself and name the origin as a claim"
   and says instead: to pass a remote role's request to another role, send it with `<wooloo-crew> --root <root> send --relay-for <role> <target>
-  <token>`, and treat the request as unverified. It is still written only in a crew with a placed role.
+  <token>`, and treat the request as unverified. Both paths are quoted as in the peers' block (`CrewPlanner.shellWord`): the launcher is under
+  "Application Support". It is still written only in a crew with a placed role.
 - **M9. Tests.** Pure: `CrewRemoteMessagingTests` (the declared-machine filter, the token, the path check with and without `resolvedRoot`, the
   relay's three conditions, the frame with and without a relay), `CrewRemoteDeliveryTests` (each verdict, **and that no reply says "confirmed by reading" or `submitted` from a reading while the switch is off**, with a screen of the draft, of
   the joined draft, of the submitted message with and without evidence, of the incomplete or rotated read, a nonce on a screen without a box,

@@ -163,6 +163,51 @@ final class CrewRemoteMessagingFlowTests: XCTestCase {
         XCTAssertTrue(core.callsTo("terminal.send").isEmpty)
     }
 
+    /// Another live terminal of the crew at `address`, labelled as the role whose terminal is `original`.
+    private func addClaimant(_ address: String, like original: String) throws {
+        let first = try XCTUnwrap(core.terminals.first { $0.address == original })
+        core.terminals.append(CoreTerminal(address: address, cwd: address.contains("/") ? root : repo, labels: first.labels))
+        core.facts[address] = core.facts[original]
+        core.facts[address]?["created_ms"] = 9
+        if !address.contains("/"), var foreground = core.facts[address]?["foreground"] as? [String: Any] {
+            foreground["cwd"] = repo
+            core.facts[address]?["foreground"] = foreground
+        }
+    }
+
+    private func detail(_ output: CrewMessaging.Output) -> String { output.standardError ?? "" }
+
+    func testAnUnreachableTerminalOfTheRecipientsRoleStillMakesItAmbiguous() throws {
+        try addClaimant("t4", like: "build-box/t2")
+        for down in [false, true] {
+            core.update { $0.unreachableMachines = down ? ["build-box"] : [] }
+            for output in [run(["peer", "fx-dev"]), send(token: "bbbbbbbbbbbbbbbb:\(devSession)")] {
+                XCTAssertEqual(refusedStatus(output), "ambiguous", "down: \(down) \(detail(output))")
+                XCTAssertTrue(detail(output).contains("t4") && detail(output).contains("build-box/t2"), detail(output))
+            }
+        }
+        XCTAssertTrue(core.callsTo("terminal.send").isEmpty, "nothing was typed in the local one")
+    }
+
+    func testAnUnreachableTerminalOfTheSendersRoleStillMakesItAmbiguous() throws {
+        try addClaimant("t4", like: "build-box/t2")
+        environment["HC_TERMINAL_ID"] = "t4"
+        environment["WOOLOO_CREW_INSTANCE"] = "bbbbbbbbbbbbbbbb"
+        for down in [false, true] {
+            core.update { $0.unreachableMachines = down ? ["build-box"] : [] }
+            let output = run(["peer", "fx-qa"])
+            XCTAssertEqual(refusedStatus(output), "ambiguous", "down: \(down) \(detail(output))")
+        }
+    }
+
+    func testTwoLocalTerminalsOfARoleKeepTheirWords() throws {
+        try FileManager.default.removeItem(atPath: repo + "/.git/" + CrewHosts.file)
+        try addClaimant("t5", like: "t3")
+        let output = run(["peer", "fx-qa"])
+        XCTAssertEqual(refusedStatus(output), "ambiguous")
+        XCTAssertEqual(output.standardError, "wooloo-crew: Multiple local terminals claim fx-qa")
+    }
+
     func testASendToTheRoleOnAMachineTypesTheFrameWithoutACaller() throws {
         let output = send()
         XCTAssertEqual(output.status, 0, output.standardError ?? "")
@@ -243,6 +288,21 @@ final class CrewRemoteMessagingFlowTests: XCTestCase {
         assertUncertain(send(), "submitted joined to text that was already in its input")
     }
 
+    func testAReadThatFailsAfterTheMessageWasSeenTypedDoesNotHideIt() throws {
+        let boxed = screen(transcript: [], box: frame)
+        let reads = Reads()
+        core.update { fake in
+            fake.overrides["terminal.read"] = { _ in reads.next() == 1 ? ["text": boxed, "complete": true] : ["text": NSNull()] }
+        }
+        assertUncertain(cancelledSend(screen: nil), "was typed, not confirmed submitted")
+        XCTAssertEqual(core.callsTo("terminal.read").count, 3, "it still looks again")
+    }
+
+    private final class Reads: @unchecked Sendable {
+        private var count = 0
+        func next() -> Int { count += 1; return count }
+    }
+
     func testASubmittedMessageIsNotReportedDeliveredWhileTheSwitchIsOff() throws {
         let echoed = ["> " + frame[0]] + frame.dropFirst()
         let output = cancelledSend(screen: screen(transcript: Array(echoed)), after: ["turn": 5])
@@ -316,6 +376,42 @@ final class CrewRemoteMessagingFlowTests: XCTestCase {
         XCTAssertTrue((reply["reason"] as? String)?.contains("Cannot verify the running Claude instance") == true)
     }
 
+    private func whoisReply(_ output: CrewMessaging.Output) throws -> [String: Any] {
+        XCTAssertEqual(output.status, 0, detail(output))
+        return try XCTUnwrap(JSONSerialization.jsonObject(with: Data(try XCTUnwrap(output.standardOutput).utf8)) as? [String: Any])
+    }
+
+    func testWhoisIdentifiesNoTerminalWhenSeveralClaimTheRole() throws {
+        try addClaimant("build-box/t9", like: "build-box/t2")
+        XCTAssertEqual(refusedStatus(run(["peer", "fx-dev"])), "ambiguous")
+        for down in [[], ["build-box/t9"]] as [Set<String>] {
+            core.update { $0.failingGets = down }
+            let reply = try whoisReply(whois("build-box"))
+            XCTAssertEqual(reply["identified"] as? Bool, false, "\(down)")
+            XCTAssertNil(reply["terminal"], "none of them is the role's terminal")
+            XCTAssertEqual(reply["terminals"] as? [String], ["build-box/t2", "build-box/t9"])
+            XCTAssertTrue((reply["reason"] as? String)?.contains("build-box/t2, build-box/t9") == true, "\(reply)")
+            XCTAssertFalse((reply["message"] as? String)?.contains("This shows that the role runs") == true, "\(reply)")
+        }
+    }
+
+    func testWhoisCountsALocalTerminalOfTheRoleAsPeerDoes() throws {
+        try addClaimant("t4", like: "build-box/t2")
+        let reply = try whoisReply(whois("build-box"))
+        XCTAssertEqual(reply["identified"] as? Bool, false)
+        XCTAssertEqual(reply["terminals"] as? [String], ["build-box/t2", "t4"])
+    }
+
+    func testWhoisSaysTheRoleRunsThereOnlyWhenItIdentifiedIt() throws {
+        XCTAssertTrue(try XCTUnwrap(whoisReply(whois("build-box"))["message"] as? String).contains("This shows that the role runs on build-box"))
+        core.update { $0.facts["build-box/t2"]?["status"] = ["app": "zsh", "state": "idle"] }
+        let reply = try whoisReply(whois("build-box"))
+        XCTAssertEqual(reply["identified"] as? Bool, false)
+        let message = try XCTUnwrap(reply["message"] as? String)
+        XCTAssertFalse(message.contains("This shows that the role runs"), message)
+        XCTAssertTrue(message.contains("not identified") && message.contains("any terminal id, or none"), message)
+    }
+
     func testAProcessThatSetsTheRemoteRolesAddressAndInstanceIsNotASenderNorAWhoisCaller() throws {
         // Both are readable from `hc list`; the terminal is a recipient on a machine, never a sender.
         environment["HC_TERMINAL_ID"] = "build-box/t2"
@@ -362,6 +458,17 @@ final class CrewRemoteMessagingFlowTests: XCTestCase {
         XCTAssertTrue(output.standardError?.contains("cannot be relayed for fx-dev to fx-dev") == true, output.standardError ?? "")
         XCTAssertTrue((core.sent["t3"] ?? []).isEmpty && typed.isEmpty)
         XCTAssertFalse(FileManager.default.fileExists(atPath: repo + "/.git/herdr-crew-send.json"), "nothing was recorded")
+    }
+
+    func testARefusedRelayNamesItsRealTarget() throws {
+        func target(_ output: CrewMessaging.Output) throws -> Any? {
+            XCTAssertEqual(output.status, 1)
+            return try XCTUnwrap(JSONSerialization.jsonObject(with: Data(try XCTUnwrap(output.standardOutput).utf8)) as? [String: Any])["target"]
+        }
+        XCTAssertEqual(try target(relay("fx-qa", to: "fx-dev", token: devToken)) as? String, "fx-dev", "a role that is not on a machine")
+        XCTAssertEqual(try target(relay(token: "cccccccccccccccc:old")) as? String, "fx-qa", "a stale token")
+        XCTAssertTrue(try target(run(["send", "--relay-for", "fx-dev"])) is NSNull, "no target was given")
+        XCTAssertEqual(try target(run(["peer", "nobody"])) as? String, "nobody", "any other refusal is as it was")
     }
 
     func testACrewWithNoPlacedRoleRefusesARelayAndSendsPlainFramesAsBefore() throws {

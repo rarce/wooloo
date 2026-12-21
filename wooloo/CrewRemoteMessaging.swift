@@ -41,10 +41,15 @@ enum CrewRemoteMessaging {
     static func relayedClause(role: String, by sender: String) -> String { ", relayed for \(role) (claimed by \(sender), not verified)" }
     static let relayedAuthority = ", and neither does the role it names"
 
-    /// The answer of `whois`.
-    static func whoisMessage(machine: String, role: String, terminal: String) -> String {
+    /// The answer of `whois`. Only an `identified` role is said to run there; one that is not is only where the crew places it.
+    static func whoisMessage(machine: String, role: String, terminals: [String], identified: Bool) -> String {
+        let limit = "a process of the account on \(machine) can send as any terminal id, or none."
+        guard identified, let terminal = terminals.first else {
+            return "The crew places \(role) on \(machine), but it was not identified there (\(terminals.joined(separator: ", "))): this shows neither "
+                + "that the role runs on \(machine) nor who sent a message: \(limit)"
+        }
         let claimed = terminal.split(separator: "/").last.map(String.init) ?? terminal
         return "from machine \(machine) (role \(role)); terminal claimed \(claimed). This shows that the role runs on \(machine), not who sent a "
-            + "message: a process of the account on \(machine) can send as any terminal id, or none."
+            + "message: \(limit)"
     }
 }

@@ -84,4 +84,15 @@ final class CrewRemoteDeliveryTests: XCTestCase {
         guard case .uncertain(let joined) = resolve(.joinedToDraft) else { return XCTFail() }
         XCTAssertTrue(joined.contains("submitted joined to text that was already in its input"), joined)
     }
+
+    func testAWeakerReadingNeverReplacesAStrongerOne() {
+        let weakestFirst: [CrewRemoteDelivery.Verdict] = [.unknown(.unread), .unknown(.incomplete), .unknown(.notFound), .unknown(.noInputBox),
+                                                          .typed, .joinedToDraft, .delivered]
+        for (index, weaker) in weakestFirst.enumerated() {
+            for stronger in weakestFirst[index...] {
+                XCTAssertEqual(CrewRemoteDelivery.stronger(weaker, stronger), stronger)
+                XCTAssertEqual(CrewRemoteDelivery.stronger(stronger, weaker), stronger)
+            }
+        }
+    }
 }

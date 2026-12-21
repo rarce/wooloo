@@ -98,6 +98,14 @@ terminal id, including one that does not exist, and read its screen, scrollback 
 - **WHEN** the hub runs `wooloo-crew whois <machine>`
 - **THEN** it answers "from machine M (role X); terminal claimed tN" and says that this does not prove who sent a message.
 
+#### Scenario: whois cannot identify the role
+- **WHEN** the role's terminal does not pass the identity checks, or several live terminals claim the role, one that cannot be read now included
+- **THEN** it answers `identified: false` with the reason, names every claiming terminal and picks none, and does not say that the role runs on the machine.
+
+#### Scenario: A claim that cannot be read still counts
+- **WHEN** a local terminal and a listed one on the role's machine claim the same role, and the machine's line drops
+- **THEN** `peer` and `send` still answer `ambiguous`, and nothing is sent to the one that is left.
+
 #### Scenario: Whois of a machine the crew does not declare
 - **WHEN** `wooloo-crew whois <machine>` names a machine the hosts file does not declare, or one with no live role
 - **THEN** it is refused and says which of the two it is.
