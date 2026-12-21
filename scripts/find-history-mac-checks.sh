@@ -72,20 +72,46 @@ if [[ $part == all || $part == core ]]; then
     unset HC_SOCKET
     sock=$XDG_RUNTIME_DIR/herdr-core/$session.sock
     started=0
+    # The core is stopped only if its socket is the private one made here and is ours (as core-terminal-e2e.sh does).
+    verify_socket() {
+        python3 - $private_root $sock <<'PYOWNER'
+import os, stat, sys
+root, sock = sys.argv[1:]
+for path in (root, os.path.dirname(sock), sock):
+    info = os.lstat(path)
+    if info.st_uid != os.getuid() or stat.S_ISLNK(info.st_mode):
+        raise SystemExit("Not a private owned path: " + path)
+    if path != sock and info.st_mode & 0o077:
+        raise SystemExit("Directory is not private: " + path)
+if not stat.S_ISSOCK(os.lstat(sock).st_mode):
+    raise SystemExit("Not a socket")
+PYOWNER
+    }
+    # (`status` is read-only in zsh: the exit code goes in `rc`.)
     cleanup() {
-        local status=$?
+        local rc=$?
         trap - EXIT INT TERM
         if [[ $started == 1 ]]; then
-            env -u HC_SOCKET HC_SESSION=$session $hc server stop > /dev/null 2>&1 || echo "Could not stop the private core in $private_root" >&2
+            if verify_socket && env -u HC_SOCKET HC_SESSION=$session $hc server stop > /dev/null 2>&1; then
+                rm -rf -- $private_root
+            else
+                echo "Could not stop the private core; left in $private_root" >&2
+                (( rc == 0 )) && rc=1
+            fi
+        else
+            rm -rf -- $private_root
         fi
-        rm -rf -- $private_root
-        exit $status
+        exit $rc
     }
     trap cleanup EXIT
     trap 'exit 130' INT
     trap 'exit 143' TERM
-    env -u HC_SOCKET HC_SESSION=$session $hc server start > $out/server.log 2>&1 || true
-    started=1
+    if env -u HC_SOCKET HC_SESSION=$session $hc server start > $out/server.log 2>&1; then
+        started=1
+    else
+        echo "The private core did not start; see $out/server.log" >&2
+        exit 1
+    fi
     for _ in {1..100}; do [[ -S $sock ]] && break; python3 -c 'import time; time.sleep(0.1)'; done
     [[ -S $sock ]] || { echo "The private core did not start; see $out/server.log" >&2; exit 1; }
     env -u HC_SOCKET HC_SESSION=$session python3 $root/scripts/core_find_history_probe.py --hc $hc --session $session \

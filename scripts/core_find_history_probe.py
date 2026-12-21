@@ -12,10 +12,12 @@ It talks to the core as wooloo does (`hc connect`, framed, generation 1) and pri
   `history_mb` of 5) with `history` 2000 and 50000: whether the core accepts them, how many lines and bytes the paint holds,
   and how long it takes to reach its end (`ESC [ ? 9001 l`).
 - two_viewers: a displayed viewer A (history 2000, sends FOCUS) and a candidate B (history 50000, sends nothing) on the same
-  terminal, as wooloo's candidate is. With B's paint held half way ("pending": B's credit is withheld) and then complete,
-  the program in the terminal sends XTGETTCAP, a kitty graphics query and a cursor position request; the report says which
-  viewer's stream each query came out on, how many focus events (`ESC [ I`, `ESC [ O`, mode 1004) the program got, and the
-  size it saw.
+  terminal, as wooloo's candidate is. In round 1 B's paint is held half way (its credit is withheld: a stuck viewer, where
+  zeros on B only mean "queued"); in round 2 B has read its whole paint, and round 2 is the one that decides D7's branch.
+  The program in the terminal sends XTGETTCAP, a kitty graphics query and a cursor position request in each round; the
+  report says which viewer's stream each query came out on and what the program got back from the core. It also counts the
+  focus events (`ESC [ I`, `ESC [ O`, mode 1004) the program got in each phase (A's FOCUS 1, B's attach, round 1, B's release,
+  round 2, A's FOCUS 0), so each event has a cause, and the size it saw.
 - verdict: a line for each question the PR is waiting on. It is a reading of the numbers; the numbers are the evidence.
 """
 import argparse
@@ -54,7 +56,7 @@ def drain(seconds):
     end = time.time() + seconds
     while time.time() < end:
         if select.select([fd], [], [], 0.05)[0]:
-            capture.append({"tag": tag, "data": os.read(fd, 4096).decode("latin-1")})
+            capture.append({"t": time.time(), "tag": tag, "data": os.read(fd, 4096).decode("latin-1")})
 def size():
     try:
         s = os.get_terminal_size(1); return [s.columns, s.lines]
@@ -66,11 +68,11 @@ def snapshot(name, extra):
         json.dump({"capture": capture, "size": size(), **extra}, f)
     os.rename(tmpfile, os.path.join(tmp, name))
 open(os.path.join(tmp, "ready"), "w").close()
-for rnd in (1, 2):
+for rnd in (1, 2, 3):
     while not os.path.exists(os.path.join(tmp, "go-%d" % rnd)):
         tag = "idle"; drain(0.1)
     sizes = []
-    for name, q in queries:
+    for name, q in (queries if rnd < 3 else []):
         tag = "round%d:%s" % (rnd, name)
         os.write(1, q.encode("latin-1")); drain(1.0)
         sizes.append(size())
@@ -161,63 +163,103 @@ def count(data, needle):
 
 def two_viewers(conn, terminal, tmp):
     report = {}
+    marks = []  # (phase, time): a chunk the program read belongs to the last phase that began before it
+
+    def phase(name):
+        marks.append((name, time.time()))
+
+    phase("start")
     a_result, error = attach(conn, terminal, 2000)
     if error:
         return {"error": {"viewer_a": error}}
     a = a_result["channel"]
     wait_until(conn, lambda: PAINT_END in bytes_of(conn, a), 30)
+    phase("a_focus_in")
     conn.send_frame(a, FOCUS, bytes([1]))  # the displayed viewer is focused
-    conn.pump(0.5)
-    marks = {"a": len(bytes_of(conn, a))}
+    conn.pump(1.0)
+    at = {"a": len(bytes_of(conn, a))}
 
     # Round 1: B's paint is held half way, as a candidate that is still being painted.
     # (Credit for what arrived before the reply was read is already sent; the rest of the paint stalls when the window is spent.)
+    phase("b_attach")
     b_result, error = attach(conn, terminal, 50000)
     if error:
         return {"error": {"viewer_b": error}}
     b = b_result["channel"]
     conn.held.add(b)
     conn.pump(1.0)
-    marks["b"] = len(bytes_of(conn, b))
-    report["b_paint_held_bytes"] = marks["b"]
+    at["b"] = len(bytes_of(conn, b))
+    report["b_paint_held_bytes"] = at["b"]
     report["b_paint_complete_while_held"] = PAINT_END in bytes_of(conn, b)
+    phase("round1")
     open(os.path.join(tmp, "go-1"), "w").close()
     wait_file(conn, os.path.join(tmp, "done-1"), 30)
-    round1 = {"a": bytes_of(conn, a)[marks["a"]:], "b": bytes_of(conn, b)[marks["b"]:]}
-    marks["a"], marks["b"] = len(bytes_of(conn, a)), len(bytes_of(conn, b))
+    round1 = {"a": bytes_of(conn, a)[at["a"]:], "b": bytes_of(conn, b)[at["b"]:]}
 
-    # Round 2: B's paint is released and complete.
+    # Round 2: B has read its whole paint.
+    phase("b_release")
     conn.release(b)
     wait_until(conn, lambda: PAINT_END in bytes_of(conn, b), 60)
     conn.pump(0.5)
-    marks["a"], marks["b"] = len(bytes_of(conn, a)), len(bytes_of(conn, b))
+    at["a"], at["b"] = len(bytes_of(conn, a)), len(bytes_of(conn, b))
+    phase("round2")
     open(os.path.join(tmp, "go-2"), "w").close()
     wait_file(conn, os.path.join(tmp, "done-2"), 30)
-    round2 = {"a": bytes_of(conn, a)[marks["a"]:], "b": bytes_of(conn, b)[marks["b"]:]}
+    round2 = {"a": bytes_of(conn, a)[at["a"]:], "b": bytes_of(conn, b)[at["b"]:]}
 
+    phase("a_focus_out")
     conn.send_frame(a, FOCUS, bytes([0]))  # focus leaves the displayed viewer
     conn.pump(1.0)
-    for name, rounds in (("pending", round1), ("complete", round2)):
+    phase("end")
+    open(os.path.join(tmp, "go-3"), "w").close()
+    wait_file(conn, os.path.join(tmp, "done-3"), 30)
+
+    final = json.load(open(os.path.join(tmp, "done-3")))
+    done1, done2 = json.load(open(os.path.join(tmp, "done-1"))), json.load(open(os.path.join(tmp, "done-2")))
+    replies = {}
+    for item in final["capture"]:
+        if item["tag"] != "idle":
+            replies[item["tag"]] = replies.get(item["tag"], "") + item["data"]
+    for name, rounds in (("round1_b_held", ("round1", round1)), ("round2_b_complete", ("round2", round2))):
+        tag, seen = rounds
         table = []
         for query, bytes_ in QUERIES:
-            table.append({"query": query, "forwarded_to_a": count(rounds["a"], bytes_), "forwarded_to_b": count(rounds["b"], bytes_)})
-        report["queries_with_b_" + name] = table
-    snapshot = json.load(open(os.path.join(tmp, "done-2")))
-    capture = "".join(item["data"] for item in snapshot["capture"])
-    report["program_saw"] = {
-        "focus_in_ESC[I": capture.count("\x1b[I"), "focus_out_ESC[O": capture.count("\x1b[O"),
-        "expected_if_only_a_reports": {"focus_in": 1, "focus_out": 1},
-        "size_at_each_query_round1": json.load(open(os.path.join(tmp, "done-1")))["sizes"],
-        "size_at_each_query_round2": snapshot["sizes"],
-        "asked_size": [COLS, ROWS],
-    }
-    replies = {}
-    for item in snapshot["capture"]:
-        if item["tag"] != "idle":
-            replies.setdefault(item["tag"], "")
-            replies[item["tag"]] += item["data"]
-    report["program_reply_bytes_by_query"] = {tag: text.encode("unicode_escape").decode() for tag, text in replies.items()}
+            got = replies.get("%s:%s" % (tag, query), "")
+            table.append({"query": query, "forwarded_to_a": count(seen["a"], bytes_), "forwarded_to_b": count(seen["b"], bytes_),
+                          "program_got_from_core": got.encode("unicode_escape").decode()})
+        report["queries_" + name] = table
+    report["focus_events_by_phase"] = focus_by_phase(final["capture"], marks)
+    report["program_saw_size"] = {"asked": [COLS, ROWS], "round1": done1["sizes"], "round2": done2["sizes"]}
     return report
+
+
+def focus_by_phase(capture, marks):
+    """Counts of `ESC [ I` and `ESC [ O` the program read, by the phase they arrived in."""
+    phases = {}
+    for item in capture:
+        name = None
+        for mark, at in marks:
+            if at <= item["t"]:
+                name = mark
+        if name is None:
+            continue
+        entry = phases.setdefault(name, {"focus_in": 0, "focus_out": 0})
+        entry["focus_in"] += item["data"].count("\x1b[I")
+        entry["focus_out"] += item["data"].count("\x1b[O")
+    return phases
+
+
+def branch(table):
+    """Which of D7's branches a table of forwarded queries shows, leaving out what the core answered itself."""
+    rows = [r for r in table if not (r["forwarded_to_a"] == 0 and r["forwarded_to_b"] == 0 and r["program_got_from_core"])]
+    answered = [r["query"] for r in table if r not in rows]
+    if not rows:
+        return "the core answered every query itself: nothing to decide", answered
+    if all(r["forwarded_to_a"] >= 1 for r in rows):
+        return "branch (a): the displayed viewer A gets the queries (B got %s)" % [r["forwarded_to_b"] for r in rows], answered
+    if all(r["forwarded_to_a"] == 0 and r["forwarded_to_b"] >= 1 for r in rows):
+        return "branch (b): ONLY the candidate B gets the queries: it swallows them (see D7 for the options)", answered
+    return "mixed: %s" % json.dumps(rows), answered
 
 
 def verdict(report):
@@ -232,28 +274,33 @@ def verdict(report):
         if deep.get("lines_in_paint") is not None and deep["lines_in_paint"] < LINES:
             lines.append("  the core keeps %s of the %s lines printed: its history_mb limit applies." % (deep["lines_in_paint"], LINES))
     two = report.get("two_viewers", {})
+    if "error" in two:
+        lines.append("two viewers: %s" % json.dumps(two["error"]))
+        return lines
     if two.get("b_paint_complete_while_held"):
-        lines.append("NOTE: B's paint finished although its credit was withheld, so the 'pending' round did not have a paint half way.")
-    for name in ("pending", "complete"):
-        table = two.get("queries_with_b_" + name)
-        if not table:
-            continue
-        a_all = all(row["forwarded_to_a"] >= 1 for row in table)
-        b_all = all(row["forwarded_to_b"] >= 1 for row in table)
-        a_none = all(row["forwarded_to_a"] == 0 for row in table)
-        if a_all:
-            lines.append("queries with B %s: the displayed viewer A got every query (B got %s): branch (a) holds for it." %
-                         (name, [row["forwarded_to_b"] for row in table]))
-        elif a_none and b_all:
-            lines.append("queries with B %s: ONLY B got them: branch (b): the candidate swallows queries; see D7 for the options." % name)
-        else:
-            lines.append("queries with B %s: mixed: %s" % (name, json.dumps(table)))
-    seen = two.get("program_saw")
-    if seen:
-        lines.append("focus events the program saw: in %d, out %d (a only reporting focus: 1 and 1)." %
-                     (seen["focus_in_ESC[I"], seen["focus_out_ESC[O"]))
-        wrong = [s for s in seen["size_at_each_query_round1"] + seen["size_at_each_query_round2"] if s != seen["asked_size"]]
-        lines.append("size: %s" % ("always %dx%d" % tuple(seen["asked_size"]) if not wrong else "DIFFERED: %s" % wrong))
+        lines.append("NOTE: B's paint finished although its credit was withheld, so round 1 did not have a paint half way.")
+    # Round 2 (B has read its whole paint) decides D7's branch. Round 1 is a stuck viewer: zeros on B only mean "queued".
+    for name, label in (("queries_round2_b_complete", "round 2 (decides)"), ("queries_round1_b_held", "round 1 (B stuck, informational)")):
+        table = two.get(name)
+        if table:
+            text, answered = branch(table)
+            lines.append("queries, %s: %s%s" % (label, text, "; answered by the core itself: %s" % answered if answered and "nothing to decide" not in text else ""))
+    phases = two.get("focus_events_by_phase", {})
+    if phases:
+        lines.append("focus events the program read, by phase: %s" % json.dumps(phases))
+        expected = {"a_focus_in": ("focus_in", 1), "a_focus_out": ("focus_out", 1)}
+        stray = []
+        for phase, entry in phases.items():
+            for kind in ("focus_in", "focus_out"):
+                want = 1 if expected.get(phase, (None, 0))[0] == kind else 0
+                if entry[kind] != want:
+                    stray.append("%s %s: %d (expected %d)" % (phase, kind, entry[kind], want))
+        lines.append("focus: " + ("only A's FOCUS frames reached the program" if not stray else "UNEXPECTED, attributed to the phase they arrived in: " + "; ".join(stray)))
+    size = two.get("program_saw_size")
+    if size:
+        seen = [x for x in size["round1"] + size["round2"]]
+        wrong = [x for x in seen if x != size["asked"]]
+        lines.append("size: %s" % ("always %dx%d" % tuple(size["asked"]) if not wrong else "DIFFERED: %s" % wrong))
     return lines
 
 
@@ -264,6 +311,9 @@ def main():
     args = ap.parse_args()
     if args.session == "default":
         sys.exit("refusing to probe the default session")
+    runtime = os.environ.get("XDG_RUNTIME_DIR", "")
+    if not (runtime.startswith("/tmp/wfh.") or runtime.startswith("/private/tmp/")):
+        sys.exit("refusing to run unless XDG_RUNTIME_DIR is a private temporary directory (/tmp/wfh.* or /private/tmp/*): %r" % runtime)
 
     conn = Viewer(args.hc, args.session)
     conn.send_plain({"jsonrpc": "2.0", "id": 0, "method": "hello", "params": {"framed": True, "generation": 1}})
