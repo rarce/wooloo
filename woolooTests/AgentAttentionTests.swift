@@ -3,6 +3,7 @@ import XCTest
 
 /// What reaches the sidebar from herdr-core's status records (#497, `agent-attention`): the agent rows, the Space's bell,
 /// the "Needs you" group and the next-waiting key all use one rule.
+@MainActor
 final class AgentAttentionTests: XCTestCase {
     private func status(_ state: String, kind: String? = nil, msg: String? = nil) -> CoreStatus {
         CoreStatus(state: state, app: "claude-code", msg: msg, title: nil, kind: kind)
