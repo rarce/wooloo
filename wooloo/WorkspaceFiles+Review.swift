@@ -3,6 +3,11 @@ import Foundation
 /// The reads behind the Review Changes surface (epic #385, D6 and D7). Every one is a plumbing command, or
 /// `status` with `GIT_OPTIONAL_LOCKS=0`, so none writes or locks the index; see the change's design, section 4.
 /// Every path given to a command is a literal pathspec from the worktree root.
+///
+/// A Space can sit in a folder of its repository (`<repo>/app`), and then a command runs there, not at the top.
+/// Every path Review lists is relative to the repository top level (`status`, `diff-index` and `diff-files` name
+/// it so, whatever the directory), so a read that opens a path itself must start there: a script with
+/// `repositoryTop`, a pathspec with `:(top,literal)`, a file read at `reviewTop`. The key's root stays the Space's.
 extension WorkspaceFiles {
     /// What a read of a scope found.
     struct ReviewListing: Sendable {
@@ -27,6 +32,30 @@ extension WorkspaceFiles {
     /// `--unified`, which would make git print the patch after a numstat.
     static func reviewPlumbing(_ name: String, _ arguments: [String]) -> [String] {
         diffPins + [name, "--no-color"] + arguments
+    }
+
+    /// The first line of a script that opens paths the listing named: the repository top level, where they are
+    /// relative to. At the top it is `cd ./`; outside a repository the command prints nothing and the script
+    /// stays where it is.
+    static let repositoryTop = #"cd "./$(git rev-parse --show-cdup)" || exit 1"#
+
+    /// The top level of the repository `location` is in and the Space's folder within it (`app/`, empty at the top),
+    /// as `git rev-parse --show-toplevel --show-prefix` prints them. Nil when git cannot say.
+    @available(*, noasync, message: "Blocks its thread: call it inside WorkspaceFiles.blocking")
+    static func reviewTop(of location: WorkspaceFileLocation) -> (toplevel: String, prefix: String)? {
+        guard let data = try? git(location, ["rev-parse", "--show-toplevel", "--show-prefix"], limit: 16_000, optionalLocks: false) else { return nil }
+        let lines = String(decoding: data, as: UTF8.self).split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
+        guard lines.count >= 2, !lines[0].isEmpty else { return nil }
+        return (lines[0], lines[1])
+    }
+
+    /// `location` moved to the repository top level, to read a path the listing named; `location` itself at the top
+    /// or when git cannot say.
+    @available(*, noasync, message: "Blocks its thread: call it inside WorkspaceFiles.blocking")
+    static func reviewTopLocation(of location: WorkspaceFileLocation) -> WorkspaceFileLocation {
+        guard let top = reviewTop(of: location), !top.prefix.isEmpty else { return location }
+        return WorkspaceFileLocation(machine: location.machine, session: location.session, workspaceID: location.workspaceID,
+                                     workspaceLabel: location.workspaceLabel, root: top.toplevel, backend: location.backend)
     }
 
     /// A patch read with its diff options: the arguments and the decoding take the same `DiffOptions`, so a
@@ -225,11 +254,13 @@ extension WorkspaceFiles {
             }
         }
         var found: [String: ReviewWorkTreeRead] = [:]
+        // The paths are the listing's: relative to the repository top level, which a Space in a folder of it is not.
+        let top = valid.isEmpty ? location : reviewTopLocation(of: location)
         for ask in asks {
             let hash = hashes[ask.path] ?? ""
             guard (try? validateRelativePath(ask.path)) != nil else { found[ask.path] = ReviewWorkTreeRead(hash: hash, file: .unreadable); continue }
             if hash == "-" { found[ask.path] = ReviewWorkTreeRead(hash: hash, file: .missing); continue }
-            guard let data = try? readData(ask.path, at: location, limit: maximumFileBytes), !isBinaryData(data) else {
+            guard let data = try? readData(ask.path, at: top, limit: maximumFileBytes), !isBinaryData(data) else {
                 found[ask.path] = ReviewWorkTreeRead(hash: hash, file: .unreadable)
                 continue
             }
@@ -242,7 +273,8 @@ extension WorkspaceFiles {
     /// Numstat of untracked files against /dev/null; each path comes back as `./path`.
     private static func untrackedNumstatSection(_ paths: [String]) -> GitSection {
         let command = (["git"] + reviewPlumbing("diff", ["--no-index", "--no-ext-diff", "--no-textconv", "--numstat", "-z"])).map(quote).joined(separator: " ")
-        let script = "set -- " + paths.map { quote("./" + $0) }.joined(separator: " ") + "\n" + """
+        let header = ["set -- " + paths.map { quote("./" + $0) }.joined(separator: " "), repositoryTop].joined(separator: "\n")
+        let script = header + "\n" + """
             for path do
                 if [ -L "$path" ] || [ -f "$path" ]; then
                     \(command) -- /dev/null "$path" 2>/dev/null
@@ -278,7 +310,8 @@ extension WorkspaceFiles {
     }
 
     static func hashScript(_ paths: [String]) -> String {
-        "set -- " + paths.map(quote).joined(separator: " ") + "\n" + workTreeHashFunction + "\n" + #"""
+        let header = ["set -- " + paths.map(quote).joined(separator: " "), repositoryTop, workTreeHashFunction].joined(separator: "\n")
+        return header + "\n" + #"""
             tmp=$(mktemp -d "${TMPDIR:-/tmp}/wooloo-review.XXXXXX") || exit 1
             trap 'rm -rf "$tmp"' EXIT
             : > "$tmp/list"
@@ -344,7 +377,7 @@ extension WorkspaceFiles {
             headBlobSection([path]),
             GitSection(reviewPlumbing("diff-index", rawArguments + [head, "--"]), limit: limit),
             GitSection(reviewPlumbing("diff-index", rawArguments + ["--cached", head, "--"]), limit: limit),
-            GitSection(["status", "--porcelain=v2", "-z", "--untracked-files=all", "--", ":(literal)" + path], limit: limit),
+            GitSection(["status", "--porcelain=v2", "-z", "--untracked-files=all", "--", ":(top,literal)" + path], limit: limit),
         ])
         guard results.count == 5, case .success(let hashed) = results[0], let hash = parseHashes(hashed)[path], !hash.isEmpty else { return nil }
         let blobLine = (try? results[1].get()).flatMap { String(decoding: $0, as: UTF8.self).split(separator: "\n", omittingEmptySubsequences: false).first }
@@ -434,13 +467,15 @@ extension WorkspaceFiles {
     private static func untrackedPatchSection(_ path: String, options: DiffOptions) -> GitSection {
         let command = (["git"] + pinnedDiff("diff", ["--no-index", "--no-ext-diff", "--no-textconv", "--text", "--", "/dev/null", path], options: options))
             .map(quote).joined(separator: " ")
-        return GitSection([], limit: maximumDiffBytes, script: "\(command); status=$?; [ \"$status\" -eq 0 ] || [ \"$status\" -eq 1 ]", usesGit: true)
+        return GitSection([], limit: maximumDiffBytes, script: "\(repositoryTop)\n\(command); status=$?; [ \"$status\" -eq 0 ] || [ \"$status\" -eq 1 ]", usesGit: true)
     }
 
     // MARK: Quiet folders
 
     /// The folders whose churn the review ignores: those Git ignores (listed whole, not their files) and the
     /// untracked folders that hold another repository, such as a crew's worktrees, which Git lists as `folder/`.
+    /// Relative to the Space's folder, not to the repository top, on purpose: the events that read them are the watcher's,
+    /// which watches the Space's folder and names paths from it (`ReviewLiveUpdates`). Nothing outside it is watched.
     @available(*, noasync, message: "Blocks its thread: call it inside WorkspaceFiles.blocking")
     static func reviewQuietFolders(at location: WorkspaceFileLocation) -> Set<String> {
         let reads = try? gitBatch(location, [
@@ -475,7 +510,8 @@ extension WorkspaceFiles {
         if scope.includesUntracked {
             parts.append(#"git ls-files -o --exclude-standard -z | xargs -0 sh -c 'for f; do cksum < "$f"; done' sh"#)
         }
-        let script = "export GIT_OPTIONAL_LOCKS=0\n" + parts[0] + "\n" + parts[1...].joined(separator: "; ") + "; } 2>/dev/null | cksum"
+        let body = parts[1...].joined(separator: "; ") + "; } 2>/dev/null | cksum"
+        let script = ["export GIT_OPTIONAL_LOCKS=0", parts[0], repositoryTop, body].joined(separator: "\n")
         let result = try gitBatch(location, [GitSection([], limit: 1_000, script: script, usesGit: true)])
         return String(decoding: try result[0].get(), as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
     }

@@ -26,6 +26,8 @@ ReviewSession (@MainActor, ReviewSurfaceView.swift + extensions: Actions, Keyboa
   └─ DiffTableHost → DiffTableView (AppKit table) → DiffNSTable, DiffRows, DiffRowHeights, DiffRowViews
 ```
 
+**A Space in a folder of its repository** (`<repo>/app`, #458). Review's `location.root` is the Space's, and it is also the root of the viewed keys, so the editor and Review agree. The paths the listing names (`status`, `diff-index`, `diff-files`) are relative to the repository top level whatever the directory a command runs in. So a read that opens a path itself starts at the top: a script begins with `WorkspaceFiles.repositoryTop` (`cd "./$(git rev-parse --show-cdup)"`, which also works over SSH), a pathspec is `:(top,literal)`, and a file is read at `reviewTopLocation`. The events of the file watcher are the exception: they name paths from the Space's folder, so `ReviewSession` puts the folder's prefix in front before it invalidates the hash cache, and `reviewQuietFolders` names folders from the Space's folder too. A new read of a listed path should be tested with a Space at `<repo>/app` (`ReviewSubfolderSpaceTests`).
+
 Everything that can be written without AppKit or Herdr is Foundation-only and is tested without a Mac (`ReviewModel`, `ReviewCommand`, `ReviewUpdates`, `ReviewViewedKeys`, `ReviewActions`, `ReviewUndo`, `DiffNavigation`, `ReviewFind`, `ReviewNextTarget`, `DiffExpansion`, the diff model). The tests that need a table, a window or a real repository run on macOS CI.
 
 ## The diff engine and model (#386, #388)

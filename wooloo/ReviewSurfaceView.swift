@@ -368,6 +368,15 @@ final class ReviewSession: ObservableObject {
         }
     }
 
+    /// The Space's folder within its repository (`app/`; empty at the top), read once; nil when git cannot say.
+    private func spacePrefix() async -> String? {
+        if let known = prefixInRepository { return known }
+        let location = location
+        let found = try? await WorkspaceFiles.blocking(at: location, priority: .utility) { WorkspaceFiles.reviewTop(of: location)?.prefix }
+        prefixInRepository = found ?? nil
+        return prefixInRepository
+    }
+
     private func reload(_ request: Request) async {
         // What was named before this read began is answered by it; what arrives during it waits for the next.
         readingStale = pendingStale
@@ -385,7 +394,12 @@ final class ReviewSession: ObservableObject {
         let token = generation
         readsStarted += 1
         let startedRead = readsStarted
-        if let paths = request.paths { cache.invalidate(paths) } else { cache.invalidateAll() }
+        if let paths = request.paths, let prefix = await spacePrefix() {
+            // The events name paths from the Space's folder, the cache's keys are the listing's, from the repository top.
+            cache.invalidate(paths.map { prefix + $0 })
+        } else {
+            cache.invalidateAll()
+        }
         var chosen = scope
         let noted = ReviewNoteWorkTree.paths(of: notes.notes)
         var result = await read(scope: chosen, cache: cache, extraPaths: noted)
@@ -769,6 +783,8 @@ final class ReviewSession: ObservableObject {
     /// after (#415).
     private var readsStarted = 0
     private var revealAfterRead = 0
+    /// `spacePrefix`, once known.
+    private var prefixInRepository: String?
     /// A test's way to hold a read after it has listed and before it is applied; nil in the app.
     var readHook: (@MainActor () async -> Void)?
 
