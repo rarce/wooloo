@@ -165,8 +165,8 @@ struct CrewMessaging {
         let loaded = CrewHostsFile.load(path: common + "/" + CrewHosts.file)
         var hosts = CrewHosts()
         if case .hosts(let held) = loaded { hosts = held }
-        // Said where a role on a machine would have been found: whether there is one is not known.
-        let unreadable = loaded == .unreadable ? "\(CrewHosts.file) cannot be read, so the crew's roles on other machines are not known" : nil
+        // Then no role is known to be on a machine. Two roles with a terminal here still talk, and are told (`design.md`, H8).
+        let unreadable = loaded == .unreadable
         // A command that types nothing needed the lock only to wait for a start to end.
         if command != "send", !hosts.machines.isEmpty { lock.release() }
         let terminals: [CrewTerminal]
@@ -176,7 +176,7 @@ struct CrewMessaging {
         // waits for that: the lock is let go here, and a `send` takes it again to look at the crew once more (`design.md`, H8).
         var aboutMachine = false
         do {
-            (terminals, unreachable, listed) = try crewTerminals(project, hosts: hosts, caller: caller, target: target, whois: command == "whois", on: connection) {
+            (terminals, unreachable, listed) = try crewTerminals(project, hosts: hosts, hostsUnreadable: unreadable, caller: caller, target: target, whois: command == "whois", on: connection) {
                 aboutMachine = true
                 lock.release()
             }
@@ -198,10 +198,12 @@ struct CrewMessaging {
         }
         try star.checkLocalClaim(of: sender.role, at: sender.address, asSender: true)
         if command == "whois" {
-            if let unreadable { throw Refusal.unreachable(unreadable) }
+            if unreadable { throw Refusal.unreachable(CrewRemoteMessaging.hostsUnreadable()) }
             return try whois(machine: target, session: session, root: root, claims: claims(of:), unreachable: unreachable, star: star,
                              manifest: manifest, project: project, hosts: hosts, on: connection)
         }
+        // What a role on a machine asked is relayed: whether it runs on one is what is not known.
+        if relayed != nil, unreadable { throw Refusal.unreachable(CrewRemoteMessaging.hostsUnreadable()) }
         if let relayed, let why = CrewRemoteMessaging.relayRefusal(
             sender: sender.role, relayed: relayed, target: target, hubRole: star.hubRole, hosts: hosts) {
             throw Refusal.rejected(why)
@@ -220,7 +222,7 @@ struct CrewMessaging {
             if let placed = star.placement(of: target) {
                 throw Refusal.unreachable(CrewRemoteMessaging.notListed(target, on: placed.machine, star.presence(on: placed.machine, placed.placement), sending: true))
             }
-            throw Refusal.unreachable("No local instance of \(target) in this crew" + (unreadable.map { "; \($0). Nothing was sent" } ?? ""))
+            throw Refusal.unreachable(unreadable ? CrewRemoteMessaging.hostsUnreadable(notHere: target) : "No local instance of \(target) in this crew")
         }
         try star.checkLocalClaim(of: target, at: terminal.address, asSender: false)
         // Before `identify`, so that a role of another core gets the real reason and not, say, "Checkout mismatch". The label can refuse, never vouch.
@@ -263,6 +265,7 @@ struct CrewMessaging {
             reply["messageId"] = .string(sent.id)
             if let delivery = sent.delivery { reply["delivery"] = .string(delivery) }
         }
+        if unreadable { return (reply, CrewRemoteMessaging.hostsUnreadable(role: peer.role, address: peer.address)) }
         return (reply, caution.map { CrewRemoteMessaging.warning($0, role: peer.role, address: peer.address) })
     }
 
@@ -536,16 +539,16 @@ struct CrewMessaging {
     ///
     /// Between two roles of this Mac, in a crew with a placed role, only the terminals of this Mac are read, and nothing waits for a machine
     /// (`design.md`, H8).
-    private func crewTerminals(_ project: String, hosts: CrewHosts, caller: String, target: String, whois: Bool, on connection: CoreConnection,
+    private func crewTerminals(_ project: String, hosts: CrewHosts, hostsUnreadable: Bool, caller: String, target: String, whois: Bool, on connection: CoreConnection,
                                aboutMachine: () -> Void) throws
         -> (terminals: [CrewTerminal], unreachable: [CrewTerminal], listed: [CrewMachines.Listed]) {
         var all: [CrewTerminal]
-        if hosts.isEmpty {
+        if hosts.isEmpty && !hostsUnreadable {
             all = try Self.rows("terminal.list", on: connection)
         } else {
             all = try Self.rows("events.subscribe", on: connection).filter { !$0.address.contains("/") }
             let sender = all.first { $0.address == caller }?.labels["crew.tab"]
-            if whois || [sender, target].contains(where: { $0.flatMap(hosts.machine(of:)) != nil }) {
+            if whois && !hostsUnreadable || [sender, target].contains(where: { $0.flatMap(hosts.machine(of:)) != nil }) {
                 aboutMachine()
                 all = try Self.rows("terminal.list", on: connection)
             }

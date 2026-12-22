@@ -128,6 +128,20 @@ enum CrewRemoteMessaging {
         }
     }
 
+    /// The hosts file is there and cannot be read, in the words of a plan that is refused for it. `notHere`: a recipient with no terminal on this Mac.
+    /// Who reads this is a role, which must not be the one to move the file aside: then every role would start on this Mac.
+    static func hostsUnreadable(notHere role: String? = nil) -> String {
+        unreadable + ". " + (role.map { "\($0) has no terminal on this Mac; nothing was sent. " } ?? "") + askThePerson
+    }
+
+    /// The same, for a recipient that has a terminal on this Mac: the message goes through.
+    static func hostsUnreadable(role: String, address: String) -> String {
+        "\(unreadable): \(role) may run on one too. The message goes to its terminal on this Mac (\(address)). \(askThePerson)"
+    }
+
+    private static let unreadable = "\(CrewHosts.file) cannot be read, so wooloo doesn't know which roles run on other machines"
+    private static let askThePerson = "Ask the person to fix the file; don't move it aside"
+
     /// What a sender is told with `peer` and `send`, whose message goes through whatever the way back is. A role of another core is not told of
     /// here: it is refused (`anotherCore`).
     static func warning(_ caution: Caution, role: String, address: String) -> String {

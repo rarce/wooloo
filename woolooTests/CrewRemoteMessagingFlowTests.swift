@@ -1347,16 +1347,28 @@ final class CrewRemoteMessagingFlowTests: XCTestCase {
         XCTAssertEqual(core.callsTo("machine.exec").count, 1)
     }
 
-    func testAnUnreadableHostsFileIsSaidWhereARoleOnAMachineWouldBeFound() throws {
-        try "{".write(toFile: repo + "/.git/" + CrewHosts.file, atomically: true, encoding: .utf8)
-        let why = "wooloo-crew-hosts.json cannot be read, so the crew's roles on other machines are not known"
-        for output in [run(["peer", "fx-dev"]), send()] {
-            XCTAssertEqual(refusedStatus(output), "unreachable")
-            XCTAssertEqual(detail(output), "wooloo-crew: No local instance of fx-dev in this crew; \(why). Nothing was sent")
+    func testAnUnreadableHostsFileIsSaidAndDoesNotSilenceTheRolesOfThisMac() throws {
+        let why = "wooloo-crew-hosts.json cannot be read, so wooloo doesn't know which roles run on other machines"
+        let ask = "Ask the person to fix the file; don't move it aside"
+        for text in ["{", "", "[]"] {
+            startOver()
+            try text.write(toFile: repo + "/.git/" + CrewHosts.file, atomically: true, encoding: .utf8)
+            for output in [run(["peer", "fx-dev"]), send()] {
+                XCTAssertEqual(refusedStatus(output), "unreachable")
+                XCTAssertEqual(detail(output), "wooloo-crew: \(why). fx-dev has no terminal on this Mac; nothing was sent. \(ask)")
+            }
+            for output in [whois("build-box"), relay()] {
+                XCTAssertEqual(refusedStatus(output), "unreachable")
+                XCTAssertEqual(detail(output), "wooloo-crew: \(why). \(ask)")
+            }
+            XCTAssertEqual(core.sent.count, 0)
+            for output in [run(["peer", "fx-qa"]), send("fx-qa", token: "cccccccccccccccc:\(qaSession)")] {
+                XCTAssertEqual(output.status, 0, detail(output))
+                XCTAssertEqual(try fields(output)["warning"] as? String, "\(why): fx-qa may run on one too. The message goes to its terminal on this Mac (t3). \(ask)")
+            }
+            XCTAssertEqual(core.sent["t3"]?.count, 1)
+            XCTAssertEqual(core.callsTo("terminal.list").count, 0, "a machine that hangs is not waited for")
         }
-        XCTAssertEqual(detail(whois("build-box")), "wooloo-crew: \(why)")
-        XCTAssertEqual(typed.count, 0)
-        XCTAssertEqual(send("fx-qa", token: "cccccccccccccccc:\(qaSession)").status, 0, "the roles of this Mac go on")
     }
 
     func testACrewWithNoPlacedRoleMakesTheCallsAndRepliesItAlwaysDid() throws {
