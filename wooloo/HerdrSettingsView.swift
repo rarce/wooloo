@@ -1181,29 +1181,23 @@ struct HerdrSettingsView: View {
 
     @ViewBuilder
     private var remoteAccessFields: some View {
+        // The tunnel is the app's, whatever session this window shows.
+        if machine == nil { localTunnelFields }
         if isCoreSession {
             section("Connect wooloo mobile") {
-                description("wooloo mobile and Remote Access currently connect to Herdr TUI sessions, not herdr-core sessions.")
-            }
-            if remoteAccess.isActive {
-                Section {
-                    HStack {
-                        description("This Mac also has a local tunnel active, separate from this herdr-core session.")
-                        Button("Stop Local Tunnel") { remoteAccess.stop() }
-                    }
-                }
+                description("wooloo mobile opens Herdr TUI sessions, and this window shows a herdr-core session. To see the QR code, open Remote Access from a window with a Herdr TUI session.")
             }
         } else {
-            if machine == nil { localTunnelFields }
             MobileSSHAccessView(machine: machine, session: sessionName, tunnelHostname: remoteAccess.runningHostname,
+                                tunnelIsUnpublished: remoteAccess.isAddressUnpublished,
                                 acceptsLocalSSH: remoteAccess.acceptsSSH == true, authorizing: $authorizingMobile)
                 .id("\(machine?.id ?? "local")|\(sessionName)")
-            if machine != nil && remoteAccess.isActive {
-                Section {
-                    HStack {
-                        description("This Mac also has a local tunnel active, separate from the selected remote server.")
-                        Button("Stop Local Tunnel") { remoteAccess.stop() }
-                    }
+        }
+        if machine != nil && remoteAccess.isActive {
+            Section {
+                HStack {
+                    description("This Mac also has a local tunnel active, separate from the selected remote server.")
+                    Button("Stop Local Tunnel") { remoteAccess.stop() }
                 }
             }
         }
@@ -1212,7 +1206,7 @@ struct HerdrSettingsView: View {
     @ViewBuilder
     private var localTunnelFields: some View {
         section("Local tunnel", hint: "wooloo only · applies immediately · stops when wooloo quits") {
-            RemoteAccessStatusView(model: remoteAccess)
+            RemoteAccessStatusView(model: remoteAccess, offersQR: !isCoreSession)
                 .onAppear { remoteAccess.checkSSH() }
             if remoteAccess.acceptsSSH == true, let check = remoteAccess.sshCheck {
                 if check.isVerifiedKeysOnly {

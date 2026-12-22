@@ -79,6 +79,8 @@ struct RemoteAccessStatusView: View {
     @Environment(\.woolooTypography) private var typography
     @Environment(\.woolooTheme) private var theme
     @ObservedObject var model: RemoteAccessModel
+    /// Whether the page shows the tunnel's QR code.
+    var offersQR = true
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -91,7 +93,7 @@ struct RemoteAccessStatusView: View {
                     .textSelection(.enabled)
                 Spacer(minLength: 0)
                 if model.isActive {
-                    if model.canShowQuickTunnelNow {
+                    if offersQR, model.canShowQuickTunnelNow {
                         Button("Show QR Now") { model.showQuickTunnelNow() }
                     }
                     Button("Stop") { model.stop() }

@@ -486,33 +486,118 @@ final class RemoteAccessTests: XCTestCase {
         model.start()
         try await waitFor {
             model.state == .starting
-                && model.startingDetail == "Retrying after error: failed to request quick Tunnel: 429 Too Many Requests"
+                && model.startingDetail == "cloudflared reported: failed to request quick Tunnel: 429 Too Many Requests"
         }
     }
 
-    func testShowQuickTunnelNowSkipsDNSWaitAndCancelsPolling() async throws {
-        let polls = Locked(0)
-        let model = makeModel(script: """
-            echo "2026-10-07T14:09:27Z INF |  https://fake-host.trycloudflare.com  |" >&2
-            echo "2026-10-07T14:09:28Z INF Registered tunnel connection connIndex=0" >&2
-            exec sleep 30
-            """, isPublished: { _ in
-                polls.withLock { $0 += 1 }
-                return false
-            }, dnsWaitLimit: .seconds(30), dnsPollInterval: .milliseconds(40))
+    private static let registered = """
+        echo "2026-10-07T14:09:27Z INF |  https://fake-host.trycloudflare.com  |" >&2
+        echo "2026-10-07T14:09:28Z INF Registered tunnel connection connIndex=0" >&2
+        """
+
+    /// Show QR Now does not wait for the DNS, but it goes on asking, and says so until Cloudflare answers.
+    func testShowQuickTunnelNowGoesOnAskingUntilTheAddressIsPublished() async throws {
+        let polls = Locked(0), published = Locked(false)
+        let model = makeModel(script: Self.registered + "\nexec sleep 30", isPublished: { _ in
+            polls.withLock { $0 += 1 }
+            return published.value
+        }, dnsWaitLimit: .seconds(30), dnsPollInterval: .milliseconds(40))
         defer { model.stop() }
         model.start()
         try await waitFor { model.canShowQuickTunnelNow && polls.value >= 1 }
         XCTAssertTrue(model.startingDetail?.contains("fake-host.trycloudflare.com") == true)
+        XCTAssertFalse(model.isAddressUnpublished)
 
         model.showQuickTunnelNow()
         XCTAssertEqual(model.state, .running(hostname: "fake-host.trycloudflare.com"))
         XCTAssertFalse(model.canShowQuickTunnelNow)
         XCTAssertNil(model.startingDetail)
-        try await Task.sleep(for: .milliseconds(80))
-        let countAfterShow = polls.value
-        try await Task.sleep(for: .milliseconds(160))
-        XCTAssertEqual(polls.value, countAfterShow)
+        XCTAssertTrue(model.isAddressUnpublished)
+        let asked = polls.value
+        try await waitFor { polls.value >= asked + 2 }
+        XCTAssertTrue(model.isAddressUnpublished)
+
+        published.withLock { $0 = true }
+        try await waitFor { !model.isAddressUnpublished }
+        XCTAssertEqual(model.state, .running(hostname: "fake-host.trycloudflare.com"))
+        let answered = polls.value
+        try await Task.sleep(for: .milliseconds(200))
+        XCTAssertEqual(polls.value, answered, "It has its answer")
+    }
+
+    /// The same when the wait runs out.
+    func testTheAddressIsStillAskedForAfterTheWait() async throws {
+        let published = Locked(false)
+        let model = makeModel(script: Self.registered + "\nexec sleep 30", isPublished: { _ in published.value },
+                              dnsWaitLimit: .milliseconds(100), dnsPollInterval: .milliseconds(20))
+        defer { model.stop() }
+        model.start()
+        try await waitFor { model.runningHostname != nil }
+        XCTAssertTrue(model.isAddressUnpublished)
+        published.withLock { $0 = true }
+        try await waitFor { !model.isAddressUnpublished }
+        XCTAssertEqual(model.state, .running(hostname: "fake-host.trycloudflare.com"))
+    }
+
+    /// A stop, an exit of cloudflared and a new start end the asking of a tunnel that is shown already; an answer that comes later writes
+    /// nothing.
+    func testAShownTunnelsQuestionEndsWithIt() async throws {
+        for ending in ["stop", "exit", "new start"] {
+            let marker = directory.appendingPathComponent("exit-\(UUID().uuidString)")
+            let polls = Locked(0), answers = DispatchSemaphore(value: 0)
+            let model = makeModel(script: Self.registered + "\nwhile [ ! -e '\(marker.path)' ]; do sleep 0.05; done", isPublished: { _ in
+                // The first answer is "no", at once; the second question hangs until the test lets it answer.
+                if polls.withLock({ $0 += 1; return $0 }) == 2 { answers.wait(); return true }
+                return false
+            }, dnsWaitLimit: .seconds(30), dnsPollInterval: .milliseconds(20))
+            defer { model.stop() }
+            model.start()
+            try await waitFor { model.canShowQuickTunnelNow && polls.value == 2 }
+            model.showQuickTunnelNow()
+            XCTAssertTrue(model.isAddressUnpublished)
+            switch ending {
+            case "exit":
+                try Data().write(to: marker)
+                try await waitFor { if case .failed = model.state { true } else { false } }
+            case "new start":
+                model.stop()
+                model.start()
+                try await waitFor { model.canShowQuickTunnelNow }
+            default: model.stop()
+            }
+            XCTAssertFalse(model.isAddressUnpublished, ending)
+            let state = model.state
+            answers.signal()
+            try await Task.sleep(for: .milliseconds(150))
+            XCTAssertEqual(model.state, state, ending)
+            XCTAssertFalse(model.isAddressUnpublished, ending)
+            if ending != "new start" { XCTAssertEqual(polls.value, 2, ending) }
+        }
+    }
+
+    /// The zone's nameserver is looked up once, and again after a question to it failed. An address it does not know yet is no failure.
+    func testAFailedNameserverIsForgotten() {
+        struct NoAnswer: Error {}
+        let zone = "\(UUID().uuidString.lowercased()).example"
+        var asked: [String] = [], servers = ["ns1.\(zone).", "ns2.\(zone)."]
+        func ask(_ answer: Result<String, Error>) -> Bool {
+            RemoteAccessSystem.isPublished("host.\(zone)") { arguments in
+                asked.append(arguments[0])
+                if arguments[0] == "NS" { return Data("\(servers.removeFirst())\n".utf8) }
+                return Data(try answer.get().utf8)
+            }
+        }
+        XCTAssertFalse(ask(.success("")))
+        XCTAssertFalse(ask(.success("")))
+        XCTAssertEqual(asked, ["NS", "@ns1.\(zone).", "@ns1.\(zone)."])
+        asked = []
+        XCTAssertFalse(ask(.failure(NoAnswer())))
+        XCTAssertTrue(ask(.success("104.16.0.1\n")))
+        XCTAssertEqual(asked, ["@ns1.\(zone).", "NS", "@ns2.\(zone)."])
+        servers = ["ns3.\(zone)."]
+        XCTAssertFalse(ask(.success(";; connection timed out; no servers could be reached\n")), "dig's remark is no address")
+        XCTAssertTrue(ask(.success("104.16.0.1\n")))
+        XCTAssertEqual(asked.suffix(2), ["NS", "@ns3.\(zone)."])
     }
 
     func testStopCancelsInFlightDNSWait() async throws {

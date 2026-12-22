@@ -382,25 +382,34 @@ enum RemoteAccessSystem {
     /// (the zone's negative TTL), and a phone scanning the QR code then cannot connect.
     @available(*, noasync, message: "Blocks its thread: call it inside BlockingWork.run")
     nonisolated static func isPublished(_ hostname: String) -> Bool {
+        isPublished(hostname) { try WorkspaceFiles.run("/usr/bin/dig", ["+short", "+time=2", "+tries=1"] + $0, limit: 16_000, timeout: 5) }
+    }
+
+    /// `dig` runs it with these arguments after the limits, and throws when it got no answer.
+    nonisolated static func isPublished(_ hostname: String, dig: ([String]) throws -> Data) -> Bool {
+        /// Nil when the question failed. dig's own remarks begin with ";".
+        func ask(_ arguments: [String]) -> [String]? {
+            guard let output = try? dig(arguments) else { return nil }
+            let lines = String(decoding: output, as: UTF8.self).split(separator: "\n")
+                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
+            let answers = lines.filter { !$0.hasPrefix(";") }
+            return answers.isEmpty && !lines.isEmpty ? nil : answers
+        }
         guard let zone = hostname.split(separator: ".", maxSplits: 1).last.map(String.init) else { return false }
         let server: String
-        if let cached = zoneNameservers.withLock({ $0[zone] }) {
-            server = cached
+        if let known = zoneNameservers.withLock({ $0[zone] }) {
+            server = known
         } else {
-            guard let servers = try? WorkspaceFiles.run("/usr/bin/dig", ["+short", "+time=2", "+tries=1", "NS", zone],
-                                                          limit: 16_000, timeout: 5),
-                  let found = String(decoding: servers, as: UTF8.self)
-                      .split(separator: "\n")
-                      .map({ $0.trimmingCharacters(in: .whitespacesAndNewlines) })
-                      .first(where: { !$0.isEmpty && !$0.hasPrefix(";") })
-            else { return false }
+            guard let found = ask(["NS", zone])?.first else { return false }
             server = found
-            zoneNameservers.withLock { $0[zone] = server }
+            zoneNameservers.withLock { $0[zone] = found }
         }
-        guard let answer = try? WorkspaceFiles.run("/usr/bin/dig", ["+short", "+time=2", "+tries=1", "@" + server, hostname, "A"],
-                                                   limit: 16_000, timeout: 5)
-        else { return false }
-        return !String(decoding: answer, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        guard let answer = ask(["@" + server, hostname, "A"]) else {
+            // It may be down or out of reach from here: the next poll looks for one again.
+            zoneNameservers.withLock { $0[zone] = nil }
+            return false
+        }
+        return !answer.isEmpty
     }
 
     static var herdrExecutable: String? {
@@ -457,6 +466,8 @@ final class RemoteAccessModel: ObservableObject {
     @Published private(set) var startedWithoutVerifiedKeys = false
     /// Current phase or retry detail shown while `state == .starting`.
     @Published private(set) var startingDetail: String?
+    /// The quick tunnel is shown, but Cloudflare's nameserver does not answer for it yet, so a phone may not find it.
+    @Published private(set) var isAddressUnpublished = false
 
     /// Whether the quick tunnel is registered and waiting for DNS so the user can show the QR immediately.
     var canShowQuickTunnelNow: Bool {
@@ -641,13 +652,10 @@ final class RemoteAccessModel: ObservableObject {
 
         generation += 1
         let generation = generation
-        dnsTask?.cancel()
-        dnsTask = nil
+        endDNSWait()
         quickHostname = nil
         isRegistered = false
-        isWaitingForDNS = false
         lastError = nil
-        startingDetail = nil
         exitStatus = nil
         outputEnded = false
         self.output?.readabilityHandler = nil
@@ -736,11 +744,8 @@ final class RemoteAccessModel: ObservableObject {
         generation += 1
         recheck?.cancel()
         recheck = nil
-        dnsTask?.cancel()
-        dnsTask = nil
-        isWaitingForDNS = false
+        endDNSWait()
         quickHostname = nil
-        startingDetail = nil
         startedWithoutVerifiedKeys = false
         process?.terminate()
         process = nil
@@ -749,23 +754,16 @@ final class RemoteAccessModel: ObservableObject {
         state = .stopped
     }
 
-    /// Shows the quick tunnel QR immediately without waiting for Cloudflare DNS propagation.
+    /// Shows the quick tunnel's QR code without waiting for Cloudflare's DNS, which is still asked.
     func showQuickTunnelNow() {
-        guard state == .starting, isWaitingForDNS, let quickHostname else { return }
-        dnsTask?.cancel()
-        dnsTask = nil
-        isWaitingForDNS = false
-        startingDetail = nil
-        state = .running(hostname: quickHostname)
+        guard canShowQuickTunnelNow, let quickHostname else { return }
+        showQuickTunnel(quickHostname, published: false)
     }
 
     /// Reports the exit once the output has ended too.
     private func reportExit() {
         guard let exitStatus, outputEnded, process != nil else { return }
-        dnsTask?.cancel()
-        dnsTask = nil
-        isWaitingForDNS = false
-        startingDetail = nil
+        endDNSWait()
         process = nil
         output = nil
         state = .failed(lastError ?? "cloudflared exited with status \(exitStatus).")
@@ -776,7 +774,7 @@ final class RemoteAccessModel: ObservableObject {
         if let error = RemoteAccessTunnelLog.error(in: line) {
             lastError = error
             if state == .starting && !isWaitingForDNS {
-                startingDetail = "Retrying after error: \(error)"
+                startingDetail = "cloudflared reported: \(error)"
             }
         }
         if RemoteAccessTunnelLog.isConnected(line) { isRegistered = true }
@@ -786,33 +784,44 @@ final class RemoteAccessModel: ObservableObject {
             guard let quickHostname else { return }
             isWaitingForDNS = true
             startingDetail = "Tunnel connected at \(quickHostname). Waiting for Cloudflare DNS to publish…"
-            let generation = generation
-            dnsTask?.cancel()
-            dnsTask = Task { [weak self] in
-                guard let self else { return }
-                await self.waitUntilPublished(quickHostname)
-                guard !Task.isCancelled, self.generation == generation, self.state == .starting else { return }
-                self.dnsTask = nil
-                self.isWaitingForDNS = false
-                self.startingDetail = nil
-                self.state = .running(hostname: quickHostname)
-            }
+            askUntilPublished(quickHostname, generation: generation)
         case .named:
             startingDetail = nil
             state = .running(hostname: RemoteAccessLink.normalizedHostname(hostname))
         }
     }
 
-    /// Polls until Cloudflare's nameservers answer or `dnsWaitLimit` elapses.
-    private func waitUntilPublished(_ hostname: String) async {
-        let isPublished = isPublished
+    /// Asks Cloudflare's nameserver until it answers for the tunnel. The tunnel counts as running then, or once `dnsWaitLimit` has passed
+    /// or the user did not want to wait; `isAddressUnpublished` says so, and the asking goes on, less often after the limit.
+    private func askUntilPublished(_ hostname: String, generation: Int) {
+        dnsTask?.cancel()
+        let isPublished = isPublished, interval = dnsPollInterval
         let deadline = ContinuousClock.now + dnsWaitLimit
-        while !Task.isCancelled {
-            // nil, and stops waiting, when cancelled.
-            if await BlockingWork.run({ Optional(isPublished(hostname)) }) ?? true { return }
-            let remaining = deadline - ContinuousClock.now
-            if remaining <= .zero { return }
-            try? await Task.sleep(for: min(dnsPollInterval, remaining))
+        dnsTask = Task { [weak self] in
+            while true {
+                // nil when cancelled: by a stop, an exit of cloudflared or a new start.
+                guard let published = await BlockingWork.run({ Optional(isPublished(hostname)) }),
+                      let self, !Task.isCancelled, self.generation == generation else { return }
+                let remaining = deadline - ContinuousClock.now
+                if published || remaining <= .zero { self.showQuickTunnel(hostname, published: published) }
+                if published { return }
+                do { try await Task.sleep(for: remaining > .zero ? min(interval, remaining) : interval * 5) } catch { return }
+            }
         }
+    }
+
+    private func showQuickTunnel(_ hostname: String, published: Bool) {
+        isWaitingForDNS = false
+        if startingDetail != nil { startingDetail = nil }
+        if isAddressUnpublished == published { isAddressUnpublished = !published }
+        if state == .starting { state = .running(hostname: hostname) }
+    }
+
+    private func endDNSWait() {
+        dnsTask?.cancel()
+        dnsTask = nil
+        isWaitingForDNS = false
+        startingDetail = nil
+        isAddressUnpublished = false
     }
 }

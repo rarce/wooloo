@@ -8,6 +8,7 @@ struct MobileSSHAccessView: View {
     let machine: HerdrMachineProfile?
     let session: String
     let tunnelHostname: String?
+    var tunnelIsUnpublished = false
     var acceptsLocalSSH: Bool = true
     @Binding var authorizing: Bool
     @State private var connection: MobileSSHConnection?
@@ -103,6 +104,11 @@ struct MobileSSHAccessView: View {
                     }
                 } else if let tunnelHostname {
                     RemoteAccessConnectionView(hostname: tunnelHostname, connection: connection)
+                    if tunnelIsUnpublished {
+                        Label("Cloudflare has not published this address yet. If the phone can't connect, wait a minute and try again.",
+                              systemImage: "exclamationmark.triangle")
+                            .foregroundStyle(theme.warning)
+                    }
                 } else {
                     Text("Start the local tunnel to show this Mac's connection QR. You can authorize the phone's public key first.")
                         .foregroundStyle(theme.subtext)
