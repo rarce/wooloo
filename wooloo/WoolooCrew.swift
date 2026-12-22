@@ -615,6 +615,15 @@ extension CoreSessionBackend {
 /// What a startup plan says, in words. A reply gives each role one of the verdicts of
 /// `CrewPlanVerdict`; any other verb passes through as written.
 enum CrewPlanWords {
+    /// The two ticks that a plan can ask for. `missing` says them with the same words, so that the person finds them.
+    static let allowsOptions = "I reviewed these options and allow this crew to start with them"
+    static func allowsAccess(_ machines: [String]) -> String { "I allow \(machines.joined(separator: ", ")) to have this access" }
+
+    /// What has to be ticked before a plan can start: empty when nothing is, as in a plan that asks for nothing.
+    static func missing(asksOptions: Bool, options: Bool, machines: [String], access: Bool) -> [String] {
+        [asksOptions && !options ? allowsOptions : nil, !machines.isEmpty && !access ? allowsAccess(machines) : nil].compactMap { $0 }.map { "To start, tick “\($0)” below." }
+    }
+
     /// What start does with a role.
     enum Effect: Equatable {
         /// Starts a new conversation: in a new terminal, or over the recorded one in its idle one.

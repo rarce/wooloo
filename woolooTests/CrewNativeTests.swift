@@ -552,6 +552,14 @@ final class CrewNativeTests: XCTestCase {
 
     // MARK: Words
 
+    /// What a plan still needs is said in the words of the tick that gives it, and a plan that needs nothing says nothing.
+    func testAPlanSaysWhatIsMissingInTheWordsOfItsTick() {
+        XCTAssertEqual(CrewPlanWords.missing(asksOptions: false, options: false, machines: [], access: false), [])
+        XCTAssertEqual(CrewPlanWords.missing(asksOptions: true, options: true, machines: ["build-box"], access: true), [])
+        XCTAssertEqual(CrewPlanWords.missing(asksOptions: true, options: false, machines: ["build-box", "studio"], access: false),
+                       ["To start, tick “\(CrewPlanWords.allowsOptions)” below.", "To start, tick “I allow build-box, studio to have this access” below."])
+    }
+
     func testAPlanThatStartsANewConversationSaysSo() {
         let actions = [CrewReply.Action(role: "lead", action: "new")]
         XCTAssertEqual(CrewPlanWords.effect("new"), .start)

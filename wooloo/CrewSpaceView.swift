@@ -171,8 +171,9 @@ struct CrewSpaceView: View {
                                 Text(CrewPlanWords.emptyPlan).foregroundStyle(theme.subtext)
                             }
                             // Said here too: what has to be accepted may be below what is shown, and a disabled Start explains itself only to a pointer.
+                            // Nothing is there when nothing is missing, not even its space.
                             if CrewPlanWords.startTitle(preview.actions, roles: preview.roles.map(\.name)) != nil, let missing = missingAnswer(preview) {
-                                Label(missing, systemImage: "hand.raised").foregroundStyle(theme.warningText)
+                                Label(missing, systemImage: "hand.raised").foregroundStyle(theme.warningText).fixedSize(horizontal: false, vertical: true)
                             }
                             if !preview.actions.isEmpty {
                                 VStack(alignment: .leading, spacing: 8) {
@@ -673,7 +674,7 @@ struct CrewSpaceView: View {
             }
         }
         if claude.needsConfirmation {
-            Toggle("I reviewed these options and allow this crew to start with them", isOn: $confirmedOptions)
+            Toggle(CrewPlanWords.allowsOptions, isOn: $confirmedOptions)
                 .padding(10)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .background(theme.warningText.opacity(0.08), in: RoundedRectangle(cornerRadius: 6))
@@ -694,7 +695,7 @@ struct CrewSpaceView: View {
             }
             .accessibilityElement(children: .combine)
         }
-        Toggle("I allow \(consents.map(\.machine).joined(separator: ", ")) to have this access", isOn: $acceptedMachines)
+        Toggle(CrewPlanWords.allowsAccess(consents.map(\.machine)), isOn: $acceptedMachines)
             .padding(10)
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(theme.warningText.opacity(0.08), in: RoundedRectangle(cornerRadius: 6))
@@ -703,9 +704,9 @@ struct CrewSpaceView: View {
 
     /// What the person has to answer before this plan can start; nil when nothing is missing.
     private func missingAnswer(_ plan: CrewReply) -> String? {
-        if plan.claude?.needsConfirmation == true, !confirmedOptions { return "Confirm the Claude options first." }
-        if plan.consents?.isEmpty == false, !acceptedMachines { return "Accept the access from other machines first." }
-        return nil
+        let missing = CrewPlanWords.missing(asksOptions: plan.claude?.needsConfirmation == true, options: confirmedOptions,
+                                            machines: (plan.consents ?? []).map(\.machine), access: acceptedMachines)
+        return missing.isEmpty ? nil : missing.joined(separator: "\n")
     }
 
     /// Why the options file cannot be edited, when it cannot.
