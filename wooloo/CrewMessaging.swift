@@ -161,13 +161,15 @@ struct CrewMessaging {
         defer { connection.close() }
         // The machines this crew declares: none, for a crew with no placed role, which then behaves as it always did.
         let hosts = (try? CrewRoot.commonDirectory(of: root, git: git)).map { CrewHostsFile.read(path: $0 + "/" + CrewHosts.file) } ?? CrewHosts()
-        // With a machine that hangs, core takes 3 s to list the terminals until it gives the machine up, and asking the machine takes longer; the
-        // other roles' commands wait for the lock meanwhile. A command that types nothing needed it only to wait for a start to end.
+        // About a role on a machine that hangs, core takes 3 s to list the terminals until it gives the machine up, and asking the machine takes
+        // longer; the other roles' commands wait for the lock meanwhile. A command that types nothing needed it only to wait for a start to end.
         if command != "send", !hosts.machines.isEmpty { lock.release() }
         let terminals: [CrewTerminal]
         let unreachable: [CrewTerminal]
         let listed: [CrewMachines.Listed]
-        do { (terminals, unreachable, listed) = try crewTerminals(project, hosts: hosts, on: connection) } catch {
+        do {
+            (terminals, unreachable, listed) = try crewTerminals(project, hosts: hosts, caller: caller, target: target, whois: command == "whois", on: connection)
+        } catch {
             throw Refusal.unreachable(Self.describe(error))
         }
         let star = Star(lock: lock, hosts: hosts, crew: project, session: session, listed: listed, terminals: terminals,
@@ -413,10 +415,38 @@ struct CrewMessaging {
     /// The crew's live terminals, oldest first: the local ones, and the ones on a machine the hosts file declares, for the role it places
     /// there (`CrewRemoteMessaging.isRecipient`). A remote terminal that cannot be read (its machine's line is down) is not an error of the
     /// others: it comes back in `unreachable`. `listed` is everything core listed, whose crew and role do not matter to it.
-    private func crewTerminals(_ project: String, hosts: CrewHosts, on connection: CoreConnection) throws
+    ///
+    /// Between two roles of this Mac, in a crew with a placed role, only the terminals of this Mac are read, and nothing waits for a machine
+    /// (`design.md`, H8).
+    private func crewTerminals(_ project: String, hosts: CrewHosts, caller: String, target: String, whois: Bool, on connection: CoreConnection) throws
         -> (terminals: [CrewTerminal], unreachable: [CrewTerminal], listed: [CrewMachines.Listed]) {
-        struct List: Decodable { let terminals: [CrewTerminal] }
-        let all = try connection.call("terminal.list", as: List.self).terminals
+        /// A row that cannot be read is an error, unless a machine wrote it: that one is dropped, and the local ones are read.
+        struct Row: Decodable {
+            let terminal: CrewTerminal?
+            private enum CodingKeys: String, CodingKey { case address }
+            init(from decoder: Decoder) throws {
+                do { terminal = try CrewTerminal(from: decoder) } catch {
+                    guard try decoder.container(keyedBy: CodingKeys.self).decode(String.self, forKey: .address).contains("/") else { throw error }
+                    terminal = nil
+                }
+            }
+        }
+        struct List: Decodable { let terminals: [Row] }
+        func terminals(_ method: String) throws -> [CrewTerminal] {
+            let reply = try connection.callRaw(method)
+            // A subscription's reply is the list as core has it, without asking the machines. Its events come on a channel of their own, never as the
+            // answer of a call, and the channel is closed here.
+            if let channel = CoreConnection.channel(in: reply) { connection.discard(channel: channel) }
+            return try CoreConnection.result(List.self, from: reply).terminals.compactMap(\.terminal)
+        }
+        var all: [CrewTerminal]
+        if hosts.isEmpty {
+            all = try terminals("terminal.list")
+        } else {
+            all = try terminals("events.subscribe").filter { !$0.address.contains("/") }
+            let sender = all.first { $0.address == caller }?.labels["crew.tab"]
+            if whois || [sender, target].contains(where: { $0.flatMap(hosts.machine(of:)) != nil }) { all = try terminals("terminal.list") }
+        }
         let listed = all
             .filter {
                 $0.state == "live" && $0.crew == project
@@ -430,8 +460,10 @@ struct CrewMessaging {
         for item in listed {
             do {
                 let found = try terminal(item.element.address, on: connection)
-                // The address is printed, and only the one of the list was checked (`isRecipient`).
-                guard !item.element.address.contains("/") || found.address == item.element.address else {
+                // For a terminal on a machine this is the machine's answer, and only what the list says was checked (`isRecipient`): one that comes
+                // back as another terminal, or as another role's, is not believed. It stays the claim of the role that the list shows.
+                guard !item.element.address.contains("/") || found.address == item.element.address && found.crew == item.element.crew
+                    && found.labels["crew.tab"] == item.element.labels["crew.tab"] else {
                     unreachable.append(item.element)
                     continue
                 }

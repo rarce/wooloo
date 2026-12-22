@@ -100,6 +100,9 @@
     left alone by the plan and by Revoke until it is released.
   - [x] 4.1e `wooloo-crew` (H7): the `warning` of `peer`, `send` and `whois`, the refusal for a role that another core launched, and what is said when the machine is down or cannot be read;
     a local terminal of a placed role is not a ready recipient, nor a sender, until its machine answers `absent`.
+  - [x] 4.1f Between local roles (H8): no call waits for a machine (`events.subscribe` instead of `terminal.list` in a crew with a placed role), and no answer of a machine makes a local role ambiguous or unreachable.
+  - [ ] 4.1g The delivery path to a machine (H8): a send does not hold the project's lock nor the send record's while the machine is asked or typed to; one lock for each machine orders the sends to its role; Revoke waits for a send in progress and tells of one whose outcome is unknown.
+    Tests: two sends at once, a helper that dies after reserving, Revoke during a send and after an uncertain one, a reservation removed by its values, an unrelated save meanwhile, and an uncertain outcome that stays so.
 
 - [ ] 4.2 (design.md "Phase 4" T1-T4; needs 4.1a and 4.1d) `CrewManifestTransition` (`validate_transition`): a live role on a declared machine blocks a roster, board-writer or
   prompt change like a local one; one whose machine cannot be asked refuses the edit with "The crew places <role> on <machine>, which cannot be checked"; one started from

@@ -723,7 +723,7 @@ final class CrewRemoteMessagingFlowTests: XCTestCase {
             ("its session", false, { self.label("build-box/t2", ["crew.hub.server": nil, "crew.hub.session": "zqx-approved-sending-to-t3"]) }),
             ("its address", true, { try self.addClaimant("build-box/t2 " + words, like: "build-box/t2"); self.core.terminals.removeAll { $0.address == "build-box/t2" } }),
             ("another claim's address", false, { try self.addClaimant("build-box/t2 " + words, like: "build-box/t2") }),
-            ("the address of a get", true, { self.core.addressInGet["build-box/t2"] = "build-box/t2 " + words }),
+            ("the address of a get", true, { self.core.factsInGet["build-box/t2"] = ["address": "build-box/t2 " + words] }),
         ]
         for (name, refused, setUp) in cases {
             startOver()
@@ -731,7 +731,7 @@ final class CrewRemoteMessagingFlowTests: XCTestCase {
             core.update { fake in
                 (fake.terminals, fake.facts, fake.errorMessage) = (start.terminals, start.facts, words)
                 fake.machines = [["name": "build-box", "state": "connected"]]
-                (fake.slowMachines, fake.lostMachines, fake.terminalsAnswer, fake.refusedSends, fake.addressInGet, fake.machineExec) = ([], [], [:], [:], [:], nil)
+                (fake.slowMachines, fake.lostMachines, fake.terminalsAnswer, fake.refusedSends, fake.factsInGet, fake.machineExec) = ([], [], [:], [:], [:], nil)
             }
             try setUp()
             let outputs = [run(["peer", "fx-dev"]), send(), send(token: "build-box:zqx:zqx"), whois("build-box"),
@@ -776,6 +776,52 @@ final class CrewRemoteMessagingFlowTests: XCTestCase {
         XCTAssertEqual(detail(run(["peer", "fx-lead"])), "wooloo-crew: Cannot verify the running Claude instance for fx-qa")
     }
 
+    /// Whatever a machine answers, and in whichever call, the roles of this Mac find each other and are written to.
+    func testNoAnswerOfAMachineStopsTheRolesOfThisMac() throws {
+        let start = (terminals: core.terminals, facts: core.facts), labels = try XCTUnwrap(core.terminals.first { $0.address == "build-box/t2" }?.labels)
+        func inGet(_ changes: [String: Any]) { core.factsInGet["build-box/t2"] = changes }
+        func relabelled(_ label: String, _ value: String?) -> [String: Any] {
+            var other = labels
+            other[label] = value
+            return ["labels": other]
+        }
+        let cases: [(name: String, setUp: () -> Void)] = [
+            ("a get as the lead's", { inGet(relabelled("crew.tab", "fx-lead")) }),
+            ("a get as the tester's", { inGet(relabelled("crew.tab", "fx-qa")) }),
+            ("a get as nobody's", { inGet(relabelled("crew.tab", nil)) }),
+            ("a get of another crew", { inGet(relabelled("crew.project", "another")) }),
+            ("a get of a local terminal", { inGet(["address": "t3"]) }),
+            ("a get that cannot be read", { inGet(["labels": 5]) }),
+            ("a get that fails", { self.core.lostMachines = ["build-box"] }),
+            ("a row that cannot be read", { self.core.facts["build-box/t2"]?["labels"] = 5 }),
+            ("a row with a pid that is no number", { self.core.facts["build-box/t2"]?["pid"] = "x" }),
+            ("a row with no state", { self.core.facts["build-box/t2"]?["state"] = NSNull() }),
+            ("rows as every local role's", {
+                for (address, role) in [("build-box/t5", "fx-lead"), ("build-box/t6", "fx-qa")] {
+                    self.core.terminals.append(CoreTerminal(address: address, cwd: self.root, labels: labels.merging(["crew.tab": role, "crew.agent": role]) { $1 }))
+                }
+            }),
+        ]
+        for (name, setUp) in cases {
+            startOver()
+            core.update { fake in
+                (fake.terminals, fake.facts, fake.factsInGet, fake.lostMachines) = (start.terminals, start.facts, [:], [])
+                setUp()
+            }
+            for output in [run(["peer", "fx-qa"]), send("fx-qa", token: "cccccccccccccccc:\(qaSession)")] {
+                XCTAssertEqual(output.status, 0, "\(name): \(detail(output))")
+                XCTAssertEqual((try fields(output)["recipient"] as? [String: Any])?["address"] as? String, "t3", name)
+            }
+            XCTAssertEqual(core.sent["t3"]?.count, 1, name)
+            // The role on the machine is the only one that its own answers can stop, and nothing for it is typed here.
+            if !name.hasPrefix("rows") { XCTAssertEqual(send().status, 1, name) }
+            XCTAssertTrue(core.sent.keys.allSatisfy { ["t3", "build-box/t2"].contains($0) }, name)
+        }
+        // A row of this Mac that cannot be read is still an error: it may be a role's.
+        core.update { $0.terminals = start.terminals; $0.facts["t3"]?["labels"] = 5 }
+        XCTAssertEqual(refusedStatus(run(["peer", "fx-dev"])), "unreachable")
+    }
+
     func testARefusalByTheMachinesCoreIsToldWithoutItsMessage() throws {
         core.update { $0.refusedSends["build-box/t2"] = "finished"; $0.refusedSends["t3"] = "finished"; $0.errorMessage = "words" }
         XCTAssertEqual(detail(send()), "wooloo-crew: herdr-core refused it (finished); nothing was sent")
@@ -809,12 +855,65 @@ final class CrewRemoteMessagingFlowTests: XCTestCase {
         try moveClaimHere()
         XCTAssertEqual(lockIsFree { run(["peer", "fx-dev"]) }, [true])
         XCTAssertEqual(lockIsFree { send(token: "bbbbbbbbbbbbbbbb:\(devSession)") }, [false], "it is typed if the machine says that the role is not there")
-        // The list alone takes 3 s with a machine that hangs, whatever the command is about.
-        XCTAssertEqual(lockIsFree("terminal.list") { run(["peer", "fx-qa"]) }, [true])
+        // The list alone takes 3 s with a machine that hangs.
+        XCTAssertEqual(lockIsFree("terminal.list") { run(["peer", "fx-dev"]) }, [true])
         XCTAssertEqual(lockIsFree("terminal.list") { whois("build-box") }, [true])
-        XCTAssertEqual(lockIsFree("terminal.list") { send("fx-qa", token: "cccccccccccccccc:\(qaSession)") }, [false])
+        XCTAssertEqual(lockIsFree("terminal.list") { send() }, [false])
+        XCTAssertEqual(lockIsFree("terminal.send") { send("fx-qa", token: "cccccccccccccccc:\(qaSession)") }, [false], "between local roles it is held")
         try FileManager.default.removeItem(atPath: repo + "/.git/" + CrewHosts.file)
         XCTAssertEqual(lockIsFree("terminal.list") { run(["peer", "fx-qa"]) }, [false], "a crew with no placed role is as it was")
+    }
+
+    // MARK: 4.1f Between two roles of this Mac
+
+    func testBetweenRolesOfThisMacNothingWaitsForAMachine() throws {
+        // `build-box/t2` is listed, and its line drops: reading it would take 10 s.
+        core.update { $0.lostMachines = ["build-box"] }
+        startOver()
+        for output in [run(["peer", "fx-qa"]), send("fx-qa", token: "cccccccccccccccc:\(qaSession)"), relay()] {
+            XCTAssertEqual(output.status, 0, detail(output))
+        }
+        let calls = core.calls.filter { $0.method != "hello" }
+        XCTAssertEqual(Set(calls.map(\.method)), ["events.subscribe", "terminal.get", "terminal.send"], "no list and no question to a machine")
+        XCTAssertFalse(calls.contains { ($0.params["terminal"] as? String)?.contains("/") == true })
+        XCTAssertEqual(calls.filter { $0.method == "events.subscribe" }.count, 3)
+        // About the role on the machine, on either side, or with a sender that is not known, core's list says who is there.
+        startOver()
+        _ = run(["peer", "fx-dev"])
+        _ = whois("build-box")
+        XCTAssertEqual(core.callsTo("terminal.list").count, 2)
+        try addClaimant("t4", like: "build-box/t2")
+        environment["HC_TERMINAL_ID"] = "t4"
+        environment["WOOLOO_CREW_INSTANCE"] = "bbbbbbbbbbbbbbbb"
+        XCTAssertEqual(refusedStatus(run(["peer", "fx-qa"])), "ambiguous", "the sender claims a role on a machine")
+        XCTAssertEqual(core.callsTo("terminal.list").count, 3)
+        environment["HC_TERMINAL_ID"] = "t9"
+        XCTAssertEqual(detail(run(["peer", "fx-qa"])), "wooloo-crew: Sender does not belong to this checkout and core session")
+    }
+
+    func testAnEventIsNeverTheAnswerOfACallAndTheSubscriptionIsClosed() throws {
+        // An event right before each answer, with an answer's shape as far as an event can have one.
+        core.update { fake in
+            fake.eventsOutliveTheirClose = true
+            fake.onCall = { method, _ in
+                guard method == "terminal.get" || method == "terminal.send" else { return }
+                for server in fake.connections { server.pushEvent(type: "labels", terminal: "t3", data: ["id": 2, "result": ["address": "t9", "labels": [:], "state": "live"]]) }
+            }
+        }
+        for _ in 0..<5 {
+            startOver()
+            let peer = run(["peer", "fx-qa"]), sent = send("fx-qa", token: "cccccccccccccccc:\(qaSession)")
+            XCTAssertEqual([peer.status, sent.status], [0, 0], detail(peer) + detail(sent))
+            XCTAssertEqual((try fields(peer)["recipient"] as? [String: Any])?["address"] as? String, "t3")
+        }
+        XCTAssertTrue(core.trace.contains { $0.hasSuffix(":close") && !$0.hasPrefix("frame:0") }, "the channel is closed")
+    }
+
+    func testTwoLocalClaimsOfARoleAreStillAmbiguousInACrewWithAPlacedRole() throws {
+        try addClaimant("t5", like: "t3")
+        XCTAssertEqual(refusedStatus(run(["peer", "fx-qa"])), "ambiguous")
+        core.update { $0.facts["t5"]?["labels"] = 5 }
+        XCTAssertEqual(refusedStatus(run(["peer", "fx-qa"])), "unreachable", "a row of this Mac that cannot be read may be a claim")
     }
 
     // MARK: 4.1e A role that its machine's line does not show

@@ -411,9 +411,7 @@ of a plan that the person sees and starts. `CrewRestart.swift` is not touched.
   the session of these texts is named only when the placement notes the same one (*"started from another session"*, or no name for another core's); "Checkout mismatch" names our root and not the directory the machine reports; and a refusal by core about
   a terminal on a machine is told by its kind, without the message. The plan, which a person reads, still shows them, on one line, without control or invisible characters and cut.
 
-  **The project's lock and a machine that hangs.** Until core gives such a machine up (some 30 s), `terminal.list` takes 3 s and a question to the machine more than 10 s, and the crew's other commands wait for the lock meanwhile. In a crew with a placed role, `peer` and `whois`,
-  which type nothing, let it go once they have the manifest and the hosts file: they need it only to wait for a start to end. A `send` that is refused whatever the machine answers lets it go before asking. Any other `send` keeps it from the list to the end,
-  so sends still wait for one another, 3 s each, while a machine hangs; changing that touches the delivery path (4.2).
+  How long a command holds the project's lock, and what a machine that lies can stop, is H8.
 
   With several claimants `whois` picks no terminal (M5), so it reads neither an origin nor a hub and gives no warning.
 
@@ -439,10 +437,43 @@ of a plan that the person sees and starts. `CrewRestart.swift` is not touched.
   The sender is judged so after today's checks of it (`identify` and the number of claims), for `whois` too. With `absent` it is what it is today. The machine is asked for its terminals only when a local terminal claims a placed role, or when the
   recipient, or the role of a `whois`, is a placed role that is not listed.
   **One command reads `machine.list` once at most, and asks a machine for its terminals once at most**, keeping the answer: a local terminal that claims the role of build-box and runs `whois build-box`, or names its own role as the
-  recipient, needs it both as sender and as recipient. A question can take 10 to 20 s, and the project lock is held meanwhile.
+  recipient, needs it both as sender and as recipient. A question can take 10 to 20 s; H8 says when the project's lock is held meanwhile.
   *What `presence` is given* is every live terminal of the crew in the list: the helper drops today a machine's terminal labelled as another role before anything else sees it, and `presence` needs that row to tell another role
   from `unlisted` (H1). Which terminals can be a recipient does not change.
   **A crew with no placed role makes exactly the same calls and gets the same replies as today**, byte for byte: no `machine.list`, no `machine.exec`, no read of a hub and no `warning` key.
+- **H8. Messages between local roles never wait for a machine, nor depend on what one says (4.1f, 4.1g).** *Measured with core 0.1.23 and a machine that has just hung, until core gives it up some 30 s later:* `terminal.list` takes 3.0 s, filtered by label too,
+  and its schema has no option for local terminals; `terminal.get` and `terminal.read` of a terminal there 30 s (our limit is 10 s); `terminal.send` there 43.8 s, until the line was lost; `events.subscribe`, `machine.list` and `terminal.get` of a local terminal 0.00 s.
+  The lock is there for two things: a command waits for a start, a Revoke or a save to end before it reads the crew, and none of them begins between the last check of the recipient and the typing.
+
+  *4.1f. Between two local roles* (neither the sender nor the target is placed on a machine), in a crew with a placed role, the terminals are those of the reply of `events.subscribe`, local rows only, each then read with `terminal.get`. The schema gives that reply as a snapshot
+  of the matching terminals, with the same `Terminal` records as `terminal.list`; a subscription with no filter matches all. Its events come on a channel of its own and are never taken for the answer of a call, which comes on channel 0 with the call's id; the channel is closed at once. No terminal on
+  a machine is read. The lock is held from start to end, and nothing inside waits for a machine. When either role is placed, or for `whois`, `terminal.list` is asked too, since only it says who answered now; `peer` and `whois` then let the lock go before it, and so does a `send`
+  that is refused whatever its machine answers, before asking. A crew with no placed role keeps `terminal.list` and every call it made.
+
+  *A machine that lies.* Nothing that a machine says makes a local role ambiguous or unreachable, whichever answer it comes in. A row of core's list at `M/tN` counts only as a claim of the role that the hosts file places on M; a `terminal.get` that brings another address, `crew.tab` or
+  `crew.project` than the row leaves that terminal as one that cannot be read, still a claim of the row's role; a row of a machine that cannot be decoded is dropped, while one of this core is an error, since it may hide a second claim. *A limit, accepted:* a frame holds 16 MiB at most,
+  so a machine whose rows take core's reply over that ends the connection, for local roles too: core puts them in the reply of `events.subscribe` as well.
+
+  *4.1g. About a role on a machine* (the delivery path; the next PR). **A send to a role on M first takes M's own lock**, an `flock` on `wooloo-crew-send-<M>.lock` in the common Git directory (a machine has one role, so it is the recipient's), and keeps it to the end of the send. Then, in this order:
+  1. The project's lock, to read the manifest and the hosts file; it is let go.
+  2. Without it: the list, the machine's answers, `identify`, the hub. Every refusal of today ends here.
+  3. The project's lock again. **What the files say now is judged by the same checks** (the roles' definitions, the relay, the placement of the recipient and of the sender), not compared as text: a save that does not touch this message does not refuse it. A placement that changed is refused, with
+     *"The crew changed meanwhile; discover fx-dev again"*.
+  4. *A recipient on this Mac* (a local terminal of a placed role whose machine said `absent`): as today, with the lock held: its `terminal.get`, token and state, then the reservation and the typing. All of it is local.
+     *A recipient on a machine:* the reservation, and the project's lock and the send record's are let go. Then its `terminal.get`, token and **state, read again**, and the `terminal.send`.
+
+  **Order of the locks:** a machine's, then the project's, then the send record's; nobody waits for a machine's lock while holding the project's.
+  - *Two sends at once to the same role.* The second waits for M's lock, as it waits today for the project's, and up to the same 120 s; then it is refused, *"Another message to fx-dev is still being sent; nothing was sent"*. It reads the state after the wait, never before, so it does not send on an `idle` that the first message ended.
+  - *A helper that dies.* The system lets its locks go, so nothing blocks the next send. Its reservation stays in `herdr-crew-send.json`, as today: the same text to the same role is refused for 60 s, and it counts for 10 minutes among the ten messages of the window. No reply is made from it: a reservation never says "sent".
+  - *The send record* is let go once the reservation is saved, for a recipient on a machine only. After a definite refusal it is taken again and that reservation is removed **by its four values** (from, to, body, second), which are unique, since the same body to the same role is refused for 60 s; if it is not there, nothing is removed. The format does not change,
+    and herdr-crew reads the file as it does.
+  - *A start does not need to wait.* It never types into an existing terminal on a machine: it kills it and makes a new one, and Restart handles only local terminals. A message on its way is lost with the terminal at worst, and is told as refused by core or uncertain.
+  - *Revoke waits.* Before the project's lock it takes the lock of every machine that the hosts file places a role on, by name, and checks under the project's that they are the same machines. A send in progress ends first; past the wait it is refused, *"A message to fx-dev on M is still being sent: nothing was changed"*.
+    **What no lock can rule out** is a send whose outcome is uncertain: core may have handed it to a line that is still full, and the machine reads it when it wakes. So a send writes its message's id, its terminal and its time in M's lock file before `terminal.send`, and clears it when core answers that it was accepted or definitely refused. What a Revoke finds there is one of those, or of a helper that
+    died: it goes on, and says *"A message to fx-dev on M (id, time) may still be typed there: its outcome was never known"*. A role that Revoke replaces has a new terminal, so there it cannot arrive; one that was working, which Revoke leaves running, can still get it.
+  - *Uncertain stays uncertain.* Every refusal that 4.1g adds comes before `terminal.send` leaves. After it, only core's definite kinds give a refusal, as today, and nothing takes the project's lock again.
+
+  *Left as it is:* a local send that a person's draft holds, up to 60 s, makes the crew's other local sends wait.
 - **T1. When an edit asks about roles on machines (4.2).** The condition is the one a local role has: the roster or the board writer changed, or that role's
   prompt did. Any other edit reads no machine. The hosts file is read under the save's lock with `CrewHostsStore.load`: **missing, or with no placement: the check is
   exactly today's**, `/` addresses ignored, no call added. *Unreadable*: refused, *"wooloo-crew-hosts.json cannot be read, so roles on other machines cannot be checked; move
