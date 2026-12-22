@@ -230,8 +230,8 @@ live in **per-checkout local state in Git's common directory**, `wooloo-crew-hos
 - Someone who runs herdr-crew on the same repository sees nothing of this and starts every role locally; that
   is their own checkout's state.
 - **Consent text.** Assigning a machine to a role (the editor control) and the plan's first start of that role
-  show, as a confirmation, what the grant means (§6, "The grant"), in the scope the user accepted on 2026-12-21: *"Programs
-  of your account on <machine> can type into <hub>'s terminal and read it, as if they were you. They can read its
+  show, as a confirmation, what the grant means (§6, "The grant"), in the scope the user accepted on 2026-12-21: *"Any
+  program of your account on <machine> can type into <hub>'s terminal and read it, as if it were you. They can read its
   screen, its scrollback and its record: the command line, with the conversation's id. The access stays when
   herdr-core restarts, and when <hub>'s agent restarts in the same terminal. Removing <machine> only suspends it. It
   ends only when <hub>'s terminal is **replaced** by a new one, which the Revoke button does, or when you close

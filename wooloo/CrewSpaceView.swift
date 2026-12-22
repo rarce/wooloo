@@ -33,6 +33,11 @@ struct CrewSpace: Identifiable {
         return try await BlockingWork.run { try backend.crewRosterNow(root: root, crew: crew, roles: roles, writer: writer) }
     }
 
+    /// Where the roles are placed, which this Mac knows without core.
+    func rosterPlaces(_ manifest: CrewReply) async -> CrewRosterStar {
+        (try? await backend.crewRosterPlaces(root: root, roles: manifest.roles.map(\.name))) ?? CrewRosterStar()
+    }
+
     /// Whether the crew may give a machine access, so that Revoke is offered: false when its checkout can't be found.
     func givesAccess(crew: String?) async -> Bool { (try? await backend.crewGivesAccess(root: root, crew: crew)) ?? false }
 

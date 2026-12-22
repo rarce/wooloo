@@ -152,6 +152,15 @@ final class CrewRosterStarTests: XCTestCase {
         XCTAssertEqual(star, CrewRosterStar(problem: CrewRosterStar.unreadableHosts))
     }
 
+    /// The row says "Checking build-box…" of a place with no line, not "Not running".
+    func testWhereTheRolesArePlacedIsKnownWithoutCore() throws {
+        let placed = CrewRosterStar.placed(roles: ["lead", "dev"], hosts: .hosts(try hosts()))
+        XCTAssertEqual(placed.places, ["dev": .init(machine: "build-box")])
+        XCTAssertEqual(placed.unread.places, ["dev": .init(machine: "build-box", line: "Could not be checked")])
+        XCTAssertEqual(CrewRosterStar.placed(roles: ["dev"], hosts: .missing), CrewRosterStar())
+        XCTAssertEqual(CrewRosterStar.placed(roles: ["dev"], hosts: .unreadable), CrewRosterStar(problem: CrewRosterStar.unreadableHosts))
+    }
+
     func testAListThatCouldNotBeReadLeavesWhereTheRolesAre() throws {
         XCTAssertEqual(try star([lead(), dev()]).unread.places, ["dev": .init(machine: "build-box", line: "Could not be checked")])
     }
