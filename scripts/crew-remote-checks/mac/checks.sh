@@ -39,6 +39,8 @@ session_of() { case $1 in build-box) echo wooloo-crew-1;; studio) echo wooloo-cr
 stop_here() { echo "STOP: $*"; return 1; }
 is_machine() { case $1 in build-box | studio) ;; *) stop_here "say build-box or studio."; return 1;; esac; }
 address() { cat "$T/address" 2> /dev/null || { stop_here "nothing is prepared: use 'prepare you@machine'."; return 1; }; }
+# A folder of that name that `prepare` did not make is yours: nothing here deletes it.
+ours() { [ ! -e "$T" ] || [ -e "$T/address" ] || { stop_here "$T exists, and it is not from these checks. Move it to another place first."; return 1; }; }
 test_app_runs() { pgrep -f 'wooloo-crew-check-src/build/.*MacOS/wooloo' > /dev/null; }
 
 # HC_SOCKET would win over HC_SESSION, and lead to whichever core it names.
@@ -71,6 +73,7 @@ again() {
 
 prepare() {
     case ${1:-} in "" | -* | *[[:space:]]*) stop_here "say how you reach the other machine: prepare you@machine"; return 1;; esac
+    ours || return 1
     [ ! -e "$T" ] || { stop_here "$T exists. If 'prepare' ended with READY, use 'again'. If not, use 'cleanup' and then 'prepare'."; return 1; }
     [ ! -e "$CORE_STATE" ] || { stop_here "a herdr-core session $SESSION exists, and it is not from these checks."; return 1; }
     local tool
@@ -231,6 +234,7 @@ remove_there() {
 
 cleanup() {
     local open i checkout
+    ours || return 1
     if [ -d "$CORE_STATE" ]; then
         [ -e "$T/address" ] || { stop_here "a herdr-core session $SESSION exists, and it is not from these checks."; return 1; }
         open=$(access) || { stop_here "the test core can't say which terminals can be reached. Nothing was removed."; return 1; }

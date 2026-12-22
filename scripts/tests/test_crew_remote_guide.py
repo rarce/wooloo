@@ -177,6 +177,16 @@ class GuideTests(unittest.TestCase):
                     self.assertTrue((self.box / there).exists())
                     shutil.rmtree(self.box / there)
 
+    def test_a_folder_that_is_not_from_the_checks_is_never_deleted(self):
+        yours = self.home / "wooloo-crew-check/yours"
+        yours.parent.mkdir()
+        yours.write_text("mine", encoding="utf-8")
+        for shell in SHELLS:
+            for command in ("prepare me@box", "cleanup"):
+                with self.subTest(shell=shell[0], command=command):
+                    self.assertRegex(self.paste(shell, command)[1], "STOP: .*it is not from these checks")
+                    self.assertEqual(yours.read_text(encoding="utf-8"), "mine")
+
     def test_the_line_script_reaches_the_machine_only_while_it_is_on(self):
         self.prepared(SHELLS[0])
         line = self.home / "wooloo-crew-check/line"
