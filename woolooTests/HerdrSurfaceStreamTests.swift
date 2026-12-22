@@ -470,6 +470,45 @@ final class HerdrSurfaceStreamTests: XCTestCase {
         XCTAssertFalse(stream.isReady)
     }
 
+    // THROWAWAY (#553): which error ends the stream, and when.
+    func testPROBE553AsItIs() throws { try probe553("as it is", shortTimeouts, spinning: 0, late: 0) }
+    func testPROBE553UnderLoad() throws { try probe553("under load", shortTimeouts, spinning: 12, late: 0) }
+    func testPROBE553TheWriteComesLate() throws { try probe553("the write 150 ms late", shortTimeouts, spinning: 0, late: 0.15) }
+    func testPROBE553OnlyTheWriteCanExpireUnderLoad() throws {
+        var timeouts = shortTimeouts
+        timeouts.healthInterval = .seconds(60)
+        try probe553("no health check, under load", timeouts, spinning: 12, late: 0)
+        try probe553("no health check, 150 ms late", timeouts, spinning: 0, late: 0.15)
+    }
+
+    private func probe553(_ what: String, _ timeouts: HerdrEndpointTimeouts, spinning: Int, late: TimeInterval) throws {
+        let stop = Locked(false)
+        for _ in 0..<spinning {
+            Thread.detachNewThread { while !stop.value { for _ in 0..<100_000 {} } }
+        }
+        defer { stop.value = true }
+        var errors: [String: Int] = [:], building: [Int] = [], ended: [Int] = []
+        for round in 0..<60 {
+            let endpoint = try FakeSurfaceEndpoint(path: directory + "/p\(round).sock", afterHello: [], readsClient: false)
+            defer { endpoint.stop() }
+            let stream = HerdrSurfaceStream(timeouts: timeouts)
+            let run = start(stream, path: endpoint.path)
+            wait(for: [run.ready], timeout: 10)
+            let ready = Date()
+            if late > 0 { Thread.sleep(forTimeInterval: late) }
+            let start = Date()
+            let sent = stream.sendInput(.paste(String(repeating: "x", count: 8 * 1024 * 1024)), to: "w1:p1")
+            building.append(Int(Date().timeIntervalSince(start) * 1000))
+            wait(for: [run.finished], timeout: 10)
+            ended.append(Int(Date().timeIntervalSince(ready) * 1000))
+            errors[(sent ? "" : "not sent, ") + String(describing: run.error()), default: 0] += 1
+        }
+        building.sort(); ended.sort()
+        probeSay("PROBE553 \(what): errors \(errors)")
+        probeSay("PROBE553 \(what): sendInput took \(building[0]), \(building[30]), \(building[59]) ms (least, middle, most)")
+        probeSay("PROBE553 \(what): ended \(ended[0]), \(ended[30]), \(ended[59]) ms after ready")
+    }
+
     func testCancellationInterruptsHandshakeAndPartialRead() throws {
         for ready in [false, true] {
             let endpoint = try FakeSurfaceEndpoint(path: directory + "/\(ready).sock", afterHello: [],
@@ -639,4 +678,15 @@ struct SurfaceReaderProbe {
         defer { index += count }
         return String(decoding: bytes[index..<(index + count)], as: UTF8.self)
     }
+}
+
+/// THROWAWAY
+private func probeSay(_ line: String) {
+    print(line)
+    let path = "/private/tmp/wooloo-probe.log"
+    if !FileManager.default.fileExists(atPath: path) { FileManager.default.createFile(atPath: path, contents: nil) }
+    guard let file = FileHandle(forWritingAtPath: path) else { return }
+    file.seekToEndOfFile()
+    file.write(Data((line + "\n").utf8))
+    try? file.close()
 }
