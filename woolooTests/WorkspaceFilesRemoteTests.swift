@@ -1034,6 +1034,71 @@ final class WorkspaceFilesRemoteTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: sandbox.path("readlink-called")))
     }
 
+    // THROWAWAY (#551): what is slow the first time on a fresh runner. PROBE_ORDER says what comes first.
+    func testPROBE551FirstAndSecondTime() throws {
+        let environment = ProcessInfo.processInfo.environment
+        for name in ["PATH", "DEVELOPER_DIR", "TMPDIR", "SDKROOT", "TOOLCHAINS"] { probeSay("PROBE551 env \(name)=\(environment[name] ?? "-")") }
+        func timed(_ what: String, _ body: () throws -> String) {
+            let start = Date()
+            let said = (try? body()) ?? "failed"
+            probeSay("PROBE551 \(what): \(Int(Date().timeIntervalSince(start) * 1000)) ms \(said.prefix(90).replacingOccurrences(of: "\n", with: " "))")
+        }
+        func run(_ program: String, _ arguments: [String]) throws -> String {
+            let process = Process(), output = Pipe()
+            process.executableURL = URL(fileURLWithPath: program)
+            process.arguments = arguments
+            process.standardOutput = output
+            process.standardError = output
+            return String(decoding: try process.runAndWait(), as: UTF8.self)
+        }
+        try sandbox.write(["f.txt": "x\n"], in: "plain")
+        let here = remote("plain")
+        let steps: [String: () -> Void] = [
+            "true": { timed("/usr/bin/true") { try run("/usr/bin/true", []) } },
+            "sh": { timed("/bin/sh -c true") { try run("/bin/sh", ["-c", "true"]) } },
+            "xcrun": { timed("xcrun --find git") { try run("/usr/bin/xcrun", ["--find", "git"]) } },
+            "shim": { timed("/usr/bin/git --version") { try run("/usr/bin/git", ["--version"]) } },
+            "find": { timed("WorkspaceFiles.localGit") { WorkspaceFiles.localGit ?? "none" } },
+            "real": { timed("the real git --version") { try run(WorkspaceFiles.localGit ?? "/usr/bin/false", ["--version"]) } },
+            "ssh": { timed("the fake ssh, true") { String(decoding: try WorkspaceFiles.ssh(self.machine, "true", limit: 1000), as: UTF8.self) } },
+            "listing": { timed("a listing over the fake ssh") { try WorkspaceFiles.listing(at: here).files.joined(separator: ",") } },
+        ]
+        for time in ["first", "second"] {
+            for step in (environment["PROBE_ORDER"] ?? "true sh xcrun shim find real ssh listing").split(separator: " ") {
+                probeSay("PROBE551 \(time) \(step)")
+                steps[String(step)]?()
+            }
+        }
+    }
+
+    /// The test that failed, with the time of each part and of each process.
+    @MainActor
+    func testPROBE551TheLinkedFolder() async throws {
+        for time in ["first", "second"] {
+            let name = "undescribed-\(time)"
+            var start = Date()
+            func lap(_ what: String) {
+                probeSay("PROBE551 folder \(time) \(what): \(Int(Date().timeIntervalSince(start) * 1000)) ms")
+                start = Date()
+            }
+            try sandbox.write(["f.txt": "x\n", "sub/g.txt": "x\n"], in: name)
+            try sandbox.sh("ln -s sub folder", in: name)
+            lap("files and ln")
+            let location = remote(name)
+            let store = WorkspaceDocumentStore(persistence: nil)
+            lap("store")
+            let posted = expectation(forNotification: WorkspaceFiles.folderOpenedAsFile, object: nil) {
+                $0.object as? String == location.identity && $0.userInfo?["path"] as? String == "folder"
+            }
+            WorkspaceProcessLog.startProbe()
+            store.open(.file, path: "folder", at: location, preview: true)
+            lap("open returned")
+            await fulfillment(of: [posted], timeout: 60)
+            lap("told that it is a folder")
+            for record in WorkspaceProcessLog.endProbe() { probeSay("PROBE551 folder \(time)   process \(record.label) remote \(record.remote): \(record.nanos / 1_000_000) ms status \(record.status ?? -99)") }
+        }
+    }
+
     /// Opening an unclassified linked folder closes its file tab and shows it as a folder in
     /// the explorer, including in later listings.
     @MainActor

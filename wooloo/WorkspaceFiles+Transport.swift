@@ -384,6 +384,10 @@ enum WorkspaceProcessLog {
         return String(redacted.suffix(1_000))
     }
 
+    // THROWAWAY (#551)
+    static func startProbe() { lock.lock(); collected = []; lock.unlock() }
+    static func endProbe() -> [Record] { lock.lock(); defer { collected = nil; lock.unlock() }; return collected ?? [] }
+
     /// Runs `body` and returns the processes started meanwhile, from any thread.
     static func collect<T>(_ body: () throws -> T) rethrows -> (result: T, processes: [Record]) {
         lock.lock()

@@ -1,145 +1,62 @@
+# Throwaway (#550, #551): the order forced, and what is slow the first time. Never merged.
 name: CI
-
-# The quick check: both builds and every test that is not slow. The slow tests and the rest of the
-# verification run in full.yml, before a release is published and whenever someone starts it by hand.
-
 on:
   push:
-    branches: [main]
-  pull_request:
-
+    branches: [throwaway/550-551]
 permissions:
   contents: read
-
-concurrency:
-  group: ci-${{ github.ref }}
-  cancel-in-progress: true
-
 jobs:
-  changes:
-    name: Classify changes
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    outputs:
-      run_tests: ${{ steps.changes.outputs.run_tests }}
+  probe:
+    runs-on: macos-26
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        variant: [folder-first, steps-first, two-workers]
+    env:
+      BASE: >-
+        -project wooloo.xcodeproj -scheme wooloo -configuration Debug -destination platform=macOS
+        -derivedDataPath build/DerivedData -disableAutomaticPackageResolution -skipPackageUpdates
+        COMPILER_INDEX_STORE_ENABLE=NO SWIFT_COMPILATION_MODE=wholemodule SWIFT_OPTIMIZATION_LEVEL=-Onone
+        CODE_SIGN_IDENTITY=- CODE_SIGN_STYLE=Manual DEVELOPMENT_TEAM=
+      T: woolooTests/WorkspaceFilesRemoteTests
+      X: woolooTests/WorkspaceExplorerModelTests/testAClosedFolderOpensWhileADragHoldsOverIt
     steps:
       - uses: actions/checkout@v5
         with:
-          # The PR's merge commit includes its head, even for forks. The complete
-          # history lets the detector compare merge-base..head across every commit.
-          fetch-depth: 0
           persist-credentials: false
-
-      - name: Classify changes
-        id: changes
+      - uses: ./.github/actions/prepare-macos
+      - name: Build
+        run: set -o pipefail; xcodebuild build-for-testing $BASE 2>&1 | tee build.log | grep -E "error:|\\*\\* "
+      - name: The folder first, then each step in another process
+        if: matrix.variant == 'folder-first'
+        run: |
+          xcodebuild test-without-building $BASE -parallel-testing-enabled NO "-only-testing:$T/testPROBE551TheLinkedFolder" > folder.log 2>&1 || true
+          xcodebuild test-without-building $BASE -parallel-testing-enabled NO "-only-testing:$T/testPROBE551FirstAndSecondTime" > steps.log 2>&1 || true
+      - name: Each step first, the real Git before the shim, then the folder in another process
+        if: matrix.variant == 'steps-first'
         env:
-          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
-          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-        run: python3 scripts/ci_policy.py changes
-
-  # Two jobs so that each compile mode is checked. The strict one spends its time compiling, so the plain one runs
-  # most of the tests: scripts/ci-quick-tests.txt says which are slow and which classes the strict job takes.
-  plain:
-    name: macOS plain build and quick tests
-    needs: changes
-    if: needs.changes.outputs.run_tests == 'true'
-    runs-on: macos-26
-    timeout-minutes: 40
-    steps:
-      - uses: actions/checkout@v5
-        with:
-          persist-credentials: false
-
-      - name: Prepare the runner
-        id: prepare
-        uses: ./.github/actions/prepare-macos
-
-      - name: Test the Python tooling
-        run: python3 -m unittest discover -s scripts/tests -v
-
-      # Without strict concurrency, like the command in CLAUDE.md: the strict flag accepts code this rejects (an
-      # initializer whose default argument is main-actor isolated built strictly and failed plain).
-      - name: Test
-        run: bash scripts/ci-xcodebuild-test.sh plain
-
-      - name: Check what wooloo-crew links
-        run: scripts/check-crew-tool.sh links build/DerivedData/Build/Products/Debug/wooloo.app
-
-      - name: Compact Swift package cache
-        id: compact-swift-packages
-        if: steps.prepare.outputs.packages-hit != 'true'
-        continue-on-error: true
-        run: sh scripts/compact-swift-package-cache.sh build/DerivedData/SourcePackages
-
-      - name: Save Swift packages
-        if: steps.compact-swift-packages.outcome == 'success'
-        uses: actions/cache/save@v5
-        with:
-          path: build/DerivedData/SourcePackages
-          key: ${{ steps.prepare.outputs.packages-key }}
-
-      - name: Upload test results
-        # Also when the job times out, so a hang leaves its results behind.
-        if: failure() || cancelled()
-        uses: actions/upload-artifact@v6
-        with:
-          name: wooloo-test-results-plain
-          path: build/wooloo.xcresult
-
-  strict:
-    name: macOS strict build, audit and quick tests
-    needs: changes
-    if: needs.changes.outputs.run_tests == 'true'
-    runs-on: macos-26
-    timeout-minutes: 40
-    steps:
-      - uses: actions/checkout@v5
-        with:
-          persist-credentials: false
-
-      - name: Prepare the runner
-        uses: ./.github/actions/prepare-macos
-
-      - name: Test
-        run: bash scripts/ci-xcodebuild-test.sh strict
-
-      # The audit needs fresh compilation evidence for every migrated app source.
-      - name: Audit migrated concurrency boundaries
-        if: always() && !cancelled()
-        run: python3 scripts/concurrency_audit.py build/test.log
-
-      - name: Upload compiler log
+          TEST_RUNNER_PROBE_ORDER: "true sh find real shim xcrun ssh listing"
+        run: |
+          xcodebuild test-without-building $BASE -parallel-testing-enabled NO "-only-testing:$T/testPROBE551FirstAndSecondTime" > steps.log 2>&1 || true
+          xcodebuild test-without-building $BASE -parallel-testing-enabled NO "-only-testing:$T/testPROBE551TheLinkedFolder" > folder.log 2>&1 || true
+      - name: Two workers, as in the quick check
+        if: matrix.variant == 'two-workers'
+        run: xcodebuild test-without-building $BASE -parallel-testing-enabled YES -parallel-testing-worker-count 2 "-only-testing:$T/testPROBE551TheLinkedFolder" "-only-testing:$X" > two.log 2>&1 || true
+      - name: The focus, each order 20 times
+        if: matrix.variant == 'steps-first'
+        run: |
+          xcodebuild test-without-building $BASE -parallel-testing-enabled NO -test-iterations 20 \
+            -only-testing:woolooTests/HerdrStoreCoreTests/testPROBE550TheReplyIsHeldUntilTheFocusIsBack \
+            -only-testing:woolooTests/HerdrStoreCoreTests/testPROBE550TheReplyComesWhileTheFocusIsAway \
+            -only-testing:woolooTests/HerdrStoreCoreTests/testPROBE550TheReplyComesFirst > focus.log 2>&1 || true
+      - name: What they said
         if: always()
-        uses: actions/upload-artifact@v6
+        run: |
+          cp /private/tmp/wooloo-probe.log probe.log && cat probe.log
+          grep -hE "^Test [Cc]ase|error:|Executed" folder.log steps.log two.log focus.log 2>/dev/null || true
+      - uses: actions/upload-artifact@v6
+        if: always()
         with:
-          name: wooloo-concurrency-log
-          path: build/test.log
-          if-no-files-found: warn
-
-      - name: Upload test results
-        if: failure() || cancelled()
-        uses: actions/upload-artifact@v6
-        with:
-          name: wooloo-test-results-strict
-          path: build/wooloo.xcresult
-
-  result:
-    # Keep the required check's name stable. A skipped dependency by itself can
-    # satisfy branch protection; explicitly reject failures and unintended skips.
-    name: Build and test
-    needs: [changes, plain, strict]
-    if: always()
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    steps:
-      - uses: actions/checkout@v5
-        with:
-          persist-credentials: false
-
-      - name: Check CI results
-        env:
-          CHANGES_RESULT: ${{ needs.changes.result }}
-          RUN_TESTS: ${{ needs.changes.outputs.run_tests }}
-          PLAIN_RESULT: ${{ needs.plain.result }}
-          STRICT_RESULT: ${{ needs.strict.result }}
-        run: python3 scripts/ci_policy.py result
+          name: probe-${{ matrix.variant }}
+          path: "*.log"

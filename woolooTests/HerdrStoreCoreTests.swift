@@ -328,6 +328,78 @@ final class HerdrStoreCoreTests: XCTestCase {
         }
     }
 
+    // THROWAWAY (#550): the focus goes and comes back while the third attach is not installed yet.
+    func testPROBE550TheReplyIsHeldUntilTheFocusIsBack() async throws { try await probe550("held") }
+    func testPROBE550TheReplyComesWhileTheFocusIsAway() async throws { try await probe550("away") }
+    func testPROBE550TheReplyComesFirst() async throws { try await probe550("installed") }
+
+    private func probe550(_ order: String) async throws {
+        let theme = WoolooTheme.named(WoolooTheme.fallbackID)!
+        let made = Locked(0)
+        core.initialPaintForAttach = { _ in
+            let number = made.withLock { (count: inout Int) -> Int in count += 1; return count }
+            return Data("\u{18}\u{1b}[!pPAINT\(number)\u{1b}[?9001l".utf8)
+        }
+        store.requiresSurfaceForInput = true
+        store.updateTerminalHost(theme: theme, focused: true)
+        store.connect(toCore: "wooloo-ui-test")
+        store.setPresentationActive(true)
+        await waitUntil("connected") { store.isConnected }
+        store.select(workspaceID: CoreStructure.unfiledID, tabID: "tab-t1", paneID: "t1")
+        await waitUntil("attached") { attachedServer() != nil }
+        let (server, active) = try XCTUnwrap(attachedServer())
+        await waitUntil("surface") { store.surface?.paneIDs == ["t1"] }
+        store.updateTerminalHost(theme: theme, focused: false)
+        store.resizeSurface(cols: 50, rows: 12, cellWidth: 8, cellHeight: 16)
+        await waitUntil("sized") { server.recordedFrames().contains { $0.channel == active && $0.kind == .resize } }
+        try await Task.sleep(nanoseconds: 300_000_000)
+        server.emit(type: "size", terminal: "t1", data: ["cols": 90, "rows": 20])
+        await waitUntil("watching") { core.callsTo("terminal.attach").last?.params["observe"] as? Bool == true }
+        await waitUntil("active stream closed") { server.recordedFrames().contains { $0.channel == active && $0.kind == .close } }
+        let observer = try XCTUnwrap(core.lock.withLock { server.attachChannels.last })
+
+        if order != "installed" {
+            core.update { core in
+                core.holdReplyIf = { [unowned core] call in
+                    call.method == "terminal.attach" && core.calls.filter { $0.method == "terminal.attach" }.count == 3
+                }
+            }
+        }
+        store.updateTerminalHost(theme: theme, focused: true)
+        await waitUntil("third attach") { core.callsTo("terminal.attach").count == 3 }
+        let third = try XCTUnwrap(core.lock.withLock { server.attachChannels.last })
+        if order == "installed" {
+            await waitUntil("installed") { server.recordedFrames().contains { $0.channel == observer && $0.kind == .close } }
+            try await Task.sleep(nanoseconds: 300_000_000)
+        }
+        store.updateTerminalHost(theme: theme, focused: false)
+        if order == "away" {
+            server.releaseReplies()
+            try await Task.sleep(nanoseconds: 500_000_000)
+        }
+        store.updateTerminalHost(theme: theme, focused: true)
+        if order == "held" { server.releaseReplies() }
+        try await Task.sleep(nanoseconds: 3_000_000_000)
+
+        let attaches = core.callsTo("terminal.attach")
+        let live = try XCTUnwrap(core.lock.withLock { server.attachChannels.last })
+        store.sendText("fresh", to: "t1")
+        try await Task.sleep(nanoseconds: 500_000_000)
+        let frames = server.recordedFrames()
+        let typed = frames.filter { $0.kind == .data && $0.payload == Data("fresh".utf8) }.map(\.channel)
+        let sizes = frames.filter { $0.channel == live && $0.kind == .resize }.map { $0.payload.map { String($0) }.joined(separator: ".") }
+        let closed = frames.filter { $0.kind == .close }.map(\.channel)
+        let shown = store.surface.map { $0.cells.row(0).prefix(8).map(\.symbol).joined() } ?? "nothing"
+        let observes: [String] = attaches.map { $0.params["observe"] as? Bool == true ? "observe" : "active" }
+        let cols = attaches.last?.params["cols"] as? Int ?? -1, rows = attaches.last?.params["rows"] as? Int ?? -1
+        let width = store.surface?.cells.row(0).count ?? -1
+        probeSay("PROBE550 \(order): attaches \(observes), the last asks \(cols)x\(rows), third=\(third) live=\(live)")
+        probeSay("PROBE550 \(order): typed on \(typed), sizes on live \(sizes), closed \(closed), shown '\(shown)' width \(width)")
+        XCTAssertEqual(typed, [live], "the text goes once, to the live stream")
+        XCTAssertTrue(shown.hasPrefix("PAINT\(attaches.count)"), shown)
+        XCTAssertFalse(closed.contains(live))
+    }
+
     /// A background window's active stream hears of no other size: when Core reports that
     /// another viewer resized the terminal, it watches instead, following Core's size.
     func testABackgroundWindowWatchesOnceAnotherViewerResizes() async throws {
@@ -1991,4 +2063,15 @@ final class HerdrStoreCoreTests: XCTestCase {
         XCTAssertGreaterThan(core.callsTo("doc.get").count, docsBeforeSwitch)
     }
 
+}
+
+/// THROWAWAY: with parallel testing the log has no output, so the probes write a file.
+func probeSay(_ line: String) {
+    print(line)
+    let path = "/private/tmp/wooloo-probe.log"
+    if !FileManager.default.fileExists(atPath: path) { FileManager.default.createFile(atPath: path, contents: nil) }
+    guard let file = FileHandle(forWritingAtPath: path) else { return }
+    file.seekToEndOfFile()
+    file.write(Data("\(Date().timeIntervalSince1970) [\(getpid())] \(line)\n".utf8))
+    try? file.close()
 }
