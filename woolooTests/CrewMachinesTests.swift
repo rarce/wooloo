@@ -288,6 +288,33 @@ final class CrewMachinesTests: XCTestCase {
         }
     }
 
+    /// A list that could not be read is not an empty one: the terminal would be ended with the job that nobody saw.
+    func testAProcessListThatFailsNeverMeansThatATerminalIsFree() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("wooloo-ps-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let real = try XCTUnwrap(["/bin/ps", "/usr/bin/ps"].first { FileManager.default.isExecutableFile(atPath: $0) })
+        // Only this test's own line sees it: a `ps` that answers about one process, and lists all of them as `$LIST` says.
+        let stub = folder.appendingPathComponent("ps")
+        try "#!/bin/sh\ncase $1 in -ax) eval \"$LIST\";; *) exec \(real) \"$@\";; esac\n".write(to: stub, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: stub.path)
+        let file = folder.appendingPathComponent("pid")
+        let script = "stty icanon; set -m; sh -c 'echo $PPID > \"$1\"; exec sleep 20' - \"$F\" & read -r x"
+        try onATerminal(["/bin/bash", "--noprofile", "--norc", "-c", script], file: file) { shell in
+            func used(_ list: String) throws -> String? {
+                let answer = try self.ask(shell, CrewMachines.occupantsLine, environment: ["PATH": folder.path + ":/usr/bin:/bin:/usr/sbin:/sbin", "LIST": list])
+                return CrewMachines.inUse(answer, argv: ["/bin/sh"])
+            }
+            let whole = "exec \(real) \"$@\""
+            XCTAssertEqual(try used(whole)?.contains("`sleep`"), true, "the stub passes a list on")
+            let unread = "what its shell is doing could not be read"
+            XCTAssertEqual(try used("exit 1"), unread, "it fails")
+            XCTAssertEqual(try used("\(real) \"$@\" | head -n 1; exit 1"), unread, "it fails half way")
+            XCTAssertEqual(try used("exit 0"), unread, "an empty list")
+            XCTAssertEqual(try used("echo '1 0 ?? Ss launchd'"), unread, "a list without the shell")
+        }
+    }
+
     func testAShellIsFreeOnlyAtItsPromptWithNothingElseThere() {
         func used(_ flags: String, _ others: String = "", argv: [String] = ["-zsh"]) -> String? {
             CrewMachines.inUse(.init(code: 0, stdout: "speed 38400 baud;\nisig \(flags)\nreaders\n\(others)", stderr: "", truncated: false, timedOut: false), argv: argv)
@@ -340,10 +367,11 @@ final class CrewMachinesTests: XCTestCase {
         return try body(try XCTUnwrap(shell, "the terminal's shell did not start"))
     }
 
-    private func ask(_ shell: Int64, _ line: (Int64) -> String = CrewMachines.inputLine) throws -> CrewMachines.Exec {
+    private func ask(_ shell: Int64, _ line: (Int64) -> String = CrewMachines.inputLine, environment: [String: String]? = nil) throws -> CrewMachines.Exec {
         let asked = Process(), output = Pipe()
         asked.executableURL = URL(fileURLWithPath: "/bin/sh")
         asked.arguments = ["-c", line(shell)]
+        if let environment { asked.environment = environment }
         asked.standardOutput = output
         try asked.run()
         let said = String(decoding: output.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)

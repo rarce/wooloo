@@ -85,8 +85,9 @@ confirmation are phase 5; 2b gives them the API, dark like 2a).
    rules on the origin and the hub. It has no conversation, so (a) and (b) do not apply: the step says "start a new conversation", or "resume <id>" with the conversation
    recorded for the role when there is one, never with the id the tab was made with. It is replaced only while its shell is free: another program
    in front leaves it alone in the plan, and just before the drop the machine is asked (`CrewMachines.occupantsLine`) whether the shell is at its prompt with no
-   job of its own, in the background or suspended; a question, a job or no answer leaves it alone with the reason. A process that the shell's files
-   detached (the helper of a prompt theme) does not count. The other parts of 4.1 (machine line down, a hub that is a
+   job of its own, in the background or suspended; a question, a job or no answer (a process list that fails, or lacks the shell itself, is none) leaves it alone with the reason. A process that the shell's files
+   detached (the helper of a prompt theme) does not count. Accepted limits: a line half typed at the prompt is lost with the tab, and so is what is started between the last check
+   and the end; a shell started with `exec` counts as the tab's own. The other parts of 4.1 (machine line down, a hub that is a
    shell, the `wooloo-crew send` warning) stay in phase 4.
 3. **Revoke = replace the hub's terminals, then Bring Up.** `CrewLauncher.revoke(...)`: **sweep** (R5) every record on the hub's core that may hold
    the grant of a machine: the live hub (kill, then `rm`) and every finished record with this crew's `crew.project` that carries the hub mark

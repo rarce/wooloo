@@ -3361,6 +3361,28 @@ extension CrewLauncherTests {
         }
     }
 
+    /// Between the plan and the drop a conversation begins in the tab, or another core takes it: neither is what the plan read.
+    func testATabWhereNoAgentWasLaunchedThatChangesAfterThePlanIsGivenUp() throws {
+        for change in [["crew.agent": "fx-dev", "crew.session": "33333333-3333-4333-8333-333333333333"], ["crew.hub.server": "another-core"]] {
+            let h = try remoteStopped()
+            try closeTheHub(h)
+            answer(h)
+            let plan = try planAgain(h)
+            XCTAssertEqual(plan.actions.last?.action, "create", "\(plan.warnings)")
+            h.core.update { core in
+                core.onCall = { method, params in
+                    guard method == "terminal.run", params["on"] == nil,
+                          let index = core.terminals.firstIndex(where: { $0.address == "build-box/t2" }) else { return }
+                    core.relabel(index, change)
+                }
+            }
+            let reply = try startRemote(h, plan)
+            XCTAssertTrue(reply.warnings.contains("fx-dev: left alone: it changed since the plan was read; Bring Up replaces it when it is safe"), "\(reply.warnings)")
+            XCTAssertEqual(h.terminals().first { $0.address == "build-box/t2" }?.state, "live")
+            XCTAssertEqual(remoteRuns(h), 1)
+        }
+    }
+
     func testATabOfAnotherCoreWhereNoAgentWasLaunchedIsLeftAlone() throws {
         let h = try remoteStopped()
         relabel(h, "build-box/t2", ["crew.hub.server": "another-core"])

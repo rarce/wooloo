@@ -110,9 +110,13 @@ enum CrewMachines {
     /// The same question about the jobs of the shell, whatever their group: what someone runs there, in the background or suspended too. A process
     /// that is on the terminal and is not the shell's child was detached by the files, as a prompt's helper is (`gitstatusd` of
     /// powerlevel10k, which stays as long as the shell): counted, a terminal with such a prompt would never be free.
+    ///
+    /// The answer may end the terminal, so the list is read whole before "readers" says that there is one: a `ps` that fails, or gives a list
+    /// without the shell itself, leaves the line without an answer. A pipeline would hide it, since its status is its last command's.
     static func occupantsLine(shell: Int64) -> String {
-        posix("t=$(ps -o tty= -p \(shell) | tr -d ' ') && [ -n \"$t\" ] && stty -a < \"/dev/$t\" && echo readers && "
-            + "ps -ax -o pid= -o ppid= -o tty= -o stat= -o comm= | while read -r p o y s c; do "
+        posix("t=$(ps -o tty= -p \(shell) | tr -d ' ') && [ -n \"$t\" ] && l=$(ps -ax -o pid= -o ppid= -o tty= -o stat= -o comm=) && "
+            + "printf '%s\\n' \"$l\" | grep -q '^ *\(shell) ' && stty -a < \"/dev/$t\" && echo readers && "
+            + "printf '%s\\n' \"$l\" | while read -r p o y s c; do "
             + "[ \"$o\" = \(shell) ] && [ \"$y\" = \"$t\" ] || continue; case $s in Z*) continue;; esac; printf '%s %s\\n' \"$p\" \"$c\"; done")
     }
 
