@@ -421,6 +421,10 @@ final class ContentPanelsTests: XCTestCase {
         // Once chosen, the plan reads `create` or `new`, and the choice stays offered so as to be taken back.
         XCTAssertTrue(offers("qa", chosen: ["qa"]))
         XCTAssertFalse(offers("dev", chosen: ["dev"]), "A role that came to run since has none")
+        // Left alone, only when a new conversation is what would start it.
+        let left = try JSONDecoder().decode([CrewReply.Action].self, from: Data(
+            #"[{"role":"dev","action":"skip","freshStartsIt":true},{"role":"qa","action":"skip"}]"#.utf8))
+        XCTAssertEqual(left.map { CrewPlanWords.canStartFresh($0, roles: roles, chosen: []) }, [true, false])
     }
 
     func testThePlanSaysWhatStartWillDoInItsOwnVerbs() throws {

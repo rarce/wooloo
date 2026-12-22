@@ -110,6 +110,14 @@ extension CrewLauncher {
 
         func execute(_ plan: CrewPlan) throws {
             readable = plan.readableNames
+            // Every role this plan starts where a machine takes part, before the first change: those that get a tab, and those of a machine that are resumed in theirs.
+            remote.toPlace = placedRoles(in: plan)
+            try checkPlacements(of: remote.toPlace + plan.steps.compactMap { step in
+                switch step {
+                case .startAgent(_, let name, .existing, _, _), .resumeAgent(_, let name, .existing, _, _): isRemote(name) ? name : nil
+                default: nil
+                }
+            })
             for step in plan.steps {
                 try checkCancelled()
                 if skips(step) { continue }
@@ -119,7 +127,10 @@ extension CrewLauncher {
                 case .createWorktree(_, let path, let remote, let branch): try createWorktree(path, remote: remote, branch: branch)
                 case .createTab(let workspace, let label, let cwd):
                     if manifest.sessionRole(label)?.worktree == true { try validateWorktree(cwd) }
+                    // A worktree takes minutes, and a hub made for a role that moved would be left at its shell.
+                    try checkPlacements(of: remote.toPlace)
                     panes[label] = try createTerminal(in: workspace, label: label, cwd: cwd)
+                    remote.toPlace.removeAll { $0 == label }
                     // A hub made because the old one ended without being closed leaves its record, which may still hold a machine's
                     // access: the finished ones of the hub go (`CrewRemoteHub.sweep`).
                     if remote.hub == label, !remote.hosts.isEmpty {
@@ -129,7 +140,9 @@ extension CrewLauncher {
                         }
                     }
                 case .createRemoteTab(let machine, let workspace, let label, let cwd):
+                    try checkPlacements(of: remote.toPlace)
                     panes[label] = try createRemoteTerminal(on: machine, in: workspace, label: label, cwd: cwd)
+                    remote.toPlace.removeAll { $0 == label }
                 case .writePrompt(let name, let path):
                     if isRemote(name) {
                         try writeRemote(try remotePrompt(for: name, pane: try address(of: Self.pane(of: name, in: plan))), to: path, role: name)
@@ -854,13 +867,15 @@ extension CrewLauncher {
             var message = Self.describe(error)
             while message.hasSuffix(".") { message.removeLast() }
             guard let read = try? terminals() else { return message + "." }
-            let state = CrewPlanner.state(space: place, terminals: CrewPlanner.crewTerminals(read, crew: crew))
+            let onMachines = rolesOnMachines(listed: read)
+            let state = CrewPlanner.state(space: place, terminals: CrewPlanner.crewTerminals(read, crew: crew) + onMachines.up)
             let names = Set(state.agents.compactMap(\.name))
             let up = names.filter { manifest.sessionOrder($0) != nil }.sorted {
                 let (a, b) = (manifest.sessionOrder($0)!, manifest.sessionOrder($1)!)
                 return (a.index, a.instance) < (b.index, b.instance)
             }
-            return message + ". Up now: " + (up.isEmpty ? "none" : up.joined(separator: ", ")) + "."
+            let unread = onMachines.unread.map { " Whether \($0.role) is up on \($0.machine) could not be read." }.joined()
+            return message + (up.isEmpty && !unread.isEmpty ? ". Up now on this Mac: none" : ". Up now: " + (up.isEmpty ? "none" : up.joined(separator: ", "))) + "." + unread
         }
     }
 
@@ -892,6 +907,13 @@ extension CrewLauncher.Run {
         var hubNames: [String: String] = [:]
         /// The roles whose replacement was given up (what runs there changed or is busy): their other steps are not run.
         var abandoned: Set<String> = []
+        /// The roles whose tab this start has still to make, on this Mac or on a machine (`checkPlacements`).
+        var toPlace: [String] = []
+        /// This crew's live terminals on machines when the start began, and those it ended since.
+        var known: [String] = []
+        var ended: Set<String> = []
+        /// The roles whose machine did not say, as the start began, whether they run there.
+        var untold: Set<String> = []
     }
 
     func isRemote(_ role: String) -> Bool { remote.hosts.machine(of: role) != nil }
@@ -910,6 +932,62 @@ extension CrewLauncher.Run {
         }
     }
 
+    /// The terminals of this crew's roles that are live on their machines now, and the roles of which that could not be told: core leaves the terminals
+    /// of a machine that does not answer out of its list with no error, so each one this start knows of is asked for by its address.
+    func rolesOnMachines(listed: [CrewPlanTerminal]) -> (up: [CrewPlanTerminal], unread: [(role: String, machine: String)]) {
+        let here = CrewRemotePlan.Here(core: remote.server, session: session)
+        func ours(_ terminals: [CrewPlanTerminal], on machine: String) -> [CrewPlanTerminal] {
+            CrewPlanner.crewTerminals(CrewPlanner.fromHere(terminals, hosts: remote.hosts, here: here), crew: crew, hosts: remote.hosts)
+                .filter { CrewPlanner.machine(of: $0.address) == machine }
+        }
+        var up: [CrewPlanTerminal] = [], unread: [(role: String, machine: String)] = []
+        for (machine, placement) in remote.hosts.sorted {
+            var addresses = ours(listed, on: machine).map(\.address)
+            for address in remote.known + [panes[placement.role]].compactMap({ $0 })
+            where CrewPlanner.machine(of: address) == machine && !addresses.contains(address) && !remote.ended.contains(address) {
+                addresses.append(address)
+            }
+            if addresses.isEmpty, remote.untold.contains(placement.role) { unread.append((placement.role, machine)) }
+            for address in addresses {
+                do {
+                    up += ours([try connection.call("terminal.get", ["terminal": address], as: CrewPlanTerminal.self, timeout: tools.timing.machineRead)], on: machine)
+                } catch CoreProtocolError.remote(let kind, _) where kind == "not_found" {} catch {
+                    // The machine's other terminals would take as long again.
+                    unread.append((placement.role, machine))
+                    break
+                }
+            }
+        }
+        return (up, unread)
+    }
+
+    /// The roles that `plan` makes a tab for.
+    private func placedRoles(in plan: CrewPlan) -> [String] {
+        plan.steps.compactMap { step in
+            switch step {
+            case .createTab(_, let label, _), .createRemoteTab(_, _, let label, _): label
+            default: nil
+            }
+        }
+    }
+
+    /// Stops the start when the hosts file no longer says of `roles` what the plan was made from: it is read again before the first change, before
+    /// each tab and before a role's old terminal is ended, so that what the person did not approve ends nothing. The project's lock is held, but a
+    /// person can edit the file. Nothing is asked once no role of a machine is left among them: what is made follows the plan, as if edited after it.
+    func checkPlacements(of roles: [String]) throws {
+        guard roles.contains(where: isRemote) else { return }
+        let held: CrewHosts
+        switch CrewHostsStore.load(path: CrewBoardPath.join(commonDirectory, CrewHosts.file)) {
+        case .hosts(let hosts): held = hosts
+        case .missing: held = CrewHosts()
+        case .unreadable: throw CrewLauncher.Failure("\(CrewHosts.file) cannot be read any more, so the start stopped. \(CrewHostsStore.Unreadable.advice)")
+        }
+        // The hub's role too, whose tab may be made already: the others call it back.
+        if let changed = remote.hosts.firstChange(in: held, of: roles + [remote.hub].compactMap { $0 }) {
+            throw CrewLauncher.Failure("\(changed) was changed since the plan was read, so the start stopped. Preview it again")
+        }
+    }
+
     /// Ends a remote role's terminal whose hub is gone, so that the same plan makes it again: what runs there is read again first
     /// (it must be what the plan read, and idle, with nothing typed in its prompt), then it is killed and its record removed. Anything
     /// that is not so gives the role up, with its reason, and the role stays where it was.
@@ -917,6 +995,7 @@ extension CrewLauncher.Run {
         let (role, address) = (replacement.role, replacement.address)
         func giveUp(_ why: String) {
             remote.abandoned.insert(role)
+            remote.toPlace.removeAll { $0 == role }
             warnings.append("\(role): left alone: \(why); Bring Up replaces it when it is safe")
         }
         let now: CrewPlanTerminal
@@ -944,11 +1023,18 @@ extension CrewLauncher.Run {
                 case .busy(let why), .refused(let why): return giveUp(why)
                 }
             }
+        }
+        // Last: from here on the old terminal goes, and the new one is made only where the plan says.
+        try checkPlacements(of: remote.toPlace)
+        // The terminal and its record are all that may name the conversation, until the new one has resumed it.
+        if replacement.launched, let session = replacement.session { remember(name: role, session: session) }
+        if now.state == "live" {
             do { _ = try connection.call("terminal.kill", ["terminal": address], as: CrewLauncher.Accepted.self) }
             catch CoreProtocolError.remote(let kind, _) where kind == "not_found" {} catch {
                 throw CrewLauncher.Failure("could not end \(role) on \(replacement.machine): \(Self.describe(error))")
             }
         }
+        remote.ended.insert(address)
         // The record goes once the program has: a live terminal is refused by `rm`.
         for attempt in 0..<5 {
             do {
@@ -1129,5 +1215,17 @@ extension CrewLauncher.Run {
     private struct RemoteWhere: Decodable {
         struct Foreground: Decodable { let cwd: String? }
         let foreground: Foreground?
+    }
+}
+
+extension CrewHosts {
+    /// What `held` says otherwise than this one, in words, of the crew's hub and of where `roles` run: the machine and the root, or that a role runs here. Nil when
+    /// nothing did. The session and the core that a launch notes are no change.
+    func firstChange(in held: CrewHosts, of roles: [String]) -> String? {
+        if let role = roles.first(where: { role in
+            let (before, now) = (machine(of: role), held.machine(of: role))
+            return before != now || before.flatMap(placement)?.root != now.flatMap(held.placement)?.root
+        }) { return "where \(role) runs" }
+        return hub == held.hub ? nil : "the crew's hub"
     }
 }

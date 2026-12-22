@@ -87,7 +87,19 @@ confirmation are phase 5; 2b gives them the API, dark like 2a).
    in front leaves it alone in the plan, and just before the drop the machine is asked (`CrewMachines.occupantsLine`) whether the shell is at its prompt with no
    job of its own, in the background or suspended; a question, a job or no answer (a process list that fails, or lacks the shell itself, is none) leaves it alone with the reason. A process that the shell's files
    detached (the helper of a prompt theme) does not count. Accepted limits: a line half typed at the prompt is lost with the tab, and so is what is started between the last check
-   and the end; a shell started with `exec` counts as the tab's own. The other parts of 4.1 (machine line down, a hub that is a
+   and the end; a shell started with `exec` counts as the tab's own. **The hosts file is read again** (the project's lock does not stop a person's
+   editor) before the start's first change, before each tab is made and just before an old terminal is ended (`checkPlacements`): when the machine or the root of a role
+   still to be placed, or the hub, is not what the plan was made from, or the file cannot be read, the whole start stops, since the plan that was approved is no longer true. The
+   check that notes the launch stays just before the run. An edit in the moment between the end of the old terminal and the run of the new one leaves the role down; its
+   conversation is recorded before the old terminal ends, so the next start resumes it. A Revoke compares the file with what was confirmed once it has the lock, before it ends the hub, and its refusal says that
+   the machines can still reach the hub. **A hosts file that is there and cannot be read is not "no role on a machine"**: a plan and a start refuse (`CrewHostsStore.readable`), because
+   a role of a machine would start on this Mac under the conversation that runs there. A Revoke still ends the hub that was confirmed (its fingerprint says apart what ends) and starts
+   nothing: the lead's prompt says where the roles run, which is not known. The next Bring Up does the rest. The words advise to fix the file, and to move it aside only
+   if no role runs on another machine: a role on a machine that does not answer is in no list. When the hub is not the board's
+   writer only the file says so, so a Revoke without it ends the terminals with the hub's mark, and the writer's only when none has it; what was confirmed while the file could be read
+   comes first, also for a hub with no mark (`hubsWithoutTheFile`). Its answer names a role whose terminal says no session, since the hub's record that told whose it is goes with it.
+   What a machine's terminals say decides little: "What a machine's row counts for", below. A plan and its start both read the
+   finished terminals on machines, or a role that was moved and closed would leave them unequal for good. What a stopped start says is up counts this session's roles on machines, each asked for by its address with a short limit; one that cannot be read is named as such. The other parts of 4.1 (machine line down, a hub that is a
    shell, the `wooloo-crew send` warning) stay in phase 4.
 3. **Revoke = replace the hub's terminals, then Bring Up.** `CrewLauncher.revoke(...)`: **sweep** (R5) every record on the hub's core that may hold
    the grant of a machine: the live hub (kill, then `rm`) and every finished record with this crew's `crew.project` that carries the hub mark
@@ -496,21 +508,27 @@ of a plan that the person sees and starts. `CrewRestart.swift` is not touched.
   *Left as it is:* a local send that a person's draft holds, up to 60 s, makes the crew's other local sends wait.
 - **T1. When an edit asks about roles on machines (4.2).** The condition is the one a local role has: the roster or the board writer changed, or that role's
   prompt did. Any other edit reads no machine. The hosts file is read under the save's lock with `CrewHostsStore.load`: **missing, or with no placement: the check is
-  exactly today's**, `/` addresses ignored, no call added. *Unreadable*: refused, *"wooloo-crew-hosts.json cannot be read, so roles on other machines cannot be checked; move
-  it aside or fix it"* (elsewhere it counts as absent, but this check refuses on what it cannot inspect, as it does for a session's records).
+  today's**, no call added; a live terminal on a machine that says it is a role that the edit tells something to gives a warning (T2), from the list that the save reads anyway. A row of a machine that cannot be decoded is dropped
+  (`CoreTerminalRows`, shared with `wooloo-crew`); one of this Mac stays an error. *Unreadable*: refused, *"wooloo-crew-hosts.json cannot be read, so the roles on other machines cannot be checked. Fix it before changing instructions, peers or board writer."*
+  Moving it aside is not offered: every role would then start on this Mac.
 - **T2. What each placed role does to such an edit**, in this order, after the local terminals and before the other sessions' records and the board:
 
   | Found | Edit |
   |---|---|
-  | a live terminal of the crew on a **declared** machine in the list, whose `crew.tab` is a role of the old manifest and whose `crew.hub.server` is another core's (H5) | refused: *"Another herdr-core started fx-dev on build-box (its session is called a; it may be on another Mac). Stop it on build-box before changing its instructions, peers or board writer."* |
-  | any other live terminal of the crew on a declared machine in the list, whose `crew.tab` is a role of the old manifest | refused: *"Close the terminal for fx-dev on build-box in session S before changing its instructions, peers or board writer."*; S is the session of its label, else the placement's (H5); with neither, "in session S" is left out |
+  | a live terminal of the crew in the list, on the machine where the hosts file **places that very role**, whose `crew.hub.server` is another core's (H5) | refused: *"Another herdr-core started fx-dev on build-box (its session is called a; it may be on another Mac). Stop it on build-box before changing its instructions, peers or board writer."* |
+  | the same, of this core or with no such label | refused: *"Close the terminal for fx-dev on build-box in session S before changing its instructions, peers or board writer."*; S is the session of its label, else the placement's (H5); with neither, "in session S" is left out |
   | no `session` in the placement, and its machine is not connected or does not answer | allowed, with a warning (below) |
   | no `session`, and the machine answers (it is asked when it is connected) | `unlisted`: refused as in the `unlisted` row below (one of the three cases that follow); `absent`: allowed |
   | `session` is not the selected one, and not released (H6) | refused: *"fx-dev was started from session a; edit from there or stop it first"* |
   | `session` is the selected one, and H1 says `anotherMachine` | refused: *"fx-dev was started on another machine that was called build-box, which cannot be checked; if it no longer runs there, take the role off the machine and place it again"* |
   | the same, any other `unknown` | refused: *"The crew places fx-dev on build-box, which cannot be checked"* |
   | the same, `unlisted` | refused: *"build-box has a terminal of this crew that this core did not list. Close it on build-box before changing the instructions, peers or board writer of fx-dev."*; the rows of `hc ls` have no labels, so nothing says which role it is or who started it |
-  | `absent` | allowed |
+  | `absent` | allowed; with a warning if the list shows a live terminal of the crew there, under another role's name (below) |
+  | any other live terminal of the crew on a machine in the list, whose `crew.tab` is a role of the old manifest that the edit tells something to: on a machine the file does not name, or where it places another role | allowed, with a warning (below) |
+
+  *A name is the machine's word.* A machine writes its own terminals' labels, so one that is not the role this Mac placed there never refuses: a machine could otherwise block the edits of a role of this Mac, and every change of the roster, with one `hc label`. It is not silent either: the save says
+  *"build-box has a terminal that says it is fx-qa. If fx-qa runs there, it keeps its old instructions."* The same sentence covers a role that was taken off a machine, or moved to another, while it ran. When a machine hides its own role behind another name, the edit of that role goes through with
+  *"build-box has a terminal that says it is fx-qa. If fx-dev runs there, …"*; a name that is no role of the crew is not repeated: *"has a terminal of this crew that is none of its roles"*. What a machine can still block is the edits that tell something to **its own** role, by saying that it runs.
 
   *Why the row with no session and no answer is safe to allow.* Every launch notes its session before the run (H6), so a placement with none was not launched from this checkout since it was made. A role can still be live there in three cases: it was taken off the machine and
   placed again while it ran; another core with the same crew id launched it (H5); or a build before this phase launched it in a start that then failed. In all of them the save writes files of this Mac only: nothing is typed, stopped or started. The role goes on with the instructions it had,
@@ -519,9 +537,11 @@ of a plan that the person sees and starts. `CrewRestart.swift` is not touched.
   the editor shows them in the message line it already has (`CrewSpaceView.run`); that line is the only UI of this phase.
 
   The first refusal wins, in the manifest's order of roles. The records of other sessions keep being read for **local** roles only (H0: they cannot show a role on a machine), so the
-  "records show the mirror" condition of the task and of the doc's §9 is dropped. A terminal on a machine the file does not declare does not block, as §9 says.
-- **T3. Shape.** The rule is pure, `CrewManifestTransition.remoteRefusal(old:new:placed:session:)` over values read by the caller; `check` takes a closure that defaults to
-  none, called only when T1 says so, and `CrewNative` gives it the connection of the save. Bounded: 3 s for the list, 10 s for each affected machine.
+  "records show the mirror" condition of the task and of the doc's §9 is dropped. A terminal on a machine the file does not declare does not block, as §9 says; it warns.
+- **T3. Shape.** The two rules are pure: `CrewManifestTransition.running` (a terminal that the list shows) and `judge` (a placement that no terminal shows, and what its machine said, which is asked only when it matters: `asksItsMachine`). `check` takes what the hosts file says and a `Remote`, which by
+  default knows of no machine; it is called only when T1 says so, and `CrewNative` gives it the connection of the save. Bounded: 3 s for the list and **10 s in all for the machines, asked at the same time**, with the project's lock held, so the crew's messages wait for such an edit. A machine that has not answered by then
+  is one that cannot be checked (`exec` alone would wait 10 s more than the line has: 23.5 s were measured with one machine that had just hung).
+  A placement of a role that the manifest does not have blocks nothing.
 - **T4. Tests.** *Pure* (Linux scratch and CI), `CrewStarHealthTests`: every row of H3, with a stale `claude-code` status over a shell, and Claude in front with a null `status` (after `fg`); the three links; every case of `origin` (H5); and `judge` with the same results as
   before; each warning text. `CrewMachinesTests`: every row of H1 (only a listed row of another role is `absent`; that row and an unlisted one, `unlisted`), `anotherMachine` with another id and with none, with a banner before the JSON, a truncated answer and a row with a `/`. `CrewHostsTests`: `core` round trip, a file without it unchanged byte for byte.
   *On the fake core*, which must first behave as the real one: `unreachableMachines` leaves the terminals out of the list, a new `slowMachines` does so while `machine.list` says `connected`, and today's
@@ -550,6 +570,36 @@ of a plan that the person sees and starts. `CrewRestart.swift` is not touched.
 claims that the list does show. 4.1a goes first, in its own PR, once this spec is accepted and #519 is in main; the other PRs are in `tasks.md`.
 
 The run carries the launching core's id, which decides whose role it is; the session is for the text (H5). No open question is left.
+
+### What a machine's row counts for (#440, before phase 5)
+
+**The machine writes the labels of its terminals**, so core's list says of them what the machine wants. Tried on two real cores with main at 70345a6: with fx-dev placed on a machine, a
+shell there that copied fx-dev's labels and changed the role, the conversation and the tab was taken for the tab of qa, a role of this Mac that had never started, and Bring Up started
+qa **in it**, with no warning. In the planner, a second terminal labelled fx-dev or the lead's `herdr.tab` refused the whole plan, `crew.agent` = the lead showed a closed lead as running,
+and another Space's labels made the new lead there.
+
+- **It counts for one role only: the one that the hosts file places on that machine**, and only if the terminal says it is that one (`CrewPlanner.placedRole`, over
+  `CrewRemoteMessaging.isRecipient`, the rule of who gets a message). Where the crew's state is built (`crewTerminals`, `state`, `validateInstances`, `placement`, `woolooSpace`) its
+  agent is that role whatever `crew.agent` says, its tab is its own address, and it chooses no Space. More than one live terminal for a placed role, there or here, leaves **that role**
+  alone (`several`); two of this core still refuse the plan. The whole list stays for what only refuses: another role on the machine, strays, origins.
+- **A role that a machine claims and the file does not place there** (`CrewPlanner.claim`) was taken off or moved while it ran, or the machine wrote the label. It is left alone **only if
+  the terminal names the conversation that this plan would resume**, whichever core or session it says launched it. Without that (another id, a lost sessions file, a new conversation) the
+  plan warns and goes on. The harm is two agents that work as one role: resumed on another machine, the conversation has no transcript there, so Claude says that it has none and
+  wooloo starts a new one **under the same id**. They are not two writers of one transcript, unless both run in the same home.
+- **The hub is never held back.** Its id is no secret from a machine with access, and a new conversation would cost the lead's. wooloo never places it on a machine (`isTheHub`); if
+  it was an ordinary role that ran there, the plan warns and starts it here.
+- **The ways out**, in the text: a new conversation for the role, which needs nothing of the machine (the sheet offers it for this reason only, `freshStartsIt`); to close the terminal there,
+  whose conversation stays there; or `hc machine rm`, which takes its terminals off the list and only suspends its access. To place the role there again works too.
+- **Which conversation ids a machine can know.** The hub's: its record has `crew.session`, and reading it is part of the access that was accepted. Those of the role placed there: its own
+  labels and transcript. Any that the hub's screen shows, which the same access reads: `wooloo-crew whois` prints a peer's there, and a conversation that the old helper started is named `<role>-<id>`.
+  Any that a message or a prompt sent to it quotes. So another role can be held back too by a machine that means it, and its way out is the new conversation.
+- **Accepted limit: a claim is seen only while core lists the terminal.** If the hosts file stops placing a role on m (the entry is taken off, or names another place) while the role runs
+  there and m is not connected, the plan has nothing that says where it ran: it resumes the recorded conversation in the new place, with no warning. When m is back, the role runs in its new
+  place, so the claim is not said either; the plan says only that m can still reach the hub, and Revoke ends that. Taking a role out of the crew and adding it again does not lead here by
+  itself: the save refuses the change of roster while m cannot be checked, if this session started the role there (T2); where T2 allows it (no session noted, with a warning), and for a
+  `crew.toml` edited by hand, the entry of the hosts file stays, and an added role is left alone until m answers. Today only a hosts file edited by hand takes a running role off its
+  machine. **The machine picker (5.3) will write that file without a change of roster, so it has to ask about the old machine itself before it takes a role off or moves it.** A warning about
+  every machine that is not connected is not the answer: most have nothing to do with the crew.
 
 ## Risks / Trade-offs
 

@@ -87,6 +87,27 @@ extension CrewLauncher {
         guard let conversation = terminal.labels["crew.session"], CrewPlanSessions.validSession(conversation) else {
             return (.leftAlone("its conversation id is not usable; \(CrewRestart.manualWay)"), [])
         }
+        // The hub's prompt says which roles run on machines, and no other prompt depends on the hosts file. One that cannot be read leaves the hub as it
+        // is, before `/exit`: the hub is the role the manifest names, or the one a machine was given access to (the file may name another).
+        let hostsPath = CrewBoardPath.join(commonDirectory, CrewHosts.file)
+        let roles = manifest.roles.map { CrewRemotePlan.Role(name: $0.name, worktree: $0.worktree) }
+        func remote(_ hosts: CrewHosts) -> Run.Remote? {
+            let hub = CrewRemotePlan.hubRole(hosts: hosts, writer: manifest.board.writer, roles: roles)
+            guard hub == role else { return nil }
+            // A file edited by hand may place the hub itself. A plan warns of it, and starts no closed hub there or here; one that runs here is running all
+            // the same. So its restart is a local one, and its prompt names the others.
+            let others = hosts.removing(role: role)
+            return others.isEmpty ? nil : Run.Remote(hosts: others, hub: hub)
+        }
+        var hubRemote: Run.Remote?
+        switch CrewHostsStore.load(path: hostsPath) {
+        case .missing: break
+        case .hosts(let hosts): hubRemote = remote(hosts)
+        case .unreadable:
+            if terminal.labels[CrewRemoteHub.markLabel] != nil || CrewRemotePlan.hubRole(hosts: CrewHosts(), writer: manifest.board.writer, roles: roles) == role {
+                return (.leftAlone(Run.describe(CrewHostsStore.Unreadable())), [])
+            }
+        }
         let environment = try words { try CrewPlanInputs.environment(for: manifest, host: tools.host, freshRoles: []) }
         do { try acceptance.authorizeRestart(environment.claude, crew: crew) } catch {
             return (.leftAlone(Run.describe(error)), [])
@@ -127,6 +148,13 @@ extension CrewLauncher {
                 return (.stopped(Run.describe(error)), run.warnings)
             }
             run.claude = claude
+            // As the file is now; one that broke during the wait does not leave the role stopped: what it said before the exit is used.
+            switch CrewHostsStore.load(path: hostsPath) {
+            case .missing: hubRemote = nil
+            case .hosts(let hosts): hubRemote = remote(hosts)
+            case .unreadable: break
+            }
+            if let hubRemote { run.remote = hubRemote }
             let plan = preview.plan.restricted(to: [role])
             guard CrewRestart.firstNotResumed(plan, roles: [role: conversation]) == nil else { return (.notAResume, run.warnings) }
             do {

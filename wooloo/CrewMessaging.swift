@@ -588,28 +588,12 @@ struct CrewMessaging {
         return (read, unreachable, all.map { .init(address: $0.address, isLive: $0.state == "live", tab: $0.labels["crew.tab"]) })
     }
 
-    /// A row that cannot be read is an error, since it may be a second claim of a role, unless a machine wrote it or it says that its terminal has
-    /// ended (`events.subscribe` lists those too): that one is dropped, and the others are read.
-    private struct Row: Decodable {
-        let terminal: CrewTerminal?
-        private enum CodingKeys: String, CodingKey { case address, state }
-        init(from decoder: Decoder) throws {
-            do { terminal = try CrewTerminal(from: decoder) } catch {
-                let values = try decoder.container(keyedBy: CodingKeys.self)
-                // One that has ended claims nothing.
-                guard try values.decode(String.self, forKey: .address).contains("/") || (try? values.decode(String.self, forKey: .state)) == "finished" else { throw error }
-                terminal = nil
-            }
-        }
-    }
-
     /// Core's terminals, by `terminal.list`, or by `events.subscribe`: its reply is the list as core has it, without asking the machines. The events
     /// come on a channel of their own, never as the answer of a call, and the channel is closed here.
     private static func rows(_ method: String, on connection: CoreConnection) throws -> [CrewTerminal] {
-        struct List: Decodable { let terminals: [Row] }
         let reply = try connection.callRaw(method)
         if let channel = CoreConnection.channel(in: reply) { connection.discard(channel: channel) }
-        return try CoreConnection.result(List.self, from: reply).terminals.compactMap(\.terminal)
+        return try CoreConnection.result(CoreTerminalRows<CrewTerminal>.self, from: reply).terminals
     }
 
     private func terminal(_ address: String, on connection: CoreConnection) throws -> CrewTerminal {

@@ -26,7 +26,8 @@ extension CrewPlanner {
             guard let verdict = found.first(where: { $0.role == role.name }), verdict.ready else {
                 let sentences = CrewRemotePlan.warnings(found.filter { $0.role == role.name })
                 plan.verdicts.append((role.name, .leaveAlone(sentences.first ?? "it cannot start on its machine")))
-                for sentence in sentences { plan.steps.append(.warn(sentence)) }
+                let nobody = CrewRemotePlan.Problem.noRoleHere.message(role: role.name, machine: "")
+                for sentence in sentences where sentence != nobody { plan.steps.append(.warn(sentence)) }
                 continue
             }
             if let replaced { replacing[role.name] = replaced }
@@ -54,6 +55,12 @@ extension CrewPlanner {
                 default: break
                 }
             }
+        }
+        // A hub that the file places on a machine is its mistake too, whatever the plan decided for the lead: it runs here, or nothing does.
+        if hub == nil, !roles.isEmpty {
+            plan.steps.append(.warn(CrewRemotePlan.Problem.noRoleHere.message(role: "", machine: "")))
+        } else if let hub, let machine = remote.hosts.machine(of: hub), roles.contains(where: { $0.name == hub }), !deferred.contains(where: { $0.role.name == hub }) {
+            plan.steps.append(.warn(CrewRemotePlan.Problem.isTheHub.message(role: hub, machine: machine)))
         }
         // A role the hosts file places that the crew does not have is the file's mistake, said once.
         for verdict in found where verdict.problems.contains(.unknownRole) {
@@ -184,7 +191,7 @@ extension CrewPlanner {
 
     /// Where a terminal on a machine comes from; what its placement names counts only for the role that is placed there.
     static func origin(of terminal: CrewPlanTerminal, hosts: CrewHosts, here: CrewRemotePlan.Here) -> CrewStarHealth.Origin {
-        let placement = machine(of: terminal.address).flatMap { hosts.placement(on: $0) }.flatMap { $0.role == terminal.label("crew.tab") ? $0 : nil }
+        let placement = placedRole(of: terminal, hosts: hosts).flatMap { _ in machine(of: terminal.address).flatMap { hosts.placement(on: $0) } }
         return CrewStarHealth.origin(labels: terminal.labels, core: here.core, placedSession: placement?.session,
                                      labelsExpected: placement?.core != nil, session: here.session)
     }
@@ -200,6 +207,57 @@ extension CrewPlanner {
             case .anotherCore, .anotherSession: return false
             }
         }
+    }
+
+    /// A live terminal on a machine that says that it is a role which the hosts file does not place there: the role was taken off or moved while
+    /// it ran, the file is gone, or the machine wrote the label. Which core or session it says launched it does not matter.
+    struct Claim: Equatable {
+        let role: String
+        let machine: String
+        let address: String
+        /// It names the conversation that the plan would resume. Two agents would then work as the role, under one id. A machine can know that
+        /// id without having run the role (design.md, "What a machine's row counts for"), so it never holds back the hub.
+        let sameConversation: Bool
+
+        private var seen: String { "\(machine) has a terminal that says it is \(role) (\(address))" }
+
+        /// Why the role is left alone, and the ways out.
+        var why: String {
+            "\(seen) with the conversation that \(role) would resume, and \(CrewHosts.file) does not place \(role) there, so its role is left as it is. "
+                + "Start a new conversation for \(role), or close that terminal on \(machine) (its conversation stays there), or take \(machine) out of "
+                + "herdr-core with hc machine rm \(machine), which only suspends the access it has until it is added again"
+        }
+
+        /// What is said when it holds nothing back.
+        var warning: String {
+            "\(seen), and \(CrewHosts.file) does not place \(role) there. It does not count as \(role): if its agent still runs there, close it, "
+                + "or two agents work as \(role)"
+        }
+    }
+
+    /// The claim to `role` that core's list shows, that of the conversation `session` first. A machine that does not answer is not in the list, so
+    /// this says nothing of it.
+    static func claim(of role: String, resuming session: String?, crew: String, in remote: CrewRemotePlan.Input) -> Claim? {
+        let claims = remote.terminals.compactMap { terminal -> Claim? in
+            guard terminal.state == "live", let machine = machine(of: terminal.address), placedRole(of: terminal, hosts: remote.hosts) == nil,
+                  terminal.label("crew.tab").map({ CrewBoardText.same($0, role) }) == true, crewOf(terminal, is: crew) else { return nil }
+            return Claim(role: role, machine: machine, address: terminal.address,
+                         sameConversation: session != nil && terminal.label("crew.session") == session)
+        }
+        return claims.first(where: \.sameConversation) ?? claims.first
+    }
+
+    /// Why a role that is placed on a machine is left alone when more than one live terminal is its: nothing says which one is, and the other roles
+    /// do not wait for it. Nil for a role that is not placed.
+    static func several(_ role: String, crew: String, state: CrewPlanState, in remote: CrewRemotePlan.Input) -> String? {
+        guard let machine = remote.hosts.machine(of: role) else { return nil }
+        let there = terminals(of: role, on: machine, crew: crew, in: remote.terminals).map(\.address)
+        let tabs = (state.workspace?.tabs ?? []).filter { !$0.onMachine && CrewBoardText.same($0.label, role) }
+        let here = (state.workspace?.panes ?? []).filter { pane in tabs.contains { CrewBoardText.same($0.id, pane.tabID) } }.map(\.id)
+        guard !there.isEmpty, there.count + here.count > 1 else { return nil }
+        // A machine can make any number of them.
+        let named = (here + there).prefix(3).joined(separator: ", ") + (here.count + there.count > 3 ? ", …" : "")
+        return "\(role): \(here.count + there.count) live terminals say they are \(role) (\(named)); its role is left as it is. Close all but one"
     }
 
     /// Why a role that is listed on its machine is not this session's to touch: another core or session launched it, or nothing says which did

@@ -143,6 +143,20 @@ final class CrewHostsStoreTests: XCTestCase {
         XCTAssertEqual(CrewHostsStore.read(path: path), CrewHosts())
     }
 
+    /// What may start a role needs to know where the file would be: without that, nothing says that there is none.
+    func testAProjectWhoseGitDoesNotAnswerIsNotOneWithoutTheFile() throws {
+        let directory = try common()
+        func host(_ git: @escaping @Sendable () throws -> String) -> CrewBoardHost {
+            CrewBoardHost(validate: { _, _, _ in .failure(CrewBoardReader.Failure("unused")) }, git: { _, _ in try git() },
+                          parseManifest: { _, _ in .failure(CrewBoardReader.Failure("unused")) })
+        }
+        XCTAssertEqual(try CrewHostsStore.readable(root: "/x", host: host { directory }), CrewHosts())
+        XCTAssertThrowsError(try CrewHostsStore.readable(root: "/x", host: host { throw CrewBoardReader.Failure("not a git repository") })) {
+            XCTAssertEqual($0.localizedDescription, "Git did not say where the project keeps wooloo-crew-hosts.json, so wooloo doesn't know which roles run on "
+                + "other machines: not a git repository")
+        }
+    }
+
     func testAnUpdateOverSomethingThatIsNotAFileIsRefused() throws {
         let directory = try common()
         let path = directory + "/" + CrewHosts.file
@@ -163,7 +177,7 @@ final class CrewHostsStoreTests: XCTestCase {
             try text.write(toFile: path, atomically: true, encoding: .utf8)
             XCTAssertThrowsError(try CrewHostsStore.update(commonDirectory: directory, place("dev", on: "box", root: "/x")), text) {
                 XCTAssertEqual(($0 as? CrewPlanSessions.WriteFailure)?.message,
-                               "wooloo-crew-hosts.json cannot be read; move it aside or fix it")
+                               "wooloo-crew-hosts.json cannot be read. \(CrewHostsStore.Unreadable.advice)")
             }
             XCTAssertEqual(FileManager.default.contents(atPath: path), Data(text.utf8), "the file is unchanged")
             XCTAssertEqual(CrewHostsStore.read(path: path), CrewHosts(), "reading still counts it as absent")

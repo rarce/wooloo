@@ -34,6 +34,8 @@ enum CrewLauncher {
         var restartSend: TimeInterval = CrewMessaging.draftBudget
         var restartCancel: TimeInterval = CrewMessaging.cancelGrace
         var exitWait: TimeInterval = CrewRestart.exitWait
+        /// How long a start that failed waits for a machine to say whether its role is up, which must not hold back what failed.
+        var machineRead: TimeInterval = 2
     }
 
     /// What the machine provides, replaceable in tests.
@@ -111,10 +113,12 @@ enum CrewLauncher {
         guard manifest.isEditable else { throw Failure(CrewPlanner.unsupported) }
         let crew = CrewPlanner.crewID(root: root)
         // A crew whose hosts file places no role on a machine reads, asks and starts exactly as it did.
-        let hosts = CrewHostsStore.read(root: root, host: tools.host)
+        // One that cannot be read stops it: a role of a machine would start here under the conversation that runs there.
+        let hosts = try CrewHostsStore.readable(root: root, host: tools.host)
         let machines = Set(hosts.machines.keys)
         let remoteAcceptance = hostsAcceptance ?? .files(in: CrewHostsAcceptance.directory(in: runtimeRoot))
         let terminals = try CrewPlanTerminal.read(on: connection, crew: crew, machines: machines)
+        let seen = CrewPlanner.withFinished(terminals, hosts: hosts, crew: crew, on: connection)
         let unreached = Set(terminals.filter(\.unread).compactMap { CrewPlanner.machine(of: $0.address) })
         // What another core or session launched on a machine is not this crew's: only what the plan is told of machines includes it.
         let here = CrewRemotePlan.Here(core: connection.hello?.core.id ?? "", session: session)
@@ -123,11 +127,11 @@ enum CrewLauncher {
         var claude = CrewClaudeOptions.none
         var remoteInput: CrewRemotePlan.Input?
         let preview = try words {
-            try CrewPlanner.preview(manifest, manifestText: text, terminals: ours, appSpace: appSpace, machines: machines) {
+            try CrewPlanner.preview(manifest, manifestText: text, terminals: ours, appSpace: appSpace, hosts: hosts) {
                 var environment = try CrewPlanInputs.environment(for: manifest, host: tools.host, freshRoles: freshRoles)
                 claude = environment.claude
                 environment.remote = CrewRemoteFacts.input(hosts: hosts, crew: crew, here: here, on: connection, unreachable: unreached,
-                                                           terminals: terminals, acceptance: remoteAcceptance)
+                                                           terminals: seen, acceptance: remoteAcceptance)
                 remoteInput = environment.remote
                 return environment
             }
@@ -146,7 +150,7 @@ enum CrewLauncher {
             }
         }
 
-        let own = CrewPlanner.crewTerminals(ours, crew: crew, machines: machines)
+        let own = CrewPlanner.crewTerminals(ours, crew: crew, hosts: hosts)
         let before = CrewPlanner.state(space: CrewPlanner.placement(own, wanted: appSpace, project: crew), terminals: own)
         // Where the plan's roles go: the crew's Space, else where a new crew belongs.
         let place = before.workspace?.id ?? CrewPlanner.placement([], wanted: appSpace, project: crew)
@@ -167,7 +171,14 @@ enum CrewLauncher {
                     if case .answered(let probe) = probed { return probe.physicalRoot } else { return nil }
                 },
                 hub: hub,
-                hubAddress: own.first { $0.label("crew.tab") == hub && !$0.address.contains("/") }?.address)
+                hubAddress: own.first { $0.label("crew.tab") == hub && !$0.address.contains("/") }?.address,
+                known: own.map(\.address).filter { $0.contains("/") },
+                untold: Set(hosts.machines.compactMap { machine, placement in
+                    // A machine whose terminals the core lists has answered, and what another session launched is not this crew's to tell of.
+                    guard remoteInput.facts.presence[machine] != .absent, placement.session ?? session == session,
+                          !terminals.contains(where: { $0.state == "live" && CrewPlanner.machine(of: $0.address) == machine }) else { return nil }
+                    return placement.role
+                }))
         }
         try run.preflight(preview.plan)
         // The prompts tell the roles which `wooloo-crew` to run: the copy kept by digest, which
@@ -187,7 +198,7 @@ enum CrewLauncher {
 
         let observed = try CrewPlanTerminal.read(on: connection, crew: crew, machines: machines)
         let state = CrewPlanner.state(space: run.place, terminals: CrewPlanner.crewTerminals(
-            CrewPlanner.fromHere(observed, hosts: hosts, here: here), crew: crew, machines: machines))
+            CrewPlanner.fromHere(observed, hosts: hosts, here: here), crew: crew, hosts: hosts))
         try words { try CrewPlanner.validateInstances(state) }
         // What runs is kept too, so that closing a tab the helper started later gives a resume.
         run.rememberRunning(CrewPlanner.crewTerminals(observed, crew: crew))

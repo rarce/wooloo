@@ -143,6 +143,30 @@ final class CrewNativeTests: XCTestCase {
         XCTAssertEqual(try String(contentsOfFile: manifestPath, encoding: .utf8), try baseManifest())
     }
 
+    func testSavingAsksAboutARoleOnAMachineAndSaysWhatCouldNotBeChecked() async throws {
+        core.terminals = [shell]
+        core.machines = [["name": "build-box", "state": "unreachable"]]
+        _ = try backend.connection()
+        func declare(session: String?) throws {
+            let hosts = try CrewHosts().placing(role: "fx-dev", on: "build-box", root: "/home/ci/wooloo", session: session)
+            try hosts.encode().write(toFile: repo + "/.git/" + CrewHosts.file, atomically: true, encoding: .utf8)
+        }
+        let before = try await native(.inspect)
+        var changed = CrewDraft(reply: before)
+        changed.roles[1].prompt = "Something else."
+        let draft = changed
+        try declare(session: "second")
+        await assertRefused("The crew places fx-dev on build-box, which cannot be checked") {
+            try await self.native(.save, draft: draft, revision: before.revision)
+        }
+        try declare(session: nil)
+        let saved = try await native(.save, draft: draft, revision: before.revision)
+        XCTAssertEqual(saved.warnings, ["build-box could not be checked: if fx-dev runs there, it keeps its old instructions until it is brought up again"])
+        let after = try await native(.inspect)
+        XCTAssertEqual(after.revision, saved.revision)
+        XCTAssertEqual(after.warnings, [])
+    }
+
     // MARK: The skill
 
     func testTheSkillIsReviewedThenInstalledAndAReplacedCopyIsKept() async throws {

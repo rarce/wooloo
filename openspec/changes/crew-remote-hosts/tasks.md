@@ -105,10 +105,10 @@
     Tests: two sends at once, also with the role moved to another machine in between; a send and a Revoke that cross; a Revoke while a machine hangs and while sends keep coming; a helper that dies after reserving, whose note is told once and not when it is old; a reservation removed by its values; an unrelated save meanwhile, and one that moves the role;
     an uncertain outcome that stays so; the lock files' mode, their removal, and a waiter whose file was removed.
 
-- [ ] 4.2 (design.md "Phase 4" T1-T4; needs 4.1a and 4.1d) `CrewManifestTransition` (`validate_transition`): a live role on a declared machine blocks a roster, board-writer or
+- [x] 4.2 (design.md "Phase 4" T1-T4; needs 4.1a and 4.1d) `CrewManifestTransition` (`validate_transition`): a live role on a declared machine blocks a roster, board-writer or
   prompt change like a local one; one whose machine cannot be asked refuses the edit with "The crew places <role> on <machine>, which cannot be checked"; one started from
   another session, and not released, with "<role> was started from session <s>; edit from there or stop it first" (other sessions' records never show a role on a machine, so they
-  are not a condition); a hosts file that cannot be read refuses too; a placement with no session asks its machine when it is connected, and refuses when the machine has a terminal of the crew that the list does not show as another role's (`unlisted`, with T2's sentence), or saves with a warning when the machine cannot be asked; a live role of another core refuses with its own sentence. A crew with no placed role gets exactly the old result, with no call added.
+  are not a condition); a hosts file that cannot be read refuses too; a placement with no session asks its machine when it is connected, and refuses when the machine has a terminal of the crew that the list does not show as another role's (`unlisted`, with T2's sentence), or saves with a warning when the machine cannot be asked; a live role of another core refuses with its own sentence. A terminal whose role is not the one placed on its machine never refuses: it warns. The machines are asked at the same time, 10 s in all. A crew with no placed role gets the old result with no call added, plus that warning.
   Tests: every row of T2, released by core id and not by name, an edit that would not block a local role, and no placed role.
 
 **PRs of this phase** (proposed). 1 first and alone; 3 and 4 share no file of the app and can be done side by side after 2; 5 is last. `presence` takes the placement, so 4 gets the check of the core id from 3 with no change of its own,
@@ -131,7 +131,12 @@ but not its sentence: **whichever of 3 and 4 lands second adds the helper's text
   `CrewMessaging:301/341`, `CrewSpaceView`, `cachedLiveCrewTerminals`) by the declared-machine rule, and leave
   the ones marked "stays local".
 - [ ] 5.3 Machine picker and root in the manifest editor and setup, shown only when `hc machine ls` has
-  machines, saving to the local state with the consent text.
+  machines, saving to the local state with the consent text. **Before it takes a role off a machine or moves it, it asks the
+  old machine**: a role that still runs there refuses, and one that cannot be checked refuses or warns by the rules of T2
+  (design.md). That save does not change the roster, so T1 would not ask; without this, a role that still runs there is
+  resumed in its new place with no warning (design.md, "What a machine's row counts for", the accepted limit).
+- [ ] 5.8 (from 4.2) While a save asks the machines, up to 13 s, the sheet says so ("Checking build-box…"). On a Mac, by hand: the warning after a save shows, wraps at the
+  sheet's smallest width, is not taken for "not saved", and goes away with the next action.
 
 - [ ] 5.7 **Restarting a remote role (#504, `CrewLauncherRestart`) is out of scope until phase 5.** Today it fails safe: the restart reads
   `crewTerminals` without `machines` and the roster filters out `/` addresses, so a remote role is never offered a restart and nothing is

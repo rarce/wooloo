@@ -29,11 +29,16 @@ enum CrewRemoteHub {
         let session: String?
         /// Whether an agent was launched in the terminal (`isUnlaunched`).
         var launched = true
+        /// Whether the person chose a new conversation over `session`.
+        var startsAnew = false
         let why: String
+
+        /// The conversation that the role's new terminal resumes.
+        var resumes: String? { startsAnew ? nil : session }
 
         /// What the plan says, and what its token and a Revoke's fingerprint cover.
         var text: String {
-            "replace \(role) on \(machine) (\(address)): \(why); \(CrewRemoteHub.conversation(session))"
+            "replace \(role) on \(machine) (\(address)): \(why); \(CrewRemoteHub.conversation(resumes))"
         }
     }
 
