@@ -22,7 +22,7 @@ jobs:
           seen=" "
           while true; do
             for pid in $(pgrep -x wooloo); do
-              case "$seen" in *" $pid "*) ;; *) seen="$seen$pid "; echo "$(date +%s) $pid" >> samples/times.log
+              case "$seen" in *" $pid "*) ;; *) seen="$seen$pid "; echo "$(date +%s) $(ps -o pid=,lstart=,args= -p "$pid")" >> samples/times.log
                 sample "$pid" 20 5 -mayDie -file "samples/$pid.txt" > /dev/null 2>> samples/errors.log & ;; esac
             done
             command sleep 0.2

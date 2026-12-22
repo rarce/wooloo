@@ -13,6 +13,7 @@ struct WoolooApp: App {
         // can reach a descriptor without it. Process resets SIGPIPE in its children, so the
         // shells, Git and SSH commands wooloo starts still stop on a closed pipe as usual.
         signal(SIGPIPE, SIG_IGN)
+        Launch551.begin()
         // Opens the metrics file at launch, so a run that never shows a surface still records its start.
         _ = TerminalPipelineMetrics.shared
         TerminalTypingProbe.start()
@@ -21,13 +22,45 @@ struct WoolooApp: App {
     var body: some Scene {
         WindowGroup {
             if Self.isHostingTests {
-                Text("Running tests")
+                Text("Running tests").onAppear { Launch551.say("the window's text appears") }
             } else {
                 ContentView()
             }
         }
         .windowStyle(.hiddenTitleBar)
         .commands { WoolooCommands() }
+    }
+}
+
+/// Throwaway (#551): when the app starts, shows its first window, and keeps the main run loop busy.
+enum Launch551 {
+    nonisolated(unsafe) static var woke = Date()
+    nonisolated(unsafe) static var observers: [Any] = []
+
+    static func say(_ text: String) {
+        let line = "\(Date().timeIntervalSince1970) [\(getpid())] app \(text)\n"
+        let file = open("/private/tmp/wooloo-probe.log", O_WRONLY | O_APPEND | O_CREAT, 0o600)
+        guard file >= 0 else { return }
+        _ = line.withCString { write(file, $0, strlen($0)) }
+        close(file)
+    }
+
+    @MainActor static func begin() {
+        say("starts, arguments: \(CommandLine.arguments)")
+        say("variables: \(ProcessInfo.processInfo.environment.keys.filter { $0.hasPrefix("XC") || $0.hasPrefix("WOOLOO") || $0.hasPrefix("DYLD") }.sorted())")
+        let center = NotificationCenter.default
+        for (name, text) in [(NSApplication.didFinishLaunchingNotification, "did finish launching"), (NSApplication.didBecomeActiveNotification, "becomes active"),
+                             (NSWindow.didBecomeKeyNotification, "a window is key"), (NSWindow.didChangeOcclusionStateNotification, "a window is shown or covered")] {
+            observers.append(center.addObserver(forName: name, object: nil, queue: nil) { _ in say(text) })
+        }
+        let observer = CFRunLoopObserverCreateWithHandler(nil, CFRunLoopActivity.afterWaiting.rawValue | CFRunLoopActivity.beforeWaiting.rawValue, true, 0) { _, activity in
+            let now = Date()
+            if activity == .afterWaiting { woke = now; return }
+            let busy = now.timeIntervalSince(woke)
+            if busy > 0.3 { say("main run loop was busy for \(Int(busy * 1000)) ms") }
+            woke = now
+        }
+        CFRunLoopAddObserver(CFRunLoopGetMain(), observer, .commonModes)
     }
 }
 
