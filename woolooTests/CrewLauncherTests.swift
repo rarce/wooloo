@@ -3479,6 +3479,40 @@ extension CrewLauncherTests {
         }
     }
 
+    /// A restart writes the hub's prompt again: it goes on saying which roles run on machines. With a file that cannot be read the hub is left as it is,
+    /// with nothing typed, and a role whose prompt does not depend on the file restarts.
+    func testARestartOfTheHubKeepsTheRolesOnMachinesInItsPrompt() throws {
+        for (when, text, restarts, says) in [("as it was", nil, true, true), ("broken before", "{\"format\":", false, true), ("broken during the wait", "{\"format\":", true, true),
+                                             ("no role placed any more", try CrewHosts().encode(), true, false)] as [(String, String?, Bool, Bool)] {
+            let h = try remoteHarness()
+            let manifest = h.root + "/.herdr/crew.toml"
+            try (String(contentsOfFile: manifest, encoding: .utf8) + "\n[[roles]]\nname = \"fx-two\"\nprompt = \"Two.\"\n")
+                .write(toFile: manifest, atomically: true, encoding: .utf8)
+            h.tools.claudeVersion = { "2.1.69" }
+            _ = try startRemote(h, try h.plan())
+            h.tools.claudeVersion = { "2.1.70" }
+            for role in ["fx-lead", "fx-two"] { h.screen(role, Self.emptyPrompt) }
+            let prompt = h.root + "/.herdr/prompts/fx-lead.txt", other = h.root + "/.herdr/prompts/fx-two.txt"
+            func machines(_ path: String) throws -> [String] {
+                try String(contentsOfFile: path, encoding: .utf8).components(separatedBy: "\n").filter { $0.hasPrefix("Roles on other machines") }
+            }
+            let before = try machines(prompt)
+            XCTAssertEqual(before.count, 1)
+            XCTAssertTrue(before.first?.contains("fx-dev") == true, "\(before)")
+            let sent = h.sent("fx-lead")
+            if when == "broken during the wait" {
+                h.core.update { core in core.onCall = { method, params in
+                    if method == "terminal.send", (params["text"] as? String)?.hasPrefix("/exit") == true { self.edit(h, to: text) }
+                } }
+            } else if let text { edit(h, to: text) }
+            let report = try h.restart(["fx-lead", "fx-two"])
+            XCTAssertEqual(report.entries.map(\.outcome), [restarts ? .restarted(.init(parsing: "2.1.70")) : .leftAlone(Self.unreadable), .restarted(.init(parsing: "2.1.70"))], when)
+            if !restarts { XCTAssertEqual(h.sent("fx-lead"), sent, when) }
+            XCTAssertEqual(try machines(prompt), says ? before : [], when)
+            XCTAssertEqual(try machines(other), [], when)
+        }
+    }
+
     /// With a file that cannot be read only what ends is compared, and it must be what was confirmed.
     func testARevokeOfAnotherHubWithAHostsFileThatCannotBeReadEndsNothing() throws {
         let h = try remoteStarted()
