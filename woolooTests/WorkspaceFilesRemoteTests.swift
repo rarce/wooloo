@@ -1036,8 +1036,9 @@ final class WorkspaceFilesRemoteTests: XCTestCase {
 
     /// As the first test of its process, a test may find the main thread blocked for 6 to 8 s, from the first time that it lets the run loop turn.
     /// Why is not known (#551). It is not what a test here checks, so its own waits start once the main thread has answered at once for a while.
+    /// Throws if that does not come, so that the test stops with that reason and not with a time of its own that ran out.
     @MainActor
-    private func mainThreadAnswers() async {
+    private func mainThreadAnswers() async throws {
         let start = Date()
         var inARow = 0
         while inARow < 5, Date().timeIntervalSince(start) < 30 {
@@ -1045,8 +1046,12 @@ final class WorkspaceFilesRemoteTests: XCTestCase {
             try? await Task.sleep(for: .milliseconds(50))
             inARow = Date().timeIntervalSince(asked) < 0.25 ? inARow + 1 : 0
         }
-        let waited = Date().timeIntervalSince(start)
-        if waited > 1 { print("The main thread kept \(name) waiting for \(String(format: "%.1f", waited)) s (#551)") }
+        let waited = String(format: "%.1f", Date().timeIntervalSince(start))
+        guard inARow >= 5 else {
+            throw NSError(domain: "WorkspaceFilesRemoteTests", code: 1, userInfo: [NSLocalizedDescriptionKey:
+                "The main thread never answered at once five times in a row in \(waited) s, so the test did not begin (#551)"])
+        }
+        if Date().timeIntervalSince(start) > 1 { print("The main thread kept \(name) waiting for \(waited) s (#551)") }
     }
 
     /// Opening an unclassified linked folder closes its file tab and shows it as a folder in
@@ -1057,10 +1062,10 @@ final class WorkspaceFilesRemoteTests: XCTestCase {
         try sandbox.sh("ln -s sub folder", in: "undescribed")
         let location = remote("undescribed")
         let store = WorkspaceDocumentStore(persistence: nil)
+        try await mainThreadAnswers()
         let posted = expectation(forNotification: WorkspaceFiles.folderOpenedAsFile, object: nil) {
             $0.object as? String == location.identity && $0.userInfo?["path"] as? String == "folder"
         }
-        await mainThreadAnswers()
         store.open(.file, path: "folder", at: location, preview: true)
         await fulfillment(of: [posted], timeout: 5)
         XCTAssertTrue(store.documents.isEmpty, "The tab of the folder is closed")
