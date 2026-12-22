@@ -644,6 +644,13 @@ of a plan that the person sees and starts. `CrewRestart.swift` is not touched.
   It costs one sentence to say it: the save succeeds with *"build-box could not be checked: if fx-dev runs there, it keeps its old instructions until it is brought up again"*. `Saved` gets `warnings`, `CrewNative` passes them in the reply, which has the key, and
   the editor shows them in the message line it already has (`CrewSpaceView.run`); that line is the only UI of this phase.
 
+  *Moving a role whose machine doesn't answer: Move Anyway (decided by the user, 2026-12-22).* It is only for the picker's change of machine (5.3), never for an edit of the crew, whose refusals above stay. When the old machine doesn't answer and **this session started the role there**,
+  the model gives that back as a result of its own, with nothing written, and the person sees **Try Again**, **Cancel** and **Move Anyway…**. Without it, a machine lost for good would keep the role until someone edits the hosts file by hand.
+  - *It starts a new conversation with a new id*, as every move does. So the recorded id must not be the one that the next start resumes; otherwise the old copy, when it is back, would hold the role with that conversation (`CrewPlanner.claim`).
+  - *The confirmation says the risk before it is accepted:* *"build-box doesn't answer, so wooloo can't tell whether fx-dev still runs there. If build-box comes back, two copies of fx-dev may be working until you close one."* It also says that the conversation is a new one, and that build-box keeps its access to the lead until a Revoke.
+  - *When the old machine is back, the plan warns that there are two.* **Today it does so only while the role is not running in its new place**: a role that runs is `occupied`, and the claim is not looked at (the accepted limit in "What a machine's row counts for"). PR 2 says it then too, and stops nothing.
+  - *It is not offered* when the machine answers that the role runs there, when it has a terminal of the crew that the list doesn't show, or when another core or session started the role: there it can be closed, or whoever started it can be asked.
+
   The first refusal wins, in the manifest's order of roles. The records of other sessions keep being read for **local** roles only (H0: they cannot show a role on a machine), so the
   "records show the mirror" condition of the task and of the doc's §9 is dropped. A terminal on a machine the file does not declare does not block, as §9 says; it warns.
 - **T3. Shape.** The two rules are pure: `CrewManifestTransition.running` (a terminal that the list shows) and `judge` (a placement that no terminal shows, and what its machine said, which is asked only when it matters: `asksItsMachine`). `check` takes what the hosts file says and a `Remote`, which by
@@ -706,7 +713,7 @@ and another Space's labels made the new lead there.
   place, so the claim is not said either; the plan says only that m can still reach the hub, and Revoke ends that. Taking a role out of the crew and adding it again does not lead here by
   itself: the save refuses the change of roster while m cannot be checked, if this session started the role there (T2); where T2 allows it (no session noted, with a warning), and for a
   `crew.toml` edited by hand, the entry of the hosts file stays, and an added role is left alone until m answers. Today only a hosts file edited by hand takes a running role off its
-  machine. **The machine picker (5.3) will write that file without a change of roster, so it has to ask about the old machine itself before it takes a role off or moves it.** A warning about
+  machine. **The machine picker (5.3) will write that file without a change of roster, so it has to ask about the old machine itself before it takes a role off or moves it.** With Move Anyway (T2) a person can reach this limit without editing the file, so PR 2 of phase 5 makes the plan say the claim also when the role runs in its new place. A warning about
   every machine that is not connected is not the answer: most have nothing to do with the crew.
 
 ## Risks / Trade-offs
