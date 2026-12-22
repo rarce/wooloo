@@ -111,8 +111,10 @@ final class FakeCore: @unchecked Sendable {
     var refusedSends: [String: String] = [:]
     /// The message of every error, which for a call about a terminal on a machine may be the machine's own words.
     var errorMessage: String?
-    /// The `address` that `terminal.get` answers with, by the one asked for, when it is not that one.
-    var addressInGet: [String: String] = [:]
+    /// Events go on after the client closed their channel, as the ones already on their way do.
+    var eventsOutliveTheirClose = false
+    /// What `terminal.get` answers instead of the terminal's own facts, by the address asked for: the list keeps showing those.
+    var factsInGet: [String: [String: Any]] = [:]
     private var statusClock: UInt64 = 0
     /// Documents by name: the value (nil when deleted or never written) and its version.
     var documents: [String: (value: Any?, version: Int)] = [:]
@@ -434,7 +436,7 @@ final class FakeCoreServer: CoreTransport, @unchecked Sendable {
     }
 
     /// `emit` for a caller that already holds the core's lock.
-    fileprivate func pushEvent(type: String?, terminal: String?, data: [String: Any]? = nil) {
+    func pushEvent(type: String?, terminal: String?, data: [String: Any]? = nil) {
         do {
             guard !eventsChannels.isEmpty else { return }
             seq += 1
@@ -511,7 +513,7 @@ final class FakeCoreServer: CoreTransport, @unchecked Sendable {
             else if frame.kind == .credit {
                 credits[frame.channel, default: 0] += Int(frame.payload.withUnsafeBytes { $0.loadUnaligned(as: UInt32.self) })
             } else {
-                if frame.kind == .close { eventsChannels.remove(frame.channel) }
+                if frame.kind == .close, !core.eventsOutliveTheirClose { eventsChannels.remove(frame.channel) }
                 core.trace.append("frame:\(frame.channel):\(frame.kind)")
                 streamFrames.append(frame)
             }
@@ -571,7 +573,7 @@ final class FakeCoreServer: CoreTransport, @unchecked Sendable {
                     core.read(address)
                     let terminal = core.terminals.first { $0.address == address }!
                     let record = try core.raw(terminal)
-                    result = core.addressInGet[address].map { record.merging(["address": $0]) { $1 } } ?? record
+                    result = record.merging(core.factsInGet[address] ?? [:]) { $1 }
                     core.afterGet?(terminal.address)
                 } else {
                     errorKind = "not_found"
@@ -606,7 +608,9 @@ final class FakeCoreServer: CoreTransport, @unchecked Sendable {
                 if eventsChannel == nil { eventsChannel = channel }
                 eventsChannels.insert(channel)
                 nextChannel += 1
-                result = ["channel": channel, "seq": seq, "terminals": try encoded(core.terminals)]
+                // Core answers with what it has, and asks no machine: neither `unreachableMachines` nor `slowMachines` changes it.
+                result = ["channel": channel, "seq": seq,
+                          "terminals": core.facts.isEmpty || core.listOmitsFacts ? try encoded(core.terminals) : try core.terminals.map(core.raw)]
             case "terminal.read":
                 result = ["text": core.screens[params["terminal"] as? String ?? ""] ?? "", "complete": true, "how": "screen"]
             case "terminal.run":
