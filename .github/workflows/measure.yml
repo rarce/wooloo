@@ -1,0 +1,49 @@
+name: Measurement (throwaway)
+on:
+  pull_request:
+permissions:
+  contents: read
+concurrency:
+  group: measure-quick-ci
+  cancel-in-progress: false
+jobs:
+  measure:
+    name: Measure ${{ matrix.mode }}
+    strategy:
+      fail-fast: false
+      matrix:
+        mode: [plain, strict]
+    runs-on: macos-26
+    timeout-minutes: 75
+    env:
+      MODE: ${{ matrix.mode }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - name: Select Xcode 26
+        run: |
+          sudo xcode-select -s "$(ls -d /Applications/Xcode_26*.app | sort -V | tail -n 1)"
+          xcodebuild -version
+          sysctl hw.ncpu hw.memsize
+      - uses: actions/cache/restore@v5
+        with:
+          path: build/DerivedData/SourcePackages
+          key: spm-slim-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('wooloo.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved', 'Vendor/**/Package.swift') }}
+      - uses: actions/cache/restore@v5
+        with:
+          path: build/herdr
+          key: herdr-${{ hashFiles('scripts/bundle-herdr.sh') }}
+      - name: Build
+        run: |
+          strict=(); [ "$MODE" = strict ] && strict=(SWIFT_STRICT_CONCURRENCY=complete)
+          set -eo pipefail
+          mkdir -p build
+          xcodebuild build-for-testing \
+            -project wooloo.xcodeproj -scheme wooloo -configuration Debug \
+            -destination 'platform=macOS' -derivedDataPath build/DerivedData \
+            -disableAutomaticPackageResolution -skipPackageUpdates -showBuildTimingSummary \
+            COMPILER_INDEX_STORE_ENABLE=NO ${strict[@]+"${strict[@]}"} \
+            CODE_SIGN_IDENTITY=- CODE_SIGN_STYLE=Manual DEVELOPMENT_TEAM=
+      - name: Test runs
+        run: bash scripts/measure-tests.sh "$MODE"
