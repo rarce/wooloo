@@ -1654,6 +1654,83 @@ final class HerdrStoreCoreTests: XCTestCase {
         XCTAssertNil(store.inputError)
     }
 
+    /// THROWAWAY: a first picture that comes late, on every attach or only on the first, and an answer that comes late with its picture.
+    func testPROBEFirstPicture() async throws {
+        let full = Data("\u{18}\u{1b}[!pPICTURE\u{1b}[?9001l".utf8)
+        func say(_ text: String) {
+            let line = text + "\n", file = open("/private/tmp/wooloo-probe.log", O_WRONLY | O_APPEND | O_CREAT, 0o600)
+            guard file >= 0 else { return }
+            _ = line.withCString { write(file, $0, strlen($0)) }
+            close(file)
+        }
+        func soon(_ seconds: Double, _ condition: () -> Bool) async -> Int? {
+            let start = Date()
+            while Date().timeIntervalSince(start) < seconds {
+                if condition() { return Int(Date().timeIntervalSince(start) * 1000) }
+                try? await Task.sleep(for: .milliseconds(5))
+            }
+            return nil
+        }
+        for mode in ["every picture late", "only the first picture late", "the answer late"] {
+            for delay in [0.15, 0.25, 0.5, 2.0] {
+                for round in 1...5 {
+                    try await tearDown()
+                    try await setUp()
+                    store.requiresSurfaceForInput = true
+                    let held = mode == "the answer late"
+                    core.initialPaintForAttach = { params in
+                        held || (mode == "only the first picture late" && params["history"] as? Int == 0) ? full : nil
+                    }
+                    if held { core.update { $0.holdReplyIf = { $0.method == "terminal.attach" } } }
+                    let fake = core!
+                    // Each attach gets its picture, or its answer, `delay` after core reads the request.
+                    let feeder = Thread {
+                        var seen = 0
+                        while !Thread.current.isCancelled {
+                            if let server = fake.connections.first(where: { server in fake.lock.withLock { !server.attachChannels.isEmpty } }) {
+                                let channels = fake.lock.withLock { server.attachChannels }
+                                for channel in channels.dropFirst(seen) {
+                                    DispatchQueue.global(qos: .userInteractive).asyncAfter(deadline: .now() + delay) {
+                                        if held { server.releaseReplies() } else { server.send(full, on: channel) }
+                                    }
+                                }
+                                seen = channels.count
+                            }
+                            Thread.sleep(forTimeInterval: 0.002)
+                        }
+                    }
+                    feeder.start()
+                    await startTerminal()
+                    let (server, _) = try XCTUnwrap(attachedServer())
+                    let sent = { (text: String) in server.recordedFrames().contains { $0.kind == .data && $0.payload == Data(text.utf8) } }
+                    let shown = { [store] in store!.surface.map { $0.cells.row(0).prefix(7).map(\.symbol).joined() } == "PICTURE" }
+                    store.sendText("typed", to: "t1")
+                    let failed = await soon(delay * 2 + 1.5) { store.inputError != nil || sent("typed") }
+                    let firstError = store.inputError != nil
+                    let typed = sent("typed")
+                    let picture = await soon(delay + 1.5, shown)
+                    store.sendText("later", to: "t1")
+                    let later = await soon(1.5) { sent("later") } != nil
+                    let errorStays = store.inputError != nil
+                    let attaches = core.callsTo("terminal.attach").map { $0.params["history"] as? Int ?? -1 }
+                    // The focus goes and comes back, with pictures that come at once.
+                    core.update { $0.holdReplyIf = nil; $0.initialPaintForAttach = { _ in full } }
+                    let theme = WoolooTheme.named(WoolooTheme.fallbackID)!
+                    store.updateTerminalHost(theme: theme, focused: false)
+                    store.updateTerminalHost(theme: theme, focused: true)
+                    let again = await soon(3) { core.callsTo("terminal.attach").count > attaches.count } != nil
+                    try await Task.sleep(for: .milliseconds(300))
+                    store.sendText("after", to: "t1")
+                    let after = await soon(1.5) { sent("after") } != nil
+                    say("\(mode), \(Int(delay * 1000)) ms, round \(round): attaches \(attaches), error \(firstError) (settled after \(failed.map(String.init) ?? "-") ms), typed text sent \(typed), " +
+                        "picture shown \(picture != nil), text typed after it sent \(later), error stays \(errorStays); focus away and back: attached again \(again), typing sent \(after), " +
+                        "typed text sent late \(sent("typed") && !typed), error \(store.inputError != nil)")
+                    feeder.cancel()
+                }
+            }
+        }
+    }
+
     func testDoublePaintFailureDiscardsFIFOAndIsVisibleOnLiveSurface() async throws {
         core.initialPaint = nil
         await startTerminal()
