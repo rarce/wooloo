@@ -168,6 +168,8 @@ enum CrewLauncher {
                       space: CrewPlanner.woolooSpace(own, wanted: space), connection: connection, hc: hc, session: session, tools: tools,
                       commonDirectory: commonDirectory, cancellation: cancellation)
         run.followsRevoke = afterRevoke != nil
+        let notes = CrewHubNotes.files(in: CrewHubNotes.directory(in: runtimeRoot)), core = here.core
+        run.noteHub = { try notes.record($0, crew, core) }
         if let remoteInput {
             let roles = manifest.roles.map { CrewRemotePlan.Role(name: $0.name, worktree: $0.worktree) }
             let hub = CrewRemotePlan.hubRole(hosts: hosts, writer: manifest.board.writer, roles: roles)

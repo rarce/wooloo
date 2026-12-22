@@ -4289,6 +4289,65 @@ extension CrewLauncherTests {
         XCTAssertEqual(h.terminals().first { $0.address == "t9" }?.state, "live")
     }
 
+    /// Core's list can't be read, as when what was typed in the hub made it too large: the hub that the last start noted can still be ended.
+    func testTheNotedHubIsRevokedWhenTheListCannotBeRead() throws {
+        let h = try remoteStarted(), notes = CrewHubNotes.files(in: CrewHubNotes.directory(in: h.runtime))
+        let core = try XCTUnwrap(h.connection.hello?.core.id), crew = CrewPlanner.crewID(root: h.root)
+        XCTAssertEqual(notes.read(crew, core), .init(address: "t1", createdMs: nil, role: "fx-lead"), "this core gave no time")
+        let made: UInt64 = 7
+        h.core.update { $0.facts["t1", default: [:]]["created_ms"] = Int(made) }
+        h.screen("fx-dev", Self.emptyPrompt)
+        func ends() throws -> (ends: CrewRevokeEnds, says: [String]) {
+            try CrewLauncher.revokeEnds(root: h.root, session: "crew-test", on: try connect(h), host: h.tools.host, notes: notes)
+        }
+        // While it can be read, the note counts for nothing, whatever it says.
+        try notes.record(.init(address: "t77", createdMs: 1, role: "fx-lead"), crew, core)
+        XCTAssertEqual(try ends().ends.hubs.map(\.address), ["t1"])
+        try notes.record(.init(address: "t1", createdMs: made, role: "fx-lead"), crew, core)
+
+        mark(h, "t7")
+        // The hub's own labels are what is too large.
+        h.core.update { core in
+            core.repliesTooLarge = { [unowned core] in ["events.subscribe", "terminal.list"].contains($0.method) && core.terminals.contains { $0.address == "t1" } }
+        }
+        let (noted, says) = try ends()
+        XCTAssertEqual(noted.hubs, [.init(address: "t1", createdMs: made)])
+        XCTAssertEqual(noted.hubRole, "fx-lead")
+        XCTAssertEqual(says, ["wooloo could not read the terminals of herdr-core (The connection to herdr-core ended). This is the hub as it noted it when it last started a role "
+            + "on a machine; whether another terminal gives access too is only known after this one is ended.",
+                              "fx-dev is still placed on build-box, so it gets access to the new fx-lead. To keep build-box out, take fx-dev off it first."])
+        let reply = try revoke(h, confirmed: noted.confirmation)
+        XCTAssertNil(h.terminals().first { $0.address == "t1" })
+        XCTAssertEqual(h.terminals().first { $0.address == "t7" }?.state, "live", "nobody confirmed it")
+        XCTAssertTrue(reply.warnings.first?.contains("t7 is now marked as a hub too. It was not ended. Revoke again to end it.") == true, "\(reply.warnings)")
+        XCTAssertEqual(notes.read(crew, core)?.address, liveAddress(h, "fx-lead"), "the start after it noted the new one")
+        XCTAssertNotEqual(notes.read(crew, core)?.address, "t1")
+    }
+
+    /// Core lost its records and counts from the start again: the address is someone else's terminal.
+    func testANotedAddressThatIsAnotherTerminalIsLeftAlone() throws {
+        let h = try remoteStarted(), notes = CrewHubNotes.files(in: CrewHubNotes.directory(in: h.runtime))
+        let core = try XCTUnwrap(h.connection.hello?.core.id), crew = CrewPlanner.crewID(root: h.root)
+        try notes.record(.init(address: "t1", createdMs: 5, role: "fx-lead"), crew, core)
+        h.core.update { $0.facts["t1", default: [:]]["created_ms"] = 9 }
+        h.core.update { $0.repliesTooLarge = { ["events.subscribe", "terminal.list"].contains($0.method) } }
+        let ends = try CrewLauncher.revokeEnds(root: h.root, session: "crew-test", on: try connect(h), host: h.tools.host, notes: notes).ends
+        XCTAssertThrowsError(try revoke(h, confirmed: ends.confirmation))
+        XCTAssertEqual(h.terminals().first { $0.address == "t1" }?.state, "live")
+        XCTAssertEqual(h.core.callsTo("terminal.kill").count, 0)
+        XCTAssertNotNil(notes.read(crew, core), "a Revoke that did not go through forgets nothing")
+    }
+
+    /// The note is a help for later: a start that can't write it goes on, and says so.
+    func testAHubThatCannotBeNotedStopsNoStart() throws {
+        let h = try remoteHarness()
+        try FileManager.default.createDirectory(at: h.runtime.appendingPathComponent("crew"), withIntermediateDirectories: true)
+        try "x".write(to: CrewHubNotes.directory(in: h.runtime), atomically: true, encoding: .utf8)
+        let reply = try startRemote(h, try h.plan())
+        XCTAssertNotNil(liveAddress(h, "fx-dev"))
+        XCTAssertEqual(reply.warnings.filter { $0.hasPrefix("could not note which terminal the hub is (") }.count, 1, "\(reply.warnings)")
+    }
+
     /// The labels are the hub's own: what core says of it and of its end cannot be read, and it did end.
     func testAnEndWhoseAnswerIsTooLargeIsSeenOnAnotherConnection() throws {
         let h = try remoteStarted()

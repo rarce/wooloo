@@ -161,10 +161,19 @@ extension CrewLauncher {
 
     /// What a Revoke would end now, for the person to confirm, and what to say with it. Read on this Mac: no machine is asked, so it is there at once.
     @available(*, noasync, message: "Blocks its thread: call it inside BlockingWork")
-    static func revokeEnds(root: String, session: String, on connection: CoreConnection, host: CrewBoardHost) throws -> (ends: CrewRevokeEnds, says: [String]) {
+    static func revokeEnds(root: String, session: String, on connection: CoreConnection, host: CrewBoardHost,
+                           notes: CrewHubNotes = .none) throws -> (ends: CrewRevokeEnds, says: [String]) {
         let files = RevokeFiles(root: root, host: host), crew = CrewPlanner.crewID(root: root)
         let terminals: [CrewPlanTerminal]
         do { terminals = try CrewPlanTerminal.known(on: connection) } catch {
+            // The list is lost, and with it what else gives access: the hub that the last start noted can still be ended, and then the list may be read.
+            let core = connection.hello?.core.id ?? ""
+            if let note = notes.read(crew, core) {
+                let ends = CrewRevokeEnds(noted: note, crew: crew, hubRole: files.hubRole, core: core, root: root, hosts: files.hosts,
+                                          manifest: files.text.map(CrewManifestStore.revision(of:)))
+                return (ends, ["wooloo could not read the terminals of herdr-core (\(CrewLauncher.reason(error))). This is the hub as it noted it when it last "
+                    + "started a role on a machine; whether another terminal gives access too is only known after this one is ended."] + stillPlaced(files))
+            }
             throw Failure("wooloo could not read the terminals of herdr-core (\(CrewLauncher.reason(error))), so it doesn't know what to revoke. Nothing was "
                 + "ended: the machines can still reach the hub. \(cutByHand(files.hosts, session: session))")
         }
@@ -180,13 +189,15 @@ extension CrewLauncher {
                 + " Fix the file and revoke again: then the hub's role is known. If you know which terminal it is, close its tab: no machine can type in it "
                 + "then, but one may still read what was on its screen until you do that.")
         }
-        if !ends.isEmpty, let hosts = files.hosts {
-            says += hosts.sorted.map { machine, placement in
-                "\(placement.role) is still placed on \(machine), so it gets access to the new \(files.hubRole ?? "hub"). "
-                    + "To keep \(machine) out, take \(placement.role) off it first."
-            }
+        return (ends, ends.isEmpty ? says : says + stillPlaced(files))
+    }
+
+    /// The machines that get access again when the crew starts after a Revoke.
+    private static func stillPlaced(_ files: RevokeFiles) -> [String] {
+        (files.hosts?.sorted ?? []).map { machine, placement in
+            "\(placement.role) is still placed on \(machine), so it gets access to the new \(files.hubRole ?? "hub"). "
+                + "To keep \(machine) out, take \(placement.role) off it first."
         }
-        return (ends, says)
     }
 
     /// An error inside a sentence.
@@ -211,8 +222,8 @@ extension CrewLauncher {
     /// is none, that part is left out.
     @available(*, noasync, message: "Blocks its thread: call it inside BlockingWork")
     static func revocation(root: String, appSpace: String?, session: String, on connection: CoreConnection, host: CrewBoardHost,
-                           hostsAcceptance: CrewHostsAcceptance) throws -> Revocation {
-        let (ends, says) = try revokeEnds(root: root, session: session, on: connection, host: host)
+                           hostsAcceptance: CrewHostsAcceptance, notes: CrewHubNotes = .none) throws -> Revocation {
+        let (ends, says) = try revokeEnds(root: root, session: session, on: connection, host: host, notes: notes)
         var revocation = Revocation(ends: ends, says: says)
         guard !ends.isEmpty, let dry = try? CrewPlanner.planBundle(root: root, appSpace: appSpace, revoking: true, session: session, on: connection, host: host,
                                                                    hostsAcceptance: hostsAcceptance) else { return revocation }
@@ -308,6 +319,8 @@ extension CrewLauncher {
         defer { line.close() }
         let work = Revoking(ends: ends, root: root, crew: crew, here: .init(core: core, session: session), line: line, tools: tools)
         try work.run(cancellation: cancellation, progress: progress)
+        // Before the start, which notes the new one.
+        CrewHubNotes.files(in: CrewHubNotes.directory(in: runtimeRoot)).forget(ends.hubs.map(\.address), crew, core)
         let said = work.revoked
         func stopped(_ error: String) -> Failure {
             Failure("\(said) The crew did not start again: \(error)\(error.hasSuffix(".") ? "" : ".") Press Bring Up to finish.\(work.unclaimable)\(work.openMessagesNow)")

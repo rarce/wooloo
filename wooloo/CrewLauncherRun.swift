@@ -38,6 +38,8 @@ extension CrewLauncher {
         var restartsHub = false
         /// The start that a Revoke makes once it is over.
         var followsRevoke = false
+        /// Keeps the address of a hub that gives access, for a Revoke that can't read core's list (`CrewHubNotes`).
+        var noteHub: (CrewHubNotes.Note) throws -> Void = { _ in }
 
         init(manifest: CrewManifest, root: String, crew: String, place: String, space: String, connection: CoreConnection,
              hc: String, session: String, tools: Tools, commonDirectory: String, cancellation: ProcessCancellation?) {
@@ -1182,6 +1184,10 @@ extension CrewLauncher.Run {
             let record = try connection.call("terminal.get", ["terminal": hub], as: CrewPlanTerminal.self)
             remote.marked.insert(hub)
             remote.hubCores[hub] = .some(record.labels["crew.core"])
+            // Only a Revoke that can't read core's list needs it, so without it the start goes on.
+            do { try noteHub(.init(address: hub, createdMs: record.createdMs, role: remote.hub)) } catch {
+                warnings.append("could not note which terminal the hub is (\(Self.describe(error))): a Revoke needs herdr-core's list then")
+            }
             return record.labels["crew.core"]
         } catch {
             throw CrewLauncher.Failure("could not create tab \"\(label)\" on \(machine): the hub \(hub) could not be marked "
