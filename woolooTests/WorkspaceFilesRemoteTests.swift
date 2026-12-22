@@ -1157,7 +1157,8 @@ final class WorkspaceFilesRemoteTests: XCTestCase {
         for includeIgnored in [true, false] {
             let started = Date()
             XCTAssertTrue(try WorkspaceFiles.quickOpenFiles(at: remote("deep"), includeIgnored: includeIgnored).truncated)
-            XCTAssertLessThan(Date().timeIntervalSince(started), 1.8, "Ignored: \(includeIgnored)")
+            // About 1.6 s when it stops; one more `find` of folders adds 2 s. The limit leaves both sides room on a busy machine.
+            XCTAssertLessThan(Date().timeIntervalSince(started), 3, "Ignored: \(includeIgnored)")
         }
     }
 
