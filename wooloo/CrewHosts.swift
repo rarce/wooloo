@@ -60,6 +60,8 @@ struct CrewHosts: Equatable, Sendable {
         case machineTaken(machine: String, role: String)
         /// `role` already runs on `machine`.
         case roleElsewhere(role: String, machine: String)
+        /// `machine` no longer holds the role, or its root, that a plan was made with.
+        case placementChanged(machine: String)
     }
 
     /// The machine a role runs on, if any.
@@ -124,11 +126,14 @@ struct CrewHosts: Equatable, Sendable {
     /// Whether an id of a core can be noted: herdr-core's are 32 hexadecimal digits, which is not required here.
     static func validCore(_ id: String) -> Bool { CrewNames.validName(id) }
 
-    /// The session that launches the role on `machine`, and the id of that machine's core, noted before the launch.
-    func launched(on machine: String, by session: String, core: String?) throws -> CrewHosts {
+    /// The session that launches `planned` on `machine`, and the id of that machine's core, noted before the launch. Refused when the file
+    /// has another role or root there by now: the note would tell of a launch that is not what it says.
+    func launched(_ planned: Placement, on machine: String, by session: String, core: String?) throws -> CrewHosts {
         guard CrewNames.validName(session) else { throw Failure.sessionName(session) }
         if let core, !Self.validCore(core) { throw Failure.coreID(core) }
-        guard let held = machines[machine] else { throw Failure.machineName(machine) }
+        guard let held = machines[machine], held.role == planned.role, held.root == planned.root else {
+            throw Failure.placementChanged(machine: machine)
+        }
         var next = self
         next.machines[machine] = Placement(role: held.role, root: held.root, session: session, core: core)
         return next

@@ -560,13 +560,13 @@ final class CrewPlannerTests: XCTestCase {
 
     /// The role on `build-box/t2`, idle, whose hub `t7` is `status` here: it would be replaced if it were this core's.
     private func from(_ labels: [String: String], status: CrewRemoteHub.Status = .gone, placedBy session: String? = nil,
-                      nonce: String? = "n7") throws -> CrewPlanner.Preview {
+                      on core: String? = nil, nonce: String? = "n7") throws -> CrewPlanner.Preview {
         let (_, crew, text, manifest) = try base()
         let running = terminal("t1", tab: "fx-lead", role: "fx-lead", session: lead, crew: crew, front: true, name: "fx-lead")
         var remote = terminal("build-box/t2", tab: "fx-dev", role: "fx-dev", session: dev, crew: crew, hub: "t7", hubCore: nonce, cwd: "/home/ci/wooloo")
         remote.labels.merge(labels) { $1 }
         return try remotePreview(manifest, text: text, [running, remote], environment: try remoteEnvironment(
-            terminals: [running, remote], hubs: ["t1": .live(core: nil), "t7": status], placedBy: session))
+            terminals: [running, remote], hubs: ["t1": .live(core: nil), "t7": status], placedBy: session, on: core))
     }
 
     private let byAnotherCore = "fx-dev was started by another herdr-core (its session is called main; it may be on another Mac), so its role is left as it is. "
@@ -603,6 +603,22 @@ final class CrewPlannerTests: XCTestCase {
         XCTAssertEqual(try from([:], status: .unreadable).warnings, ["fx-dev: its hub t7 could not be read"])
     }
 
+    /// The placement notes the machine's core, so this session's launch gave the role its id: one without it may be another core's.
+    func testARoleWithoutTheIdOfItsCoreIsNotTakenForTheLaunchThePlacementNotes() throws {
+        let why = "nothing says which session started fx-dev, and its hub t7 is not on this core; bring it up from the session that started it, or stop it"
+        for labels in [[:], ["crew.hub.server": "", "crew.hub.session": "main"]] {
+            for status in [CrewRemoteHub.Status.gone, .live(core: "n8")] {
+                let result = try from(labels, status: status, placedBy: "main", on: "c1")
+                XCTAssertEqual(result.actions.map(\.action), ["running", "skip"])
+                XCTAssertEqual(result.warnings, [why])
+                XCTAssertEqual(dropped(result), [])
+            }
+            XCTAssertEqual(dropped(try from(labels, status: .finished(core: "n7"), placedBy: "main", on: "c1")).count, 1, "its hub was here")
+            XCTAssertEqual(dropped(try from(labels, placedBy: "main")).count, 1, "launched before the core was noted")
+        }
+        XCTAssertEqual(dropped(try from(["crew.hub.server": "core-1", "crew.hub.session": "main"], placedBy: "main", on: "c1")).count, 1)
+    }
+
     /// The machine lists its terminals to every core that added it: with the same crew id, the other Mac's role is there beside this one's.
     func testOneTerminalOfAnotherCoreIsEnoughToLeaveTheRoleAloneInAnyOrder() throws {
         let (_, crew, text, manifest) = try base()
@@ -629,8 +645,13 @@ final class CrewPlannerTests: XCTestCase {
                 terminals: [running], presence: presence, placedBy: "a", on: core))
         }
         XCTAssertEqual(try plan(.absent, core: "c1").actions.map(\.action), ["running", "create"])
+        // No session can stop a role on a machine that is not there any more.
+        let rebuilt = try plan(.unknown(.anotherMachine), core: "c2")
+        XCTAssertEqual(rebuilt.actions.map(\.action), ["running", "skip"])
+        XCTAssertEqual(rebuilt.warnings, ["fx-dev was started on another machine that was called build-box; its role is left as it is. "
+            + "If it no longer runs there, take the role off the machine and place it again"])
         let held = "fx-dev was started from session a; bring it up from there or stop it first"
-        for (presence, core) in [(CrewMachines.Presence.absent, nil), (.unknown(.anotherMachine), "c2"), (.unlisted, "c1"), (.unknown(.unanswered), "c1"),
+        for (presence, core) in [(CrewMachines.Presence.absent, nil), (.unlisted, "c1"), (.unknown(.unanswered), "c1"),
                                  (nil, "c1")] as [(CrewMachines.Presence?, String?)] {
             let result = try plan(presence, core: core)
             XCTAssertEqual(result.actions.map(\.action), ["running", "skip"])
@@ -641,7 +662,8 @@ final class CrewPlannerTests: XCTestCase {
     func testNothingIsReplacedOnAnotherMachineOfTheSameName() throws {
         let (_, crew, text, manifest) = try base()
         let running = terminal("t1", tab: "fx-lead", role: "fx-lead", session: lead, crew: crew, front: true, name: "fx-lead")
-        let remote = terminal("build-box/t2", tab: "fx-dev", role: "fx-dev", session: dev, crew: crew, hub: "t7", cwd: "/home/ci/wooloo")
+        var remote = terminal("build-box/t2", tab: "fx-dev", role: "fx-dev", session: dev, crew: crew, hub: "t7", cwd: "/home/ci/wooloo")
+        remote.labels["crew.hub.server"] = "core-1"
         for (core, drops) in [("c1", 1), ("c2", 0)] {
             let result = try remotePreview(manifest, text: text, [running, remote], environment: try remoteEnvironment(
                 terminals: [running, remote], hubs: ["t7": .gone], on: core))

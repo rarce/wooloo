@@ -187,7 +187,7 @@ extension CrewLauncher {
             try CrewHostsStore.update(commonDirectory: commonDirectory, holdingTheLock: true) { held in
                 try unsaid.reduce(held) { hosts, role in
                     guard let placement = hosts.placement(on: role.machine), placement.role == role.role, placement.session == nil else { return hosts }
-                    return try hosts.launched(on: role.machine, by: session, core: placement.core)
+                    return try hosts.launched(placement, on: role.machine, by: session, core: placement.core)
                 }
             }
         } catch {

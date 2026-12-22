@@ -160,11 +160,11 @@ extension CrewPlanner {
         if let other = otherRole(than: role, on: machine, crew: crew, in: remote.terminals) {
             return "\(role): \(machine) still runs \(other), another role of this crew; stop it first"
         }
-        guard terminals(of: role, on: machine, crew: crew, in: remote.terminals).isEmpty else {
-            // It is replaced only on the machine it was launched on.
-            let another = remote.hosts.placement(on: machine).map { CrewMachines.isAnother(machine, than: $0, in: remote.facts.machines) } ?? false
-            return another ? CrewRemotePlan.Problem.anotherMachine.message(role: role, machine: machine) : nil
+        // It is replaced only on the machine it was launched on, and on another one no session can bring it up or stop it.
+        if let placement = remote.hosts.placement(on: machine), CrewMachines.isAnother(machine, than: placement, in: remote.facts.machines) {
+            return CrewRemotePlan.Problem.anotherMachine.message(role: role, machine: machine)
         }
+        guard terminals(of: role, on: machine, crew: crew, in: remote.terminals).isEmpty else { return nil }
         if let session = heldBy(role, on: machine, in: remote) { return started(role, from: session) }
         return CrewRemotePlan.presenceProblem(on: machine, facts: remote.facts)?.message(role: role, machine: machine)
     }
@@ -184,9 +184,9 @@ extension CrewPlanner {
 
     /// Where a terminal on a machine comes from; what its placement names counts only for the role that is placed there.
     static func origin(of terminal: CrewPlanTerminal, hosts: CrewHosts, here: CrewRemotePlan.Here) -> CrewStarHealth.Origin {
-        let placement = machine(of: terminal.address).flatMap { hosts.placement(on: $0) }
-        return CrewStarHealth.origin(labels: terminal.labels, core: here.core,
-                                     placedSession: placement?.role == terminal.label("crew.tab") ? placement?.session : nil, session: here.session)
+        let placement = machine(of: terminal.address).flatMap { hosts.placement(on: $0) }.flatMap { $0.role == terminal.label("crew.tab") ? $0 : nil }
+        return CrewStarHealth.origin(labels: terminal.labels, core: here.core, placedSession: placement?.session,
+                                     labelsExpected: placement?.core != nil, session: here.session)
     }
 
     /// `terminals` without those on machines that another core or session launched, which are not this crew's to count: neither its Space nor

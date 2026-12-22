@@ -923,6 +923,9 @@ extension CrewLauncher.Run {
         guard let hub = remote.hub, let hubAddress = panes[hub] ?? remote.hubAddress else {
             throw CrewLauncher.Failure("could not create tab \"\(label)\" on \(machine): the hub has no terminal to call back")
         }
+        guard let planned = remote.hosts.placement(on: machine), planned.role == label else {
+            throw CrewLauncher.Failure("could not create tab \"\(label)\" on \(machine): it is not placed there")
+        }
         guard !remote.server.isEmpty, let machineCore = remote.cores[machine] else {
             throw CrewLauncher.Failure("could not create tab \"\(label)\" on \(machine): \(remote.server.isEmpty ? "the hub's core" : "its core") "
                 + "gave no id, so nothing was started there")
@@ -931,8 +934,11 @@ extension CrewLauncher.Run {
         // another session's, nor for one that never ran. Without the note no run is sent. The start holds the project's lock.
         do {
             try CrewHostsStore.update(commonDirectory: commonDirectory, holdingTheLock: true) {
-                try $0.launched(on: machine, by: session, core: machineCore)
+                try $0.launched(planned, on: machine, by: session, core: machineCore)
             }
+        } catch CrewHosts.Failure.placementChanged {
+            throw CrewLauncher.Failure("could not create tab \"\(label)\" on \(machine): where \(label) runs was changed since the plan was read, "
+                + "so nothing was started there. Preview it again")
         } catch {
             throw CrewLauncher.Failure("could not create tab \"\(label)\" on \(machine): could not note which session starts it "
                 + "(\(Self.describe(error))), so nothing was started there")

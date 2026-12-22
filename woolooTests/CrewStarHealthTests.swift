@@ -95,11 +95,11 @@ final class CrewStarHealthTests: XCTestCase {
 
     // MARK: Which core launched a role
 
-    private func origin(server: String? = nil, named: String? = nil, placed: String? = nil) -> Star.Origin {
+    private func origin(server: String? = nil, named: String? = nil, placed: String? = nil, noted: Bool = false) -> Star.Origin {
         var labels = ["crew.hub": "t1", "crew.hub.core": "aaaa"]
         labels["crew.hub.server"] = server
         labels["crew.hub.session"] = named
-        return Star.origin(labels: labels, core: "core-1", placedSession: placed, session: "main")
+        return Star.origin(labels: labels, core: "core-1", placedSession: placed, labelsExpected: noted, session: "main")
     }
 
     func testTheIdOfTheCoreDecidesWhateverTheSessionIsCalled() {
@@ -115,6 +115,14 @@ final class CrewStarHealthTests: XCTestCase {
         XCTAssertEqual(origin(placed: "main"), .here)
         XCTAssertEqual(origin(named: "../x", placed: "other"), .anotherSession("other"))
         XCTAssertEqual(origin(), .unsaid)
+    }
+
+    func testARoleWithNoIdIsNotTheLaunchOfAPlacementThatNotesTheMachinesCore() {
+        XCTAssertEqual(origin(placed: "main", noted: true), .unsaid)
+        XCTAssertEqual(origin(server: "", named: "main", placed: "main", noted: true), .unsaid, "another core's session may have the same name")
+        XCTAssertEqual(origin(placed: "other", noted: true), .anotherSession("other"))
+        XCTAssertEqual(origin(server: "core-1", placed: "main", noted: true), .here)
+        XCTAssertEqual(origin(server: "core-2", placed: "main", noted: true), .anotherCore(session: nil))
     }
 
     func testAHubIsFoundHereOnlyByItsNonce() {

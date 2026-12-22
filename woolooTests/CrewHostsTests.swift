@@ -102,11 +102,17 @@ final class CrewHostsTests: XCTestCase {
 
     func testTheLaunchingSessionAndTheMachinesCoreAreNotedTogether() throws {
         let placed = try CrewHosts().placing(role: "dev", on: "box", root: "/x")
-        let launched = try placed.launched(on: "box", by: "crew-session", core: "46d00aaf")
+        let planned = try XCTUnwrap(placed.placement(on: "box"))
+        for changed in [try CrewHosts().placing(role: "dev", on: "box", root: "/y"), try CrewHosts().placing(role: "qa", on: "box", root: "/x"), CrewHosts()] {
+            XCTAssertThrowsError(try changed.launched(planned, on: "box", by: "s", core: nil)) {
+                XCTAssertEqual($0 as? CrewHosts.Failure, .placementChanged(machine: "box"))
+            }
+        }
+        let launched = try placed.launched(planned, on: "box", by: "crew-session", core: "46d00aaf")
         XCTAssertEqual(launched.placement(on: "box"), .init(role: "dev", root: "/x", session: "crew-session", core: "46d00aaf"))
-        XCTAssertThrowsError(try placed.launched(on: "nowhere", by: "s", core: nil))
-        XCTAssertThrowsError(try placed.launched(on: "box", by: "bad name", core: nil))
-        XCTAssertThrowsError(try placed.launched(on: "box", by: "s", core: "a b")) { XCTAssertEqual($0 as? CrewHosts.Failure, .coreID("a b")) }
+        XCTAssertThrowsError(try placed.launched(planned, on: "nowhere", by: "s", core: nil))
+        XCTAssertThrowsError(try placed.launched(planned, on: "box", by: "bad name", core: nil))
+        XCTAssertThrowsError(try placed.launched(planned, on: "box", by: "s", core: "a b")) { XCTAssertEqual($0 as? CrewHosts.Failure, .coreID("a b")) }
         // Another root keeps what the launch noted; taking the role off and placing it again forgets it.
         XCTAssertEqual(try launched.placing(role: "dev", on: "box", root: "/y").placement(on: "box"),
                        .init(role: "dev", root: "/y", session: "crew-session", core: "46d00aaf"))
@@ -143,7 +149,7 @@ final class CrewHostsTests: XCTestCase {
     }
 
     func testTheIdOfTheMachinesCoreIsOneMoreKeyAndAFileWithoutItIsWrittenAsItWas() throws {
-        let held = try hosts().launched(on: "build-box", by: "wooloo", core: "46d00aaf")
+        let held = try hosts().launched(try XCTUnwrap(hosts().placement(on: "build-box")), on: "build-box", by: "wooloo", core: "46d00aaf")
         let text = held.encode()
         XCTAssertTrue(text.contains(#""build-box": {"role": "dev-2", "root": "/home/ci/wooloo", "session": "wooloo", "core": "46d00aaf"}"#), text)
         XCTAssertEqual(CrewHosts.decode(Array(text.utf8)), held)

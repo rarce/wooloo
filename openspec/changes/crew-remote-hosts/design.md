@@ -362,18 +362,19 @@ of a plan that the person sees and starts. `CrewRestart.swift` is not touched.
     Bring it up from the wooloo that started it, or stop it on build-box"*. The parenthesis is only *"(it may be on another Mac)"* when there is no valid `crew.hub.session`.
   - **The id is this core's:** judged by H2, without reading the session.
   - **There is no id** (a role launched before this phase; an empty one counts as none): the session label, else the placement's `session`. *Another session:* left alone, listed or not: *"fx-dev was started from session a; bring it up from there or stop it first"*.
-    *The selected one:* judged by H2. *Neither says:* it is this core's only if its hub is **found here**: the record at `crew.hub`, live or finished, has the nonce of `crew.hub.core`. Then it is judged by H2. When it is not found (no such terminal, another nonce, or a role that names no nonce),
+    *The selected one:* judged by H2, unless the placement has `core` (H6): a launch that notes `core` also labels the role with the id, so a role without it is not that launch, but one of another core or of an earlier build, or its machine
+    dropped the label. It is then treated as when *neither says*. *Neither says:* it is this core's only if its hub is **found here**: the record at `crew.hub`, live or finished, has the nonce of `crew.hub.core`. Then it is judged by H2. When it is not found (no such terminal, another nonce, or a role that names no nonce),
     a hub that is gone and a hub of another core look the same, so the role is left alone: *"nothing says which session started fx-dev, and its hub t1 is not on this core; bring it up from the session that started it, or stop it"*.
     A hub that could not be read is `unknown`, as in H2.
   - *These labels are the machine's word*, as `crew.hub` is. The id is only compared and never shown; a session that is not a valid name counts as none; a false label gets the role left alone or judged by H2, never more.
   - **Another core's role still is that machine's one role.** What runs on M is told by `crew.project` and `crew.tab`, never by the origin: M lists its terminals to every core that added it, so with the same crew id the other Mac's `fx-dev` counts as `fx-dev` running (H1)
     and its `fx-old` as another role of the crew on M. Nothing is started beside either, and `unlisted` says the same when the list misses it. When M has more than one live terminal of the role, one of another core is enough to leave the role alone, whatever their order.
 
-  The rule is pure, `CrewStarHealth.origin(labels:core:placedSession:session:)`, so the plan, the save and the helper share it.
+  The rule is pure, `CrewStarHealth.origin(labels:core:placedSession:labelsExpected:session:)`, so the plan, the save and the helper share it.
   A drop reads the origin again with the rest (`dropRemoteTab`). `planBundle`, `planReply` and `revocation` receive the session, as `start` already does; the id comes with the connection.
 - **H6. The launch is noted before the run, not after the start.** Today the session is written only once the whole start succeeded, so a start that fails after the
   `run on:M` leaves a live role with no session, or an old one. It moves next to the hub's mark (2b, 4): under the lock the start holds, before
-  the run, and **as a precondition** (if it cannot be written the run is not sent). The placement does not need the launching core's id: the file is this checkout's, so only sessions of this Mac write it, and their names tell them apart. With it goes `core`, M's id from `machine.list` (the permanent id of
+  the run, and **as a precondition** (if it cannot be written, or the file has another role or root there by then, the run is not sent). The placement does not need the launching core's id: the file is this checkout's, so only sessions of this Mac write it, and their names tell them apart. With it goes `core`, M's id from `machine.list` (the permanent id of
   its core), as an optional key of the placement in `wooloo-crew-hosts.json`. `core` is what makes "stop it first" possible: a session is **released** when the selected
   session's machine with that same id is connected and answers `absent` (H1). The name alone is not enough: names belong to each core, and `build-box` may be another host in another session.
   Then the role can be edited and brought up from here. For the session that did launch it, a different id is `anotherMachine` (H1): never `absent`, so nothing is started and nothing is edited on the word of another host.

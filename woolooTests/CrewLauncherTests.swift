@@ -2791,6 +2791,50 @@ extension CrewLauncherTests {
         }
     }
 
+    /// Another host with the same crew id launched the role that runs on the machine now, and its labels do not say so: the machine dropped
+    /// them, or a build that has none launched it. This host launched the role there before, so its placement has the session and the core.
+    func testAnIdleRoleOfAnotherCoreThatLostItsLabelsIsLeftAloneWhereThisOneLaunchedTheRoleBefore() throws {
+        for labels in [[:], ["crew.hub.session": "crew-test"]] {
+            let h = try remoteStarted()
+            let ours = try XCTUnwrap(h.address("fx-dev"))
+            let theirs = CoreTerminal(address: "build-box/t9", labels: [
+                "crew.project": CrewPlanner.crewID(root: h.root), "herdr.space": "their-space", "herdr.tab": "theirs", "crew.tab": "fx-dev", "crew.kind": "claude",
+                "crew.agent": "fx-dev", "crew.session": "44444444-4444-4444-8444-444444444444", "crew.hub": "t1", "crew.hub.core": "theirs"].merging(labels) { $1 })
+            h.core.update { core in
+                core.terminals.removeAll { $0.address == ours }
+                core.terminals.append(theirs)
+                core.facts["build-box/t9"] = ["pid": 1, "foreground": ["pid": 1, "argv": ["-bash"], "cwd": "/home/ci/wooloo"], "created_ms": 1]
+            }
+            XCTAssertEqual(placement(h)?.core, "core-of-build-box")
+            let plan = try planAgain(h)
+            XCTAssertEqual(plan.actions.map(\.action), ["running", "skip"])
+            XCTAssertEqual(plan.steps, [], "nothing is done to the role")
+            XCTAssertTrue(plan.warnings.contains { $0.hasPrefix("nothing says which session started fx-dev, and its hub t1 is not on this core") }, "\(plan.warnings)")
+            _ = try startRemote(h, plan)
+            XCTAssertEqual(h.terminals().first { $0.address == "build-box/t9" }?.state, "live")
+            XCTAssertEqual(remoteRuns(h), 1)
+            XCTAssertEqual(try revocation(h).replaceIfIdle, [])
+        }
+    }
+
+    func testAPlacementThatChangesDuringTheStartIsNotNotedAndSendsNoRun() throws {
+        for change in [try CrewHosts().placing(role: "fx-dev", on: "build-box", root: "/srv/other"), CrewHosts()] {
+            let h = try remoteHarness()
+            let file = h.common + "/" + CrewHosts.file
+            let plan = try h.plan()
+            // The file is edited once the start has read it, as the lead's terminal is made.
+            h.core.update { $0.onCall = { method, params in
+                if method == "terminal.run", params["on"] == nil { try? change.encode().write(toFile: file, atomically: true, encoding: .utf8) }
+            } }
+            XCTAssertThrowsError(try startRemote(h, plan)) {
+                XCTAssertTrue($0.localizedDescription.contains("where fx-dev runs was changed since the plan was read, so nothing was started there"), $0.localizedDescription)
+            }
+            XCTAssertEqual(remoteRuns(h), 0)
+            XCTAssertNil(h.labels("fx-lead")?["crew.remote"])
+            XCTAssertEqual(CrewHostsStore.read(path: file), change, "the file is as it was edited")
+        }
+    }
+
     func testARoleThatNamesNoSessionIsReplacedOnlyWhileTheRecordOfItsHubIsHere() throws {
         for kept in [true, false] {
             let h = try remoteStarted()

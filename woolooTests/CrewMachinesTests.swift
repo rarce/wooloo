@@ -163,7 +163,7 @@ final class CrewMachinesTests: XCTestCase {
     func testAMachineIsTheOneOfThePlacementByTheIdOfItsCoreAndNotByItsName() throws {
         let placed = try CrewHosts().placing(role: "fx-dev", on: "build-box", root: "/x")
         func another(_ id: String?, noted: String?) throws -> Bool {
-            let placement = try XCTUnwrap(try placed.launched(on: "build-box", by: "main", core: noted).placement(on: "build-box"))
+            let placement = try XCTUnwrap(try placed.launched(try XCTUnwrap(placed.placement(on: "build-box")), on: "build-box", by: "main", core: noted).placement(on: "build-box"))
             return CrewMachines.isAnother("build-box", than: placement, in: [.init(name: "build-box", state: "connected", id: id)])
         }
         XCTAssertFalse(try another("c1", noted: "c1"))
