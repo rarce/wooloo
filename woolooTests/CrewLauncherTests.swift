@@ -3535,7 +3535,8 @@ extension CrewLauncherTests {
             }
             let runs = h.runs().count
             XCTAssertThrowsError(try revoke(h, confirmed: revocation.ends.confirmation), when) {
-                XCTAssertTrue($0.localizedDescription.hasPrefix("Revoked: fx-lead's terminal was ended"), "\(when): \($0.localizedDescription)")
+                // Read while the file could be read, the preview has the role's name; else the mark alone told which terminal it is.
+                XCTAssertTrue($0.localizedDescription.hasPrefix("Revoked: \(when == "before its preview" ? "the lead" : "fx-lead")'s terminal was ended"), "\(when): \($0.localizedDescription)")
                 // One that breaks once the start has planned stops it at its next look at the file.
                 let why = when == "while it reads" ? "wooloo-crew-hosts.json cannot be read any more, so the start stopped." : "\(Self.unreadable) Press Bring Up to finish."
                 XCTAssertTrue($0.localizedDescription.contains("did not start again: \(why)"), "\(when): \($0.localizedDescription)")
