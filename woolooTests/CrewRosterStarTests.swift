@@ -1,0 +1,105 @@
+import XCTest
+@testable import wooloo
+
+/// Where the roles run, as the Crew tab says it (`CrewRosterStar`).
+final class CrewRosterStarTests: XCTestCase {
+    private let crew = "/work/review", here = CrewRemotePlan.Here(core: "core-1", session: "main")
+    private let box = CrewMachines.Machine(name: "build-box", state: "connected", version: "0.1.23", id: "box-1")
+
+    private func hosts(session: String? = "main", core: String? = "box-1") throws -> CrewHosts {
+        var hosts = try CrewHosts().placing(role: "dev", on: "build-box", root: "/srv/review")
+        if let session, let core { hosts = try hosts.launched(XCTUnwrap(hosts.placement(on: "build-box")), on: "build-box", by: session, core: core) }
+        return hosts
+    }
+
+    private func lead(_ address: String = "t1", core: String = "aaaa", state: String = "live", front: UInt64? = 20, argv: [String]? = ["claude"]) -> CrewPlanTerminal {
+        CrewPlanTerminal(address: address, state: state, labels: ["crew.project": crew, "crew.tab": "lead", "crew.core": core, "crew.remote": "1"], pid: 10,
+                         foreground: front.map { .init(pid: $0, argv: argv) })
+    }
+
+    private func dev(_ address: String = "build-box/t2", hub: String = "t1", hubCore: String = "aaaa", server: String? = "core-1",
+                     session: String = "main") -> CrewPlanTerminal {
+        var labels = ["crew.project": crew, "crew.tab": "dev", "crew.core": "bbbb", "crew.hub": hub, "crew.hub.core": hubCore, "crew.hub.session": session]
+        labels["crew.hub.server"] = server
+        return CrewPlanTerminal(address: address, labels: labels)
+    }
+
+    private func star(_ terminals: [CrewPlanTerminal], hosts: CrewHosts? = nil, machines: [CrewMachines.Machine]?? = nil) throws -> CrewRosterStar {
+        let listed: [CrewMachines.Machine]? = machines ?? [box], hosts = try hosts ?? self.hosts()
+        return CrewRosterStar.read(roles: ["lead", "dev"], writer: "lead", crew: crew, hosts: .hosts(hosts), terminals: terminals, here: here, machines: { listed })
+    }
+
+    func testACrewOfThisMacHasNoPlacesAndAsksForNoMachines() {
+        for loaded in [CrewHostsFile.Loaded.missing, .hosts(CrewHosts())] {
+            let star = CrewRosterStar.read(roles: ["lead", "dev"], writer: "lead", crew: crew, hosts: loaded, terminals: [lead()], here: here,
+                                           machines: { XCTFail("core was asked for its machines"); return nil })
+            XCTAssertEqual(star, CrewRosterStar())
+        }
+    }
+
+    func testARoleThatReachesTheHubSaysOnlyItsMachine() throws {
+        let place = try XCTUnwrap(star([lead(), dev()]).places["dev"])
+        XCTAssertEqual(place, .init(machine: "build-box", address: "build-box/t2", openCommand: "env -u HC_SOCKET HC_SESSION=main hc attach build-box/t2"))
+        XCTAssertNil(try star([lead(), dev()]).places["lead"])
+        XCTAssertNil(try star([lead(front: nil), dev()]).places["dev"]?.line, "a list that says nothing of what is in front is no warning")
+    }
+
+    func testARoleThatCannotReachTheHubSaysWhy() throws {
+        func line(_ terminals: [CrewPlanTerminal]) throws -> String? {
+            let place = try star(terminals).places["dev"]
+            XCTAssertEqual(place?.isWarning, place?.line != nil)
+            return place?.line
+        }
+        XCTAssertEqual(try line([lead("t5", core: "cccc"), dev()]), "Can’t reach lead until you start the crew again: its hub t1 is gone")
+        XCTAssertEqual(try line([lead(state: "finished"), dev()]), "Can’t reach lead until you start the crew again: its hub t1 is gone")
+        XCTAssertEqual(try line([lead(core: "cccc"), dev()]), "Can’t reach lead until you start the crew again: its hub's address t1 now belongs to another terminal")
+        XCTAssertEqual(try line([lead(front: 10, argv: ["zsh"]), dev()]), "lead isn’t running Claude (a shell is in front), so it gets no answer")
+        XCTAssertEqual(try line([lead(), dev(server: "core-2")]), "Started by another herdr-core, which may be on another Mac")
+        XCTAssertEqual(try line([lead(), dev(hub: "a/b")]), "Could not check whether it reaches lead")
+    }
+
+    func testARoleWithNoTerminalInTheListIsNeverSaidToBeStopped() throws {
+        func place(_ machines: [CrewMachines.Machine]?, _ hosts: CrewHosts? = nil) throws -> CrewRosterStar.Place {
+            try XCTUnwrap(star([lead()], hosts: hosts, machines: .some(machines)).places["dev"])
+        }
+        XCTAssertEqual(try place([box]), .init(machine: "build-box", line: "No terminal seen on build-box"))
+        XCTAssertEqual(try place([.init(name: "build-box", state: "down", id: "box-1")]),
+                       .init(machine: "build-box", line: "build-box is not connected: it may still run there", isWarning: true))
+        XCTAssertEqual(try place([.init(name: "build-box", state: "down")], hosts(session: nil)).line, "build-box is not connected", "it was never started there")
+        XCTAssertEqual(try place([]).line, "build-box is not among herdr-core’s machines: it may still run there")
+        XCTAssertEqual(try place([.init(name: "build-box", state: "connected", id: "box-2")]).line,
+                       "build-box is now another machine, not the one where it was started")
+        XCTAssertEqual(try place(nil).line, "Could not read herdr-core’s machines")
+        let row = try XCTUnwrap(CrewRoster.rows(roles: ["dev"], writer: nil, terminals: [], board: nil, star: star([lead()])).first)
+        XCTAssertEqual(row.notRunningLine, "No terminal seen on build-box")
+        XCTAssertEqual(row.spokenState, "No terminal seen on build-box")
+    }
+
+    /// The warning that Move Anyway needs: also while the role runs in its new place, and when it came back to this Mac.
+    func testAnOldCopyIsToldWithTheCommandThatEndsIt() throws {
+        let old = dev("old-box/t7")
+        let copy = CrewRosterStar.Copy(machine: "old-box", address: "old-box/t7", endCommand: "env -u HC_SOCKET HC_SESSION=main hc kill old-box/t7")
+        XCTAssertEqual(try star([lead(), dev(), old]).copies, ["dev": copy])
+        XCTAssertNil(try star([lead(), dev(), old]).places["dev"]?.line)
+        XCTAssertEqual(try star([lead(), old]).copies, ["dev": copy])
+        let home = CrewRosterStar.read(roles: ["lead", "dev"], writer: "lead", crew: crew, hosts: .missing, terminals: [lead(), old], here: here, machines: { nil })
+        XCTAssertEqual(home, CrewRosterStar(copies: ["dev": copy]))
+        XCTAssertEqual(try star([lead(), dev()]).copies, [:])
+    }
+
+    func testARoleWithATerminalHereAndOnItsMachineSaysSo() throws {
+        let local = CrewPlanTerminal(address: "t9", labels: ["crew.project": crew, "crew.tab": "dev"])
+        let place = try XCTUnwrap(star([lead(), dev(), local]).places["dev"])
+        XCTAssertEqual(place.line, "It has a terminal on this Mac too (t9), and the crew places it on build-box: close one")
+        XCTAssertTrue(place.isWarning)
+    }
+
+    func testAHostsFileThatCannotBeReadIsSaid() {
+        let star = CrewRosterStar.read(roles: ["dev"], writer: nil, crew: crew, hosts: .unreadable, terminals: [dev()], here: here, machines: { nil })
+        XCTAssertEqual(star, CrewRosterStar(problem: CrewRosterStar.unreadableHosts))
+    }
+
+    func testAListThatCouldNotBeReadLeavesWhereTheRolesAre() throws {
+        XCTAssertEqual(try star([lead(), dev()]).unread.places, ["dev": .init(machine: "build-box", line: "Could not be checked")])
+    }
+}

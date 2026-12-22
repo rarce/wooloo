@@ -28,6 +28,8 @@ struct CrewRosterPanel: View {
     @State private var missingTerminal: String?
     @State private var manifest: CrewReply?
     @State private var terminals: [CoreTerminal] = []
+    /// Where the roles run; empty for a crew of this Mac.
+    @State private var star = CrewRosterStar()
     @State private var problem: String?
     @State private var retry = 0
     /// The crew may give a machine access to this Mac.
@@ -85,9 +87,11 @@ struct CrewRosterPanel: View {
                         }
                         let rows = CrewRoster.rows(roles: manifest.roles.map(\.name), writer: manifest.writer,
                                                    terminals: terminals, states: agentStates, board: content,
-                                                   installed: installedClaude)
+                                                   installed: installedClaude, star: star)
+                        if let problem = star.problem { note(problem) }
                         ForEach(rows) { row in
                             roleRow(row)
+                            if let copy = row.copy { copyNotice(copy, of: row.name) }
                         }
                         let idle = CrewRestart.idleRoles(rows, role: \.name, offer: { $0.restart })
                         if !idle.isEmpty, restart.run == nil, start.run == nil {
@@ -172,17 +176,19 @@ struct CrewRosterPanel: View {
                 guard incoming.exists == true else { return }
                 while !Task.isCancelled {
                     do {
-                        let live = try await space.liveTerminals(crew: incoming.crew)
+                        let (live, now) = try await space.roster(incoming)
                         try Task.checkCancellation()
                         // Cached for five minutes: only a role that is running can be behind.
-                        if live.contains(where: { $0.labels[CrewRestart.versionLabel] != nil }) {
+                        if live.contains(where: { $0.labels[CrewRestart.versionLabel] != nil && !$0.address.contains("/") }) {
                             installedClaude = await CrewClaudeAvailability.installedVersion()
                         }
                         terminals = live
+                        if star != now { star = now }
                         problem = nil
                     } catch {
                         guard !Task.isCancelled else { return }
                         terminals = []
+                        star = star.unread
                         problem = error.localizedDescription
                     }
                     await lookForAccess()
@@ -442,6 +448,43 @@ struct CrewRosterPanel: View {
         }
     }
 
+    /// A second terminal of a role on another machine, with the way to end it. It stops nothing.
+    private func copyNotice(_ copy: CrewRosterStar.Copy, of role: String) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Label(copy.line, systemImage: "exclamationmark.triangle")
+                .foregroundStyle(theme.warningText)
+                .fixedSize(horizontal: false, vertical: true)
+            Button("Copy the Command That Ends It") { copyToClipboard(copy.endCommand) }
+                .buttonStyle(.link)
+                .help("Copies: \(copy.endCommand). Run it in a terminal of this Mac.")
+                .accessibilityLabel("Copy the command that ends the terminal of \(role) on \(copy.machine)")
+        }
+        .font(.system(size: typography.caption))
+        .padding(.leading, 24)
+        .padding(.trailing, 8)
+        .padding(.bottom, 3)
+        .accessibilityElement(children: .contain)
+    }
+
+    private func copyToClipboard(_ text: String) {
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(text, forType: .string)
+    }
+
+    private func roleHelp(_ row: CrewRosterRow) -> String {
+        if row.addresses.isEmpty {
+            if let place = row.place {
+                return (row.live ? "\(row.name) runs on \(place.machine), and wooloo shows no terminal of another machine: this row’s menu copies the command that opens it. "
+                        : "The crew places \(row.name) on \(place.machine). ") + "Click to edit the role."
+            }
+            return "No terminal is running for \(row.name). Click to edit the role."
+        }
+        return row.restart?.update != nil
+            ? "Open the terminal for \(row.name). A newer Claude is installed: its menu restarts it to apply the update, "
+                + "resuming the conversation it was started with."
+            : "Open the terminal for \(row.name)"
+    }
+
     /// A role: its state mark and name, and what the board says it is doing. Clicking opens its
     /// terminal; editing the role is in its context menu.
     private func roleRow(_ row: CrewRosterRow) -> some View {
@@ -467,11 +510,24 @@ struct CrewRosterPanel: View {
                                 .lineLimit(1)
                         }
                     }
-                    if let line = row.notRunningLine {
-                        Text(line)
+                    if let place = row.place {
+                        Label(place.machine, systemImage: "network")
+                            .labelStyle(.titleAndIcon)
                             .font(.system(size: typography.caption))
-                            .dimForeground()
+                            .foregroundStyle(theme.subtext)
                             .lineLimit(1)
+                            .truncationMode(.middle)
+                    }
+                    if let line = row.notRunningLine ?? row.placeLine {
+                        let text = Text(line)
+                            .font(.system(size: typography.caption))
+                        if let place = row.place {
+                            text.foregroundStyle(place.isWarning ? theme.warningText : theme.subtext)
+                                .multilineTextAlignment(.leading)
+                                .fixedSize(horizontal: false, vertical: true)
+                        } else {
+                            text.dimForeground().lineLimit(1)
+                        }
                     }
                     if let caption = row.restart?.caption {
                         Text(caption)
@@ -500,6 +556,9 @@ struct CrewRosterPanel: View {
             ForEach(Array(zip(row.addresses, row.openTitles)), id: \.0) { address, title in
                 Button(title) { open(address, for: row.name) }
             }
+            if let command = row.place?.openCommand {
+                Button("Copy the Command That Opens Its Terminal") { copyToClipboard(command) }
+            }
             if let offer = row.restart {
                 Divider()
                 Button(offer.title) { restartRoles([row.name]) }
@@ -507,13 +566,9 @@ struct CrewRosterPanel: View {
                 if let why = offer.unavailable { Text(why) }
             }
         }
-        .help(row.addresses.isEmpty ? "No terminal is running for \(row.name). Click to edit the role."
-              : row.restart?.update != nil
-              ? "Open the terminal for \(row.name). A newer Claude is installed: its menu restarts it to apply the update, "
-                + "resuming the conversation it was started with."
-              : "Open the terminal for \(row.name)")
+        .help(roleHelp(row))
         .accessibilityElement(children: .combine)
-        .accessibilityLabel([row.name, row.isWriter ? "board writer" : nil, row.spokenState, row.now, row.restart?.caption]
+        .accessibilityLabel([row.name, row.place.map { "on \($0.machine)" }, row.isWriter ? "board writer" : nil, row.spokenState, row.placeLine, row.now, row.restart?.caption]
             .compactMap { $0 }.joined(separator: ", "))
         .accessibilityHint(row.addresses.isEmpty ? "Opens the role’s settings" : "Opens its terminal")
         .accessibilityAction(named: "Edit Role") { manage(false, row.name) }

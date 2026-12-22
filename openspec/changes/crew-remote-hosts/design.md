@@ -612,6 +612,13 @@ of a plan that the person sees and starts. `CrewRestart.swift` is not touched.
   with a noted hub and no placed role makes it ask core for the list, with the ended terminals: one whose last role was taken off its machine. The sheet shows `ends` at once and can be confirmed then; `expected` is nil until the machines answer. The click carries the
   `ends` that the button was drawn with, so an answer that arrives under the pointer is not confirmed by it. Return does not confirm. *Start the crew again afterwards* is on.
 
+  **The roster (phase 5, PR 1, `CrewRosterStar`).** A role on a machine has a row like the others in the Crew tab, with the machine's name and the state of its terminal. It says, with the rule of `wooloo-crew` (H7) and in a person's words, when the role can't reach the hub, when another
+  session or core started it, and when the hub is not running Claude. **A role whose terminal is not listed is never "not running"**: the list leaves out a machine that does not answer. The row says *"No terminal seen on build-box"*, *"build-box is not connected: it may still run there"*, that core no longer has the machine, or that the name is another machine's now.
+  A live terminal that says it is a role where the crew does not place it is told below the role's row, whatever the role does, with the command that ends it (the condition of Move Anyway, T2).
+  - *What it costs:* a crew of this Mac asks core for its list, as before, and looks for the hosts file. With a role on a machine it also asks core for its machines (`machine.list`, 3 s at most). **No machine is asked**, so it can't tell more than core knows.
+  - *Nothing of another machine opens here:* the row edits the role, and its menu copies the command that opens the terminal (`hc attach build-box/t2`, with the core's session). Restarting it is 5.7.
+  - `cachedLiveCrewTerminals` stays of this Mac: a property of the window reads it, which can't read the hosts file, and what asks for it opens those terminals or looks for the hub's mark, which a machine could write on its own.
+
   **The note.** When a start has marked a hub it keeps its address and `created_ms` in `<Application Support>/wooloo/runtime/crew/hubs/<crew>-<core>.json` (0600), outside the repository and by core, since another core's `t1` is another terminal. It counts only when the
   list can't be read, as with labels that make it too large; `endConfirmed` compares `created_ms` when core answers for that terminal. `highest` is not known then, so a marked terminal that was not confirmed is said and left alone, never ended as new. A start
   that cannot write the note goes on and says so. A Revoke that went through forgets it, and the start after it notes the new hub.

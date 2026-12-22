@@ -645,6 +645,39 @@ final class CrewNativeTests: XCTestCase {
         }
     }
 
+    // MARK: The roster
+
+    /// A crew of this Mac asks core for its list only, as before; one with a role on a machine asks for the machines too, and no machine for anything.
+    func testTheRosterShowsARoleOnItsMachineAndAsksNoMachine() throws {
+        let crew = CrewRoot.crewID(root: repo)
+        func far(_ address: String, _ role: String) -> CoreTerminal {
+            CoreTerminal(address: address, cwd: "/home/ci/x", labels: ["crew.project": crew, "crew.tab": role, "crew.hub": "t1"], state: "live")
+        }
+        core.lock.withLock {
+            core.terminals += [hub(), far("build-box/t2", "fx-dev"), far("build-box/t3", "fx-qa"), far("other/t1", "fx-dev")]
+            core.machines = [["name": "build-box", "state": "connected", "id": "box-1"]]
+        }
+        _ = try backend.connection()
+        func methods(_ work: () throws -> Void) throws -> [String] {
+            let before = core.lock.withLock { core.calls.count }
+            try work()
+            return core.lock.withLock { core.calls.dropFirst(before).map(\.method) }
+        }
+        XCTAssertEqual(try methods {
+            let (terminals, star) = try backend.crewRosterNow(root: repo, crew: crew, roles: ["fx-lead"], writer: "fx-lead")
+            XCTAssertEqual(terminals.map(\.address), ["t1"])
+            XCTAssertEqual(star, CrewRosterStar())
+        }, ["terminal.list"])
+        try place(CrewHosts().placing(role: "fx-dev", on: "build-box", root: "/home/ci/x"))
+        XCTAssertEqual(try methods {
+            let (terminals, star) = try backend.crewRosterNow(root: repo, crew: crew, roles: ["fx-lead", "fx-dev", "fx-qa"], writer: "fx-lead")
+            XCTAssertEqual(terminals.map(\.address), ["t1", "build-box/t2"])
+            XCTAssertEqual(star.places.mapValues(\.address), ["fx-dev": "build-box/t2"])
+            XCTAssertEqual(star.copies.mapValues(\.address), ["fx-dev": "other/t1", "fx-qa": "build-box/t3"])
+            XCTAssertEqual(star.places["fx-dev"]?.openCommand, "env -u HC_SOCKET HC_SESSION=\(backend.target.arguments[2]) hc attach build-box/t2")
+        }, ["terminal.list", "machine.list"])
+    }
+
     // MARK: Support
 
     /// What the plan's availability closure answers; tests change it between plans.

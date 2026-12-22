@@ -414,13 +414,18 @@ struct CrewBoardView: View {
                                 Text("No live crew terminals.").dimForeground()
                             }
                             ForEach(terminals, id: \.address) { terminal in
-                                CrewBoardActionRow(
-                                    help: "Open this terminal",
-                                    trailingSymbol: "terminal",
-                                    action: { open(terminal.address) }
-                                ) {
-                                    Label(CrewBoardWords.terminalLine(tab: terminal.labels["crew.tab"], state: terminal.state),
-                                          systemImage: "terminal")
+                                if let machine = CrewPlanner.machine(of: terminal.address) {
+                                    Label(CrewBoardWords.terminalLine(tab: terminal.labels["crew.tab"], state: terminal.state, machine: machine),
+                                          systemImage: "network")
+                                } else {
+                                    CrewBoardActionRow(
+                                        help: "Open this terminal",
+                                        trailingSymbol: "terminal",
+                                        action: { open(terminal.address) }
+                                    ) {
+                                        Label(CrewBoardWords.terminalLine(tab: terminal.labels["crew.tab"], state: terminal.state),
+                                              systemImage: "terminal")
+                                    }
                                 }
                             }
                         }

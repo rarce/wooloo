@@ -154,7 +154,7 @@ but not its sentence: **whichever of 3 and 4 lands second adds the helper's text
 
 - [ ] 5.1 Read a remote role's memory with `file.read on:<machine>`; mark machine and read time; show the last
   read when the machine is down.
-- [ ] 5.2 Machine badge and states ("cannot reach the hub", "machine unreachable") in the Crew tab and roster;
+- [x] 5.2 (PR 1: `CrewRosterStar`, `crewRosterNow`; `cachedLiveCrewTerminals` stays local, design.md "The roster") Machine badge and states ("cannot reach the hub", "machine unreachable") in the Crew tab and roster;
   replace the `/` filters marked "declared machine" in §9's table (`CrewPlanLive`, `CrewPlanner:72`,
   `CrewMessaging:301/341`, `CrewSpaceView`, `cachedLiveCrewTerminals`) by the declared-machine rule, and leave
   the ones marked "stays local".
@@ -181,7 +181,7 @@ but not its sentence: **whichever of 3 and 4 lands second adds the helper's text
   that fails is reported and does not undo the close. Verify that Bring Up still starts a new lead terminal with
   `--resume` when the record is gone (the session id comes from the crew's recorded state, not the deleted record).
 
-- [ ] 5.4 **The Space stays local (regression test):** with a remote role's record in the terminal list (labels
+- [x] 5.4 (`CoreStructureTests.testATerminalOfACrewOnAMachineChangesNoSpace`) **The Space stays local (regression test):** with a remote role's record in the terminal list (labels
   `crew.core`, crew id, address `M/tN`), the Space structure, sidebar, layout and `CoreSessionBackend` placement
   are identical to the list without it. No code change is expected: `CoreStructure.swift:331` and `:644` are
   already protected by the local-only reconciliation at `:167` and `:229`.
