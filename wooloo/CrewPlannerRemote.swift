@@ -26,7 +26,8 @@ extension CrewPlanner {
             guard let verdict = found.first(where: { $0.role == role.name }), verdict.ready else {
                 let sentences = CrewRemotePlan.warnings(found.filter { $0.role == role.name })
                 plan.verdicts.append((role.name, .leaveAlone(sentences.first ?? "it cannot start on its machine")))
-                for sentence in sentences { plan.steps.append(.warn(sentence)) }
+                let nobody = CrewRemotePlan.Problem.noRoleHere.message(role: role.name, machine: "")
+                for sentence in sentences where sentence != nobody { plan.steps.append(.warn(sentence)) }
                 continue
             }
             if let replaced { replacing[role.name] = replaced }
@@ -54,6 +55,12 @@ extension CrewPlanner {
                 default: break
                 }
             }
+        }
+        // A hub that the file places on a machine is its mistake too, whatever the plan decided for the lead: it runs here, or nothing does.
+        if hub == nil, !roles.isEmpty {
+            plan.steps.append(.warn(CrewRemotePlan.Problem.noRoleHere.message(role: "", machine: "")))
+        } else if let hub, let machine = remote.hosts.machine(of: hub), roles.contains(where: { $0.name == hub }), !deferred.contains(where: { $0.role.name == hub }) {
+            plan.steps.append(.warn(CrewRemotePlan.Problem.isTheHub.message(role: hub, machine: machine)))
         }
         // A role the hosts file places that the crew does not have is the file's mistake, said once.
         for verdict in found where verdict.problems.contains(.unknownRole) {
