@@ -177,6 +177,11 @@ final class CrewMachinesTests: XCTestCase {
         XCTAssertNil(CrewMachines.readers(.init(code: 0, stdout: "", stderr: "", truncated: false, timedOut: false)))
     }
 
+    func testOnlyAShellThatEditsItsLineTellsThatItIsAtItsPrompt() {
+        for shell in [["/bin/zsh", "-l"], ["-zsh"], ["bash", "-l"], ["/usr/bin/fish"], ["-tcsh"]] { XCTAssertTrue(CrewMachines.editsItsLine(shell), "\(shell)") }
+        for other in [["/bin/sh", "-l"], ["-sh"], ["dash"], ["node", "/bin/zsh"], [], nil] { XCTAssertFalse(CrewMachines.editsItsLine(other), "\(other ?? [])") }
+    }
+
     func testEveryProgramThatMayReadIsNamedUpToThree() {
         let readers = ["sleep", "ssh-add", "gpg", "su", "cat"].enumerated().map { CrewMachines.Reader(pid: String($0.offset + 1), name: $0.element) }
         XCTAssertEqual(CrewMachines.named(Array(readers.prefix(1))), "`sleep` (pid 1)")

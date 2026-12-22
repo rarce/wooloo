@@ -62,6 +62,10 @@ final class FakeCore: @unchecked Sendable {
     var startupExec: [String]?
     /// How long an `exec`ed shell takes to read its startup files: what is typed meanwhile is read after them.
     var shellStartup: TimeInterval = 0
+    /// The same for the shell of each new terminal (`terminal.run`), whose mode the fake then tells: in line mode until it is at its prompt.
+    var newShellStartup: TimeInterval = 0
+    /// What was typed before the shell was at its prompt.
+    var typedAhead: [String] = []
     /// A program that the startup files of an `exec`ed shell run in front for `shellStartup`, such as one that asks for a passphrase.
     var startupProgram: [String]?
     /// The shell runs it in its own process group, as bash and fish do: core says that the shell is in front, and only the terminal's mode and
@@ -161,22 +165,24 @@ final class FakeCore: @unchecked Sendable {
         sent[address, default: []].append(text)
         read(address)
         if programs[address] != nil { typedAtPrograms.append(text); return }
+        if unread[address] != nil { typedAhead.append(text) }
         if unread[address] != nil { unread[address]?.lines.append(text) } else { run(text, in: address) }
     }
 
-    /// The shell of `address` reads what was typed while it started, once it is past its startup files.
     /// What `CrewMachines.inputLine` prints of a terminal whose shell runs such a program, or is at its prompt with a background one left.
     fileprivate func inputAnswer(_ params: [String: Any]) -> (code: Int, stdout: String, stderr: String)? {
-        guard startupProgramIsHidden, let line = params["line"] as? String, let machine = params["on"] as? String? else { return nil }
+        guard startupProgramIsHidden || newShellStartup > 0, let line = params["line"] as? String, let machine = params["on"] as? String? else { return nil }
         for (address, fact) in facts {
             guard let pid = fact["pid"] as? Int, line == CrewMachines.inputLine(shell: Int64(pid)),
                   machine.map({ address.hasPrefix($0 + "/") }) ?? !address.contains("/") else { continue }
             read(address)
+            guard startupProgramIsHidden else { return (0, "speed 38400 baud;\nisig \(unread[address] == nil ? "-" : "")icanon -echo\nreaders\n", "") }
             return (0, "speed 38400 baud;\nisig \(programs[address] == nil ? "-" : "")icanon -echo\nreaders\n\(pid + 1) sleep\n\(pid + 2) /usr/bin/\(startupProgram?.first ?? "")\n", "")
         }
         return nil
     }
 
+    /// The shell of `address` reads what was typed while it started, once it is past its startup files.
     fileprivate func read(_ address: String) {
         if let program = programs[address], program.until <= Date() {
             programs[address] = nil
@@ -185,6 +191,12 @@ final class FakeCore: @unchecked Sendable {
         guard let waiting = unread[address], waiting.until <= Date() else { return }
         unread[address] = nil
         for line in waiting.lines { run(line, in: address) }
+    }
+
+    /// A new terminal's shell starts to read its startup files, or a program that they run (`startupProgram`) is in front of it.
+    fileprivate func startNewShell(_ address: String) {
+        let until = Date().addingTimeInterval(newShellStartup)
+        if startupProgram != nil, let shell = facts[address]?["foreground"] as? [String: Any] { programs[address] = (until, shell) } else { unread[address] = (until, []) }
     }
 
     private func run(_ text: String, in address: String) {
@@ -547,6 +559,7 @@ final class FakeCoreServer: CoreTransport, @unchecked Sendable {
                 let pid = 1000 * core.terminals.count
                 let physical = machine.flatMap { core.reportedCwd[$0] } ?? terminal.cwd
                 if core.tracksShells { core.facts[terminal.address] = ["pid": pid, "argv": params["argv"] ?? [], "foreground": ["pid": pid, "argv": ["/bin/zsh", "-l"], "cwd": physical]] }
+                if core.newShellStartup > 0 { core.startNewShell(terminal.address) }
                 result = try encoded(terminal)
             case "machine.list":
                 result = ["machines": core.machines.map { machine in

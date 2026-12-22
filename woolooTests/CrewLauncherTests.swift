@@ -1937,6 +1937,83 @@ final class CrewLauncherTests: XCTestCase {
         XCTAssertEqual(h.sent("fx-dev").count, 3, "\(h.sent("fx-dev"))")
     }
 
+    // MARK: A new terminal's shell that is slow to start (#523)
+
+    private func claudeLines(_ h: Harness, _ role: String) -> Int { h.sent(role).filter { $0.hasPrefix("claude ") }.count }
+
+    func testAFirstStartTypesNothingBeforeTheShellIsAtItsPrompt() throws {
+        let h = try harness()
+        h.tools.timing.exitGrace = 1
+        h.core.update { $0.newShellStartup = 0.4 }
+        let reply = try h.previewAndStart()
+        XCTAssertEqual(reply.warnings, [])
+        XCTAssertEqual(h.core.lock.withLock { h.core.typedAhead }, [])
+        for role in ["fx-lead", "fx-dev"] { XCTAssertEqual(h.sent(role).count, 1, "\(h.sent(role))") }
+    }
+
+    /// One that reads its files for longer than a line is given to show something: it gets the line ahead, once, and nothing says that Claude ended.
+    func testAShellSlowerThanTheGraceGetsOneLineAndItsClaudeIsWaitedFor() throws {
+        let h = try harness()
+        h.core.update { $0.newShellStartup = 0.4 }
+        let reply = try h.previewAndStart()
+        XCTAssertEqual(reply.warnings, [])
+        for role in ["fx-lead", "fx-dev"] {
+            XCTAssertEqual(claudeLines(h, role), 1, "\(h.sent(role))")
+            XCTAssertNotNil(h.labels(role)?["crew.session"])
+        }
+    }
+
+    func testAShellThatNeverGetsToItsPromptIsNotSaidToHaveEndedClaude() throws {
+        let h = try harness()
+        h.tools.timing.shellWait = 0.3
+        h.core.update { $0.newShellStartup = 60 }
+        let reply = try h.previewAndStart()
+        XCTAssertEqual(claudeLines(h, "fx-lead"), 1)
+        XCTAssertFalse(reply.warnings.contains { $0.contains("exited") }, "\(reply.warnings)")
+        XCTAssertFalse(reply.warnings.isEmpty)
+    }
+
+    /// Back at the prompt, a Claude that ended is said after the same time as before.
+    func testAClaudeThatEndsAtOnceIsStillReportedByAShellThatStartedSlowly() throws {
+        for startup in [0.02, 0.3] {
+            let h = try harness()
+            h.tools.timing.shellWait = 20
+            h.core.update { core in
+                core.newShellStartup = startup
+                core.agentApps = [:]
+            }
+            let began = Date()
+            XCTAssertThrowsError(try h.previewAndStart()) {
+                XCTAssertTrue($0.localizedDescription.contains("claude exited as soon as it started in t1"), $0.localizedDescription)
+            }
+            XCTAssertLessThan(Date().timeIntervalSince(began), 10)
+            XCTAssertEqual(claudeLines(h, "fx-lead"), 1)
+        }
+    }
+
+    func testAFirstStartTypesNothingToAProgramOfTheStartupFiles() throws {
+        let h = try harness()
+        h.core.update { core in
+            core.newShellStartup = 0.3
+            core.startupProgram = ["ssh-add"]
+            core.startupProgramIsHidden = true
+        }
+        XCTAssertEqual(try h.previewAndStart().warnings, [], "answered in time")
+        XCTAssertEqual(h.core.lock.withLock { h.core.typedAtPrograms }, [])
+        let stuck = try harness()
+        stuck.tools.timing.shellWait = 0.2
+        stuck.core.update { core in
+            core.newShellStartup = 60
+            core.startupProgram = ["ssh-add"]
+            core.startupProgramIsHidden = true
+        }
+        XCTAssertThrowsError(try stuck.previewAndStart()) {
+            XCTAssertTrue($0.localizedDescription.contains("`ssh-add` (pid "), $0.localizedDescription)
+        }
+        XCTAssertEqual(stuck.core.lock.withLock { stuck.core.typedAtPrograms }, [])
+        XCTAssertEqual(stuck.sent("fx-lead"), [])
+    }
+
     /// One that does not answer in the time a new shell is given: its line may still be read, so no second one follows it.
     func testAShellThatNeverAnswersGetsOneLineAndTheStartSaysToLook() throws {
         let h = try harness()
@@ -2401,7 +2478,10 @@ extension CrewLauncherTests {
         XCTAssertEqual(lines.filter { $0 == CrewMachines.terminalsLine(crew: CrewPlanner.crewID(root: h.root)) }.count, 2)
         XCTAssertEqual(lines.filter { $0 == CrewMachines.probeLine(root: "/home/ci/wooloo") }.count, 2)
         XCTAssertEqual(lines.filter { $0.contains("hc --json get") }.count, 1)
-        XCTAssertEqual(execs, 2 + 2 + 1 + writes.count, "and nothing else")
+        // Each launch looks once at the terminal of its shell, on the machine it is on (nil is this core's own).
+        let looks = h.core.callsTo("machine.exec").filter { ($0.params["line"] as? String)?.contains("stty -a") == true }
+        XCTAssertEqual(looks.map { $0.params["on"] as? String }, [nil, "build-box"])
+        XCTAssertEqual(execs, 2 + 2 + 1 + writes.count + looks.count, "and nothing else")
         let again = try CrewPlanner.planReply(root: h.root, appSpace: nil, fresh: false, on: h.connection, host: h.tools.host,
                                               hostsAcceptance: .files(in: CrewHostsAcceptance.directory(in: h.runtime)))
         XCTAssertNil(again.consents)
