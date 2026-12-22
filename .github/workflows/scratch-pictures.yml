@@ -1,0 +1,58 @@
+name: Scratch pictures
+
+# Throwaway: compiles the crew sheets on macOS and draws them. Never merged.
+on:
+  push:
+    branches: [scratch/440-pictures]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: scratch-440-pictures
+  cancel-in-progress: true
+
+jobs:
+  pictures:
+    name: Build once, draw the crew sheets
+    runs-on: macos-26
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+
+      - name: Prepare the runner
+        uses: ./.github/actions/prepare-macos
+
+      - name: Test
+        run: |
+          mkdir -p build
+          set -o pipefail
+          xcodebuild test \
+            -project wooloo.xcodeproj -scheme wooloo -configuration Debug \
+            -destination 'platform=macOS' -derivedDataPath build/DerivedData \
+            -disableAutomaticPackageResolution -skipPackageUpdates \
+            -only-testing:woolooTests/CrewNativeTests -only-testing:woolooTests/CoreConnectionTests \
+            -only-testing:woolooTests/ViewSnapshotTests/testRevokeSheetStates \
+            -only-testing:woolooTests/ViewSnapshotTests/testCrewMachineConsent \
+            -test-timeouts-enabled YES -default-test-execution-time-allowance 180 \
+            -parallel-testing-enabled NO \
+            -resultBundlePath build/wooloo.xcresult \
+            COMPILER_INDEX_STORE_ENABLE=NO SWIFT_COMPILATION_MODE=wholemodule SWIFT_OPTIMIZATION_LEVEL=-Onone \
+            CODE_SIGN_IDENTITY=- CODE_SIGN_STYLE=Manual DEVELOPMENT_TEAM= \
+            2>&1 | tee build/test.log
+
+      - name: Take the pictures out of the results
+        if: always()
+        run: xcrun xcresulttool export attachments --path build/wooloo.xcresult --output-path build/pictures || true
+
+      - name: Upload
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: crew-pictures
+          path: |
+            build/pictures
+            build/test.log
+          retention-days: 5
