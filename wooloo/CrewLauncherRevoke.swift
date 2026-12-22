@@ -332,7 +332,8 @@ extension CrewLauncher {
                                       replaced = plan.steps.compactMap { if case .dropRemoteTab(let replacement) = $0 { replacement } else { nil } }
                                   })
             reply.warnings.insert(contentsOf: [said + work.unclaimable] + work.openMessages, at: 0)
-            for replacement in replaced {
+            // One that was left alone after all, as for a message on its way, still has its terminal, and its own line.
+            for replacement in replaced where !reply.instances.contains(where: { $0.address == replacement.address }) {
                 guard let expected, !expected.contains(where: {
                     $0.role == replacement.role && $0.address == replacement.address && $0.session == replacement.session
                 }) else { continue }
@@ -469,12 +470,13 @@ extension CrewLauncher {
                 do {
                     let since = tools.clock()
                     let hosts = RevokeFiles(root: root, commonDirectory: commonDirectory).hosts ?? CrewHosts()
-                    sends = try CrewSendLocks(commonDirectory: commonDirectory, hosts: hosts, wait: tools.timing.revokeWait, isCancelled: isCancelled, progress: progress)
+                    sends = CrewSendLocks(commonDirectory: commonDirectory, hosts: hosts, wait: tools.timing.revokeWait, isCancelled: isCancelled, progress: progress)
                     openMessages = sends?.warnings ?? []
+                    if isCancelled(), hasDoneNothing { throw CancellationError() }
                     lock = try CrewProjectLock(commonDirectory: commonDirectory, wait: max(0, tools.timing.revokeWait - (tools.clock() - since)), isCancelled: isCancelled)
                 } catch is CancellationError {
                     // Once something was ended, a cancel is no silence: what follows says what was done.
-                    if ended.isEmpty && removed.isEmpty && alive.isEmpty && unsure.isEmpty { throw CancellationError() }
+                    if hasDoneNothing { throw CancellationError() }
                 } catch {}
             }
 
@@ -719,6 +721,7 @@ extension CrewLauncher {
                 + unsure.sorted { $0.key < $1.key }.map { " \($0.key) was told to end, but wooloo could not read whether it did (\($0.value)): the machines may still reach it. "
                     + "\(CrewMachines.advised("kill \($0.key)", session: here.session)) and \(CrewMachines.advised("rm \($0.key)", session: here.session)) in a terminal of this Mac end it." }.joined() + othersNow + markedNow + keptNow
         }
+        private var hasDoneNothing: Bool { ended.isEmpty && removed.isEmpty && alive.isEmpty && unsure.isEmpty }
         var openMessagesNow: String { openMessages.map { " \($0)." }.joined() }
         var unclaimable: String {
             guard !unclaimed.isEmpty else { return "" }
