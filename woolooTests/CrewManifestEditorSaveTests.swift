@@ -512,6 +512,17 @@ final class CrewManifestEditorSaveTests: XCTestCase {
         }
     }
 
+    func testAnEditAfterItsMachineWasRenamedSaysHowToGoOn() throws {
+        for others in [[], [["name": "build-box", "state": "connected", "id": "core-new"]]] {
+            let (_, connection) = try machine { $0.machines = [["name": "old-box", "state": "connected", "id": "core-box"]] + others }
+            defer { connection.close() }
+            try declare(session: "crew-fixtures", core: "core-box")
+            XCTAssertThrowsError(try edit(over: connection)) {
+                XCTAssertEqual($0.localizedDescription, "build-box is now called old-box: first place fx-dev on old-box, in the same folder, to go on with it")
+            }
+        }
+    }
+
     func testOnlyAnEditThatChangesWhatAPlacedRoleWasToldAsksItsMachine() throws {
         let (core, connection) = try machine { $0.machines += [["name": "third-box", "state": "connected", "id": "core-3"]] }
         defer { connection.close() }

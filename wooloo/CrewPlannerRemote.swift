@@ -167,6 +167,10 @@ extension CrewPlanner {
         if let other = otherRole(than: role, on: machine, crew: crew, in: remote.terminals) {
             return "\(role): \(machine) still runs \(other), another role of this crew; stop it first"
         }
+        if let placement = remote.hosts.placement(on: machine), placement.session == remote.here.session,
+           let now = CrewMachines.newName(of: placement, placedOn: machine, in: remote.facts.machines) {
+            return CrewRemotePlan.Problem.renamed(now).message(role: role, machine: machine, session: remote.here.session)
+        }
         // It is replaced only on the machine it was launched on, and on another one no session can bring it up or stop it.
         if let placement = remote.hosts.placement(on: machine), CrewMachines.isAnother(machine, than: placement, in: remote.facts.machines) {
             return CrewRemotePlan.Problem.anotherMachine.message(role: role, machine: machine, session: remote.here.session)
@@ -218,13 +222,33 @@ extension CrewPlanner {
         /// It names the conversation that the plan would resume. Two agents would then work as the role, under one id. A machine can know that
         /// id without having run the role (design.md, "What a machine's row counts for"), so it never holds back the hub.
         let sameConversation: Bool
+        /// Which core started it. Two Macs with the project at the same path have the same crew, so the crew's label doesn't say it.
+        let origin: CrewStarHealth.Origin
         /// The core's session that lists it, for the commands to run.
         let session: String
 
         private var seen: String { "\(machine) has a terminal that says it is \(role) (\(address))" }
 
+        /// Of a terminal that another core started, or may have: no command that ends it, since it may be the working role of another Mac.
+        private var notOurs: String? {
+            func maybe(_ session: String?) -> String { "(\(session.map { "its session is called \($0); " } ?? "")it may be on another Mac)" }
+            switch origin {
+            case .here: return nil
+            case .anotherCore(let theirs): return "Another herdr-core started it \(maybe(theirs))"
+            case .anotherSession(let theirs): return "Nothing proves that this herdr-core started it \(maybe(theirs))"
+            case .unsaid: return "Nothing proves that this herdr-core started it \(maybe(nil))"
+            }
+        }
+
         /// Why the role is left alone, and the ways out.
         var why: String {
+            if let notOurs {
+                return "\(seen) with the conversation that \(role) would resume, so its role is left as it is. \(notOurs). Start a new conversation for \(role)"
+            }
+            return whyHere
+        }
+
+        private var whyHere: String {
             "\(seen) with the conversation that \(role) would resume, and \(CrewHosts.file) does not place \(role) there, so its role is left as it is. "
                 + "Start a new conversation for \(role), or close that terminal on \(machine) (its conversation stays there), or take \(machine) out of "
                 + "herdr-core with \(CrewMachines.advised("machine rm \(machine)", session: session)), which only suspends the access it has until it is added again"
@@ -232,19 +256,29 @@ extension CrewPlanner {
 
         /// What is said when it holds nothing back.
         var warning: String {
-            "\(seen), and \(CrewHosts.file) does not place \(role) there. It does not count as \(role): if its agent still runs there, close it, "
-                + "or two agents work as \(role)"
+            if let notOurs { return "\(seen). \(notOurs), so it does not count as \(role) here and wooloo leaves it alone" }
+            return "\(seen), and \(CrewHosts.file) does not place \(role) there. It does not count as \(role): if its agent still runs there, close it "
+                + "(\(CrewMachines.advised("kill \(address)", session: session)) on this Mac ends it), or two agents work as \(role)"
         }
     }
 
     /// The claim to `role` that core's list shows, that of the conversation `session` first. A machine that does not answer is not in the list, so
     /// this says nothing of it.
     static func claim(of role: String, resuming session: String?, crew: String, in remote: CrewRemotePlan.Input) -> Claim? {
+        // The machine where the role is placed, when it has another name now: what this core started there is the role and no copy, and `remoteRefusal`
+        // says what to do.
+        let renamed = remote.hosts.machine(of: role).flatMap { machine in
+            remote.hosts.placement(on: machine).flatMap { CrewMachines.newName(of: $0, placedOn: machine, in: remote.facts.machines) }
+        }
         let claims = remote.terminals.compactMap { terminal -> Claim? in
             guard terminal.state == "live", let machine = machine(of: terminal.address), placedRole(of: terminal, hosts: remote.hosts) == nil,
                   terminal.label("crew.tab").map({ CrewBoardText.same($0, role) }) == true, crewOf(terminal, is: crew) else { return nil }
+            let origin = CrewStarHealth.origin(labels: terminal.labels, core: remote.here.core, placedSession: nil, labelsExpected: true,
+                                               session: remote.here.session)
+            if origin == .here, machine == renamed { return nil }
             return Claim(role: role, machine: machine, address: terminal.address,
-                         sameConversation: session != nil && terminal.label("crew.session") == session, session: remote.here.session)
+                         sameConversation: session != nil && terminal.label("crew.session") == session,
+                         origin: origin, session: remote.here.session)
         }
         return claims.first(where: \.sameConversation) ?? claims.first
     }

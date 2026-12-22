@@ -87,7 +87,7 @@
 
 ## 4. Star health
 
-- [ ] 4.1 (design.md "Phase 4" H1-H7) Star health. Each is its own commit with its tests:
+- [x] 4.1 (design.md "Phase 4" H1-H9) Star health. Each is its own commit with its tests:
   - [x] 4.1a The fake core leaves the terminals of a machine that does not answer out of `terminal.list`, as core 0.1.23 does; `CrewMachines.presence`
     (H1): a placed role that is not listed is created or resumed only when its own machine answers that it has no live terminal of the crew (asked by `crew.project`, not by `crew.tab`), in the plan and in the start.
     "Running" is per role and not per machine, in `CrewLauncher`, `planBundle` and the early return of `CrewRemoteFacts.input`; another role of the crew on the machine leaves the placed one alone.
@@ -135,7 +135,7 @@ but not its sentence: **whichever of 3 and 4 lands second adds the helper's text
 | 2 | Placing, moving and taking off a role: the model, no UI | 5.3 | 4.1g |
 | 3 | The board reads a role's memory on its machine | 5.1 | |
 | 4 | The Revoke button, and the consent when a crew starts | 5.3, 5.5 | 4.1g |
-| 5 | The machine picker | 5.3, 5.8 | 1, 2, 4, and the Mac checks |
+| 5 | The machine picker | 5.3, 5.8 | 1, 2, 4 |
 | 6 | Restarting a role on a machine | 5.7 | 1 |
 
 **Decided:**
@@ -143,11 +143,12 @@ but not its sentence: **whichever of 3 and 4 lands second adds the helper's text
 - *A move asks the old machine first (T2) and starts a new conversation with a new id*, and says so before saving, since the transcript stays on the old machine. It also says that the old machine keeps its access until a Revoke.
 - *The old machine doesn't answer, and this session started the role there* (decided by the user, 2026-12-22): nothing is moved yet, and the person sees **Try Again**, **Cancel** and **Move Anyway…**. Moving anyway starts the role on the other machine with a new conversation and a new id. Before confirming, the text says the risk that the user accepted: if the old machine comes back, two copies of the role may be working until one is closed. The rules are in T2 (design.md).
 - *Two cases read into that decision by wooloo-lead, which the user can change:* taking a role off to run on this Mac gives the same three choices and the same text; and another machine that answers to the old one's name counts as "doesn't answer", with a sentence of its own, and nothing it says counts as an answer about the old one. T2's advice to take the role off and place it again led nowhere, and is corrected.
-- *The warning of two copies is a condition of Move Anyway.* It shows while the new copy runs too, in the plan (PR 2) and in the roster (PR 1), and says how to end the old copy; it stops nothing. **The plan does not give it today while the new copy runs.** When the old machine is no longer in core's list nobody can see the copy, so the text before the confirmation does not promise a warning then.
-- *PR 2 has all of that in the model from the start.* Tests: the old machine back before the new copy starts, and while it runs; the old machine no longer in the list; the name of another machine, whatever it answers; and a start after the move that does not resume the recorded conversation, also when the app died between the save and the start.
+- *The warning of two copies is a condition of Move Anyway.* It shows while the new copy runs too, in the plan (PR 2) and in the roster (PR 1), and says how to end the old copy; it stops nothing. When the old machine is no longer in core's list nobody can see the copy, so the text before the confirmation does not promise a warning then.
+- *PR 2 has all of that in the model* (`CrewPlacementChange`, `CoreSessionBackend.placeCrewRole`); the roster's part is PR 1's, and the sheet PR 5's. Tests: the old machine back before the new copy starts, and while it runs; the old machine no longer in the list; the name of another machine, whatever it answers; and a start after the move that does not resume the recorded conversation, also when the app died between the save and the start.
 - *5.5 is only the text*, in the picker and in the Revoke sheet: wooloo has no screen that removes a machine from core.
+- *The checks on a Mac are done together, at the end* (the user, 2026-12-22). No PR of this phase waits for one, the picker included. Each PR lists its own under "To check on a Mac"; the last PR gathers them in `docs/crew-remote-mac-check.md`, for one build and one test session. Roles on other machines are not announced, nor released as ready, before the user has run that list.
 - *The first release does not wait for PR 3:* until then the board says that it can't read that role's memory yet.
-- *Before PR 5:* `CrewMachines.inputLine` tells a failed process list from an empty one, and the checks of `docs/crew-remote-mac-check.md` have passed on a Mac.
+- *Before PR 5:* `CrewMachines.inputLine` tells a failed process list from an empty one (#569).
 - *The board's reads* (tried on 0.1.23): `file.read` with a hung machine takes 30 s to fail, so it needs a short limit and its own connection.
 
 - [ ] 5.1 Read a remote role's memory with `file.read on:<machine>`; mark machine and read time; show the last
@@ -156,7 +157,7 @@ but not its sentence: **whichever of 3 and 4 lands second adds the helper's text
   replace the `/` filters marked "declared machine" in §9's table (`CrewPlanLive`, `CrewPlanner:72`,
   `CrewMessaging:301/341`, `CrewSpaceView`, `cachedLiveCrewTerminals`) by the declared-machine rule, and leave
   the ones marked "stays local".
-- [ ] 5.3 Machine picker and root in the manifest editor and setup, shown only when `hc machine ls` has
+- [ ] 5.3 (the model is done, PR 2: `CrewPlacementChange` and `CoreSessionBackend.placeCrewRole`; the picker is PR 5) Machine picker and root in the manifest editor and setup, shown only when `hc machine ls` has
   machines, saving to the local state with the consent text. **Before it takes a role off a machine or moves it, it asks the
   old machine**: a role that still runs there refuses, and one that cannot be checked refuses or warns by the rules of T2
   (design.md). That save does not change the roster, so T1 would not ask; without this, a role that still runs there is
