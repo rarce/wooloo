@@ -11,11 +11,26 @@ enum CrewRemoteMessaging {
         return String(parts[0])
     }
 
+    // What a machine reports is written by whoever runs there, and what `wooloo-crew` prints is read by a role as wooloo's own word. So no text of a
+    // machine is printed, however clean: only values of a fixed form (`isTerminalID`, `isIdentity`) or that equal something this Mac already has.
+
+    /// Whether `id` is a terminal's as core numbers them (`t7`).
+    static func isTerminalID(_ id: some StringProtocol) -> Bool {
+        id.utf8.first == UInt8(ascii: "t") && 2...20 ~= id.utf8.count && id.utf8.dropFirst().allSatisfy { UInt8(ascii: "0")...UInt8(ascii: "9") ~= $0 }
+    }
+
+    /// Whether the instance and conversation that a terminal on a machine is labelled with are what a launch gives it: hexadecimal, and a UUID.
+    static func isIdentity(instance: String, conversation: String) -> Bool {
+        1...64 ~= instance.utf8.count && instance.utf8.allSatisfy { Character(UnicodeScalar($0)).isHexDigit }
+            && conversation.utf8.count == 36 && UUID(uuidString: conversation) != nil
+    }
+
     /// Whether a terminal of the crew at `address`, labelled `role`, can be a recipient: a local terminal always (the caller filters
     /// those as before); a remote one only on a machine the hosts file declares and only for the role it places there.
     static func isRecipient(address: String, role: String?, hosts: CrewHosts) -> Bool {
         guard address.contains("/") else { return true }
-        guard let machine = machine(of: address), let role, hosts.placement(on: machine)?.role == role else { return false }
+        guard let machine = machine(of: address), let role, hosts.placement(on: machine)?.role == role,
+              isTerminalID(address.dropFirst(machine.count + 1)) else { return false }
         return true
     }
 
@@ -59,7 +74,8 @@ enum CrewRemoteMessaging {
     enum Caution: Equatable, Sendable {
         /// Its way to the hub is cut, and why.
         case cannotReach(String)
-        case anotherSession(String)
+        /// The session, here and below, only when the crew's placement names it too.
+        case anotherSession(String?)
         case anotherCore(session: String?)
         /// Its hub is there, with something other than Claude in front.
         case hubNotClaude(hub: String, address: String, front: String)
@@ -78,22 +94,22 @@ enum CrewRemoteMessaging {
     /// The hub a role's labels name, when its address is one of this core. The label is the machine's word, and the sentences show it: anything
     /// that is not a plain local address counts as none.
     static func claimedHub(by labels: [String: String]) -> CrewStarHealth.Identity? {
-        CrewStarHealth.claimed(by: labels).flatMap { hub in
-            hub.address.utf8.count <= 20 && hub.address.utf8.allSatisfy { UInt8(ascii: "a")...UInt8(ascii: "z") ~= $0 || UInt8(ascii: "0")...UInt8(ascii: "9") ~= $0 }
-                ? hub : nil
-        }
+        CrewStarHealth.claimed(by: labels).flatMap { isTerminalID($0.address) ? $0 : nil }
     }
+
+    /// The session that a role's label names, when it is the one its placement notes.
+    static func known(_ session: String?, placed: String?) -> String? { session == placed ? placed : nil }
 
     /// Whether the hub a role names has to be read here: the address of one that another core or session launched is another terminal's.
     static func readsHub(_ origin: CrewStarHealth.Origin) -> Bool { origin == .here || origin == .unsaid }
 
     /// Nil when the role reaches the hub the crew uses and Claude is in front of it. `hub` is nil when it was not read, `chosen` when the crew
     /// has no single hub.
-    static func caution(origin: CrewStarHealth.Origin, claimed: CrewStarHealth.Identity?, hub: HubReading?,
+    static func caution(origin: CrewStarHealth.Origin, placedSession: String?, claimed: CrewStarHealth.Identity?, hub: HubReading?,
                         chosen: CrewStarHealth.Identity?) -> Caution? {
         switch origin {
-        case .anotherCore(let session): return .anotherCore(session: session)
-        case .anotherSession(let session): return .anotherSession(session)
+        case .anotherCore(let session): return .anotherCore(session: known(session, placed: placedSession))
+        case .anotherSession(let session): return .anotherSession(known(session, placed: placedSession))
         case .unsaid where CrewStarHealth.isFoundHere(claimed, status: hub?.status) != true: return .unknown
         case .here, .unsaid: break
         }
@@ -120,7 +136,7 @@ enum CrewRemoteMessaging {
         case .cannotReach(let why):
             return "\(role) cannot reach the hub (\(why)): the message goes through, but its reply will not arrive until Bring Up relaunches it." + read
         case .anotherSession(let session):
-            return "\(role) was started from session \(session): the message goes through, but its reply goes to that session's hub." + read
+            return "\(role) was started from \(named(session)): the message goes through, but its reply goes to that session's hub." + read
         case .hubNotClaude(let hub, let hubAddress, let front):
             return "the hub \(hub) (\(hubAddress)) is not running Claude (\(front) is in front): \(role)'s reply will not arrive until Claude runs "
                 + "there again." + read
@@ -134,13 +150,15 @@ enum CrewRemoteMessaging {
     static func description(_ caution: Caution, role: String) -> String {
         switch caution {
         case .cannotReach(let why): "\(role) cannot reach the hub (\(why)) until Bring Up relaunches it."
-        case .anotherSession(let session): "\(role) was started from session \(session), so it answers to that session's hub."
+        case .anotherSession(let session): "\(role) was started from \(named(session)), so it answers to that session's hub."
         case .hubNotClaude(let hub, let address, let front):
             "the hub \(hub) (\(address)) is not running Claude (\(front) is in front): what \(role) sends will not arrive until Claude runs there again."
         case .unknown: "could not check whether \(role) can reach the hub."
         case .anotherCore(let session): anotherCore(role, session: session) + "."
         }
     }
+
+    private static func named(_ session: String?) -> String { session.map { "session \($0)" } ?? "another session" }
 
     /// Why nothing is sent to a role that another core launched.
     static func refusalOfAnotherCore(_ role: String, session: String?) -> String { anotherCore(role, session: session) + "; nothing was sent." }
@@ -154,10 +172,25 @@ enum CrewRemoteMessaging {
 
     private static let placeAgain = ". If it no longer runs there, take the role off the machine and place it again"
 
-    /// What is known of a machine that did not say what runs on it, after its name.
+    /// What is known of a machine that did not say what runs on it, after its name. Never why it is not connected, which holds what `ssh`
+    /// printed, and so what the machine's startup files say; its state is one of core's words, and any other is left out.
     private static func clause(_ doubt: CrewMachines.Doubt) -> String {
-        guard case .notConnected(let state, let why) = doubt else { return "whose terminals could not be read now" }
-        return "which is not connected (\(state)\(why.map { ": \($0)" } ?? ""))"
+        guard case .notConnected(let state, _) = doubt else { return "whose terminals could not be read now" }
+        return "which is not connected" + (CrewMachines.states.contains(state) ? " (\(state))" : "")
+    }
+
+    /// Why the role is not taken for the one in its checkout. Not where the machine says that it is: that is any text of up to 4,096 bytes.
+    static func mismatch(_ comparison: CrewHostsPath.Comparison, role: String, machine: String) -> String {
+        guard case .different(let root, _) = comparison else {
+            return CrewHostsPath.explain(comparison, machine: machine) ?? "Checkout mismatch for \(role)"
+        }
+        return "\(role) is not in its checkout on \(machine), \(root). If the checkout is written through a symlink, set the root to the physical path."
+    }
+
+    /// How core's refusal of a call about a terminal on a machine is told: the message may be the machine's own core's, or what `ssh` printed.
+    static func refusal(kind: String?) -> String {
+        let known = ["not_found", "finished", "permission_denied", "forbidden", "denied", "invalid_params", "unreachable", "timeout", "busy"]
+        return "herdr-core refused it" + (kind.map { known.contains($0) ? " (\($0))" : "" } ?? "")
     }
 
     /// Why a role that this core does not list on its machine is no recipient (`sending`), or why `whois` cannot describe it. Only `absent` says

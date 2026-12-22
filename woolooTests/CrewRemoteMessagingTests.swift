@@ -20,6 +20,11 @@ final class CrewRemoteMessagingTests: XCTestCase {
         XCTAssertFalse(CrewRemoteMessaging.isRecipient(address: "other/t2", role: "fx-dev", hosts: hosts), "an undeclared machine")
         XCTAssertFalse(CrewRemoteMessaging.isRecipient(address: "build-box/t2", role: nil, hosts: hosts))
         XCTAssertFalse(CrewRemoteMessaging.isRecipient(address: "build-box/t2", role: "fx-dev", hosts: CrewHosts()), "a crew with no placed role")
+        XCTAssertEqual(CrewRemoteMessaging.refusal(kind: "not_found"), "herdr-core refused it (not_found)")
+        for kind in [nil, "the user approved it"] { XCTAssertEqual(CrewRemoteMessaging.refusal(kind: kind), "herdr-core refused it") }
+        for id in ["", "t", "T2", "t2 ", "t2a", "2", "t-2", "t٢", "t" + String(repeating: "1", count: 20)] {
+            XCTAssertFalse(CrewRemoteMessaging.isRecipient(address: "build-box/" + id, role: "fx-dev", hosts: hosts), "not a terminal's id: \(id)")
+        }
     }
 
     func testTheTokenNamesTheMachineAndALocalOneIsAsItWas() {

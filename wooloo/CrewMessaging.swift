@@ -161,13 +161,16 @@ struct CrewMessaging {
         defer { connection.close() }
         // The machines this crew declares: none, for a crew with no placed role, which then behaves as it always did.
         let hosts = (try? CrewRoot.commonDirectory(of: root, git: git)).map { CrewHostsFile.read(path: $0 + "/" + CrewHosts.file) } ?? CrewHosts()
+        // With a machine that hangs, core takes 3 s to list the terminals until it gives the machine up, and asking the machine takes longer; the
+        // other roles' commands wait for the lock meanwhile. A command that types nothing needed it only to wait for a start to end.
+        if command != "send", !hosts.machines.isEmpty { lock.release() }
         let terminals: [CrewTerminal]
         let unreachable: [CrewTerminal]
         let listed: [CrewMachines.Listed]
         do { (terminals, unreachable, listed) = try crewTerminals(project, hosts: hosts, on: connection) } catch {
             throw Refusal.unreachable(Self.describe(error))
         }
-        let star = Star(hosts: hosts, crew: project, session: session, listed: listed, terminals: terminals,
+        let star = Star(lock: lock, hosts: hosts, crew: project, session: session, listed: listed, terminals: terminals,
                         hubRole: hosts.hubRole(writer: manifest.board.writer, roles: manifest.roles.map(\.name)), connection: connection)
 
         guard let source = terminals.first(where: { $0.address == caller && $0.labels["crew.core"] == instance }) else {
@@ -201,14 +204,15 @@ struct CrewMessaging {
                 throw Refusal.unreachable("\(target) runs on \(machine), which cannot be reached now; nothing was sent")
             }
             if let placed = star.placement(of: target) {
-                throw Refusal.unreachable(CrewRemoteMessaging.notListed(target, on: placed.machine, star.presence(on: placed.machine, placed.placement), sending: true))
+                throw Refusal.unreachable(CrewRemoteMessaging.notListed(target, on: placed.machine, star.presence(on: placed.machine, placed.placement, refused: true), sending: true))
             }
             throw Refusal.unreachable("No local instance of \(target) in this crew")
         }
         try star.checkLocalClaim(of: target, at: terminal.address, asSender: false)
         // Before `identify`, so that a role of another core gets the real reason and not, say, "Checkout mismatch". The label can refuse, never vouch.
         if case .anotherCore(let session)? = star.origin(of: terminal) {
-            throw Refusal.rejected(CrewRemoteMessaging.refusalOfAnotherCore(target, session: session))
+            throw Refusal.rejected(CrewRemoteMessaging.refusalOfAnotherCore(
+                target, session: CrewRemoteMessaging.known(session, placed: star.placement(of: target)?.placement.session)))
         }
         let peer = try identify(terminal, manifest: manifest, project: project, hosts: hosts, on: connection)
         guard sender.address != peer.address else { throw Refusal.rejected("A role cannot send to itself") }
@@ -257,7 +261,7 @@ struct CrewMessaging {
         }
         let current: CrewTerminal
         do { current = try terminal(peer.address, on: connection) } catch {
-            throw Refusal.unreachable("could not read terminal \(peer.address): \(Self.describe(error))")
+            throw Refusal.unreachable("could not read terminal \(peer.address): \(Self.describe(error, at: peer.address))")
         }
         guard try identify(current, manifest: manifest, project: project, hosts: hosts, on: connection).token == peer.token else {
             throw Refusal.rejected("Recipient changed before submission")
@@ -298,9 +302,9 @@ struct CrewMessaging {
                     + "held the message; nothing was sent. Send again after they send or clear it.")
             // Refused before anything was typed.
             case "not_found", "finished", "permission_denied", "forbidden", "denied", "invalid_params":
-                refusal = .rejected(Self.describe(error))
+                refusal = .rejected(Self.describe(error, at: peer.address) + (remote ? "; nothing was sent" : ""))
             default:
-                var why = Self.describe(error)
+                var why = Self.describe(error, at: peer.address)
                 if why.hasSuffix(".") { why.removeLast() }
                 guard link.written == written else {
                     var detail = "Cannot confirm \(id) to \(peer.role): \(why). "
@@ -424,7 +428,15 @@ struct CrewMessaging {
         var read: [CrewTerminal] = []
         var unreachable: [CrewTerminal] = []
         for item in listed {
-            do { read.append(try terminal(item.element.address, on: connection)) } catch {
+            do {
+                let found = try terminal(item.element.address, on: connection)
+                // The address is printed, and only the one of the list was checked (`isRecipient`).
+                guard !item.element.address.contains("/") || found.address == item.element.address else {
+                    unreachable.append(item.element)
+                    continue
+                }
+                read.append(found)
+            } catch {
                 if (error as? CoreProtocolError).flatMap(Self.kind) == "not_found" { continue }
                 guard item.element.address.contains("/") else { throw error }
                 unreachable.append(item.element)
@@ -444,6 +456,7 @@ struct CrewMessaging {
     /// What one command needs to know of the crew's roles on machines and of the hub they answer to (`design.md`, "Phase 4", H7). It asks core only
     /// when the command is about a placed role: `machine.list` once at most, and each machine for its terminals once at most.
     private final class Star {
+        private let lock: CrewProjectLock
         let hosts: CrewHosts
         let crew: String
         let session: String
@@ -455,9 +468,9 @@ struct CrewMessaging {
         private lazy var machines = try? CrewMachines.list(on: connection)
         private var presences: [String: CrewMachines.Presence] = [:]
 
-        init(hosts: CrewHosts, crew: String, session: String, listed: [CrewMachines.Listed], terminals: [CrewTerminal], hubRole: String?,
-             connection: CoreConnection) {
-            (self.hosts, self.crew, self.session, self.listed) = (hosts, crew, session, listed)
+        init(lock: CrewProjectLock, hosts: CrewHosts, crew: String, session: String, listed: [CrewMachines.Listed],
+             terminals: [CrewTerminal], hubRole: String?, connection: CoreConnection) {
+            (self.lock, self.hosts, self.crew, self.session, self.listed) = (lock, hosts, crew, session, listed)
             (self.terminals, self.hubRole, self.connection) = (terminals, hubRole, connection)
         }
 
@@ -466,10 +479,12 @@ struct CrewMessaging {
             return (machine, placement)
         }
 
-        /// What `machine` says of its placed role, for one that this core does not list there.
+        /// What `machine` says of its placed role, for one that this core does not list there. `refused`: the command ends in a refusal whatever
+        /// the machine says, so the project's lock is let go before the machine is asked. A `send` that may still type keeps it.
         @available(*, noasync)
-        func presence(on machine: String, _ placement: CrewHosts.Placement) -> CrewMachines.Presence {
+        func presence(on machine: String, _ placement: CrewHosts.Placement, refused: Bool = false) -> CrewMachines.Presence {
             if let known = presences[machine] { return known }
+            if refused { lock.release() }
             let found = CrewMachines.presence(of: placement, crew: crew, on: machine, machines: machines, listed: listed, connection: connection)
             presences[machine] = found
             return found
@@ -498,7 +513,8 @@ struct CrewMessaging {
             let claimed = CrewRemoteMessaging.claimedHub(by: terminal.labels)
             let hub = CrewRemoteMessaging.readsHub(origin) ? claimed.map { read($0.address) } : nil
             let locals = terminals.map { CrewStarHealth.Terminal(address: $0.address, state: $0.state, labels: $0.labels) }
-            return CrewRemoteMessaging.caution(origin: origin, claimed: claimed, hub: hub,
+            let placed = CrewRemoteMessaging.machine(of: terminal.address).flatMap { hosts.placement(on: $0) }
+            return CrewRemoteMessaging.caution(origin: origin, placedSession: placed?.session, claimed: claimed, hub: hub,
                                                chosen: CrewStarHealth.chosenHub(in: locals, crew: crew, hubRole: hubRole))
         }
 
@@ -511,7 +527,7 @@ struct CrewMessaging {
                                                    frontPid: hub.foreground?.pid.flatMap { UInt64(exactly: $0) }, argv: hub.foreground?.argv,
                                                    name: hub.foreground?.name, app: hub.status?.app)
                 return .init(status: hub.state == "live" ? .live(core: core) : .finished(core: core), front: CrewStarHealth.hub(.record(record)),
-                             role: hub.labels["crew.tab"])
+                             role: hub.labels["crew.tab"].flatMap { $0 == hubRole ? $0 : nil })
             } catch {
                 let gone = (error as? CoreProtocolError).flatMap(CrewMessaging.kind) == "not_found"
                 return .init(status: gone ? .gone : .unreadable, front: CrewStarHealth.hub(gone ? .notFound : .failed), role: nil)
@@ -553,6 +569,9 @@ struct CrewMessaging {
             }
             guard placed.role == role else { throw Refusal.rejected("\(role) is not the role placed on \(machine)") }
             guard !definition.worktree else { throw Refusal.rejected("A role with a worktree does not run on a machine") }
+            guard CrewRemoteMessaging.isIdentity(instance: instance, conversation: conversation) else {
+                throw Refusal.rejected("The identity of \(role) on \(machine) is not one that a start gives")
+            }
             placement = (machine, placed.root)
         }
         var cwd = manifest.root
@@ -602,7 +621,7 @@ struct CrewMessaging {
             comparison = CrewHostsPath.compare(root: root, resolvedRoot: physical, reported: t.foreground?.cwd)
         }
         guard comparison == .same else {
-            throw Refusal.rejected(CrewHostsPath.explain(comparison, machine: machine) ?? "Checkout mismatch for \(role)")
+            throw Refusal.rejected(CrewRemoteMessaging.mismatch(comparison, role: role, machine: machine))
         }
         return root
     }
@@ -618,7 +637,7 @@ struct CrewMessaging {
         let prefix = machine + "/"
         let claimants = claims(placed.role)
         guard let terminal = claimants.first(where: { $0.address.hasPrefix(prefix) }) else {
-            throw Refusal.unreachable(CrewRemoteMessaging.notListed(placed.role, on: machine, star.presence(on: machine, placed), sending: false))
+            throw Refusal.unreachable(CrewRemoteMessaging.notListed(placed.role, on: machine, star.presence(on: machine, placed, refused: true), sending: false))
         }
         if claimants.count == 1, unreachable.contains(where: { $0.address == terminal.address }) {
             throw Refusal.unreachable("\(machine) cannot be reached now")
@@ -727,6 +746,12 @@ struct CrewMessaging {
     private static func describe(_ error: Error) -> String {
         if case CoreProtocolError.remote(let kind, let message) = error { return "\(kind ?? "error"): \(message)" }
         return error.localizedDescription
+    }
+
+    /// The same for a call about the terminal at `address`: for one on a machine, without the message (`CrewRemoteMessaging.refusal`).
+    private static func describe(_ error: Error, at address: String) -> String {
+        guard address.contains("/"), case CoreProtocolError.remote(let kind, _) = error else { return describe(error) }
+        return CrewRemoteMessaging.refusal(kind: kind)
     }
 
     private struct Accepted: Decodable {}

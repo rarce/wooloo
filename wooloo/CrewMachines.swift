@@ -4,14 +4,18 @@ import Foundation
 /// the machines `machine.list` shows, what `machine.exec` answers, and the one shell line that asks a machine
 /// whether a role can run there. Pure: nothing here talks to a core (`CrewMachinesClient` does).
 enum CrewMachines {
+    /// The words core has for a machine's state.
+    static let states: Set<String> = ["connecting", "connected", "needs_login", "needs_update", "unreachable", "blocked", "inbound_only"]
+
     /// One entry of `machine.list`, of what the plan reads. Core's other fields are ignored.
     struct Machine: Decodable, Equatable, Sendable {
         let name: String
-        /// `connecting`, `connected`, `needs_login`, `needs_update`, `unreachable`, `blocked` or `inbound_only`.
+        /// One of `states`.
         let state: String
         /// The machine's `hc` version when last seen; absent or empty is "cannot tell".
         let version: String?
-        /// Why it is not connected, when core says. It may be the machine's own words, so it is kept only as a sentence can show it.
+        /// Why it is not connected, when core says. It may be the machine's own words: the plan shows it to a person, on one line,
+        /// and `wooloo-crew`, whose reader is a role, never does.
         let why: String?
         /// The permanent id of the machine's own core, which its name is not: names belong to the core that lists them.
         let id: String?
