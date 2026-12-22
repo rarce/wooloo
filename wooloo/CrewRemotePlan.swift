@@ -13,9 +13,17 @@ enum CrewRemotePlan {
     /// the design; `outlive_parent` is honoured from here).
     static let minimumCore = "0.1.23"
 
+    /// The core and the session a plan is made from, which decide whether a role on a machine is theirs (`CrewStarHealth.origin`).
+    struct Here: Equatable, Sendable {
+        /// The core's permanent id, from its `hello`; empty when it gave none.
+        let core: String
+        let session: String
+    }
+
     /// What a plan is given about the crew's remote roles: the hosts file, what was found out about the machines and the
     /// hub's core, and what the person already accepted. `facts.hub` is the plan's own to say (it knows what it starts).
     struct Input: Equatable, Sendable {
+        let here: Here
         var hosts: CrewHosts
         var facts: Facts
         var accepted: [CrewHostsConsent.Accepted]
@@ -27,8 +35,9 @@ enum CrewRemotePlan {
         /// What the hub's core says of each hub address a remote role's terminal claims (`CrewRemoteHub.Status`).
         var hubStatuses: [String: CrewRemoteHub.Status]
 
-        init(hosts: CrewHosts, facts: Facts, accepted: [CrewHostsConsent.Accepted] = [], unreachable: Set<String> = [],
+        init(here: Here, hosts: CrewHosts, facts: Facts, accepted: [CrewHostsConsent.Accepted] = [], unreachable: Set<String> = [],
              terminals: [CrewPlanTerminal] = [], hubStatuses: [String: CrewRemoteHub.Status] = [:]) {
+            self.here = here
             self.hosts = hosts
             self.facts = facts
             self.accepted = accepted
@@ -103,6 +112,12 @@ enum CrewRemotePlan {
         case machinesUnreadable
         case unknownMachine
         case machineNotConnected(state: String, why: String?)
+        /// The machine that has the name now is not the one the role was launched on.
+        case anotherMachine
+        /// What a launch notes before it runs (H6) cannot be: this core or the machine's gave no id, or the session's name is not one it can hold.
+        case hubCoreUnnamed
+        case machineCoreUnnamed
+        case sessionUnnamable
         case hubCoreUnknown
         case hubCoreOld(String)
         case machineCoreUnknown
@@ -138,6 +153,15 @@ enum CrewRemotePlan {
                 "\(machine) is not among the machines of this core: add it with `hc machine add`"
             case .machineNotConnected(let state, let why):
                 "\(machine) is not connected (\(state)\(why.map { ": \($0)" } ?? ""))"
+            case .anotherMachine:
+                "\(role) was started on another machine that was called \(machine); its role is left as it is. If it no longer runs there, "
+                    + "take the role off the machine and place it again"
+            case .hubCoreUnnamed:
+                "the hub's herdr-core gave no id, so nothing would say that \(role) is its role on \(machine)"
+            case .machineCoreUnnamed:
+                "herdr-core on \(machine) gave no id, so nothing would tell it from another machine of that name"
+            case .sessionUnnamable:
+                "the name of this session has characters other than letters, digits, - and _ (or more than 64), so it can't start roles on another machine"
             case .hubCoreUnknown:
                 "could not tell which version of herdr-core runs the hub; remote roles need \(CrewRemotePlan.minimumCore) or newer"
             case .hubCoreOld(let version):
@@ -207,6 +231,7 @@ enum CrewRemotePlan {
         case .unknown(.machinesUnreadable): .machinesUnreadable
         case .unknown(.unknownMachine): .unknownMachine
         case .unknown(.notConnected(let state, let why)): .machineNotConnected(state: state, why: why)
+        case .unknown(.anotherMachine): .anotherMachine
         case .unknown(.unanswered): .terminalsUnreadable
         case .unknown(.unusable):
             if case .answered(let probe)? = facts.probes[machine], !probe.hc { .hcMissing } else { .terminalsUnreadable }
@@ -216,7 +241,7 @@ enum CrewRemotePlan {
     /// A verdict for each role the hosts file places, in the crew's order of roles (roles it names that the crew
     /// does not have come last, in machine order). Nothing for a crew with no placed role. `listed` are the roles whose terminal the
     /// core's list shows on their machine (one that is replaced): any other is ready only if its machine says that it is absent.
-    static func verdicts(hosts: CrewHosts, writer: String, roles: [Role], facts: Facts, listed: Set<String> = []) -> [Verdict] {
+    static func verdicts(here: Here, hosts: CrewHosts, writer: String, roles: [Role], facts: Facts, listed: Set<String> = []) -> [Verdict] {
         guard !hosts.isEmpty else { return [] }
         let hub = hubRole(hosts: hosts, writer: writer, roles: roles) ?? ""
         let placed = hosts.machines.sorted { $0.key < $1.key }
@@ -244,11 +269,14 @@ enum CrewRemotePlan {
                 case nil: problems.append(.machineCoreUnknown)
                 case let version?: if !CoreProtocol.version(version, isAtLeast: minimumCore) { problems.append(.machineCoreOld(version)) }
                 }
+                if known.isConnected, known.id.map(CrewHosts.validCore) != true { problems.append(.machineCoreUnnamed) }
             } else {
                 problems.append(.unknownMachine)
             }
 
             // The hub's core and terminal.
+            if here.core.isEmpty { problems.append(.hubCoreUnnamed) }
+            if !CrewNames.validName(here.session) { problems.append(.sessionUnnamable) }
             switch facts.hubVersion {
             case nil: problems.append(.hubCoreUnknown)
             case let version?: if !CoreProtocol.version(version, isAtLeast: minimumCore) { problems.append(.hubCoreOld(version)) }

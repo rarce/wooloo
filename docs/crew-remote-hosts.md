@@ -219,7 +219,7 @@ live in **per-checkout local state in Git's common directory**, `wooloo-crew-hos
 - Each placed role also records the **session that launched it** (`"session": "<name>"`) and the permanent id of the
   machine's core (`"core"`, from `hc machine ls`), both written before the run and used by the plan and the transition
   check (§9). The run also carries two labels: the permanent id of the core that launched it (`crew.hub.server`), which decides whose role it is, and the session (`crew.hub.session`), for the texts. Two Macs with the checkout at the same path share the crew id and may share the session name; the id tells them apart,
-  and a role of another core is left alone while it still counts as that machine's one role. A role that carries neither is touched only when its hub is on the selected core. The id is what lets another session know that a machine is the same one: names belong to each core.
+  and a role of another core is left alone while it still counts as that machine's one role. A role without the id is touched only when its hub is on the selected core, or when the hosts file says that this session launched it before launches carried the id (the placement has no `core`). The id is what lets another session know that a machine is the same one: names belong to each core.
 - `hub` is optional; default: the board writer role if it is local, else the first local role.
 - `root` is absolute with no `..`; the machine must be in `hc machine ls` and connected, or the plan marks the
   role "machine unavailable" and does not start it.

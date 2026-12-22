@@ -62,6 +62,16 @@ final class FakeCore: @unchecked Sendable {
     var startupExec: [String]?
     /// How long an `exec`ed shell takes to read its startup files: what is typed meanwhile is read after them.
     var shellStartup: TimeInterval = 0
+    /// The same for the shell of each new terminal (`terminal.run`), whose mode the fake then tells: in line mode until it is at its prompt.
+    var newShellStartup: TimeInterval = 0
+    /// What was typed before the shell was at its prompt.
+    var typedAhead: [String] = []
+    /// What the shell of each new terminal does before its prompt, in order; then it reads what was typed ahead. The fake tells its mode.
+    enum StartupPhase { case computes(TimeInterval), runs(TimeInterval), asksForKey }
+    var startupPhases: [StartupPhase] = []
+    private var phases: [String: (left: [StartupPhase], since: Date, shell: [String: Any])] = [:]
+    /// What answered a shell that asks for a key: the first character of what was typed, by the person (`pressKey`) or by wooloo.
+    var keysTyped: [String] = []
     /// A program that the startup files of an `exec`ed shell run in front for `shellStartup`, such as one that asks for a passphrase.
     var startupProgram: [String]?
     /// The shell runs it in its own process group, as bash and fish do: core says that the shell is in front, and only the terminal's mode and
@@ -100,7 +110,8 @@ final class FakeCore: @unchecked Sendable {
     private var statusClock: UInt64 = 0
     /// Documents by name: the value (nil when deleted or never written) and its version.
     var documents: [String: (value: Any?, version: Int)] = [:]
-    /// What `machine.list` says (`MachineView`: at least `name`, `state` and `version`).
+    /// What `machine.list` says (`MachineView`: at least `name`, `state` and `version`). A machine without an `id` is given `core-of-<name>`, and
+    /// one whose `id` is null has none.
     var machines: [[String: Any]] = []
     /// What `machine.exec` answers for its params: the exit code and the output (the fake never runs a shell).
     var machineExec: (([String: Any]) -> (code: Int, stdout: String, stderr: String))?
@@ -160,24 +171,58 @@ final class FakeCore: @unchecked Sendable {
     func type(_ text: String, into address: String) {
         sent[address, default: []].append(text)
         read(address)
+        if case .asksForKey? = phases[address]?.left.first { pressKey(String(text.prefix(1)), in: address); return }
         if programs[address] != nil { typedAtPrograms.append(text); return }
+        if unread[address] != nil { typedAhead.append(text) }
         if unread[address] != nil { unread[address]?.lines.append(text) } else { run(text, in: address) }
     }
 
-    /// The shell of `address` reads what was typed while it started, once it is past its startup files.
+    /// Answers what the shell of `address` asks, if it asks something. Called under the lock.
+    func pressKey(_ key: String, in address: String) {
+        guard var phase = phases[address], case .asksForKey? = phase.left.first else { return }
+        keysTyped.append(key)
+        phase.left.removeFirst()
+        phase.since = Date()
+        phases[address] = phase
+        read(address)
+    }
+
+    /// Moves the shell of `address` through its startup files: what is in front changes with it, and past them it reads what was typed.
+    private func advance(_ address: String) {
+        guard var phase = phases[address] else { return }
+        loop: while let first = phase.left.first {
+            switch first {
+            case .computes(let time), .runs(let time):
+                let end = phase.since.addingTimeInterval(time)
+                guard end <= Date() else { break loop }
+                (phase.since, phase.left) = (end, Array(phase.left.dropFirst()))
+            case .asksForKey: break loop
+            }
+        }
+        var front = phase.shell
+        if case .runs? = phase.left.first { front = ["pid": (phase.shell["pid"] as? Int ?? 0) + 7, "argv": ["sleep", "1"], "cwd": phase.shell["cwd"] ?? NSNull()] }
+        facts[address]?["foreground"] = front
+        phases[address] = phase.left.isEmpty ? nil : phase
+        if phase.left.isEmpty { unread[address]?.until = .distantPast }
+    }
+
     /// What `CrewMachines.inputLine` prints of a terminal whose shell runs such a program, or is at its prompt with a background one left.
     fileprivate func inputAnswer(_ params: [String: Any]) -> (code: Int, stdout: String, stderr: String)? {
-        guard startupProgramIsHidden, let line = params["line"] as? String, let machine = params["on"] as? String? else { return nil }
+        guard startupProgramIsHidden || newShellStartup > 0 || !startupPhases.isEmpty, let line = params["line"] as? String, let machine = params["on"] as? String? else { return nil }
         for (address, fact) in facts {
             guard let pid = fact["pid"] as? Int, line == CrewMachines.inputLine(shell: Int64(pid)),
                   machine.map({ address.hasPrefix($0 + "/") }) ?? !address.contains("/") else { continue }
             read(address)
+            if case .asksForKey? = phases[address]?.left.first { return (0, "speed 38400 baud;\nisig -icanon echo\nreaders\n", "") }
+            guard startupProgramIsHidden else { return (0, "speed 38400 baud;\nisig \(unread[address] == nil ? "-" : "")icanon -echo\nreaders\n", "") }
             return (0, "speed 38400 baud;\nisig \(programs[address] == nil ? "-" : "")icanon -echo\nreaders\n\(pid + 1) sleep\n\(pid + 2) /usr/bin/\(startupProgram?.first ?? "")\n", "")
         }
         return nil
     }
 
+    /// The shell of `address` reads what was typed while it started, once it is past its startup files.
     fileprivate func read(_ address: String) {
+        advance(address)
         if let program = programs[address], program.until <= Date() {
             programs[address] = nil
             facts[address]?["foreground"] = program.shell
@@ -185,6 +230,18 @@ final class FakeCore: @unchecked Sendable {
         guard let waiting = unread[address], waiting.until <= Date() else { return }
         unread[address] = nil
         for line in waiting.lines { run(line, in: address) }
+    }
+
+    /// A new terminal's shell starts to read its startup files, or a program that they run (`startupProgram`) is in front of it.
+    fileprivate func startNewShell(_ address: String) {
+        if !startupPhases.isEmpty, let shell = facts[address]?["foreground"] as? [String: Any] {
+            phases[address] = (startupPhases, Date(), shell)
+            unread[address] = (.distantFuture, [])
+            advance(address)
+            return
+        }
+        let until = Date().addingTimeInterval(newShellStartup)
+        if startupProgram != nil, let shell = facts[address]?["foreground"] as? [String: Any] { programs[address] = (until, shell) } else { unread[address] = (until, []) }
     }
 
     private func run(_ text: String, in address: String) {
@@ -547,10 +604,12 @@ final class FakeCoreServer: CoreTransport, @unchecked Sendable {
                 let pid = 1000 * core.terminals.count
                 let physical = machine.flatMap { core.reportedCwd[$0] } ?? terminal.cwd
                 if core.tracksShells { core.facts[terminal.address] = ["pid": pid, "argv": params["argv"] ?? [], "foreground": ["pid": pid, "argv": ["/bin/zsh", "-l"], "cwd": physical]] }
+                if core.newShellStartup > 0 || !core.startupPhases.isEmpty { core.startNewShell(terminal.address) }
                 result = try encoded(terminal)
             case "machine.list":
-                result = ["machines": core.machines.map { machine in
-                    core.unreachableMachines.contains(machine["name"] as? String ?? "")
+                result = ["machines": core.machines.map { listed in
+                    let machine = ["id": "core-of-\(listed["name"] ?? "")"].merging(listed) { $1 }
+                    return core.unreachableMachines.contains(machine["name"] as? String ?? "")
                         ? machine.merging(["state": "unreachable", "why": "timed out"]) { $1 } : machine
                 }]
             case "server.status": result = ["core": ["id": core.coreID, "name": "fake"], "version": core.version, "pid": 1, "uptime_ms": 1]

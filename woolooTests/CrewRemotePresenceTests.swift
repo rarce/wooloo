@@ -85,7 +85,7 @@ final class CrewRemotePresenceTests: XCTestCase {
     }
 
     private func plan(_ h: Harness) throws -> CrewReply {
-        try CrewPlanner.planReply(root: h.root, appSpace: nil, fresh: false, on: h.connection, host: h.tools.host,
+        try CrewPlanner.planReply(root: h.root, appSpace: nil, fresh: false, session: "crew-test", on: h.connection, host: h.tools.host,
                                   hostsAcceptance: .files(in: CrewHostsAcceptance.directory(in: h.runtime)))
     }
 
@@ -248,7 +248,7 @@ final class CrewRemotePresenceTests: XCTestCase {
         let h = try harness()
         addOther(h)
         try assertLeftAlone(h, Self.other, lead: "create")
-        XCTAssertEqual(h.core.callsTo("machine.exec").count, 0, "the list already says it")
+        XCTAssertEqual(h.core.callsTo("machine.exec").filter { $0.params["on"] != nil }.count, 0, "the list already says it")
         XCTAssertNotNil(h.address("fx-lead"), "the local role starts")
     }
 

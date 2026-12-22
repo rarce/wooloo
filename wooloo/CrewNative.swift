@@ -18,7 +18,7 @@ struct CrewNativeRuns: Sendable {
     }
 
     var plan: @Sendable (_ root: String, _ space: String, _ appSpace: String?, _ freshRoles: Set<String>,
-                         _ connection: CoreConnection) throws -> CrewReply
+                         _ session: String, _ connection: CoreConnection) throws -> CrewReply
     var start: @Sendable (Start, _ connection: CoreConnection, _ cancellation: ProcessCancellation?) throws -> CrewReply
     /// Restarts `roles` of the crew to apply a Claude update (#504).
     var restart: @Sendable (_ roles: [String], Start, _ connection: CoreConnection, _ cancellation: ProcessCancellation?) throws
@@ -32,8 +32,8 @@ struct CrewNativeRuns: Sendable {
     }
 
     static let live = CrewNativeRuns(
-        plan: { root, space, appSpace, freshRoles, connection in
-            try CrewPlanner.planReply(root: root, space: space, appSpace: appSpace, freshRoles: freshRoles, on: connection)
+        plan: { root, space, appSpace, freshRoles, session, connection in
+            try CrewPlanner.planReply(root: root, space: space, appSpace: appSpace, freshRoles: freshRoles, session: session, on: connection)
         },
         start: { run, connection, cancellation in
             try CrewLauncher.start(root: run.root, space: run.space, appSpace: run.appSpace, preview: run.preview,
@@ -182,7 +182,7 @@ extension CoreSessionBackend {
             let appSpace = appSpaceID(of: space)
             return try await BlockingWork.run {
                 let root = try CrewManifest.mainRootBlocking(of: directory)
-                var reply = try runs.plan(root, space, appSpace, freshRoles, connection)
+                var reply = try runs.plan(root, space, appSpace, freshRoles, session, connection)
                 // Whether this Mac already holds a confirmation of exactly these options.
                 if var claude = reply.claude {
                     claude.accepted = CrewClaudeAcceptance.files(in: CrewClaudeAcceptance.directory(in: runtimeRoot))

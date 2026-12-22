@@ -1,6 +1,6 @@
 import Foundation
 
-/// The rules of the deeper attach a new find in a herdr-core pane tries (#483, `openspec/changes/terminal-find-v2`, D7).
+/// The rules of the deeper attach a new find in a herdr-core pane tries (#483, `openspec/changes/archive/2026-12-22-terminal-find-v2`, D7).
 /// Foundation only: the attach itself is in `CoreTerminalPresentation`.
 enum CoreFindWidening {
     /// The lines the candidate asks Core for: more than the emulator can hold (10 MB: about 16,000 rows of 80 columns),

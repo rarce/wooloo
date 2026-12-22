@@ -13,12 +13,15 @@ enum CrewMachines {
         let version: String?
         /// Why it is not connected, when core says.
         let why: String?
+        /// The permanent id of the machine's own core, which its name is not: names belong to the core that lists them.
+        let id: String?
 
-        init(name: String, state: String, version: String? = nil, why: String? = nil) {
+        init(name: String, state: String, version: String? = nil, why: String? = nil, id: String? = nil) {
             self.name = name
             self.state = state
             self.version = version
             self.why = why
+            self.id = id
         }
 
         var isConnected: Bool { state == "connected" }
@@ -110,6 +113,32 @@ enum CrewMachines {
         let name: String
     }
 
+    /// What the mode of a terminal says of the shell in front.
+    enum Mode: Equatable, Sendable {
+        /// Lines are read whole: the shell is in its startup files, runs a line, or never edits its own.
+        case line
+        /// One key is read, and shown (`read -k` of zsh, `read -n` of bash): something is asked, and what is typed answers it.
+        case key
+        /// Nothing is shown but by whoever reads: a shell that edits its line, at its prompt (zsh, bash, fish and tcsh, measured).
+        case prompt
+    }
+
+    /// Nil when it was not told.
+    static func mode(_ answer: Exec) -> Mode? {
+        let parts = answer.stdout.components(separatedBy: "\nreaders\n")
+        guard answer.succeeded, parts.count == 2 else { return nil }
+        let mode = parts[0].split { " ;\n\t".contains($0) }
+        if mode.contains("icanon") { return .line }
+        guard mode.contains("-icanon") else { return nil }
+        return mode.contains("echo") ? .key : .prompt
+    }
+
+    /// Whether the shell of `argv` edits its line at the prompt, unless its files turn that off: `sh` may be one that never does.
+    static func editsItsLine(_ argv: [String]?) -> Bool {
+        guard let program = argv?.first?.split(separator: "/").last else { return false }
+        return ["bash", "zsh", "fish", "tcsh", "csh"].contains(program.hasPrefix("-") ? program.dropFirst() : program)
+    }
+
     /// `readers` as a sentence names them: all of them, since nothing tells which one reads, up to three.
     static func named(_ readers: [Reader]) -> String {
         let names = readers.prefix(3).map { "`\($0.name)` (pid \($0.pid))" }
@@ -121,11 +150,9 @@ enum CrewMachines {
     /// startup files in their own process group, and core names a group by its leader. The terminal is then in line mode (`icanon`), which they
     /// turn off at their prompt; one whose line editing is off, with a background program that the files left, looks the same. Nil when it was not told.
     static func readers(_ answer: Exec) -> [Reader]? {
-        let parts = answer.stdout.components(separatedBy: "\nreaders\n")
-        guard answer.succeeded, parts.count == 2 else { return nil }
-        let mode = parts[0].split { " ;\n\t".contains($0) }
-        guard mode.contains("icanon") else { return mode.contains("-icanon") ? [] : nil }
-        return parts[1].split(separator: "\n").map { row in
+        guard let mode = mode(answer) else { return nil }
+        guard mode == .line else { return [] }
+        return answer.stdout.components(separatedBy: "\nreaders\n")[1].split(separator: "\n").map { row in
             let columns = row.split(separator: " ", maxSplits: 1)
             let name = columns.count == 2 ? columns[1].split(separator: "/").last.map(String.init) : nil
             return Reader(pid: String(columns[0]), name: name ?? "a program")
@@ -161,6 +188,8 @@ enum CrewMachines {
         case machinesUnreadable
         case unknownMachine
         case notConnected(state: String, why: String?)
+        /// The one that is called so now is not the one the role was launched on (its core has another id, or none): it is not asked.
+        case anotherMachine
         /// It is connected, and it did not answer in time: it is not asked anything else.
         case unanswered
         /// It answered, with a command that failed (a machine without `hc`, for one) or something that is not a list of terminals.
@@ -204,6 +233,13 @@ enum CrewMachines {
         guard let machines else { return .machinesUnreadable }
         guard let known = machines.first(where: { $0.name == machine }) else { return .unknownMachine }
         return known.isConnected ? nil : .notConnected(state: known.state, why: known.why)
+    }
+
+    /// Whether the machine that `placement`'s name stands for now is not the one its role was launched on, by the id of its core. False when no
+    /// id was noted, or nothing is known of the machine (`doubt` says that).
+    static func isAnother(_ machine: String, than placement: CrewHosts.Placement, in machines: [Machine]?) -> Bool {
+        guard let core = placement.core, let known = machines?.first(where: { $0.name == machine }) else { return false }
+        return known.id != core
     }
 
     /// What the answer of `machine` to `terminalsLine` makes of `role` (nil: it could not be asked). A row with a `/` is a terminal of

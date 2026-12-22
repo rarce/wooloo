@@ -39,6 +39,7 @@ extension CrewMachines {
     static func presence(of placement: CrewHosts.Placement, crew: String, on machine: String, machines: [Machine]?, listed: [Listed],
                          connection: CoreConnection) -> Presence {
         if let doubt = doubt(about: machine, in: machines) { return .unknown(doubt) }
+        if isAnother(machine, than: placement, in: machines) { return .unknown(.anotherMachine) }
         return presence(of: placement.role, on: machine,
                         answer: try? exec(on: connection, machine: machine, line: terminalsLine(crew: crew), timeout: 10), listed: listed)
     }

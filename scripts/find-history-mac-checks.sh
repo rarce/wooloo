@@ -1,5 +1,5 @@
 #!/bin/zsh
-# The Mac checks of #483 (tasks 7.4 and 7.5 of openspec/changes/terminal-find-v2) in one command:
+# The Mac checks of #483 (tasks 7.4 and 7.5 of openspec/changes/archive/2026-12-22-terminal-find-v2) in one command:
 #
 #   scripts/find-history-mac-checks.sh            # both parts
 #   scripts/find-history-mac-checks.sh bench      # only the replay and lock-hold numbers
