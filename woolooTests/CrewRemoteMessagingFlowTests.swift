@@ -537,8 +537,12 @@ final class CrewRemoteMessagingFlowTests: XCTestCase {
 
     /// `peer` and `send` are refused with `detail`, and nothing is typed or noted.
     private func assertNotSent(_ status: String, _ text: String, file: StaticString = #filePath, line: UInt = #line) throws {
+        try assertNotSent(status, "fx-dev", "bbbbbbbbbbbbbbbb:\(devSession)", text, file: file, line: line)
+    }
+
+    private func assertNotSent(_ status: String, _ role: String, _ token: String, _ text: String, file: StaticString = #filePath, line: UInt = #line) throws {
         startOver()
-        for output in [run(["peer", "fx-dev"]), send(), send(token: "bbbbbbbbbbbbbbbb:\(devSession)")] {
+        for output in [run(["peer", role]), send(role), send(role, token: token)] {
             XCTAssertEqual(output.status, 1, file: file, line: line)
             XCTAssertEqual(refusedStatus(output), status, file: file, line: line)
             XCTAssertEqual(output.standardError, "wooloo-crew: " + text, file: file, line: line)
@@ -751,6 +755,25 @@ final class CrewRemoteMessagingFlowTests: XCTestCase {
                 XCTAssertFalse(((output.standardOutput ?? "") + detail(output)).contains("zqx"), "\(name): \(detail(output))")
             }
         }
+    }
+
+    /// A start that stopped before it launched Claude leaves such a tab (#540): it has the role's labels but `crew.agent`, and a shell in front.
+    func testATabWhereNoAgentWasLaunchedIsNoRecipientAndNoSender() throws {
+        for (address, role, token) in [("build-box/t2", "fx-dev", devToken), ("t3", "fx-qa", "cccccccccccccccc:\(qaSession)")] {
+            label(address, ["crew.agent": nil])
+            let pid = address == "t3" ? 4000 : 3000, cwd = address == "t3" ? repo : root
+            // The shell, and then a Claude that someone started there by hand.
+            for front in [["pid": pid, "cwd": cwd, "argv": ["/bin/zsh", "-l"]], ["pid": pid + 1, "cwd": cwd, "argv": ["claude"]]] as [[String: Any]] {
+                core.update { $0.facts[address]?["pid"] = pid; $0.facts[address]?["foreground"] = front }
+                try assertNotSent("rejected", role, token, "Cannot verify the running Claude instance for \(role)")
+            }
+        }
+        let reply = try whoisReply(whois("build-box"))
+        XCTAssertEqual(reply["identified"] as? Bool, false)
+        XCTAssertEqual(reply["reason"] as? String, "Cannot verify the running Claude instance for fx-dev")
+        environment["HC_TERMINAL_ID"] = "t3"
+        environment["WOOLOO_CREW_INSTANCE"] = "cccccccccccccccc"
+        XCTAssertEqual(detail(run(["peer", "fx-lead"])), "wooloo-crew: Cannot verify the running Claude instance for fx-qa")
     }
 
     func testARefusalByTheMachinesCoreIsToldWithoutItsMessage() throws {
