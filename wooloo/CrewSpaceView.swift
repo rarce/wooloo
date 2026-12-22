@@ -880,6 +880,7 @@ struct CrewSpaceView: View {
                 let found = result.exists == true ? await findOwner(result.crew) : nil
                 guard generation == connectionGeneration else { return }
                 owner = found
+                if operation == .save, !result.warnings.isEmpty { message = CrewMessage(text: result.warnings.joined(separator: "\n")) }
             } else if result.revision != manifest?.revision {
                 preview = nil
                 message = CrewMessage(text: "The manifest changed. Reload to see the current roles.")

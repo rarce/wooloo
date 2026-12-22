@@ -420,24 +420,12 @@ struct CrewMessaging {
     /// (`design.md`, H8).
     private func crewTerminals(_ project: String, hosts: CrewHosts, caller: String, target: String, whois: Bool, on connection: CoreConnection) throws
         -> (terminals: [CrewTerminal], unreachable: [CrewTerminal], listed: [CrewMachines.Listed]) {
-        /// A row that cannot be read is an error, unless a machine wrote it: that one is dropped, and the local ones are read.
-        struct Row: Decodable {
-            let terminal: CrewTerminal?
-            private enum CodingKeys: String, CodingKey { case address }
-            init(from decoder: Decoder) throws {
-                do { terminal = try CrewTerminal(from: decoder) } catch {
-                    guard try decoder.container(keyedBy: CodingKeys.self).decode(String.self, forKey: .address).contains("/") else { throw error }
-                    terminal = nil
-                }
-            }
-        }
-        struct List: Decodable { let terminals: [Row] }
         func terminals(_ method: String) throws -> [CrewTerminal] {
             let reply = try connection.callRaw(method)
             // A subscription's reply is the list as core has it, without asking the machines. Its events come on a channel of their own, never as the
             // answer of a call, and the channel is closed here.
             if let channel = CoreConnection.channel(in: reply) { connection.discard(channel: channel) }
-            return try CoreConnection.result(List.self, from: reply).terminals.compactMap(\.terminal)
+            return try CoreConnection.result(CoreTerminalRows<CrewTerminal>.self, from: reply).terminals
         }
         var all: [CrewTerminal]
         if hosts.isEmpty {

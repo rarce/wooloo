@@ -318,6 +318,28 @@ struct CoreListResult: Codable, Sendable {
     let terminals: [CoreTerminal]
 }
 
+/// The terminals of a reply of `terminal.list` or `events.subscribe`, for what must not fail because of a machine. A row that cannot be read is an
+/// error, since it may be the very terminal that is looked for, unless a machine wrote it: that one is dropped, and the others are read.
+struct CoreTerminalRows<Terminal: Decodable>: Decodable {
+    let terminals: [Terminal]
+
+    private struct Row: Decodable {
+        let terminal: Terminal?
+        init(from decoder: Decoder) throws {
+            do { terminal = try Terminal(from: decoder) } catch {
+                guard try decoder.container(keyedBy: CoreTerminal.CodingKeys.self).decode(String.self, forKey: .address).contains("/") else { throw error }
+                terminal = nil
+            }
+        }
+    }
+
+    private enum CodingKeys: String, CodingKey { case terminals }
+
+    init(from decoder: Decoder) throws {
+        terminals = try decoder.container(keyedBy: CodingKeys.self).decode([Row].self, forKey: .terminals).compactMap(\.terminal)
+    }
+}
+
 struct CoreSubscribeResult: Codable, Sendable {
     let channel: UInt32?
     let seq: UInt64
