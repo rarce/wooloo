@@ -2231,6 +2231,24 @@ final class HerdrStoreCoreTests: XCTestCase {
         }
     }
 
+    /// The person leaves while the new stream still asks the core where the text belongs among its events: that question fails with the
+    /// connection, and the text is not lost for it.
+    func testTextThatWaitsOutlivesAQuestionThatThePersonsLeavingCuts() async throws {
+        core.initialPaint = nil
+        core.update { $0.holdReplyOnIf = { server, call in call.method == "events.subscribe" && !server.attachChannels.isEmpty } }
+        useHeldInput()
+        await startTerminal()
+        store.sendText("old", to: "t1")
+        await waitUntil("the question is asked") {
+            attachedServer().map { server, _ in core.lock.withLock { server.methods.last == "events.subscribe" } } == true
+        }
+        let whole = screen()
+        core.update { $0.holdReplyOnIf = nil; $0.initialPaintForAttach = { _ in whole } }
+        try await leave(.anotherSession)
+        await waitUntil("it went") { allTyped == "old" }
+        XCTAssertNil(store.inputError)
+    }
+
     func testIsolated9001DoesNotReleasePasteWithoutPreamble() async throws {
         core.initialPaint = Data("\u{1b}[?9001h".utf8)
         await startTerminal()

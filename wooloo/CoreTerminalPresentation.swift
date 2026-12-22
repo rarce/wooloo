@@ -1980,7 +1980,8 @@ final class CoreTerminalPresentation: TerminalPresentation, @unchecked Sendable 
                 if let channel = barrier.channel { connection.discard(channel: channel) }
                 lock.withLock { attachments[terminal]?.barrierSeq = barrier.seq }
             } catch {
-                held.lose(.events, by: self, in: terminal, withSent: false)
+                // Not when it ended because the window left: what waits is for the next presentation.
+                if !lock.withLock({ cancelled }) { held.lose(.events, by: self, in: terminal, withSent: false) }
             }
         }
         connection.route(channel: channel, onData: { [weak self] data in
