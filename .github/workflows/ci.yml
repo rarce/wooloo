@@ -27,7 +27,7 @@ jobs:
         run: >-
           xcodebuild test-without-building $BASE -parallel-testing-enabled NO
           "-only-testing:$C/testPROBE553AsItIs" "-only-testing:$C/testPROBE553UnderLoad"
-          "-only-testing:$C/testPROBE553TheWriteComesLate" "-only-testing:$C/testPROBE553OnlyTheWriteCanExpireUnderLoad" > cases.log 2>&1 || true
+          "-only-testing:$C/testPROBE553Sweep" "-only-testing:$C/testPROBE553Forced" > cases.log 2>&1 || true
       - name: What they said
         if: always()
         run: |

@@ -961,6 +961,9 @@ enum HerdrClipboard {
 /// One connection per instance. Shared descriptor, failure and queue state are lock-protected;
 /// the reader owns decoding/liveness state and the serial writer owns socket writes.
 final class HerdrSurfaceStream: @unchecked Sendable {
+    // THROWAWAY (#553): a pause between the reader's check and its read, and the fix.
+    nonisolated(unsafe) static var probeGap: UInt32 = 0
+    nonisolated(unsafe) static var probeFixed = false
     private let timeouts: HerdrEndpointTimeouts
     private let writer = DispatchQueue(label: "dev.wooloo.endpoint-writer", qos: .userInteractive)
     private var pendingBytes = 0
@@ -1293,6 +1296,7 @@ final class HerdrSurfaceStream: @unchecked Sendable {
             while initialized < count {
                 try checkHealth()
                 if let deadline, ContinuousClock.now >= deadline { throw SurfaceProtocolError.timedOut("frame") }
+                if Self.probeGap > 0 { usleep(Self.probeGap) }
                 let amount = Darwin.read(fd, base.advanced(by: initialized), count - initialized)
                 if amount > 0 {
                     if deadline == nil { deadline = ContinuousClock.now + timeouts.frame }
@@ -1301,6 +1305,7 @@ final class HerdrSurfaceStream: @unchecked Sendable {
                 }
                 if amount < 0 && errno == EINTR { continue }
                 guard amount < 0 && (errno == EAGAIN || errno == EWOULDBLOCK) else {
+                    if Self.probeFixed { try checkConnection() }
                     throw SurfaceProtocolError.unexpectedEnd
                 }
                 try wait(fd: fd, events: Int16(POLLIN), until: deadline)

@@ -471,17 +471,18 @@ final class HerdrSurfaceStreamTests: XCTestCase {
     }
 
     // THROWAWAY (#553): which error ends the stream, and when.
-    func testPROBE553AsItIs() throws { try probe553("as it is", shortTimeouts, spinning: 0, late: 0) }
-    func testPROBE553UnderLoad() throws { try probe553("under load", shortTimeouts, spinning: 12, late: 0) }
-    func testPROBE553TheWriteComesLate() throws { try probe553("the write 150 ms late", shortTimeouts, spinning: 0, late: 0.15) }
-    func testPROBE553OnlyTheWriteCanExpireUnderLoad() throws {
-        var timeouts = shortTimeouts
-        timeouts.healthInterval = .seconds(60)
-        try probe553("no health check, under load", timeouts, spinning: 12, late: 0)
-        try probe553("no health check, 150 ms late", timeouts, spinning: 0, late: 0.15)
+    func testPROBE553AsItIs() throws { try probe553("as it is", spinning: 0, sweep: 0) }
+    func testPROBE553UnderLoad() throws { try probe553("under load", spinning: 12, sweep: 0) }
+    func testPROBE553Sweep() throws { try probe553("the write ends 0 to 295 ms later, under load", spinning: 12, sweep: 5) }
+    func testPROBE553Forced() throws {
+        HerdrSurfaceStream.probeGap = 50_000
+        defer { HerdrSurfaceStream.probeGap = 0; HerdrSurfaceStream.probeFixed = false }
+        try probe553("50 ms between the check and the read", spinning: 0, sweep: 5)
+        HerdrSurfaceStream.probeFixed = true
+        try probe553("the same, with the fix", spinning: 0, sweep: 5)
     }
 
-    private func probe553(_ what: String, _ timeouts: HerdrEndpointTimeouts, spinning: Int, late: TimeInterval) throws {
+    private func probe553(_ what: String, spinning: Int, sweep: Int) throws {
         let stop = Locked(false)
         for _ in 0..<spinning {
             Thread.detachNewThread { while !stop.value { for _ in 0..<100_000 {} } }
@@ -491,14 +492,18 @@ final class HerdrSurfaceStreamTests: XCTestCase {
         for round in 0..<60 {
             let endpoint = try FakeSurfaceEndpoint(path: directory + "/p\(round).sock", afterHello: [], readsClient: false)
             defer { endpoint.stop() }
+            var timeouts = shortTimeouts
+            // Only the write can expire.
+            timeouts.handshake = .seconds(5)
+            timeouts.frame = .seconds(5)
+            timeouts.write = .milliseconds(400 + sweep * round)
             let stream = HerdrSurfaceStream(timeouts: timeouts)
             let run = start(stream, path: endpoint.path)
             wait(for: [run.ready], timeout: 10)
             let ready = Date()
-            if late > 0 { Thread.sleep(forTimeInterval: late) }
-            let start = Date()
+            let before = Date()
             let sent = stream.sendInput(.paste(String(repeating: "x", count: 8 * 1024 * 1024)), to: "w1:p1")
-            building.append(Int(Date().timeIntervalSince(start) * 1000))
+            building.append(Int(Date().timeIntervalSince(before) * 1000))
             wait(for: [run.finished], timeout: 10)
             ended.append(Int(Date().timeIntervalSince(ready) * 1000))
             errors[(sent ? "" : "not sent, ") + String(describing: run.error()), default: 0] += 1
