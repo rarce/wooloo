@@ -32,6 +32,8 @@ final class CoreSessionBackend: SessionBackend, @unchecked Sendable {
     private let layoutStoreProvider: @Sendable () -> CoreLayoutStore
     private let makeTransport: @Sendable (CoreTarget) throws -> CoreTransport
     private let now: @Sendable () -> Date
+    /// The hub's role of a crew with roles on machines, from the directory one of its terminals was started in.
+    private let crewHubRole: @Sendable (_ crew: String, _ directory: String) -> String?
     /// Where automatic Space names come from.
     let folders: CoreFolders
     private let lock = NSLock()
@@ -59,7 +61,11 @@ final class CoreSessionBackend: SessionBackend, @unchecked Sendable {
              return try ProcessCoreTransport(executable: $0.executable, arguments: $0.arguments, environment: environment)
          },
          now: @escaping @Sendable () -> Date = { Date() },
-         folders: CoreFolders = .local) {
+         folders: CoreFolders = .local,
+         crewHubRole: @escaping @Sendable (_ crew: String, _ directory: String) -> String? = {
+             CrewPlanner.hubRoleOfPlacedCrew($0, startedIn: $1, git: CrewBoardHost.live.git)
+         }) {
+        self.crewHubRole = crewHubRole
         self.target = target
         self.layoutStoreProvider = layoutStore
         self.makeTransport = makeTransport
@@ -698,13 +704,15 @@ final class CoreSessionBackend: SessionBackend, @unchecked Sendable {
         return try connection().call("terminal.run", params, as: CoreTerminal.self).address
     }
 
-    /// What `terminal.kill` answers: the terminal's own record, of which only the labels are read, leniently.
+    /// What `terminal.kill` answers: the terminal's own record, of which only the labels and the directory it was started in are read, leniently.
     private struct KilledTerminal: Decodable {
         let labels: [String: String]
-        private enum CodingKeys: String, CodingKey { case labels }
+        let cwd: String?
+        private enum CodingKeys: String, CodingKey { case labels, cwd }
         init(from decoder: Decoder) throws {
             let values = try decoder.container(keyedBy: CodingKeys.self)
             labels = (try? values.decodeIfPresent([String: String].self, forKey: .labels)) ?? [:]
+            cwd = (try? values.decodeIfPresent(String.self, forKey: .cwd)) ?? nil
         }
     }
 
@@ -718,14 +726,18 @@ final class CoreSessionBackend: SessionBackend, @unchecked Sendable {
         var firstRefusal: CoreProtocolError?
         var ended: [CrewPlanTerminal] = []
         let snapshot = lock.withLock { latestTerminals }
-        func known(_ address: String) -> [String: String] { snapshot.first { $0.address == address }?.labels ?? [:] }
+        func known(_ address: String) -> CoreTerminal? { snapshot.first { $0.address == address } }
+        func finished(_ address: String, _ killed: KilledTerminal? = nil) -> CrewPlanTerminal {
+            CrewPlanTerminal(address: address, state: "finished", labels: (known(address)?.labels ?? [:]).merging(killed?.labels ?? [:]) { $1 },
+                             cwd: killed?.cwd ?? known(address)?.cwd)
+        }
         for terminal in terminals {
             do {
                 let killed = try connection.call("terminal.kill", ["terminal": terminal], as: KilledTerminal.self)
-                ended.append(CrewPlanTerminal(address: terminal, state: "finished", labels: known(terminal).merging(killed.labels) { $1 }))
+                ended.append(finished(terminal, killed))
             } catch CoreProtocolError.remote(kind: "not_found", _) {
                 // Another client already removed this terminal: nothing to kill, but the sweep of the hub's records still applies.
-                ended.append(CrewPlanTerminal(address: terminal, state: "finished", labels: known(terminal)))
+                ended.append(finished(terminal))
                 continue
             } catch let error as CoreProtocolError {
                 guard case .remote = error else { throw error }
@@ -733,7 +745,7 @@ final class CoreSessionBackend: SessionBackend, @unchecked Sendable {
             }
         }
         // The tab is closed whatever follows: a record that may still hold a machine's access is removed, and a failure is said after.
-        let unremoved = Self.releaseAccess(of: ended, on: connection)
+        let unremoved = releaseAccess(of: ended, on: connection)
         if let firstRefusal { throw firstRefusal }
         if !unremoved.isEmpty {
             throw WorkspaceFileError.message("The tab was closed, but a machine may still read \(unremoved.joined(separator: ", ")) "
@@ -742,16 +754,25 @@ final class CoreSessionBackend: SessionBackend, @unchecked Sendable {
     }
 
     /// A closed terminal that was the hub of roles on machines (it carries the mark, or, made before the mark, a terminal of the same
-    /// crew on a machine names it) is removed from the core with the finished records of the hub, which are what a machine's access
-    /// lives in. Any other terminal costs nothing here, and a crew's own terminal costs one list. Returns what could not be removed.
-    private static func releaseAccess(of closed: [CrewPlanTerminal], on connection: CoreConnection) -> [String] {
+    /// crew on a machine names it, or it is of the role that the crew's hosts file makes the hub: whoever types in the hub can take its mark
+    /// off, and a machine can be away or change what its terminal names) is removed from the core with the finished records of the hub, which
+    /// are what a machine's access lives in. Any other terminal costs nothing here, and a crew's own terminal costs one list and, on this
+    /// Mac, one `git` and two small files for each folder. Returns what could not be removed.
+    private func releaseAccess(of closed: [CrewPlanTerminal], on connection: CoreConnection) -> [String] {
         var unremoved: [String] = []
         var children: [CrewPlanTerminal]?
+        var hubRoles: [String: String] = [:]
+        func isOfTheHubRole(_ terminal: CrewPlanTerminal, crew: String) -> Bool {
+            guard target.banner == nil, let role = terminal.labels["crew.tab"], let directory = terminal.cwd else { return false }
+            let key = crew + "\0" + directory
+            if hubRoles[key] == nil { hubRoles[key] = crewHubRole(crew, directory) ?? "" }
+            return hubRoles[key] == role
+        }
         for terminal in closed {
             guard let crew = CrewPlanner.crew(of: terminal), terminal.labels["crew.project"] != nil else { continue }
             if terminal.labels[CrewRemoteHub.markLabel] == nil {
                 if children == nil { children = (try? CrewPlanTerminal.list(on: connection)) ?? [] }
-                guard CrewRemoteHub.grantsAccess(terminal, children: children ?? []) else { continue }
+                guard CrewRemoteHub.grantsAccess(terminal, children: children ?? []) || isOfTheHubRole(terminal, crew: crew) else { continue }
             }
             do { try CrewLauncher.endAndRemove(terminal.address, on: connection, kill: false) } catch { unremoved.append(terminal.address) }
             unremoved += CrewLauncher.sweepHubRecords(crew: crew, hubRole: terminal.labels["crew.tab"], on: connection)

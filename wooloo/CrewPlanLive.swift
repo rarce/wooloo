@@ -82,4 +82,18 @@ extension CrewPlanner {
         if let problem = manifest.generatedPathProblem() { throw Failure(problem.message) }
         return (manifest, text)
     }
+
+    /// The hub's role of the crew `crew`, for one of its terminals whose labels do not say that it was the hub: nil unless its hosts file
+    /// places a role on a machine. `directory` is where core started the terminal, which typing in it does not change; it is believed only
+    /// if the project it belongs to is this crew's, whose label is a digest of its folder. Nil also when anything cannot be read.
+    @available(*, noasync, message: "Blocks its thread: call it inside WorkspaceFiles.blocking")
+    static func hubRoleOfPlacedCrew(_ crew: String, startedIn directory: String, git: CrewRoot.Git) -> String? {
+        guard directory.hasPrefix("/"), let common = try? CrewRoot.commonDirectory(of: directory, git: git), common.hasSuffix("/.git") else { return nil }
+        let root = String(common.dropLast("/.git".count))
+        guard crewID(root: root) == crew, case .hosts(let hosts) = CrewHostsStore.load(path: CrewBoardPath.join(common, CrewHosts.file)),
+              !hosts.isEmpty else { return nil }
+        if let hub = hosts.hub { return hub }
+        guard let manifest = try? load(root: root).manifest else { return nil }
+        return hosts.hubRole(writer: manifest.board.writer, roles: manifest.roles.map(\.name))
+    }
 }
