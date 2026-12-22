@@ -62,17 +62,6 @@ jobs:
       - name: Test
         run: bash scripts/ci-xcodebuild-test.sh plain
 
-      # Temporary: the proof of #537, on this job's build. Removed before merging.
-      - name: Repeat the test of issue 536
-        if: ${{ !cancelled() }}
-        run: |
-          xcodebuild test-without-building -project wooloo.xcodeproj -scheme wooloo -configuration Debug \
-            -destination 'platform=macOS' -derivedDataPath build/DerivedData \
-            -disableAutomaticPackageResolution -skipPackageUpdates -parallel-testing-enabled NO -test-iterations 200 \
-            -only-testing:woolooTests/CoreKittyImageTests/testADeeperAttachKeepsTheImageAndTheKeysGoToTheStreamThatIsShown \
-            > repeat.log 2>&1 || true
-          echo "REPEAT passed $(grep -c "' passed (" repeat.log) failed $(grep -c "' failed (" repeat.log)"
-
       - name: Check what wooloo-crew links
         run: scripts/check-crew-tool.sh links build/DerivedData/Build/Products/Debug/wooloo.app
 
