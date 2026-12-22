@@ -106,6 +106,14 @@ final class CrewSendLock {
     /// The lock file of `role`, nil for a name that no role can have: it comes from files that a person edits.
     static func fileName(role: String) -> String? { CrewNames.validName(role) ? "wooloo-crew-send-\(role).lock" : nil }
 
+    /// The role whose lock file is called `name`, nil for any other file.
+    static func role(ofFile name: String) -> String? {
+        let prefix = "wooloo-crew-send-", suffix = ".lock"
+        guard name.hasPrefix(prefix), name.hasSuffix(suffix), name.count > prefix.count + suffix.count else { return nil }
+        let role = String(name.dropFirst(prefix.count).dropLast(suffix.count))
+        return fileName(role: role) == name ? role : nil
+    }
+
     /// Takes the lock of `role`, waiting up to `wait` seconds while another send holds it (`CrewSaveError.busy`).
     @available(*, noasync, message: "Blocks its thread: call it inside BlockingWork")
     init(commonDirectory: String, role: String, wait: TimeInterval, isCancelled: () -> Bool = { false }) throws {
@@ -116,13 +124,23 @@ final class CrewSendLock {
             let taken = try CrewProjectLock(commonDirectory: commonDirectory, fileName: name, wait: max(0, deadline - ProcessInfo.processInfo.systemUptime),
                                             keepsNotes: true, isCancelled: isCancelled)
             // Who held it may have removed the file: the lock of a file that is no longer there orders nobody.
-            var held = stat(), there = stat()
-            if fstat(taken.descriptor, &held) == 0, lstat(path, &there) == 0, held.st_ino == there.st_ino, held.st_dev == there.st_dev {
+            if Self.isFile(taken.descriptor, at: path) {
                 lock = taken
                 return
             }
             taken.release()
         }
+    }
+
+    private static func isFile(_ descriptor: Int32, at path: String) -> Bool {
+        var held = stat(), there = stat()
+        return fstat(descriptor, &held) == 0 && lstat(path, &there) == 0 && held.st_ino == there.st_ino && held.st_dev == there.st_dev
+    }
+
+    /// Whether this is the lock of `role` too: on a volume that does not tell upper from lower case, two names are one file.
+    func isLock(of role: String) -> Bool {
+        guard let name = Self.fileName(role: role) else { return false }
+        return Self.isFile(lock.descriptor, at: ((path as NSString).deletingLastPathComponent as NSString).appendingPathComponent(name))
     }
 
     /// The open messages. What cannot be understood counts as none.
@@ -158,4 +176,68 @@ final class CrewSendLock {
     }
 
     func release() { lock.release() }
+}
+
+/// The locks of the sends to a crew's roles on machines, as a Revoke takes them before the project's: it lets a send that is about to end do so, but a
+/// machine must not be able to delay its own Revoke, by hanging or by keeping sends coming, so it waits `wait` seconds in all and goes on without the rest.
+struct CrewSendLocks {
+    static let wait: TimeInterval = 5
+
+    /// What the person should know of the messages that may still arrive.
+    private(set) var warnings: [String] = []
+    private var held: [(role: String, lock: CrewSendLock)] = []
+
+    /// The roles that `hosts` places, and those that left a lock file, by name. `progress` is told what is waited for.
+    @available(*, noasync, message: "Blocks its thread: call it inside BlockingWork")
+    init(commonDirectory: String, hosts: CrewHosts, wait: TimeInterval = CrewSendLocks.wait, now: Date = Date(), timeZone: TimeZone = .current,
+         isCancelled: () -> Bool = { false }, progress: (String) -> Void = { _ in }) throws {
+        let files = ((try? FileManager.default.contentsOfDirectory(atPath: commonDirectory)) ?? []).compactMap(CrewSendLock.role(ofFile:))
+        let names = Set(hosts.machines.values.map(\.role).filter { CrewSendLock.fileName(role: $0) != nil } + files)
+        let deadline = ProcessInfo.processInfo.systemUptime + wait
+        let seconds = UInt64(max(0, now.timeIntervalSince1970))
+        do {
+            for role in names.sorted(by: { $0.utf8.lexicographicallyPrecedes($1.utf8) }) where !held.contains(where: { $0.lock.isLock(of: role) }) {
+                let place = hosts.machine(of: role).map { "\(role) on \($0)" } ?? role
+                func take(_ wait: TimeInterval) throws -> CrewSendLock {
+                    try CrewSendLock(commonDirectory: commonDirectory, role: role, wait: wait, isCancelled: isCancelled)
+                }
+                do {
+                    let lock: CrewSendLock
+                    do { lock = try take(0) } catch CrewSaveError.busy {
+                        progress("Waiting for a message to \(place) to end")
+                        lock = try take(max(0, deadline - ProcessInfo.processInfo.systemUptime))
+                    }
+                    held.append((role, lock))
+                    for note in lock.notes where note.at + CrewSendLock.noteSeconds > seconds {
+                        let time = DateFormatter()
+                        time.locale = Locale(identifier: "en_US_POSIX")
+                        time.timeZone = timeZone
+                        time.dateFormat = "HH:mm"
+                        let machine = CrewHosts.validMachine(note.machine) ? " on \(note.machine)" : ""
+                        warnings.append("A message to \(role)\(machine), sent at \(time.string(from: Date(timeIntervalSince1970: TimeInterval(note.at)))), "
+                            + "may still be typed there: its outcome was never known")
+                    }
+                } catch CrewSaveError.busy {
+                    warnings.append("A message to \(place) is still being sent: it may be typed there after this")
+                } catch is CancellationError {
+                    throw CancellationError()
+                } catch {
+                    // Cutting the access is worth more than a lock file that cannot be read.
+                    warnings.append("Whether a message to \(place) is being sent is not known: \(error.localizedDescription)")
+                }
+            }
+        } catch {
+            release()
+            throw error
+        }
+    }
+
+    /// The Revoke went through and tells its warnings: the notes it found are told once, and the files of roles that `hosts` no longer places go.
+    func settle(hosts: CrewHosts) {
+        for (role, lock) in held {
+            if hosts.machine(of: role) == nil { lock.remove() } else if !lock.notes.isEmpty { try? lock.write([]) }
+        }
+    }
+
+    func release() { held.forEach { $0.lock.release() } }
 }

@@ -1119,6 +1119,83 @@ final class CrewRemoteMessagingFlowTests: XCTestCase {
         XCTAssertTrue(roleIsFree)
     }
 
+    private func revokeLocks(wait: TimeInterval = 5, at now: TimeInterval = 1_800_000_000, progress: @escaping (String) -> Void = { _ in }) throws -> CrewSendLocks {
+        try CrewSendLocks(commonDirectory: git, hosts: CrewHostsFile.read(path: git + "/" + CrewHosts.file), wait: wait, now: Date(timeIntervalSince1970: now),
+                          timeZone: TimeZone(identifier: "UTC")!, progress: progress)
+    }
+
+    func testARevokeWaitsForASendThatIsAboutToEndAndNoLongerThanItsLimit() throws {
+        var said: [String] = []
+        let first = try heldSend(seconds: 1)
+        let ended = try revokeLocks { said.append($0) }
+        XCTAssertEqual(ended.warnings, [])
+        XCTAssertEqual(said, ["Waiting for a message to fx-dev on build-box to end"])
+        XCTAssertEqual(refusedStatus(first()), "submitted")
+        ended.release()
+        // One that hangs, with others that keep coming behind it.
+        let second = try heldSend("Second.", seconds: 4)
+        let more = (0..<3).map { start(["send", "fx-dev", devToken], body: "More \($0).") }
+        let started = Date()
+        let locks = try revokeLocks(wait: 0.5)
+        XCTAssertLessThan(Date().timeIntervalSince(started), 2)
+        XCTAssertEqual(locks.warnings, ["A message to fx-dev on build-box is still being sent: it may be typed there after this"])
+        locks.settle(hosts: CrewHosts())
+        XCTAssertEqual(notes.count, 1, "the live one is not touched")
+        locks.release()
+        XCTAssertEqual(refusedStatus(second()), "submitted")
+        for end in more { XCTAssertEqual(refusedStatus(end()), "submitted") }
+    }
+
+    func testARevokeTellsAnOpenMessageOnceAndAnOldOneNever() throws {
+        func leave(_ at: UInt64) throws {
+            let lock = try CrewSendLock(commonDirectory: git, role: "fx-dev", wait: 1)
+            try lock.open(.init(id: "00000001", machine: "build-box", terminal: "build-box/t2", at: at))
+            lock.release()
+        }
+        try leave(1_800_000_000)
+        let warning = "A message to fx-dev on build-box, sent at 08:00, may still be typed there: its outcome was never known"
+        let refused = try revokeLocks(at: 1_800_000_300)
+        XCTAssertEqual(refused.warnings, [warning])
+        refused.release()
+        // A Revoke that did not go through told nobody.
+        let done = try revokeLocks(at: 1_800_000_300)
+        XCTAssertEqual(done.warnings, [warning])
+        done.settle(hosts: CrewHostsFile.read(path: git + "/" + CrewHosts.file))
+        done.release()
+        XCTAssertEqual(try revokeLocks(at: 1_800_000_301).warnings, [])
+        try leave(1_800_000_000)
+        XCTAssertEqual(try revokeLocks(at: 1_800_000_600).warnings, [])
+        XCTAssertTrue(FileManager.default.fileExists(atPath: locks.path), "the role is still placed")
+        // Two names of one file, as `Fx-dev` is on most Macs: it does not wait for itself.
+        try FileManager.default.linkItem(atPath: locks.path, toPath: git + "/wooloo-crew-send-Fx-Dev.lock")
+        XCTAssertEqual(try revokeLocks(at: 1_800_000_700).warnings, [])
+        try? FileManager.default.removeItem(atPath: git + "/wooloo-crew-send-Fx-Dev.lock")
+        // The file of a role that is no longer placed goes; other files are not looked at.
+        try "x".write(toFile: git + "/wooloo-crew-send-..lock", atomically: true, encoding: .utf8)
+        let gone = try revokeLocks()
+        gone.settle(hosts: CrewHosts())
+        gone.release()
+        XCTAssertFalse(FileManager.default.fileExists(atPath: locks.path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: git + "/wooloo-crew-send-..lock"))
+    }
+
+    func testASendAndARevokeThatCrossDoNotWaitForEachOther() throws {
+        // The send waits for its role's lock, which the Revoke holds, while the Revoke takes the project's.
+        startOver()
+        let revoke = try revokeLocks()
+        let sending = start(["send", "fx-dev", devToken], body: "Look at this.")
+        while core.callsTo("terminal.list").isEmpty { Thread.sleep(forTimeInterval: 0.02) }
+        Thread.sleep(forTimeInterval: 0.2)
+        let project = try CrewProjectLock(commonDirectory: git, wait: 2)
+        // It ends the hub, which is the sender here.
+        core.update { $0.terminals.removeAll { $0.address == "t1" } }
+        project.release()
+        revoke.release()
+        XCTAssertEqual(sending().status, 1)
+        XCTAssertEqual(typed.count, 0, "nothing goes there after the Revoke")
+        XCTAssertEqual(reservations, [])
+    }
+
     // MARK: 4.1f Between two roles of this Mac
 
     func testBetweenRolesOfThisMacNothingWaitsForAMachine() throws {
