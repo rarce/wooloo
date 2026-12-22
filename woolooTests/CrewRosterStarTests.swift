@@ -94,6 +94,25 @@ final class CrewRosterStarTests: XCTestCase {
         XCTAssertTrue(place.isWarning)
     }
 
+    func testABoardsWriterOnAMachineIsSaid() throws {
+        func problem(_ writer: String?) throws -> String? {
+            CrewRosterStar.read(roles: ["lead", "dev"], writer: writer, crew: crew, hosts: .hosts(try hosts()), terminals: [lead(), dev()], here: here,
+                                machines: { [box] }).writerProblem
+        }
+        let said = "dev is the board's writer, but it runs on build-box and can't write it, so nobody does: choose a writer that runs on this Mac."
+        XCTAssertEqual(try problem("dev"), said)
+        XCTAssertNil(try problem("lead"))
+        XCTAssertNil(try problem(nil))
+        // What the board reads: the hosts file alone.
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("wooloo-writer-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: root) }
+        try FileManager.default.createDirectory(at: root.appendingPathComponent(".git"), withIntermediateDirectories: true)
+        XCTAssertNil(CrewRosterStar.writerProblem("dev", root: root.path))
+        try hosts().encode().write(to: root.appendingPathComponent(".git/" + CrewHosts.file), atomically: true, encoding: .utf8)
+        XCTAssertEqual(CrewRosterStar.writerProblem("dev", root: root.path), said)
+        XCTAssertNil(CrewRosterStar.writerProblem("lead", root: root.path))
+    }
+
     func testAHostsFileThatCannotBeReadIsSaid() {
         let star = CrewRosterStar.read(roles: ["dev"], writer: nil, crew: crew, hosts: .unreadable, terminals: [dev()], here: here, machines: { nil })
         XCTAssertEqual(star, CrewRosterStar(problem: CrewRosterStar.unreadableHosts))

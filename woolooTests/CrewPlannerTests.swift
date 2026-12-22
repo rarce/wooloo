@@ -637,6 +637,22 @@ final class CrewPlannerTests: XCTestCase {
         }
     }
 
+    /// A crew whose file has a writer on a machine starts as it did, and its plan says that nobody writes the board.
+    func testAWriterOnAMachineIsAWarningAndStopsNothing() throws {
+        let (_, crew, text, manifest) = try base()
+        let running = terminal("t1", tab: "fx-lead", role: "fx-lead", session: lead, crew: crew, front: true, name: "fx-lead")
+        func plan(_ text: String, _ manifest: CrewManifest) throws -> CrewPlanner.Preview {
+            try remotePreview(manifest, text: text, [running], environment: try remoteEnvironment(terminals: [running], presence: .absent))
+        }
+        let before = try plan(text, manifest), other = text.replacingOccurrences(of: "writer = \"fx-lead\"", with: "writer = \"fx-dev\"")
+        XCTAssertNotEqual(other, text)
+        let after = try plan(other, try CrewManifest.parse(text: other, root: manifest.root).get())
+        XCTAssertEqual(after.actions.map(\.action), before.actions.map(\.action))
+        XCTAssertEqual(after.actions.map(\.action), ["running", "create"])
+        XCTAssertEqual(after.warnings.filter { !before.warnings.contains($0) },
+                       ["fx-dev is the board's writer, but it runs on build-box and can't write it, so nobody does: choose a writer that runs on this Mac"])
+    }
+
     func testAPlacementOfAnotherSessionIsReleasedOnlyByTheSameMachineThatSaysTheRoleIsNotThere() throws {
         let (_, crew, text, manifest) = try base()
         let running = terminal("t1", tab: "fx-lead", role: "fx-lead", session: lead, crew: crew, front: true, name: "fx-lead")

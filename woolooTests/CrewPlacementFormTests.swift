@@ -82,6 +82,17 @@ final class CrewPlacementFormTests: XCTestCase {
         XCTAssertEqual(facts(try placed(session: nil)).notes(of: "dev", to: nil).count, 1, "it never started there")
     }
 
+    /// The writer can be placed only when another role is the hub. It is said before the button, and nothing changes the writer.
+    func testPlacingTheBoardsWriterSaysThatNobodyWillWriteIt() throws {
+        let facts = CrewPlacementFacts(hosts: .hosts(CrewHosts(hub: "lead")), machines: [box], writer: "dev", roles: ["lead", "dev", "qa"])
+        XCTAssertNil(facts.staysHere("dev"))
+        XCTAssertNotNil(facts.staysHere("lead"))
+        let place = CrewPlacementChange.Place(machine: "build-box", root: "/srv/app")
+        XCTAssertTrue(facts.notes(of: "dev", to: place)[0].hasPrefix("dev is the board’s writer. On build-box it can’t write the board"))
+        XCTAssertFalse(facts.notes(of: "qa", to: place).contains { $0.contains("writer") })
+        XCTAssertFalse(facts.notes(of: "dev", to: nil).contains { $0.contains("writer") })
+    }
+
     func testAFailureIsSaidInWords() {
         XCTAssertEqual(CrewPlacementFacts.words(CrewHosts.Failure.machineTaken(machine: "build-box", role: "qa")),
                        "build-box already runs qa, and a machine has one role. Nothing was changed.")

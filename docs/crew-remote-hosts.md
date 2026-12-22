@@ -505,10 +505,10 @@ on the machine with the same rules as local (never over a dirty one), and the pl
 ## 9. Board and UI
 
 - **Board.** Each role's live state comes from the terminal record (status, title, progress), local or remote.
-  The memory files of a remote role live on its host (`~/.local/share/herdr-crew/memory`, resolved there); the
-  board reads them with `file.read on:<machine>` (a core method that exists, `api.rs:~150`), through the same
-  decoders, each file marked with its machine and its read time. A machine that is down shows the last read,
-  dated, as the board already does when it can't read.
+  A role on a machine keeps no notes for the board: its prompt says that the board stays on the hub's Mac and that what
+  it learns goes in its messages to the hub. So there is nothing to read on the machine, and **the board's writer must
+  run on this Mac**: one that is placed on a machine writes nothing, which the plan, the Crew tab and the board say.
+  A save refuses to choose such a writer; a crew that already has one still opens and starts.
 - **Crew tab and roster.** A role row shows a machine badge and the §3 states ("cannot reach the hub", "machine
   unreachable"). A remote role appears **only in the Crew tab**: the Space (its layout, sidebar tabs and panes)
   stays local in v1, so the core's layout is unchanged. Every `/` filter in the code base is decided below.

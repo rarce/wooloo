@@ -298,8 +298,8 @@ final class CrewManifestEditorSaveTests: XCTestCase {
 
     /// `fx-dev` with another prompt, saved over `connection` as the app does.
     @discardableResult
-    private func edit(_ roles: [CrewDraft.Role]? = nil, over connection: CoreConnection) throws -> CrewManifestStore.Saved {
-        try save(roles ?? [lead, changedDev], terminals: { try connection.call("terminal.list", [:], as: CoreTerminalRows<CoreTerminal>.self).terminals },
+    private func edit(_ roles: [CrewDraft.Role]? = nil, writer: String = "fx-lead", over connection: CoreConnection) throws -> CrewManifestStore.Saved {
+        try save(roles ?? [lead, changedDev], writer: writer, terminals: { try connection.call("terminal.list", [:], as: CoreTerminalRows<CoreTerminal>.self).terminals },
                  remote: { .asking(connection) })
     }
 
@@ -510,6 +510,25 @@ final class CrewManifestEditorSaveTests: XCTestCase {
                 if state == .down || state == .another || session == "a" && core == nil { XCTAssertEqual(fake.callsTo("machine.exec").count, 0, name) }
             }
         }
+    }
+
+    /// Only a new choice is refused: a crew that has such a writer already is still edited, and can go back to one of this Mac.
+    func testARoleOnAMachineCannotBeMadeTheBoardsWriter() throws {
+        let (core, connection) = try machine()
+        defer { connection.close() }
+        try declare()
+        let refused = "fx-dev runs on build-box, and a role on another machine can't write the board, which stays on this Mac. Choose a board writer that runs on this Mac."
+        XCTAssertThrowsError(try edit(writer: "fx-dev", over: connection)) { XCTAssertEqual($0.localizedDescription, refused) }
+        XCTAssertEqual(content, try restore)
+        XCTAssertEqual(core.callsTo("machine.exec").count, 0, "no machine is asked for what can't be")
+        let written = try restore.replacingOccurrences(of: "writer = \"fx-lead\"", with: "writer = \"fx-dev\"")
+        XCTAssertNotEqual(written, try restore)
+        try written.write(toFile: manifestPath, atomically: true, encoding: .utf8)
+        try edit(writer: "fx-dev", over: connection)
+        XCTAssertTrue(content.contains("Changed."))
+        XCTAssertTrue(content.contains("writer = \"fx-dev\""))
+        try edit(over: connection)
+        XCTAssertTrue(content.contains("writer = \"fx-lead\""))
     }
 
     func testOnlyAnEditThatChangesWhatAPlacedRoleWasToldAsksItsMachine() throws {

@@ -133,7 +133,7 @@ but not its sentence: **whichever of 3 and 4 lands second adds the helper's text
 | 0 | `CrewRosterPanel` in its own file, no change in behavior | – | |
 | 1 | The roster: where a role runs and whether it reaches the lead | 5.2, 5.4 | 0 |
 | 2 | Placing, moving and taking off a role: the model, no UI | 5.3 | 4.1g |
-| 3 | The board reads a role's memory on its machine | 5.1 | |
+| 3 | A board writer that runs on a machine is said, and can't be chosen | 5.1, closed with a reason | 5 |
 | 4 | The Revoke button, and the consent when a crew starts | 5.3, 5.5 | 4.1g |
 | 5 | The machine picker | 5.3, 5.8 | 1, 2, 4 |
 | 6 | Restarting a role on a machine | 5.7 | 1 |
@@ -148,12 +148,14 @@ but not its sentence: **whichever of 3 and 4 lands second adds the helper's text
 - *PR 2 has all of that in the model* (`CrewPlacementChange`, `CoreSessionBackend.placeCrewRole`); the roster's part is PR 1's, and the sheet PR 5's. Tests: the old machine back before the new copy starts, and while it runs; the old machine no longer in the list; the name of another machine, whatever it answers; and a start after the move that does not resume the recorded conversation, also when the app died between the save and the start.
 - *5.5 is only the text*, in the picker and in the Revoke sheet: wooloo has no screen that removes a machine from core.
 - *The checks on a Mac are done together, at the end* (the user, 2026-12-22). No PR of this phase waits for one, the picker included. Each PR lists its own under "To check on a Mac"; the last PR gathers them in `docs/crew-remote-mac-check.md`, for one build and one test session. Roles on other machines are not announced, nor released as ready, before the user has run that list.
-- *The first release does not wait for PR 3:* until then the board says that it can't read that role's memory yet.
+- *The first release does not wait for PR 3.* Until then a writer that is placed on a machine leaves the board as it was, with nothing that says why.
 - *Before PR 5:* `CrewMachines.inputLine` tells a failed process list from an empty one (#569).
-- *The board's reads* (tried on 0.1.23): `file.read` with a hung machine takes 30 s to fail, so it needs a short limit and its own connection.
+- *No reads of the board on a machine:* there is nothing there to read (5.1).
 
-- [ ] 5.1 Read a remote role's memory with `file.read on:<machine>`; mark machine and read time; show the last
-  read when the machine is down.
+- [x] 5.1 (closed, PR 3) ~~Read a remote role's memory with `file.read on:<machine>`.~~ There is nothing to read: the prompt of a role on a machine
+  says that the shared board stays on this Mac and that what it learns goes in its messages to the lead, so it writes no notes there. What the
+  crew needs instead: a board writer that runs on a machine writes nothing, so the plan, the Crew tab and the board say it, a save refuses
+  to choose one, and the picker says it before such a role is moved. Nothing changes the writer by itself, and a crew that already has one opens and starts.
 - [x] 5.2 (PR 1: `CrewRosterStar`, `crewRosterNow`; `cachedLiveCrewTerminals` stays local, design.md "The roster") Machine badge and states ("cannot reach the hub", "machine unreachable") in the Crew tab and roster;
   replace the `/` filters marked "declared machine" in §9's table (`CrewPlanLive`, `CrewPlanner:72`,
   `CrewMessaging:301/341`, `CrewSpaceView`, `cachedLiveCrewTerminals`) by the declared-machine rule, and leave

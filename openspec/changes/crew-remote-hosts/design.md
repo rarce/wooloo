@@ -156,7 +156,7 @@ confirmation are phase 5; 2b gives them the API, dark like 2a).
    person; answer with `wooloo-crew send`; to relay between machines forward it yourself, naming the origin as a claim (the `--relay-for` flag is
    phase 3). The wording is coordinated with #439's, which is in main.
 8. **Not in 2b:** restarting a remote role (#504; 5.7), prompt-change warnings for a remote role, the confirmation sheet and the Revoke button
-   (5.3, 5.5), reading a remote role's memory (5.1), and the `wooloo-crew` messaging to a remote recipient (3.x).
+   (5.3, 5.5), the board's writer on a machine (5.1), and the `wooloo-crew` messaging to a remote recipient (3.x).
 
 Tests (pure on Linux where the code is pure, the rest on the fake core in CI): the FakeCore's counter after `rm` and a restart; a stale role is
 replaced with the label's conversation and a current one is not; **a transient read of the hub's terminals (nothing replaced), a role with no

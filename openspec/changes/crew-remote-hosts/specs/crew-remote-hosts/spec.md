@@ -131,6 +131,20 @@ separate id.
 - **WHEN** a crew gains a remote role
 - **THEN** the labels of its local terminals still match and need no migration.
 
+### Requirement: The board is written on this Mac
+
+A role on another machine SHALL write nothing to the crew's board. Wooloo SHALL say when the board's writer is placed on a machine, SHALL NOT let a save choose such a writer, and SHALL NOT change the writer by itself.
+
+#### Scenario: The crew already has a writer on a machine
+- **WHEN** the crew's file names as the board's writer a role that the hosts file places on a machine
+- **THEN** the crew opens and starts, and the plan, the Crew tab and the board say that nobody writes the board and that a writer of this Mac must be chosen.
+
+#### Scenario: The writer is chosen or moved
+- **WHEN** a save would make a role that is placed on a machine the board's writer
+- **THEN** it is refused with the reason and nothing is written.
+- **WHEN** the role that is the writer is about to be placed on a machine
+- **THEN** the picker says before the move that the board will have no writer, and offers no silent change of writer.
+
 ### Requirement: Remote roles reach the hub
 
 Wooloo SHALL start a remote role as a child of the crew's hub terminal so the role can reply with `hc send`.

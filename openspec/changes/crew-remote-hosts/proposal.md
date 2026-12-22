@@ -22,8 +22,8 @@ the text was typed, and a remote role has no `wooloo-crew`.
   person and read its screen, scrollback and record, until the hub terminal is replaced, which a restart does not do; removing the machine only
   suspends it; closing the lead's tab deletes its record, which ends it) are stated and consented to. A remote role checks that the hub is an agent before it sends.
 - A hub that is replaced is detected and its remote roles are relaunched with resume by the Bring Up plan.
-- The board reads a remote role's memory with `file.read on:<machine>`; the Crew tab shows the machine and the
-  new states.
+- The board stays on this Mac and is written by a role that runs here. A role on a machine keeps no notes for it: what it
+  learns goes in its messages to the lead. The Crew tab shows the machine and the new states.
 - Crews with no `machine` do not change.
 
 ## Capabilities
