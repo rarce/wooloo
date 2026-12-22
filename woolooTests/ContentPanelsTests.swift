@@ -791,6 +791,28 @@ final class ContentPanelsTests: XCTestCase {
         XCTAssertEqual(CrewBoardWords.terminalLine(tab: "dev", state: "live", machine: "build-box"), "dev on build-box · live")
     }
 
+    /// Its restart names the machine, and never a newer Claude: no machine is asked which one it has.
+    func testARoleOnAMachineOffersItsRestartOnlyInItsOwnTerminal() throws {
+        func offer(canRestart: Bool = true, at address: String = "build-box/t2", state: String = "idle") throws -> CrewRestart.Offer? {
+            var far = CoreTerminal(address: address, labels: ["crew.tab": "dev", "crew.kind": "claude", "crew.session": "s-dev",
+                                                              CrewRestart.versionLabel: "2.1.0", CrewRestart.pidLabel: "200"],
+                                   status: CoreStatus(state: state, app: "claude-code", msg: nil, title: nil))
+            far.pid = 100
+            far.foreground = CoreTerminal.Foreground(cwd: nil, argv: ["claude", "--resume", "s-dev", "-n", "dev"], pid: 200)
+            let place = CrewRosterStar.Place(machine: "build-box", address: "build-box/t2", canRestart: canRestart)
+            let rows = CrewRoster.rows(roles: ["dev"], writer: nil, terminals: [far], board: nil, installed: .init(2, 2, 0), star: .init(places: ["dev": place]))
+            XCTAssertEqual(CrewRestart.idleRoles(rows, role: \.name, offer: { $0.restart }), [], "Restart Idle Roles is for this Mac")
+            return try XCTUnwrap(rows.first).restart
+        }
+        let ready = try XCTUnwrap(offer())
+        XCTAssertEqual(ready.title, "Restart Claude on build-box")
+        XCTAssertTrue(ready.isReady)
+        XCTAssertNil(ready.caption)
+        XCTAssertEqual(try offer(state: "working")?.unavailable, "Can't restart now: working")
+        XCTAssertNil(try offer(canRestart: false), "the row says what to do")
+        XCTAssertNil(try offer(at: "other-box/t2"))
+    }
+
     func testARoleReadsHerdrSeenLikeTheAgentInbox() throws {
         // A finished turn nobody has looked at is done; once seen, idle.
         let unseen = roleTerminal("t1", role: "dev", state: "idle", turn: 5, labels: ["herdr.seen": "3"])

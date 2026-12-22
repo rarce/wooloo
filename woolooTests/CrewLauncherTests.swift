@@ -4809,6 +4809,204 @@ extension CrewLauncherTests {
         XCTAssertEqual(h.core.callsTo("machine.list").count, lists)
     }
 
+    // MARK: Restarting a role on a machine (5.7)
+
+    /// A crew whose fx-dev runs on build-box, where `claude` was updated since. This Mac has another version.
+    private func farOnAnOlderClaude(newer: String? = "2.1.70") throws -> Harness {
+        var h = try remoteHarness()
+        h.tools.claudeVersion = { "2.1.300" }
+        h.tools.timing.exitWait = 0.3
+        let asked = h.core.lock.withLock { h.core.machineExec }, updated = Locked(false)
+        h.core.update { core in
+            core.keepsFinished = true
+            core.machineExec = { params in
+                guard params["line"] as? String == CrewMachines.claudeVersionLine else { return asked?(params) ?? (0, "", "") }
+                return updated.withValue { $0 } ? (newer == nil ? 1 : 0, (newer ?? "") + " (Claude Code)\n", "") : (0, "2.1.69 (Claude Code)\n", "")
+            }
+        }
+        _ = try startRemote(h, try h.plan())
+        updated.withValue { $0 = true }
+        XCTAssertEqual(h.labels("fx-dev")?[CrewRestart.versionLabel], "2.1.69", "the machine's version, not this Mac's")
+        XCTAssertEqual(h.labels("fx-lead")?[CrewRestart.versionLabel], "2.1.300")
+        h.screen("fx-dev", Self.prompt(typed: ""))
+        return h
+    }
+
+    private func onlyExit(_ h: Harness, _ what: String, file: StaticString = #filePath, line: UInt = #line) {
+        XCTAssertEqual(h.sent("fx-dev").count, 1, "\(what): only the launch", file: file, line: line)
+        XCTAssertEqual(h.runs().count, 2, what, file: file, line: line)
+    }
+
+    func testARoleOnAMachineRestartsInItsOwnTerminalWithItsOwnConversation() throws {
+        for newer in ["2.1.70", nil] {
+            let h = try farOnAnOlderClaude(newer: newer)
+            let session = try XCTUnwrap(h.labels("fx-dev")?["crew.session"]), launch = try XCTUnwrap(h.sent("fx-dev").first)
+            // Another conversation is recorded for the role, as when it ran elsewhere since: what counts is what this terminal runs.
+            try CrewPlanSessions.record(commonDirectory: h.common, name: "fx-dev", agent: "claude", session: "11111111-2222-4333-8444-555555555555", isCancelled: { false })
+            let busy = Locked(0)
+            h.core.update { core in core.onCall = { method, params in
+                guard method == "terminal.send" else { return }
+                do { try CrewSendLock(commonDirectory: h.common, role: "fx-dev", wait: 0).release() } catch { busy.withValue { $0 += 1 } }
+            } }
+            let report = try h.restart(["fx-dev"])
+            XCTAssertEqual(busy.withValue { $0 }, 2, "a message can't come between /exit and the resume")
+            XCTAssertEqual(report.entries, [.init(role: "fx-dev", outcome: .restarted(newer.flatMap(CrewClaudeAvailability.Version.init(parsing:))), machine: "build-box")], "\(report.lines)")
+            XCTAssertEqual(report.warnings, [])
+            XCTAssertEqual(h.sent("fx-dev").count, 3)
+            XCTAssertEqual(h.sent("fx-dev").prefix(2), [launch, "/exit"])
+            XCTAssertTrue(try XCTUnwrap(h.sent("fx-dev").last).hasPrefix("claude --resume \(session) -n fx-dev --append-system-prompt-file /home/ci/wooloo/.herdr/prompts/fx-dev.txt "))
+            XCTAssertEqual(h.address("fx-dev"), "build-box/t2")
+            XCTAssertEqual(h.runs().count, 2, "no new terminal, so no new access")
+            XCTAssertEqual(h.sent("fx-lead").count, 1)
+            XCTAssertEqual(CrewPlanSessions.read(path: h.common + "/" + CrewPlanSessions.file)["fx-dev"]?.session, session)
+            // Its messages are held back only while it restarts.
+            XCTAssertNoThrow(try CrewSendLock(commonDirectory: h.common, role: "fx-dev", wait: 0).release())
+        }
+    }
+
+    func testARoleOnAMachineIsLeftAloneBeforeExit() throws {
+        typealias Change = (Harness) throws -> Void
+        func fact(_ key: String, _ value: Any) -> Change { { h in h.core.update { $0.facts["build-box/t2"]?[key] = value } } }
+        func answers(_ said: String) -> Change {
+            { h in
+                let asked = h.core.lock.withLock { h.core.machineExec }
+                h.core.update { $0.machineExec = { ($0["line"] as? String ?? "").contains("hc --version") ? (0, said, "") : asked?($0) ?? (0, "", "") } }
+            }
+        }
+        func label(_ values: [String: String]) -> Change {
+            { h in h.core.update { core in core.terminals.firstIndex { $0.address == "build-box/t2" }.map { core.relabel($0, values) } } }
+        }
+        func machines(_ list: [[String: Any]]) -> Change { { h in h.core.update { $0.machines = list } } }
+        var held: CrewSendLock?
+        let cases: [(String, Change, String)] = [
+            ("working", fact("status", ["app": "claude-code", "state": "working"]), "working"),
+            ("asks", fact("status", ["app": "claude-code", "state": "blocked"]), "asks a question"),
+            ("draft", { $0.screen("fx-dev", Self.prompt(typed: "fix the")) }, "has a draft"),
+            ("line down", { h in h.core.update { $0.unreachableMachines = ["build-box"] } }, "build-box is not connected"),
+            ("slow", { h in h.core.update { $0.slowMachines = ["build-box"] } }, "no terminal of it was seen on build-box"),
+            ("lost", { h in h.core.update { $0.lostMachines = ["build-box"] } }, "no terminal of it was seen on build-box"),
+            ("renamed", machines([["name": "old-box", "state": "connected", "id": "core-of-build-box"]]),
+             "build-box is now called old-box: place fx-dev on old-box, in the same folder, to go on with it"),
+            ("another", machines([["name": "build-box", "state": "connected", "id": "core-new"]]), "build-box is now another machine, not the one where it was started"),
+            ("no list", { h in h.core.overrides["machine.list"] = { _ in ["machines": 5] } }, "could not read herdr-core's machines"),
+            ("a message", { h in held = try CrewSendLock(commonDirectory: h.common, role: "fx-dev", wait: 0) }, "a message to it is still being sent; ask again"),
+            ("lead anew", { h in h.core.update { core in core.terminals.firstIndex { $0.address == "t1" }.map { core.relabel($0, ["crew.core": "anew"]) } } },
+             "fx-lead has a new terminal since: start the crew again so that fx-dev can reach it"),
+            ("another session", label([CrewStarHealth.serverLabel: "", CrewStarHealth.sessionLabel: "other"]), "started from another session, so it answers to fx-lead in that session"),
+            ("another core", label([CrewStarHealth.serverLabel: "core-of-another-mac"]), "started by another herdr-core, which may be on another Mac"),
+            ("silent", answers("nothing"), "build-box did not answer"),
+            ("no claude", answers("hc=1\nclaude=0\nroot=/home/ci/wooloo\n"), "`claude` is not on the PATH of build-box"),
+            ("no folder", answers("hc=1\nclaude=1\nroot-missing\n"), "/home/ci/wooloo is not there on build-box"),
+        ]
+        for (what, change, why) in cases {
+            let h = try farOnAnOlderClaude()
+            try change(h)
+            let report = try h.restart(["fx-dev"])
+            XCTAssertEqual(report.entries, [.init(role: "fx-dev", outcome: .leftAlone(why), machine: "build-box")], what)
+            h.core.update { ($0.unreachableMachines, $0.slowMachines, $0.lostMachines) = ([], [], []) }
+            onlyExit(h, what)
+            held?.release()
+            held = nil
+        }
+        // With no file that can be read nothing says where it runs, and "not running" would be a guess.
+        let lost = try farOnAnOlderClaude()
+        edit(lost, to: "{")
+        XCTAssertEqual(try lost.restart(["fx-dev"]).entries.map(\.outcome), [.leftAlone(CrewHostsStore.Unreadable().errorDescription ?? "")])
+        onlyExit(lost, "unreadable")
+        // While a Revoke runs nobody is stopped.
+        let h = try farOnAnOlderClaude(), lock = CrewRevokeLock.take(in: h.common)
+        guard case .leftAlone(let why)? = try h.restart(["fx-dev"]).entries.first?.outcome else { return XCTFail("restarted") }
+        XCTAssertTrue(why.hasPrefix("a Revoke is running"), why)
+        onlyExit(h, "revoke")
+        withExtendedLifetime(lock) {}
+    }
+
+    /// Claude stays after `/exit`: it asks something, or a hook of its own holds it. The resume would be typed to it.
+    func testNothingIsTypedToAClaudeThatStaysOnAMachine() throws {
+        for state in ["idle", "blocked", "working"] {
+            let h = try farOnAnOlderClaude()
+            h.core.update { core in
+                core.ignoresExit = true
+                core.onCall = { [unowned core] method, _ in
+                    // Once it was typed: a state from before would refuse it.
+                    guard method == "terminal.get", core.sent["build-box/t2"]?.contains("/exit") == true else { return }
+                    core.facts["build-box/t2"]?["status"] = ["app": "claude-code", "state": state]
+                }
+            }
+            let report = try h.restart(["fx-dev"])
+            XCTAssertEqual(report.entries.map(\.outcome), [.didNotExit], state)
+            XCTAssertEqual(report.lines, ["fx-dev did not exit within 20 s; check its terminal on build-box, and press Bring Up once it has"])
+            XCTAssertEqual(h.sent("fx-dev").count, 2, "\(state): the launch and /exit")
+            XCTAssertEqual(h.runs().count, 2)
+        }
+    }
+
+    /// Core answers a cancel at once for a machine, whose own core may be typing already.
+    func testACancelledExitOnAMachineIsToldForWhatTheScreenProves() throws {
+        func held(_ screen: String, typed: Bool = false, turn: Bool = false) throws -> (Harness, CrewLauncher.Restart.Report) {
+            var h = try farOnAnOlderClaude()
+            h.tools.timing.restartSend = 0.2
+            h.tools.timing.restartCancel = 0.5
+            let done = Locked(false), looks = Locked(0)
+            h.core.update { core in
+                core.holdsSends = true
+                core.onCall = { [unowned core] method, _ in
+                    guard core.calls.contains(where: { $0.method == "terminal.send" && $0.params["text"] as? String == "/exit" }) else { return }
+                    core.screens["build-box/t2"] = screen
+                    if turn { core.facts["build-box/t2"]?["turn"] = 9 }
+                    // Its core types it a moment after the cancel was answered.
+                    if typed, method == "terminal.get", looks.withValue({ $0 += 1; return $0 > 4 }), !done.withValue({ $0 }) {
+                        done.withValue { $0 = true }
+                        core.holdsSends = false
+                        core.type("/exit", into: "build-box/t2")
+                    }
+                }
+            }
+            return (h, try h.restart(["fx-dev"]))
+        }
+        let (kept, left) = try held(Self.prompt(typed: "half a draft"))
+        XCTAssertEqual(left.entries.map(\.outcome), [.leftAlone("has a draft")])
+        onlyExit(kept, "a draft that has no /exit")
+        for (what, screen, turn) in [("no draft", Self.prompt(typed: ""), false), ("joined", Self.prompt(typed: "half a draft/exit"), false),
+                                     ("a turn since", Self.prompt(typed: "a new draft"), true), ("no box", "$ ", false)] {
+            let (h, report) = try held(screen, turn: turn)
+            guard case .failed(let why)? = report.entries.first?.outcome else { XCTFail("\(what): \(report.lines)"); continue }
+            XCTAssertTrue(why.hasPrefix("herdr-core could not say whether /exit was typed: look at its terminal on build-box (`"), why)
+            XCTAssertTrue(why.contains("hc attach build-box/t2`"), why)
+            onlyExit(h, what)
+        }
+        let (h, report) = try held(Self.prompt(typed: ""), typed: true)
+        XCTAssertEqual(report.entries.map(\.outcome), [.restarted(.init(2, 1, 70))], "it was typed: Claude ended, and its conversation is resumed: \(report.lines)")
+        XCTAssertEqual(h.runs().count, 2)
+    }
+
+    func testAMachineLostAfterExitLeavesTheRoleToBringUp() throws {
+        for lost in ["slow", "down"] {
+            let h = try farOnAnOlderClaude(), session = h.labels("fx-dev")?["crew.session"]
+            h.core.update { core in
+                core.afterExit = { [unowned core] in if lost == "slow" { core.slowMachines = ["build-box"] } else { core.unreachableMachines = ["build-box"] } }
+            }
+            let report = try h.restart(["fx-dev"])
+            XCTAssertTrue(report.failed)
+            let line = try XCTUnwrap(report.lines.first)
+            XCTAssertTrue(line.contains(lost == "slow" ? "build-box stopped answering" : "Bring Up"), line)
+            XCTAssertTrue(line.contains("Bring Up"), line)
+            XCTAssertEqual(h.sent("fx-dev").count, 2, "\(lost): the launch and /exit")
+            h.core.update { ($0.slowMachines, $0.unreachableMachines, $0.afterExit) = ([], [], nil) }
+            _ = try startRemote(h, try planAgain(h))
+            XCTAssertTrue(h.sent("fx-dev").last?.hasPrefix("claude --resume \(session ?? "?") ") == true, "\(h.sent("fx-dev"))")
+            XCTAssertEqual(h.runs().count, 2)
+        }
+    }
+
+    func testAConversationThatAMachineCannotResumeIsNotReplaced() throws {
+        let h = try farOnAnOlderClaude(), session = try XCTUnwrap(h.labels("fx-dev")?["crew.session"])
+        h.core.update { $0.lostConversations = [session] }
+        let report = try h.restart(["fx-dev"])
+        XCTAssertEqual(report.lines, ["claude could not resume \(session); see its terminal on build-box"])
+        XCTAssertEqual(h.sent("fx-dev").count, 3)
+    }
+
     // MARK: Messages on their way (4.1g)
 
     /// A send holds its role's lock while the project's is free. A start neither ends the terminal it goes to nor types there.

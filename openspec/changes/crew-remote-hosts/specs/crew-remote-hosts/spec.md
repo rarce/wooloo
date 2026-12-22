@@ -129,6 +129,30 @@ The Crew tab SHALL show the machine of each role that is placed on one and what 
 - **WHEN** no role is placed on a machine
 - **THEN** the roster looks as before, and core is asked for its list of terminals and nothing else.
 
+### Requirement: Restarting a role on a machine
+A restart of a role on a machine SHALL end its Claude and resume, in the same terminal, the conversation that the terminal's record names. It SHALL make no terminal and give no access. wooloo SHALL check
+everything that can refuse it before it types `/exit`, SHALL type nothing to a Claude that did not end, and SHALL NOT start a new conversation. It SHALL note the version of the machine's `claude`, or none.
+
+#### Scenario: A restart in place
+- **WHEN** the person restarts an idle role on a machine, connected and with its way to the hub
+- **THEN** its Claude ends and resumes its conversation in the same terminal, and messages to it wait until it is back.
+
+#### Scenario: Its way to the hub is cut
+- **WHEN** the hub has a new terminal since the role was started
+- **THEN** the role is left as it is, and the person is told to start the crew.
+
+#### Scenario: Claude does not end
+- **WHEN** `/exit` was typed and Claude is still in front when the wait is over
+- **THEN** nothing else is typed there, and the person is told that it did not exit.
+
+#### Scenario: It is not known whether `/exit` was typed
+- **WHEN** core cancels the send, or gives no answer, and the screen does not prove that nothing was typed
+- **THEN** wooloo says that it is not known and which terminal to look at, and does not type it again.
+
+#### Scenario: The machine is lost
+- **WHEN** the machine stops answering after `/exit`
+- **THEN** the role is told as stopped, and Bring Up resumes the same conversation.
+
 ### Requirement: Single-host crews unchanged
 
 A crew with no role placed on a machine SHALL behave as before: same launch parameters, labels, crew id, recipients,
