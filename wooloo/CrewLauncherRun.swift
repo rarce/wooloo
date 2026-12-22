@@ -994,7 +994,7 @@ extension CrewLauncher.Run {
     }
 
     /// Stops the start while a Revoke runs (`CrewRevokeLock`). It looks and then acts, so a hub can still be made just after: the Revoke looks again
-    /// once this start is over. A crew with no role on a machine does not look at the file, nor does a restart, which gives no access.
+    /// once this start is over. A crew with no role on a machine does not look at the file.
     func checkNoRevoke() throws {
         guard !remote.hosts.isEmpty, CrewRevokeLock.isTaken(in: commonDirectory) else { return }
         throw CrewLauncher.Failure(CrewRevokeLock.stopped)

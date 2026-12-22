@@ -972,6 +972,30 @@ final class CoreConnectionTests: XCTestCase {
         }
     }
 
+    /// The same with the project's own files. A tab closes without starting a process, which could wait long on a disk that does not answer.
+    func testClosingATabOfACrewLooksForTheHostsFileAndRunsNoProcess() throws {
+        let made = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("wooloo-close-\(UUID().uuidString.prefix(8))")
+        try FileManager.default.createDirectory(at: made.appendingPathComponent(".git"), withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: made) }
+        let root = try XCTUnwrap(realpath(made.path, nil).map { String(cString: $0) }), crew = CrewRoot.crewID(root: root)
+        for placed in [false, true] {
+            if placed {
+                try CrewHosts(hub: "lead").placing(role: "dev", on: "box", root: "/srv/p").encode()
+                    .write(toFile: root + "/.git/" + CrewHosts.file, atomically: true, encoding: .utf8)
+            }
+            let core = hubCore([CoreTerminal(address: "t1", cwd: root, labels: ["crew.project": crew, "crew.tab": "lead", "crew.core": "n1"]),
+                                CoreTerminal(address: "t2", cwd: root, labels: ["crew.project": crew, "crew.tab": "dev2", "crew.core": "n1"])])
+            let backend = CoreSessionBackend(target: .local(hc: "/usr/local/bin/hc", session: "wooloo-ui-test"), layoutStore: { .wooloo },
+                                             makeTransport: { _ in core.connect() })
+            let (_, processes) = try WorkspaceProcessLog.collect {
+                try backend.perform(.closePane(paneID: "t2"))
+                try backend.perform(.closePane(paneID: "t1"))
+            }
+            XCTAssertEqual(processes.map(\.label), [])
+            XCTAssertEqual(core.callsTo("terminal.rm").compactMap { $0.params["terminal"] as? String }, placed ? ["t1"] : [])
+        }
+    }
+
     func testAHubRecordThatCannotBeRemovedIsSaidAfterTheCloseAndDoesNotUndoIt() throws {
         let core = hubCore([CoreTerminal(address: "t1", labels: ["crew.project": "c1", "crew.tab": "lead", "crew.remote": "1"])])
         core.overrides["terminal.rm"] = { _ in nil }

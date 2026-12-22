@@ -5,7 +5,7 @@ import Foundation
 /// it, so that what was confirmed can always be ended, whatever the hosts file, the manifest or the terminals' labels say by then. Whoever can type
 /// in the hub can change all of those.
 struct CrewRevokeEnds: Codable, Equatable, Sendable {
-    struct Hub: Codable, Equatable, Sendable {
+    struct Item: Codable, Equatable, Sendable {
         let address: String
         /// Core never gives an address again, unless it lost its `terminals.json`: this tells such a terminal from the one that was confirmed.
         let createdMs: UInt64?
@@ -14,13 +14,13 @@ struct CrewRevokeEnds: Codable, Equatable, Sendable {
     /// The id of the core whose addresses these are, and the crew's: a confirmation is good for no other.
     let core: String
     let crew: String
-    let hubs: [Hub]
+    let hubs: [Item]
     /// The finished records that go with them.
-    let records: [String]
+    let records: [Item]
     /// The hub's role, nil when the hosts file that names it cannot be read.
     let hubRole: String?
     /// The highest number of an address that core had: a terminal with a higher one was made later. Core only counts up, and neither a label
-    /// nor a clock changes that.
+    /// nor a clock changes that. After a lost `terminals.json` it counts from the start again, and a new hub without the mark is not known as one.
     let highest: Int
 
     /// `terminals` are all that core has, finished ones too. With no `hubRole` a hub is only known by its mark.
@@ -28,8 +28,9 @@ struct CrewRevokeEnds: Codable, Equatable, Sendable {
         self.core = core
         self.crew = crew
         self.hubRole = hubRole
-        hubs = CrewPlanner.liveHubs(in: terminals, crew: crew, hubRole: hubRole).map { Hub(address: $0.address, createdMs: $0.createdMs) }
-        records = CrewRemoteHub.sweep(in: terminals, crew: crew, hubRole: hubRole)
+        hubs = CrewPlanner.liveHubs(in: terminals, crew: crew, hubRole: hubRole).map { Item(address: $0.address, createdMs: $0.createdMs) }
+        let made = Dictionary(terminals.map { ($0.address, $0.createdMs) }) { first, _ in first }
+        records = CrewRemoteHub.sweep(in: terminals, crew: crew, hubRole: hubRole).map { Item(address: $0, createdMs: made[$0] ?? nil) }
         highest = terminals.compactMap { Self.number(of: $0.address) }.max() ?? 0
     }
 
@@ -53,14 +54,14 @@ struct CrewRevokeEnds: Codable, Equatable, Sendable {
 
     /// What to do with the terminals that core has now.
     struct Found: Equatable, Sendable {
-        /// Hubs to kill and remove: the confirmed ones, whatever their labels say now.
+        /// Terminals to kill and remove: the confirmed ones that live, whatever their labels say now.
         var confirmed: [String] = []
         /// Hubs made since, by a start that was running or came after: they are ended too, and said.
         var new: [String] = []
         /// Terminals that were there and carry the mark now, which the person did not confirm. They are left alone and said: a label is no
         /// reason to end a terminal, since a machine could put the mark on the person's own shell by typing in the hub.
         var markedSince: [String] = []
-        /// Finished records to remove.
+        /// Finished records to remove: the confirmed ones, whatever their labels say now, and those that the labels tell.
         var records: [String] = []
         /// What was confirmed and is no longer there.
         var gone: [String] = []
@@ -73,17 +74,18 @@ struct CrewRevokeEnds: Codable, Equatable, Sendable {
     func found(in terminals: [CrewPlanTerminal], roleNow: String?) -> Found {
         var found = Found()
         let here = terminals.filter { !$0.address.contains("/") }
-        func isThatOne(_ terminal: CrewPlanTerminal, _ hub: Hub) -> Bool {
-            guard terminal.address == hub.address else { return false }
-            guard let then = hub.createdMs, let now = terminal.createdMs else { return true }
+        func isThatOne(_ terminal: CrewPlanTerminal, _ item: Item) -> Bool {
+            guard terminal.address == item.address else { return false }
+            guard let then = item.createdMs, let now = terminal.createdMs else { return true }
             return then == now
         }
-        for hub in hubs {
-            guard let terminal = here.first(where: { isThatOne($0, hub) }) else {
-                found.gone.append(hub.address)
+        // A finished terminal keeps its labels open to change too, and core may start a kept one again.
+        for item in hubs + records {
+            guard let terminal = here.first(where: { isThatOne($0, item) }) else {
+                found.gone.append(item.address)
                 continue
             }
-            if terminal.state == "live" { found.confirmed.append(hub.address) } else { found.records.append(hub.address) }
+            if terminal.state == "live" { found.confirmed.append(item.address) } else { found.records.append(item.address) }
         }
         for terminal in here where terminal.state == "live" && !found.confirmed.contains(terminal.address) {
             // Only what a start of this crew makes: it always labels the project, so the Space's label is not enough.
@@ -99,7 +101,6 @@ struct CrewRevokeEnds: Codable, Equatable, Sendable {
             found.records += CrewRemoteHub.sweep(in: here, crew: crew, hubRole: role)
         }
         found.records = Self.inOrder(found.records)
-        found.gone += records.filter { address in !here.contains { $0.address == address } }
         return found
     }
 

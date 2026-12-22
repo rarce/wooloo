@@ -22,7 +22,7 @@ final class CrewRevokeEndsTests: XCTestCase {
         let made = ends([terminal("t1", "lead", marked: true), terminal("t2", "dev"), terminal("t3", "lead", state: "finished"),
                          terminal("t12", "dev", state: "finished"), terminal("build-box/t99", "dev"), terminal("t4", "lead", marked: true, project: "crew-2")])
         XCTAssertEqual(made.hubs, [.init(address: "t1", createdMs: 100)])
-        XCTAssertEqual(made.records, ["t3"])
+        XCTAssertEqual(made.records, [.init(address: "t3", createdMs: 100)])
         XCTAssertEqual([made.core, made.crew], ["core-1", "crew-1"])
         XCTAssertEqual(made.highest, 12, "finished terminals count, and a machine's do not")
         XCTAssertEqual(CrewRevokeEnds(confirmation: made.confirmation), made)
@@ -45,6 +45,19 @@ final class CrewRevokeEndsTests: XCTestCase {
         XCTAssertEqual(confirmed.found(in: [], roleNow: "lead"), .init(gone: ["t1"]))
         // Core lost its records and counts from the start again: this t1 is another terminal.
         XCTAssertEqual(confirmed.found(in: [terminal("t1", "lead", made: 200)], roleNow: "lead"), .init(gone: ["t1"]))
+    }
+
+    /// Core lets the labels of a finished terminal be changed too, and it is the record that a machine still reads.
+    func testAConfirmedRecordIsRemovedWhateverItsLabelsSayNow() {
+        let confirmed = ends([terminal("t1", "lead", marked: true), terminal("t3", "lead", state: "finished")])
+        for (what, now) in [("as it was", terminal("t3", "lead", state: "finished")), ("another role's", terminal("t3", "dev", state: "finished")),
+                            ("another crew's", terminal("t3", "lead", state: "finished", project: "crew-2")), ("nobody's", terminal("t3", state: "finished", project: nil))] {
+            let found = confirmed.found(in: [now], roleNow: "lead")
+            XCTAssertEqual(found, .init(records: ["t3"], gone: ["t1"]), what)
+            XCTAssertFalse(found.isDone, what)
+        }
+        XCTAssertEqual(confirmed.found(in: [terminal("t3", project: nil)], roleNow: "lead"), .init(confirmed: ["t3"], gone: ["t1"]), "core started it again")
+        XCTAssertEqual(confirmed.found(in: [terminal("t3", "dev", state: "finished", made: 200)], roleNow: "lead"), .init(gone: ["t1", "t3"]), "another terminal")
     }
 
     func testAHubMadeSinceIsEndedToo() {

@@ -217,7 +217,7 @@ final class CrewHostsStoreTests: XCTestCase {
         try manifest.write(toFile: repo + "/" + CrewManifest.file, atomically: true, encoding: .utf8)
         let crew = CrewRoot.crewID(root: repo), file = repo + "/.git/" + CrewHosts.file
         func role(_ directory: String, crew id: String? = nil) -> String? {
-            CrewPlanner.hubRoleOfPlacedCrew(id ?? crew, startedIn: directory, git: git)
+            CrewPlanner.hubRoleOfPlacedCrew(id ?? crew, startedIn: directory)
         }
         XCTAssertNil(role(repo), "no role on a machine: nothing to look for")
 
@@ -226,7 +226,18 @@ final class CrewHostsStoreTests: XCTestCase {
         XCTAssertEqual(role(repo + "/.herdr"), "lead")
         XCTAssertEqual(role(worktree), "lead", "a role with a checkout of its own")
         XCTAssertNil(role(repo, crew: "crew-9999"), "another project's terminal, started here")
-        for elsewhere in ["/", "relative", "", repo + "/gone"] { XCTAssertNil(role(elsewhere), elsewhere) }
+        XCTAssertEqual(role(repo + "/gone/since"), "lead", "a folder that was removed is still one of the project's")
+        for elsewhere in ["/", "relative", "", repo + "-other", repo + "/../nowhere"] { XCTAssertNil(role(elsewhere), elsewhere) }
+        // A worktree whose files say where the rest is in a relative way, as Git can write them, and one that says nothing usable.
+        let own = try String(contentsOfFile: worktree + "/.git", encoding: .utf8)
+        let name = try XCTUnwrap(own.split(separator: "/").last).trimmingCharacters(in: .whitespacesAndNewlines)
+        try FileManager.default.createDirectory(atPath: repo + "/inside", withIntermediateDirectories: true)
+        try "gitdir: ../.git/worktrees/\(name)\n".write(toFile: repo + "/inside/.git", atomically: true, encoding: .utf8)
+        XCTAssertEqual(role(repo + "/inside"), "lead")
+        for text in ["", "nonsense", "gitdir: /gone", "gitdir:"] {
+            try text.write(toFile: repo + "/inside/.git", atomically: true, encoding: .utf8)
+            XCTAssertNil(role(repo + "/inside"), text)
+        }
 
         try CrewHosts(hub: "two").placing(role: "dev", on: "build-box", root: "/home/ci/wooloo").encode().write(toFile: file, atomically: true, encoding: .utf8)
         XCTAssertEqual(role(repo), "two")

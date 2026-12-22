@@ -63,7 +63,7 @@ final class CoreSessionBackend: SessionBackend, @unchecked Sendable {
          now: @escaping @Sendable () -> Date = { Date() },
          folders: CoreFolders = .local,
          crewHubRole: @escaping @Sendable (_ crew: String, _ directory: String) -> String? = {
-             CrewPlanner.hubRoleOfPlacedCrew($0, startedIn: $1, git: CrewBoardHost.live.git)
+             CrewPlanner.hubRoleOfPlacedCrew($0, startedIn: $1)
          }) {
         self.crewHubRole = crewHubRole
         self.target = target
@@ -757,7 +757,7 @@ final class CoreSessionBackend: SessionBackend, @unchecked Sendable {
     /// crew on a machine names it, or it is of the role that the crew's hosts file makes the hub: whoever types in the hub can take its mark
     /// off, and a machine can be away or change what its terminal names) is removed from the core with the finished records of the hub, which
     /// are what a machine's access lives in. Any other terminal costs nothing here, and a crew's own terminal costs one list and, on this
-    /// Mac, one `git` and two small files for each folder. Returns what could not be removed.
+    /// Mac, a look for the hosts file of each folder: no process. Returns what could not be removed.
     private func releaseAccess(of closed: [CrewPlanTerminal], on connection: CoreConnection) -> [String] {
         var unremoved: [String] = []
         var children: [CrewPlanTerminal]?
