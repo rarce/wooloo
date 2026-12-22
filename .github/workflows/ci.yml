@@ -27,7 +27,7 @@ jobs:
           tar -xzf ~/dl/hc.tar.gz -C ~/dl; ls ~/dl
           HC_INSTALL_DIR="$HOME/.local/bin" "$HOME/dl/Herdr Core.app/Contents/MacOS/herdr-core" --hc-install-bundle "$HOME/dl/Herdr Core.app/Contents/MacOS/herdr-core" "$HOME/.local/bin/herdr-core" || cp ~/dl/herdr-core ~/.local/bin/herdr-core
           [ -e ~/.local/bin/hc ] || ln -s herdr-core ~/.local/bin/hc
-          scripts/bundle-herdr.sh --prepare; cp build/herdr/0.9.5/herdr-macos-aarch64 ~/.local/bin/herdr; chmod 755 ~/.local/bin/herdr
+          sh scripts/bundle-herdr.sh --prepare; cp build/herdr/0.9.5/herdr-macos-aarch64 ~/.local/bin/herdr; chmod 755 ~/.local/bin/herdr
           ~/.local/bin/hc --version; ~/.local/bin/herdr --version
       - name: The list, in zsh
         timeout-minutes: 45
