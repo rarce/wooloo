@@ -652,6 +652,25 @@ final class CrewPlannerTests: XCTestCase {
         }
     }
 
+    /// A role taken off its machine whose terminal is still there gives the plan something to read of machines, and no placed role.
+    func testACrewWhoseLastRoleWasTakenOffItsMachinePlansItsLeadAsItDid() throws {
+        let (_, crew, text, manifest) = try base()
+        for front in [vim, nil, shell] {
+            var lead = terminal("t1", tab: "fx-lead", role: "fx-lead", session: self.lead, crew: crew)
+            lead.foreground = front
+            let left = terminal("build-box/t2", tab: "fx-dev", role: "fx-dev", session: dev, crew: crew, front: true, name: "fx-dev", hub: "t1",
+                                cwd: "/home/ci/wooloo")
+            var environment = CrewPlanner.Environment()
+            let before = try preview(manifest, text: text, [lead, left], environment: environment)
+            environment.remote = CrewRemotePlan.Input(hosts: CrewHosts(), facts: .init(machines: nil, hubVersion: nil, hub: .absent),
+                                                      terminals: [lead, left])
+            let after = try preview(manifest, text: text, [lead, left], environment: environment)
+            XCTAssertEqual(after.plan.verdicts.map(\.verdict), before.plan.verdicts.map(\.verdict))
+            // It says only that the machine can still reach the hub, as it did.
+            XCTAssertEqual(after.plan.steps.filter { $0.warning?.contains("can still reach") != true }, before.plan.steps)
+        }
+    }
+
     func testACrewWithNoRoleOnAMachinePlansItsLeadAsItDid() throws {
         let (_, crew, text, manifest) = try base()
         var lead = terminal("t1", tab: "fx-lead", role: "fx-lead", session: self.lead, crew: crew)
